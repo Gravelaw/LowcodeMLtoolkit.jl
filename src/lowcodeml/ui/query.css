@@ -65,6 +65,20 @@
   text-decoration: underline wavy var(--bad);
   text-underline-offset: 4px;
 }
+/* The box for a formula. */
+.pad.short .pad-text > pre,
+.pad.short .pad-text > textarea {
+  min-height: 5.5em;
+}
+.functions {
+  max-height: 40vh;
+  margin: 0;
+  overflow: auto;
+}
+.functions dd {
+  margin: 0 0 var(--space-10);
+  overflow-wrap: anywhere;
+}
 /* The colours of a contrast theme win: then the field shows its own text. */
 @media (forced-colors: active) {
   .pad-text > pre {

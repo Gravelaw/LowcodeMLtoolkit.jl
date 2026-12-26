@@ -13,6 +13,7 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from .data import MAX_CLASSES
+from .folds import at_once, free_memory
 from .portable import ROW, PipelineError
 from .project import Progress, Store, digest, read_json, silent, write_json
 
@@ -110,13 +111,18 @@ def _maybe_codes(facts: list[dict], roles: dict) -> list[str]:
     ]
 
 
+def known_facts(rows: Path) -> dict[str, dict]:
+    """What was measured before in this file with rows. Nothing if it was damaged or another version wrote it."""
+    kept = rows.with_suffix(".facts")
+    with contextlib.suppress(OSError, ValueError, AttributeError, KeyError):
+        stored = read_json(kept) if kept.is_file() else {}
+        return dict(stored["columns"]) if stored.get("version") == _VERSION else {}
+    return {}
+
+
 def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress) -> dict[str, dict]:
     """The facts of these columns. Files with rows never change, so facts that were found once stay true."""
-    kept = rows.with_suffix(".facts")
-    known = {}
-    with contextlib.suppress(OSError, ValueError, AttributeError, KeyError):  # damaged: measure again
-        stored = read_json(kept) if kept.is_file() else {}
-        known = dict(stored["columns"]) if stored.get("version") == _VERSION else {}
+    known = known_facts(rows)
     missing = [n for n in names if n not in known]
     if not missing:
         return known
@@ -124,8 +130,9 @@ def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress)
     def look(name: str) -> dict:
         return describe(lf.select(name).collect().to_series())
 
-    # Two at a time: more would hold more whole columns in memory for little extra speed.
-    with ThreadPoolExecutor(2) as pool:
+    # Sorting a column takes one core and up to 80 bytes per row. Beside a training, one at a time.
+    fit = int(free_memory() / (lf.select(pl.len()).collect().item() * 80 + 1))
+    with ThreadPoolExecutor(max(1, min(at_once(), fit))) as pool:
         found = [pool.submit(look, n) for n in missing]
         try:
             for done, (name, one) in enumerate(zip(missing, found, strict=True)):
@@ -134,7 +141,7 @@ def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress)
         finally:
             pool.shutdown(cancel_futures=True)
     with contextlib.suppress(OSError):  # only a shortcut: without it the next call measures again
-        write_json(kept, {"version": _VERSION, "columns": known})
+        write_json(rows.with_suffix(".facts"), {"version": _VERSION, "columns": known})
     return known
 
 
@@ -186,6 +193,16 @@ def _bar_edges(order: np.ndarray, unique: int) -> np.ndarray:
     return low - 0.5 + each * np.arange(int(np.ceil((high - low + 1) / each)) + 1)
 
 
+def _in_sorted(order: np.ndarray, shares: tuple[float, ...]) -> np.ndarray:
+    """np.quantile without its search, which is not needed in sorted values."""
+    if np.isnan(order[-1]):
+        return np.full(len(shares), np.nan)
+    places = np.array(shares) * (len(order) - 1)
+    below = np.floor(places).astype(int)
+    low, high = order[below], order[np.minimum(below + 1, len(order) - 1)]
+    return np.where(low == high, low, low + (high - low) * (places - below))
+
+
 def _describe_numbers(present: pl.Series) -> dict:
     """Sorts once, and reads the quantiles, the bars and the number of different values from that."""
     values = present.cast(pl.Float64).to_numpy()
@@ -210,18 +227,21 @@ def _describe_numbers(present: pl.Series) -> dict:
         "skew": skew,
         "zeros": int(np.count_nonzero(values == 0)),
         "quantiles": {
-            f"{int(q * 100)}%": float(v)
-            for q, v in zip(QUANTILES, np.quantile(order, QUANTILES), strict=True)
+            f"{int(q * 100)}%": float(v) for q, v in zip(QUANTILES, _in_sorted(order, QUANTILES), strict=True)
         },
         "histogram": {"edges": edges.tolist(), "counts": np.diff(below).tolist()},
     }
 
 
 def _sampled(lf: pl.LazyFrame, columns: list[str], total: int) -> pl.DataFrame:
+    """Up to `SAMPLE` rows picked at random, the same ones each time. Every n-th row could always be the same machine or
+    the same weekday."""
     if total > SAMPLE:
-        step = total // SAMPLE
-        lf = lf.gather_every(step)
-    return lf.select(columns).collect()
+        some = np.sort(np.random.default_rng(0).choice(total, SAMPLE, replace=False))
+        lf = lf.with_row_index("__at").filter(
+            pl.col("__at").is_in(pl.Series(some, dtype=pl.get_index_type()).implode())
+        )
+    return lf.select(columns).collect(engine="streaming")
 
 
 def _target_numbers(column: pl.Series) -> np.ndarray:
@@ -260,46 +280,33 @@ def _told_apart(values: np.ndarray, outcome: np.ndarray) -> float:
     return float(max(share, 1 - share))
 
 
-def _explained(labels: pl.Series, goal: np.ndarray) -> float:
-    """Share of the variation of `goal` that the averages per label explain."""
-    means = pl.DataFrame({"k": labels, "y": goal}).with_columns(pl.col("y").mean().over("k").alias("m"))
-    whole = float(np.var(goal))
-    return float(np.var(means["m"].to_numpy())) / whole if whole else 0.0
-
-
 def _relations(
     lf: pl.LazyFrame, schema: pl.Schema, target: str, total: int, event: str | None = None
 ) -> list[dict]:
-    """How strongly each column goes with the target, on a 0 to 1 scale. With an `event`, the goal is whether it
-    happened sooner or later than usual, because a time that was cut short is not the real one."""
+    """How strongly each column goes with the target, on the scale of the overview (links.py). With an `event`, the
+    goal is whether it happened sooner or later than usual, because a time that was cut short is not the real one."""
+    from . import links
+
     both = [target, event] if event in schema else [target]
     names = [c for c in schema if c not in (ROW, *both)]
     df = _sampled(lf, [*both, *names], total).drop_nulls(both)
-    if df.height < 10:
+    if df.height < links.FEWEST:
         return []
-    goal, out = _target_numbers(df[target]), []
+    ready = [links.values_of(df[c]) for c in names]
+    table = links.Table([v for v, _ in ready], [number for _, number in ready], names=names)
     if len(both) == 2 and core._is_numeric(df[target].dtype):
-        value = tables.event_values(df[event])[-1]
-        spec = {"task": "survival", "target": target, "event": {"column": event, "value": value}}
-        goal = core.learning_signal(core.real_values(df, spec))[:, None]
-    for name in names:
-        column = df[name]
-        present = column.is_not_null().to_numpy()
-        if core._is_numeric(column.dtype):
-            value, method = (
-                _strength(core._as_float(column.filter(present)), goal[present]),
-                "rank correlation",
-            )
-        else:
-            if column.n_unique() > 0.5 * df.height:
-                continue
-            labels = column.cast(pl.String).fill_null("(missing)")
-            levels = labels.n_unique()
-            explained = max(_explained(labels, g) for g in goal.T)
-            # Remove the share that random labels would explain, so columns with many labels gain nothing.
-            adjusted = max(0.0, 1 - (1 - explained) * (df.height - 1) / max(df.height - levels, 1))
-            value, method = float(np.sqrt(adjusted)), "correlation ratio"
-        out.append({"column": name, "strength": value, "method": method})
+        value = tables.likely_event(tables.event_values(df[event]))
+        if value is None:  # sooner or later than usual is not known before somebody says what happened
+            return []
+        happened = (df[event].cast(pl.String) == value).cast(pl.Float64).to_numpy()
+        found = links.with_event(table, core._as_float(df[target]), happened)
+    else:
+        found = links.with_target(table, df[target])
+    out = [
+        {"column": name, "strength": abs(link.strength), "form": link.form}
+        for name, (values, number), link in zip(names, ready, found, strict=True)
+        if (number or values.max(initial=0) < links.LABELS) and not np.isnan(link.strength)
+    ]
     return sorted(out, key=lambda r: -r["strength"])
 
 
@@ -308,7 +315,7 @@ def leakage_warnings(
 ) -> list[dict]:
     """Columns that may contain the answer, with the evidence. Nothing is removed automatically."""
     both = [target, event] if event in schema else [target]
-    names = [c for c in schema if c not in (ROW, *both) and roles.get(c) != "ignore"]
+    names = [c for c in schema if c not in (ROW, *both) and roles.get(c) not in ("ignore", "weight")]
     df = _sampled(lf, [*both, *names], total).drop_nulls(both)
     if df.height < 30:
         return []

@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from . import data as tables
 from . import portable as core
 from . import portable_forecast as pf
 from . import registry
@@ -40,10 +41,15 @@ MOST_WAITING = 500_000  # rows held in memory when the disk cannot keep up
 MIN_KNOWN = 30  # outcomes needed before a period gets a score
 MOST_PERIODS = 60
 SCORED_ROWS = 20_000  # rows per period behind a score; more would not change what the chart shows
-BLOCKS = 20
 EVERY = ("day", "week", "month")
 FILES = re.compile(r"(counts-\d{4}-\d\d-\d\d-\w+\.json|(answers-\d{4}-\d\d-\d\d|outcomes)-\w+\.jsonl)")
-LINE = {"k": pl.String, "at": pl.String, "t": pl.Float64, "a": pl.String}
+LINE = {
+    "k": pl.String,
+    "at": pl.String,
+    "t": pl.Float64,
+    "a": pl.String,
+    "w": pl.Float64,  # what the row counts
+}
 
 
 def clock() -> float:
@@ -167,18 +173,30 @@ class Recorder:
         lines = []
         for stamp, rows, result, keys in items:
             total["rows"] += rows.height
-            lines.append(self._answers(day, stamp, result, keys))
+            lines.append(self._answers(day, stamp, result, keys, rows))
         if items and not self.scorer.forecasts:  # dates and values of a history always move on
             raw = pl.concat(
-                [core.cast_table(i[1].lazy(), self.scorer.spec["inputs"]).collect() for i in items]
+                [core.cast_table(i[1].lazy(), core.read_inputs(self.scorer.spec)).collect() for i in items]
             )
+            if set(self.baseline["columns"]) - set(raw.columns):  # not in models from before this was kept
+                raw = registry.as_read(raw, self.scorer.spec)
+            weight = None
+            if any(core.WEIGHT in i[1].columns for i in items):
+                parts = [
+                    i[1][core.WEIGHT] if core.WEIGHT in i[1].columns else np.ones(i[1].height) for i in items
+                ]
+                weight = np.concatenate(parts)
             for column, shape in self.baseline["columns"].items():
                 if column != self.id:
-                    _add_up(total["columns"], column, registry.count_shape(shape, raw[column]))
+                    _add_up(total["columns"], column, registry.count_shape(shape, raw[column], weight))
             answers = pl.concat([self._answer(i[2]) for i in items])
+            if self.scorer.spec.get("handle"):  # somebody planned for so many rows
+                said = (answers >= self.scorer.spec["threshold"]).to_numpy()
+                said = int(said.sum()) if weight is None else float(weight[said].sum())
+                total["yes"] = total.get("yes", 0) + said
             for name in ("prediction", "prediction_final"):
                 if name in self.baseline:
-                    _add_up(total["answer"], name, registry.count_shape(self.baseline[name], answers))
+                    _add_up(total["answer"], name, registry.count_shape(self.baseline[name], answers, weight))
         kept = [part for part in lines if part is not None]
         if kept:
             with open(self.folder / f"answers-{day}-{self.writer}.jsonl", "ab") as handle:
@@ -201,7 +219,9 @@ class Recorder:
             return result[f"{target}_probability"].alias("a")
         return result[target].cast(pl.Float64).alias("a")
 
-    def _answers(self, day: str, stamp: float, result: pl.DataFrame, keys: list[str] | None):
+    def _answers(
+        self, day: str, stamp: float, result: pl.DataFrame, keys: list[str] | None, rows: pl.DataFrame
+    ):
         spec = self.scorer.spec
         if spec["task"] in NO_OUTCOMES:  # there is no outcome to wait for
             return None
@@ -222,9 +242,12 @@ class Recorder:
         found = pl.DataFrame(
             {"a": self._answer(result).cast(pl.String), "at": at, "k": names.cast(pl.String)}
         )
+        more = []
+        if core.WEIGHT in rows.columns:
+            found, more = found.with_columns(w=rows[core.WEIGHT]), ["w"]
         found = found.filter(pl.col("k").is_not_null())
         return found.select(
-            pl.Series("k", _digests(found["k"]), dtype=pl.String), "at", pl.lit(stamp).alias("t"), "a"
+            pl.Series("k", _digests(found["k"]), dtype=pl.String), "at", pl.lit(stamp).alias("t"), "a", *more
         )
 
 
@@ -249,9 +272,16 @@ def _add_up(total: dict, name: str, new: dict) -> None:
 
 
 def outcomes_of(
-    scorer: Scorer, lf: pl.LazyFrame, key: str | None = None, actual: str | None = None
+    scorer: Scorer,
+    lf: pl.LazyFrame,
+    key: str | None = None,
+    actual: str | None = None,
+    strange: dict[str, int] | None = None,
 ) -> pl.DataFrame:
-    """Rows with what really happened, as checksums of their ids and outcomes in the form of the answers."""
+    """Rows with what really happened, as checksums of their ids and outcomes in the form of the answers.
+
+    Outcomes that the model does not know are counted in `strange`, and the other rows are used. Without it, or when
+    nothing else is left, they are refused."""
     spec = scorer.spec
     if scorer.forecasts:
         panel = pf.build_panel(scorer.frame(lf), spec["split"], spec["target"])
@@ -263,6 +293,8 @@ def outcomes_of(
         return _outcome_lines(keys, pl.Series("a", panel["y"][row, step]))
     key, actual = key or spec.get("id") or "prediction_id", actual or spec["target"]
     schema = lf.collect_schema()
+    in_file = core.names_before(spec["steps"], schema)  # the next file can have the names it always had
+    key, actual = (c if c in schema else in_file.get(c, c) for c in (key, actual))
     missing = [c for c in (key, actual) if c not in schema]
     if missing:
         raise PipelineError(
@@ -270,7 +302,8 @@ def outcomes_of(
             f"Name the columns with key and actual. Found: {', '.join(c for c in schema if c != ROW)}.",
             "column_missing",
         )
-    kind = spec["inputs"][spec["id"]] if spec.get("id") else "text"
+    known = tables.types_after(spec["steps"], spec["inputs"])
+    kind = known.get(spec["id"], "text") if spec.get("id") else "text"
     frame = lf.select(
         core.cast_expr(key, kind, schema[key]).alias("key"),
         core.clean_text(actual).alias("text"),
@@ -282,9 +315,14 @@ def outcomes_of(
     ).collect()
     frame = frame.filter(pl.col("key").is_not_null() & pl.col("text").is_not_null())
     if spec["task"] == "classification":
+        if blank := [_as_read(old) for old, new in (spec.get("outcomes") or {}).items() if not new]:
+            frame = frame.filter(~_plainly(pl.col("text")).is_in(blank))  # these were unknown in training too
         frame = frame.with_columns(_class_numbers(frame["text"], spec).alias("a"))
     wrong = frame.filter(pl.col("a").is_null())["text"]
-    if wrong.len():
+    if strange is not None and spec["task"] == "classification" and wrong.len() < frame.height:
+        strange |= dict(wrong.value_counts(sort=True).iter_rows())
+        frame = frame.filter(pl.col("a").is_not_null())
+    elif wrong.len():
         examples = ", ".join(wrong.unique(maintain_order=True).head(3))
         expected = ", ".join(spec.get("labels") or spec["classes"] or []) or "numbers"
         raise PipelineError(
@@ -300,9 +338,23 @@ def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:
     numbers: dict[str, float] = {}
     for names in (spec["classes"], spec.get("labels") or []):
         for i, name in enumerate(names):
-            numbers.setdefault(name.strip().lower(), float(i))
-    plain = text.str.strip_chars().str.to_lowercase().str.replace(r"^(-?\d+)\.0+$", "$1")
-    return plain.replace_strict(numbers, default=None, return_dtype=pl.Float64)
+            numbers.setdefault(_as_read(name), float(i))
+    # The names in new files are often the old ones. An old name goes first, as it did in training.
+    old = {
+        _as_read(k): numbers[_as_read(v)]
+        for k, v in (spec.get("outcomes") or {}).items()
+        if _as_read(v) in numbers
+    }
+    plain = text.to_frame("t").select(_plainly(pl.col("t"))).to_series()
+    return plain.replace_strict({**numbers, **old}, default=None, return_dtype=pl.Float64)
+
+
+def _as_read(name: str) -> str:
+    return name.strip().lower()
+
+
+def _plainly(text: pl.Expr) -> pl.Expr:
+    return text.str.strip_chars().str.to_lowercase().str.replace(r"^(-?\d+)\.0+$", "$1")
 
 
 def _outcome_lines(keys: pl.Series, actual: pl.Series) -> pl.DataFrame:
@@ -341,8 +393,9 @@ def add_outcomes(
                 "outcomes, use a column as identifier and train again, or ask over HTTP, where answers get an id."
             )
         raise PipelineError(text, "empty")
-    with registry.open_rows(store, source, options) as lf:
-        lines = outcomes_of(scorer, lf, key, actual)
+    wanted = [key or scorer.spec.get("id"), actual or scorer.spec["target"], *core.read_inputs(scorer.spec)]
+    with registry.open_rows(store, source, options, filter(None, wanted)) as lf:
+        lines = outcomes_of(scorer, lf, key, actual, strange := {})
     known = lines.join(answers.select("k").unique(), on="k", how="semi")
     if not known.height:
         raise PipelineError(
@@ -352,7 +405,19 @@ def add_outcomes(
         )
     write_outcomes(folder, known)
     store.audit("outcomes added", model=model, version=scorer.version, rows=known.height)
-    return {"added": known.height, "not_answered": lines.height - known.height, "model": model}
+    out = {"added": known.height, "not_answered": lines.height - known.height, "model": model}
+    if strange:
+        out |= {"strange": strange, "note": strange_words(strange)}
+    return out
+
+
+def strange_words(strange: dict[str, int]) -> str:
+    """Names the outcomes of new rows that the model has never learned."""
+    rows, names = sum(strange.values()), ", ".join(f"{n} ({c:,})" for n, c in list(strange.items())[:5])
+    return (
+        f"{rows:,} row{'s' if rows > 1 else ''} not used, because the model does not know the outcome: {names}. "
+        "If it is another name for a known one, add it to the names of the outcomes and train again."
+    )
 
 
 def collect(store: Store, model: str, source: str | Path) -> dict:
@@ -432,6 +497,8 @@ def live_use(
     for start in starts[-MOST_PERIODS:]:
         mine = [d for d in sizes if _start(d, every) == start]
         period = {"from": start, "rows": sum(sizes[d] for d in mine)}
+        if scorer.spec.get("handle"):
+            period["yes"] = sum(days[d].get("yes", 0) for d in mine)
         if not forecasts:
             period |= _drift(baseline, [days[d] for d in mine], period["rows"], min_rows, warn, alert)
         if metric:
@@ -445,8 +512,30 @@ def live_use(
         out["columns"] = last["details"]
     for period in out["periods"]:
         period.pop("details", None)
+    if share := scorer.spec.get("handle"):
+        last = out["periods"][-1]
+        out["handled"] = {"from": last["from"], "yes": last["yes"], "rows": last["rows"], "planned": share}
+        out["handled"]["words"] = (
+            f"Called yes: {1000 * last['yes'] / last['rows']:.3g} of every 1,000 rows since {last['from']}; "
+            f"you planned {1000 * share:.3g}."
+        )
+    out["unit"] = _other_unit(scorer.fitted, answers)
     out["accuracy"] = _accuracy_verdict([p for p in out["periods"] if p.get("low") is not None])
     return out
+
+
+def _other_unit(fitted: dict, answers: pl.DataFrame) -> str | None:
+    """A question when the newest outcomes are ten times larger or smaller than those learned from."""
+    usual = fitted.get("usual")
+    if fitted["spec"]["task"] != "regression" or not usual:
+        return None
+    known = answers.filter(pl.col("real").is_not_null()).sort("t").tail(MIN_KNOWN)["real"]
+    middle = float(known.cast(pl.Float64).abs().median() or 0)
+    if len(known) < MIN_KNOWN or not middle or usual / 10 < middle < usual * 10:
+        return None
+    return (
+        f"Half of the newest outcomes are under {middle:,.4g}. In training it was {usual:,.4g}. Another unit?"
+    )
 
 
 def _files(folder: Path, kind: str) -> list[Path]:
@@ -460,6 +549,8 @@ def _days(folder: Path) -> dict[str, dict]:
         total = days.setdefault(path.name[7:17], {"rows": 0, "missed": 0, "columns": {}, "answer": {}})
         total["rows"] += new["rows"]
         total["missed"] += new["missed"]
+        if "yes" in new:
+            total["yes"] = total.get("yes", 0) + new["yes"]
         for part in ("columns", "answer"):
             for name, counts in new[part].items():
                 _add_up(total[part], name, counts)
@@ -558,11 +649,15 @@ def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float 
         return out
     known = known[core.some_rows(known.height, SCORED_ROWS, 0)]
     real = known["real"].cast(pl.Float64).to_numpy()
+    weight = known["w"].fill_null(1.0).to_numpy() if "w" in known.columns and known["w"].count() else None
     if core.is_multiclass(spec):
         said = np.eye(len(spec["classes"]))[core.encode_target(known["a"], _by_label(spec)).astype(int)]
     else:
         said = known["a"].cast(pl.Float64).to_numpy()
-        out |= {"average_answer": float(said.mean()), "average_real": float(real.mean())}
+        out |= {
+            "average_answer": float(np.average(said, weights=weight)),
+            "average_real": float(np.average(real, weights=weight)),
+        }
 
     mine = {n: m for n, m in (spec.get("metrics") or {}).items() if n == metric}
     own = core.own_scores({**spec, "metrics": mine})
@@ -571,18 +666,20 @@ def _accuracy(scorer: Scorer, known: pl.DataFrame, metric: str, expected: float 
         if forecasts:
             gap, size = np.abs(said[use] - real[use]), float(np.abs(real[use]).sum())
             return float(gap.mean()) if metric == "mae" else float(gap.sum()) / size if size else None
-        return core.score_metrics(real[use], said[use], spec["task"], spec["threshold"], own=own).get(metric)
+        much = None if weight is None else weight[use]
+        return core.score_metrics(
+            real[use], said[use], spec["task"], spec["threshold"], own=own, weight=much
+        ).get(metric)
 
     out["score"] = score(np.arange(len(real)))
     if out["score"] is None or len(real) < MIN_KNOWN:
         return out
     # How far off the score can be by chance: leave out one block of rows after the other (jackknife).
-    block = np.random.default_rng(0).permutation(len(real)) % BLOCKS
-    left = [v for b in range(BLOCKS) if (v := score(np.flatnonzero(block != b))) is not None]
-    spread = 1.96 * float(
-        np.sqrt((len(left) - 1) / len(left) * np.sum((np.array(left) - np.mean(left)) ** 2))
-    )
-    out |= {"low": out["score"] - spread, "high": out["score"] + spread}
+    block = np.random.default_rng(0).permutation(len(real)) % core.BLOCKS
+    [found] = core.leave_out(lambda use: [score(use)], block)
+    if "low" not in found:
+        return out
+    out |= found
     if expected is not None:
         out["worse"] = bool(
             out["high"] < expected if core.higher_is_better(metric, spec) else out["low"] > expected

@@ -20,8 +20,12 @@ function fill(node, props, children) {
   return node;
 }
 
+/** Columns with values that were accepted as blanks, because they did not fit the type of the table before. A new type brings them back. */
+export const madeBlank = (info) => Object.entries(info.compared?.misfits ?? {}).map(([c, f]) => [info.renamed[c] ?? c, f]).filter(([c, f]) => (info.types[c] ?? f.type) === f.type).map(([c]) => c);
 /** Whether a column called this, such as customer_id, only tells rows apart, unlike an amount such as different_customer_id. `names_rows` in data.py asks the same. */
-export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) && !/^(number_of|different|average|total|median|spread)_/.test(column);
+const WORDS_IN_ID = /(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|rapid|hybrid|android|steroid|centroid|thyroid)$|^(aid|bid|did|hid|kid|lid|mid|rid|arid|avid|laid|maid|raid|said|skid|braid|plaid|rigid|vivid|lipid|timid|squid|orchid|pyramid|plasmid|sigmoid|opioid|asteroid|medicaid)$/;
+const inSmall = (column) => ((word) => Boolean(word) && !WORDS_IN_ID.test(word))(column.match(/(?:^|[^A-Za-z])([a-z]+id)$/)?.[1]);
+export const namesRows = (column) => (/(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) || inSmall(column)) && !/^(number_of|different|average|total|median|spread)_/.test(column);
 
 /** Columns that a fix made as dates. The other new columns do not say what they hold. */
 export const madeDates = (info) => info.steps.filter((s) => s.op === "derive" && /^\s*(with_time|read_date|from_unix)\(/.test(s.formula) && info.derived.includes(s.name)).map((s) => s.name);
@@ -118,7 +122,8 @@ export const get = async (path) => (await send("GET", path)).json();
 export const post = async (path, body = {}) => (await send("POST", path, body)).json();
 export const put = async (path, body) => (await send("PUT", path, body)).json();
 export const del = async (path) => (await send("DELETE", path)).json();
-export const blob = async (path) => (await send("GET", path)).blob();
+/** A file from the app. With `body` the file is made of what is sent. */
+export const blob = async (path, body) => (await send(body ? "POST" : "GET", path, body)).blob();
 export const url = encodeURIComponent;
 
 // ---- numbers and words
@@ -485,10 +490,10 @@ export function choice(legend, options, value, onchange) {
 let choices = 0;
 /**
  * The actions of a part that are seldom needed, behind one button "More". A head shows three buttons at most, and the
- * others stand in here (docs/design-system). Use buttons and links as for `section`.
+ * others stand in here. Use buttons and links as for `section`.
  */
 export function more(...items) {
-  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, "More", h("span", { class: "arrow", "aria-hidden": "true" }));
+  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, h("span", { class: "word" }, "More"), h("span", { class: "arrow", "aria-hidden": "true" }));
   const menu = h("div", { id, popover: "auto", class: "menu of-actions" }, items);
   const place = () => beneath(menu, opener);
   menu.addEventListener("toggle", (e) => {
@@ -587,6 +592,30 @@ export function select(options, value, onchange, more = {}) {
   }
   if (options.length > MANY) searchable(node);
   return node;
+}
+/**
+ * One column or more, in their order: a list for the first, and once that is chosen a list for the next one below it.
+ * options: names. start: the names chosen at first. More:
+ *   none: the first line of the first list, when nothing is chosen; then: the label of every list after the first;
+ *   words: how the first list calls a column; hint: a line below the first list.
+ * Returns {node, chosen}. `node` sends "change", as every field does.
+ */
+export function chain(label, options, start = [], { none = "Choose a column", then = "And", words = (c) => c, hint } = {}) {
+  let chosen = start.filter((c) => options.includes(c));
+  const node = h("div", { class: "form" });
+  const draw = (focus) => {
+    const open = chosen.length < options.length ? chosen.length + 1 : chosen.length;
+    const lists = Array.from({ length: open }, (_, i) => select([["", i ? "Nothing else" : none], ...options.filter((c) => c === chosen[i] || !chosen.includes(c)).map((c) => [c, i ? c : words(c)])], chosen[i] ?? "", (c) => {
+      const had = lists[i] === document.activeElement;
+      chosen = chosen.flatMap((old, at) => (at !== i ? [old] : c ? [c] : []));
+      if (c && i === chosen.length) chosen.push(c);
+      draw(had ? i : null);
+    }));
+    node.replaceChildren(...lists.map((list, i) => field(i ? then : label, list, i ? null : hint)));
+    if (focus != null) lists[focus]?.focus({ preventScroll: true });
+  };
+  draw();
+  return { node, get chosen() { return [...chosen]; } };
 }
 const MANY = 30;
 /** A list with hundreds of columns opens as a list with a search. Everything else about it stays a normal select. */
@@ -698,6 +727,22 @@ export function form(label, submit, ...body) {
       }
     },
   }, body, h("div", { class: "row go" }, go, stage), said);
+}
+
+/**
+ * What to do with values that do not fit the types of the table before, asked per column. `error` is the refusal, with
+ * examples. `read` gives the settings that the same import or query needs to go through.
+ */
+export function fitting(error) {
+  const columns = [...grouped(error.details, (d) => d.column).entries()], OWN = "Use the type of the new rows";
+  const choices = columns.map(([, [{ own }]]) => select([["own", `${OWN} (${typeWords(own)})`], ["blank", "Make them blank"]], "own"));
+  const all = select([["", "Choose for each column"], ["own", OWN], ["blank", "Make them blank"]], "", () => all.value && choices.forEach((one) => { one.value = all.value; }));
+  const some = (rows) => [...new Set(rows.map((r) => `"${r.value.trim().slice(0, 40)}"`))].slice(0, 3).join(", ");
+  return {
+    node: h("fieldset", { class: "form" }, h("legend", null, "Values that do not fit"), columns.length > 3 && field("All columns", all),
+      columns.map(([column, rows], i) => field(`${column}: ${plural(rows[0].count, "value")}`, choices[i], `Expected: ${typeWords(rows[0].type)}. Found, for example: ${some(rows)}.`))),
+    read: () => ({ own_types: columns.flatMap(([c], i) => (choices[i].value === "own" ? [c] : [])), accept_blanks: columns.flatMap(([c], i) => (choices[i].value === "blank" ? [c] : [])) }),
+  };
 }
 
 /** Mark the field that `said` is about, until something else is typed there. */
@@ -825,7 +870,14 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
     lines.set(row, all);
     return all;
   };
-  const draw = (list) => body.replaceChildren(...(listed = list).flatMap(made));
+  let wanted = null;
+  const sift = () => {
+    for (const [row, all] of lines) for (const line of all) line.hidden = Boolean(wanted) && !wanted(row);
+  };
+  const draw = (list) => {
+    body.replaceChildren(...(listed = list).flatMap(made));
+    sift();
+  };
   let first = rows;
   const heads = shown.map((c) => {
     if (sorting && c.sort !== false) {
@@ -856,11 +908,17 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
   sizes.observe(box);
   sizable(box, label ?? "the table", () => label ?? box.closest("section")?.querySelector("h2")?.textContent ?? "");
   box.addEventListener("scroll", () => beyond(box), { passive: true });
-  return Object.assign(box, { listed: () => listed, again: (row) => {
+  /** Show only the rows for which `test` holds. */
+  const only = (test) => {
+    wanted = test;
+    sift();
+  };
+  return Object.assign(box, { listed: () => listed, only, again: (row) => {
     const [line, ...extra] = lines.get(row) ?? [];
     if (!line) return;
     for (const old of extra) old.remove();
     line.replaceWith(...made(row));
+    sift();
   } });
 }
 const plain = (v) => (v == null ? "" : String(v));
@@ -890,12 +948,12 @@ export function save(content, name) {
 // ---- background jobs
 
 /** Jobs that a page starts by itself. */
-export const QUIET = new Set(["profile", "suggest_cleaning"]);
+export const QUIET = new Set(["profile", "suggest_cleaning", "related_rows", "overview"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 /** Whether a job tries several settings, so that it can end early with the best so far. */
 const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.model === "auto");
 /** Jobs that are still going, by id. The top bar draws them; `changed` and `words`, the name of a kind of job, are set by app.js. */
-export const jobs = { going: new Map(), changed: () => {}, words: (kind) => kind };
+export const jobs = { going: new Map(), changed: () => {}, again: () => null, words: (kind) => kind };
 /** One job runs at a time. The title of the one that `job` waits for, which may have been started in another tab. */
 async function ahead(project, job) {
   const before = Date.parse(job.created), here = [...jobs.going.values()].find((j) => j.queued < before);
@@ -944,8 +1002,11 @@ export async function follow(project, job, title, say = () => {}) {
     jobs.changed();
   }
   if (state.state === "succeeded") return { result: state.result };
-  if (state.state === "cancelled") return {};
-  throw new ApiError({ title: state.error?.message ?? "The job stopped before it was done.", code: state.error?.code, details: state.error?.details });
+  if (state.state === "cancelled") {
+    if (state.kept) toast(`Cancelled: ${title}. ${state.kept.said}`, false, jobs.again(project, state));
+    return {};
+  }
+  throw new ApiError({ title: [state.error?.message ?? "The job stopped before it was done.", state.kept?.said].filter(Boolean).join(" "), code: state.error?.code, details: state.error?.details });
 }
 /** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. */
 export async function upload(project, file, say) {
@@ -966,6 +1027,6 @@ export async function upload(project, file, say) {
 }
 export async function start(project, kind, params, title, say) { // the job keeps its title, for when the page is loaded again
   // Measuring and looking for problems only fill in what can be read, so they make way for work the person asked for.
-  if (!QUIET.has(kind)) for (const j of jobs.going.values()) if (j.quiet) j.cancel().catch(() => {});
+  if (!QUIET.has(kind)) for (const j of jobs.going.values()) if (j.quiet && j.kind !== "overview") j.cancel().catch(() => {});
   return asking(project, async () => follow(project, await post(`projects/${url(project)}/jobs`, { kind, params, title }), title, say));
 }

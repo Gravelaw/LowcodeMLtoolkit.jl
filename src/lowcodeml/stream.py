@@ -16,7 +16,7 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 
 from . import portable as core
 from .portable import PipelineError
@@ -51,27 +51,42 @@ class FileSource:
         self.name = self.path.name
         self.position = 0
         self.unfinished = 0  # bytes of a last line without its line end
-        self._first = self._fingerprint()
+        self._first, self._file = self._fingerprint()
         if self.checkpoint.is_file():
             saved = read_json(self.checkpoint)
             if saved["first_line"] and saved["first_line"] != self._first:
-                raise PipelineError(
-                    f"{self.name} was replaced since the last run. Delete the checkpoint to restart."
-                )
+                raise self._replaced("since the last run")
             self.position = saved["position"]
 
-    def _fingerprint(self) -> str:
+    def _replaced(self, when: str) -> PipelineError:
+        return PipelineError(f"{self.name} was replaced {when}. Delete the checkpoint to restart.")
+
+    def _fingerprint(self) -> tuple[str, tuple[int, int]]:
         if not self.path.is_file():
             raise PipelineError(f"File not found: {self.path}", "not_found")
         with open(self.path, "rb") as handle:
-            line = handle.readline(1 << 20)
-        return core.hashlib.sha256(line).hexdigest() if line.endswith(b"\n") else ""
+            return self._look(handle)
+
+    @staticmethod
+    def _look(handle: BinaryIO) -> tuple[str, tuple[int, int]]:
+        """What tells a file from another one that later has its name: its first line, and its number on the drive."""
+        line, facts = handle.readline(1 << 20), os.fstat(handle.fileno())
+        return (core.hashlib.sha256(line).hexdigest() if line.endswith(b"\n") else ""), (
+            facts.st_dev,
+            facts.st_ino,
+        )
 
     def poll(self, max_rows: int, max_wait: float) -> list[Record]:
         deadline, records = time.monotonic() + max_wait, []
-        if self.path.stat().st_size < self.position:
-            raise PipelineError(f"{self.name} became shorter. Scoring stopped so that no row is missed.")
+        if not self.path.is_file():
+            raise PipelineError(f"{self.name} was moved or deleted while it was read. Scoring stopped.")
         with open(self.path, "rb") as handle:
+            first, file = self._look(handle)
+            if file != self._file or (self._first and first != self._first):
+                raise self._replaced("while it was read, so scoring stopped before the first new row")
+            self._first = first
+            if os.fstat(handle.fileno()).st_size < self.position:
+                raise PipelineError(f"{self.name} became shorter. Scoring stopped so that no row is missed.")
             handle.seek(self.position)
             while len(records) < max_rows:
                 start = handle.tell()
@@ -89,7 +104,7 @@ class FileSource:
         return records
 
     def commit(self, position: int) -> None:
-        self._first = self._first or self._fingerprint()
+        self._first = self._first or self._fingerprint()[0]
         write_json(self.checkpoint, {"position": position, "first_line": self._first})
 
 
@@ -98,13 +113,18 @@ class StdinSource:
 
     name = "stdin"
 
-    def __init__(self) -> None:
+    def __init__(self, stop: threading.Event | None = None) -> None:
         self.ended, self._count = False, 0
+        self._stop = stop or threading.Event()
         self._lines: queue.Queue[bytes] = queue.Queue(maxsize=10_000)
         self._reader: threading.Thread | None = None
 
     def _read(self) -> None:
-        for line in iter(sys.stdin.buffer.readline, b""):
+        try:  # a reader of its own: Python waits at its end for a thread that holds the shared one
+            source = open(sys.stdin.fileno(), "rb", closefd=False)  # noqa: SIM115
+        except (AttributeError, OSError):
+            source = sys.stdin.buffer
+        for line in iter(source.readline, b""):
             self._lines.put(line)
         self._lines.put(b"")
 
@@ -116,7 +136,7 @@ class StdinSource:
             self._reader = threading.Thread(target=self._read, daemon=True)
             self._reader.start()
         records: list[Record] = []
-        while len(records) < max_rows:
+        while len(records) < max_rows and not self._stop.is_set():
             try:
                 line = self._lines.get(timeout=0.02 if records else 0.5)
             except queue.Empty:
@@ -171,11 +191,12 @@ def score_batch(
     batch: list[Record],
     unseen: Counter | None = None,
     recorder: Recorder | None = None,
+    from_rows: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """Predictions for the good records, and rejected records with the reason and the original bytes.
 
     `unseen` adds up the values that were never seen in training, by column. A `recorder`
-    counts the answered rows as live use of the model."""
+    counts the answered rows as live use of the model. `from_rows` fills blanks from the other rows of the batch."""
     good: list[tuple[Record, dict]] = []
     rejected: list[dict] = []
 
@@ -198,7 +219,7 @@ def score_batch(
         new: Counter = Counter()
         keys = [f"{source}:{record.offset}" for record, _ in part]
         seen = recorder and (lambda frame, result: recorder.add(frame, result, keys))
-        rows, _ = scorer.records([row for _, row in part], unseen_total=new, seen=seen)
+        rows, _ = scorer.records([row for _, row in part], unseen_total=new, seen=seen, from_rows=from_rows)
         if unseen is not None:
             unseen.update(new)
         named = [{"prediction_id": k} for k in keys] if recorder and recorder.needs_keys else [{}] * len(part)
@@ -239,11 +260,13 @@ def run_stream(
     stop: threading.Event | None = None,
     recorder: Recorder | None = None,
     follower: Follower | None = None,
+    from_rows: bool = False,
 ) -> dict:
     """Write results first, then save the position. The order is what makes the guarantee true.
 
     `unfinished_bytes` counts a last line without a line end. It is not scored, as it may still be growing.
     With a `follower`, each batch is answered by the version that is in production then, and counted as its use.
+    `from_rows` fills blanks from the other rows of a batch, so an answer then depends on where a batch ends.
     """
     if scorer.forecasts:
         raise PipelineError(
@@ -261,7 +284,7 @@ def run_stream(
         if follower:
             follower.look()
             scorer, recorder = follower.now.scorer, follower.now.recorder
-        good, bad = score_batch(scorer, source.name, batch, unseen, recorder)
+        good, bad = score_batch(scorer, source.name, batch, unseen, recorder, from_rows)
         out.write(good)
         rejects.write(bad)
         source.commit(batch[-1].next)
@@ -275,6 +298,8 @@ def run_stream(
             )
     return {
         **totals,
-        "unseen_values": dict(unseen),  # labels the model never saw in training, by column
+        "unseen_values": dict(
+            unseen
+        ),  # labels and blanks the model never met, by column, and answers out of reach
         "unfinished_bytes": getattr(source, "unfinished", 0),
     }

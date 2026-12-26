@@ -3,12 +3,14 @@ import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, fiel
 import { brief } from "./columns.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
 import { liveSection } from "./pages-live.js";
+import { tryParts } from "./pages-try.js";
 import { metricName, person, remember } from "./pages-model.js";
 
 export async function deployPage(app) {
   const { models } = app.view, runs = [...app.view.runs, ...app.view.patterns].sort((a, b) => a.id.localeCompare(b.id)), page = { title: "Deploy", about: "Use a model on new rows, and keep an eye on how it does." };
   const versions = models.flatMap((m) => [...(m.production ? [[m.name, `${m.name}, in production (${m.production})`]] : []), ...m.versions.map((v) => [`${m.name}@${v.version}`, `${m.name}, version ${v.version}`])]);
-  const options = [...versions, ...runs.toReversed().map((r) => [`run:${r.id}`, `Run ${r.id}, ${r.label} (not registered)`])];
+  const inSight = runs.filter((r) => !r.about.hidden || app.query.model === `run:${r.id}`);
+  const options = [...versions, ...inSight.toReversed().map((r) => [`run:${r.id}`, `Run ${r.id}, ${r.label} (not registered)`])];
   if (!options.length) return { ...page, body: empty("No model to use yet", h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), ", or find groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ", first. Then it can answer for new rows here, on a schedule, as a service or in a stream.")) };
   const model = options.some(([k]) => k === app.query.model) ? app.query.model : options[0][0];
   const ahead = taskOf(app, model) === "forecasting";
@@ -21,35 +23,95 @@ export async function deployPage(app) {
 
 // ---- left: predict or check
 
+const BY_HAND = "by/hand"; // no table can have this name
+
 function useForm(app, options, model, result, ahead) {
   const { tables } = app.view, names = Object.keys(tables), isRun = model.startsWith("run:"), { run, inputs } = sourceOf(app, model), learned = run?.table ?? app.view.split?.table;
-  const lacks = (n) => inputs.filter((c) => !(c in tables[n].types)), fits = names.filter((n) => !lacks(n).length);
+  // A model keeps the names it learned. Those of the file count, and all that the table gave its columns since.
+  const named = (n) => new Set([...Object.keys(tables[n].original.types), ...Object.keys(tables[n].types), ...tables[n].steps.flatMap((s) => (s.op === "rename" ? Object.values(s.names) : []))]);
+  const lacks = (n) => ((has) => inputs.filter((c) => !has.has(c)))(named(n)), fits = names.filter((n) => !lacks(n).length);
   // Rows that the model has not learned from come first. A table that lacks its columns can be chosen, to see which.
   const first = (ahead && fits.includes(learned) ? learned : null) ?? fits.findLast((n) => n !== learned) ?? "", about = (n) => (lacks(n).length ? `${n} (misses ${plural(lacks(n).length, "column")})` : n === learned && !ahead ? `${n} (it learned from this one)` : n);
-  const rows = select([...(first ? [] : [["", fits.length || !names.length ? "Choose a table" : "No table has its columns"]]), ...names.map((n) => [n, about(n)])], first);
+  const rows = select([...(first ? [] : [["", fits.length || !names.length ? "Choose a table" : "No table has its columns"]]), ...names.map((n) => [n, about(n)]), ...(ahead ? [] : [[BY_HAND, "Type a row by hand"]])], first);
   rows.required = true;
   const misses = h("div", { role: "status" });
   /** Name the columns that the chosen table lacks, with those that may be the same ones. Nothing can be worked out until then. */
   const fit = async () => {
-    const chosen = rows.value, gone = chosen ? lacks(chosen) : [], off = holder.querySelector(".go > .main");
+    if (rows.value === BY_HAND) return misses.replaceChildren();
+    const chosen = rows.value, gone = chosen && !rows.same ? lacks(chosen) : [], off = holder.querySelector(".go > .main");
     if (off) off.disabled = gone.length > 0;
+    if (rows.same) return;
     misses.replaceChildren();
     if (!gone.length) return;
-    const { similar } = await app.act("missing_columns", { table: chosen, inputs });
+    const { missing, similar, same, said } = await app.act("missing_columns", { table: chosen, ...(isRun ? { run: model.slice(4) } : { model }) });
     if (rows.value !== chosen) return;
-    misses.replaceChildren(notice("warn", `${chosen} lacks ${brief(gone)}, which the model needs. ${similar.length ? `Similar in this table: ${brief(similar)}. If it is the same column, rename it in your file and add the file again.` : `Add a file that has ${gone.length > 1 ? "them" : "it"}.`}`));
+    if (!missing.length) { // answered before, for files with these columns
+      if (off) off.disabled = false;
+      return misses.replaceChildren(...Object.entries(said).map(([column, wanted]) => usedAs(column, wanted, async () => {
+        await app.act("forget_names", { table: chosen, model });
+        fit();
+      })));
+    }
+    if (same.length === missing.length) return misses.replaceChildren(sameColumns(chosen, same, rows, () => holder.querySelector(".go > .main")));
+    misses.replaceChildren(notice("warn", `${chosen} lacks ${brief(missing)}, which the model needs. ${similar.length ? `Similar in this table: ${brief(similar)}. If one of them is the same column, give it the name of the model on the page for cleaning.` : `Add a file that has ${missing.length > 1 ? "them" : "it"}.`}`));
   };
   const jobs = { predict: predictForm, drift: driftForm };
-  const holder = h("div");
+  const holder = h("div"), typing = h("div");
   const show = (job) => {
     holder.replaceChildren(jobs[job](app, model, rows, result, ahead));
     fit();
   };
-  rows.addEventListener("change", fit);
+  // A row that is typed has no file, so what is asked for a table goes out of sight.
+  let tried = null;
+  const byHand = () => {
+    const on = rows.value === BY_HAND;
+    if (on && !tried) {
+      const parts = tryParts(app, model.replace(/^run:/, ""));
+      tried = { fields: parts.fields, answer: section("What the model says", null, parts.answer) };
+    }
+    typing.replaceChildren(...(on ? [tried.fields] : []));
+    holder.hidden = work.hidden = on;
+    if (on) result.replaceChildren(tried.answer);
+    else if (tried?.answer.isConnected) result.replaceChildren();
+  };
+  rows.addEventListener("change", () => {
+    delete rows.same; // the answer was about another table
+    byHand();
+    fit();
+  });
   const job = (key, text, off) => tick(text, h("input", { type: "radio", name: "job", checked: key === "predict", disabled: off, onchange: () => show(key) }));
+  const work = h("fieldset", { "aria-label": "What to do" }, job("predict", ahead ? "Forecast" : "Predict"), job("drift", `${ahead ? "Check the accuracy on newer rows" : "Compare with the training rows"}${isRun ? " (register the run first)" : ahead ? "" : " (drift)"}`, isRun));
   show("predict");
   return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m }))), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : !first && ["Add the file with new rows on the ", h("a", { href: app.address("data") }, "Data page"), "."]), misses,
-    h("fieldset", { "aria-label": "What to do" }, job("predict", ahead ? "Forecast" : "Predict"), job("drift", `${ahead ? "Check the accuracy on newer rows" : "Compare with the training rows"}${isRun ? " (register the run first)" : ahead ? "" : " (drift)"}`, isRun)), holder];
+    work, typing, holder];
+}
+
+/** An answer that was given stays in sight, with the way back. */
+const usedAs = (column, wanted, back) => h("p", null, `${column} is used as ${wanted}. `, button("Change", back, "text", { "aria-label": `Change what ${column} is used as` }));
+
+/** Columns that may be those of the model under another name. Nothing is matched before somebody says so. */
+function sameColumns(chosen, same, rows, main) {
+  const box = h("div", { class: "form" }), left = new Set(same), yes = {};
+  const draw = () => box.replaceChildren(...same.map((s) => (left.has(s)
+    ? notice("warn", `The model needs ${s.column}. ${chosen} has ${s.candidate}${s.similar_values ? ", with similar values" : s.similar_values === false ? ", but its values look different" : ""}. Is it the same column?`, button(`Yes, use it as ${s.column}`, () => {
+      left.delete(s);
+      yes[s.candidate] = s.column;
+      if (!left.size) {
+        rows.same = yes;
+        main().disabled = false;
+      }
+      draw();
+      (box.querySelector("button") ?? main()).focus();
+    }))
+    : usedAs(s.candidate, s.column, () => {
+      left.add(s);
+      delete yes[s.candidate];
+      delete rows.same;
+      main().disabled = true;
+      draw();
+    }))));
+  draw();
+  return box;
 }
 
 const runOf = (app, id) => [...app.view.runs, ...app.view.patterns].find((r) => r.id === id);
@@ -80,7 +142,7 @@ function predictForm(app, model, rows, result, ahead) {
   return form(ahead ? "Forecast" : "Predict", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
-    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
+    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}), ...(rows.same ? { rename: rows.same } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
     if (!r) return;
     if (live && live.checked) app.liveChanged?.();
     const name = r.path.split(/[\\/]/).at(-1), chart = ahead ? await futureChart(app, source, rows.value) : null;
@@ -96,7 +158,7 @@ function driftForm(app, model, rows, result, ahead) {
   const minimum = input(1000, { type: "number", min: 50 });
   return form(ahead ? "Check" : "Compare", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
-    const r = await app.run("drift", { model, source: rows.value, min_rows: Number(minimum.value) }, "Compare with the training rows", { say });
+    const r = await app.run("drift", { model, source: rows.value, min_rows: Number(minimum.value), ...(rows.same ? { rename: rows.same } : {}) }, "Compare with the training rows", { say });
     if (!r) return;
     if (r.status === "too few rows") return result.replaceChildren(notice("warn", r.message));
     if (r.kind === "forecast") return result.replaceChildren(accuracyResult(app, r, model, rows.value));
@@ -104,7 +166,7 @@ function driftForm(app, model, rows, result, ahead) {
     const tone = { warning: "warn", alert: "bad" };
     const columns = [{ key: "column", label: "Column" }, { key: "status", label: "Result", render: (c) => h("span", { class: tone[c.status] }, c.status) }, { key: "psi", label: "Shift", num: true, sort: true, render: (c) => (c.psi == null ? "–" : c.psi.toFixed(3)) }, { key: "missing_before", label: "Missing then", num: true, render: (c) => pct(c.missing_before) }, { key: "missing_now", label: "Missing now", num: true, sort: true, render: (c) => pct(c.missing_now) }, { key: "news", label: "New values", wrap: true, render: (c) => c.news }];
     const lines = all.map((c) => ({ ...c, news: c.new_values?.join(", ") ?? c.note ?? "" })), scope = `${plural(r.rows, "row")} compared with ${num(r.training_rows)} training rows`;
-    result.replaceChildren(section(title, button("Add to report", () => app.keep({ title, table: rows.value, text: said, scope, columns, rows: lines })), h("p", { class: "lead" }, said),
+    result.replaceChildren(section(title, button("Add to report", () => app.keep({ from: r, title, table: rows.value, text: said, scope, columns, rows: lines })), h("p", { class: "lead" }, said),
       h("p", null, `${scope}. Drift is not accuracy: when outcomes are known, score them too.`), table(columns, lines),
       h("p", null, h("small", null, `Shift is the population stability index: a warning from ${r.limits.warning}, an alert from ${r.limits.alert}.`))));
     return undefined;
@@ -113,13 +175,16 @@ function driftForm(app, model, rows, result, ahead) {
 
 // ---- right: versions
 
+/** What is written about the run of a version now. The version itself holds what was written when it was registered. */
+const noteOf = (app, id) => runOf(app, id)?.about.note && h("small", { class: "differs" }, runOf(app, id).about.note);
+
 function versionTable(app, m) {
   const score = (scores, v) => (scores ? `${metricName(v.metric)} ${num(scores[v.metric])}` : "not done");
   const last = m.live_since, waived = last?.waived ?? [];
   return section(`Versions of ${m.name}`, m.back_to ? button("Roll back…", () => rollBack(app, m)) : null, table([
     { key: "version", label: "Version", render: (v) => (v.production ? h("b", null, `${v.version}, in production`) : String(v.version)) },
     { key: "do", label: "", render: (v) => (v.production ? "" : button("Promote…", () => promote(app, m, v.version), "text", { "aria-label": `Promote ${m.name} version ${v.version}` })) },
-    { key: "label", label: "Model", wrap: true }, { key: "run", label: "Run", render: (v) => h("a", { href: app.runAddress(app.view.patterns.find((r) => r.id === v.run) ?? { id: v.run }) }, v.run) },
+    { key: "label", label: "Model", wrap: true, render: (v) => [v.label, noteOf(app, v.run)] }, { key: "run", label: "Run", render: (v) => h("a", { href: app.runAddress(app.view.patterns.find((r) => r.id === v.run) ?? { id: v.run }) }, v.run) },
     { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => (["clustering", "anomaly"].includes(v.task) ? "no target" : score(v.test, v)) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
   ], m.versions.toReversed()),
   h("p", null, last ? `Version ${last.version} ${last.event === "model rolled back" ? "was put back" : "went live"} on ${when(last.time)} by ${last.by}: “${last.reason.replace(/\.$/, "")}”.` : "No version is in production yet.",

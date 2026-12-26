@@ -6,17 +6,18 @@ import time
 
 import anyio
 import pytest
-from conftest import people
+from conftest import PATIENCE, people
 from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import mcp_server
+from lowcodeml import mcp_server, report, report_page
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
 from lowcodeml.jobs import JobRunner, get_job
 from lowcodeml.mcp_server import LARGEST, Server, answer, brief, prune
+from lowcodeml.project import Store
 
 pytestmark = pytest.mark.anyio
 
@@ -31,7 +32,7 @@ def home(tmp_path):
     """A workspace, a second folder that may be read, and a file outside both."""
     (tmp_path / "work").mkdir()
     (tmp_path / "shared").mkdir()
-    people().write_csv(tmp_path / "shared" / "people.csv")
+    people(2000).write_csv(tmp_path / "shared" / "people.csv")
     people(50, seed=1).write_csv(tmp_path / "secret.csv")
     return tmp_path
 
@@ -80,6 +81,35 @@ async def load(call: Assistant) -> None:
     await call("set_columns", project="demo", table="people", roles=roles)
 
 
+async def test_an_assistant_cannot_vouch_for_a_column(home):
+    """Whether a column is known before the outcome, and whether values may be given up, is for the user to say."""
+    at = {"project": "demo", "table": "people"}
+    vouch, give_up = {"known_before": ["age"]}, {"types": {"city": "number"}, "accept_blanks": True}
+    app = server(home)
+    client, asked = connect(app.mcp, NO)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        assert "said no" in await call.refused("set_columns", **at, **vouch)
+        assert "Is 'age' always known before 'left' is?" in asked[-1]
+        before = (await call("set_columns", **at))["types"]["city"]
+        assert "said no" in await call.refused("set_columns", **at, **give_up)
+        assert "values of 'city' into blanks" in asked[-1]
+        assert (await call("set_columns", **at))["types"]["city"] == before
+    store = app.store("demo")
+    assert "known_before" not in store.table_entry("people")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        said = await Assistant(client, asked).refused("set_columns", **at, **vouch)
+        assert "ithax-ml roles people --known-before age" in said
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        await Assistant(client, asked)("set_columns", **at, **vouch)
+    assert store.table_entry("people")["known_before"]["columns"] == ["age"]
+    log = [json.loads(line) for line in (store.path / "audit.jsonl").read_text().splitlines()]
+    assert log[-1]["by"] == "Ada (asked by an assistant)"
+
+
 async def test_from_a_file_to_a_live_model_over_stdio(home):
     """The real program, started the way an app starts it."""
     args = ["-P", "-m", "lowcodeml.cli", "mcp", str(home / "work"), "--root", str(home / "shared")]
@@ -98,7 +128,7 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         kept = await call("set_preparation", project="demo", table="people", prep={"outliers": "iqr"})
         assert kept["prep"] == {"outliers": "iqr"}
         split = await call("split_data", project="demo", table="people")
-        assert split["rows"]["test"] == 80
+        assert split["rows"]["test"] == 400
         first = await call("train_model", project="demo", model="logistic")
         assert first["summary"]["roc_auc"]["mean"] > 0.6
         assert first["settings"]["prep"]["outliers"] == "iqr"
@@ -137,16 +167,16 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         scored = await call(
             "score_table", project="demo", table="people", out="p.csv", model="churn@production"
         )
-        assert scored["rows"] == 400
+        assert scored["rows"] == 2000
         assert (home / "work" / "demo" / "exports" / "p.csv").is_file()
         again = {"project": "demo", "table": "people", "out": "p.csv", "run": first["id"]}
         assert "already exists" in await call.refused("score_table", **again)
         drift = await call("check_drift", project="demo", model="churn@1", table="people")
-        assert drift["rows"] == 400
+        assert drift["rows"] == 2000
         await call("score_table", project="demo", table="people", out="live.csv", model="churn@1", live=True)
         added = await call("add_outcomes", project="demo", model="churn@1", table="people")
-        assert added["added"] == 400
-        assert (await call("model_in_use", project="demo", model="churn@1"))["accuracy"]["known"] == 400
+        assert added["added"] == 2000
+        assert (await call("model_in_use", project="demo", model="churn@1"))["accuracy"]["known"] == 2000
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 3
@@ -206,6 +236,7 @@ async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
     p = lc.create(home / "work" / "demo", task="classification")
     p.add(home / "shared" / "people.csv", "people")
     p.roles("people", left="target", id="id")
+    p.independent("people", ["day"])
     p.split("people")
     run = p.train("logistic")["id"]
     p.register(run, "churn")
@@ -305,7 +336,7 @@ async def test_questions_and_the_report(home):
         await load(call)
         at = {"project": "demo", "table": "people"}
         found = await call("query", project="demo", sql="SELECT city, count(*) AS n FROM people GROUP BY ALL")
-        assert sum(row[1] for row in found["rows"]) == 400
+        assert sum(row[1] for row in found["rows"]) == 2000
         months = await call("month_filters", **at)
         change = {
             "value": "income",
@@ -316,6 +347,11 @@ async def test_questions_and_the_report(home):
         test = {"value": "income", "group": "left"}
         said = (await call("compare_groups", **at, **test))["sentence"]
         assert (await call("relate_columns", **at, first="age", second="income"))["estimate"]
+        table = await call("describe_groups", **at, columns=["income", "city"], group="left")
+        # These people were seen once, so the tool says what it needs instead of an answer.
+        seen = {"outcome": "income", "patient": "id", "arm": "left", "visit": "city"}
+        assert await call.refused("compare_visits", **at, **seen)
+        assert "parts" not in table and table["rows"][0]["name"] == "income, median (quartiles)"
         assert (await call("relate_columns", **at, first="city", second="left", method="pearson"))["p"]
         assert (await call("regression", **at, outcome="income", factors=["age"]))["terms"]
         against = await call(
@@ -330,6 +366,13 @@ async def test_questions_and_the_report(home):
         assert [c["name"] for c in (await call("saved_charts", project=at["project"]))["charts"]] == [
             "Incomes"
         ]
+        await call("add_to_dashboard", **at, name="Overview", settings=drawn["settings"])
+        number = {"kind": "number", "across": "day:month"}
+        assert (await call("add_to_dashboard", **at, name="Overview", settings=number))["charts"] == 2
+        only = [{"column": "city", "values": ["Rome"]}]
+        board = await call("read_dashboard", project=at["project"], name="Overview", filters=only)
+        assert [n["name"] for n in board["charts"][0]["numbers"]] == ["Rome"]
+        assert board["charts"][1]["sentence"].startswith("Rows in ")
         averages = await call("averages", **at, value="income", by="city")
         assert averages["groups"][0]["low"] < averages["groups"][0]["mean"]
         spread = await call("value_spread", **at, column="income", by="city", kind="boxes")
@@ -346,19 +389,147 @@ async def test_questions_and_the_report(home):
         assert odd["result"]["top"][0]["reasons"]
         assert await call("get_run", project="demo", run=odd["id"]) == odd
 
-        report = {"project": "demo", "title": "Income", "comment": "People who left earn more."}
+        report = {"project": "demo", "title": "Income rises 900%", "comment": "People who left earn more."}
         arguments = {"table": "people", **test}
         await call("add_to_report", **report, tool="compare_groups", arguments=arguments)
         await call("add_to_report", **report, tool="summarize", arguments={"table": "people", "by": ["city"]})
         await call("add_to_report", **report, tool="query", arguments={"sql": "SELECT 1 AS one"})
         both = {"table": "people", "first": "city", "second": "left"}
         assert (await call("add_to_report", **report, tool="relate_columns", arguments=both))["count"] == 4
+        first = {"table": "people", "group": "left"}
+        assert (await call("add_to_report", **report, tool="describe_groups", arguments=first))["count"] == 5
         for wrong in ({"tabel": "people"}, {**both, "x": 1}, {**both, "project": "demo"}):
             await call.refused("add_to_report", **report, tool="relate_columns", arguments=wrong)
     kept = json.loads((home / "work" / "demo" / "findings.json").read_text(encoding="utf-8"))
     assert kept[0]["text"] == said
-    assert kept[0]["comment"].endswith("(Comment by an assistant.)")
+    # An invented title must not stand as a heading: the program writes that from the question.
+    assert [f["title"] for f in kept] == [
+        "income by left in people",
+        "Rows by city in people",
+        "SQL on no table",
+        "city and left in people",
+        "Overview of people by left",
+    ]
+    own = (
+        "“Income rises 900%” (Title by an assistant.)\nPeople who left earn more. (Comment by an assistant.)"
+    )
+    assert kept[0]["comment"] == own
     assert [c["num"] for c in kept[1]["columns"]] == [False, True]
+
+
+async def test_similar_spellings_are_only_proposed(home):
+    (home / "shared" / "c.csv").write_text("city\n" + "Trondheim\n" * 20 + "Trondhiem\n")
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "c.csv", "c")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        found = await Assistant(client, asked)("similar_spellings", project="demo", table="c", column="city")
+    assert found["groups"][0]["replace"] == {"Trondhiem": "Trondheim"}
+    assert not asked and not p.store.table_entry("c")["steps"]
+
+
+async def test_rules_are_tried_saved_and_checked_on_a_file(home):
+    (home / "shared" / "s.csv").write_text("start,end\n1,2\n5,4\n3,\n")
+    lc.create(home / "work" / "demo").add(home / "shared" / "s.csv", "s")
+    client, asked = connect(server(home).mcp)
+    rules = [{"formula": "end >= start", "level": "stop"}]
+    async with client:
+        call = Assistant(client, asked)
+        tried = await call("check_rules", project="demo", table="s", rules=rules)
+        assert (tried["rules"][0]["rows"], tried["status"]) == (1, "fail")
+        assert (await call("check_rules", project="demo", table="s"))["rules"] == []
+        await call("set_table_rules", project="demo", table="s", rules=rules)
+        assert (await call("describe_project", project="demo"))["tables"]["s"]["rules"] == rules
+        contract = (await call("draft_contract", project="demo", table="s"))["contract"]
+        where = {"folder": "shared", "file": "s.csv"}
+        found = await call("check_file", project="demo", contract=contract, **where)
+        assert found["status"] == "fail" and found["checks"][-1]["rows"] == [2]
+
+
+async def test_columns_get_new_names(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        names = {"left": "gone", "income": "pay"}
+        seen = await call("rename_columns", project="demo", table="people", names=names, save=False)
+        assert seen["names"] == names and "left keeps its use, target" in seen["follows"]
+        assert (await call("describe_project", project="demo"))["tables"]["people"]["roles"][
+            "left"
+        ] == "target"
+        await call("rename_columns", project="demo", table="people", names=names)
+        assert (await call("describe_project", project="demo"))["tables"]["people"]["roles"][
+            "gone"
+        ] == "target"
+
+
+async def test_a_formula_is_tried(home):
+    (home / "shared" / "s.csv").write_text("born,seen\n2004-02-29,2022-03-01\n")
+    lc.create(home / "work" / "demo").add(home / "shared" / "s.csv", "s")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        found = await call("check_formula", project="demo", table="s", formula="years_between(born, seen)")
+        assert found["examples"][0]["result"] == 18
+        listed = await call("check_formula", project="demo", table="s")
+        assert listed["functions"]["years_between"]["example"] == "years_between(born, seen)"
+
+
+async def test_columns_become_rows(home):
+    (home / "shared" / "study.csv").write_text("id,pain_1,pain_2\n1,3,4\n2,,5\n")
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "study.csv", "study")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        found = await call("try_reshape", project="demo", shape={"table": "study"})
+        assert [f["name"] for f in found["found"]] == ["pain"]
+        shape = {"table": "study", "families": ["pain"], "counter": "visit"}
+        found = await call("try_reshape", project="demo", shape=shape)
+        assert found["after"]["rows"][2] == [2, 1, None]
+        await call("save_reshape", project="demo", shape=found["recipe"], table="long")
+    assert p.frame("long").height == 4
+
+
+async def test_the_words_of_an_assistant_are_marked_in_the_report(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        ask = {"tool": "summarize", "arguments": {"table": "people", "by": ["city"]}}
+        await call("add_to_report", project="demo", title="", **ask)
+        await call("save_report", project="demo", title="Income up 900%", summary="All is well")
+        store = Store(home / "work" / "demo")
+        page = report_page.write_page(store)
+        assert "Title by an assistant." in page and "All is well (Summary by an assistant.)" in page
+        # A person writes another summary: no mark any more, and no assistant takes it away without a yes.
+        report.save_words(store, summary="Mine")
+        assert "Summary by an assistant" not in report_page.write_page(store)
+    client, asked = connect(server(home).mcp, NO)
+    async with client:
+        await Assistant(client, asked).refused("save_report", project="demo", summary="Theirs", replace=True)
+        assert "Replace the summary “Mine” with “Theirs”?" in asked[-1]
+        assert report.words(store)["summary"] == "Mine"
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        await Assistant(client, asked)("save_report", project="demo", summary="Theirs", replace=True)
+        assert report.words(store)["by_assistant"] == ["summary", "title"]
+
+
+def test_every_kind_of_result_gets_a_title_from_its_question():
+    asked = {
+        "table": "t",
+        "value": "pay",
+        "group": "city",
+        "by": ["city"],
+        "first": "a",
+        "second": "b",
+        "runs": [1, 2],
+    }
+    asked |= {"outcome": "pay", "factors": ["a", "b"], "time": "days", "event": "left", "segments": ["city"]}
+    titles = {tool: report.title_of(tool, asked, {"run": "0001"}) for tool in report.REPORTED}
+    assert titles["survival_factors"] == "Time until left, explained by a and b in t"
+    assert titles["compare_runs"] == "Scores of the runs 1 and 2" and all(titles.values())
 
 
 async def test_tables_are_combined_without_sql(home):
@@ -478,16 +649,17 @@ async def test_slow_work_is_handed_over_and_can_be_stopped(home, split, monkeypa
         # A call that the user stops takes its work along.
         with anyio.move_on_after(2):
             await call("train_model", **slow)
-        await stopped(split.store, app.started[-1][1])
+        await reached(split.store, app.started[-1][1])
         monkeypatch.setattr(mcp_server, "WAIT", 0)
         last = await call("train_model", **slow)
-    await stopped(split.store, last["job"])  # and so does closing the app
+    await reached(split.store, last["job"])  # and so does closing the app
     assert len(split.runs()) == 1
 
 
-async def stopped(store, job: str) -> None:
-    deadline = time.monotonic() + 20
-    while get_job(store, job)["state"] != "cancelled":
+async def reached(store, job: str, state: str = "cancelled") -> None:
+    """Like `until`, but the server in the same process goes on working."""
+    deadline = time.monotonic() + PATIENCE
+    while get_job(store, job)["state"] != state:
         assert time.monotonic() < deadline, get_job(store, job)
         await anyio.sleep(0.05)
 
@@ -503,8 +675,7 @@ async def test_a_second_app_leaves_waiting_jobs_alone(split):
     second.cancel(split.store, waiting["id"])
     first.cancel(split.store, busy["id"])
     last = first.submit(split.store, "train", {"model": "logistic"})
-    while get_job(split.store, last["id"])["state"] != "succeeded":
-        await anyio.sleep(0.05)
+    await reached(split.store, last["id"], "succeeded")
     assert get_job(split.store, waiting["id"])["state"] == "cancelled"
     assert len(split.runs()) == 1
 
@@ -571,3 +742,19 @@ async def test_python_scores_do_not_run_without_a_yes(home, reply):
         said = await call.refused("add_metric", project="demo", name="Wrong", function="wrong")
         assert not ran.exists()
         assert reply is not None or "ithax-ml metric allow" in said
+
+
+async def test_rows_that_belong_together_are_answered_through_the_assistant(home):
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "people.csv", "people")
+    p.roles("people", left="target")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        split = await call("split_data", project="demo", table="people")
+        (question,) = split["related"]["questions"]
+        assert (question["column"], question["use"]) == ("day", "time")
+        await call("set_columns", project="demo", table="people", independent=["day"])
+        assert not (await call("split_data", project="demo", table="people"))["related"]["questions"]
+        await call("set_columns", project="demo", table="people", not_independent=["day"])
+        assert p.store.table_entry("people")["independent"] == []

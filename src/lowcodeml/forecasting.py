@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code, scores, tuning
+from . import kept, own_code, renames, scores, tuning
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -87,7 +87,7 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     settings |= {"horizon": horizon, "folds": int(folds), "test_size": horizon / periods if locked else 0}
     settings["last"] = pf.last_period(panel)
 
-    notes = pf.partial_period(df, settings)
+    notes = pf.partial_period(df, settings) + pf.blank_values(panel, settings)
     if season > 1 and history < 2 * season:
         notes.append(
             f"The first window has {history} periods before it, less than two seasons of {season}. Models cannot "
@@ -130,6 +130,11 @@ def history_plan(steps: list[dict], needed: set[str], types: dict[str, str]) -> 
     needed, everything = set(needed), False
     for step in reversed(steps):
         reads = core.step_columns(step)
+        if step["op"] == "rename":
+            if everything or set(step["names"].values()) & needed:
+                kept.append(step if everything else core.only_for(step, needed))
+            needed = core.back_through(step, needed)
+            continue
         if reads is None or (step["op"] == "dedupe" and not reads):  # may depend on any column
             needed |= set(types)
             everything = True
@@ -184,7 +189,7 @@ def train(
     spec = {
         "task": "forecasting",
         "target": target,
-        "target_type": split["types"].get(target, "number"),
+        "target_type": tables.types_after(split["steps"], split["types"]).get(target, "number"),
         "classes": None,
         "labels": None,
         "id": None,
@@ -211,6 +216,9 @@ def train(
 
     with PeakMemory() as memory:
         log, best, tests = [], None, {}
+        several = plan or len(trials) > 1
+        words = score_words(metric, spec)
+        keep = kept.Kept(store, getattr(progress, "trials", None), metric, words) if several else None
 
         def test(number: int, trial: dict, stage: str, share: Callable[[float], float]) -> float:
             """Test one setting on every window. Returns its loss."""
@@ -233,13 +241,18 @@ def train(
             loss, tests[number] = core.mean_loss(metric, summary, spec), tested["scores"]
             if best is None or loss < best["loss"]:
                 best = {"number": number, "spec": trial, "tested": tested, "summary": summary, "loss": loss}
+            if keep:
+                keep.add(entry, trial["model"], loss)
             return loss
 
         if plan:
             standards = {m: pf.check_forecaster(m, plan.fixed) for m in plan.models}
             search, problem = tuning.Search(plan, standards, {}, seed), None
             while found := search.round(enough):
-                for trial in found:
+                for place, trial in enumerate(found):
+                    if best and search.time_left() <= 0:
+                        search.cut(found[place:])
+                        break
                     params = pf.check_forecaster(trial.model, standards[trial.model] | trial.params)
                     kind = pf.FORECASTERS[trial.model]["label"].partition(" (")[0]
                     of = "" if plan.minutes else f" of {plan.trials}"
@@ -300,6 +313,8 @@ def train(
 
     baseline = core.summarize(base["scores"])
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
+    windows, count, steps = tested["predicted"].shape
+    notes += pf.far_values(panel, tested["predicted"].swapaxes(0, 1).reshape(count, windows * steps))
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
@@ -365,6 +380,8 @@ def train(
                 "notes": notes,
             },
         )
+    if keep:
+        keep.done()
     return trained(store, "model trained")
 
 
@@ -513,7 +530,9 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
     if len(series) > limit:
         chosen = np.sort(rng.choice(len(series), limit, replace=False))
         series, at = series[chosen], at[chosen]
-    x, names, level, unit = pf.past_features(work, settings, model["lags"], series, at)
+    x, names, level, unit = pf.past_features(
+        work, settings, model["lags"], series, at, model.get("calm", False)
+    )
     ahead = np.pad(y, ((0, 0), (0, horizon)), constant_values=np.nan)
     real = ahead[series[:, None], at[:, None] + np.arange(1, horizon + 1)]
     usual = pf.usual_change(y[:, : start + 1], settings["season"])[series][:, None]
@@ -582,7 +601,14 @@ def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = No
     }
 
 
-test_forecast.__test__ = False  # not a pytest test
+def test_simple(store: Store, split: dict, spec: dict, own: dict | None = None) -> dict[str, float]:
+    """What repeating the last season scores on the locked periods. `spec` is that of the simple guess."""
+    panel = _panel(store, split)
+    fitted = pf.fit_final(panel, spec, pf.backtest(panel, spec, own=own))
+    return test_forecast(store, split, fitted, own)["scores"]
+
+
+test_forecast.__test__ = test_simple.__test__ = False  # not pytest tests
 
 
 # ---- charts
@@ -675,7 +701,10 @@ def forecast_view(
     if not scorer.forecasts:
         raise PipelineError("This model does not forecast.", "usage")
     settings = scorer.spec["split"]
-    out, panel, notes = pf.forecast_rows(scorer.fitted, scorer.frame(tables.source_scan(store, source)))
+    lf = tables.source_scan(store, source).rename(
+        renames.for_model(store, source, core.read_inputs(scorer.spec))
+    )
+    out, panel, notes = pf.forecast_rows(scorer.fitted, scorer.frame(lf))
     if not panel["names"]:
         raise PipelineError("No series has recent values, so there is nothing to forecast.", "empty")
     place, names = _pick(panel["names"], panel["y"], series)
@@ -802,7 +831,8 @@ def time_pattern(
             _, _, left_out = scope["note"].partition("; ")
             note = f"{df.height:,} of {scope['total']:,} rows{' ' if where else ', '}{chosen}"
             scope |= {"total": df.height, "note": f"{note}; {left_out}" if left_out else note}
-    df = df.drop_nulls([time, value])
+    with_blanks = df.drop_nulls(time)
+    df = with_blanks.drop_nulls(value)
     codes = doubts(df.lazy(), [value])
     if not df.height:
         raise PipelineError("There are no rows with both a date and a value.", "empty")
@@ -823,10 +853,11 @@ def time_pattern(
             )
             period, longer = pf.period_settings(df[time], longer[0]), None
     settings = {**period, "time": time, "combine": combine, "gaps": gaps}
-    panel = pf.build_panel(df, settings, value)
+    panel = pf.build_panel(with_blanks, settings, value)
     raw = panel["y"][0]
     season = pf.EVERY[settings["every"]][0]
-    notes, n = notes + pf.partial_period(df, settings), len(raw)
+    notes += pf.partial_period(df, settings) + pf.blank_values(panel, settings)
+    n = len(raw)
     if n < 8:
         raise PipelineError(f"{n} {_periods_of(settings['every'])} are too few to see a pattern.", "too_few")
     known = ~np.isnan(raw)

@@ -29,7 +29,7 @@ function liveResult(app, model, r, redraw) {
   if (!r.periods.length) return h("p", null, "Nothing recorded yet. The commands below keep a record with ", h("code", null, "--watch"), ", and so does the tick on the left when you predict here. Then this shows how the rows and answers shift over time, and how right the model was once you add what really happened.");
   const forecast = r.task === "forecasting", names = r.periods.map((p) => (r.every === "month" ? p.from.slice(0, 7) : p.from));
   const scope = `${plural(r.rows, forecast ? "forecast value" : "row")}, per ${r.every}`;
-  const keep = (title, text) => (picked) => app.keep({ title, text, scope: `Model ${model}. ${scope}`, ...picked });
+  const keep = (title, text) => (picked) => app.keep({ from: r, title, text, scope: `Model ${model}. ${scope}`, ...picked });
   const at = (get) => r.periods.map((p, i) => [i, get(p) ?? null]), over = { x: forecast ? `The ${r.every} the forecast is for` : `One ${r.every} each, in UTC` };
   const first = { key: "from", label: { day: "Day", week: "Week from", month: "Month" }[r.every], render: (p) => (r.every === "month" ? p.from.slice(0, 7) : p.from) };
   const rows = { key: "rows", label: forecast ? "Values" : "Rows", num: true, sort: true, render: (p) => num(p.rows) };
@@ -53,7 +53,7 @@ function verdicts(r) {
   const most = r.drift && r.drift.status !== "ok" && r.columns.filter((c) => c.psi != null).sort((a, b) => b.psi - a.psi)[0];
   const right = r.accuracy && { ok: r.expected == null ? "Outcomes are known." : "Where outcomes are known, the model is about as good as in validation.", warning: "The newest answers with a known outcome were worse than in validation.", alert: "The model has been worse than in validation for two periods in a row. Train again on newer rows." }[r.accuracy.status];
   const waits = [!r.drift && r.task !== "forecasting" && `No verdict on drift yet: that takes ${num(r.limits.rows)} rows in one ${r.every}.`, !r.accuracy && r.outcome && `No verdict on accuracy yet: that takes ${r.limits.known} rows with a known outcome in one ${r.every}.`].filter(Boolean);
-  return [right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
+  return [r.unit && notice("warn", r.unit), right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
 }
 
 function accuracyChart(r, names, at, over, columns, keep) {
@@ -109,7 +109,7 @@ function outcomeForm(app, model, r, redraw) {
   return fold("Add what really happened", nameless || null, form("Add outcomes", async (say) => {
     const done = await app.run("add_outcomes", { model, source: rows.value, ...(forecast ? {} : { key: key.value, actual: actual.value }) }, `Add outcomes for ${model}`, { say });
     if (!done) return;
-    toast(`${plural(done.added, "outcome")} added.${done.not_answered ? ` ${plural(done.not_answered, "row")} had no answer of this model.` : ""}`);
+    toast(`${plural(done.added, "outcome")} added.${done.not_answered ? ` ${plural(done.not_answered, "row")} had no answer of this model.` : ""}${done.note ? ` ${done.note}` : ""}`, Boolean(done.note));
     redraw();
   }, field(forecast ? "The history with the new periods" : "Table with the outcomes", rows, "Import the file on the Data page first. Sending a row again replaces its outcome."), holder));
 }

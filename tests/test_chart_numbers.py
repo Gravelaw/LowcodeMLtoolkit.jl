@@ -1,12 +1,15 @@
 """The numbers behind the everyday charts, against values worked out elsewhere, and that no row gets lost."""
 
+from datetime import datetime
+
 import numpy as np
 import polars as pl
 import pytest
 
 import lowcodeml as lc
 from lowcodeml import PipelineError
-from lowcodeml.charts import averages, boxes, class_edges, density, grouped_bars, histogram
+from lowcodeml.charts import averages, boxes, class_edges, crossing, density, grouped_bars, histogram
+from lowcodeml.stats import compare_groups
 
 # Miles per gallon, cylinders and gears of the 32 cars of the magazine Motor Trend, 1974 (`mtcars` in R).
 MPG = [21, 21, 22.8, 21.4, 18.7, 18.1, 14.3, 24.4, 22.8, 19.2, 17.8, 16.4, 17.3, 15.2, 10.4, 10.4, 14.7, 32.4, 30.4,
@@ -298,3 +301,49 @@ def test_hexagons_count_every_row_once_in_the_nearest_field(tmp_path):
         store(tmp_path / "one", pl.DataFrame({"x": [1, 1], "y": [2, 2]})), "t", "x", "y", form="hexagons"
     )
     assert part["cells"] == [[1, 2, 2]]
+
+
+def test_an_hour_without_rows_keeps_its_place(tmp_path):
+    hours = [h for h in range(24) if h != 3]
+    frame = pl.DataFrame(
+        {
+            "at": [datetime(2024, 5, d, h) for d in range(1, 15) for h in hours],
+            "kwh": [float(h + d) for d in range(1, 15) for h in hours],
+            "site": [("a", "b")[(h + d) % 2] for d in range(1, 15) for h in hours],
+        }
+    )
+    s = store(tmp_path, frame)
+    every = [str(h) for h in range(24)]
+    box = boxes(s, "t", "kwh", "at:hour")
+    assert [g["name"] for g in box["groups"]] == every and box["groups"][3]["rows"] == 0
+    assert "fewer than" not in " ".join(box["notes"])
+    mean = averages(s, "t", "kwh", "at:hour")
+    assert [g["name"] for g in mean["groups"]] == every and mean["groups"][3]["mean"] is None
+    assert not [n for n in mean["notes"] if "no range" in n]
+    bars = grouped_bars(s, "t", "at:hour", "site")
+    assert [g["name"] for g in bars["groups"]] == every and bars["groups"][3]["values"] == [None, None]
+    cells = crossing(s, "t", "at:hour", "site", how="mean", value="kwh")
+    assert cells["row_names"] == every and cells["values"][3] == [None, None]
+    assert next(g["name"] for g in averages(s, "t", "kwh", "at:weekday")["groups"]) == "Monday"
+
+
+def test_one_average_has_one_range(cars):
+    chart = {g["name"]: (g["low"], g["high"]) for g in averages(cars, "t", "mpg", "cyl")["groups"]}
+    test = {str(g["group"]): (g["low"], g["high"]) for g in compare_groups(cars, "t", "mpg", "cyl")["groups"]}
+    assert test.keys() == chart.keys()
+    for name, ends in chart.items():
+        assert test[name] == pytest.approx(ends)
+
+
+def test_a_range_over_repeated_rows_says_that_it_is_too_short(tmp_path):
+    p = lc.create(tmp_path / "demo")
+    rows = {
+        "video_id": [f"v{i % 100}" for i in range(400)],
+        "arm": ["a", "b"] * 200,
+        "x": [float(i % 7) for i in range(400)],
+    }
+    pl.DataFrame(rows).write_parquet(tmp_path / "t.parquet")
+    p.add(tmp_path / "t.parquet")
+    said = " ".join(p.averages("t", "x", "arm")["notes"])
+    assert "400 rows have only 100 different values of video_id" in said
+    assert "it can be far too short" in said and "p-value" not in said
