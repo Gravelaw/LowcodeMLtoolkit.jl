@@ -254,3 +254,18 @@ def test_outcomes_in_another_unit_raise_a_question():
     assert "Another unit?" in watch._other_unit(fitted, lines([0.05] * 40))
     assert watch._other_unit(fitted, lines([60.0] * 40)) is None
     assert watch._other_unit(fitted, lines([0.05] * 5)) is None
+
+
+def test_a_model_that_ignores_the_weights_is_not_corrected_with_them(tmp_path):
+    frame = amounts(3, 2000)
+    heavy = frame.with_columns(w=pl.when(pl.col("price") > pl.col("price").median()).then(1.0).otherwise(8.0))
+    new, means = amounts(4, 3000), {}
+    for name, data, use in (("with", heavy, "weight"), ("without", frame, "ignore")):
+        (tmp_path / name).mkdir()
+        p = project(tmp_path / name, data, "regression", "price", uses={"w": use})
+        for model, more in (("ridge", {"target_scale": AVERAGE}), ("svm", {})):
+            run = p.train(model, **more, **({"learn_weight": False} if use == "weight" else {}))
+            fitted = json.loads((p.store.path / "runs" / run["id"] / "model.json").read_text())
+            means[name, model] = core.predict_pipeline(fitted, new)[0].mean()
+    for model in ("ridge", "svm"):
+        assert means["with", model] == pytest.approx(means["without", model], rel=1e-9)

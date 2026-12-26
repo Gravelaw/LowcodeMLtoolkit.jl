@@ -5,6 +5,7 @@ those."""
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -155,6 +156,111 @@ def older_names(store: Store, table: str) -> dict[str, str]:
     return {was: new for was, new in older.items() if was not in now.values()}
 
 
+# ---- a table that is made again from others, whose columns may have new names since
+
+
+def names_kept(store: Store, table: str) -> dict[str, list]:
+    """Which column each name of today stands for, where that is not the one of the same name in the file. Kept with
+    what is made from the table, because another column can get the name later."""
+    from .data import table_meta
+
+    now = _all_names(store.table_entry(table)["steps"], table_meta(store, table)["columns"])
+    return {n: list(key) for key, n in now.items() if n != key[1] or key[2:] not in ((), (0,))}
+
+
+def since(store: Store, table: str, kept: dict[str, list] | None) -> dict[str, str]:
+    """What the names of an earlier day are called now, if that is something else: {name then: name now}. `kept` is what
+    `names_kept` said on that day. Without it only a name that no column has any more is followed."""
+    from .data import table_meta
+
+    out = older_names(store, table)
+    if kept is None:
+        return out
+    now = _all_names(store.table_entry(table)["steps"], table_meta(store, table)["columns"])
+    then = {n: tuple(key) for n, key in kept.items()}
+    for key in now:  # a name that needed no word that day stood for the first column with it
+        then.setdefault(key[1], key)
+    out |= {n: now[key] for n, key in then.items() if key in now}
+    return {a: b for a, b in out.items() if a != b}
+
+
+def pass_on(
+    store: Store, name: str, kind: str, made: dict[str, dict], options: dict
+) -> tuple[dict[str, str], dict[str, str]]:
+    """For a table that is made again. A column whose source got a new name keeps its own name in the stored rows, so
+    everything made from this table still finds it, and the new name comes as a step of this table.
+
+    Returns {name the new rows would have: name to store} and the names of that step."""
+    from .data import table_meta
+
+    if name not in store.manifest()["tables"]:
+        return {}, {}
+    meta = table_meta(store, name)
+    before, was = meta["source"].get("made"), meta["options"].get(kind)
+    if not before or not was:
+        return {}, {}
+    kept = was.get("named", {})
+    new = {t: since(store, t, kept.get(t, {})) for t in store.manifest()["tables"]}
+    old_name, new_name = was.get("names"), options[kind].get("names")  # "where visit is 1"
+
+    def about(entry: dict, then: bool) -> str:
+        source, how = entry["from"], entry["how"]
+        if then:
+            source = [[t, new.get(t, {}).get(c, c)] for t, c in source]
+            if old_name and new.get(was.get("table"), {}).get(old_name, old_name) == new_name:
+                how = [
+                    f"where {new_name} is {h.removeprefix(f'where {old_name} is ')}"
+                    if h.startswith(f"where {old_name} is ")
+                    else h
+                    for h in how
+                ]
+        return json.dumps([source, how])
+
+    places: dict[str, list[str]] = {}
+    for column, entry in before.items():
+        places.setdefault(about(entry, True), []).append(column)
+    stored, given = {}, {}  # and what the column was called on its own when it was stored
+    for column, entry in made.items():
+        if not (there := places.get(about(entry, False))):
+            continue
+        old = there.pop(0)
+        given[column] = before[old].get("called", old)
+        if old != given[column] or about(before[old], True) != about(before[old], False):
+            stored[column] = old
+    if all(a == b for a, b in stored.items()) and not any(given[c] != c for c in stored):
+        return {}, {}
+    taken = {n.lower() for n in stored.values()}
+    for column in made:
+        if column not in stored:
+            wanted, number = column, 2
+            while wanted.lower() in taken:
+                wanted, number = f"{column}_{number}", number + 1
+            stored[column] = wanted
+            taken.add(wanted.lower())
+    steps, columns = store.table_entry(name)["steps"], list(stored.values())
+    today = _all_names(steps, columns)
+    step = {}
+    for column, raw in stored.items():
+        called = today["file", raw]
+        if called != column and called == (given.get(column, raw)):  # not a name that somebody gave it here
+            step[called] = column
+    while clash := {b for b in step.values()} & (set(today.values()) - set(step)):
+        step = {a: b for a, b in step.items() if b not in clash}
+    return stored, step
+
+
+def copied(store: Store, table: str) -> list[dict]:
+    """What "Combine tables" wrote from one row of another table to many rows of this one, by the names of today."""
+    from . import data
+
+    meta = data.table_meta(store, table)
+    now = core.names_after(store.table_entry(table)["steps"], meta["columns"])
+    return [
+        link | {k: [now.get(c, c) for c in link[k]] for k in ("by", "columns")}
+        for link in meta["options"].get("copied", [])
+    ]
+
+
 # ---- giving a new name
 
 
@@ -257,12 +363,12 @@ def _uses(store: Store, table: str, columns: set[str]) -> dict:
                     "text": f"The saved query {name} uses {_and(found)}.",
                 }
             )
-    behind = []
-    for other in store.manifest()["tables"]:
-        source = data.table_meta(store, other)["source"]
-        if other == table or table not in {**source.get("inputs", {}), **source.get("made_from", {})}:
-            continue
+    behind: list[str] = []
+    known = {t: data.table_meta(store, t)["source"] for t in store.manifest()["tables"]}
+    for other in _made_from(known, table):
         behind.append(other)
+        if table not in _sources(known[other]):  # made from one of those, so it gets the new names after them
+            continue
         options = data.table_meta(store, other)["options"]
         typed = options.get("sql") if not {"combine", "reshape"} & options.keys() else None
         if typed and (found := reads(typed)):
@@ -284,6 +390,24 @@ def _uses(store: Store, table: str, columns: set[str]) -> dict:
             if version["run"] in runs:
                 models.append(f"{model['name']}, version {version['version']}")
     return {"follows": follows, "by_hand": by_hand, "behind": behind, "models": models}
+
+
+def _sources(source: dict) -> set[str]:
+    return {*source.get("inputs", {}), *source.get("made_from", {})}
+
+
+def _made_from(known: dict[str, dict], table: str) -> list[str]:
+    """The tables that were made from this one, also through others, in the order in which to make them again."""
+    found: set[str] = {table}
+    while more := {t for t, s in known.items() if t not in found and _sources(s) & found}:
+        found |= more
+    out: list[str] = []
+    left = [t for t in known if t in found and t != table]
+    while left:
+        ready = [t for t in left if not _sources(known[t]) & (set(left) - {t})] or left[:1]
+        out += ready
+        left = [t for t in left if t not in ready]
+    return out
 
 
 def _and(words: list[str]) -> str:

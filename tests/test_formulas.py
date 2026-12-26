@@ -163,3 +163,62 @@ def test_an_answer_while_it_is_written(people, capsys):
     people.check_formula("people", "wave(month(born), 12)")
     assert time.perf_counter() - started < 0.3
     assert math.isclose(value("wave(n, 12)", n=3), 1)
+
+
+def test_what_does_not_go_together_is_said_in_one_sentence(people):
+    schema = pl.Schema(
+        {
+            "came": pl.Date,
+            "went": pl.Date,
+            "seen": pl.Datetime("us"),
+            "age": pl.Float64,
+            "city": pl.String,
+            "ok": pl.Boolean,
+        }
+    )
+    wrong = {
+        "went - came": "write days_between(came, went)",
+        "came + 1": "came is a date",
+        "came > 3": "do not go together",
+        "if_else(ok, came, age)": "do not go together",
+        "if_else(age, 1, 2)": "such as age > 0",
+        "not age": "true or false",
+        "age and ok": "true or false",
+        "hour(came)": "no hour",
+        "min()": "at least one column",
+        "total(city, age)": "write number(city)",
+        "months_between(age, came)": "needs a date",
+        'days_between(came, "2024-05-01")': "Write date('2024-05-01')",
+        "log(came)": "works on numbers",
+        "-came": "works on numbers",
+    }
+    for formula, words in wrong.items():
+        with pytest.raises(PipelineError) as error:
+            portable.check_kinds(formula, schema)
+        assert words in str(error.value), formula
+        assert "\n" not in str(error.value) and "dtype" not in str(error.value)
+    for right in (
+        "days_between(came, went)",
+        "went > came",
+        'came >= "2024-01-01"',
+        "hour(seen)",
+        "total(ok, age)",
+        "not ok and age > 3",
+        "if_else(ok, None, age)",
+        "max(came, went)",
+        "came == None",
+    ):
+        portable.check_kinds(right, schema)
+
+    # The same answer while it is written, before it is saved and when it is saved.
+    assert "days_between(born, [Seen on])" in people.check_formula("people", "[Seen on] - born")["wrong"]
+    with pytest.raises(PipelineError, match="days_between"):
+        people.steps("people", [{"op": "derive", "name": "stay", "formula": "[Seen on] - born"}])
+    with pytest.raises(PipelineError, match="Step 2: total works on numbers"):
+        people.steps(
+            "people",
+            [
+                {"op": "derive", "name": "town", "formula": "upper(city)"},
+                {"op": "derive", "name": "both", "formula": "total(town, left)"},
+            ],
+        )

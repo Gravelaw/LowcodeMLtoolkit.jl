@@ -303,6 +303,7 @@ def cast_failures(lf: pl.LazyFrame, types: dict[str, str], limit: int = 20) -> d
 
 NAMED_LABELS = 200  # above this, new labels of a column are only counted
 SIGNS = "$€£¥₹%"
+SIGNS_SAID = "__signs"
 
 
 def signs_in(column: str) -> dict[str, pl.Expr]:
@@ -321,6 +322,34 @@ def signs_of(lf: pl.LazyFrame, columns: list[str]) -> dict[str, list[str]]:
         seen = lf.select(ask).collect(engine="streaming").row(0, named=True)
         found |= {c: [m for m in SIGNS if seen[f"{i}|{m}"]] for i, c in enumerate(texts)}
     return found
+
+
+def amount_columns(spec: dict) -> list[str]:
+    """The inputs that are read as amounts, by their type or by `amount(price)` in a step. Their sign is lost then."""
+    inputs = read_inputs(spec)
+    found = {c for c, kind in inputs.items() if kind in ("amount", "amount_comma")}
+    for at, step in enumerate(spec["steps"]):
+        if step["op"] == "derive":
+            before = names_before(spec["steps"][:at], inputs)
+            calls = [ast.unparse(n) for n in _reader_calls(step["formula"]) if n.func.id == "amount"]
+            read = {c for call in calls for c in formula_columns(call)}
+            found |= {before[c] for c in read if c in before}
+    return [c for c in inputs if c in found]
+
+
+def sign_words(lf: pl.LazyFrame, spec: dict) -> dict[str, str]:
+    """Inputs with a currency or percent sign that training did not have, each with a sentence. Nothing is converted, so
+    € would be taken for $."""
+    learned = {c: s for c, s in spec.get("signs", {}).items() if c in read_inputs(spec)}
+    out = {}
+    for column, now in signs_of(lf, list(learned)).items() if learned else ():
+        if new := [s for s in now if s not in learned[column]]:
+            before = f"only {' and '.join(learned[column])}" if learned[column] else "no sign"
+            out[column] = (
+                f"{column} has values with {' and '.join(new)}; the model learned from {before}. They are read as plain "
+                "numbers all the same."
+            )
+    return out
 
 
 def describe_columns(typed: pl.LazyFrame, types: dict[str, str]) -> dict[str, dict]:
@@ -860,6 +889,117 @@ def compile_formula(formula: str, schema: pl.Schema, functions: dict[str, Callab
         raise PipelineError(f"Cannot read the formula: {formula[:200]}") from error
 
 
+_DATE_PARTS = (
+    "year", "month", "day", "weekday", "hour", "quarter", "week", "day_of_year", "start_of_month", "days_between",
+    "months_between", "years_between",
+)  # fmt: skip
+
+_ON_NUMBERS = ("log", "log1p", "exp", "sqrt", "abs", "round", "floor", "ceil", "wave", "total", "average")
+_DATES = ("a day", "a moment")
+
+
+def check_kinds(formula: str, schema: pl.Schema) -> None:
+    """Say in one sentence what does not go together, such as a date and a number. Without this the library would answer
+    in its own words, or give a result that means nothing."""
+
+    def kind(node: ast.expr) -> str | None:
+        text = ast.unparse(node)
+        try:
+            dtype = (
+                pl.LazyFrame(schema=schema).select(compile_formula(text, schema)).collect_schema().dtypes()[0]
+            )
+        except (PipelineError, pl.exceptions.PolarsError):
+            return None  # it has a message of its own
+        if dtype == pl.Boolean:
+            return "true or false"
+        if dtype.is_numeric():
+            return "a number"
+        if dtype.is_temporal():
+            return "a length of time" if dtype == pl.Duration else "a day" if dtype == pl.Date else "a moment"
+        return "text" if dtype == pl.String else None
+
+    def said(node: ast.expr) -> str:  # a name with spaces as people write it
+        return re.sub(r"\bcol\('([^'\"\[\]\\]+)'\)", r"[\1]", ast.unparse(node))
+
+    def a_test(node: ast.expr, who: str) -> None:
+        if (found := kind(node)) not in (None, "true or false"):
+            example = f"{said(node)} > 0" if found == "a number" else f"not is_missing({said(node)})"
+            raise PipelineError(
+                f"{who} needs something that is true or false, and {said(node)} is {found}. Write a test, such as "
+                f"{example}."
+            )
+
+    def a_number(node: ast.expr, who: str) -> None:
+        if (found := kind(node)) not in (None, "a number", "true or false"):
+            more = f" To read text as a number, write number({said(node)})." if found == "text" else ""
+            raise PipelineError(f"{who} works on numbers, and {said(node)} is {found}.{more}")
+
+    def alike(nodes: list[ast.expr]) -> None:
+        known = {kind(n): n for n in nodes}
+        day = next((known[k] for k in _DATES if k in known), None)
+        if day is not None and "a number" in known:
+            raise PipelineError(
+                f"{said(day)} is a date and {said(known['a number'])} is a number, so they do not go together."
+            )
+
+    def call(name: str, given: list[ast.expr]) -> None:
+        if name in ("min", "max", "total", "average", "filled", "concat") and not given:
+            raise PipelineError(f"{name}() needs at least one column, such as {name}(a, b).")
+        if name == "if_else" and given:
+            a_test(given[0], "if_else")
+        if name in ("if_else", "if_missing", "min", "max"):
+            alike(given[1:] if name == "if_else" else given)
+        for node in given:
+            found = kind(node)
+            if name in _ON_NUMBERS:
+                a_number(node, name)
+            if name in _DATE_PARTS and found in ("a number", "true or false", "text"):
+                fixed = isinstance(node, ast.Constant) and found == "text"
+                more = f" Write date({said(node)})." if fixed else ""
+                if found == "text" and not fixed:
+                    more = f' Read the text as a date first, such as read_date({said(node)}, "dd.mm.yyyy").'
+                raise PipelineError(f"{name} needs a date, and {said(node)} is {found}.{more}")
+            if name == "hour" and found == "a day":
+                raise PipelineError(f"{said(node)} is a day without a time, so it has no hour.")
+
+    def look(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            look(child)
+        if isinstance(node, ast.BinOp):
+            sides = [kind(node.left), kind(node.right)]
+            dates = [s in _DATES for s in sides]
+            if all(dates):
+                raise PipelineError(
+                    f"{said(node)} works on two dates. For the days from one to the other, write "
+                    f"days_between({said(node.right)}, {said(node.left)})."
+                )
+            if any(dates) and None not in sides:
+                day, other = (node.left, sides[1]) if dates[0] else (node.right, sides[0])
+                raise PipelineError(
+                    f"{said(day)} is a date, and {other} cannot be calculated with it. For the days between two dates, "
+                    f"write days_between(a, b)."
+                )
+        elif isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not):
+                a_test(node.operand, "not")
+            else:
+                a_number(node.operand, "A minus")
+        elif isinstance(node, ast.Compare):
+            alike([node.left, *node.comparators])
+        elif isinstance(node, ast.BoolOp):
+            for part in node.values:
+                a_test(part, "and" if isinstance(node.op, ast.And) else "or")
+        elif isinstance(node, ast.IfExp):
+            a_test(node.test, "if")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            call(node.func.id, node.args)
+
+    try:
+        look(_parse_formula(formula))
+    except RecursionError as error:
+        raise PipelineError(f"Cannot read the formula: {formula[:200]}") from error
+
+
 def _reader_calls(formula: str) -> list[ast.Call]:
     calls = (n for n in ast.walk(_parse_formula(formula)) if isinstance(n, ast.Call))
     return [n for n in calls if isinstance(n.func, ast.Name) and n.func.id in READERS]
@@ -909,6 +1049,7 @@ def _is_true(formula: str, schema: pl.Schema, what: str) -> pl.Expr:
     try:
         kind = pl.DataFrame(schema=schema).select(test.alias("test")).schema["test"]
     except pl.exceptions.PolarsError as error:
+        check_kinds(formula, schema)  # it may know better
         raise PipelineError(
             f"This {what} mixes types that cannot be compared: {formula}. Text needs quotes, numbers do not. "
             f"{_text_in(formula, schema)}".strip()
@@ -1191,8 +1332,19 @@ def apply_steps(
         except PipelineError as error:
             raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         except (pl.exceptions.PolarsError, KeyError) as error:
-            if op == "derive" and (text := _text_in(step["formula"], df.schema)):
-                raise PipelineError(f"Step {number}: this formula calculates with text. {text}") from error
+            if op == "derive":
+                try:
+                    check_kinds(step["formula"], df.schema)
+                except PipelineError as better:
+                    raise PipelineError(f"Step {number}: {better}") from error
+                if text := _text_in(step["formula"], df.schema):
+                    raise PipelineError(
+                        f"Step {number}: this formula calculates with text. {text}"
+                    ) from error
+                raise PipelineError(
+                    f"Step {number}: this formula puts together what does not fit: {step['formula'][:200]}. Check that "
+                    "each function gets what it works on, such as a number, text or a date."
+                ) from error
             raise PipelineError(f"Step {number} ({op}) failed: {error}") from error
         log.append({"step": number, "op": op, "before": before, "after": df.height})
     return df, log
@@ -2206,6 +2358,7 @@ def fit_prep(
     needed: dict | None = None,
     weight: np.ndarray | None = None,
     later: bool = False,
+    directed: tuple[str, ...] = (),
 ) -> list[dict]:
     """Learn the preparation: one entry per column, then entries for products and components.
 
@@ -2214,6 +2367,7 @@ def fit_prep(
     `needed` says what a drawn network reads (see `portable_network.reads`), so that choosing columns leaves it that.
     `weight` says how much each training row counts in averages of the target and in choosing columns.
     `later` says that the model is judged on rows after those of the training: a split by time.
+    `directed` names the columns that may push the answer only one way. They are never left out as copies.
     """
     prep = check_prep(prep)
     tree = model in TREES
@@ -2375,7 +2529,7 @@ def fit_prep(
         if choose != "all":
             _drop_constants(sample, state)
         if choose != "all" or same:
-            _drop_copies(sample, state, prep.get("alike", MORE_PREP["alike"]), same)
+            _drop_copies(sample, state, prep.get("alike", MORE_PREP["alike"]), same, directed)
         if choose == "all":  # a column that a block of a drawn network names is kept in any case
             _give_back(state, before, {"columns": (needed or {}).get("columns", ())})
         if choose not in ("all", "auto"):
@@ -2571,11 +2725,15 @@ def _drop_constants(sample: pl.DataFrame, state: list[dict]) -> None:
             _drop(s, "every value is the same")
 
 
-def _drop_copies(sample: pl.DataFrame, state: list[dict], limit: float, asked: bool) -> None:
+def _drop_copies(
+    sample: pl.DataFrame, state: list[dict], limit: float, asked: bool, directed: Iterable[str] = ()
+) -> None:
     """Drop numbers that say almost the same as an earlier number. When it was `asked` for, also columns with labels
-    that say the same in other words, and of two columns the one with fewer blanks stays."""
+    that say the same in other words, and of two columns the one with fewer blanks stays. The columns in `directed`
+    may push the answer only one way. They always stay, because their copies promise nothing."""
     numbers = []
     turns = sorted(state, key=lambda s: sample[s["name"]].null_count()) if asked else state
+    turns = sorted(turns, key=lambda s: s["name"] not in directed)
     for s in turns:
         column = sample[s["name"]]
         if s["kind"] in ("number", "bins") and column.n_unique() > 1 and column.null_count() < column.len():
@@ -2592,7 +2750,7 @@ def _drop_copies(sample: pl.DataFrame, state: list[dict], limit: float, asked: b
     kept: list[int] = []
     for i, (s, _) in enumerate(numbers):
         twin = next((j for j in kept if alike[i, j] > limit or alike[i, j] == limit == 1), None)
-        if twin is None:
+        if twin is None or s["name"] in directed:
             kept.append(i)
         else:
             name = numbers[twin][0]["name"]
@@ -3466,6 +3624,11 @@ def row_weights(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) ->
     return weight / weight.mean()
 
 
+def learned_weights(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> np.ndarray | None:
+    """The weights that a model learns and is corrected with. A run can also use them only in its scores."""
+    return row_weights(df, spec, mask) if spec.get("learn_weight", True) else None
+
+
 def weights_of(lf: pl.LazyFrame, spec: dict) -> pl.Series | None:
     """The weights in a table to be scored, 1 on average, when it has that column. A weight that says nothing counts
     as an average one: here the rows are only counted, for drift and accuracy."""
@@ -3614,6 +3777,25 @@ def _ways(spec: dict, state: list[dict]) -> list[int] | None:
         out += [0] * width
         if name in asked and width:
             out[-width] = DIRECTIONS[asked[name]]
+    return out
+
+
+def _about_ways(spec: dict, state: list[dict], ways: list[int] | None) -> list[str]:
+    """What somebody who set directions has to know about this model."""
+    asked, out = spec.get("directions") or {}, []
+    for s in state:
+        read = [e["name"] for e in (s.get("estimate") or {}).get("from", []) if e["name"] in asked]
+        if read and s["name"] not in read:
+            one = " and ".join(read[:3])
+            out.append(
+                f"Blanks in {s['name']} are estimated from {one}. In rows where {s['name']} is blank, the answer can "
+                f"still move against the direction of {one}. Fill these blanks in another way to rule that out."
+            )
+    if any(ways or ()) and spec["model"] == "random_forest":
+        out.append(
+            "With a direction, each split of a forest chooses from all columns, so colsample_bynode has no effect. "
+            "Boosted trees usually lose less by a direction."
+        )
     return out
 
 
@@ -4198,7 +4380,8 @@ def _fit_random_forest(
         "boosting": "rf",
         "bagging_fraction": float(params["subsample"]),
         "bagging_freq": 1,
-        "feature_fraction_bynode": float(params["colsample_bynode"]),
+        # A split may not go against a direction. If it saw only some columns, many would find nothing they may use.
+        "feature_fraction_bynode": 1.0 if any(ways or ()) else float(params["colsample_bynode"]),
         "max_depth": int(params["max_depth"]),
         "num_leaves": max(2, min(1023, len(y) // leaf)),
         "min_child_samples": leaf,
@@ -5500,7 +5683,7 @@ def _held_answers(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, model: 
     places = np.arange(df.height) if mask is None else np.flatnonzero(mask)
     if "trees" in model and "patience" in spec["params"]:  # they stay as many as the model has
         spec = {**spec, "params": {**spec["params"], "n_estimators": model["trees"]}}
-    y, rows, out = real_values(df, spec, mask), row_weights(df, spec, mask), []
+    y, rows, out = real_values(df, spec, mask), learned_weights(df, spec, mask), []
     try:
         whole = inner_folds(df, spec, mask, 5)
     except PipelineError as error:
@@ -5603,7 +5786,7 @@ def _fit_part(
         # A group or time split can keep a class out of the training rows. The model learns the others.
         seen, y = np.unique(y, return_inverse=True)
         classes, outcomes = len(seen), [spec["classes"][int(c)] for c in seen]
-    rows = row_weights(df, spec, mask) if spec.get("learn_weight", True) else None
+    rows = learned_weights(df, spec, mask)
     alike = reads_like(spec["model"])
     state, x = (made or {}).get(alike, (state, None))
     if state is None:
@@ -5612,6 +5795,7 @@ def _fit_part(
         options["weight"] = rows
         if spec["model"] == "custom_network":
             options["needed"] = network_engine().reads(spec)
+        options["directed"] = tuple(spec.get("directions") or ())
         options["later"] = (spec.get("split") or {}).get("strategy") == "time"
         state = fit_prep(df, spec["features"], prep, spec["model"], mask, y, **options)
     groups = (spec.get("split") or {}).get("group")
@@ -5679,6 +5863,7 @@ def _fit_part(
         model = _fit_seeds(spec.get("seeds", 1), None, *settings, classes, inner=inner, **more)
     if spec["task"] == "classification":
         _correct_chances(df, spec, mask, model, settings, classes, inner, outcome, rows, made)
+    model.setdefault("notes", []).extend(_about_ways(spec, state, ways))
     if seen is not None:
         model["seen"] = seen.astype(int).tolist()
     if (
@@ -5710,6 +5895,8 @@ def check_smote(smote: Any) -> dict | None:
         raise PipelineError("smote must be true, or settings such as {'neighbours': 5, 'share': 1.0}.")
     out = {**SMOTE, **asked}
     near, share = out["neighbours"], out["share"]
+    if isinstance(near, float) and near.is_integer():  # some programs send every number with a decimal point
+        near = int(near)
     if isinstance(near, bool) or not isinstance(near, int) or not 1 <= near <= 50:
         raise PipelineError("neighbours must be a whole number from 1 to 50.")
     if isinstance(share, bool) or not isinstance(share, int | float) or not 0 < share <= 1:
@@ -6110,13 +6297,13 @@ def _correct_chances(
             "average chance. Try other inputs or another model."
         )
     elif weight is not None or made:
-        model["notes"].append(_CORRECTED + (_FOREST if name == "random_forest" else ""))
+        model["notes"].append(_CORRECTED + (_OFF if name in LOOSE else ""))
     elif _tied(codes, rows):
-        model["notes"].append(_TIED + (_FOREST if name == "random_forest" else ""))
+        model["notes"].append(_TIED + (_OFF if name in LOOSE else ""))
     model["chances"] = curve
 
 
-_FOREST = " For a forest, the average chance can still be about one percentage point off."
+_OFF = " The average chance can still be one or two percentage points off, above all with few rows."
 _TIED = (
     "The rows of one outcome weigh more than those of another, and this kind of model follows such weights only in "
     "part. Its chances were corrected afterwards, on training rows it had not seen."
@@ -6191,7 +6378,7 @@ def _fit_stack(
     if params["combine"] == "weighted" or risks is not None:
         places = np.arange(df.height) if mask is None else np.flatnonzero(mask)
         answers, used, much = [], [], []
-        rows = row_weights(df, spec, mask) if spec.get("learn_weight", True) else None
+        rows = learned_weights(df, spec, mask)
         for learn, check in inner_folds(df, spec, mask, 5):
             if spec["task"] == "classification" and len(np.unique(y[learn])) < 2:
                 continue
@@ -7268,8 +7455,9 @@ def refuse_broken(df: pl.DataFrame, spec: dict, together: bool) -> None:
 
 
 def rule_notes(spec: dict, df: pl.DataFrame) -> list[str]:
-    """Said beside predictions when rows break a rule that only warns."""
-    return [
+    """Said beside predictions when amounts have another sign, or rows break a rule that only warns."""
+    signs = [df[SIGNS_SAID][0]] if SIGNS_SAID in df.columns and df.height else []
+    return signs + [
         f"{r['rows']:,} of {r['of']:,} rows break the rule {r['rule']}."
         if df.height > 1
         else f"Breaks the rule {r['rule']}."
@@ -7310,6 +7498,8 @@ def prepare_for_scoring(
     df = apply_steps(df, spec["steps"], scoring=True, code=code, **how)[0]
     if refuse_unread:
         refuse_broken(df, spec, from_rows)
+    if said := sign_words(lf, spec):  # for `rule_notes`, which sees no more than these rows
+        df = df.with_columns(pl.lit(" ".join(said.values())).alias(SIGNS_SAID))
     return df
 
 

@@ -61,6 +61,7 @@ def check(
     values: list[str] | None = None,
     summary: str | None = None,
     most: int = MOST_COLUMNS,
+    named: dict | None = None,
 ) -> dict:
     """What the new table would be, before anything is stored: its size, five rows before and after, and the SQL.
 
@@ -69,16 +70,14 @@ def check(
 
     way="columns" makes one column per value of `names`, filled from `values`. `row` are the columns that say what one
     row is about. `summary` (first, average, total, lowest or highest) is needed when several values fall into one
-    place. At most `most` new columns, 200 unless you say more, up to 1,000.
+    place. At most `most` new columns, 200 unless you say more, up to 1,000. `named` belongs to a saved shape and says
+    which columns its names meant.
     """
     if way not in ("rows", "columns"):
         raise PipelineError('way must be "rows" or "columns".')
     entry = store.table_entry(table)
-    if new := renames.older_names(store, table):  # a shape that was saved before a column was renamed
-        if isinstance(families, dict):
-            families = {n: [new.get(c, c) for c in made] for n, made in families.items()}
-        row = row and [new.get(c, c) for c in row]
-        names, values = new.get(names, names), values and [new.get(c, c) for c in values]
+    now = _by_new_names(store, table, named, families=families, row=row, names=names, values=values)
+    families, row, names, values = now.values()
     with (
         sql.workspace(store) as folder,
         sql.session(store, [table], Path(folder)) as (connection, notes, scope),
@@ -109,6 +108,29 @@ def check(
         out["warnings"].append(apart)
     out.pop("reads", None)
     return out | {"scope": {"note": scope}}
+
+
+def saved(store: Store, name: str) -> dict | None:
+    """The shape of a saved table, by the names that the columns of its table have today."""
+    recipe = data.table_meta(store, name)["options"].get("reshape")
+    if not recipe or recipe["table"] not in store.manifest()["tables"]:
+        return recipe
+    chosen = {k: recipe.get(k) for k in ("families", "row", "names", "values")}
+    now = _by_new_names(store, recipe["table"], recipe.get("named", {}), **chosen)
+    return {k: now.get(k, v) for k, v in recipe.items() if k != "named"}
+
+
+def _by_new_names(store: Store, table: str, named: dict | None, *, families, row, names, values) -> dict:
+    """What a shape chose before a column was renamed, by the names of today."""
+    new = renames.since(store, table, named)
+    if isinstance(families, dict):
+        families = {n: [new.get(c, c) for c in made] for n, made in families.items()}
+    return {
+        "families": families,
+        "row": row and [new.get(c, c) for c in row],
+        "names": new.get(names, names),
+        "values": values and [new.get(c, c) for c in values],
+    }
 
 
 def save(
@@ -142,7 +164,7 @@ def save(
         found["sql"],
         name,
         label=f"{table}, {'one row' if found['way'] == 'rows' else 'one column'} per {found['per']}",
-        options={"reshape": found["recipe"]},
+        options={"reshape": found["recipe"] | {"named": renames.names_kept(store, table)}},
         warnings=[sql.TOTALS] if found["recipe"].get("summary") else [],
         defaults={"types": types, "roles": roles},
         came_from={c: (table, o) for c, o in found["came_from"].items()},
@@ -344,6 +366,14 @@ def _to_columns(
     ).fetchall()[0]
     if blank := connection.sql(f"SELECT count(*) FROM {source} WHERE {key} IS NULL").fetchall()[0][0]:
         warnings.append(f"{blank:,} rows with a blank {names} have no column to go to.")
+    unknown = " AND ".join(f"{quoted(c)} IS NULL" for c in row)
+    if blank := connection.sql(f"SELECT count(*) FROM {source} WHERE {unknown}").fetchall()[0][0]:
+        one = blank == 1
+        warnings.append(
+            f"{blank:,} {'row has' if one else 'rows have'} no {_and(row)}. "
+            f"{'It becomes a row of its own' if one else 'They become one row together'}, as if "
+            f"{'it' if one else 'they'} belonged to nobody. Leave {'it' if one else 'them'} out first if you know no better."
+        )
     others = [c for c in kinds if c not in {*row, names, *values}]
     same = _same_within(connection, source, by, others)
     if lost := [c for c in others if c not in same]:

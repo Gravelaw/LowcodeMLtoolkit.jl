@@ -201,7 +201,12 @@ def add_table(
         made_from = [
             meta["source"][k] for k in ("inputs", "origins", "copied", "rows_sha256") if k in meta["source"]
         ]
-        snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
+        # `named` only says which columns the names meant, so it makes no other table.
+        settings = {
+            k: {a: b for a, b in v.items() if a != "named"} if k in ("combine", "reshape") else v
+            for k, v in meta["options"].items()
+        }
+        snapshot = digest([meta["source"]["sha256"], meta["dialect"], settings, *made_from])
         meta["id"], meta["file"] = snapshot, source.name
         write_json(work / "meta.json", meta)
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
@@ -1773,9 +1778,12 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     if recipe := meta["options"].get("combine"):
         from .combine import summarised_together
 
-        was = {n: c for c, n in now.items()}
+        # The recipe gives its columns names of its own, which a table that was made again does not store.
+        made = meta["source"].get("made", {})
+        was = {n: made.get(c, {}).get("called", c) for c, n in now.items()}
         together = summarised_together(recipe, was.get(target, target), [was.get(c, c) for c in columns])
-        out |= dict.fromkeys((now.get(c, c) for c in together), "same rows")
+        called = {b: a for a, b in was.items()}
+        out |= dict.fromkeys((called.get(c, c) for c in together), "same rows")
     return {c: why for c, why in out.items() if c != target and c not in roles}
 
 
@@ -2060,6 +2068,7 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     steps = renames.settled(entry["steps"], steps, columns)
     follows = renames.follow(entry, steps, columns)
     check_steps(steps, {**entry, **follows}["roles"], store.manifest()["task"], kept=entry["steps"])
+    _check_new_formulas(store, table, steps, entry["steps"])
     path, before = _view(store, table, steps), step_log(store, table)
     log = read_json(path.with_suffix(".json"))
     for number, (step, done) in enumerate(zip(steps, log, strict=True), 1):
@@ -2075,6 +2084,27 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     renames.charts_follow(store, table, entry["steps"], steps, columns)
     _audit_steps(store, table, entry["steps"], steps, before, log)
     return log
+
+
+def _check_new_formulas(store: Store, table: str, steps: list[dict], kept: list[dict]) -> None:
+    """Refuse a new formula that adds what does not go together. Those that are saved stay as they are."""
+    new = [i for i, s in enumerate(steps) if s not in kept and s.get("op") in ("derive", "filter")]
+    if not new:
+        return
+    rows = _typed_rows(store, table, table_meta(store, table)["types"]).head(20).collect()
+    for number, step in enumerate(steps[: new[-1] + 1], 1):
+        try:
+            if number - 1 in new:
+                core.check_kinds(step["formula"], rows.schema)
+        except PipelineError as error:
+            raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
+        if step.get("op") == "python":
+            return  # it may not run before the person agreed to it
+        try:
+            if step.get("op") != "filter":  # only the types count here, not the rows
+                rows = core.apply_steps(rows, [step])[0]
+        except PipelineError:
+            return  # the whole table says it with the right number
 
 
 def _audit_steps(store: Store, table: str, old: list, new: list, before: list | None, after: list) -> None:
