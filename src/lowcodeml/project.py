@@ -179,6 +179,44 @@ def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
             path.unlink()
 
 
+@contextlib.contextmanager
+def held(path: Path, message: str) -> Iterator[None]:
+    """A lock for as long as a program runs. The system lets go of it when the program ends, also after a crash."""
+    while True:
+        handle = path.open("ab")  # open as long as the lock is held
+        try:
+            _hold(handle.fileno())
+        except (BlockingIOError, PermissionError) as error:
+            handle.close()
+            raise PipelineError(message, "locked") from error
+        except OSError:  # a network drive without locks
+            break
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.fstat(handle.fileno()), os.stat(path)):
+                break
+        handle.close()  # the one before took its file away just now
+    try:
+        yield
+    finally:
+        if os.name != "nt":  # Windows deletes no open file, and elsewhere it has to go before the lock does
+            path.unlink(missing_ok=True)
+        handle.close()
+        with contextlib.suppress(OSError):
+            if os.name == "nt":
+                path.unlink(missing_ok=True)
+
+
+def _hold(handle: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def _move_folder(source: Path, target: Path) -> bool:
     """Move a finished folder into place. False when another process took the name first."""
     try:

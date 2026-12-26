@@ -107,19 +107,6 @@ def failed_gates(project, name="m"):
 # ---- 2. and 6. import
 
 
-def test_values_that_do_not_fit_the_table_before_are_named(tmp_path):
-    p = lc.create(tmp_path / "p")
-    p.add(file(tmp_path, "prices", {"id": range(60), "price": [1.5 + i for i in range(60)]}))
-    words = ["unknown", "n. a. x", *[str(i) for i in range(58)]]
-    new = file(tmp_path, "new", {"id": range(60), "price": words})
-    [note] = [n for n in p.add(new, "later", like="prices")["notes"] if "blank now" in n]
-    assert "'price': 2 values do not fit the type number, which 'prices' has" in note
-    assert '"unknown"' in note
-    assert p.frame("later")["price"].null_count() == 2
-    assert any("blank now" in n for n in p.add(new, "prices")["notes"])  # and when it replaces the table
-    assert not any("blank now" in n for n in p.add(new, "own")["notes"])
-
-
 def test_amounts_in_several_currencies_stay_text(tmp_path):
     p = lc.create(tmp_path / "p")
     mixed = [f"{s}{i}" for i, s in enumerate(["$", "€"] * 40)]

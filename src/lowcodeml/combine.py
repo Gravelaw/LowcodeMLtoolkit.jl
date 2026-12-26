@@ -169,8 +169,16 @@ def _shown(connection: duckdb.DuckDBPyConnection, plan: _Rows | _Columns, sample
     }
 
 
-def save(store: Store, name: str, progress: Progress | None = None, **recipe) -> dict:
-    """Keep a combination as a table. Saving again under the same name uses the tables as they are today."""
+def save(
+    store: Store,
+    name: str,
+    progress: Progress | None = None,
+    accept_blanks: bool | list[str] = False,
+    own_types: bool | list[str] = False,
+    **recipe,
+) -> dict:
+    """Keep a combination as a table. Saving again under the same name uses the tables as they are today. Values that
+    no longer fit the types from before are refused, see `data.import_table`."""
     if "sample" in recipe:
         raise PipelineError("A saved table always has all rows. Leave out the sample.")
     before = (
@@ -208,6 +216,7 @@ def save(store: Store, name: str, progress: Progress | None = None, **recipe) ->
         later=found.get("later", []),
         defaults=_defaults(store, found),
         came_from=found["came_from"],
+        fits={"accept_blanks": accept_blanks, "own_types": own_types},
     )
 
 
@@ -938,6 +947,7 @@ class _Link:
         self.added: list[tuple[str, str | None, str | None]] = []
         self.codes: list[str] = []  # numbers that look like names, so their most common value was suggested
         self.suggested = self.repeated = False
+        self.disagree: list[str] = []  # rows of the two tables that do not say the same
         self.ahead, self.dates = 0, ("", "")  # rows that get something dated later, and the two dates
         self.fills: dict[str, str] = {}  # columns that both tables have, by their name in the first one
         self.hollow: set[str] = set()  # those without a single value in the first table
@@ -1133,6 +1143,77 @@ class _Link:
             say(f"Looking at the time before each row of {self.base}", None)
             self.time.look()
         self.repeated = recipe["repeats"] == "each" and facts["most_matched"] > 1
+        self.disagree = [] if self.time else [*self._several(), *self._different()]
+
+    def _several(self) -> list[str]:
+        """When most matches have one row in the other table and a few have more, those few may be mistakes. And when
+        most have several rows on both sides, every row of one meets every row of the other."""
+        width, matched = range(len(self.recipe["on"])), self.facts["right"]["matched_keys"]
+        ks, key = ", ".join(f"k{i}" for i in width), _and([a for a, _ in self.recipe["on"]])
+        if self.facts["most_matched"] < 2:
+            return []
+        more, both = self.db.execute(
+            f"SELECT count(*) FILTER (__r.n > 1), count(*) FILTER (__r.n > 1 AND __l.n > 1) FROM __r JOIN __l USING ({ks})"
+        ).fetchall()[0]
+        other = self.other.label
+        if 2 * both > matched:
+            return [
+                f"{both:,} of {matched:,} matches have several rows in {self.base} and in {other}. A further column, "
+                "such as a date, may be missing in the match."
+            ]
+        own = [c for c in self.right if c not in {b for _, b in self.recipe["on"]}]
+        if not more or 2 * more >= matched or not own:
+            return []
+        keys = ", ".join(f"{k} AS k{i}" for i, k in enumerate(self.keys(1)))
+        several = f"(SELECT {ks} FROM __r SEMI JOIN __l USING ({ks}) WHERE n > 1)"
+        rows = self.db.execute(
+            f"SELECT any_value(s), max(n), {', '.join(f'count(DISTINCT v{i})' for i in range(len(own)))} FROM ("
+            f"SELECT {keys}, concat_ws(' / ', {', '.join(f'CAST({quoted(b)} AS VARCHAR)' for _, b in self.recipe['on'])}) "
+            f"AS s, count(*) OVER (PARTITION BY {', '.join(self.keys(1))}) AS n, "
+            f"{', '.join(f'{quoted(c)} AS v{i}' for i, c in enumerate(own))} FROM {self.from_other()}"
+            f") SEMI JOIN {several} USING ({ks}) GROUP BY {ks} ORDER BY {ks}"
+        ).fetchall()
+        rows = [r for r in rows if max(r[2:]) > 1]
+        if not rows:
+            return []
+        differ = [c for i, c in enumerate(own) if any(r[2 + i] > 1 for r in rows)]
+        shown = [*differ[:4], f"{len(differ) - 4} more columns"] if len(differ) > 5 else differ
+        names = [str(r[0]) for r in rows]
+        names = [*names[:3], f"{len(names) - 3:,} more"] if len(names) > 4 else names
+        most = "two rows" if max(r[1] for r in rows) == 2 else f"up to {max(r[1] for r in rows):,} rows"
+        mixed = " The new columns mix them." if self.recipe["repeats"] == "summary" else ""
+        return [
+            f"{len(rows):,} of {matched:,} values of {key} {'has' if len(rows) == 1 else 'have'} {most} in {other}, with "
+            f"different {_and(shown)}: {_and(names)}.{mixed} If only one of these rows is right, take the others out of "
+            f"{other} first, with a filter step."
+        ]
+
+    def _different(self) -> list[str]:
+        """A column that both tables have and that differs in a few rows only."""
+        if self.recipe["repeats"] != "each" or self.facts["right"]["most"] != 1:
+            return []
+        used, mine = {b for _, b in self.recipe["on"]}, {c.lower(): c for c in self.left}
+        added = self.recipe["columns"] if self.recipe["columns"] is not None else list(self.right)
+        used |= {
+            self.fills[c] for c in self.recipe["fill"] or [] if c in self.fills
+        }  # these get no second column
+        twice = [c for c in added if c in self.right and c not in used and c.lower() in mine]
+        if not twice:
+            return []
+        same = " AND ".join(f"{a} = {b}" for a, b in zip(self.keys(0, "l."), self.keys(1, "r."), strict=True))
+        differs = ", ".join(
+            f"count(*) FILTER (CAST(l.{quoted(mine[c.lower()])} AS VARCHAR) <> CAST(r.{quoted(c)} AS VARCHAR))"
+            for c in twice
+        )
+        rows, *found = self.db.execute(
+            f"SELECT count(*), {differs} FROM {self.table.source} l JOIN {self.from_other()} r ON {same}"
+        ).fetchall()[0]
+        return [
+            f"{c} differs in {n:,} of {rows:,} matched rows, so the one of {self.other.label} is added as a second column. "
+            "Find out which one is right."
+            for c, n in zip(twice, found, strict=True)
+            if 0 < 2 * n < rows
+        ]
 
     def _not_known_yet(self) -> tuple[int, int, str]:
         """How many rows come before the one row they match, of how many, and the date that says so."""
@@ -1452,7 +1533,7 @@ class _Link:
             return out + self.time.notes()
         if left["blank"]:
             out.append(f"{_count(left['blank'])} of {self.base} have no {key}, so they cannot match.")
-        return out
+        return out + self.disagree
 
     def _fill_words(self) -> list[str]:
         out, other = [], self.other.label
@@ -1743,7 +1824,7 @@ class _Columns:
                 ]
                 out.append(
                     f"The summary of {label} also counts rows dated {_and(parts)}. {data.NOT_KNOWN_YET}, and scores look "
-                    "too good. Then leave those rows out with a query, one that only joins earlier rows."
+                    'too good. Then choose "A summary of the time before" (known_by and dated).'
                 )
         return out
 

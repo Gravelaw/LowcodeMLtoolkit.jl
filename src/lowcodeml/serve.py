@@ -27,6 +27,9 @@ MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
 MAX_BYTES = 10 << 20
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+STOP_SECONDS = (
+    5  # after Ctrl+C or a stop signal, requests that run may take this long; then the program ends anyway
+)
 SECONDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
 
 
@@ -249,4 +252,4 @@ def serve(
             "Other computers can reach this address, so an API key is required (ITHAX_ML_API_KEY).", "usage"
         )
     app = create_app(path, api_key=api_key, allow_code=allow_code, watch=watch, follow=follow)
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    uvicorn.run(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=STOP_SECONDS)

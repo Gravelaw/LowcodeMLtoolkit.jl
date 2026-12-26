@@ -242,7 +242,17 @@ def _link_view(link: dict) -> dict:
     return {k: link[k] for k in ("tables", "to", "linked", "sentence", "own") if k in link}
 
 
-_IMPORT_CUT = ("source.sha256", "dialect", "options", "id", "file", "columns")
+_IMPORT_CUT = (
+    "source.sha256",
+    "dialect",
+    "options",
+    "id",
+    "file",
+    "columns",
+    "signs",
+    "compared.labels",
+    "compared.misfits",
+)
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
@@ -490,6 +500,21 @@ class Sample(BaseModel):
     values: Annotated[list[str] | None, Field(description="With chosen: the values to look for")] = None
 
 
+Accept = Annotated[
+    list[str] | None,
+    Field(
+        description="After a refusal: columns whose values that do not fit the table before may become blanks. "
+        "Those values are lost in the table, so ask the user"
+    ),
+]
+OwnTypes = Annotated[
+    list[str] | None,
+    Field(
+        description="After a refusal: columns that take the type of the new rows, not that of the table before"
+    ),
+]
+
+
 class Server:
     """What all tools share: the workspace, the job queue and how a function becomes a tool."""
 
@@ -630,8 +655,20 @@ class Server:
         return path
 
 
+def _against(store: Store, table: str) -> dict[str, str]:
+    """What the latest run of a table found against its inputs: why they may give the answer away."""
+    for entry in reversed(training.list_runs(store)):
+        if entry["table"] == table:
+            found = training.get_run(store, entry["id"]).get("suspects") or []
+            return {s["column"]: one_line(s["evidence"]) for s in found}
+    return {}
+
+
 def _words(error: PipelineError) -> str:
-    details = [", ".join(f"{k} {v}" for k, v in d.items()) for d in error.details[:10]]
+    details = [
+        ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items())
+        for d in error.details[:10]
+    ]
     return "\n".join([str(error), *(f"- {one_line(d)}" for d in details)])
 
 
@@ -761,19 +798,32 @@ def _projects_and_data(app: Server) -> None:
         ] = None,
         sheet: Annotated[str | None, Field(description="Excel sheet; the first if left out")] = None,
         header_row: Annotated[
-            int | None, Field(description="Row with the column names, if not the first")
+            int | None, Field(description="Row with the column names; 0 when the file has none")
         ] = None,
         separator: str | None = None,
         encoding: str | None = None,
         sql: Annotated[
             str | None, Field(description="For a SQLite or DuckDB file: the query to read")
         ] = None,
+        short_lines: Annotated[
+            Literal["keep", "leave_out"] | None,
+            Field(description="CSV lines with fewer values than names. Ask the user when the import asks"),
+        ] = None,
+        long_lines: Annotated[
+            Literal["leave_out"] | None,
+            Field(description="CSV lines with too many values. Ask the user when the import asks"),
+        ] = None,
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
-        """Copy a data file into a project as a table. Types are detected from every row; read the notes."""
+        """Copy a data file into a project as a table. Types are detected from every row; read the notes. With
+        `like` or `replace` it is compared with that table: `compared.says` lists the differences, tell the user."""
         approved(answer)
         path = str(app.file(project, folder, file))
         options = {"like": like, "sheet": sheet, "header_row": header_row, "separator": separator}
+        options |= {"short_lines": short_lines, "long_lines": long_lines}
+        options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(
             ctx, project, "import", path=path, name=table, **options, encoding=encoding, sql=sql
         )
@@ -796,10 +846,52 @@ def _projects_and_data(app: Server) -> None:
             ctx, project, "profile", table=table, columns=columns, scoring_table=scoring_table
         )
 
+    def may_say(
+        project: str,
+        table: str,
+        types: dict[str, str] | None,
+        accept_blanks: bool,
+        known_before: list[str] | None,
+        ctx: Context,
+    ) -> Approval | Elicit[Approval]:
+        """Both answers belong to the user: one lets a model through a check, the other gives values up."""
+        try:
+            store, asked, ways = app.store(project), [], []
+            if known_before:
+                entry = store.table_entry(table)
+                goal = next((c for c, r in {**entry["roles"]}.items() if r == "target"), "the target")
+                new = [c for c in known_before if c not in data.known_before(store, table, goal)]
+                against = _against(store, table)
+                for column in new:
+                    why = f" Against it: {against[column]}" if column in against else ""
+                    asked.append(f"Is '{column}' always known before '{goal}' is?{why}")
+                if new:
+                    ways.append(f"ithax-ml roles {table} " + " ".join(f"--known-before {c}" for c in new))
+            if types and accept_blanks:
+                lost = data.core.cast_failures(data.source_scan(store, table), types)
+                for column, found in lost.items():
+                    shown = ", ".join(f'"{one_line(str(e["value"]), 40)}"' for e in found["examples"][:3])
+                    asked.append(
+                        f"Turn {found['count']:,} values of '{column}' into blanks, because they are not "
+                        f"{data.core.TYPES[types[column]]}: {shown}?"
+                    )
+                if lost:
+                    ways.append(
+                        f"ithax-ml types {table} "
+                        + " ".join(f"{c}={types[c]}" for c in lost)
+                        + " --accept-blanks"
+                    )
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        if not asked:
+            return ALREADY
+        return ask(ctx, " ".join(asked), f"answer in the workbench (ithax-ml ui), or run: {'; '.join(ways)}")
+
     @app.tool("Set types and roles")
     def set_columns(
         project: Project,
         table: Table,
+        answer: Annotated[Answered, Resolve(may_say)],
         types: Annotated[
             dict[str, str] | None,
             Field(
@@ -836,15 +928,21 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
     ) -> dict:
-        """Say what columns hold and what they are for. The result lists all types and roles."""
+        """Say what columns hold and what they are for. The result lists all types and roles. The user is asked first
+        when `known_before` or `accept_blanks` is used."""
+        by = approved(answer)
         store = app.store(project)
         out: dict = {}
         if types:
-            out |= app.act(project, "types", table=table, types=types, accept_blanks=accept_blanks)
+            lost = app.act(project, "types", table=table, types=types, accept_blanks=accept_blanks)
+            if lost:
+                counts = {c: f["count"] for c, f in lost.items()}
+                store.audit("values turned into blanks", table=table, columns=counts, by=by)
+            out |= lost
         if roles:
             run_action(store, "roles", {"table": table, "roles": roles})
         if known_before:
-            out |= app.act(project, "known_before", table=table, columns=known_before)
+            out |= app.act(project, "known_before", table=table, columns=known_before, by=by)
         if not_known_before:
             out |= app.act(project, "known_before", table=table, columns=not_known_before, known=False)
         if each_id_once is not None:
@@ -950,10 +1048,13 @@ def _projects_and_data(app: Server) -> None:
         answer: Annotated[Answered, Resolve(may_save)],
         like: Annotated[str | None, Field(description="Reuse types, roles and steps of this table")] = None,
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
         """Keep the result of a query as a table that can be explored, split and trained on."""
         approved(answer)
-        return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like)
+        fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like, **fits)
 
     @app.tool("Try a combination of tables", reads=True)
     async def try_combine(
@@ -973,10 +1074,13 @@ def _projects_and_data(app: Server) -> None:
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_save)],
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
         """Keep a combination as a table. Use try_combine first and pass on its warnings."""
         approved(answer)
-        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump())
+        fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump(), **fits)
 
     def may_remove(project: str, table: str, ctx: Context) -> Elicit[Approval]:
         app.store(project).table_entry(table)
@@ -1504,7 +1608,9 @@ def _questions(app: Server) -> None:
     @app.tool("Add a result to the report")
     def add_to_report(
         project: Project,
-        title: str,
+        title: Annotated[
+            str, Field(description="Stands below the program's own title, marked as yours. Can be left empty")
+        ],
         tool: Literal[tuple(report.REPORTED)],
         arguments: Annotated[
             dict[str, Any], Field(description="The arguments of that tool, without the project")
@@ -1512,18 +1618,39 @@ def _questions(app: Server) -> None:
         comment: Annotated[str, Field(description="What it means, in a sentence or two")] = "",
     ) -> dict:
         """Put a result in the project's report. The numbers are computed again from the tool and arguments
-        you name, so you cannot type them in. The user opens the report in the workbench."""
+        you name, so you cannot type them in. The program writes the title from the question. The user opens the report in the workbench."""
         if "project" in arguments:
             raise PipelineError("Leave the project out of the arguments.")
         store = app.store(project)
         found = report.finding_of(store, tool, arguments)
-        said = f"{one_line(comment, 1000)} (Comment by an assistant.)" if comment.strip() else ""
-        new = {**found, "title": one_line(title, 200), "comment": said}
-        return report.keep_finding(store, None, new)
+        title, comment = one_line(title, 200).strip(), one_line(comment, 1000).strip()
+        said = f"“{title}” (Title by an assistant.)" if title else ""
+        said += f"{chr(10) if said else ''}{comment} (Comment by an assistant.)" if comment else ""
+        return report.keep_finding(store, None, {**found, "comment": said}, name=(tool, arguments))
+
+    def may_write(
+        project: str, title: str | None, summary: str | None, ctx: Context
+    ) -> Approval | Elicit[Approval]:
+        """Words that a person wrote are only replaced when they agree."""
+        old = report.words(app.store(project))
+        marked = old.get("by_assistant", [])
+        lost = [
+            f"the {name} “{one_line(old[name], 200)}” with “{one_line(new, 200)}”"
+            for name, new in (("title", title), ("summary", summary))
+            if new is not None and old.get(name) and new != old[name] and name not in marked
+        ]
+        if not lost:
+            return ALREADY
+        return ask(
+            ctx,
+            f"Replace {' and '.join(lost)}?",
+            "change them on the Report page, or run: ithax-ml report --title",
+        )
 
     @app.tool("Save the report as a file")
     def save_report(
         project: Project,
+        answer: Annotated[Answered, Resolve(may_write)],
         out: Annotated[
             str, Field(description="Name of the .html file in the exports folder")
         ] = "report.html",
@@ -1532,14 +1659,15 @@ def _questions(app: Server) -> None:
         replace: Replace = False,
     ) -> dict:
         """Write the report as one HTML file that opens offline. It is the same file as from the workbench. Only
-        change the title or the summary when the user asks for it."""
+        change the title or the summary when the user asks for it. Both are marked as written by an assistant."""
+        approved(answer)
         store = app.store(project)
         file = store.path / "exports" / Path(out).name
         if file.exists() and not replace:
             raise PipelineError(f"{file.name} already exists in the exports folder.", "exists")
         file.parent.mkdir(exist_ok=True)
         if title is not None or summary is not None:
-            report.save_words(store, title, summary)
+            report.save_words(store, title, summary, assistant=True)
         return {"file": str(report_page.save_page(store, file)), "results": len(report.findings(store))}
 
 

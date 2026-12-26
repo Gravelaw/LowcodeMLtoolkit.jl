@@ -87,7 +87,7 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     settings |= {"horizon": horizon, "folds": int(folds), "test_size": horizon / periods if locked else 0}
     settings["last"] = pf.last_period(panel)
 
-    notes = pf.partial_period(df, settings)
+    notes = pf.partial_period(df, settings) + pf.blank_values(panel, settings)
     if season > 1 and history < 2 * season:
         notes.append(
             f"The first window has {history} periods before it, less than two seasons of {season}. Models cannot "
@@ -308,6 +308,8 @@ def train(
 
     baseline = core.summarize(base["scores"])
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
+    windows, count, steps = tested["predicted"].shape
+    notes += pf.far_values(panel, tested["predicted"].swapaxes(0, 1).reshape(count, windows * steps))
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
@@ -523,7 +525,9 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
     if len(series) > limit:
         chosen = np.sort(rng.choice(len(series), limit, replace=False))
         series, at = series[chosen], at[chosen]
-    x, names, level, unit = pf.past_features(work, settings, model["lags"], series, at)
+    x, names, level, unit = pf.past_features(
+        work, settings, model["lags"], series, at, model.get("calm", False)
+    )
     ahead = np.pad(y, ((0, 0), (0, horizon)), constant_values=np.nan)
     real = ahead[series[:, None], at[:, None] + np.arange(1, horizon + 1)]
     usual = pf.usual_change(y[:, : start + 1], settings["season"])[series][:, None]
@@ -819,7 +823,8 @@ def time_pattern(
             _, _, left_out = scope["note"].partition("; ")
             note = f"{df.height:,} of {scope['total']:,} rows{' ' if where else ', '}{chosen}"
             scope |= {"total": df.height, "note": f"{note}; {left_out}" if left_out else note}
-    df = df.drop_nulls([time, value])
+    with_blanks = df.drop_nulls(time)
+    df = with_blanks.drop_nulls(value)
     codes = doubts(df.lazy(), [value])
     if not df.height:
         raise PipelineError("There are no rows with both a date and a value.", "empty")
@@ -840,10 +845,11 @@ def time_pattern(
             )
             period, longer = pf.period_settings(df[time], longer[0]), None
     settings = {**period, "time": time, "combine": combine, "gaps": gaps}
-    panel = pf.build_panel(df, settings, value)
+    panel = pf.build_panel(with_blanks, settings, value)
     raw = panel["y"][0]
     season = pf.EVERY[settings["every"]][0]
-    notes, n = notes + pf.partial_period(df, settings), len(raw)
+    notes += pf.partial_period(df, settings) + pf.blank_values(panel, settings)
+    n = len(raw)
     if n < 8:
         raise PipelineError(f"{n} {_periods_of(settings['every'])} are too few to see a pattern.", "too_few")
     known = ~np.isnan(raw)

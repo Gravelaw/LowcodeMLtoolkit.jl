@@ -11,12 +11,13 @@ from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import mcp_server
+from lowcodeml import mcp_server, report, report_page
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
 from lowcodeml.jobs import JobRunner, get_job
 from lowcodeml.mcp_server import LARGEST, Server, answer, brief, prune
+from lowcodeml.project import Store
 
 pytestmark = pytest.mark.anyio
 
@@ -78,6 +79,35 @@ async def load(call: Assistant) -> None:
     await call("import_file", project="demo", folder="shared", file="people.csv", table="people")
     roles = {"left": "target", "id": "id", "branch": "ignore", "day": "ignore"}
     await call("set_columns", project="demo", table="people", roles=roles)
+
+
+async def test_an_assistant_cannot_vouch_for_a_column(home):
+    """Whether a column is known before the outcome, and whether values may be given up, is for the user to say."""
+    at = {"project": "demo", "table": "people"}
+    vouch, give_up = {"known_before": ["age"]}, {"types": {"city": "number"}, "accept_blanks": True}
+    app = server(home)
+    client, asked = connect(app.mcp, NO)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        assert "said no" in await call.refused("set_columns", **at, **vouch)
+        assert "Is 'age' always known before 'left' is?" in asked[-1]
+        before = (await call("set_columns", **at))["types"]["city"]
+        assert "said no" in await call.refused("set_columns", **at, **give_up)
+        assert "values of 'city' into blanks" in asked[-1]
+        assert (await call("set_columns", **at))["types"]["city"] == before
+    store = app.store("demo")
+    assert "known_before" not in store.table_entry("people")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        said = await Assistant(client, asked).refused("set_columns", **at, **vouch)
+        assert "ithax-ml roles people --known-before age" in said
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        await Assistant(client, asked)("set_columns", **at, **vouch)
+    assert store.table_entry("people")["known_before"]["columns"] == ["age"]
+    log = [json.loads(line) for line in (store.path / "audit.jsonl").read_text().splitlines()]
+    assert log[-1]["by"] == "Ada (asked by an assistant)"
 
 
 async def test_from_a_file_to_a_live_model_over_stdio(home):
@@ -355,7 +385,7 @@ async def test_questions_and_the_report(home):
         assert odd["result"]["top"][0]["reasons"]
         assert await call("get_run", project="demo", run=odd["id"]) == odd
 
-        report = {"project": "demo", "title": "Income", "comment": "People who left earn more."}
+        report = {"project": "demo", "title": "Income rises 900%", "comment": "People who left earn more."}
         arguments = {"table": "people", **test}
         await call("add_to_report", **report, tool="compare_groups", arguments=arguments)
         await call("add_to_report", **report, tool="summarize", arguments={"table": "people", "by": ["city"]})
@@ -368,8 +398,60 @@ async def test_questions_and_the_report(home):
             await call.refused("add_to_report", **report, tool="relate_columns", arguments=wrong)
     kept = json.loads((home / "work" / "demo" / "findings.json").read_text(encoding="utf-8"))
     assert kept[0]["text"] == said
-    assert kept[0]["comment"].endswith("(Comment by an assistant.)")
+    # An invented title must not stand as a heading: the program writes that from the question.
+    assert [f["title"] for f in kept] == [
+        "income by left in people",
+        "Rows by city in people",
+        "SQL on no table",
+        "city and left in people",
+        "Overview of people by left",
+    ]
+    own = (
+        "“Income rises 900%” (Title by an assistant.)\nPeople who left earn more. (Comment by an assistant.)"
+    )
+    assert kept[0]["comment"] == own
     assert [c["num"] for c in kept[1]["columns"]] == [False, True]
+
+
+async def test_the_words_of_an_assistant_are_marked_in_the_report(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        ask = {"tool": "summarize", "arguments": {"table": "people", "by": ["city"]}}
+        await call("add_to_report", project="demo", title="", **ask)
+        await call("save_report", project="demo", title="Income up 900%", summary="All is well")
+        store = Store(home / "work" / "demo")
+        page = report_page.write_page(store)
+        assert "Title by an assistant." in page and "All is well (Summary by an assistant.)" in page
+        # A person writes another summary: no mark any more, and no assistant takes it away without a yes.
+        report.save_words(store, summary="Mine")
+        assert "Summary by an assistant" not in report_page.write_page(store)
+    client, asked = connect(server(home).mcp, NO)
+    async with client:
+        await Assistant(client, asked).refused("save_report", project="demo", summary="Theirs", replace=True)
+        assert "Replace the summary “Mine” with “Theirs”?" in asked[-1]
+        assert report.words(store)["summary"] == "Mine"
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        await Assistant(client, asked)("save_report", project="demo", summary="Theirs", replace=True)
+        assert report.words(store)["by_assistant"] == ["summary", "title"]
+
+
+def test_every_kind_of_result_gets_a_title_from_its_question():
+    asked = {
+        "table": "t",
+        "value": "pay",
+        "group": "city",
+        "by": ["city"],
+        "first": "a",
+        "second": "b",
+        "runs": [1, 2],
+    }
+    asked |= {"outcome": "pay", "factors": ["a", "b"], "time": "days", "event": "left", "segments": ["city"]}
+    titles = {tool: report.title_of(tool, asked, {"run": "0001"}) for tool in report.REPORTED}
+    assert titles["survival_factors"] == "Time until left, explained by a and b in t"
+    assert titles["compare_runs"] == "Scores of the runs 1 and 2" and all(titles.values())
 
 
 async def test_tables_are_combined_without_sql(home):

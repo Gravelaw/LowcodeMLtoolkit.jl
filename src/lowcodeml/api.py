@@ -55,6 +55,7 @@ from .project import (
     digest,
     slow_drive,
 )
+from .serve import STOP_SECONDS
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
@@ -547,6 +548,7 @@ def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
     return {
         **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
+        "compared": meta.get("compared"),
         "rows": log[-1]["after"] if log else meta["rows"],
         "counted": log
         is not None,  # otherwise the steps still have to run, and `rows` is the count before them
@@ -650,4 +652,6 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
 
     app = create_app(workspace, token, port, runner=runner)
     with contextlib.suppress(KeyboardInterrupt):
-        Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).run()
+        # A page that connects just while the app stops keeps asking, and uvicorn would wait for it without end.
+        settings = {"log_level": "warning", "timeout_graceful_shutdown": STOP_SECONDS}
+        Server(uvicorn.Config(app, host="127.0.0.1", port=port, **settings)).run()

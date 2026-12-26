@@ -15,6 +15,7 @@ import scipy
 
 from . import data as tables
 from . import portable as core
+from .explore import filtered
 from .portable import PipelineError
 from .project import Store
 from .stats import (
@@ -39,12 +40,51 @@ CURVE_POINTS = 300  # steps of a curve that are sent to a chart
 FEW = 10  # events in a group below which its curve and the test are rough
 
 
+TWO_DATES = (
+    'days_between(start, if_missing(end, date("2025-01-01"))), with the day on which the data was taken in place of '
+    "2025-01-01. So rows where it has not happened yet count until that day. For a model, then "
+    "save the result as a new table."
+)
+
+
+def check_times(df: pl.DataFrame, time: str, column: str, happened: str | None) -> None:
+    """Stop when the time is blank because it has not happened yet. Without these rows, nearly everybody left has had
+    it happen, and it seems to come much sooner than it does. `df` still has its blanks."""
+    seen = df.filter(pl.col(column).is_not_null())
+    values = tables.event_values(seen[column])
+    value = happened if happened is not None else tables.likely_event(values)
+    if value is None or not seen[time].null_count():
+        return
+    done = core.happened(seen[column], {"value": _as_value(seen[column], value)}) == 1
+    blank = seen[time].is_null().to_numpy()
+    open_, closed = blank & ~done, blank & done
+    if open_.sum() < 5 or open_.sum() < 0.2 * (~done).sum():
+        return
+    if (
+        closed.sum() * (~done).sum() > 0.25 * open_.sum() * done.sum()
+    ):  # blank about as often where it happened
+        return
+    rows = int(blank.sum())
+    where = "all" if rows == open_.sum() else f"{int(open_.sum()):,}"
+    raise PipelineError(
+        f"{rows:,} rows have no '{time}', and in {where} of them it has not happened yet. They must count until they "
+        f"were last seen. If the time comes from two dates, use {TWO_DATES}",
+        "open_times",
+    )
+
+
+def _as_value(column: pl.Series, happened: str) -> str:
+    if column.dtype == pl.Boolean:
+        return {"yes": "true", "no": "false"}.get(str(happened).lower(), str(happened))
+    return str(happened)
+
+
 def event_of(df: pl.DataFrame, time: str, column: str, happened: str | None) -> tuple[dict, list[str]]:
     """Which value of the event column means that it happened, checked against the times. Also what to know."""
     if not df[time].dtype.is_numeric():
         raise PipelineError(
             f"'{time}' is not numeric. Choose the column with how long each row was watched, such as a number of days. "
-            "With two dates, first make a column: days_between(start, end)."
+            f"With two dates, first make a column: {TWO_DATES}"
         )
     if df.height and df[time].min() < 0:
         rows = int((df[time] < 0).sum())
@@ -53,11 +93,18 @@ def event_of(df: pl.DataFrame, time: str, column: str, happened: str | None) -> 
             "with a filter step."
         )
     values = tables.event_values(df[column])
-    if df[column].dtype == pl.Boolean:
-        happened = {"yes": "true", "no": "false"}.get(str(happened).lower(), happened)
+    if happened is not None:
+        happened = _as_value(df[column], happened)
     if happened is not None and str(happened) not in values:
         raise PipelineError(
             f"'{happened}' is not a value of '{column}'. Values: {', '.join(values[:10])}.", "classes"
+        )
+    likely = tables.likely_event(values)
+    if happened is None and len(values) == 2 and likely is None:
+        raise PipelineError(
+            f"'{column}' is {values[0]} or {values[1]}. Say which one means that it happened. The other then counts as "
+            "not happened yet.",
+            "classes",
         )
     if happened is None and len(values) > 2:
         shown = ", ".join(values[:10])
@@ -66,7 +113,7 @@ def event_of(df: pl.DataFrame, time: str, column: str, happened: str | None) -> 
             "then count as not happened yet.",
             "classes",
         )
-    value = str(happened) if happened is not None else values[-1]
+    value = str(happened) if happened is not None else likely or values[-1]
     event, notes = {"column": column, "value": value, "others": [v for v in values if v != value]}, []
     times = df.filter(core.happened(df[column], event) == 1)[time]
     if times.n_unique() < 2:
@@ -88,6 +135,9 @@ def event_of(df: pl.DataFrame, time: str, column: str, happened: str | None) -> 
 def _load_rows(store, table, time, event, happened, more, where):
     if time == event:
         raise PipelineError("Choose two different columns: one for the time and one for whether it happened.")
+    lf, _ = filtered(store, table, where)
+    if time in (schema := lf.collect_schema()) and event in schema:
+        check_times(lf.select(time, event).collect(), time, event, happened)
     df, n, checks, scope = _rows(store, table, [time, event, *more], where)
     checks += _repeated_check(store, table, [time, event], where)
     found, notes = event_of(df, time, event, happened)
@@ -368,6 +418,7 @@ def _cox(time, status, x, strata, terms: list[str]) -> dict:
             }
         )
     steady = _steady(time, status, np.asarray(fit.schoenfeld_residuals), np.asarray(fit.cov_params()))
+    steady = _for_all(steady)
     changing = [t for t, p in zip(terms, steady, strict=True) if p is not None and p < 1 - LEVEL]
     lowest = min((p for p in steady if p is not None), default=None)
     text = (
@@ -383,6 +434,18 @@ def _cox(time, status, x, strata, terms: list[str]) -> dict:
         "steady": steady,
         "checks": [_check("same effect all the time", not changing, text)],
     }
+
+
+def _for_all(found: list[float | None]) -> list[float | None]:
+    """The p-values adjusted for how many there are (Holm). Among ten factors one is below 5% by chance alone."""
+    from statsmodels.stats.multitest import multipletests
+
+    at = [i for i, p in enumerate(found) if p is not None]
+    out = list(found)
+    if at:
+        for i, p in zip(at, multipletests([found[i] for i in at], method="holm")[1], strict=True):
+            out[i] = float(p)
+    return out
 
 
 def _steady(time, status, residuals: np.ndarray, covariance: np.ndarray) -> list[float | None]:

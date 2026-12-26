@@ -38,7 +38,12 @@ class Project:
     # ---- data
 
     def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
-        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file."""
+        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file.
+
+        With like="sales", or under the name of a table there is, the file is compared with that table. Values that
+        do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
+        the type of the new file. True stands for all columns.
+        """
         from .data import import_table
 
         return import_table(self.store, path, name, **options)
@@ -49,11 +54,12 @@ class Project:
 
         return frame(self.store, sql)
 
-    def save_query(self, sql: str, name: str, like: str | None = None) -> dict:
-        """Keep the result of a query as a table. `like` reuses types, roles and steps of another table."""
+    def save_query(self, sql: str, name: str, like: str | None = None, **options: Any) -> dict:
+        """Keep the result of a query as a table. `like` reuses types, roles and steps of another table.
+        Options: accept_blanks and own_types, as for `add`."""
         from .sql import save_query
 
-        return save_query(self.store, sql, name, like)
+        return save_query(self.store, sql, name, like, **options)
 
     def combine(
         self,

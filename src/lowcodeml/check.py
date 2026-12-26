@@ -32,10 +32,11 @@ def draft_contract(store: Store, table: str) -> str:
     lf, _ = tables.scoped_scan(store, table, "all")
     types, roles = tables.table_types(store, table), store.table_entry(table)["roles"]
     nulls = lf.select(pl.col(list(types)).is_null().mean()).collect().row(0, named=True)
+    rows = tables.table_meta(store, table)["rows"]  # as a file has them, before any fix
     key = [c for c, r in roles.items() if r == "id"]
     contract = {
         "table": {"name": table, "key": key, "extra_columns": "warn"},
-        "rows": {"min": 1},
+        "rows": {"min": 1, "expected": rows, "max_drop_pct": 50},  # a file that was cut off fails
         "columns": {
             c: {"type": t, "max_missing_pct": 0 if not nulls[c] else min(100, round(nulls[c] * 100 + 5))}
             for c, t in types.items()
