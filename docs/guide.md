@@ -437,11 +437,28 @@ On tables, boosted trees are often as good as a neural network or better, and qu
 
 Everything works without a mouse too: the list "Keys" at the right names the keys.
 
+**Set every block.** Click a block, and its settings are in the panel at the right: the main ones first, the others under "More settings". There you can leave out the constant (bias), choose how the weights begin, give the block a stronger or weaker penalty for large weights than the rest, let it learn faster or slower, or let it keep the weights it begins with. Normalize works over the rows of a step, within each row, or by the size of each row (RMS), and has its momentum and epsilon there, Attention its dropout, Leaky ReLU its slope. The usual values are good ones. A changed setting names the usual value and has a button that brings it back. On the drawing, "2 changed" counts those under "More settings". A block of your own shows the settings of the blocks inside it. For one run only, change them on the Model page under "Settings of its blocks", also as a list of values to compare. `ithax-ml network list` names all settings.
+
 **Make a block of your own.** Choose several blocks with Shift, then "Make one block…". It takes their place, can be repeated up to 20 times, and stands in the list of blocks in every project on this computer. A network holds a copy, so a later change to the block changes no network until you say so there.
 
 **Prepare the table.** Networks mind extreme values, very different scales and rare labels, and trees do not. The page looks at your table and says what to change, with a button that does it. The steps are learned from the training rows, as always.
 
-**Train it.** The left-out rows of each fold decide when to stop, and the rounds with the best score on them count. The run shows the curves of both, the drawing, and the size of each layer. When the training curve falls and the other one rises, the network learns rows by heart: use fewer units, more Dropout or a larger penalty. Another computer or a graphics card can give slightly different numbers. "Search for good ones" also tries the settings of the blocks, and a grid can compare several networks.
+**Train it.** The left-out rows of each fold decide when to stop, and the rounds with the best score on them count. The run shows the curves of both, the drawing, and the size of each layer. When the training curve falls and the other one rises, the network learns rows by heart: use fewer units, more Dropout or a larger penalty. Another computer or a graphics card can give slightly different numbers.
+
+**Follow its advice.** Under "How the network learned", one sentence says how the training went: the steps were too large, the error was still falling at the last round, it learned its rows by heart, or it looks normal. Where one setting should help, a button copies the run with that setting changed. The form shows the old and the new value, and "Put the old value back" undoes it. Nothing is trained until you press "Train". "Step size and gradient" shows how large the steps were in each round and how strongly the errors pulled.
+
+**See whether it is better.** Under "Compare with", a boosted tree with its usual settings is chosen, and the run that you change next, or the version of the drawing before this one. They learn from the same rows, folds and inputs, with the same preparation. What was trained in the same way before is not trained again. The run then says for each of them "Clearly better", "Clearly worse" or "No clear difference", with the difference, its 95% range, what was changed and the time. A run that won a search is never called clearly better, because it was chosen for its scores on these same rows. In Python and on the command line, name them yourself:
+
+```python
+run = p.train("custom_network", params={"network": "churn"}, beside=["tree", "churn@1", "0003"])
+p.beside(run)  # how it does against each of them
+```
+
+`ithax-ml train custom_network --param network=churn --beside tree --beside 3` does the same. `tree` and the number of a run work beside every kind of model.
+
+**Change how it learns.** These are under "Settings of the training". The usual size of a step follows the way of learning: 0.001 for AdamW and 0.05 for SGD. SGD also has its momentum. A gradient longer than 1 is shortened, and you can change that limit or take it off with 0. When a few values of the target are extreme, choose "The average, extreme values count less" under "What to aim for" (`objective=huber`). An error then counts squared up to a distance of 1 usual spread (`extreme_from`), and only in proportion beyond it.
+
+"Search for good ones" also tries the settings of the blocks, and a grid can compare several networks.
 
 A run keeps the drawing it learned with, also when you change or delete the network later. Versions, scoring, drift and the export work as for other models, and none of them needs PyTorch.
 
@@ -449,7 +466,7 @@ A run keeps the drawing it learned with, also when you change or delete the netw
 p.networks()  # yours, the ready-made ones, and the blocks
 p.save_network("churn", p.network("careful"))
 p.check_network("churn")  # sizes, problems and what to change
-run = p.train("custom_network", params={"network": "churn", "dense_1.units": 32})
+run = p.train("custom_network", params={"network": "churn", "dense_1.units": 32, "dense_1.bias": "no"})
 p.tune("custom_network", trials=20, params={"network": "churn"})
 p.train("custom_network", grid={"network": ["churn@1", "churn@2"]})  # which drawing is better?
 print(p.network_code("churn"))  # the same network as PyTorch code

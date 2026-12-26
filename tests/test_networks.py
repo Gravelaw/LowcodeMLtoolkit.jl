@@ -19,7 +19,7 @@ from lowcodeml.portable import PipelineError
 ROWS = 600
 
 
-def node(key, kind, **settings):
+def node(key, kind, /, **settings):
     return {"id": key, "kind": kind, "settings": settings}
 
 
@@ -108,7 +108,10 @@ def test_what_cannot_work_is_said_with_a_way_out():
     assert "nothing to read" in problem(chain(node("embedding_1", "embedding"), end))["text"]
 
 
-@pytest.mark.parametrize("setting", [{"units": -1}, {"units": 1.5}, {"units": "many"}, {"speed": 3}])
+@pytest.mark.parametrize(
+    "setting",
+    [{"units": -1}, {"units": 1.5}, {"units": "many"}, {"colour": 3}, {"slope": "steep"}, {"bias": True}],
+)
 def test_settings_that_make_no_sense_are_refused(setting):
     graph = chain(node("input_1", "input"), node("dense_1", "dense", **setting), node("output", "output"))
     assert problem(graph)["node"] == "dense_1"
@@ -219,6 +222,7 @@ def test_the_command_line_goes_from_a_ready_made_network_to_code(drawn, tmp_path
     (tmp_path / "deep.json").write_text(json.dumps(shown))
     assert "deep@2" in run("save", "deep", str(tmp_path / "deep.json"), "--note", "smaller").out
     assert "ready: True" in run("check", "deep").out
+    assert "0 to 1; usually 0.01; only with activation leaky_relu" in run("list").out
     assert "class Network(nn.Module)" in run("code", "deep").out
     assert "--yes" in run("delete", "deep", code=3).err
     run("delete", "deep", "--yes")
@@ -279,6 +283,197 @@ def test_it_answers_like_pytorch_without_pytorch(torch, name, kind):
         assert right[~learned].mean() > actual.value_counts()["count"].max() / ROWS
 
 
+def every_setting():
+    """Two paths in which every setting of every kind of block differs from the usual one."""
+    learns = {"penalty": 3.0, "speed": 0.5}
+    return {
+        "nodes": [
+            node("tokens_1", "tokens", size=8, numbers="waves", waves=3, frequency=1.5, bias="no", **learns),
+            node("normalize_1", "normalize", over="layer", epsilon=0.01, learned="no", speed=2.0),
+            node("attention_1", "attention", heads=2, dropout=0.3, bias="no", start="glorot", **learns),
+            node("pool_1", "pool", how="largest"),
+            node("embedding_1", "embedding", size=3, **learns),
+            node("dense_1", "dense", units=9, activation="leaky_relu", slope=0.3, start="he", **learns),
+            node("dense_2", "dense", units=8, activation="none", bias="no", learns="no"),
+            node("normalize_2", "normalize", over="batch", momentum=0.5, epsilon=0.1, speed=0.5),
+            node("activation_1", "activation", kind="leaky_relu", slope=0.2),
+            node("normalize_3", "normalize", over="rms", epsilon=0.02),
+            node("dropout_1", "dropout", rate=0.1),
+            node("join_1", "join", how="multiply"),
+            node("output", "output", bias="no", start="he", **learns),
+        ],
+        "edges": [
+            *itertools.pairwise(["tokens_1", "normalize_1", "attention_1", "pool_1", "join_1", "output"]),
+            *itertools.pairwise(["embedding_1", "dense_1", "dense_2", "normalize_2", "activation_1"]),
+            *itertools.pairwise(["activation_1", "normalize_3", "dropout_1", "join_1"]),
+        ],
+    }
+
+
+def trained(graph, kind="two", seed=1, **params):
+    df, spec = prepared(kind)
+    params = {"network": "n@1", "max_epochs": 6, "batch_size": 64, **params}
+    spec |= {
+        "labels": None, "features": ["a", "b", "team", "colour"], "prep": {}, "model": "custom_network",
+        "params": core.check_model("custom_network", spec["task"], params), "networks": {"n@1": graph},
+        "threshold": 0.5, "log_target": False, "seed": seed, "threads": 1,
+    }  # fmt: skip
+    return df, json.loads(json.dumps(core.fit_pipeline(df, spec, np.arange(ROWS) % 5 != 0)))
+
+
+def test_the_example_leaves_no_setting_out():
+    seen = {(n["kind"], k) for n in every_setting()["nodes"] for k in n["settings"]}
+    every = {
+        (kind, k)
+        for kind, part in pn.BLOCKS.items()
+        if part["group"] not in ("own", "inside")
+        for k in part["settings"]
+        if k != "columns"
+    }
+    never = {("attention", "learns"), ("embedding", "learns")}  # dense_2 stands for them
+    assert seen == every - never
+
+
+@pytest.mark.parametrize("kind", ["numbers", "two", "three"])
+def test_every_setting_counts_in_training_answers_and_code(torch, kind):
+    graph = every_setting()
+    df, fitted = trained(graph, kind)
+    model, x = fitted["model"], core.apply_prep(df, fitted["prep"])[0]
+    weights = [{k: torch.tensor(v) for k, v in one.items()} for one in pn._weights(model)]
+    said = pn._say(model["steps"], pn._weights(model), x, False)
+    theirs = pn._forward(torch, model["steps"], weights, torch.tensor(x), False)
+    np.testing.assert_allclose(said, theirs.numpy(), atol=1e-9)
+
+    # The PyTorch code, given the same weights, says the same. It has no place for what is not learned.
+    inputs = pn.matrix_inputs(fitted["prep"])
+    steps = pn.measure(pn.take_apart(graph), inputs, 3 if kind == "three" else 1)
+    made: dict = {}
+    exec(networks.code_of(steps, inputs), made)
+    net = made["Network"]().double().eval()
+    assert sum(p.numel() for p in net.parameters()) == model["count"] == sum(s["count"] for s in steps)
+    middle = 0
+    with torch.no_grad():
+        for step, own in zip(steps, weights, strict=True):
+            key, at = step["id"], step["kind"]
+            part = getattr(net, key, None)
+            if at in ("tokens", "embedding"):
+                for i, table in enumerate(part):
+                    table.weight.copy_(own[f"table{i}"])
+            if at == "tokens":
+                net.tokens_1_waves.copy_(own["waves"])
+                net.tokens_1_weights.copy_(own["weights"])
+            elif at in ("dense", "output"):
+                part.weight.copy_(own["weights"].T)
+                if part.bias is not None:
+                    part.bias.copy_(own["shift"])
+                elif at == "output":
+                    middle = own["shift"]  # where the target lies, which is no weight of the network
+            elif at == "attention":
+                part.in_proj_weight.copy_(own["ask"].T)
+                part.out_proj.weight.copy_(own["weights"].T)
+            elif key == "normalize_2":
+                part.weight.copy_(own["scale"])
+                part.bias.copy_(own["shift"])
+                part.running_mean.copy_(own["mean"])
+                part.running_var.copy_(own["spread"])
+            elif key == "normalize_3":
+                part.weight.copy_(own["scale"])
+        np.testing.assert_allclose((net(torch.tensor(x)) + middle).numpy(), said, atol=1e-5)
+    assert net.attention_1.dropout == 0.3 and net.normalize_2.momentum == 0.5
+    assert not net.dense_2.weight.requires_grad and net.dense_1.weight.requires_grad
+
+
+def test_what_is_not_learned_stays(torch):
+    ends = node("input_1", "input"), node("output", "output")
+    still = node("dense_1", "dense", units=6, learns="no")
+    calm = node("normalize_1", "normalize", learned="no")
+    models = [
+        trained(chain(ends[0], still, calm, ends[1]), max_epochs=n, refit="no")[1]["model"] for n in (1, 5)
+    ]
+    first, second = (dict(zip(["in", "dense", "calm", "out"], pn._weights(m), strict=True)) for m in models)
+    np.testing.assert_array_equal(first["dense"]["weights"], second["dense"]["weights"])
+    assert not np.array_equal(first["out"]["weights"], second["out"]["weights"])
+    assert not second["dense"]["shift"].any() and not second["calm"]["shift"].any()
+    assert (second["calm"]["scale"] == 1).all()
+
+
+def test_a_penalty_makes_the_weights_of_one_block_smaller(torch):
+    def size(penalty):
+        graph = networks.template("simple")
+        graph["nodes"][1]["settings"]["penalty"] = penalty
+        _, fitted = trained(graph, max_epochs=15, weight_decay=1.0, learning_rate=0.01, refit="no")
+        return np.square(pn._weights(fitted["model"])[1]["weights"]).mean()
+
+    assert size(50) < 0.7 * size(0)
+
+
+def test_networks_from_before_a_setting_existed_still_answer(torch):
+    """A stored network names only the settings that its version knew."""
+    before = {
+        "tokens": ["columns", "size", "numbers"], "attention": ["heads"], "normalize": ["over"],
+        "dense": ["units", "activation"], "activation": ["kind"], "embedding": ["columns", "size"], "output": [],
+    }  # fmt: skip
+    for name in networks.TEMPLATES:
+        df, fitted = trained(networks.template(name), max_epochs=2)
+        said = core.predict_pipeline(fitted, df)[0]
+        for step in fitted["model"]["steps"]:
+            old = before.get(step["kind"], list(step["settings"]))
+            step["settings"] = {k: step["settings"][k] for k in old}
+        pn.check(fitted["model"], None, 1)
+        np.testing.assert_array_equal(core.predict_pipeline(fitted, df)[0], said)
+
+
+def begun(torch, *layers):
+    graph = chain(node("input_1", "input"), *layers, node("output", "output"))
+    steps = pn.measure(pn.take_apart(graph), INPUTS, 1)
+    return {s["id"]: w for s, w in zip(steps, pn._start_weights(torch, steps, 3), strict=True)}
+
+
+@pytest.mark.parametrize("bend", ["relu", "tanh"])
+def test_an_activation_of_its_own_changes_nothing_at_the_start(torch, bend):
+    one = begun(torch, node("dense_1", "dense", units=8, activation=bend))
+    calm = node("dropout_1", "dropout")
+    two = begun(
+        torch, node("dense_1", "dense", units=8, activation="none"), calm, node("activation_1", "activation", kind=bend)
+    )  # fmt: skip
+    for key in ("dense_1", "output"):
+        assert torch.equal(one[key]["weights"], two[key]["weights"])
+
+
+def test_normalize_needs_two_rows_in_a_step(torch):
+    ends = node("input_1", "input"), node("output", "output")
+    with pytest.raises(PipelineError, match="at least 2 rows"):
+        trained(chain(ends[0], node("normalize_1", "normalize"), ends[1]), batch_size=1, max_epochs=1)
+    trained(
+        chain(ends[0], node("normalize_1", "normalize", over="layer"), ends[1]), batch_size=1, max_epochs=1
+    )
+    lines = node("tokens_1", "tokens", size=4), node("normalize_1", "normalize"), node("pool_1", "pool")
+    trained(chain(*lines, ends[1]), batch_size=1, max_epochs=1)  # one row, but several lines
+
+
+def test_normalize_keeps_what_pytorch_keeps(torch):
+    x = torch.tensor([[0.0, 1.0], [2.0, 5.0]])
+    theirs = torch.nn.BatchNorm1d(2)
+    theirs(x)
+    settings = pn.settings_of({"id": "n", "kind": "normalize"})
+    steps = [
+        {"id": "i", "kind": "input", "settings": {}, "from": [], "reads": {"numbers": [0, 1], "labels": []}},
+        {"id": "n", "kind": "normalize", "settings": settings, "from": ["i"]},
+    ]
+    own = {"scale": torch.ones(2), "shift": torch.zeros(2), "mean": torch.zeros(2), "spread": torch.ones(2)}
+    pn._forward(torch, steps, [{}, own], x, True)
+    np.testing.assert_allclose(own["mean"], theirs.running_mean)
+    np.testing.assert_allclose(own["spread"], theirs.running_var)
+
+
+def test_a_falling_plan_learns_all_its_rounds(torch):
+    graph = networks.template("simple")
+    _, fitted = trained(graph, schedule="falling", max_epochs=25, patience=2, learning_rate=0.05)
+    learned = fitted["model"]["learning"]
+    assert len(learned["validation"]) == 25 and learned["best"] == int(np.argmin(learned["validation"])) + 1
+    assert not fitted["model"]["notes"]
+
+
 @pytest.mark.parametrize("name", list(networks.TEMPLATES))
 def test_the_code_builds_the_same_network(torch, drawn, name):
     said, code = drawn.check_network(name_graph := drawn.network(name)), drawn.network_code(name_graph)
@@ -330,6 +525,13 @@ def test_networks_and_settings_of_blocks_are_tried(torch, drawn):
     assert len(grid["spec"]["networks"]) == 1
     found = drawn.tune("custom_network", trials=3, params={"network": "first", **few})
     assert set(found["tuning"]["space"]["custom_network"]) >= {"learning_rate", "dense_1.units"}
+    named = {"dense_1.start": ["he", "glorot"], "dense_1.penalty": {"from": 0, "to": 5}}
+    rare = drawn.tune(
+        "custom_network", space=named, trials=2, params={"network": "first", "dense_1.bias": "no", **few}
+    )
+    assert rare["spec"]["params"]["dense_1.bias"] == "no"
+    assert next(la for la in rare["network"]["layers"] if la["node"] == "dense_1")["weights"] % 64 == 0
+    assert all({"dense_1.start", "dense_1.penalty"} <= set(t["params"]) for t in rare["trials"])
     ranges = drawn.check_network("first")["ranges"]
     assert ranges["dense_1.units"] == {"from": 16, "to": 256}
 
@@ -420,3 +622,157 @@ async def test_an_assistant_draws_checks_and_trains(torch, drawn):
             "train_model", **at, model="custom_network", params={"network": "mine", "max_epochs": 3}
         )
         assert run["settings"]["params"]["network"] == "mine@1"
+
+
+def test_the_usual_step_size_follows_the_optimizer():
+    def settings(**given):
+        return core.check_model("custom_network", "regression", {"network": "n@1", **given})
+
+    assert settings()["learning_rate"] == 0.001 and settings(optimizer="sgd")["learning_rate"] == 0.05
+    # A run from before that saved its value, and repeats with it. New settings begin as it was then.
+    old = settings(optimizer="sgd", learning_rate=0.001)
+    assert (old["learning_rate"], old["momentum"], old["gradient_limit"]) == (0.001, 0.9, 1.0)
+    with pytest.raises(core.PipelineError, match="objective"):
+        core.check_model("custom_network", "classification", {"network": "n@1", "objective": "huber"})
+    for wrong in ({"momentum": 1}, {"gradient_limit": -1}, {"extreme_from": 0}, {"optimizer": "adam"}):
+        with pytest.raises(core.PipelineError):
+            settings(**wrong)
+
+    graph, inputs = networks.template("simple"), [{"name": "a", "of": ["a"], "label": False, "at": 0}]
+    assert networks.ranges(graph, inputs, 1)["learning_rate"] == (0.0001, 0.01, "log")
+    assert networks.ranges(graph, inputs, 1, "sgd")["learning_rate"] == (0.005, 0.5, "log")
+
+
+def test_a_search_over_optimizers_gives_each_its_usual_step_size(torch, drawn):
+    run = drawn.tune(
+        "custom_network", trials=4, space={"optimizer": ["adamw", "sgd"]}, params={"network": "first", "max_epochs": 2}
+    )  # fmt: skip
+    assert {t["params"]["optimizer"] for t in run["trials"]} == {"adamw", "sgd"}
+    assert run["spec"]["params"]["learning_rate"] == core.STEP_SIZES[run["spec"]["params"]["optimizer"]]
+
+
+def test_an_extreme_value_moves_the_predictions_less(torch):
+    def predictions(goal, wild):
+        df, spec = prepared("numbers")
+        if wild:
+            amount = pl.when(pl.col(core.ROW) == 1).then(pl.lit(1e5)).otherwise(pl.col("amount"))
+            df = df.with_columns(amount.alias("amount"))
+        params = {"network": "n@1", "max_epochs": 30, "batch_size": 64, "objective": goal, "refit": "no"}
+        spec |= {
+            "labels": None, "features": ["a", "b", "team", "colour"], "prep": {}, "model": "custom_network",
+            "params": core.check_model("custom_network", "regression", params),
+            "networks": {"n@1": networks.template("simple")},
+            "threshold": 0.5, "log_target": False, "seed": 1, "threads": 1,
+        }  # fmt: skip
+        fitted = core.fit_pipeline(df, spec, np.arange(ROWS) % 5 != 0)
+        said = core.predict_pipeline(fitted, df.filter(pl.col(core.FOLD) == 0))[0]
+        return np.sqrt(np.mean((said - teams()["amount"].to_numpy()[::5]) ** 2))
+
+    assert predictions("huber", False) < 12  # about as good as usual without one
+    assert predictions("huber", True) < 12 < 5 * 12 < predictions("squared", True)
+
+
+def tried(rows, noise, columns, **params):
+    """The advice after a training on a made-up table with `columns` that mean nothing."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(rows, 4 + columns))
+    y = np.sin(2 * x[:, 0]) + 0.7 * x[:, 1] * x[:, 2] + x[:, 3] / 2 + noise * rng.normal(size=rows)
+    df = pl.DataFrame({f"x{i}": x[:, i] for i in range(x.shape[1])} | {"y": y}).with_columns(
+        pl.int_range(rows).alias(core.ROW), (pl.int_range(rows) % 5).alias(core.FOLD)
+    )
+    spec = {
+        "target": "y", "classes": [], "task": "regression", "labels": None, "prep": {}, "model": "custom_network",
+        "features": [c for c in df.columns if c.startswith("x")], "networks": {"n@1": networks.template("simple")},
+        "params": core.check_model("custom_network", "regression", {"network": "n@1", **params}),
+        "threshold": 0.5, "log_target": False, "seed": 1, "threads": 1,
+    }  # fmt: skip
+    model = core.fit_pipeline(df, spec, np.arange(rows) % 5 != 0)["model"]
+    return networks.training_advice(spec, model), model
+
+
+@pytest.mark.parametrize(
+    ("rows", "noise", "columns", "params", "case", "change"),
+    [
+        (2000, 0.3, 2, {}, None, {}),
+        (2000, 0.3, 2, {"optimizer": "sgd"}, None, {}),
+        (2000, 0.3, 2, {"schedule": "falling", "max_epochs": 30}, None, {}),
+        (2000, 0.3, 2, {"learning_rate": 0.3}, "steps", {"learning_rate": 0.001}),
+        (2000, 0.3, 2, {"max_epochs": 6}, "rounds", {"max_epochs": 12}),
+        (1000, 0.5, 20, {}, "heart", {"weight_decay": 1.0}),
+    ],
+)
+def test_the_training_gives_one_piece_of_advice(torch, rows, noise, columns, params, case, change):
+    advice, model = tried(rows, noise, columns, **params)
+    assert (advice["case"], advice["change"]) == (case, change)
+    assert advice["now"].keys() == change.keys()
+    curve = model["learning"]
+    assert len(curve["step_size"]) == len(curve["gradient"]) == len(curve["training"])
+    assert curve["batch_size"] == max(32, int(rows * 0.8) // 50) and 0 <= curve["limited"] <= 1
+
+
+def test_runs_without_the_newer_curves_get_no_advice():
+    spec = {"params": core.check_model("custom_network", "regression", {"network": "n@1"})}
+    old = {"learning": {"training": [1.0], "validation": [1.0], "best": 1}}
+    assert networks.training_advice(spec, old) is None
+
+
+def test_the_limit_on_the_gradient_can_be_taken_off(torch):
+    _, free = tried(400, 0.3, 0, max_epochs=3, gradient_limit=0)
+    _, tight = tried(400, 0.3, 0, max_epochs=3, gradient_limit=0.01)
+    assert free["learning"]["limited"] == 0 and tight["learning"]["limited"] == 1
+
+
+def test_a_network_is_trained_beside_a_tree_and_the_version_before(torch, drawn):
+    graph = drawn.network("first")
+    next(n for n in graph["nodes"] if n["id"] == "dense_1")["settings"]["units"] = 16
+    graph["nodes"].append(node("dropout_9", "dropout"))
+    graph["edges"] = [e for e in graph["edges"] if e != ["dense_2", "output"]]
+    graph["edges"] += [["dense_2", "dropout_9"], ["dropout_9", "output"]]
+    drawn.save_network("first", graph)
+    few = {"network": "first", "max_epochs": 3}
+    run = drawn.train("custom_network", params=few, beside=["tree", "first@1"])
+    tree, before = (training.get_run(drawn.store, link["run"]) for link in run["beside"])
+    assert tree["model"] == "lightgbm" and tree["spec"]["params"]["n_estimators"] == 200
+    assert before["spec"]["params"]["network"] == "first@1" and before["spec"]["params"]["max_epochs"] == 3
+    for other in (tree, before):  # the same rows, folds, inputs and preparation
+        assert other["split_checksum"] == run["split_checksum"]
+        assert all(other["spec"][k] == run["spec"][k] for k in ("features", "prep", "seed", "metric"))
+
+    shown = drawn.beside(run)["beside"]
+    assert [s["as"] for s in shown] == ["tree", "network"] and shown[0]["drawing"] is None
+    changes = shown[1]["drawing"]
+    assert changes["settings"] == [{"setting": "dense_1.units", "now": 16, "before": 64}]
+    assert changes["new"] == ["dropout_9"] and changes["gone"] == []
+
+    # What was trained in the same way is not trained again. A run can be named by its number.
+    count = len(drawn.runs())
+    again = drawn.train("custom_network", params=few, beside=["tree", run["id"]])
+    assert len(drawn.runs()) == count + 1 and again["beside"][0]["run"] == tree["id"]
+    same = drawn.beside(again)["beside"][1]
+    assert same["difference"] == 0 and "clear" not in same and not same["drawing"]["settings"]
+
+    for wrong in (["first@9"], ["0099"], [True]):
+        with pytest.raises(core.PipelineError):
+            drawn.train("custom_network", params=few, beside=wrong)
+    with pytest.raises(core.PipelineError, match="neither tree"):
+        drawn.train("logistic", beside=["first@1"])
+    assert len(drawn.runs()) == count + 1
+
+
+def test_a_run_from_an_older_split_is_trained_again_on_the_present_rows(drawn):
+    old = drawn.train("logistic", params={"C": 0.5})
+    drawn.split("games", folds=4)
+    run = drawn.train("logistic", beside=[old["id"]])
+    [link] = run["beside"]
+    again = training.get_run(drawn.store, link["run"])
+    assert again["id"] != old["id"] and again["split"] == run["split"] and again["spec"]["params"]["C"] == 0.5
+
+
+def test_the_winner_of_a_search_is_never_clearly_better(drawn, monkeypatch):
+    plain, won = drawn.train("logistic"), drawn.tune("logistic", grid={"C": [0.1, 1.0]})
+    gap = {"difference": -1.0, "better_folds": "3 of 3", "interval": [-1.1, -0.9], "clear": True}
+    monkeypatch.setattr(training, "_apart", lambda *_: dict(gap))
+    ahead = training.compare(drawn.store, [plain["id"], won["id"]], "log_loss")["runs"][1]
+    assert ahead["clear"] is False and ahead["chosen_here"]
+    behind = training.compare(drawn.store, [won["id"], plain["id"]], "log_loss")["runs"][1]
+    assert behind["clear"] is True
