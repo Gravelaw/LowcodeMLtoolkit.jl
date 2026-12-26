@@ -17,6 +17,7 @@ import lowcodeml as lc
 from lowcodeml import networks, registry, training, watch
 from lowcodeml import portable as core
 from lowcodeml.scoring import Scorer, score_file
+from lowcodeml.serve import create_app
 
 TREE = "xgboost" if importlib.util.find_spec("xgboost") else "lightgbm"
 SWAPS = ["custom_network", "neural_network"]
@@ -298,7 +299,9 @@ def walk(shop, run, folder, model, options):
         "income" if "income" in run["spec"]["features"] else "a"
     )  # where the income is the weight of a row
     tried = shop.try_row(run, {number: 1e3, "city": None}, id=5, **about)
-    assert tried["now"]["number"] is not None and any(f"{number}: above" in n for n in tried["notes"])
+    assert tried["now"]["number"] is not None and any(
+        f"{number}: 1 value is far outside" in n for n in tried["notes"]
+    )
     seen["tried"] = sorted(tried["values"]), sorted(tried["was"]["answer"])
     shop.explain_rows(run, **about)
     shop.shap_values(run, **about)
@@ -325,6 +328,20 @@ def walk(shop, run, folder, model, options):
     shop.drift("orders@1", folder / "new.csv", min_rows=50)
     records = pl.read_csv(folder / "new.csv", schema_overrides={"client": pl.String}).head(3).to_dicts()
     assert len(scorer.records(records)[0]) == 3
+    records = [{c: r[c] for c in core.read_inputs(run["spec"])} for r in records]
+    done = scorer.each_record(
+        [records[0], {**records[1], "a": "a lot"}, {**records[2], "a": 1e6}], strict=True
+    )
+    assert done.places == [0], done.errors
+    assert [e["row"] for e in done.errors] == [2, 3]
+    assert not scorer.each_record(records).errors
+    about = create_app(version).openapi()
+    seen["described"] = [about["components"]["schemas"][k]["required"] for k in ("Row", "Answer")]
+    sent = about["paths"]["/v1/predict"]["post"]["requestBody"]["content"]["application/json"]["example"]
+    assert len(scorer.records(sent["rows"])[0]) == 1
+    if run["task"] == "classification" and not core.is_multiclass(run["spec"]):
+        assert shop.outcomes_arrive("orders", silence="no", after=20)["silence"] == "no"
+    assert shop.live_use("orders@1", min_rows=50)["arrival"]["arrive"] == "all"
     shop.export(run, folder / "exported", score_table="orders")
     return seen
 
