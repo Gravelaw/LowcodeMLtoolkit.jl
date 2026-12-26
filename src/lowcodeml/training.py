@@ -107,7 +107,9 @@ def make_split(
 
     warnings += tables.outdated_note(store, table)
     if strategy != "horizon":
-        warnings += _repeated_ids(store, table, by_role, strategy)
+        warnings += _repeated_ids(store, table, by_role, strategy) + _copied_values(
+            store, table, by_role, strategy
+        )
     settings = {"strategy": strategy, "folds": 5 if folds is None else folds}
     settings |= {"test_size": test_size, "seed": seed}
     if strategy in ("group", "time"):
@@ -214,6 +216,41 @@ def _repeated_ids(store: Store, table: str, by_role: dict[str, str], strategy: s
             text = f"'{column}' has {different:,} values in {rows:,} rows. Rows with the same {column} can"
             advice = "Give it the use Group to keep them together."
         said.append(f"{text} end up on both sides of the split, so scores can look too good. {advice}")
+    return said
+
+
+def _copied_values(store: Store, table: str, by_role: dict[str, str], strategy: str) -> list[str]:
+    """One lab result that "Combine tables" wrote to every second of its product is still one result."""
+    links = tables.table_meta(store, table)["options"].get("copied", [])
+    said, view = [], pl.scan_parquet(tables.view_path(store, table), glob=False)
+    there, target = view.collect_schema().names(), by_role["target"]
+    for link in links:
+        by, other = [c for c in link["by"] if c in there], link["table"]
+        if by:
+            rows, different = (
+                view.select(pl.len(), pl.struct(by).n_unique().alias("n")).collect(engine="streaming").row(0)
+            )
+            if different >= 0.95 * rows:  # hardly anything was copied
+                continue
+        if target in link["columns"]:
+            said.append(
+                f"'{target}' was copied from {other} to many rows, so one answer counts once for every row that got it, and "
+                f'scores look surer than they are. To predict it, start from {other} in "Combine tables" and summarize the '
+                "other table up to each of its rows."
+            )
+        if not by and link["moment"] and strategy not in ("time", "group"):
+            said.append(
+                f"Rows close in time have the same values of {other}, and can end up on both sides of the split, so scores can "
+                f"look too good. Give '{link['moment']}' the use Time to test on later rows."
+            )
+        known = {c for c in by if tables.names_rows(c)} | {by_role.get("id")}
+        if by and strategy not in ("time", "group") and not set(by) & known:  # said for those already
+            names = " and ".join(f"'{c}'" for c in by)
+            said.append(
+                f"{names} {'has' if len(by) == 1 else 'have'} {different:,} values in {rows:,} rows, and rows with the same one "
+                f"share their values of {other}. They can end up on both sides of the split, so scores can look too good. Give "
+                f"'{by[0]}' the use Group to keep them together."
+            )
     return said
 
 

@@ -377,6 +377,26 @@ async def test_tables_are_combined_without_sql(home):
         )
 
 
+async def test_tables_are_matched_by_time(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        log = "SELECT city, TIMESTAMP '2026-03-01' + to_hours(row_number() OVER ()) AS time FROM people"
+        lab = "SELECT DISTINCT city, TIMESTAMP '2026-03-02' AS result_at, length(city) AS letters FROM people"
+        await call("save_query", project="demo", sql=log, table="log")
+        await call("save_query", project="demo", sql=lab, table="lab")
+        recipe = {"base": "log", "tables": ["lab"], "repeats": "latest", "back": "2 days"}
+        found = await call("try_combine", project="demo", recipe=recipe)
+        assert found["recipe"]["on"] == [["city", "city"]] and found["left"]["early"]
+        assert "that was known by then" in found["sentence"] and found["recipe"]["back"] == "2 days"
+        again = await call("save_combine", project="demo", recipe=found["recipe"], table="wide")
+        assert again["rows"] == found["rows"]
+        assert "length of time" in await call.refused(
+            "try_combine", project="demo", recipe={**recipe, "back": "a while"}
+        )
+
+
 async def test_forecasting(home):
     import datetime
 
