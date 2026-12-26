@@ -49,6 +49,7 @@ ASKED = {
     "scatter": {"across": "age", "up": "spent"},
     "trend": {"across": "age", "up": "spent"},
     "smooth": {"across": "age", "up": "spent"},
+    "distance": {"across": "age", "up": "spent"},
     "density": {"across": "age", "up": "spent"},
     "hexagons": {"across": "age", "up": "spent"},
     "contours": {"across": "age", "up": "spent"},
@@ -161,3 +162,18 @@ def test_a_filter_counts_in_every_panel(project):
     result = project.chart("t", "plan", panels="region", where="channel == 'web'")["result"]
     full = project.chart("t", "plan", panels="region")["result"]
     assert 0 < sum(r["rows"] for r in result["panels"][0]["result"]["rows"]) < full["panels"][0]["rows"]
+
+
+@pytest.mark.parametrize("kind", ["scatter", "distance", "box"])
+def test_panels_together_draw_no_more_than_one_chart(tmp_path, kind):
+    rng = np.random.default_rng(0)
+    long = {"x": rng.standard_t(2, 30_000), "y": rng.normal(size=30_000)}
+    groups = {"g": [f"g{i}" for i in rng.integers(0, 12, 30_000)], "h": rng.choice(["a", "b", "c"], 30_000)}
+    pl.DataFrame(long | groups).write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "t.parquet")
+    asked = {"across": "h", "up": "x"} if kind == "box" else {"across": "x", "up": "y"}
+    r = p.chart("t", **asked, kind=kind, panels="g")["result"]
+    held = [q["result"]["groups"] if kind == "box" else [q["result"]] for q in r["panels"]]
+    assert 2000 < sum(len(one["points"]) for panel in held for one in panel) <= 2700
+    assert "Each panel draws at most 225 single rows, chosen at random." in r["notes"]

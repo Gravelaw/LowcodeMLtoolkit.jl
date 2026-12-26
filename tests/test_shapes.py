@@ -43,6 +43,22 @@ def test_the_trend_of_cars_is_the_published_one(tmp_path):
     assert "low" not in smooth["trend"][0] and smooth["trend"][0]["y"] > smooth["trend"][-1]["y"]
 
 
+def test_the_distances_from_the_line_are_the_published_ones(tmp_path):
+    p = table(tmp_path, CARS)
+    r = p.chart("t", "wt", "mpg", kind="distance")["result"]
+    line = np.polyfit(CARS["wt"], CARS["mpg"], 1)
+    away = CARS["mpg"].to_numpy() - np.polyval(line, CARS["wt"])
+    assert sorted(q["distance"] for q in r["points"]) == pytest.approx(sorted(away))
+    # The Fiat 128 lies farthest from the line.
+    assert max(q["distance"] for q in r["points"]) == pytest.approx(6.8727, abs=1e-3)
+    assert "The farthest is 6.873 above it" in r["sentence"]
+    # The heavy and the light cars lie above the line and the others below, so the relation is bent.
+    assert r["trend"][0]["y"] > 0 and r["trend"][-1]["y"] > 0 and min(q["y"] for q in r["trend"]) < 0
+    exact = pl.DataFrame({"a": range(50), "b": [3.1 * i + 7 for i in range(50)]})
+    said = table(tmp_path / "exact", exact).chart("t", "a", "b", kind="distance")["result"]["sentence"]
+    assert said == "Every row lies on the straight line."
+
+
 def test_more_than_half_of_the_cars_reach_twenty_at_most(tmp_path):
     r = table(tmp_path, CARS).chart("t", "mpg", kind="cumulative")["result"]
     assert r["at"] == 20 and r["sentence"] == "At 20 or less: 56% of the values."

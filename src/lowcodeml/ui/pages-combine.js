@@ -511,7 +511,7 @@ export function combinePage(app) {
       const kinds = [["Match", "--c1", "matched"], ["No match", "--c-rest", "alone"], ...(blank ? [["Nothing to match on", "--c2", "blank"]] : []), ...(sides[0].off ? [["Not at that time", "--c3", "off"]] : [])];
       const data = { columns: [{ key: "table" }, { key: "rows", num: true }, ...kinds.map(([label, , k]) => ({ key: k, label: label.toLowerCase(), num: true }))], rows: sides };
       parts.push(section(state.links.length > 1 ? `What matches between ${sides[0].table} and ${sides[1].table}` : "What matches", null,
-        chart({ title, keep, legend: legendOf(kinds), svg: shares(title, sides.map((x) => ({ label: x.table, total: x.rows, parts: kinds.map(([label, tone, k]) => ({ label, tone, value: x[k] })) }))), data }),
+        chart({ title, keep, legend: legendOf(kinds.map(([label, tone]) => [label, tone, "fill"])), svg: shares(title, sides.map((x) => ({ label: x.table, total: x.rows, parts: kinds.map(([label, tone, k]) => ({ label, tone, value: x[k] })) }))), data }),
         h("div", null, sides.map((x) => x.examples.length > 0 && h("p", null, h("b", null, `Only in ${x.table}: `), `${joined(x.examples)}${x.keys - x.matched_keys > x.examples.length ? `, and ${num(x.keys - x.matched_keys - x.examples.length)} more` : ""}`)))));
     }
     return parts;

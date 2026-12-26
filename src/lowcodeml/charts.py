@@ -41,6 +41,7 @@ HEXAGONS = (
 MOST_GROUPS = 30  # lines of a chart that can still be read
 DOTS = 200  # rows of one group that are drawn one by one
 ALL_DOTS = 2000
+MARKS = 2700  # rows that one chart draws one by one: with its lines it stays below 3,000 shapes
 SMALL = 5  # a quarter of fewer rows than this says nothing
 BLANK, REST = "(blank)", "All others"
 _ROUND = (1, 2, 2.5, 5, 10)
