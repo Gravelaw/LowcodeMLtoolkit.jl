@@ -7,10 +7,12 @@ Calculations come from SciPy and statsmodels. Every test run in a project is wri
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 
 import numpy as np
 import polars as pl
@@ -1331,10 +1333,41 @@ def _regression_code(
 # ---- the record of every test
 
 
+# Tests of results that are made ready beside the project, for as long as they are not in it.
+_WAITING: ContextVar[list[dict] | None] = ContextVar("tests_waiting", default=None)
+
+
+@contextlib.contextmanager
+def tests_waiting() -> Iterator[list[dict]]:
+    """Keep the tests that are run now out of the log. `log_waiting` writes them when their results are in place."""
+    waiting: list[dict] = []
+    before = _WAITING.set(waiting)
+    try:
+        yield waiting
+    finally:
+        _WAITING.reset(before)
+
+
+def log_waiting(store: Store, waiting: list[dict]) -> None:
+    with file_lock(store.path / ".tests.lock"):
+        earlier = _entries(store)
+        last = earlier[-1]["number"] if earlier else 0
+        for number, entry in enumerate(waiting, last + 1):
+            _write_entry(store, {**entry, "number": number})
+
+
+def _write_entry(store: Store, entry: dict) -> None:
+    path = store.path / "tests.jsonl"
+    torn = path.exists() and not path.read_bytes().endswith(b"\n")
+    with open(path, "a", encoding="utf-8", newline="\n") as handle:
+        handle.write(("\n" if torn else "") + json.dumps(entry, ensure_ascii=False) + "\n")
+
+
 def _entries(store: Store) -> list[dict]:
     """The log, with exact repeats of an earlier test marked. A line cut off by a crash is skipped."""
     path, entries, seen = store.path / "tests.jsonl", [], {}
-    for line in path.read_text(encoding="utf-8").split("\n") if path.exists() else []:
+    lines = path.read_text(encoding="utf-8").split("\n") if path.exists() else []
+    for line in [*lines, *(json.dumps(e, ensure_ascii=False) for e in _WAITING.get() or [])]:
         try:
             entry = json.loads(line)
         except ValueError:
@@ -1358,7 +1391,7 @@ def _record(store: Store, table: str, result: dict, variables: dict, family: str
     if weight := next((c for c, r in roles.items() if r == "weight"), None):
         text = f"Each row counts once here. The weights in {weight} are only used by models, so this tells about the rows of the table and not about what they stand for."
         result["checks"].append(_check("weights not used", False, text))
-    path = store.path / "tests.jsonl"
+    waiting = _WAITING.get()
     with file_lock(store.path / ".tests.lock"):
         earlier = _entries(store)
         entry = {
@@ -1377,9 +1410,10 @@ def _record(store: Store, table: str, result: dict, variables: dict, family: str
             entry["by"] = actor
         if "terms" in result:
             entry["factor_p_values"] = sum(t["term"] != "(intercept)" for t in result["terms"])
-        torn = path.exists() and not path.read_bytes().endswith(b"\n")
-        with open(path, "a", encoding="utf-8", newline="\n") as handle:
-            handle.write(("\n" if torn else "") + json.dumps(entry, ensure_ascii=False) + "\n")
+        if waiting is None:
+            _write_entry(store, entry)
+        else:
+            waiting.append(entry)
         log = _entries(store)
     result["number"], result["repeat_of"] = entry["number"], log[-1]["repeat_of"]
     from . import overview  # it uses this file

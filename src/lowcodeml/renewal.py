@@ -310,21 +310,30 @@ def take(store: Store, key: str) -> dict:
     def swap(finding: dict) -> None:
         if not finding.get("next"):
             raise PipelineError("There is no update for this result. Make one first.", "stale")
-        found = beside(finding)
-        new = {**finding["next"], "id": finding["id"], "updated": now()}
-        new.pop("locked_since", None)
-        new |= {k: finding[k] for k in KEPT_FROM_BEFORE if k in finding}
-        new["former"] = {"date": finding.get("created"), "lines": _former(finding)}
-        for part, old in zip(new.get("more") or [], finding.get("more") or [], strict=False):
-            if old.get("caption") and old.get("title") == part.get("title"):
-                part["caption"] = old["caption"]
+        new, found = in_place(finding)
         finding.clear()
-        finding.update({k: v for k, v in new.items() if v is not None})
+        finding.update(new)
         done.update(found)
 
     report.change_one(store, key, swap)
     store.audit("result of the report updated", result=done["title"], numbers=done["changed"])
     return {"id": key, **done}
+
+
+def in_place(finding: dict) -> tuple[dict, dict]:
+    """The new result as it stands in the place of the old one, with what stays of that, and the differences."""
+    found = beside(finding)
+    new = {**finding["next"], "id": finding["id"], "updated": now()}
+    new.pop("locked_since", None)
+    new |= {
+        k: finding[k] for k in KEPT_FROM_BEFORE if k in finding and k not in finding["next"].get("own", ())
+    }
+    new.pop("own", None)
+    new["former"] = {"date": finding.get("created"), "lines": _former(finding)}
+    for part, old in zip(new.get("more") or [], finding.get("more") or [], strict=False):
+        if old.get("caption") and old.get("title") == part.get("title"):
+            part["caption"] = old["caption"]
+    return {k: v for k, v in new.items() if v is not None}, found
 
 
 def _former(finding: dict) -> list[str]:

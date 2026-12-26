@@ -98,6 +98,36 @@ def copy(store: Store, title: str, *, results: bool = True, of: str | None = Non
     return {"id": key, "title": title, "reports": reports(store)}
 
 
+def with_new(store: Store, key: str, fresh: dict[str, dict]) -> dict[str, str]:
+    """Put new results into one report in the place of those that it shares with others, which keep the old ones. The
+    numbers in its texts follow the new ones. Returns the new id of each."""
+    ids = {old: uuid.uuid4().hex for old in fresh}
+    with file_lock(store.path / ".findings.lock"):
+        book, pool = report.book(store), report.pool(store)
+        words = book["others"][key]
+        words["items"] = [ids.get(i, i) for i in words["items"]]
+        for entry in pool:
+            if entry["id"] in words["items"] and entry.get("numbers"):
+                entry["numbers"] = {
+                    label: {**one, "of": ids.get(one["of"], one["of"])}
+                    for label, one in entry["numbers"].items()
+                }
+        pool += [{**finding, "id": ids[old]} for old, finding in fresh.items()]
+        write_json(store.path / report.FILE, pool)
+        write_json(store.path / "report.json", book)
+    return ids
+
+
+def free_title(store: Store, wanted: str) -> str:
+    """This title, or with a number behind it when a report has it already."""
+    wanted, number = wanted[: LONGEST_NAME - 5], 2
+    taken = {one["title"].lower() for one in reports(store)}
+    title = wanted
+    while title.lower() in taken:
+        title, number = f"{wanted} {number}", number + 1
+    return title
+
+
 def delete(store: Store, name: str) -> list[dict]:
     """Remove a report. Results that no other report has go with it. The first one is emptied instead by removing its
     results, because the project always has a report."""
@@ -198,10 +228,7 @@ def from_template(store: Store, pattern: dict, tables: dict[str, str] | None = N
             "tables",
             [{"missing": missing}],
         )
-    title, number = pattern["title"], 2
-    while title.lower() in {one["title"].lower() for one in reports(store)}:
-        title, number = f"{pattern['title']} {number}", number + 1
-    made = copy(store, title, results=False)
+    made = copy(store, free_title(store, pattern["title"]), results=False)
     if pattern.get("style"):
         report.save_words(store, style=pattern["style"])
     failed, count, ids = [], 0, {}

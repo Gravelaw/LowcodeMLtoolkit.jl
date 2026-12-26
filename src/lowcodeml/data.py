@@ -2151,12 +2151,26 @@ def save_copy(
 
     The copy holds every row. Those that a split of the first table has set aside as test rows are locked in the copy
     too, as long as both have the same rows."""
-    entry, source = store.table_entry(table), table_meta(store, table)["source"]
+    entry = store.table_entry(table)
     name = check_name(name, "table name")
     if name in store.manifest()["tables"]:
         raise PipelineError(f"There is already a table named '{name}'. Choose another name.", "exists")
+    made = _copy_rows(store, store, table, name, progress)
+    if entry.get("prep"):
+        store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))
+    if restore:
+        before = step_log(store, table)
+        columns = table_meta(store, table)["columns"]
+        store.update(lambda m: _restore(m["tables"][table], columns))
+        _audit_steps(store, table, entry["steps"], [], before, [])
+    return {"table": name, "rows": made["rows"], "columns": len(made["columns"]), "restored": restore}
+
+
+def _copy_rows(store: Store, seen: Store, table: str, name: str, progress: Progress, **fits) -> dict:
+    """Write the rows of a table with its fixes as the table `name`. `seen` is the project as the copy sees it."""
+    entry, source = seen.table_entry(table), table_meta(seen, table)["source"]
     progress("Applying the fixes")
-    view, types = view_path(store, table), table_types(store, table)
+    view, types = view_path(seen, table), table_types(seen, table)
     columns = [c for c in pl.scan_parquet(view, glob=False).collect_schema() if c != ROW]
 
     def fetch(work: Path) -> tuple[Path, dict]:
@@ -2164,9 +2178,9 @@ def save_copy(
         file = work / "source.parquet"
         pl.scan_parquet(view, glob=False).drop(ROW).sink_parquet(file)
         meta = new_meta(f"copy of {table}", core.sha256_file(file), file.stat().st_size, {}, [])
-        meta["source"]["copied"] = {"table": table, "steps": entry["steps"]}
-        meta["source"]["origins"] = origins(table_meta(store, table))
-        if made_up := {c: how for c, how in guessed(store, table, steps=True).items() if c in columns}:
+        meta["source"]["copied"] = {"table": table, "steps": entry["steps"], "types": entry["types"]}
+        meta["source"]["origins"] = origins(table_meta(seen, table))
+        if made_up := {c: how for c, how in guessed(seen, table, steps=True).items() if c in columns}:
             meta["source"]["guessed"] = made_up
         if "without" in source:
             meta["source"]["without"] = source["without"]
@@ -2177,15 +2191,28 @@ def save_copy(
     # Labels stay labels, also when they are written as numbers. The file knows all other types.
     labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in columns}
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
-    made = add_table(store, name, fetch, options={}, defaults=defaults, progress=progress)
-    if entry.get("prep"):
-        store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))
-    if restore:
-        before = step_log(store, table)
-        columns = table_meta(store, table)["columns"]
-        store.update(lambda m: _restore(m["tables"][table], columns))
-        _audit_steps(store, table, entry["steps"], [], before, [])
-    return {"table": name, "rows": made["rows"], "columns": len(made["columns"]), "restored": restore}
+    return add_table(store, name, fetch, options={}, defaults=defaults, progress=progress, **fits)
+
+
+def copy_again(store: Store, name: str, progress: Progress = silent, **fits) -> dict:
+    """Make a copy again from the rows that its table has today, with the fixes that it had when it was copied."""
+    made = table_meta(store, name)["source"]["copied"]
+    table = made["table"]
+    was = store.table_entry(table)
+    seen = _As(store, table, {**was, "steps": made["steps"], "types": made.get("types", was["types"])})
+    return _copy_rows(store, seen, table, name, progress, **fits)
+
+
+class _As(Store):
+    """The project with other settings for one table. It is only read."""
+
+    def __init__(self, store: Store, table: str, entry: dict):
+        self._manifest = store.manifest()
+        super().__init__(store.path)
+        self._manifest["tables"][table] = entry
+
+    def manifest(self) -> dict:
+        return self._manifest
 
 
 def _restore(entry: dict, columns: list[str]) -> None:
