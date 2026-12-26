@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    beside,
     check,
     clean,
     cluster,
@@ -293,6 +294,7 @@ IMMEDIATE: dict[str, Callable] = {
     "renew_block": renew_block,
     "delete_block": delete_block,
     "compare": training.compare,
+    "beside": beside.show,
     "slices": training.slices,
     "explain_row": insight.explain_row,
     "explain_rows": insight.explain_rows,

@@ -17,24 +17,36 @@ const HINTS = {
 const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
   columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
+  slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
+  momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift", learns: "Learns",
 };
 const FIELD_HINTS = {
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
+  slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others. Known as attention dropout.", waves: "More waves can follow finer patterns.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
+  bias: "One learned number per unit that is added. Known as bias. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
+  penalty: "Multiplies the penalty of the training for this block. 0: none. Known as weight decay.", speed: "Multiplies the size of a step for this block. Known as learning rate.", learns: "No keeps the weights as they begin.",
+  momentum: "The share that each step adds to the averages that predictions use. Known as momentum.", epsilon: "Keeps columns that hardly vary from being blown up. Known as epsilon.", learned: "Lets the network undo the common scale where that helps.",
 };
 const VALUES = {
   relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
-  batch: "over the rows of a step (batch)", layer: "within each row (layer)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", average: "Their average", largest: "The largest", all: "All of them, side by side",
+  batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", average: "Their average", largest: "The largest", all: "All of them, side by side",
+  yes: "Yes", no: "No", auto: "To suit the activation", he: "He, for ReLU", glorot: "Glorot (Xavier), for tanh and sigmoid",
   straight: "one weight each", waves: "waves, for patterns that repeat or jump",
 };
 /** The settings of the training, in the words of the Model page. */
 export const TRAINING = {
-  learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", refit: "Learn from the left-out rows at the end", device: "Runs on",
+  learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", momentum: "Share of the last step to keep", gradient_limit: "Longest gradient allowed, 0 for any", refit: "Learn from the left-out rows at the end", device: "Runs on",
 };
-export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero", yes: "Yes", no: "No" };
+export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No" };
 
 const said = (text) => `${text[0].toUpperCase()}${text.slice(1)}`;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const copy = (value) => JSON.parse(JSON.stringify(value));
+const labelOf = (kind, key) => (kind === "activation" && key === "kind" ? "Activation" : FIELDS[key] ?? key);
+/** A value of a setting in words. */
+const wordOf = (rule, value) => (rule.choices ? VALUES[value] ?? value : num(value));
+/** Whether a setting has any effect, given the others of its block. */
+const counts = (rule, all) => Object.entries(rule.when ?? {}).every(([key, values]) => values.includes(all[key]));
 /** What a block gives on, short enough to stand beside its arrow. */
 const sizesOf = (found) => Object.fromEntries((found?.layers ?? []).map((l) => [l.node, l.out]));
 
@@ -361,7 +373,7 @@ function builder(app, state) {
       else if (was && first && !found.ready && found.problems[0]) tell(found.problems[0].text);
       findings();
       paint();
-      if (!side.contains(document.activeElement) && !same(was?.columns, found.columns)) inspect();
+      if (!side.matches(":focus-within, :active") && !same(was?.columns, found.columns)) inspect();
       weights();
     }, found ? 200 : 0);
   }
@@ -426,7 +438,7 @@ function builder(app, state) {
     side.scrollTop = place;
   };
   const ofNothing = () => [h("h2", null, "Nothing chosen"), h("p", null, "Click a block to change its settings, or a block at the left to add it. Drag from the dot below a block to draw an arrow."),
-    fold("Keys", h("dl", { class: "facts" }, [["Arrow keys", "go from block to block"], ["Shift and arrows", "take several"], ["Enter", "to the settings"], ["C", "begin an arrow, then choose where it goes"], ["Delete", "remove, and close the gap"], ["Alt and arrows", "move the block"], ["Ctrl+Z, Ctrl+Y", "take back, do again"], ["Ctrl+C, Ctrl+V", "copy"], ["Ctrl+D", "copy at once"], ["Ctrl+G", "make one block of several"], ["Ctrl+S", "save the network"], ["Shift and drag", "a frame around several"], ["Ctrl and wheel", "smaller, larger"]].map(([k, v]) => [h("dt", null, k), h("dd", null, v)])))];
+    fold("Keys", h("dl", { class: "facts" }, [["Arrow keys", "go from block to block"], ["Shift and arrows", "take several"], ["Enter", "to the settings"], ["C", "begin an arrow, then choose where it goes"], ["Delete", "remove, and close the gap"], ["Alt and arrows", "move the block"], ["Ctrl+Z, Ctrl+Y", "take back, do again"], ["Ctrl+C, Ctrl+V", "copy"], ["Ctrl+D", "copy at once"], ["Ctrl+G", "make one block of several"], ["Ctrl+S", "save the network"], ["Shift and drag", "a frame around several"], ["Escape", "from the settings back to the block"], ["+ and −, Ctrl and wheel", "larger, smaller"]].map(([k, v]) => [h("dt", null, k), h("dd", null, v)])))];
   const ofEdge = () => [h("h2", null, "Arrow"), h("p", null, `${name(edge[1])} reads what ${name(edge[0])} gives on${sizesOf(found)[edge[0]] ? `: ${sizesOf(found)[edge[0]]}` : ""}.`), h("p", null, "Click a block at the left to put it here."), h("div", { class: "row" }, button("Remove the arrow", remove))];
   const ofSeveral = () => [h("h2", null, `${plural(picked.size, "block")} chosen`), list([...picked].map(name)),
     h("div", { class: "form" }, button("Make one block…", makeBlock, "", { "data-does": "make" }), h("small", null, "It takes their place here, and you can use it again in every network."), h("div", { class: "row" }, button("Copy", duplicate), button("Remove", remove)))];
@@ -437,32 +449,68 @@ function builder(app, state) {
       const it = g.nodes.find((n) => n.id === one.id);
       title.value.trim() ? (it.label = title.value.trim()) : delete it.label;
     }));
-    const fields = Object.entries(kind.settings).map(([key, rule]) => setting(key, rule, one.settings?.[key] ?? rule.standard, (value) => set(one.id, key, value), one.kind));
+    const [main, more] = settingsOf(one.kind, (key, rule) => one.settings?.[key] ?? rule.standard, (key, value) => set(one.id, key, value));
     const size = (found?.layers ?? []).filter((l) => l.node === one.id), marks = (found?.problems ?? []).filter((p) => p.node === one.id);
     return [
       h("h2", null, name(one.id)),
       marks.map((p) => h("p", { class: p.level === "error" ? "bad" : "warn" }, p.text)),
       h("p", null, mine?.about || kind.about),
-      h("div", { class: "form net-settings" }, fields, mine && ofOwn(one, mine), kind.takes[1] !== 0 && reads(one)),
+      h("div", { class: "form net-settings" }, main, kind.takes[1] !== 0 && reads(one), mine && ofOwn(one, mine), more),
       size.length > 0 && h("small", null, `Gives on ${size.at(-1).out}. ${plural(size.reduce((sum, l) => sum + l.weights, 0), "weight")}.`),
       fold("Name on the drawing", field("Name", title, "Leave it empty for the usual one.")),
       h("div", { class: "row" }, one.kind !== "output" && button("Copy", duplicate), button("Remove", remove), one.kind !== "output" && kind.group !== "start" && button("Keep as a block…", makeBlock, "text")),
     ];
   }
+  /** The settings of a block: the main ones in sight, the others folded. One that depends on another comes and goes with it. */
+  function settingsOf(kind, valueOf, use, usualOf = (key, rule) => rule.standard) {
+    const rules = Object.entries(parts[kind].settings).filter(([key, rule]) => valueOf(key, rule) !== undefined), now = Object.fromEntries(rules.map(([key, rule]) => [key, valueOf(key, rule)]));
+    const rows = rules.map(([key, rule]) => {
+      const usual = usualOf(key, rule), spot = h("div"), back = h("div", { class: "net-usual" }), row = h("div", null, spot, back);
+      const take = (value) => {
+        now[key] = value;
+        show();
+        use(key, value);
+      };
+      const fill = () => spot.replaceChildren(setting(key, rule, now[key], take, kind));
+      // While typing, not when the field is left: the line would push away what is being clicked.
+      spot.addEventListener("input", (e) => e.target.type === "number" && mark(Number(e.target.value)));
+      const reset = () => {
+        now[key] = usual;
+        fill();
+        spot.querySelector("input, select")?.focus(); // before the button goes, or the pane is drawn anew without a focus
+        take(usual);
+        tell("The usual value is back.");
+      };
+      const mark = (value) => back.replaceChildren(...(same(value, usual) || rule.columns ? [] : [h("small", null, `Changed. Usual: ${wordOf(rule, usual)}`), button("Use the usual value", reset, "text", { "aria-label": `Use the usual value of ${labelOf(kind, key)}` })]));
+      fill();
+      return { rule, node: row, changed: () => !same(now[key], usual), mark: () => mark(now[key]) };
+    });
+    const show = () => rows.forEach((r) => {
+      r.node.hidden = !counts(r.rule, now);
+      r.mark();
+    });
+    show();
+    const more = rows.filter((r) => r.rule.more), folded = more.length > 0 && fold("More settings", more.map((r) => r.node));
+    if (folded) folded.open = more.some((r) => r.changed());
+    return [rows.filter((r) => !r.rule.more).map((r) => r.node), folded];
+  }
   /** One setting as a field. What is typed counts when the field is left, or at once for a choice. */
   function setting(key, rule, value, use, kind) {
-    const label = kind === "activation" && key === "kind" ? "Activation" : FIELDS[key] ?? key;
+    const label = labelOf(kind, key);
     if (rule.columns) return columnsField(value, use);
-    if (rule.choices) return field(label, select(rule.choices.map((c) => [c, VALUES[c] ?? c]), value, use));
-    const box = input(value, { type: "number", min: rule.low, max: rule.high, step: rule.whole ? 1 : 0.05 }), wrong_ = h("small", { class: "bad", role: "alert" });
+    if (rule.choices) return field(label, select(rule.choices.map((c) => [c, VALUES[c] ?? c]), value, use), FIELD_HINTS[key]);
+    const box = input(value, { type: "number", min: rule.low, max: rule.high, step: rule.whole ? 1 : rule.high > 1 || rule.standard % 0.05 ? "any" : 0.05 }), wrong_ = h("small", { class: "bad", role: "alert" });
+    const base = { penalty: 0.01, speed: 0.001 }[key], effect = h("small"), work = () => (effect.textContent = base === undefined ? "" : `With the usual training: ${num(Number(box.value))} × ${base} = ${Number((Number(box.value) * base).toPrecision(3))}.`);
+    work();
+    box.addEventListener("input", work);
     box.addEventListener("change", () => {
       const v = Number(box.value), bad = box.value.trim() === "" || Number.isNaN(v) || v < rule.low || v > rule.high || (rule.whole && !Number.isInteger(v));
       wrong_.textContent = bad ? `Use a ${rule.whole ? "whole " : ""}number from ${num(rule.low)} to ${num(rule.high)}.` : "";
       box.setAttribute("aria-invalid", String(bad));
       if (!bad) use(v);
     });
-    const hint = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : FIELD_HINTS[key];
-    return h("div", null, field(label, box, hint), wrong_);
+    const hint = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : FIELD_HINTS[key];
+    return h("div", null, field(label, box, hint), base !== undefined && effect, wrong_);
   }
   function columnsField(value, use) {
     const all = (found?.columns ?? []).map((c) => c.name), names = [...new Set(all)], own = Array.isArray(value), spot = h("div");
@@ -495,7 +543,7 @@ function builder(app, state) {
       const it = g.nodes.find((n) => n.id === one.id);
       it.set = { ...it.set, [at]: value };
     }, `set ${one.id}.${at}`);
-    const inside = mine.nodes.filter((n) => Object.keys(parts[n.kind].settings).length).map((n) => h("div", { class: "form" }, h("h4", null, nameOf(n, state.graph, parts)), Object.entries(parts[n.kind].settings).filter(([, rule]) => !rule.columns).map(([key, rule]) => setting(key, rule, one.set?.[`${n.id}.${key}`] ?? n.settings?.[key] ?? rule.standard, (v) => change(`${n.id}.${key}`, v), n.kind))));
+    const inside = mine.nodes.filter((n) => Object.keys(parts[n.kind].settings).length).map((n) => h("div", { class: "form" }, h("h4", null, nameOf(n, state.graph, parts)), settingsOf(n.kind, (key, rule) => (rule.columns ? undefined : one.set?.[`${n.id}.${key}`] ?? n.settings?.[key] ?? rule.standard), (key, v) => change(`${n.id}.${key}`, v), (key, rule) => n.settings?.[key] ?? rule.standard)));
     return [
       picture({ ...mine, blocks: state.graph.blocks }, parts, { height: 260, label: mine.name }),
       fold("Settings inside", h("p", null, "They count for this place only."), inside, Object.keys(one.set ?? {}).length > 0 && button("As it was saved", () => edit("The settings inside are as they were saved", (g) => {
@@ -553,7 +601,8 @@ function builder(app, state) {
     picked = new Set([...picked].filter((id) => node(id)));
     if (edge && !state.graph.edges.some((e) => same(e, edge))) edge = null;
     paint();
-    if (!side.contains(document.activeElement) || !document.activeElement.isConnected) inspect();
+    // A press in the pane first ends what was typed there. Drawn anew at that moment, the pane would miss the click.
+    if (!side.matches(":focus-within, :active")) inspect();
     else if (picked.size === 1) side.querySelector("h2").textContent = name([...picked][0]);
     check();
   }
@@ -625,6 +674,10 @@ function builder(app, state) {
   let page = app;
   const root = h("div", { class: "form", onkeydown: (e) => {
     const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey, key = e.key.toLowerCase(), typing = e.target.matches("input, select, textarea");
+    if (key === "escape" && side.contains(e.target) && picked.size) {
+      e.preventDefault();
+      return board.focus([...picked][0]);
+    }
     const act = ctrl && key === "s" ? save : typing ? null : ctrl && key === "z" ? (e.shiftKey ? redo : undo) : ctrl && key === "y" ? redo : !board.node.contains(e.target) ? null
       : ctrl && key === "a" ? () => choose(state.graph.nodes.map((n) => n.id), null) : ctrl && key === "d" ? duplicate : ctrl && key === "g" ? () => picked.size && makeBlock()
       : ctrl && key === "c" && !getSelection().toString() ? () => { clip = taken(); tell(`${plural(clip.nodes.length, "block")} copied.`); } : ctrl && key === "v" ? () => clip && paste(clip)
@@ -661,6 +714,16 @@ function layerTable(layers, graph, parts) {
   return table([{ key: "node", label: "Block", head: true, render: words }, { key: "in", label: "Comes in", render: (l) => l.in || "–" }, { key: "out", label: "Goes out" }, { key: "weights", label: "Weights", num: true }], layers, { label: "Layers" });
 }
 
+/** What differs between the drawing of `run` and an earlier one, in words. */
+export function drawingDiffers(app, graph, { settings, gone, arrows, before, ...found }) {
+  const { parts } = app.info.networks, names = (ids, of) => ids.map((id) => nameOf(of.nodes.find((n) => n.id === id), of, parts)).join(", ");
+  const shown = (v) => (typeof v === "string" ? (VALUES[v] ?? v).split(",")[0] : String(v)), few = settings.slice(0, 4);
+  return [
+    ...few.map((s) => `${networkSetting(app, graph, s.setting)} ${shown(s.now)} instead of ${shown(s.before)}`), settings.length > 4 && `${settings.length - 4} more settings`,
+    found.new.length > 0 && `with ${names(found.new, graph)}`, gone.length > 0 && `without ${names(gone, before)}`, arrows && !found.new.length && !gone.length && "other arrows",
+  ].filter(Boolean);
+}
+
 /** The network that a run learned with. */
 export function networkSection(app, run) {
   const { name, graph, weights, layers } = run.network, { parts } = app.info.networks, [plain, version] = name.split("@");
@@ -690,7 +753,19 @@ export function networkSetting(app, graph, key) {
  */
 export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve }) {
   const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? old.spec.params : {};
-  let read = () => { throw new Error("Draw a network first."); }, ask = () => {};
+  let read = () => { throw new Error("Draw a network first."); }, ask = () => {}, opened = false;
+  // What a network is compared with. A run that was trained in the same way before is used again.
+  const tree = checkbox(true), again = checkbox(true), before = checkbox(!old), againWords = h("span"), beforeWords = h("span"), latestRun = tick(againWords, again), earlier = tick(beforeWords, before);
+  /** The run that the settings come from: what is changed next is compared with it. */
+  const from = (id) => {
+    latestRun.hidden = !id;
+    again.value = id ?? "";
+    againWords.textContent = `Run ${id}, which these settings come from`;
+  };
+  from(old?.id);
+  const compared = () => [tree.checked && "tree", !latestRun.hidden && again.checked && again.value, !earlier.hidden && before.checked && before.value].filter(Boolean);
+  const compareWith = h("fieldset", null, h("legend", null, "Compare with"), tick("A boosted tree with its usual settings", tree), latestRun, earlier,
+    h("small", null, "On the same rows and folds. What has not been trained yet comes first, so the first time takes longer."));
   const link = (query, words) => h("a", { href: app.address("model", { view: "network", ...query }) }, words);
   (async () => {
     const { networks, pytorch } = await app.act("networks", {}), sound = networks.filter((n) => !n.damaged);
@@ -699,6 +774,11 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
     const which = select(sound.map((n) => [n.name, n.name]), first, () => ask()), version = select([], ""), state = h("div", { class: "form" }), edit = h("a", { href: "#" }, "Open the drawing");
     const settings = h("div", { class: "form" });
     let mine = 0, latest = null;
+    const [plan, rounds] = ["schedule", "max_epochs"].map((key) => own.fields[key]?.querySelector("input, select"));
+    plan?.addEventListener("change", () => { // every round of a falling plan is learned, so it needs fewer of them
+      if (plan.value === "falling" && rounds?.value === "200") rounds.value = "50";
+      else if (plan.value !== "falling" && rounds?.value === "50") rounds.value = "200";
+    });
     const ref = () => `${which.value}@${version.value}`;
     which.addEventListener("change", () => versions(null));
     version.addEventListener("change", () => ask());
@@ -708,7 +788,15 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       version.value = String(wish && all.includes(wish) ? wish : all[0]);
       edit.href = app.address("model", { view: "network", name: which.value, ...(version.value === String(all[0]) ? {} : { version: version.value }) });
       versionField.hidden = all.length < 2;
+      previous();
     };
+    const previous = () => {
+      const all = sound.find((n) => n.name === which.value).versions, last = all.filter((v) => v < Number(version.value)).at(-1);
+      earlier.hidden = !last;
+      before.value = `${which.value}@${last}`;
+      beforeWords.textContent = `Version ${last}, the one before, as it was drawn`;
+    };
+    version.addEventListener("change", previous);
     const versionField = field("Version", version);
     versions(asked ? Number(askedVersion) : params.network?.startsWith(`${first}@`) ? Number(params.network.split("@")[1]) : null);
     ask = async () => {
@@ -741,11 +829,21 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
     };
     function fill(answer, graph) {
       const word = (key) => networkSetting(app, graph, key), begun = ref() === params.network ? params : {};
-      const boxes = Object.entries(answer.settings).map(([key, rule]) => {
+      const beside = (key) => Object.fromEntries(Object.entries(answer.settings).filter(([k]) => k.slice(0, k.lastIndexOf(".")) === key.slice(0, key.lastIndexOf("."))).map(([k, r]) => [r.setting, begun[k] ?? r.value]));
+      const boxes = Object.entries(answer.settings).filter(([key, rule]) => key in begun || !rule.when || counts(rule, beside(key))).map(([key, rule]) => {
         const box = rule.choices ? select(rule.choices.map((c) => [c, VALUES[c] ?? c]), begun[key] ?? rule.value) : input(begun[key] ?? rule.value, { "aria-label": word(key) });
         return { key, rule, box, node: field(word(key), box), standard: String(rule.value) };
       });
-      const usual = searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: answer.ranges });
+      const optimizer = own.boxes.optimizer, sizes = app.info.models.custom_network.usual.learning_rate.optimizer;
+      const search = () => { // the check gives the ranges for the first optimizer; another one takes other steps
+        const { from, to } = answer.ranges.learning_rate, by = sizes[optimizer.value] / sizes.adamw, right = (v) => Number((v * by).toPrecision(6));
+        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } } });
+      };
+      let usual = search();
+      optimizer.onchange = () => {
+        usual = search();
+        toggle();
+      };
       const searching = h("div", { hidden: true }), way = select([["own", "Use the values below"], ["search", "Search for good ones"]], old?.tuning && begun === params ? "own" : "own", () => toggle());
       const toggle = () => {
         const on = way.value === "search";
@@ -755,6 +853,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
         tip.hidden = on;
         if (on) usual.show();
         else for (const one of [...Object.values(own.fields), ...boxes.map((b) => b.node)]) one.hidden = false;
+        own.tidy();
         changed();
       };
       const plain = () => {
@@ -776,17 +875,22 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       };
       read = () => {
         const asked = plain();
-        if (way.value === "own") return asked;
+        if (way.value === "own") return { ...asked, beside: compared() };
         const search = usual.read(), all = { ...asked.grid, ...search.space };
         for (const k of Object.keys(all)) delete asked.params[k];
-        return { params: asked.params, grid: null, search: { ...search, space: all } };
+        return { params: asked.params, grid: null, search: { ...search, space: all }, beside: compared() };
       };
-      for (const one of Object.values(own.fields)) one.hidden = false;
+      for (const one of [...Object.values(own.fields), ...boxes.map((b) => b.node)]) one.hidden = false; // the search hid those it would try
+      own.tidy();
       tip.hidden = false;
       const changedOnes = boxes.some((b) => b.box.value !== b.standard);
-      const inner = fold("Settings of its blocks", h("small", null, "They change the network for this run only. The drawing stays as it is."), boxes.map((b) => b.node));
+      const rare = boxes.filter((b) => b.rule.more), others = rare.length > 0 && fold("More settings", rare.map((b) => b.node));
+      const inner = fold("Settings of its blocks", h("small", null, "They change the network for this run only. The drawing stays as it is."), boxes.filter((b) => !b.rule.more).map((b) => b.node), others);
       inner.open = changedOnes;
-      settings.replaceChildren(own.goals, field("Settings", way), searching, fold("Settings of the training", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip), boxes.length ? inner : "");
+      if (others) others.open = rare.some((b) => b.box.value !== b.standard);
+      const training = fold("Settings of the training", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip);
+      training.open = opened;
+      settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "", compareWith);
     }
     spot.replaceChildren(...[
       pytorch && notice("bad", pytorch),
@@ -795,5 +899,8 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
     ask();
     return undefined;
   })().catch((error) => spot.replaceChildren(problem(error)));
-  return { node: spot, read: () => read(), again: () => ask() };
+  return { node: spot, read: () => read(), again: () => ask(), open: () => (opened = true), ran(id) {
+    from(id);
+    [again.checked, before.checked] = [true, false];
+  } };
 }
