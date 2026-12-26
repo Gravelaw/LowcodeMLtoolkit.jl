@@ -6,10 +6,13 @@ import sys
 import numpy as np
 import polars as pl
 import pytest
+from fastapi.testclient import TestClient
 
 import lowcodeml as lc
 from lowcodeml import registry
 from lowcodeml.portable import PipelineError, compile_formula
+from lowcodeml.scoring import Scorer, score_file
+from lowcodeml.serve import create_app
 
 rng = np.random.default_rng(3)
 
@@ -180,3 +183,47 @@ def test_an_export_reads_units_as_the_app_does(model, tmp_path):
     p.export(run, tmp_path / "out", score_table="new")
     done = subprocess.run([sys.executable, "run.py"], cwd=tmp_path / "out", capture_output=True, text=True)
     assert done.returncode == 0 and "identical to the original" in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("model", ["ridge", "neural_network"])
+def test_another_currency_than_the_model_learned_is_named(tmp_path, model):
+    """€ is read as the same plain number as $, so the answers would be wrong without a word."""
+    p = lc.create(tmp_path / "p", task="regression")
+
+    def sales(name, sign, paid="£"):
+        lines = [f"{sign}{100 + i % 37}.50,{paid}{i % 7 + 1},{2 * (i % 37) + i % 7}" for i in range(1200)]
+        (tmp_path / name).write_text("price,paid,pay\n" + "\n".join(lines) + "\n", encoding="utf-8")
+        return tmp_path / name
+
+    p.add(sales("sales.csv", "$"))
+    p.types("sales", price="amount")
+    p.steps("sales", [{"op": "derive", "name": "cost", "formula": "amount(paid)"}])
+    p.roles("sales", pay="target")
+    p.split("sales")
+    p.register(p.train(model), "pay")
+    p.promote("pay", 1, waive=True, by="Tester", reason="test")
+    live = registry.resolve(p.store, "pay")
+    assert Scorer(live).spec["signs"] == {"price": ["$"], "paid": ["£"]}
+
+    # The same signs, and plain numbers from a program, say nothing.
+    def notes_of(source):
+        return " ".join(score_file(Scorer(live), source, tmp_path / "out.csv")["notes"])
+
+    assert "values with" not in notes_of(sales("same.csv", "$"))
+    assert "values with" not in notes_of(sales("plain.csv", "", ""))
+    said = notes_of(sales("euro.csv", "€"))
+    assert "price has values with €; the model learned from only $" in said and "paid" not in said
+    assert "paid has values with $" in notes_of(sales("paid.csv", "$", "$"))
+
+    client = TestClient(create_app(live))
+    for price, named in (("€100.50", True), ("$100.50", False), (100.5, False)):
+        answer = client.post("/v1/predict", json={"rows": [{"price": price, "paid": "£3"}]}).json()
+        assert ("price has values with €" in " ".join(answer["warnings"])) is named, answer
+
+    found = p.drift("pay@1", tmp_path / "euro.csv")
+    price = next(c for c in found["columns"] if c["column"] == "price")
+    assert found["status"] == price["status"] == "alert" and "price has values with €" in price["note"]
+    assert not any(c.get("note") for c in p.drift("pay@1", tmp_path / "same.csv")["columns"])
+    assert any(
+        "values with $" in c.get("note", "") for c in p.drift("pay@1", tmp_path / "paid.csv")["columns"]
+    )

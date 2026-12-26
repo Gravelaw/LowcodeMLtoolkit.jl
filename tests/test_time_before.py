@@ -47,7 +47,9 @@ def counts(now, then, by_day, back, delay, same_day):
         ready = known <= now if same_day else known < now
         near = back is None or (now < then + back if same_day else now <= then + back)
         return ready and near
-    return known <= now and (back is None or now - then < back)
+    if delay or same_day:
+        return known <= now and (back is None or now - then < back)
+    return then < now and (back is None or now - then <= back)
 
 
 @pytest.mark.parametrize(
@@ -58,6 +60,7 @@ def counts(now, then, by_day, back, delay, same_day):
         {"back": "10 days", "delay": "2 days"},
         {"back": "9 days", "delay": "30 hours"},
         {"delay": "30 hours", "same_day": True},
+        {"same_day": True},
         {"back": "3 days", "same_day": True},
     ],
     ids=str,
@@ -150,9 +153,9 @@ def test_a_table_remembers_where_its_columns_came_from(tmp_path):
     p.combine("first", "visits", measures={"lab": ["average", "last"]}, back=90, save="t", **RULE)
     meta = data.table_meta(p.store, "t")
     made, rules = meta["source"]["made"], meta["options"]["rules"]
-    assert made["average_lab"] == {"from": [["visits", "lab"]], "how": ["average"], "earlier": True}
+    assert made["average_lab"] == {"from": [["visits", "lab"]], "how": ["average"], "earlier": "before"}
     assert made["last_lab"]["how"] == ["last"]
-    assert made["number_of_visits"] == {"from": [["visits", None]], "how": ["rows"], "earlier": True}
+    assert made["number_of_visits"] == {"from": [["visits", None]], "how": ["rows"], "earlier": "before"}
     assert made["ill"] == {"from": [["first", "ill"]], "how": []}
     assert "last of lab in visits" in rules["last_lab"]
     assert "in the 90 days before admitted" in rules["last_lab"]
@@ -190,3 +193,32 @@ def test_a_delay_longer_than_the_time_looked_at_is_refused(tmp_path):
     p = project(tmp_path, **dict(zip(("first", "visits"), patients(20), strict=True)))
     with pytest.raises(PipelineError, match="nothing from the 7 days before"):
         p.combine("first", "visits", back=7, delay="2 weeks", **RULE)
+
+
+@pytest.mark.parametrize("numbers", [False, True])
+def test_the_answer_of_the_same_moment_is_never_known(tmp_path, numbers):
+    """One log that was added twice. Its own row is the last one by then, and would hand the answer over."""
+    rng = random.Random(1)
+    at = [i // 2 if numbers else START + (i // 2) * HOUR for i in range(400)]  # always two rows at once
+    log = {"who": [f"p{i % 2}" for i in range(400)], "at": at, "y": [rng.random() for _ in range(400)]}
+    log["x"] = [rng.random() for _ in range(400)]
+    p = project(tmp_path, v=log, w=log)
+    p.roles("v", y="target")
+    p.roles("w", y="target")
+    ways = {"on": "who", "repeats": "summary", "known_by": "at", "dated": "at"}
+    ways["measures"] = {"y": ["last"], "x": ["last"]}
+    p.combine("v", "w", save="t", **ways)
+    before = [None, None, *log["y"][:-2]]
+    assert read(p, "t")["last_y"].to_list() == before
+    assert p.origin("t", "last_y")["only_earlier"]
+    # Somebody ticks "The same moment counts too": fine for x alone, but not together with the answer.
+    found = p.combine("v", "w", same_day=True, **ways)
+    assert found["recipe"]["same_day"] is False
+    assert any("y is what the project wants to find out" in w for w in found["warnings"])
+    p.combine("v", "w", same_day=True, save="u", **ways)
+    assert read(p, "u")["last_y"].to_list() == before
+    p.combine("v", "w", same_day=True, save="x", **ways | {"measures": {"x": ["last"]}})
+    assert read(p, "x")["last_x"].to_list() == log["x"]
+    p.combine("v", "w", save="then", **ways | {"repeats": "latest", "measures": None, "columns": ["y"]})
+    copied = next(o for c, o in p.origin("then").items() if c.startswith("y_"))
+    assert (copied["reads_target"] is None, copied["only_earlier"]) == (False, False)
