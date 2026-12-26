@@ -120,8 +120,13 @@ p.profile("passengers")
 **Rules.** "Keep or remove rows…" can also keep all rows and only warn. Choose "Only warn: set a rule" and say what must be true: conditions such as "discharged is at least admitted", limits, allowed labels, the form of a text, or values that are not repeated. The page shows how many rows break it, and which. Under "More" you can let a rule stop: then a check fails, and a model gives no answer for such a row. A blank breaks no rule. Broken rules appear under "Found", and "Changes" lists all of them.
 
 ```python
-p.rules("stays", [{"formula": "discharged >= admitted", "level": "stop"},
-                  {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1}])
+p.rules(
+    "stays",
+    [
+        {"formula": "discharged >= admitted", "level": "stop"},
+        {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1},
+    ],
+)
 p.check("stays")
 ```
 
@@ -489,7 +494,7 @@ Yes gives the column the use Group or Time. No is remembered, also for next mont
 
 ```python
 p.related_rows("visits")["questions"]
-p.roles("visits", customer_id="group")   # yes
+p.roles("visits", customer_id="group")  # yes
 p.independent("visits", ["customer_id"])  # no
 ```
 
@@ -697,10 +702,10 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 The answers stand for the average or for the middle (`--answer average` or `middle`). On a logarithm a model finds the middle, and sums of its answers come out a quarter or more too low. For the average, Ithax-ML adds a correction that it learns from training rows the model had not seen. That is the usual choice when you choose by RMSE or R²; for other scores it is the middle, which has the smaller typical error. Learning the correction takes up to six times as long. It is uncertain with fewer than 100 rows, or when a few values hold most of the sum, and the run then says so.
 
 ```python
-p.look_at_target()                                            # is there a long tail, and which scales fit?
-p.train("ridge", target_scale="log")                          # average for RMSE
+p.look_at_target()  # is there a long tail, and which scales fit?
+p.train("ridge", target_scale="log")  # average for RMSE
 p.train("ridge", target_scale={"scale": "log", "answer": "middle"})
-p.train("lightgbm", grid={"target.scale": ["none", "log"]})   # try both
+p.train("lightgbm", grid={"target.scale": ["none", "log"]})  # try both
 ```
 
 Counts and amounts with many zeros do better with the goals `poisson` and `tweedie`, which work with ratios already. A support vector machine aims near the middle by itself, so for RMSE and R² its answers get the same kind of correction. `log_target=True` is the older setting: the logarithm of 1 + the value, answering with the middle. Forecasts still use it. The metrics `rmsle` and `mape` measure relative errors.
@@ -814,7 +819,9 @@ With a column of weights, such as survey weights, trees and networks follow the 
 **Made-up rows (SMOTE).** Instead of weights, a model can learn from invented rows of the rare outcome, each between a real one and one of its nearest neighbours:
 
 ```python
-p.train("lightgbm", smote=True, beside=["weights"])  # as many as of the most common outcome, and once with weights
+p.train(
+    "lightgbm", smote=True, beside=["weights"]
+)  # as many as of the most common outcome, and once with weights
 p.train("lightgbm", smote={"neighbours": 5, "share": 0.5})  # half as many
 ```
 
@@ -858,7 +865,7 @@ run = p.train("logistic")
 p.train("logistic", learn_weight=False)  # learn without, to compare: the scores still use the weights
 ```
 
-The model then answers for the population and not for the sample, and the run says what the weights change: "Log loss 0.12 with the weights in 'survey_weight'; 1.08 if every row counts the same. 2,009 rows, about as precise as 1,259 equal ones." Only proportions matter, so 1 and 20 are the same as 0.1 and 2. New rows need no weight; if a file has the column, drift and live use count by it. Weights are for how many cases a row stands for, not for how important it is. Trees and above all random forests hold on to uneven weights less well than a logistic regression, so compare the average chance with what you know. An own score in Python gets the weights as an argument `weight`; without one it cannot decide. Weights do not say how a survey chose its areas: give rows of one household or area the role `group`. Forecasts and time until something happens refuse weights, and tests on Explore ignore them and say so. On the command line: `ithax-ml roles people survey_weight=weight` and `ithax-ml train logistic --no-weight`.
+The model then answers for the population and not for the sample, and the run says what the weights change: "Log loss 0.12 with the weights in 'survey_weight'; 1.08 if every row counts the same. 2,009 rows, about as precise as 1,259 equal ones." Only proportions matter, so 1 and 20 are the same as 0.1 and 2. New rows need no weight; if a file has the column, drift and live use count by it. Weights are for how many cases a row stands for, not for how important it is. Trees and above all random forests hold on to uneven weights less well than a logistic regression, so compare the average chance with what you know. An own score in Python gets the weights as an argument `weight`; without one it cannot decide. Weights do not say how a survey chose its areas: give rows of one household or area the role `group`. Groups with k-means count rows by the weight too: shares and averages are then those of the population. A Gaussian mixture and the methods for unusual rows cannot, and say so; `learn_weight=False`, or `--no-weight`, goes on without. Forecasts and time until something happens refuse weights, and tests on Explore ignore them and say so. On the command line: `ithax-ml roles people survey_weight=weight` and `ithax-ml train logistic --no-weight`.
 
 **Each ID counts once.** One patient with 500 rows would count as much as 100 patients with 5. When the table has a column with the use Group, a ready choice stands beside the weight columns: each ID counts once, so a row weighs 1 divided by the rows of its ID. The app offers it when a few IDs have most of the rows. The model and its scores then tell about patients, and not about rows. The share set aside for the test is then a share of the patients too. A row without an ID counts as one of its own.
 
@@ -1139,7 +1146,9 @@ Blanks stay as rows, unless you tick "Leave out rows where all of them are blank
 ```python
 p.reshape("study")  # lists the numbered columns
 p.reshape("study", save="visits", families=["weight", "pain"], counter="visit")
-p.reshape("visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"])
+p.reshape(
+    "visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"]
+)
 ```
 
 ```

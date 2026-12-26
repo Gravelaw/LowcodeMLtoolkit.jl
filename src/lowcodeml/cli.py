@@ -687,6 +687,11 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
         p.add_argument("--prep", action="append", default=[], type=_pair, metavar="name=value")
         p.add_argument("--feature", action="append", default=None, dest="features")
+        p.add_argument(
+            "--no-weight",
+            action="store_true",
+            help="count every row the same, also with a column of the role weight",
+        )
         p.add_argument("--seed", type=int, default=42)
         p.add_argument("--threads", type=int)
         p.add_argument("--label", default="")
@@ -1276,6 +1281,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name in ("groups", "unusual"):
         options = {k: getattr(args, k) for k in ("method", "features", "seed", "threads", "label")}
         options["prep"] = {k: _value(v) for k, v in args.prep}
+        options["learn_weight"] = not args.no_weight
         options["progress"] = lambda stage, share=None: print(stage, file=sys.stderr)
         if name == "groups":
             result = project.find_groups(args.table, args.groups, metric=args.metric, **options)

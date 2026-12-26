@@ -19,7 +19,7 @@ const capital = (words) => words[0].toUpperCase() + words.slice(1);
 export function patternForm({ app, name, holder }, task) {
   const groups = task === "clustering", info = app.view.tables[name], q = groups ? "alike" : "unusual";
   const methods = Object.entries(app.info.patterns).filter(([, m]) => m.task === task);
-  const usable = [...Object.keys(info.types), ...info.derived];
+  const weight = Object.keys(info.roles).find((c) => info.roles[c] === "weight"), usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== weight);
   const usual = usable.filter((c) => !["id", "ignore", "group", "time", "target"].includes(info.roles[c]) && (info.roles[c] || (info.types[c] !== "text" && !namesRows(c))));
   const features = columnPicker("Compare rows by", usable, usual), method = select(methods.map(([k, m]) => [k, m.label]), methods[0][0]);
   const number = input("", { type: "number", min: 2, max: 50, placeholder: "Find a good number" });
@@ -40,8 +40,16 @@ export function patternForm({ app, name, holder }, task) {
     about_method.textContent = METHODS[method.value] ?? "";
     nearby.hidden = method.value !== "neighbours";
   };
+  // Only k-means can count rows by a weight. For the others the box is empty and says why.
+  const weigh = checkbox(true), weighs = h("small"), weighing = () => {
+    weigh.disabled = method.value !== "kmeans";
+    weigh.checked = !weigh.disabled;
+    weighs.textContent = weigh.disabled ? "This method counts every row the same. Only groups around a centre (k-means) can use weights." : `Each row counts by ${weight}. Shares and averages are then those of the population.`;
+  };
   method.addEventListener("change", told);
   told();
+  method.addEventListener("change", weighing);
+  weighing();
   method.addEventListener("change", scores);
   scores();
   const tails = select([["auto", "Yes, where they are long"], ["none", "No"]], "auto"), far = select([["far", "Limit them"], ["percentile", "Limit the outer 1% on each side"], ["keep", "Keep as they are"]], "far");
@@ -55,14 +63,14 @@ export function patternForm({ app, name, holder }, task) {
       .catch((error) => holder.replaceChildren(notice("bad", error.message)));
   } else holder.replaceChildren(empty(groups ? "Which rows are alike?" : "Which rows are unusual?", h("p", null, groups ? "Puts rows that resemble each other into groups and says what sets each group apart. Nothing has to be predicted." : "Ranks rows by how much they differ from the rest and says which columns make them stand out. Nothing has to be predicted.")));
   return form(groups ? "Find groups" : "Find unusual rows", async (say) => {
-    const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value, ...(groups && { transform: tails.value, outliers: far.value }) }, seed: Number(seed.value), label: label.value.trim() };
+    const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value, ...(groups && { transform: tails.value, outliers: far.value }) }, ...(weight && !weigh.checked ? { learn_weight: false } : {}), seed: Number(seed.value), label: label.value.trim() };
     const made = groups
       ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null, metric: number.value ? null : by.value }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
       : await app.run("find_unusual", { ...shared, params: method.value === "neighbours" ? { neighbours: Number(near.value) } : null, handle: [Number(few.value), Number(many.value)], known: known.value ? { column: known.value, value: value.value } : null, rest_checked: Boolean(known.value) && restChecked.checked }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
     if (made) app.go("explore", { table: name, q, run: made.id }, groups ? "The groups are found." : "The unusual rows are found.");
   }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : h("fieldset", null, h("legend", null, "How many rows can you check?"), h("div", { class: "row" }, few, "out of every", many), h("small", null, "Your choice. The data cannot say how many rows are wrong.")),
   !groups && field("Column with known cases", known, "Such as fraud that was found before. It never changes the answer; it only shows how many are found."), !groups && cases,
-  groups && field("Clearest by", by), field("Method", method), !groups && about_method, !groups && nearby, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
+  groups && field("Clearest by", by), field("Method", method), !groups && about_method, !groups && nearby, weight && h("div", null, tick("Count rows by their weight", weigh), weighs), h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   fold("Options", groups && field("Pull in long tails", tails, "Otherwise a few very large values can decide the groups."), groups && field("Far values", far, "Limiting them can hide a small group that lies far away. A note says when that may have happened."), field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
 }
 
@@ -145,6 +153,7 @@ function groupsShown(app, run) {
   const cloud = run.result.one_cloud_silhouette, known = groups.some((g) => g.comes_back != null);
   const words = [`Silhouette ${num(silhouette.mean, 2)}, in shuffled data ${num(mixed, 2)}${cloud == null ? "" : `, in one cloud without groups ${num(cloud, 2)}`}. Stability ${num(stability.mean, 2)}.`, changed(run.result)].filter(Boolean).join(" ");
   const reading = fold("How to read these numbers", list([
+    run.spec.weight && `Each row counts by ${run.spec.weight}, also in shares and averages. The silhouette, "Comes back" and the numbers of rows count rows.`,
     "Silhouette: how much closer rows are to their own group than to the next, from -1 to 1. It should be clearly above shuffled data and above one cloud, which have no groups.",
     "Stability: how alike the groups are when learned from other rows. 1 is identical, 0 is chance.",
     known && "Comes back: how much of one group is found again when learned from other rows. A high share is no proof that the group is real.",
@@ -174,7 +183,7 @@ function groupsShown(app, run) {
   describe(1);
   return [
     heading(app, run, title, `${plural(groups.length, "group")} in ${num(run.rows)} rows`, words, table([
-      { key: "group", label: "Group", wrap: true, render: (g) => [button(g.name ? `${g.group}. ${g.name}` : `Group ${g.group}`, () => nameGroup(app, run, g), "text", { "aria-label": `Name group ${g.group}${g.name ? `, now ${g.name}` : ""}` }), g.note && h("small", null, g.note)] }, { key: "rows", label: "Rows", num: true }, { key: "share", label: "Share", num: true, render: (g) => pct(g.share) },
+      { key: "group", label: "Group", wrap: true, render: (g) => [button(g.name ? `${g.group}. ${g.name}` : `Group ${g.group}`, () => nameGroup(app, run, g), "text", { "aria-label": `Name group ${g.group}${g.name ? `, now ${g.name}` : ""}` }), g.note && h("small", null, g.note)] }, { key: "rows", label: "Rows", num: true }, { key: "share", label: run.spec.weight ? "Share, by weight" : "Share", num: true, render: (g) => pct(g.share) },
       groups[0].sure != null && { key: "sure", label: "How sure", num: true, render: (g) => pct(g.sure) }, groups[0].comes_back !== undefined && { key: "comes_back", label: "Comes back", num: true, render: returns }, { key: "traits", label: "What stands out", wrap: true, render: (g) => (g.traits.length ? g.traits.join("; ") : "Close to the average row") },
     ], groups, { label: "Groups" }), h("p", null, h("small", null, "Choose a group to give it a name. The name goes along into answers, and into versions you register afterwards.")), offers(app, run), reading),
     h("div", { class: "pair" },

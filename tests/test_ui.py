@@ -652,6 +652,31 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     assert not problems
 
 
+def test_groups_count_rows_by_their_weight(page, workbench, tmp_path):
+    table = shoppers()[0].with_columns(people=pl.int_range(pl.len()) % 4 + 1)
+    table.write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "shop")
+    project.add(tmp_path / "shoppers.csv")
+    project.roles("shoppers", id="id", people="weight")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    take(page, "Question", "Which rows are alike?")
+    weigh = page.get_by_label("Count rows by their weight")
+    expect(weigh).to_be_checked()
+    expect(page.get_by_text("Each row counts by people.")).to_be_visible()
+    page.get_by_role("combobox", name="Method").select_option("gaussian_mixture")
+    expect(weigh).to_be_disabled()
+    expect(weigh).not_to_be_checked()
+    page.get_by_role("combobox", name="Method").select_option("kmeans")
+    page.get_by_role("button", name="Find groups").click()
+    expect(page.get_by_role("columnheader", name="Share, by weight").first).to_be_visible(timeout=60_000)
+    take(page, "Question", "Which rows are unusual?")
+    expect(weigh).to_be_disabled()
+    page.get_by_role("button", name="Find unusual rows").click()
+    expect(page.get_by_text("The weights in 'people' were not used.")).to_be_visible(timeout=60_000)
+
+
 def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):
     """Upload, import and measuring, held still at a chosen point so that the test does not depend on speed."""
     rows = "".join(f"{i},{i % 7}\n" for i in range(2000))

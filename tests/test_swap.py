@@ -534,3 +534,17 @@ def test_from_patterns_to_a_target(visits, tmp_path):
     scorer = Scorer(registry.resolve(visits.store, "fraud@1"), "fraud@1")
     score_file(scorer, tmp_path / "new.csv", tmp_path / "said.csv")
     assert pl.read_csv(tmp_path / "said.csv").height == 300
+
+
+def test_weights_stop_a_method_that_cannot_count_by_them(visits):
+    visits.steps(
+        "visitors", [{"op": "derive", "name": "people", "formula": "visits * 0 + 1 + (spend > 100)"}]
+    )
+    visits.roles("visitors", people="weight")
+    assert visits.find_groups("visitors", 3)["spec"]["weight"] == "people"
+    with pytest.raises(core.PipelineError, match="Groups with k-means can"):
+        visits.find_groups("visitors", 3, method="gaussian_mixture")
+    for method in ("distance", "isolation_forest", "neighbours"):
+        with pytest.raises(core.PipelineError, match="Groups with k-means can"):
+            visits.find_unusual("visitors", method=method)
+    assert "weight" not in visits.find_unusual("visitors", learn_weight=False)["spec"]

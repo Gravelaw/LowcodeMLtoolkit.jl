@@ -1760,10 +1760,17 @@ def _questions(app: Server) -> None:
             Literal["silhouette", "davies_bouldin", "calinski_harabasz", "bic"] | None,
             Field(description="Which score chooses how many groups; bic is for gaussian_mixture"),
         ] = None,
+        learn_weight: Annotated[
+            bool,
+            Field(
+                description="False: count every row the same, though a column has the role weight. gaussian_mixture needs it"
+            ),
+        ] = True,
     ) -> dict:
         """Put similar rows together. Groups come out of noise too: compare the silhouette with
         shuffled_silhouette and read the stability and the notes. The result is a run."""
         options = {"groups": groups, "method": method, "features": features, "prep": prep, "metric": metric}
+        options["learn_weight"] = learn_weight
         return await app.job(ctx, project, "find_groups", table=table, **options)
 
     @app.tool("Name the groups of a run")
@@ -1806,10 +1813,21 @@ def _questions(app: Server) -> None:
         method: Literal["distance", "isolation_forest", "neighbours"] = "distance",
         features: list[str] | None = None,
         prep: Prep = None,
+        learn_weight: Annotated[
+            bool,
+            Field(
+                description="False: count every row the same, though a column has the role weight, which no method here can use"
+            ),
+        ] = True,
     ) -> dict:
         """Flag the most unusual rows, with the columns that make each one stand out. The result is a run."""
         options = {"share": share, "method": method, "features": features, "prep": prep}
-        options |= {"handle": handle, "known": known, "rest_checked": rest_checked}
+        options |= {
+            "handle": handle,
+            "known": known,
+            "rest_checked": rest_checked,
+            "learn_weight": learn_weight,
+        }
         return await app.job(ctx, project, "find_unusual", table=table, **options)
 
     def may_save(project: str, table: str, replace: bool, ctx: Context) -> Approval | Elicit[Approval]:

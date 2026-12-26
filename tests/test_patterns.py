@@ -760,3 +760,117 @@ def test_the_curve_can_be_undone():
     for lam in (-1.5, 0.0, 0.4, 2.0, 2.7):
         power = {"shift": 0.3, "unit": 2.0, "lambda": lam}
         np.testing.assert_allclose(core._unbend(core._bend(values, power), power), values, atol=1e-9)
+
+
+# ---- rows that stand for more than one
+
+
+def surveyed(tmp_path, repeated=False):
+    """Three kinds of people; the third kind was asked too seldom, so each of them stands for more."""
+    rng = np.random.default_rng(8)
+    kind = rng.choice(3, 900, p=[0.5, 0.35, 0.15])
+    table = pl.DataFrame(
+        {
+            "id": np.arange(900),
+            "age": np.array([25.0, 45, 70])[kind] + rng.normal(0, 3, 900),
+            "trips": np.array([9.0, 2, 5])[kind] + rng.normal(0, 0.6, 900),
+            "city": np.where(rng.random(900) < 0.8, np.array(["Oslo", "Rome", "Lima"])[kind], "Paris"),
+            "since": pl.Series([19_000 + 100 * int(k) for k in kind], dtype=pl.Int32).cast(pl.Date),
+            "stands_for": np.where(kind == 2, 4, rng.choice([1, 2], 900)),
+        }
+    )
+    if repeated:
+        table = table.select(pl.exclude("stands_for").repeat_by("stands_for").explode())
+        table = table.with_columns(id=pl.int_range(pl.len()))
+    name = "repeated" if repeated else "people"
+    table.write_csv(tmp_path / f"{name}.csv")
+    p = lc.create(tmp_path / name / "project")
+    p.add(tmp_path / f"{name}.csv")
+    p.roles(name, id="id", **({} if repeated else {"stands_for": "weight"}))
+    return p, table
+
+
+# The preparation does not count by weights, so plain numbers in similar units are compared here.
+PLAIN = {"transform": "none", "outliers": "keep"}
+
+
+def test_weights_give_the_groups_of_repeated_rows(tmp_path):
+    p, table = surveyed(tmp_path)
+    run = p.find_groups("people", 3, prep=PLAIN)
+    assert "stands_for" not in run["spec"]["features"] and run["spec"]["weight"] == "stands_for"
+    assert any("Each row counts by 'stands_for'" in n for n in run["notes"])
+    told = {c["text"]: c["level"] for c in p.summary(run)["cautions"]}
+    assert next(level for text, level in told.items() if "Each row counts by" in text) == "know"
+    many, _ = surveyed(tmp_path, repeated=True)
+    same = many.find_groups("repeated", 3, prep=PLAIN)
+    ours, theirs = answers(p, run)["answer"], answers(many, same)["answer"]
+    assert ours.repeat_by(table["stands_for"]).explode().to_list() == theirs.to_list()
+    for mine, other in zip(run["result"]["groups"], same["result"]["groups"], strict=True):
+        assert mine["share"] == pytest.approx(other["share"]) and mine["rows"] < other["rows"]
+        assert mine["traits"] == other["traits"]
+    for mine, other in zip(run["result"]["columns"], same["result"]["columns"], strict=True):
+        if mine["kind"] == "number":
+            for a, b in zip(mine["groups"], other["groups"], strict=True):
+                assert a["difference"] == pytest.approx(b["difference"])
+                assert a["value"] == (
+                    b["value"] if isinstance(b["value"], str) else pytest.approx(b["value"])
+                )
+        else:
+            assert mine["overall"]["share"] == pytest.approx(other["overall"]["share"])
+
+    # Only proportions matter.
+    p.steps("people", [{"op": "derive", "name": "tenth", "formula": "stands_for / 10"}])
+    p.roles("people", stands_for="ignore", tenth="weight")
+    again = p.find_groups("people", 3, prep=PLAIN)
+    a, b = (
+        json.loads((p.store.path / "runs" / r["id"] / "model.json").read_text("utf-8"))["model"]["centers"]
+        for r in (run, again)
+    )
+    np.testing.assert_allclose(a, b, rtol=1e-9)
+
+
+def test_the_number_of_groups_is_tried_with_weights(tmp_path):
+    p, _ = surveyed(tmp_path)
+    run = p.find_groups("people", features=["age", "trips"])
+    assert [t["groups"] for t in run["trials"] if t["chosen"]] == [3] and run["spec"][
+        "weight"
+    ] == "stands_for"
+
+
+def test_other_methods_refuse_weights_and_can_go_on_without(tmp_path, capsys):
+    p, _ = surveyed(tmp_path)
+    for find in (
+        lambda **o: p.find_groups("people", 3, method="gaussian_mixture", **o),
+        lambda **o: p.find_unusual("people", **o),
+        lambda **o: p.find_unusual("people", method="isolation_forest", **o),
+    ):
+        with pytest.raises(PipelineError, match="Groups with k-means can"):
+            find()
+        run = find(learn_weight=False)
+        assert "weight" not in run["spec"] and any("counted the same" in n for n in run["notes"])
+    folder = ["-p", str(p.store.path)]
+    assert main(["groups", "people", "--groups", "3", "--no-weight", *folder]) == 0
+    assert "counted the same" in capsys.readouterr().out
+    with pytest.raises(PipelineError, match="cannot also be an input"):
+        p.find_groups("people", 3, features=["age", "stands_for"])
+    p.steps("people", [{"op": "derive", "name": "less", "formula": "stands_for - 1"}])
+    p.roles("people", stands_for="ignore", less="weight")
+    with pytest.raises(PipelineError, match="are zero"):
+        p.find_groups("people", 3)
+
+
+def test_weighted_groups_downstream(tmp_path):
+    """New rows need no weight. Where a file has one, drift counts by it."""
+    p, table = surveyed(tmp_path)
+    run = p.find_groups("people", 3)
+    table.drop("stands_for").write_csv(tmp_path / "new.csv")
+    p.predict(run, tmp_path / "new.csv", tmp_path / "said.csv")
+    assert pl.read_csv(tmp_path / "said.csv")["group"].to_list() == answers(p, run)["answer"].to_list()
+    p.register(run, "kinds")
+    p.promote("kinds", 1, by="sam", reason="first")
+    assert "of the weight" in (registry.resolve(p.store, "kinds@1") / "CARD.md").read_text("utf-8")
+    assert p.drift("kinds", tmp_path / "people.csv", min_rows=100)["prediction"]["psi"] == pytest.approx(0)
+    assert p.drift("kinds", tmp_path / "new.csv", min_rows=100)["prediction"]["psi"] > 0.05
+    p.export(run, tmp_path / "out", score_table="people")
+    done = execute(tmp_path / "out")
+    assert done.returncode == 0, done.stdout + done.stderr
