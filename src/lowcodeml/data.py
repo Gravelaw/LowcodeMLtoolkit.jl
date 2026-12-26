@@ -2031,6 +2031,18 @@ def set_counts_once(store: Store, table: str, on: bool = True, revision: int | N
     return {"once": counts_once(store, table)}
 
 
+def was_checked(store: Store, table: str) -> bool:
+    """Is this the table of a checked list, or a copy of one? Then models learn without its weights unless asked."""
+    known, seen = store.manifest()["tables"], set()
+    while table in known and table not in seen:
+        seen.add(table)
+        source = table_meta(store, table)["source"]
+        if "judged" in source:
+            return True
+        table = (source.get("copied") or {}).get("table")
+    return False
+
+
 def rows_per_id(store: Store, table: str) -> dict | None:
     """How unevenly the rows are spread over the IDs of the group column. `uneven`: a few IDs have so many rows that
     all together tell about as much as less than half of them would with equal numbers."""

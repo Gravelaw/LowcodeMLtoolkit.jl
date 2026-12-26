@@ -661,7 +661,7 @@ def test_groups_count_rows_by_their_weight(page, workbench, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="shop").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
-    take(page, "Question", "Which rows are alike?")
+    page.get_by_role("link", name="Which rows are alike?").click()
     weigh = page.get_by_label("Count rows by their weight")
     expect(weigh).to_be_checked()
     expect(page.get_by_text("Each row counts by people.")).to_be_visible()
@@ -675,6 +675,53 @@ def test_groups_count_rows_by_their_weight(page, workbench, tmp_path):
     expect(weigh).to_be_disabled()
     page.get_by_role("button", name="Find unusual rows").click()
     expect(page.get_by_text("The weights in 'people' were not used.")).to_be_visible(timeout=60_000)
+
+
+def test_flagged_rows_become_a_list_and_a_table_to_train_on(page, workbench, tmp_path):
+    table = shoppers()[0]
+    table.write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "shop")
+    project.add(tmp_path / "shoppers.csv")
+    project.roles("shoppers", id="id")
+    project.find_unusual("shoppers", handle="50/1000")
+    problems = []
+    page.on("pageerror", lambda error: problems.append(str(error)))
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Which rows are unusual?").click()
+    page.get_by_role("button", name="Make a list to check…").click()
+    dialog = page.get_by_role("dialog", name="Make a list to check")
+    expect(dialog.get_by_role("spinbutton", name="Flagged rows")).to_have_value("30")
+    dialog.get_by_role("button", name="Make the list").click()
+    expect(dialog).to_contain_text("30 flagged rows and 6 random ones, mixed")
+    with page.expect_download() as got:
+        dialog.get_by_role("button", name="Download").click()
+    got.value.save_as(tmp_path / "list.csv")
+    dialog.get_by_role("button", name="Close", exact=True).last.click()
+    lists = page.get_by_role("region", name="Lists to check")
+    expect(lists).to_contain_text("Not read back yet")
+
+    # The verdict column comes back filled in, the first time with a word that is none.
+    sheet = pl.read_csv(tmp_path / "list.csv", infer_schema=False)
+    sheet.with_columns(verdict=pl.lit("perhaps")).write_csv(tmp_path / "perhaps.csv")
+    dear = pl.col("spend").cast(pl.Float64) > 100
+    sheet.with_columns(verdict=pl.when(dear).then(pl.lit("yes")).otherwise(pl.lit("no"))).write_csv(
+        tmp_path / "back.csv"
+    )
+    lists.get_by_role("button", name="Read the checked list").click()
+    dialog = page.get_by_role("dialog", name="Read the checked list")
+    dialog.get_by_label("Checked file").set_input_files(tmp_path / "perhaps.csv")
+    expect(dialog).to_contain_text("perhaps.csv")
+    dialog.get_by_role("button", name="Read the list").click()
+    expect(dialog).to_contain_text("A verdict is yes or no")
+    dialog.get_by_label("Checked file").set_input_files(tmp_path / "back.csv")
+    dialog.get_by_role("button", name="Read the list").click()
+    expect(dialog).to_contain_text("of 30 flagged rows were real, and")
+    expect(lists).to_contain_text("of 30 flagged rows were real, and")
+    dialog.get_by_role("button", name="Train a model on it").click()
+    expect(page.get_by_text("So far this project answers questions about data")).to_be_visible()
+    assert not problems
 
 
 def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):

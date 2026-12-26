@@ -548,3 +548,41 @@ def test_weights_stop_a_method_that_cannot_count_by_them(visits):
         with pytest.raises(core.PipelineError, match="Groups with k-means can"):
             visits.find_unusual("visitors", method=method)
     assert "weight" not in visits.find_unusual("visitors", learn_weight=False)["spec"]
+
+
+def test_a_checked_list_trains_every_model(tmp_path):
+    """From flagged rows to a target: every model takes the same table, learns without the weights and is scored
+    with them, and its answers come out at every door."""
+    rng = np.random.default_rng(5)
+    real = rng.random(3000) < 0.06
+    table = pl.DataFrame(
+        {
+            "id": np.arange(3000),
+            "amount": rng.normal(0, 1, 3000) + 3 * real,
+            "speed": rng.normal(0, 1, 3000) - 2 * real,
+            "city": rng.choice(["Oslo", "Rome"], 3000),
+        }
+    )
+    table.write_csv(tmp_path / "visitors.csv")
+    table.head(200).write_csv(tmp_path / "new.csv")
+    p = lc.create(tmp_path / "project")
+    p.add(tmp_path / "visitors.csv")
+    p.roles("visitors", id="id")
+    made = p.make_list(p.find_unusual("visitors", handle="60/1000"))
+    sheet = pl.read_csv(made["path"])
+    sheet.with_columns(verdict=pl.Series(["yes" if real[i] else "no" for i in sheet["id"]])).write_csv(
+        tmp_path / "back.csv"
+    )
+    checked = p.read_list(1, tmp_path / "back.csv", "checked")
+    actions.set_task(p.store, "classification")
+    p.split(checked["table"], folds=3)
+    swaps = SWAPS if importlib.util.find_spec("torch") else SWAPS[1:]
+    for number, model in enumerate(["logistic", "lightgbm", *swaps], 1):
+        run = p.train(model, params=params_of(model))
+        assert run["spec"]["weight"] == "stands_for" and run["spec"]["learn_weight"] is False, model
+        assert run["spec"]["features"] == ["amount", "speed", "city"], model
+        p.register(run, f"real{number}")
+        scorer = Scorer(registry.resolve(p.store, f"real{number}@1"), f"real{number}@1")
+        score_file(scorer, tmp_path / "new.csv", tmp_path / f"said{number}.csv")
+        assert pl.read_csv(tmp_path / f"said{number}.csv").height == 200, model
+        assert p.drift(f"real{number}@1", tmp_path / "new.csv", min_rows=100)["columns"], model

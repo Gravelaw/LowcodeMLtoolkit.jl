@@ -523,6 +523,24 @@ class Project:
 
         return save_result(self.store, _run_id(run), name)
 
+    def make_list(self, run: dict | str | int, rows: int | None = None, **options: Any) -> dict:
+        """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file."""
+        from .checklist import make_list
+
+        return make_list(self.store, _run_id(run), rows, **options)
+
+    def lists(self, run: dict | str | int | None = None) -> list[dict]:
+        """The lists that were made to be checked, and what was found on them."""
+        from .checklist import lists
+
+        return lists(self.store, None if run is None else _run_id(run))
+
+    def read_list(self, number: str | int, path: str | Path, name: str | None = None, **options: Any) -> dict:
+        """Take a checked list back: what was found, and a new table with the verdict as target. Options: judge, options."""
+        from .checklist import read_list
+
+        return read_list(self.store, number, str(path), name, **options)
+
     def test_log(self, family: str | None = None) -> list[dict]:
         from .stats import test_log
 

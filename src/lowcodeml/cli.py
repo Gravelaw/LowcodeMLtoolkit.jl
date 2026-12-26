@@ -631,10 +631,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--neighbours", type=int, default=5, help="with --smote: how many neighbours a row looks at"
     )
-    p.add_argument(
+    weights = p.add_mutually_exclusive_group()
+    weights.add_argument(
         "--no-weight",
         action="store_true",
         help="learn as if every row counted the same; the scores still use the column with the role weight",
+    )
+    weights.add_argument(
+        "--with-weight",
+        action="store_true",
+        help="learn with the weights, also from a list that was checked, where that is not the usual way",
     )
     p.add_argument(
         "--seeds",
@@ -699,6 +705,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("unusual-side-by-side", "What two or three searches for unusual rows agree on")
     p.add_argument("runs", nargs="+")
+    p = command("make-list", "Write flagged rows and random others to a file, for a person to check")
+    p.add_argument("run")
+    p.add_argument(
+        "--rows", type=int, help="flagged rows, the most unusual first; all, at most 500, if left out"
+    )
+    p.add_argument("--others", type=float, default=0.2, help="random rows, as a share of the flagged ones")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--file", help="name of a new .csv file in the exports folder")
+    p = command("lists", "Lists that were made to be checked, and what was found on them")
+    p.add_argument("run", nargs="?")
+    p = command("read-list", "Take a checked list back, as a table with the verdict as target")
+    p.add_argument("number")
+    p.add_argument("path", metavar="FILE", help="the checked file, or a table that holds it")
+    p.add_argument("--name", help="name of the new table")
+    p.add_argument("--judge", default="", help="who checked the rows")
     p = command("name-groups", "Give groups a name. It goes along into answers, versions and exports")
     p.add_argument("run")
     p.add_argument("names", nargs="*", type=_pair, metavar="NUMBER=NAME", help='such as 2="big spenders"')
@@ -1261,7 +1282,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             threshold=args.threshold,
             handle=args.handle,
             calibrate=args.calibrate,
-            learn_weight=not args.no_weight,
+            learn_weight=False if args.no_weight else True if args.with_weight else None,
             smote=_smote(args),
             directions=_directions(args.direction),
             seeds=args.seeds,
@@ -1294,6 +1315,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return result, 0
     if name == "unusual-side-by-side":
         return project.compare_unusual(*args.runs), 0
+    if name == "make-list":
+        return project.make_list(args.run, args.rows, others=args.others, seed=args.seed, file=args.file), 0
+    if name == "lists":
+        return project.lists(args.run), 0
+    if name == "read-list":
+        return project.read_list(args.number, args.path, args.name, judge=args.judge), 0
     if name == "name-groups":
         return project.name_groups(args.run, dict(args.names), dict(args.note), offered=args.offered), 0
     if name == "code":
@@ -1850,6 +1877,25 @@ def show_chart(drawn: dict) -> str:
     return "\n".join(lines)
 
 
+def show_list(result: dict) -> str:
+    """A list to check, or what came back on it."""
+    notes = [f"  note: {n}" for n in result["notes"]]
+    if "words" in result:
+        made = f"Made table '{result['table']}' to train on." if result["table"] else ""
+        return "\n".join([f"List {result['list']}: {result['words']}", *notes, *filter(None, [made])])
+    head = f"List {result['list']}: {result['rows']:,} flagged rows and {result['others']:,} random ones"
+    if "path" not in result:  # one of several
+        return "\n".join(
+            [
+                f"{head}, run {result['run']}, {result['file']}",
+                *(f"  {c['words']}" for c in result["checked"]),
+            ]
+        )
+    ask = f"Write yes or no in the column '{result['verdict']}', and leave it blank when nobody knows."
+    back = f"Then: ithax-ml read-list {int(result['list'])} FILE"
+    return "\n".join([head, f"  {result['path']}", *notes, ask, back])
+
+
 def show(result: Any) -> str:
     """Short text for people. `--json` prints everything."""
     if isinstance(result, str):
@@ -1858,6 +1904,8 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "imported" in result and "types" in result:
         return show_line(result)
+    if "list" in result and "flagged" in result:
+        return show_list(result)
     if "by_hand" in result and "names" in result:
         return show_names(result)
     if "made_from" in result and "suggested" in result:

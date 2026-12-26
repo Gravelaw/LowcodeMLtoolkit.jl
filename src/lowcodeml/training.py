@@ -817,7 +817,7 @@ def train(
     threshold: float | str | None = None,
     handle: float | str | None = None,
     calibrate: str = "auto",
-    learn_weight: bool = True,
+    learn_weight: bool | None = None,
     smote: dict | bool | None = None,
     directions: dict[str, str] | None = None,
     seeds: int = 1,
@@ -869,7 +869,8 @@ def train(
     takes the logarithm of 1 + the value and answers with the middle.
 
     When the split has a column with weights, scores count each row by its weight. `learn_weight` false makes the model
-    learn as if all rows counted the same; the scores stay weighted, so both can be compared.
+    learn as if all rows counted the same; the scores stay weighted, so both can be compared. Left out, models learn
+    with the weights, except from a list that was checked: there one random row can stand for a thousand.
 
     The next two are for survival projects. `at` is the time that chances are about: 365 for "has it happened within
     365 days?". Left out, it is the time by which half of the events had happened. `within` names a column, or several: the
@@ -893,6 +894,8 @@ def train(
     unsaid = threshold is None  # 50%, or where the weights of the outcomes put it
     threshold = 0.5 if unsaid else threshold
     split = get_split(store, split_id)
+    if learn_weight is None:
+        learn_weight = not tables.was_checked(store, split["table"])
     if split["stale"]:
         raise PipelineError(
             "The table changed after this split was made (data, types or steps). Create a new split.",

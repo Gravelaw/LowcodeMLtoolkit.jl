@@ -12,7 +12,7 @@ from sklearn.mixture import GaussianMixture
 from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, registry
+from lowcodeml import PipelineError, actions, registry
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.scoring import Scorer, score_file
@@ -873,4 +873,47 @@ def test_weighted_groups_downstream(tmp_path):
     assert p.drift("kinds", tmp_path / "new.csv", min_rows=100)["prediction"]["psi"] > 0.05
     p.export(run, tmp_path / "out", score_table="people")
     done = execute(tmp_path / "out")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_each_id_counts_once_in_groups(tmp_path):
+    """Patients with many visits weigh no more than patients with one, with and without rows set aside."""
+    rng = np.random.default_rng(3)
+    kind = rng.choice(3, 300, p=[0.5, 0.3, 0.2])
+    visits = pl.DataFrame({"patient": np.arange(300), "kind": kind, "n": np.where(kind == 2, 6, 1 + kind)})
+    visits = visits.select(pl.exclude("n").repeat_by("n").explode())
+    kind = visits["kind"].to_numpy()
+    table = visits.drop("kind").with_columns(
+        age=np.array([25.0, 45, 70])[kind] + rng.normal(0, 3, len(kind)),
+        trips=np.array([9.0, 2, 5])[kind] + rng.normal(0, 0.6, len(kind)),
+        each=1 / pl.len().over("patient"),
+        ill=rng.choice(["yes", "no"], len(kind)),
+    )
+    table.write_csv(tmp_path / "visits.csv")
+    p = lc.create(tmp_path / "project")
+    p.add(tmp_path / "visits.csv")
+    p.roles("visits", patient="group", each="weight", ill="target")
+    by_column = p.find_groups("visits", 3, prep=PLAIN)
+    p.roles("visits", each_id_once=True)
+    run = p.find_groups("visits", 3, prep=PLAIN)
+    assert run["spec"]["once"] == "patient" and "each" not in run["spec"]["features"]
+    assert any(n.startswith("Each 'patient' counts once") for n in run["notes"])
+    assert answers(p, run)["answer"].equals(answers(p, by_column)["answer"])
+    shares = [g["share"] for g in run["result"]["groups"]]
+    assert shares == pytest.approx([g["share"] for g in by_column["result"]["groups"]])
+    with pytest.raises(PipelineError, match="that let each 'patient' count once"):
+        p.find_unusual("visits")
+    p.register(run, "kinds")
+    table.drop("each", "ill").write_csv(tmp_path / "new.csv")
+    moved = p.drift("kinds@1", tmp_path / "new.csv")
+    assert all(c["psi"] < 0.001 for c in moved["columns"] if c.get("psi") is not None)
+    p.export(run, tmp_path / "exported")
+    done = execute(tmp_path / "exported")
+    assert done.returncode == 0, done.stdout + done.stderr
+    actions.set_task(p.store, "classification")
+    p.split("visits", "group", folds=3)
+    apart = p.find_groups("visits", 3, prep=PLAIN)
+    assert apart["split"] and apart["spec"]["once"] == "patient"
+    p.export(apart, tmp_path / "exported_too")
+    done = execute(tmp_path / "exported_too")
     assert done.returncode == 0, done.stdout + done.stderr

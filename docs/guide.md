@@ -296,6 +296,24 @@ p.explain_row(
 - On the command line: `ithax-ml unusual payments --handle 20/1000 --known fraud=1`.
 - A saved group or score that was worked out from the column you want to predict is never used as an input: it would give the answer away.
 
+**From flagged rows to a model with a target.** Let somebody check the flagged rows, and learn from the verdicts.
+
+```python
+made = p.make_list(u)  # a file with all flagged rows, at most 500, and one random row for every five of them
+# Write yes or no in the column "verdict", in Excel for example, and save the file.
+back = p.read_list(made["list"], "checked.csv")
+# "38 of 200 flagged rows were real, and 0 of 40 random ones. Up to 9% of the other rows may still be real."
+back["words"]
+back["table"]  # a new table with the verdict as target
+```
+
+- **The random rows show what the search missed.** They come from all rows that are not on the list for their score. The order is mixed and the file does not say which rows were flagged, so nobody is swayed. A known answer in the table, such as the target, is left out of the file.
+- Leave the verdict blank when nobody knows. Such rows are left out and never count as no; the checked rows then stand for them.
+- With a column of the role id, verdicts find their rows by it. An id that repeats is refused, and so is one that is not on the list: Excel drops zeros in front of a number and digits after the 15th. Without such a column the list has row numbers and a checksum of the table.
+- The new table has a weight, `stands_for`: 1 for a flagged row, and for a random one the number of rows it stands for. **Scores count by it, learning does not**, because one random row can stand for a thousand others. `p.train("lightgbm", learn_weight=True)`, or `--with-weight`, learns with it too. Both are scored the same way, so compare them.
+- `p.lists()` shows the lists with what was found on each, also who checked them if you say so with `judge="..."`.
+- On the command line: `ithax-ml make-list 3`, `ithax-ml read-list 1 checked.xlsx`, `ithax-ml lists`. In the browser: "Make a list to check…" beside the flagged rows.
+
 **Ask in SQL.** Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes.
 
 ```python

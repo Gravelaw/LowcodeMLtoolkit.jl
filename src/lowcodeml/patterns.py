@@ -171,21 +171,24 @@ def _known_named(known: Any) -> dict:
 # ---- what the search works on
 
 
-def _weighed(weight: str | None, method: str, chosen: list[str], learn: bool, notes: list[str]) -> str | None:
+def _weighed(source: dict, method: str, chosen: list[str], learn: bool, notes: list[str]) -> str | None:
     """The column that says how many cases a row stands for, if the search counts by it."""
-    if weight is None:
+    if (weight := source["weight"]) is None:
         return None
+    named = f"The weights in '{weight}'"
+    if source["once"]:
+        named = f"The weights that let each '{source['once']}' count once"
     if weight in chosen:
         raise PipelineError(
             f"'{weight}' says how many cases a row stands for, so it cannot also be an input."
         )
     if not learn:
-        notes.append(f"Every row counted the same. The weights in '{weight}' were not used.")
+        notes.append(f"Every row counted the same. {named} were not used.")
         return None
     if method != "kmeans":
         label = core.PATTERNS[method]["label"]
         raise PipelineError(
-            f"{label} cannot use the weights in '{weight}'. Groups with k-means can. To go on as if every row "
+            f"{label} cannot use {named[0].lower()}{named[1:]}. Groups with k-means can. To go on as if every row "
             "counted the same, turn off counting by weights (learn_weight=False, or --no-weight).",
             "no_weights",
         )
@@ -254,10 +257,12 @@ def _source(store: Store, table: str) -> dict:
         return {
             **{k: split[k] for k in keys},
             "weight": split.get("weight"),
+            "once": split.get("once"),
             "split": split["id"],
             "split_checksum": split["checksum"],
         }
-    entry = store.table_entry(table)
+    entry, once = store.table_entry(table), tables.counts_once(store, table)
+    weight = next((c for c, r in entry["roles"].items() if r == "weight"), None)
     return {
         "snapshot": entry["snapshot"],
         "source_sha256": tables.table_meta(store, table)["source"]["sha256"],
@@ -266,7 +271,8 @@ def _source(store: Store, table: str) -> dict:
         "code_sha256": _code_sha(store, entry["steps"]),
         "settings": None,
         "target": next((c for c, r in entry["roles"].items() if r == "target"), None),
-        "weight": next((c for c, r in entry["roles"].items() if r == "weight"), None),
+        "weight": f"1 / rows of {once}" if once else weight,
+        "once": once,
         "split": None,
         "split_checksum": None,
     }
@@ -305,20 +311,30 @@ def _find(
     source = _source(store, table)
     lf, scope = tables.scoped_scan(store, table)
     made_from = {table: tables.fingerprint(store, table)}
+    if source["once"]:  # rows that were set aside with a split have this weight as a column
+        lf = lf.drop(source["weight"], strict=False)
     schema, asked = lf.collect_schema(), asked or {}
     chosen, notes = _columns(store, table, schema, features)
     if case := asked.get("known"):
         chosen = _without_known(store, table, schema, source, case["column"], chosen, features, notes)
     notes += tables.outdated_note(store, table)
-    weight = _weighed(source["weight"], method, chosen, learn_weight, notes)
+    weight = _weighed(source, method, chosen, learn_weight, notes)
+    once = source["once"] if weight else None
     core.check_prep(prep, chosen)
     id_column = next((c for c, r in store.table_entry(table)["roles"].items() if r == "id"), None)
     inputs, steps = scoring_plan(
         source["steps"], {*chosen, *filter(None, [id_column])}, source["types"], source["target"] or ""
     )
     progress("Loading rows", None)
-    df = lf.select(list(dict.fromkeys([ROW, *filter(None, [id_column, weight]), *chosen]))).collect()
-    if weight:
+    read = list(dict.fromkeys([ROW, *filter(None, [id_column, once or weight]), *chosen]))
+    df = lf.select(read).collect()
+    if once:
+        df = df.with_columns(core.once_each(once).alias(weight))
+        notes.append(
+            f"Each '{once}' counts once, however many rows it has, also in shares and averages. "
+            f"{df.height:,} rows of {df[once].n_unique():,}."
+        )
+    elif weight:
         notes += _check_weights(df[weight])
         much = core.effective_rows(df[weight].cast(pl.Float64).to_numpy())
         notes.append(
@@ -355,6 +371,7 @@ def _find(
         **table_rules.for_model(store, table, source["steps"], inputs, steps),
         **table_rules.learned_signs(store, table, inputs, steps),
         **({"weight": weight} if weight else {}),
+        **({"once": once} if once else {}),
     }
     code = own_code.require(store.path / "steps.py").read_bytes() if source["code_sha256"] else None
     with PeakMemory() as memory:
@@ -1338,7 +1355,31 @@ def save_result(store: Store, run_id: str | int, name: str) -> dict:
             fresh += "_found"
         taken.add(fresh)
         added.append(column.alias(fresh))
-    kept = df.drop(ROW).with_columns(added)
+    found = {c.name: run["spec"]["features"] for c in added}
+    # A group number is a name, not an amount.
+    names = [c.name for c in added if run["task"] == "clustering" and c.dtype != pl.Float64]
+    made = keep_rows(
+        store,
+        run,
+        name,
+        df.drop(ROW).with_columns(added),
+        {"found": found},
+        types=dict.fromkeys(names, "category"),
+    )
+    return {"table": name, "rows": made["rows"], "added": [c.name for c in added]}
+
+
+def keep_rows(
+    store: Store,
+    run: dict,
+    name: str,
+    kept: pl.DataFrame,
+    source: dict,
+    roles: dict[str, str] | None = None,
+    types: dict[str, str] | None = None,
+) -> dict:
+    """Store rows of the table a run searched, with new columns, as a table that knows where it comes from. Columns
+    keep their types and roles, unless `types` or `roles` say otherwise."""
 
     def fetch(work: Path) -> tuple[Path, dict]:
         file = work / "source.parquet"
@@ -1346,24 +1387,28 @@ def save_result(store: Store, run_id: str | int, name: str) -> dict:
         title = f"run {run['id']} on {run['table']}"
         meta = tables.new_meta(title, core.sha256_file(file), file.stat().st_size, {}, [])
         meta["source"]["origins"] = run["origins"]
-        meta["source"]["found"] = {c.name: run["spec"]["features"] for c in added}
+        filled = tables.fills_ahead(run["steps"], "regression", now=True)
+        known = run["table"] in store.manifest()["tables"]
+        meta["source"]["guessed"] = {
+            **(tables.guessed(store, run["table"]) if known else {}),
+            **{c: s["how"] for s in filled for c in s["columns"]},
+        }
+        meta["source"] |= source
         meta["source"]["of_run"] = {"run": run["id"], "table": run["table"], "steps": run["steps"]}
         if "made_from" in run:
             meta["source"]["made_from"] = run["made_from"]
         return file, meta
 
-    roles = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
+    before = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
     made = tables.add_table(store, name, fetch, options={})
-    # Labels stay labels, also when they are written as numbers. A group number is a name, not an amount.
+    # Labels stay labels, also when they are written as numbers.
     types = {
         c: t
         for c, t in tables.types_after(run["steps"], run["types"]).items()
         if t in ("category", "text", "boolean") and c in made["columns"]
-    }
-    if run["task"] == "clustering":
-        types |= {c.name: "category" for c in added if c.dtype != pl.Float64}
+    } | (types or {})
     if types:
         tables.set_types(store, name, types)
-    if present := {c: r for c, r in roles.items() if c in made["columns"]}:
+    if present := {c: r for c, r in (before | (roles or {})).items() if c in made["columns"]}:
         tables.set_roles(store, name, present)
-    return {"table": name, "rows": made["rows"], "added": [c.name for c in added]}
+    return made

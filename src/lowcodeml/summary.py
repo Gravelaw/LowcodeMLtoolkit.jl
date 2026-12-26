@@ -44,7 +44,7 @@ _KNOW = re.compile(
     r"^Left out, because another|^No two columns say|^Every .+ has the same number of rows|^All weights in|"
     r"^The trials learned with one seed|^The best model is not a boosted tree|^The first fold learned from|"
     r"^Used [\d,]+ trees, the usual|Its chances were corrected afterwards|^With a direction, each split|^Learned .+ The answers stand for the average|"
-    r"^Each row counts by|^Every row counted the same\. |^The model keeps [\d,]+ averages"
+    r"^Each row counts by|^Each '.+' counts once|^Every row counted the same\. |^The model keeps [\d,]+ averages"
 )
 
 
