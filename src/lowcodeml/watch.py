@@ -347,8 +347,12 @@ def _outcome_lines(keys: pl.Series, actual: pl.Series) -> pl.DataFrame:
 
 
 def write_outcomes(folder: Path, lines: pl.DataFrame) -> None:
+    """In a file of their own. Its name starts with the time, so of two outcomes with the same moment the one that was
+    written last is the last one read, and counts."""
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"outcomes-{uuid.uuid4().hex[:12]}.jsonl").write_bytes(lines.write_ndjson().encode())
+    (folder / f"outcomes-{time.time_ns():016x}{uuid.uuid4().hex[:8]}.jsonl").write_bytes(
+        lines.write_ndjson().encode()
+    )
 
 
 class Answered:

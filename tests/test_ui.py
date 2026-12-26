@@ -397,6 +397,8 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
 
     page.get_by_role("button", name="Register…").click()
     page.get_by_role("dialog").get_by_role("button", name="Register").click()
+    expect(page.get_by_text("in production").first).to_be_visible(timeout=60_000)
+    page.get_by_role("navigation", name="Show").get_by_role("link", name="Use").click()
     page.get_by_role("button", name="Forecast", exact=True).click(timeout=60_000)
     expect(page.get_by_role("figure", name="Forecast of sales, Rome")).to_be_visible(timeout=60_000)
     page.get_by_role("button", name="Add to report").first.click()
@@ -2866,6 +2868,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     expect(page.get_by_text("Version 2 was put back on")).to_contain_text(
         "When it was promoted, 1 check failed"
     )
+    page.get_by_role("navigation", name="Show").get_by_role("link", name="Use").click()
 
     # A table without a column of the model can be chosen, to see which one is missing.
     page.get_by_role("combobox", name="Rows").select_option("renamed")

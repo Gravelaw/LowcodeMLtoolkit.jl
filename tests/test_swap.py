@@ -150,10 +150,12 @@ def walk(shop, run, folder, model, options):
     shop.drift("orders@1", folder / "new.csv", min_rows=50)
     records = pl.read_csv(folder / "new.csv", schema_overrides={"client": pl.String}).head(3).to_dicts()
     assert len(scorer.records(records)[0]) == 3
+    records = [{c: r[c] for c in ["id", *run["spec"]["features"]] if c in r} for r in records]
     done = scorer.each_record(
         [records[0], {**records[1], "a": "a lot"}, {**records[2], "a": 1e6}], strict=True
     )
-    assert done.places == [0] and [e["row"] for e in done.errors] == [2, 3]
+    assert done.places == [0], done.errors
+    assert [e["row"] for e in done.errors] == [2, 3]
     assert not scorer.each_record(records).errors
     about = create_app(version).openapi()
     seen["described"] = [about["components"]["schemas"][k]["required"] for k in ("Row", "Answer")]
