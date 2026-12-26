@@ -842,9 +842,11 @@ def _against(store: Store, table: str) -> dict[str, str]:
 
 
 def _words(error: PipelineError) -> str:
+    found = error.details
+    if error.code == "misfits":  # an assistant reads which columns, and never the values
+        found = list({d["column"]: {k: v for k, v in d.items() if k != "value"} for d in found}.values())
     details = [
-        ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items())
-        for d in error.details[:10]
+        ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items()) for d in found[:10]
     ]
     return "\n".join([str(error), *(f"- {one_line(d)}" for d in details)])
 

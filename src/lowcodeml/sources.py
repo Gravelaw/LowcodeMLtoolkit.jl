@@ -75,6 +75,15 @@ _PG_WHOLE = {"int2", "int4", "int8"}
 _PG_TEXT = {"text", "varchar", "citext", "name"}
 
 
+def _in_years(q: str, base: str) -> str:
+    """PostgreSQL knows dates before Christ and after the year 200000. Nothing here can hold them, so they come as dates
+    without an end, which `source_helper.finish` counts and makes blank."""
+    return (
+        f"case when {q} >= '10000-01-01' then 'infinity'::{base} when {q} < '0001-01-01' then '-infinity'::{base} "
+        f"else {q} end"
+    )
+
+
 def postgres_rule(
     name: str, base: str, shown: str, modifier: int, kind: str = "b", category: str = "", about: str = ""
 ) -> Rule:
@@ -108,11 +117,11 @@ def postgres_rule(
     elif base == "bool":
         rule.target, rule.read = "boolean", q
     elif base == "date":
-        rule.target, rule.read = "date", q
+        rule.target, rule.read = "date", _in_years(q, base)
     elif base == "timestamp":
-        rule.target, rule.read = "datetime", q
+        rule.target, rule.read = "datetime", _in_years(q, base)
     elif base == "timestamptz":
-        rule.target, rule.read = "moment", q
+        rule.target, rule.read = "moment", _in_years(q, base)
     elif base == "bpchar":
         rule.sent = False  # the server ignores spaces at the end when it compares
         rule.read = f"rtrim({q}::text, ' ')"

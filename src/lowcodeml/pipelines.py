@@ -489,6 +489,8 @@ def refresh(
     later runs. `everything` copies all rows, also where the settings say that only what changed is copied.
     """
     name = find(store, name)
+    from .space import tidy  # it knows this module
+
     if anyway is not None and who != "user":
         raise PipelineError("Only a person can use rows that broke a rule.", "forbidden")
     if anyway is not None and not anyway.strip():
@@ -497,6 +499,8 @@ def refresh(
         folder = _folder(store, name)
         (folder / "versions").mkdir(parents=True, exist_ok=True)
         _after_a_crash(store, name)
+        with contextlib.suppress(OSError):  # the app does it when it starts, but a schedule never starts it
+            tidy(store.path)
         info = _all(store.manifest())[name]
         if info.get("waits") and who == "schedule":
             says = "An earlier version is in use, so nothing was updated. Press Update to go on."
@@ -535,8 +539,9 @@ def _run(
     progress: Progress,
     line: dict,
 ) -> dict:
-    draft, table = Draft(store), info["table"]
-    folder, base = _folder(store, name), draft.start
+    folder, table = _folder(store, name), info["table"]
+    draft = Draft(store, note=lambda made: _remember(folder, made))
+    base = draft.start
     steps = chain(draft, table)
     if split := [t for t in steps if t in tables.locks(base)]:
         raise PipelineError(
@@ -553,37 +558,34 @@ def _run(
     before = {t: _rows(store, t) for t in dict.fromkeys([*sources, table])}
     line["rows"] = {}
     accepted: list[list[str]] = []
-    try:
-        if anyway is None:
-            copier = _Copier(draft, folder, info, large, everything, progress, line)
-            _copy_sources(copier, [t for t in sources if ways[t] == "remote"], who)
-            _read_files(copier, [t for t in sources if ways[t] == "watched"], who, alone=len(sources))
-        else:
-            accepted = _take_stopped(store, draft, name, steps)
-            line["reason"] = anyway.strip()[:500]
-        done = {t: _rows(draft, t) for t in sources}
-        line["rows"] = {t: [before[t], done[t]] for t in sources}
-        with tables.every_row():
-            progress("Checking the copied rows")
-            _check(draft, name, sources, before, done, info["least"], accepted, base, line)
-            for t in steps:
-                if ways[t] == "copy" or (ways[t] not in ASKED and tables.outdated(draft, t)):
-                    progress(f"Making {t} again")
-                    _make_again(draft, t, progress)
-            rest = [t for t in steps if t not in sources]
-            if table in rest:
-                done[table] = _rows(draft, table)
-                line["rows"][table] = [before[table], done[table]]
-            progress("Checking the finished table")
-            _check(draft, name, rest, before, done, info["least"], accepted, base, line)
-        line.setdefault("news", []).extend(
-            f"{t} holds test rows that were set aside in another table. They were not recognised among its new rows, so "
-            "they are shown here and could be used for training."
-            for t in steps
-            if tables.lock_of(store, t) and not tables.lock_of(draft, t)
-        )
-    finally:
-        _remember(folder, draft.made)
+    if anyway is None:
+        copier = _Copier(draft, folder, info, large, everything, progress, line)
+        _copy_sources(copier, [t for t in sources if ways[t] == "remote"], who)
+        _read_files(copier, [t for t in sources if ways[t] == "watched"], who, alone=len(sources))
+    else:
+        accepted = _take_stopped(store, draft, name, steps)
+        line["reason"] = anyway.strip()[:500]
+    done = {t: _rows(draft, t) for t in sources}
+    line["rows"] = {t: [before[t], done[t]] for t in sources}
+    with tables.every_row():
+        progress("Checking the copied rows")
+        _check(draft, name, sources, before, done, info["least"], accepted, base, line)
+        for t in steps:
+            if ways[t] == "copy" or (ways[t] not in ASKED and tables.outdated(draft, t)):
+                progress(f"Making {t} again")
+                _make_again(draft, t, progress)
+        rest = [t for t in steps if t not in sources]
+        if table in rest:
+            done[table] = _rows(draft, table)
+            line["rows"][table] = [before[table], done[table]]
+        progress("Checking the finished table")
+        _check(draft, name, rest, before, done, info["least"], accepted, base, line)
+    line.setdefault("news", []).extend(
+        f"{t} holds test rows that were set aside in another table. They were not recognised among its new rows, so "
+        "they are shown here and could be used for training."
+        for t in steps
+        if tables.lock_of(store, t) and not tables.lock_of(draft, t)
+    )
     if all(_same(draft.now["tables"][t], base["tables"][t]) for t in steps):
         _marks(store, draft, steps)
         (folder / "stopped.json").unlink(missing_ok=True)

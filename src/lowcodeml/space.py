@@ -256,6 +256,16 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
     return sorted(old, key=lambda p: (p.suffix != ".json", p.name))
 
 
+def tidy(project: Path) -> None:
+    """Delete what uploads and stopped programs left behind more than a day ago."""
+    for path in (project / ".tmp").glob("*"):
+        if time.time() - path.stat().st_mtime > ABANDONED:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+
+
 def _abandoned(store: Store) -> list[Path]:
     folder, limit = store.path / ".tmp", time.time() - ABANDONED
     if not folder.is_dir():

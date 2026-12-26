@@ -449,6 +449,8 @@ def copy_table(
             raise PipelineError(f"{connection} has no rows like this in {full}.", "empty")
         if way:
             facts["until"] = new_rows.until(to, way["changed"], done["clock"])
+            if facts["until"] is None:
+                facts["why"] = f"{way['changed']} holds no dates or times"
         progress(f"Counting {done['rows']:,} rows")
         notes = done["notes"]
         if partly:  # what was said of the rows that stay is still true

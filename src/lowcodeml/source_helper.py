@@ -38,7 +38,9 @@ from .sources import EXACT, Rule, checked, clickhouse_rule, local_conditions, po
 MEMORY = 1 << 30  # bytes for this whole process, because DuckDB doesn't count what drivers use
 CONNECT = 8  # seconds until a server that doesn't answer counts as not there
 LARGE_FILE = 2_000_000_000  # bytes that arrive before the copy stops to ask
+FULL = 50_000_000  # bytes of free space below which this disk counts as full
 MOST_TABLES = 20_000
+NOT_ALLOWED = "this account may not read it"
 
 
 class Problem(Exception):
@@ -183,18 +185,20 @@ class Postgres:
 
     def about(self) -> dict:
         roles = "'pg_write_all_data', 'pg_execute_server_program', 'pg_write_server_files'"
+        # A role that is not inherited counts, too: one statement (`set role`) is enough to use its rights.
+        mine = "(select oid, rolsuper, rolcreaterole from pg_roles where pg_has_role(current_user, oid, 'member')) m"
         found = self.ask(
-            f"""select rolsuper, rolcreaterole, current_setting('TimeZone') as zone,
+            f"""select (select bool_or(rolsuper) from {mine}), (select bool_or(rolcreaterole) from {mine}),
+            current_setting('TimeZone') as zone,
             (select string_agg(r.rolname, ', ') from pg_roles r where r.rolname in ({roles})
               and pg_has_role(current_user, r.oid, 'member')) as member,
             exists(select from pg_extension where extname = 'timescaledb') as timescale,
-            (select pg_has_role(current_user, datdba, 'usage') from pg_database where datname = current_database()) as owner
-            from pg_roles where rolname = current_user"""
+            (select pg_has_role(current_user, datdba, 'member') from pg_database where datname = current_database()) as owner"""
         )
         superuser, makes_roles, zone, member, timescale, owner = found[0]
         create = self.ask(
-            """select nspname from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema'
-            and has_schema_privilege(oid, 'create') order by 1 limit 20"""
+            f"""select nspname from pg_namespace n where nspname !~ '^pg_' and nspname <> 'information_schema'
+            and exists(select from {mine} where has_schema_privilege(m.oid, n.oid, 'create')) order by 1 limit 20"""
         )
         # Only what a grant names. The rights of an administrator count for every table and say nothing new.
         admin = bool(superuser or makes_roles or (member and "server" in member))
@@ -203,9 +207,10 @@ class Postgres:
             changes = self.ask(
                 f"""select n.nspname || '.' || c.relname as called from pg_class c join pg_namespace n on n.oid = c.relnamespace
                 where {_PG_OURS} and c.relkind in ('r', 'p', 'v', 'm', 'f')
-                and has_schema_privilege(n.oid, 'usage') and (has_table_privilege(c.oid,
-                'insert, update, delete, truncate') or has_any_column_privilege(c.oid, 'insert, update')
-                or pg_has_role(current_user, c.relowner, 'usage')) order by 1"""
+                and exists(select from {mine} where has_schema_privilege(m.oid, n.oid, 'usage'))
+                and (pg_has_role(current_user, c.relowner, 'member') or exists(select from {mine}
+                where has_table_privilege(m.oid, c.oid, 'insert, update, delete, truncate')
+                or has_any_column_privilege(m.oid, c.oid, 'insert, update'))) order by 1"""
             )
         return {
             "version": f"PostgreSQL {self.version.split()[0]}" + (" with TimescaleDB" if timescale else ""),
@@ -277,7 +282,7 @@ class Postgres:
         for name, base, shown, modifier, kind, category, about, allowed, place_ in found:
             rule = postgres_rule(name, base, shown, modifier, kind, category, about or "")
             if not allowed:
-                rule.target, rule.sent, rule.note = "", False, "this account may not read it"
+                rule.target, rule.sent, rule.note = "", False, NOT_ALLOWED
             rules.append(rule)
             if place_ >= 0:
                 key.append((place_, name))
@@ -763,7 +768,8 @@ def finish(
                     if one:
                         exprs[column] = f"case when isfinite({c}::{kind}) then {exprs[column]} end"
                         notes.append(
-                            f"'{column}': {_many(one, 'date')} without an end (infinity), and now blank."
+                            f"'{column}': {_many(one, 'date')} without an end (infinity) or outside of the years 1 to "
+                            "9999, and now blank."
                         )
                 elif rule.target == "text" and one:
                     notes.append(
@@ -781,11 +787,12 @@ def finish(
             tests = local_conditions(rules, where, at)
             inner = ", ".join(f"{exprs[c]} as {at[c]}" for c in names)
             order = _order(columns, key)
-            db.execute(
+            new_rows.run(
+                db,
                 f"copy (select {', '.join(f'{at[c]} as {q(named[c])}' for c in columns)} from "
                 f"(select {inner} from {source}) "
                 f"{'where ' + ' and '.join(tests) if tests else ''} order by {', '.join(at[c] for c in order)}) "
-                f"to {text(str(to))} (format parquet, compression zstd)"
+                f"to {text(str(to))} (format parquet, compression zstd)",
             )
             rows = db.execute(f"select count(*) from read_parquet({text(str(to))})").fetchall()[0][0]
         except duckdb.InterruptException:
@@ -843,7 +850,10 @@ class Helper:
         rules = {r.name: r for r in found}
         usable = [n for n, r in rules.items() if r.target]
         wanted = usable if columns is None else columns
-        if missing := [c for c in wanted if c not in usable]:
+        missing = [c for c in wanted if c not in usable]
+        if any(rules[c].note == NOT_ALLOWED for c in (missing or ([] if wanted else rules)) if c in rules):
+            raise Problem("rights")
+        if missing:
             raise Problem("no_column", ", ".join(missing))
         if not wanted:
             raise Problem("no_columns")
@@ -907,6 +917,8 @@ class Helper:
             except Problem as problem:
                 if too_much.is_set():
                     raise Problem("large") from None
+                if problem.code == "disk_there" and shutil.disk_usage(target.parent).free < FULL:
+                    raise Problem("disk") from None
                 if problem.code != "nan":
                     raise
                 # Some number is "not a number". Read these columns as text, so that they can be counted.
@@ -969,6 +981,10 @@ class Helper:
             was = new_rows.view(db, "old", Path(old))
             if set(was) != set(there) or not {changed, *ids} <= there.keys():
                 return {"full": "the columns are others than before"}
+            if rules[there[changed]].target not in (
+                ("date",) if len(after) == 10 else ("datetime", "moment")
+            ):
+                return {"full": f"the type of {changed} changed"}
             recent = [{"column": there[changed], "op": ">=", "value": after}]
 
             def copy(name: str, columns: list[str], where: list[dict]) -> tuple[Path, dict]:
@@ -1003,7 +1019,7 @@ class Helper:
                     rest.append(
                         f"select * from more{i} r where exists (select 1 from missing m where {keep})"
                     )
-                db.execute(f"create temp table all_came as {' union all by name '.join(rest)}")
+                new_rows.run(db, f"create temp table all_came as {' union all by name '.join(rest)}")
                 db.execute("create or replace temp view came as select * from all_came")
                 came = {r[0]: r[1] for r in db.execute("describe came").fetchall()}
             exact = [named[c] for c in wanted if rules[c].target == EXACT]

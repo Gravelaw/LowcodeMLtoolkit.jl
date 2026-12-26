@@ -35,6 +35,8 @@ def until(rows: Path, column: str, clock: float) -> str | None:
     """The newest time of change in a copy, but never past the server's own clock: one row dated 2099 would otherwise
     hide every change until then."""
     kind = files.schema(rows)[column]
+    if not kind.is_temporal():  # the server made something else of it
+        return None
     newest = files.scan(rows).select(pl.col(column).max()).collect().item()
     if newest is None:
         return None
@@ -60,6 +62,19 @@ def _q(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def run(db: duckdb.DuckDBPyConnection, sql: str) -> duckdb.DuckDBPyConnection:
+    """Do heavy work. Each thread holds rows of its own, so with long texts fewer threads fit where more do not."""
+    threads = db.execute("select current_setting('threads')::int").fetchone()[0]
+    while True:
+        try:
+            return db.execute(sql)
+        except duckdb.OutOfMemoryException:
+            if threads == 1:
+                raise
+            threads = 1 if threads < 4 else 2
+            db.execute(f"set threads={threads}")
+
+
 def view(db: duckdb.DuckDBPyConnection, name: str, path: Path) -> dict[str, str]:
     """A stored file as a view. Returns the types of its columns."""
     db.execute(f"create or replace temp view {name} as {files.query_of(db, path)}")
@@ -73,8 +88,9 @@ def _same(ids: list[str], one: str, two: str) -> str:
 def names_rows(db: duckdb.DuckDBPyConnection, name: str, ids: list[str]) -> bool:
     """Whether these columns name one row each, without blanks."""
     blank = " or ".join(f"{_q(c)} is null" for c in ids)
-    found = db.execute(
-        f"select count(*), count(distinct ({', '.join(map(_q, ids))},)), count(*) filter ({blank}) from {name}"
+    found = run(
+        db,
+        f"select count(*), count(distinct ({', '.join(map(_q, ids))},)), count(*) filter ({blank}) from {name}",
     ).fetchone()
     return found[0] == found[1] and not found[2]
 
@@ -83,10 +99,11 @@ def missing(db: duckdb.DuckDBPyConnection, ids: list[str], fresh: str) -> int:
     """Note the ids that the server has, and that neither the old copy nor the rows that came have. How many are there?
 
     An old row for which `fresh` holds had to come. When it did not, it has an older time now, so it counts as missing."""
-    db.execute(
+    run(
+        db,
         f"create or replace temp table missing as select * from ids i where not exists "
         f"(select 1 from (select * from old where not coalesce({fresh}, false)) o where "
-        f"{_same(ids, 'o', 'i')}) and not exists (select 1 from came c where {_same(ids, 'c', 'i')})"
+        f"{_same(ids, 'o', 'i')}) and not exists (select 1 from came c where {_same(ids, 'c', 'i')})",
     )
     return db.execute("select count(*) from missing").fetchone()[0]
 
@@ -163,9 +180,10 @@ def together(
             if one + two > 38 or (two == 0 and one > 18):
                 return False
             chosen[c] = f"{_q(c)}::{f'decimal({max(1, one + two)}, {two})' if two else 'bigint'} as {_q(c)}"
-    db.execute(
+    run(
+        db,
         f"copy (select * from (select {', '.join(chosen.values())} from now_) order by "
-        f"{', '.join(map(_q, order))}) to {files.text(to)} (format parquet, compression zstd)"
+        f"{', '.join(map(_q, order))}) to {files.text(to)} (format parquet, compression zstd)",
     )
     return True
 
@@ -187,8 +205,9 @@ def counted(db: duckdb.DuckDBPyConnection, rows: Path, old: Path, ids: list[str]
     same = _same(ids, "a", "b")
     if any(was[c] != now[c] for c in ids):
         same = " and ".join(f"a.{_q(c)}::varchar = b.{_q(c)}::varchar" for c in ids)
-    both, changed = db.execute(
-        f"select count(*), count(*) filter ({differ or 'false'}) from after_ a join before_ b on {same}"
+    both, changed = run(
+        db,
+        f"select count(*), count(*) filter ({differ or 'false'}) from after_ a join before_ b on {same}",
     ).fetchone()
     a, b = (db.execute(f"select count(*) from {t}").fetchone()[0] for t in ("after_", "before_"))
     return {"added": a - both, "changed": changed, "removed": b - both}

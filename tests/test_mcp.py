@@ -5,6 +5,7 @@ import sys
 import time
 
 import anyio
+import polars as pl
 import pytest
 from conftest import PATIENCE, people
 from mcp import Client, StdioServerParameters
@@ -725,6 +726,9 @@ async def test_a_table_of_a_database_needs_a_yes(home, monkeypatch):
                 shop.changed = lambda df: df.head(90)
                 await call.refused("refresh_pipeline", project="demo", name=name)
                 found = (await call("list_pipelines", project="demo"))["pipelines"][0]
+                shop.changed = lambda df: df.with_columns(id=pl.lit("a private word"))
+                said = await call.refused("refresh_pipeline", project="demo", name=name)
+                assert "column id" in said and "a private word" not in said
                 assert found["stopped"]["unmet"][0]["rule"] == "At least half of the last rows"
                 assert found["runs"][0]["who"] == "assistant" and "a-secret" not in json.dumps(found)
     finally:

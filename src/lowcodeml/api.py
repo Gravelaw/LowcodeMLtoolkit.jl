@@ -45,6 +45,7 @@ from . import (
     report_page,
     reshape,
     scores,
+    space,
     summary,
     training,
     tuning,
@@ -247,7 +248,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
     for path in workspace.stores().values():
-        _tidy(path)
+        space.tidy(path)
         runner.recover(Store(path))
 
     @app.middleware("http")
@@ -765,16 +766,6 @@ def outside_projects(folder: Path) -> None:
     home = next((p for p in (folder, *folder.parents) if (p / "project.toml").is_file()), None)
     if home and folder not in (home, home / "exports"):
         raise PipelineError("Files inside a project cannot be imported, except from exports.", "forbidden")
-
-
-def _tidy(project: Path) -> None:
-    """Remove what uploads and stopped jobs left behind more than a day ago."""
-    for path in (project / ".tmp").glob("*"):
-        if time.time() - path.stat().st_mtime > 86400:
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
 
 
 def free_port(wanted: int) -> int:

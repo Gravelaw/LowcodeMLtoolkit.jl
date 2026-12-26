@@ -373,6 +373,46 @@ def test_the_test_finds_the_one_table_that_could_be_changed(server):
     assert said["admin"] and "can do anything on the server" in said["warns"][0]
 
 
+def test_a_right_through_a_role_that_is_not_inherited_counts(postgres):
+    postgres.do(
+        "drop role if exists ithax_test_writer",
+        "create role ithax_test_writer",
+        "create table ithax_test.through (a int)",
+        "grant insert on ithax_test.through to ithax_test_writer",
+        "alter role ithax_test_reader noinherit",
+        "grant ithax_test_writer to ithax_test_reader with inherit false",
+    )
+    try:
+        assert remote.test(postgres.reader(), PASSWORD)["changes"] == ["ithax_test.through"]
+    finally:
+        postgres.do("drop owned by ithax_test_writer", "drop role ithax_test_writer")
+        postgres.do("alter role ithax_test_reader inherit")
+
+
+def test_dates_beyond_the_calendar_and_rights_that_are_gone(postgres, project):
+    postgres.do(
+        "create table ithax_test.far (id int primary key, day date, stamp timestamp, moment timestamptz)",
+        "insert into ithax_test.far values (1, '5874897-12-31', '294276-12-31', '294276-12-31 00:00+00'), "
+        "(2, '0044-03-15 BC', '0044-03-15 BC', '0044-03-15 00:00+00 BC'), (3, '9999-12-31', '0001-01-01', '2024-01-01 00:00+00')",
+        "grant select on ithax_test.far to ithax_test_reader",
+    )
+    _connect(postgres)
+    done = remote.copy_table(project.store, "shop", "ithax_test.far", "far")
+    seen = pl.read_parquet(data.view_path(project.store, "far"))
+    assert [str(v) for v in seen["day"]] == ["None", "None", "9999-12-31"]
+    assert [str(v)[:10] for v in seen["stamp"]] == ["None", "None", "0001-01-01"]
+    assert seen["moment"].null_count() == 2
+    assert any("'day': 2 dates were without an end (infinity) or outside" in n for n in done["notes"])
+
+    postgres.do("revoke select on ithax_test.far from ithax_test_reader")
+    for ask in (
+        lambda: remote.update(project.store, "far"),
+        lambda: remote.preview("shop", "ithax_test.far"),
+    ):
+        with pytest.raises(PipelineError, match="may not read this"):
+            ask()
+
+
 def test_reading_only_holds_for_an_administrator_too(postgres):
     """The connection itself refuses to write, whatever the account may do."""
     from lowcodeml.source_helper import Postgres, Problem

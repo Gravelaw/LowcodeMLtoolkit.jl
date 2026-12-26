@@ -371,6 +371,15 @@ def test_a_job_of_the_page_runs_it(store, two):
         runner.close()
 
 
+def test_a_run_clears_away_what_stopped_programs_left(store):
+    pipelines.save(store, "daily", "orders_ready")
+    for name, touched in (("old", 1), ("new", time.time())):
+        (store.path / ".tmp" / name).mkdir(parents=True)
+        os.utime(store.path / ".tmp" / name, (touched, touched))
+    pipelines.refresh(store, "daily")
+    assert [p.name for p in (store.path / ".tmp").iterdir()] == ["new"]
+
+
 def test_what_has_no_pipeline(store):
     lc.open(store.path).save_query("select 1 as a", "typed")
     with refused("no_pipeline"):
@@ -401,7 +410,7 @@ def test_a_stop_at_any_moment_leaves_all_old_or_all_new(store, two, tmp_path):
     try:
         pipelines.save(store, "daily", "orders_ready")
         chance, sizes = random.Random(7), {399}
-        long = 3.0
+        long, by_hand = 3.0, {p.name for p in (store.path / "data").iterdir()}
         for i in range(STOPS):
             size = 398 - i % 40
             two[0].changed = two[1].changed = lambda df, n=size: df.head(n if df.height > 60 else n - 355)
@@ -424,6 +433,9 @@ def test_a_stop_at_any_moment_leaves_all_old_or_all_new(store, two, tmp_path):
         assert pipelines.refresh(store, "daily")["result"] in ("done", "nothing new")
         assert rows(store, "customers").height == 398 - (STOPS - 1) % 40 - 355
         assert "cut off" in {r["result"] for r in pipelines.history(store, "daily")}
+        stored = {p.parent.name for p in (store.path / "data").glob("*/*.parquet")}
+        used = {e["snapshot"] for e in entries(store).values()} | pipelines.kept_rows(store)
+        assert stored <= used | by_hand, "rows that a killed run made and nobody uses are gone"
     finally:
         for name in ("SHOP", "CRM"):
             os.environ.pop(f"ITHAX_ML_PASSWORD_FILE_{name}")

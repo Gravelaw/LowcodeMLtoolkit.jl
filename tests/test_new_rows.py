@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 
+import duckdb
 import polars as pl
 import pytest
 import standin
@@ -213,6 +214,44 @@ def test_settings_that_do_not_fit_are_named(store, server):
     refused("Unknown setting: gone", changed="updated", gone="mark")
     pipelines.save(store, "events", "events", changed_only={"events": WAY})
     assert pipelines.save(store, "events", changed_only={"events": None})["changed_only"] == {}
+
+
+def test_heavy_work_goes_on_with_fewer_threads():
+    class Small:
+        """A DuckDB whose memory is enough for one thread."""
+
+        threads = 6
+
+        def execute(self, sql):
+            if "current_setting" in sql:
+                return self
+            if sql.startswith("set threads="):
+                self.threads = int(sql.partition("=")[2])
+            elif self.threads > 1 or sql == "never":
+                raise duckdb.OutOfMemoryException("too much")
+            return self
+
+        def fetchone(self):
+            return (self.threads,)
+
+    db = Small()
+    assert new_rows.run(db, "sort") is db and db.threads == 1
+    with pytest.raises(duckdb.OutOfMemoryException):
+        new_rows.run(db, "never")
+
+
+def test_a_time_that_is_none_any_more_means_a_full_copy(store, server, monkeypatch):
+    pipelines.save(store, "events", "events", changed_only={"events": WAY})
+    pipelines.refresh(store, "events")
+    about, kinds, table = standin.TABLES["shop", "events"]
+    monkeypatch.setitem(standin.TABLES, ("shop", "events"), (about, {**kinds, "updated": "Date"}, table))
+    server.changed = lambda df: (
+        df.with_columns(pl.col("updated").cast(pl.Date)) if "updated" in df.columns else df
+    )
+    said = pipelines.refresh(store, "events")
+    assert "the type of updated changed" in said["news"][0]
+    assert pipelines.refresh(store, "events")["result"] == "nothing new"
+    assert last(store)["copied"]["events"]["way"] == "changed"
 
 
 def test_how_far_a_copy_reaches(tmp_path):
