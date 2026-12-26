@@ -80,6 +80,14 @@ def _prep(args: argparse.Namespace) -> dict | None:
     return prep or None
 
 
+def _span(text: str | None) -> str | float | None:
+    """A length of time in words, or a bare number."""
+    try:
+        return None if text is None else float(text)
+    except ValueError:
+        return text
+
+
 def _pair(text: str) -> tuple[str, str]:
     key, equals, value = text.partition("=")
     if not equals or not key:
@@ -163,6 +171,22 @@ def build_parser() -> argparse.ArgumentParser:
     fit_options(p, "with --save: ")
     p.add_argument("--limit", type=int, default=20, help="rows to show, up to 1000 (default: 20)")
 
+    p = command("chart", "The numbers of a chart that fits the columns you name, or a saved chart")
+    p.add_argument("table", nargs="?", help="the table; leave it out with --open or --list")
+    p.add_argument("--across", metavar="COLUMN", help="a label, a number, or a date such as signup:month")
+    p.add_argument("--up", metavar="COLUMN", help="a number (default: the number of rows)")
+    p.add_argument("--colour", "--color", metavar="COLUMN", help="split by this label")
+    p.add_argument("--summary", choices=("sum", "mean", "median", "min", "max", "unique"))
+    p.add_argument("--kind", help="another kind than the suggested one, such as averages or share")
+    p.add_argument("--columns", nargs="+", metavar="COLUMN", help="for the kinds together and groups")
+    p.add_argument("--where", metavar="FILTER", help='only these rows, such as "age > 18"')
+    p.add_argument("--order", choices=("size", "name"), help="order of the groups (default: size)")
+    p.add_argument("--groups", type=int, metavar="N", help="draw at most N groups (default and most: 30)")
+    p.add_argument("--find", metavar="NAME", help="find a kind by its name in Plotly, Seaborn or Altair")
+    p.add_argument("--save", metavar="NAME", help="save the settings of this chart under a name")
+    p.add_argument("--open", metavar="NAME", help="draw a saved chart from the table as it is now")
+    p.add_argument("--list", action="store_true", help="list the saved charts")
+
     p = command("combine", "Put tables together: add columns from another table, or stack rows")
     p.add_argument("tables", nargs="+", metavar="table", help="the table to start from, then what to add")
     p.add_argument("--stack", action="store_true", help="put the tables under each other instead")
@@ -183,6 +207,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="how to summarize a column when several rows match",
     )
     p.add_argument("--ignore-case", action="store_true", help="ignore capitals and spaces when matching")
+    p.add_argument(
+        "--in-time",
+        choices=["latest", "nearest", "period", "before"],
+        help="which rows count: the last one known by then, the nearest, the period around the row, or a summary "
+        "of the time before it",
+    )
+    p.add_argument("--time-only", action="store_true", help="match by time alone, without another column")
+    p.add_argument("--known-by", metavar="COLUMN", help="the moment of each row of the first table")
+    p.add_argument(
+        "--dated", metavar="COLUMN", help="the moment of the rows to add, or the start of a period"
+    )
+    p.add_argument("--until", metavar="COLUMN", help="the end of a period")
+    p.add_argument("--back", metavar="LENGTH", help='how old a value may be, such as "8 hours"')
+    p.add_argument(
+        "--back-of",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="column=LENGTH",
+        help="how old the values of this column may be",
+    )
+    p.add_argument("--delay", metavar="LENGTH", help="how long after its moment a value was known")
+    p.add_argument("--same-day", action="store_true", help="days without a time count on the day itself")
+    p.add_argument(
+        "--fill", action="append", metavar="COLUMN", help="fill the blanks of a column that both tables have"
+    )
+    p.add_argument("--like", metavar="TABLE", help="do it as for this saved table, with new tables")
     p.add_argument(
         "--alike",
         action="store_true",
@@ -701,6 +752,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.like or any(_fits(args).values()):
             raise PipelineError("--like, --accept-blanks and --own-type only work with --save.", "usage")
         return sql.query(store, text, args.limit), 0
+    if name == "chart":
+        return _run_chart(store, args), 0
     if name == "combine":
         from . import combine
 
@@ -715,8 +768,47 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "measures": {c: m.split(",") for c, m in args.measure} or None,
                 "loose": args.ignore_case,
                 "alike": args.alike or None,
+                "fill": args.fill,
             }
-        elif args.on or args.matching or args.every_row or args.measure or args.ignore_case or args.alike:
+            time = {k: _span(getattr(args, k)) for k in ("back", "delay")}
+            time |= {k: getattr(args, k) for k in ("known_by", "dated", "until")} | {
+                "same_day": args.same_day
+            }
+            time["back_of"] = {c: _span(v) for c, v in args.back_of} or None
+            if args.in_time:
+                recipe["repeats"] = "summary" if args.in_time == "before" else args.in_time
+            if args.time_only:
+                recipe["on"] = []
+                recipe["repeats"] = recipe["repeats"] or "latest"
+            asked = {k: v for k, v in time.items() if v}
+            if args.like:
+                others = [v for k, v in recipe.items() if k not in ("base", "tables", "keep")]
+                if any(others) or asked or args.matching or args.time_only:
+                    raise PipelineError(
+                        "With --like, the settings come from the saved table. Leave out the others.", "usage"
+                    )
+                recipe = combine.again(store, args.like, args.tables[0], args.tables[1:])
+            else:
+                recipe |= asked
+        elif (
+            args.on
+            or args.matching
+            or args.every_row
+            or args.measure
+            or args.ignore_case
+            or args.alike
+            or args.in_time
+            or args.time_only
+            or args.known_by
+            or args.dated
+            or args.until
+            or args.back
+            or args.back_of
+            or args.delay
+            or args.same_day
+            or args.like
+            or args.fill
+        ):
             raise PipelineError("--stack only takes tables, --save and the rows of the preview.", "usage")
         if args.random and args.where:
             raise PipelineError("Choose either --random or --where.", "usage")
@@ -1195,6 +1287,45 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     return added
 
 
+def _run_chart(store: Store, args: argparse.Namespace) -> Any:
+    from . import chartmaker
+
+    if args.find:
+        return chartmaker.find_kind(args.find)
+    if args.list:
+        return chartmaker.saved_charts(store)["charts"]
+    if args.open:
+        return chartmaker.open_chart(store, args.open)
+    if not args.table:
+        raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
+    names = ("across", "up", "colour", "summary", "kind", "where", "columns")
+    chosen = {"order": args.order, "groups": args.groups}
+    drawn = chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
+    if args.save:
+        saved = chartmaker.save_chart(store, args.save, args.table, drawn["settings"])
+        drawn |= {"id": saved["id"], "name": saved["name"]}
+    return drawn
+
+
+def show_chart(drawn: dict) -> str:
+    """A chart in words: its kind, its sentence and its first lines. A browser draws the picture."""
+    r = drawn["result"]
+    others = [title for kind, title in drawn["kinds"].items() if kind != drawn["kind"]]
+    lines = [f"{drawn['title']}: {r['sentence']}"]
+    rows = r.get("rows")
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+        lines += ["", *("  ".join(f"{k}={v}" for k, v in row.items()) for row in rows[:20])]
+        lines += [f"... {len(rows) - 20:,} more"] if len(rows) > 20 else []
+    elif isinstance(r.get("groups"), list):
+        keys = ("name", "rows", "values", "low", "q1", "median", "q3", "mean", "high")
+        lines += ["", *("  ".join(f"{k}={g[k]}" for k in keys if k in g) for g in r["groups"])]
+    lines += ["", f"note: {r['scope']['note']}", *(f"note: {n}" for n in r["notes"])]
+    lines += [f"note: {r['doubt']}"] if r.get("doubt") else []
+    lines += [f"other kinds: {', '.join(others)}"] if others else []
+    lines += [f"saved as {drawn['name']}"] if drawn.get("name") else []
+    return "\n".join(lines)
+
+
 def show(result: Any) -> str:
     """Short text for people. `--json` prints everything."""
     if isinstance(result, str):
@@ -1203,6 +1334,8 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "imported" in result and "types" in result:
         return show_line(result)
+    if "made_from" in result and "suggested" in result:
+        return show_chart(result)
     if "own" in result and "metrics" in result:
         return show_metrics(result)
     if "recipe" in result and "sentence" in result:
@@ -1588,6 +1721,11 @@ def show_line(item: Any) -> str:
         if item.get("replaced") is not None:
             head += f" (replaces the {item['replaced']:,} rows that were there)"
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
+    if "why" in item and "kind" in item:
+        return f"{item['title']} ({item['kind']}): {item['why']}"
+    if "settings" in item and "saved" in item:
+        gone = "  (its table is gone)" if item["table_gone"] else ""
+        return f"{item['name']}: {item['settings']['kind']} of {item['table']}{gone}"
     if "gate" in item:
         return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
     if "versions" in item:

@@ -23,7 +23,8 @@ function saved(box, key, before, keep) {
   box.addEventListener("focusout", () => {
     const now = box.value;
     if (!typed.has(name)) return;
-    saving = keep(now).then(() => {
+    // One after the other: an earlier save that is slow would otherwise undo a later one.
+    saving = saving.then(() => keep(now)).then(() => {
       before = now;
       if (typed.get(name) === now) typed.delete(name);
       toast("Saved.");

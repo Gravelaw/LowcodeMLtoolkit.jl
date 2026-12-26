@@ -208,7 +208,7 @@ def create_app(
         keys += (
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
-        keys += ("event",) if live.manifest.get("event") else ()
+        keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
         return {"model": live.names, **{k: live.manifest[k] for k in keys}}
 
     @app.get("/health")

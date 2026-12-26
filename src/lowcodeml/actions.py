@@ -14,6 +14,7 @@ from typing import Any
 
 from . import (
     beside,
+    chartmaker,
     charts,
     check,
     clean,
@@ -281,6 +282,12 @@ IMMEDIATE: dict[str, Callable] = {
     "histogram": charts.histogram,
     "boxes": charts.boxes,
     "averages": charts.averages,
+    "chart": chartmaker.chart,
+    "find_kind": lambda store, text: chartmaker.find_kind(text),
+    "saved_charts": chartmaker.saved_charts,
+    "save_chart": chartmaker.save_chart,
+    "open_chart": chartmaker.open_chart,
+    "delete_chart": chartmaker.delete_chart,
     "grouped_bars": charts.grouped_bars,
     "density": charts.density,
     "clustermap": cluster.clustermap,

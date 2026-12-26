@@ -352,6 +352,13 @@ async def test_questions_and_the_report(home):
         )
         assert against["references"] == {"city": "Rome"}
         assert (await call("clustermap", **at))["pairs"]
+        drawn = await call("chart", **at, across="city", up="income")
+        assert drawn["kind"] == "box" and drawn["result"]["sentence"]
+        await call("save_chart", **at, name="Incomes", settings=drawn["settings"])
+        assert (await call("chart", project=at["project"], saved="Incomes"))["kind"] == "box"
+        assert [c["name"] for c in (await call("saved_charts", project=at["project"]))["charts"]] == [
+            "Incomes"
+        ]
         averages = await call("averages", **at, value="income", by="city")
         assert averages["groups"][0]["low"] < averages["groups"][0]["mean"]
         spread = await call("value_spread", **at, column="income", by="city", kind="boxes")
@@ -409,6 +416,26 @@ async def test_tables_are_combined_without_sql(home):
         assert again["recipe"] == found["recipe"] and again["preview"] == found["preview"]
         assert "no column named" in await call.refused(
             "try_combine", project="demo", recipe={**recipe, "on": [["town", "city"]]}
+        )
+
+
+async def test_tables_are_matched_by_time(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        log = "SELECT city, TIMESTAMP '2026-03-01' + to_hours(row_number() OVER ()) AS time FROM people"
+        lab = "SELECT DISTINCT city, TIMESTAMP '2026-03-02' AS result_at, length(city) AS letters FROM people"
+        await call("save_query", project="demo", sql=log, table="log")
+        await call("save_query", project="demo", sql=lab, table="lab")
+        recipe = {"base": "log", "tables": ["lab"], "repeats": "latest", "back": "2 days"}
+        found = await call("try_combine", project="demo", recipe=recipe)
+        assert found["recipe"]["on"] == [["city", "city"]] and found["left"]["early"]
+        assert "that was known by then" in found["sentence"] and found["recipe"]["back"] == "2 days"
+        again = await call("save_combine", project="demo", recipe=found["recipe"], table="wide")
+        assert again["rows"] == found["rows"]
+        assert "length of time" in await call.refused(
+            "try_combine", project="demo", recipe={**recipe, "back": "a while"}
         )
 
 
