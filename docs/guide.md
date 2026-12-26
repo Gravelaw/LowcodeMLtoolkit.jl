@@ -1259,7 +1259,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 
 Copy a table from PostgreSQL (TimescaleDB too) or ClickHouse into a project. The app only reads there: it asks for a session that can't write.
 
-**Connect.** Open **Add data…**, then **A database**. *Paste a connection address* fills the form from an address such as `postgresql://reader@db.example.org:5432/shop`. If somebody else owns the database, *Write a message to its owner* asks for an account that may only read. A connection belongs to this computer and works in all projects. **Test** says how many tables the account can read and whether it could change any.
+**Connect.** Open **Add data…**, then **A database**. *Paste a connection address* fills the form from an address such as `postgresql://reader@db.example.org:5432/shop`. If somebody else owns the database, *Copy a message that asks for them* asks for an account that may only read. A connection belongs to this computer and works in all projects. **Test** says how many tables the account can read and whether it could change any.
 
 **Choose.** Tick columns and say which rows you want: all, a period, or those that fit conditions. The database picks the rows, so only these travel. Columns whose name looks personal, such as `email`, are not ticked at first, because anyone at this computer can read a copy. More than 10 million rows or 2 GB is a question first.
 
