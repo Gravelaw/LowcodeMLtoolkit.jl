@@ -306,11 +306,13 @@ class _Helper:
 
     def __init__(self, threads: int, given: tuple):
         names = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "POLARS_MAX_THREADS")
+        from .passwords import clean_environment  # not needed in a worker
+
         self.process = subprocess.Popen(
             [sys.executable, "-P", "-m", "lowcodeml.folds"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            env={**os.environ, **dict.fromkeys(names, str(threads))},
+            env={**clean_environment(), **dict.fromkeys(names, str(threads))},
         )
         self.given: tuple | None = given
         self.began: float | None = None  # when it began with its present fold

@@ -93,9 +93,47 @@ jobs:
           LOWCODEML_NEED_BROWSER: "1"
           LOWCODEML_NEED_TORCH: "1"
 
+  # Reading from real databases. Everywhere else a stand-in answers (tests/standin.py).
+  databases:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    concurrency:
+      group: databases-${{ github.event_name == 'push' && github.sha || github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg16@sha256:753531ae62fe50d3c9c0820b495521fac46652da6b6f21de634ab081114a8f7b # TimescaleDB 2.32.3
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+      clickhouse:
+        image: clickhouse/clickhouse-server:latest@sha256:a5b738bf011047fd0ffa6f3bc404741babb3a54329dd9e908ea87e4b8034c773 # 26.12
+        env:
+          CLICKHOUSE_PASSWORD: test
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+        ports: ["8123:8123"]
+        options: --health-cmd "wget -q --spider http://127.0.0.1:8123/ping" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run --no-sync pytest tests/test_databases.py
+        env:
+          LOWCODEML_NEED_DATABASES: "1"
+          LOWCODEML_TEST_POSTGRES: postgresql://postgres:test@127.0.0.1:5432/postgres
+          LOWCODEML_TEST_CLICKHOUSE: http://default:test@127.0.0.1:8123/default
+
   # The result under one name for each system. It is green only if every part on every system is.
   test:
-    needs: [changes, part]
+    needs: [changes, part, databases]
     if: always() && needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -109,5 +147,8 @@ jobs:
       - run: |
           echo "All parts together: $RESULT. If it is not success, open the part that failed."
           test "$RESULT" = success
+          echo "Reading from real databases: $DATABASES."
+          test "$DATABASES" = success
         env:
           RESULT: ${{ needs.part.result }}
+          DATABASES: ${{ needs.databases.result }}

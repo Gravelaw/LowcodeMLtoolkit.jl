@@ -4,6 +4,7 @@ take the app down. Each job is a folder with request.json and status.json, so it
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import queue
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import psutil
 
-from . import kept
+from . import connections, kept, passwords
 from .folds import MEMORY_LIMIT, kill_tree, tree
 from .portable import PipelineError
 from .project import Store, now, read_json, write_json
@@ -184,18 +185,27 @@ class JobRunner:
 
     def _run(self, store: Store, job_id: str, small: bool = False) -> None:
         folder = store.path / "jobs" / job_id
+        request = read_json(folder / "request.json")
+        needed = connections.needed(request["kind"], request["params"])
+        # Passwords go to the job through its input. They stand in no file, no command line and no environment.
+        given = passwords.for_job(needed, connections.load()) if needed else None
         with open(folder / "log.txt", "wb") as log:
             process = subprocess.Popen(
-                [sys.executable, "-P", "-m", "lowcodeml.jobs", str(store.path), job_id],
+                [sys.executable, "-P", "-m", "lowcodeml.jobs", str(store.path), job_id]
+                + (["--input"] if needed else []),
                 stdout=log,
                 stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if needed else subprocess.DEVNULL,
                 env={
-                    **os.environ,
+                    **passwords.clean_environment(),
                     MEMORY_LIMIT: str(self.limit),
                     **(ONE_THREAD if small and self._busy.is_set() else {}),
                 },
             )
+        if needed:
+            with contextlib.suppress(OSError):  # it ended already, and says why itself
+                process.stdin.write(json.dumps(given).encode() + b"\n")
+                process.stdin.close()
         self._running[job_id] = process
         if small:
             self._small, self._small_job = process, job_id
@@ -336,4 +346,6 @@ def work(project: str, job_id: str) -> int:
 
 
 if __name__ == "__main__":
+    if "--input" in sys.argv:
+        passwords.given(json.loads(sys.stdin.readline() or "{}"))
     sys.exit(work(sys.argv[1], sys.argv[2]))

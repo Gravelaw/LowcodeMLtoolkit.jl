@@ -25,6 +25,8 @@ dependencies = [
 gpu = ["xgboost>=3.0"]
 networks = ["torch>=2.6"]  # only to train a network of the user's own; it answers without
 mcp = ["mcp>=2.4,<3"]
+databases = ["keyring>=25.7"]  # keeps passwords in the store of the system; ClickHouse needs nothing more
+postgres = ["duckdb-core-ext-postgres>=2.0", "keyring>=25.7"]  # its version has to be the one of duckdb
 
 [project.scripts]
 ithax-ml = "lowcodeml.cli:main"
@@ -32,10 +34,13 @@ lowcodeml = "lowcodeml.cli:main"  # the name before the app was renamed
 
 [dependency-groups]
 dev = [
+    "duckdb-core-ext-postgres>=2.0",
     "httpx>=0.27",
+    "keyring>=25.7",
     "mcp>=2.4,<3",
     "openpyxl>=3.1",
     "playwright>=1.66.1",
+    "psycopg[binary]>=3.2",
     "pyarrow>=27.0.0",
     "pytest>=8.3",
     "ruff>=0.8",

@@ -23,6 +23,7 @@ from . import (
     clean,
     cluster,
     combine,
+    connections,
     dashboards,
     data,
     describe,
@@ -43,6 +44,7 @@ from . import (
     rare,
     registry,
     related,
+    remote,
     renames,
     reshape,
     samples,
@@ -290,6 +292,7 @@ def drift_check(
 
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
+    "copy_table": remote.copy_table,
     "query": sql.query,
     "save_query": sql.save_query,
     "combine": combine.check,
@@ -326,6 +329,23 @@ BACKGROUND: dict[str, Callable] = {
     "free_space": space.free_space,
 }
 IMMEDIATE: dict[str, Callable] = {
+    "connections": remote.about,
+    "read_address": lambda store, address: connections.parse_address(address),
+    "test_connection": lambda store, connection, password=None: remote.page_test(connection, password),
+    "save_connection": lambda store, connection, password=None, before=None: remote.page_save(
+        connection, password, before
+    ),
+    "give_password": lambda store, connection, password: connections.give_password(connection, password),
+    "remove_connection": lambda store, connection: remote.forget(connection),
+    "remote_tables": lambda store, connection: remote.list_tables(connection),
+    "remote_columns": lambda store, connection, table: remote.list_columns(connection, table),
+    "remote_estimate": lambda store, connection, table, columns=None, where=None, since=None: remote.estimate(
+        connection, table, columns, where, since
+    ),
+    "remote_preview": lambda store, connection, table, columns=None, where=None, since=None: remote.preview(
+        connection, table, columns, where, since
+    ),
+    "stop_remote": lambda store, connection: remote.stop(connection),
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
@@ -490,7 +510,7 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
         return answer[0]
 
 
-_NEW_ROWS = {"import", "save_query", "save_combine", "save_copy", "split"}
+_NEW_ROWS = {"import", "copy_table", "save_query", "save_combine", "save_copy", "split"}
 
 
 def _quick_look(store: Store, done: Any, progress: Progress) -> None:

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     import polars as pl
 
 __version__ = version("lowcodeml")
-__all__ = ["PipelineError", "Project", "create", "open"]
+__all__ = ["PipelineError", "Project", "create", "databases", "open"]
 
 
 class Project:
@@ -43,9 +43,18 @@ class Project:
         With like="sales", or under the name of a table there is, the file is compared with that table. Values that
         do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
         the type of the new file. True stands for all columns.
+
+        A table of a database is named by its connection: p.add("shop:public.orders", since={"column": "day",
+        "last": 24, "unit": "months"}). Options then: columns (names, or "all"), where, since, large, see
+        `remote.copy_table`. `lowcodeml.databases()` lists the connections of this computer.
         """
         from .data import import_table
 
+        if isinstance(path, str) and ":" in path:
+            from . import remote
+
+            if found := remote.named(path):
+                return remote.copy_table(self.store, *found, name, **options)
         return import_table(self.store, path, name, **options)
 
     def query(self, sql: str) -> pl.DataFrame:
@@ -950,6 +959,13 @@ def create(path: str | Path, task: str = "analysis", name: str | None = None) ->
     """Start a project in a new folder. Task: analysis, classification, regression or forecasting."""
     Store.create(path, task, name)
     return Project(path)
+
+
+def databases() -> list[dict]:
+    """The connections to databases that this computer knows, by name and kind. Add one with `ithax-ml connect add`."""
+    from .connections import names
+
+    return names()
 
 
 def open(path: str | Path = ".") -> Project:

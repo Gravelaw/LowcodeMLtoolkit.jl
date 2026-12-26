@@ -680,6 +680,47 @@ async def test_a_second_app_leaves_waiting_jobs_alone(split):
     assert len(split.runs()) == 1
 
 
+async def test_a_table_of_a_database_needs_a_yes(home, monkeypatch):
+    from standin import StandIn
+
+    from lowcodeml import connections, remote
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(home / "own"))
+    shop = StandIn("a-secret")
+    connections.save(shop.connection(), "a-secret")
+    lc.create(home / "work" / "demo")
+    take = {"project": "demo", "connection": "shop", "source": "shop.orders", "table": "orders"}
+    take |= {"where": [{"column": "amount", "op": ">", "value": 8}]}
+    try:
+        for reply in (None, NO, YES):
+            client, asked = connect(server(home).mcp, reply)
+            async with client:
+                call = Assistant(client, asked)
+                known = await call("list_databases")
+                assert known == [{"name": "shop", "kind": "clickhouse"}]
+                assert (await call("list_database_tables", connection="shop", search="buys"))["tables"] == [
+                    {"table": "shop.customers", "rows": 50, "about": "Who buys"}
+                ]
+                columns = (await call("describe_database_table", connection="shop", table="shop.orders"))[
+                    "columns"
+                ]
+                assert [c["name"] for c in columns if c.get("looks_personal")] == ["email"]
+                if reply is not YES:
+                    await call.refused("copy_database_table", **take)
+                    assert lc.open(home / "work" / "demo").store.manifest()["tables"] == {}
+                    continue
+                made = await call("copy_database_table", **take)
+                assert made["rows"] == 44 and "email" not in made["types"]
+                assert "Copy shop.orders from shop" in asked[0] and "amount is above 8" in asked[0]
+                assert "Columns: id, day, amount, state." in asked[0]
+                assert not any(s in json.dumps([made, known]) for s in ("a-secret", "127.0.0.1", "reader"))
+                await call.refused("copy_database_table", **take)  # the table exists now
+    finally:
+        remote.close_all()
+        connections.remove("shop")
+        shop.close()
+
+
 async def test_what_the_assistant_reads_is_short(home):
     client, _ = connect(server(home).mcp)
     async with client:

@@ -1,15 +1,18 @@
 """Command line. Results go to standard output, messages to standard error.
 
 Exit codes: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data does not fit, 4 a gate failed,
-5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy (try again).
+5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy (try again),
+9 a database could not be reached or refused.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import getpass
 import json
 import os
+import re
 import signal
 import sys
 import tempfile
@@ -18,12 +21,14 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, kept, notes, outcomes, summary, training
+from . import Project, __version__, kept, notes, outcomes, passwords, summary, training
 from . import portable as core
+from .connections import ENCRYPTION
 from .data import table_name
 from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
+from .sources import KINDS
 
 EXIT = {
     "usage": 2,
@@ -34,6 +39,10 @@ EXIT = {
     "locked": 8,
     "stale": 8,
     "file_open": 8,
+    "source": 9,
+    "password_refused": 9,
+    "password_needed": 9,
+    "password_file": 9,
 }
 
 
@@ -84,6 +93,33 @@ def _prep(args: argparse.Namespace) -> dict | None:
         else:
             prep[name] = _value(text)
     return prep or None
+
+
+def _condition(text: str) -> dict:
+    """A condition on the rows of a database, such as "amount > 0", "state in open,paid" or "day is not blank"."""
+    if found := re.fullmatch(r"\s*(.+?)\s+is\s+(not\s+)?blank\s*", text, re.I):
+        return {"column": found[1], "op": "not_blank" if found[2] else "blank"}
+    found = re.fullmatch(r"\s*(.+?)\s*(<=|>=|!=|=|<|>)\s*(.*?)\s*", text) or re.fullmatch(
+        r"\s*(.+?)\s+(in)\s+(.+?)\s*", text, re.I
+    )
+    if not found:
+        raise argparse.ArgumentTypeError(
+            f'write it as "amount > 0", "state in open,paid" or "day is not blank", not \'{text}\''
+        )
+    return {"column": found[1], "op": found[2].lower(), "value": found[3]}
+
+
+def _period(text: str) -> dict:
+    """A period: `day=24 months`, or `day=2024-01-01..2024-12-31` with one end that can be left out."""
+    column, equals, when = text.partition("=")
+    if found := re.fullmatch(r"\s*(\d+)\s*(day|week|month|year)s?\s*", when):
+        return {"column": column.strip(), "last": int(found[1]), "unit": f"{found[2]}s"}
+    first, dots, last = when.partition("..")
+    if not equals or not dots:
+        raise argparse.ArgumentTypeError(
+            f"write it as \"day=24 months\" or day=2024-01-01..2024-12-31, not '{text}'"
+        )
+    return {"column": column.strip(), "from": first.strip() or None, "to": last.strip() or None}
 
 
 def _names(text: str) -> list[str]:
@@ -185,12 +221,73 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.add_argument("--task", choices=TASKS, default="analysis")
 
-    p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
-    p.add_argument("files", nargs="+", metavar="file")
+    p = command("add", "Import files, or tables of a database such as shop:public.orders, each as a table")
+    p.add_argument(
+        "files",
+        nargs="+",
+        metavar="file",
+        help="CSV, Excel, JSON, Parquet, SQLite or DuckDB files, or CONNECTION:TABLE (see `ithax-ml connect`)",
+    )
     p.add_argument("--name", help="name of the table, for one file (default: the name of the file)")
     p.add_argument("--like", help="reuse types, roles and steps of this table, and compare the file with it")
     fit_options(p)
     file_options(p)
+
+    group = p.add_argument_group("which part of a table of a database")
+    group.add_argument(
+        "--columns",
+        metavar="A,B",
+        help="only these; 'all' for every one (default: all but those that look personal by name)",
+    )
+    group.add_argument(
+        "--where",
+        action="append",
+        default=[],
+        type=_condition,
+        metavar="CONDITION",
+        help='only rows like "amount > 0", "state in open,paid" or "day is not blank" (may be given again)',
+    )
+    group.add_argument(
+        "--since",
+        type=_period,
+        metavar="COLUMN=PERIOD",
+        help='only rows of a period: "day=24 months" or day=2024-01-01..2024-12-31',
+    )
+    group.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
+
+    p = sub.add_parser("connect", help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse)")
+    actions = p.add_subparsers(dest="action", required=True, metavar="action")
+    p = command("add", "Keep a connection for all projects; asks for what is missing", actions, project=False)
+    p.add_argument("name", help="what you want to call it, such as shop")
+    p.add_argument("--kind", choices=KINDS)
+    p.add_argument("--address", help="name of the server, such as db.example.org")
+    p.add_argument("--port", type=int)
+    p.add_argument("--database")
+    p.add_argument("--user")
+    p.add_argument(
+        "--encryption",
+        choices=ENCRYPTION,
+        default="checked",
+        help="checked: the server proves who it is; unchecked; off: only on this computer (default: checked)",
+    )
+    p.add_argument("--certificate", metavar="FILE", help="the certificate file of the server's owner")
+    p.add_argument("--certificate-name", metavar="NAME", help="the name on it, when you reach it by another")
+    p.add_argument("--proxy", metavar="URL", help="web proxy, for ClickHouse: http://proxy.example.org:8080")
+    p.add_argument("--ask", action="store_true", help="ask for the password each time instead of keeping it")
+    p = command("list", "The connections of this computer", actions, project=False)
+    p = command("message", "A text that asks the owner of a database for access", actions, project=False)
+    p.add_argument("kind", nargs="?", choices=KINDS, default="postgresql")
+    for action, help in (
+        ("test", "Connect, and say what the account may do"),
+        ("password", "Type a new password for a connection"),
+        ("remove", "Forget a connection and its password; copied tables stay"),
+    ):
+        command(action, help, actions, project=False).add_argument("name")
+    p = command("tables", "The tables of a database", actions, project=False)
+    p.add_argument("name")
+    p.add_argument("--find", metavar="TEXT", help="only tables whose name or explanation has this text")
+    p = command("columns", "The columns of a table", actions, project=False)
+    p.add_argument("table", metavar="CONNECTION:TABLE", help="such as shop:public.orders")
 
     p = command("query", "Run SQL over the tables of the project")
     p.add_argument("sql", help="a SELECT, or - to read it from standard input")
@@ -1030,6 +1127,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         result = check_file(args.file, args.contract, _file_options(args))
         return result, 3 if result["status"] == "fail" else 0
+    if name == "connect":
+        return _run_connect(args), 0
     if name == "gpu":
         from .portable import probe_cuda
         from .portable_network import probe_card
@@ -1725,9 +1824,29 @@ def _stop_signals() -> Iterator[threading.Event]:
 
 def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     """One table per file. A file that cannot be read stops the rest, and the message says how far it came."""
-    options = {"like": args.like, **_fits(args), **_file_options(args)}
+    fits, of_file = {"like": args.like, **_fits(args)}, _file_options(args)
+    of_table = {"where": args.where or None, "since": args.since, "large": args.large or None}
+    of_table["columns"] = "all" if args.columns == "all" else _names(args.columns or "") or None
+    of_table = {k: v for k, v in of_table.items() if v}
+
+    def add(source: str, name: str | None = None) -> dict:
+        from . import remote
+
+        if not (found := remote.named(source)):
+            if of_table:
+                raise PipelineError(
+                    f"--{', --'.join(of_table)} is for tables of a database, and {source} names no connection "
+                    "of this computer. List them with: ithax-ml connect list",
+                    "usage",
+                )
+            return project.add(source, name, **fits, **of_file)
+        if any(v is not None for v in of_file.values()):
+            raise PipelineError("How to read a file says nothing about a table of a database.", "usage")
+        _password(found[0])
+        return project.add(source, name, **fits, **of_table)
+
     if len(args.files) == 1:
-        return project.add(args.files[0], args.name, **options)
+        return add(args.files[0], args.name)
     if args.name:
         raise PipelineError("--name is for one file. Several files are named after their files.")
     stems = [table_name(f).strip().lower() for f in args.files]
@@ -1736,13 +1855,110 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     added = []
     for file in args.files:
         try:
-            added.append(project.add(file, **options))
+            added.append(add(file))
         except PipelineError as error:
             tables = ", ".join(a["table"] for a in added) or "none"
             raise PipelineError(
                 f"{file}: {error} Added before it: {tables}.", error.code, error.details
             ) from error
     return added
+
+
+def _password(connection: str) -> None:
+    """Ask for the password of a connection when it is not known, without showing it."""
+    from . import connections, passwords
+
+    known = connections.get(connection)
+    try:
+        for warning in passwords.find(known)[2]:
+            print(f"warning: {warning}", file=sys.stderr)
+    except PipelineError as error:
+        if error.code != "password_needed" or not sys.stdin.isatty():
+            raise
+        print(error, file=sys.stderr)
+        connections.give_password(connection, getpass.getpass("Password: "))
+
+
+def _run_connect(args: argparse.Namespace) -> Any:
+    from . import connections, remote
+
+    if args.action == "list":
+        return connections.listed()
+    if args.action == "message":
+        return connections.message(args.kind)
+    if args.action == "add":
+        return _add_connection(args)
+    if args.action == "remove":
+        return remote.forget(args.name)
+    if args.action == "password":
+        connection = connections.get(args.name)
+        connections.give_password(args.name, getpass.getpass(f"Password of {connection.get('user')}: "))
+        return remote.test(args.name)
+    if args.action == "columns":
+        if not (found := remote.named(args.table)):
+            raise PipelineError(f"Write it as shop:public.orders, not '{args.table}'.", "usage")
+        _password(found[0])
+        return remote.list_columns(*found)
+    _password(args.name)
+    if args.action == "test":
+        return remote.test(args.name)
+    found, wanted = remote.list_tables(args.name), (args.find or "").lower()
+    found["tables"] = [
+        t for t in found["tables"] if wanted in f"{t['schema']}.{t['name']} {t.get('about') or ''}".lower()
+    ]
+    return found
+
+
+def _add_connection(args: argparse.Namespace) -> dict:
+    """What is not on the command line is asked, the password always, because a command line can be read by others."""
+    from . import connections, passwords, remote
+
+    fields = ("kind", "address", "port", "database", "user", "encryption", "certificate", "certificate_name")
+    wanted: dict = {k: getattr(args, k) for k in (*fields, "proxy")} | {"name": args.name}
+    wanted["keep"] = "ask" if args.ask else "store"
+    if args.certificate:
+        wanted["certificate"] = str(Path(args.certificate).absolute())
+    person = sys.stdin.isatty()
+
+    def ask(field: str, question: str, usual: str = "") -> None:
+        if not wanted[field] and person:
+            print(f"{question}{f' [{usual}]' if usual else ''}: ", end="", file=sys.stderr, flush=True)
+            wanted[field] = sys.stdin.readline().strip() or usual
+
+    ask("kind", f"Kind of database ({', '.join(KINDS)})", "postgresql")
+    ask("address", "Address of the server")
+    if "://" in (wanted["address"] or ""):
+        found = connections.parse_address(wanted["address"])
+        if found.pop("password", None):
+            print("The password in this address was left out. Type it below.", file=sys.stderr)
+        wanted |= {k: v for k, v in found.items() if not (k == "port" and args.port)}
+    port = KINDS.get(wanted["kind"], {}).get("port", "")
+    ask("port", "Port", str(port))
+    ask("database", "Name of the database")
+    ask("user", "User")
+    connection = connections.checked(wanted)
+    try:
+        password = passwords.find({**connection, "keep": "ask"})[0]  # from a file or a variable
+        given = None
+    except PipelineError as error:
+        if error.code != "password_needed":
+            raise
+        if not person:
+            raise PipelineError(
+                f"Nobody is here to type the password. Put it into a file, and name the file in the variable "
+                f"{passwords.FILE}{passwords.variable(args.name)}.",
+                "password_needed",
+            ) from None
+        given = password = getpass.getpass("Password: ")
+    tested = remote.test(connection, password)
+    if tested["admin"]:
+        print(f"warning: {tested['warns'][0]}", file=sys.stderr)
+        if person:
+            print("Use it all the same? [y/N] ", end="", file=sys.stderr, flush=True)
+            if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+                raise PipelineError("Nothing was kept.", "stopped")
+    connections.save(connection, given)
+    return tested
 
 
 def _target_scale(args: argparse.Namespace) -> dict | None:
@@ -1846,6 +2062,10 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "removed" in result and len(result) == 1:
+        return f"Forgot {result['removed']} and its password."
+    if "connection" in result:
+        return show_remote(result)
     if "imported" in result and "types" in result:
         return show_line(result)
     if "by_hand" in result and "names" in result:
@@ -2257,6 +2477,26 @@ def show_combined(result: dict) -> str:
     return "\n".join(lines)
 
 
+def show_remote(result: dict) -> str:
+    """What a database answered: its test, its tables, or the columns of one."""
+    name = result["connection"]
+    if "says" in result:
+        return "\n".join([f"{name}: {result['says']}", *(f"warning: {w}" for w in result["warns"])])
+    lines = []
+    if "columns" in result:
+        for c in result["columns"]:
+            words = [c["type"], c.get("about"), c.get("note"), "looks personal" if c["personal"] else None]
+            words += [] if c["usable"] else ["can't be copied"]
+            lines.append(f"  {c['name']}: {', '.join(filter(None, words))}")
+        return "\n".join([f"{name}:{result['table']['schema']}.{result['table']['name']}", *lines])
+    for t in result["tables"]:
+        rows = "rows not known" if t.get("rows") is None else f"about {t['rows']:,} rows"
+        lines.append(
+            f"  {name}:{t['schema']}.{t['name']}  {rows}" + (f"  {t['about']}" if t.get("about") else "")
+        )
+    return "\n".join(lines) or "No table like this."
+
+
 def show_similar(result: dict) -> str:
     """Values that may be the same, with a step that a person can shorten."""
     if asks := result.get("asks"):
@@ -2546,6 +2786,9 @@ def show_line(item: Any) -> str:
         if item.get("replaced") is not None:
             head += f" (replaces the {item['replaced']:,} rows that were there)"
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
+    if "encryption" in item and "label" in item:  # a connection
+        kept_ = "" if item["password"] else ", asks for the password"
+        return f"{item['name']}: {item['label']}, {item.get('database') or 'any database'} on {item['address']}{kept_}"
     if "why" in item and "kind" in item:
         return f"{item['title']} ({item['kind']}): {item['why']}"
     if "settings" in item and "saved" in item:
@@ -2579,6 +2822,7 @@ def _tell_unfinished(folder: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    passwords.take_environment()  # before anything else is started
     as_json = getattr(args, "json", False)
     for stream in (sys.stdout, sys.stderr):  # Windows consoles may default to an older encoding
         if hasattr(stream, "reconfigure"):
@@ -2596,7 +2840,7 @@ def main(argv: list[str] | None = None) -> int:
             if error.code == "misfits":  # the names of Python's settings, as this command calls them
                 words = words.replace("own_types", "--own-type").replace("accept_blanks", "--accept-blanks")
             print(f"error: {words}", file=sys.stderr)
-            for detail in error.details[:10]:
+            for detail in error.details[:10] if code != 9 else ():  # the sentence says it all
                 said = {k: " | ".join(v) if k == "cells" else v for k, v in detail.items()}
                 print("  " + ", ".join(f"{k} {v}" for k, v in said.items()), file=sys.stderr)
         return code

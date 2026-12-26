@@ -93,7 +93,7 @@ STATUS = {
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
-NOT_FROM_BROWSER = {"import": {"path"}, "export": {"out", "contract"}}
+NOT_FROM_BROWSER = {"import": {"path"}, "export": {"out", "contract"}, "copy_table": {"consent"}}
 
 
 def problem(error: PipelineError) -> JSONResponse:

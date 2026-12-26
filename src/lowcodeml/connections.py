@@ -12,6 +12,7 @@ import ipaddress
 import json
 import os
 import re
+import ssl
 import tomllib
 import urllib.parse
 from pathlib import Path
@@ -21,7 +22,7 @@ import tomli_w
 from . import passwords
 from .own_code import home_folder
 from .portable import PipelineError
-from .project import Store, check_name, file_lock, now, read_json, write_atomic, write_json
+from .project import Store, check_name, digest, file_lock, now, read_json, write_atomic, write_json
 from .sources import KINDS
 
 ENCRYPTION = {
@@ -237,6 +238,52 @@ def names() -> list[dict]:
     return [{"name": n, "kind": c["kind"]} for n, c in load().items()]
 
 
+def give_password(name: str, password: str) -> dict:
+    """A password that was asked for, or a new one after the old was refused."""
+    connection = get(name)
+    if not password or any(c in password for c in "\0\r\n"):
+        raise PipelineError("Type the password.", "field", [{"field": "password"}])
+    passwords.forget(name)
+    (passwords.keep if connection["keep"] == "store" else passwords.typed)(connection, password)
+    return shown(connection)
+
+
+def needed(kind: str, params: dict) -> list[str]:
+    """The connections whose passwords a background job of this kind needs."""
+    return [params["connection"]] if kind == "copy_table" and params.get("connection") else []
+
+
+def keep_certificate(text: str) -> str:
+    """Keep the certificate file of a server in the user's folder, and return its path. Only certificates are taken."""
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=text)
+    except (ssl.SSLError, ValueError, UnicodeEncodeError):
+        context = None
+    if context is None or not context.get_ca_certs() or "PRIVATE KEY" in text:
+        raise PipelineError(
+            "This file holds no certificate that can check a server. It begins with BEGIN CERTIFICATE.",
+            "field",
+            [{"field": "certificate"}],
+        )
+    place = folder() / "certificates" / f"{digest(text, 16)}.pem"
+    place.parent.mkdir(exist_ok=True)
+    write_atomic(place, text)
+    return str(place)
+
+
+def from_page(connection: dict) -> dict:
+    """A connection as a page sends it. A page can hand over the text of a certificate, but can't name a file."""
+    out = {k: v for k, v in connection.items() if k in (*FIELDS, "name")}
+    known = {c.get("certificate") for c in load().values()}
+    text = connection.get("certificate_text")
+    if text:
+        out["certificate"] = keep_certificate(str(text))
+    elif out.get("certificate") and out["certificate"] not in known:
+        raise PipelineError("A page can't name a file with a certificate. Choose the file.", "forbidden")
+    return out
+
+
 # ---- the first five minutes
 
 
@@ -274,7 +321,7 @@ def parse_address(address: str) -> dict:
 
 def message(kind: str = "postgresql") -> str:
     """A text for the person who runs the database, that asks for all that is needed."""
-    label = KINDS[kind]["label"]
+    label = KINDS[kind]["label"].split(" or ")[0]
     if kind == "postgresql":
         how = (
             "  CREATE ROLE ithax_reader LOGIN PASSWORD '...';\n"

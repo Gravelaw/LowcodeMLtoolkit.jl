@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import polars as pl
 
@@ -27,7 +27,7 @@ from . import data as tables
 from .folds import kill_tree
 from .portable import PipelineError
 from .project import Progress, Store, silent, size_words
-from .sources import KINDS, OPS, Rule, in_words, looks_personal, period
+from .sources import KINDS, OPS, UNITS, Rule, in_words, looks_personal, period
 
 IDLE = 300  # seconds without work after which the helper of a connection ends
 PREVIEW, ESTIMATE, COPY = 8, 60, 1800  # seconds
@@ -336,7 +336,7 @@ def copy_table(
     table: str | dict,
     name: str | None = None,
     *,
-    columns: list[str] | None = None,
+    columns: list[str] | Literal["all"] | None = None,
     where: list[dict] | None = None,
     since: dict | None = None,
     large: bool = False,
@@ -349,7 +349,8 @@ def copy_table(
     """Copy a table of a database into the project: the ticked columns, the wanted rows, from one moment.
 
     `where` is a list of conditions such as {"column": "amount", "op": ">", "value": 0}, and `since` a period such as
-    {"column": "day", "last": 24, "unit": "months"}. More than 10 million rows or 2 GB are a question (`large`).
+    {"column": "day", "last": 24, "unit": "months"}. Without `columns`, those whose names suggest a person (e-mail,
+    address, date of birth) are left out; "all" takes them, too. More than 10 million rows or 2 GB are a question (`large`).
 
     `consent` says that the user chose this table for this project just now. Without it, the project needs a yes from
     before, see `connections.require`.
@@ -361,6 +362,13 @@ def copy_table(
     connections.require(store, connection, [full])
     server = connections.get(connection)
     helper = _helper(server)
+    left_out: list[str] = []
+    if columns is None:
+        found = [c for c in list_columns(connection, place)["columns"] if c["usable"]]
+        left_out = [c["name"] for c in found if c["personal"]]
+        columns = [c["name"] for c in found if not c["personal"]]
+    elif columns == "all":
+        columns = None
     asked = _where(connection, place, where, since, _today())
     progress(f"Asking {connection} how much there is")
     if not large:
@@ -411,7 +419,11 @@ def copy_table(
         if not done["rows"]:
             raise PipelineError(f"{connection} has no rows like this in {full}.", "empty")
         progress(f"Counting {done['rows']:,} rows")
-        meta = tables.new_meta(f"{connection}: {full}", rows_sha256(to), to.stat().st_size, {}, done["notes"])
+        notes = done["notes"]
+        if left_out:
+            many = "a column that looks" if len(left_out) == 1 else f"{len(left_out)} columns that look"
+            notes = [*notes, f"Left out: {many} personal by name: {', '.join(left_out[:20])}."]
+        meta = tables.new_meta(f"{connection}: {full}", rows_sha256(to), to.stat().st_size, {}, notes)
         meta["source"]["remote"] = {
             "connection": connection,
             "kind": server["kind"],
@@ -464,6 +476,44 @@ def rows_sha256(path: Path) -> str:
     return found.hexdigest()
 
 
-def words_for(kind: str) -> dict:
-    """What the page needs to know about kinds of databases."""
-    return {"kinds": KINDS, "ops": OPS, "store": passwords.store_name(), "message": connections.message(kind)}
+# ---- how the other doors ask
+
+
+def named(text: str) -> tuple[str, str] | None:
+    """`shop:public.orders` as connection and table, or None when this is not the name of a connection."""
+    name, colon, table = text.partition(":")
+    if not colon or not table or name not in connections.load() or Path(text).exists():
+        return None
+    return name, table
+
+
+def about(store: Store) -> dict:
+    """What the page needs to know before anything is connected."""
+    return {
+        "connections": connections.listed(),
+        "kinds": KINDS,
+        "ops": OPS,
+        "units": UNITS,
+        "encryption": connections.ENCRYPTION,
+        "store": passwords.store_name(),
+        "messages": {kind: connections.message(kind) for kind in KINDS},
+    }
+
+
+def page_test(connection: dict | str, password: str | None = None) -> dict:
+    return test(connection if isinstance(connection, str) else connections.from_page(connection), password)
+
+
+def page_save(connection: dict, password: str | None = None, before: str | None = None) -> dict:
+    return connections.save(connections.from_page(connection), password, before)
+
+
+def forget(name: str) -> dict:
+    """Remove a connection with its password, and end what is still open."""
+    done = connections.remove(name)
+    with _HELPERS:
+        helper = _helpers.pop(name, None)
+    if helper:
+        helper.stop()
+        threading.Thread(target=helper.close, daemon=True).start()
+    return done

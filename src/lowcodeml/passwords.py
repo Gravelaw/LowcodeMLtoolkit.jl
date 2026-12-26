@@ -34,6 +34,7 @@ _LINUX = [
 ]
 
 _from_environment: dict[str, str] = {}  # what was taken out of the environment, by variable
+_files: dict[str, str] = {}  # in a job: the files that variables named, by variable
 _typed: dict[str, tuple[str, str]] = {}  # name: (server it was typed for, password), only in memory
 
 
@@ -132,7 +133,8 @@ def forget(name: str) -> None:
 
 def _file(name: str) -> tuple[Path, bool] | None:
     """The file with the password, and whether to look at who can read it."""
-    if named := os.environ.get(FILE + variable(name)):
+    key = FILE + variable(name)
+    if named := os.environ.get(key) or _files.get(key):
         return Path(named), True
     called = f"ithax_ml_password_{variable(name).lower()}"
     places = (
@@ -175,9 +177,10 @@ def find(connection: dict) -> tuple[str, str, list[str]]:
 
 
 def for_job(names: list[str], connections: dict[str, dict]) -> dict[str, str]:
-    """What a job needs and can't find itself: passwords from variables and those that were typed."""
+    """What a job needs and can't find itself: passwords from variables, those that were typed, and where files are."""
     take_environment()
     out = {k: v for n in names if (v := _from_environment.get(k := VARIABLE + variable(n))) is not None}
+    out |= {k: v for n in names if (v := os.environ.get(k := FILE + variable(n)))}
     for name in names:
         held = _typed.get(name)
         if held and name in connections and held[0] == server_of(connections[name]):
@@ -190,6 +193,8 @@ def given(passed: dict[str, str]) -> None:
     for key, value in passed.items():
         if key.startswith("typed "):
             _typed[key.removeprefix("typed ")] = tuple(json.loads(value))
+        elif key.startswith(FILE):
+            _files[key] = value
         else:
             _from_environment[key] = value
 

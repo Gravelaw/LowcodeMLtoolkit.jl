@@ -461,6 +461,8 @@ def in_words(where: list[dict]) -> str:
     parts = []
     for one in where:
         value = one.get("value")
-        shown = "" if value is None else f" {', '.join(value) if isinstance(value, list) else value}"
+        shown = (
+            "" if value is None else f" {', '.join(map(str, value)) if isinstance(value, list) else value}"
+        )
         parts.append(f"{one['column']} {OPS[one['op']]}{shown}")
     return " and ".join(parts)
