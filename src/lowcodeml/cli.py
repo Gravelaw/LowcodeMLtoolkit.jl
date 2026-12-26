@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import json
 import os
 import signal
@@ -851,7 +852,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("stream", "Score JSON lines from a growing file or standard input")
     p.add_argument("--model", required=True)
-    p.add_argument("--in", dest="source", default="-", help="JSONL file, or - for standard input")
+    p.add_argument(
+        "--in",
+        dest="source",
+        default="-",
+        help='JSONL file, a pattern such as "events-*.jsonl" for a new file per day, or - for standard input',
+    )
     p.add_argument("--out", required=True)
     p.add_argument("--rejects", help="file for records that cannot be scored (default: OUT.rejects.jsonl)")
     p.add_argument("--checkpoint", help="where the position is kept (default: OUT.checkpoint.json)")
@@ -1750,18 +1756,26 @@ def _rows_known(project: str, scorer: Any, sha256: str) -> list[str]:
 def _run_stream(args: argparse.Namespace) -> dict:
     from .follow import Follower
     from .scoring import refuse_same_file
-    from .stream import FileSource, JsonlSink, StdinSource, run_stream
+    from .stream import FileSource, FolderSource, JsonlSink, StdinSource, is_pattern, run_stream
 
     checkpoint = args.checkpoint or f"{args.out}.checkpoint.json"
     refused = args.rejects or f"{args.out}.rejects.jsonl"
-    for written in (args.out, refused, checkpoint):
+    pattern = is_pattern(args.source)
+    for written in map(Path, (args.out, refused, checkpoint)):
         refuse_same_file(written, args.source)
+        same_place = written.resolve().parent == Path(args.source).resolve().parent
+        if pattern and same_place and fnmatch.fnmatch(written.name, Path(args.source).name):
+            text = f"{written} fits the pattern {args.source}, so the stream would read what it writes."
+            raise PipelineError(f"{text} Choose another folder or name.", "usage")
     path = _model_path(args.project, args.model, to_serve=True)
     options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     busy = f"Another stream writes to {args.out} at the moment. Stop it first, or choose another --out."
     with held(Path(f"{args.out}.lock"), busy), _stop_signals() as stop:
-        source = StdinSource(stop) if args.source == "-" else FileSource(args.source, checkpoint)
+        if args.source == "-":
+            source = StdinSource(stop)
+        else:
+            source = (FolderSource if pattern else FileSource)(args.source, checkpoint)
         with contextlib.closing(Follower(path, **options)) as follower:
             sinks = JsonlSink(args.out), JsonlSink(refused)
             settings = {"follow": not args.once, "from_rows": args.fill_from_batch, "stop": stop}

@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -46,14 +47,19 @@ class Source(Protocol):
 class FileSource:
     """Complete lines of a JSONL file that another program appends to."""
 
-    def __init__(self, path: str | Path, checkpoint: str | Path):
+    def __init__(self, path: str | Path, checkpoint: str | Path, resume: bool = True):
         self.path, self.checkpoint = Path(path), Path(checkpoint)
         self.name = self.path.name
         self.position = 0
+        self.whole = (
+            False  # nothing more is written to it, so a last line without its line end is a row as well
+        )
         self.unfinished = 0  # bytes of a last line without its line end
         self._first, self._file = self._fingerprint()
-        if self.checkpoint.is_file():
+        if resume and self.checkpoint.is_file():
             saved = read_json(self.checkpoint)
+            if saved.get("file", self.name) != self.name:
+                raise PipelineError(f"{self.checkpoint} holds the position in another file, {saved['file']}.")
             if saved["first_line"] and saved["first_line"] != self._first:
                 raise self._replaced("since the last run")
             self.position = saved["position"]
@@ -87,11 +93,12 @@ class FileSource:
             while len(records) < max_rows:
                 start = handle.tell()
                 line = handle.readline()
-                self.unfinished = 0 if line.endswith(b"\n") else len(line)
-                if line.endswith(b"\n"):
+                complete = line.endswith(b"\n") or (self.whole and line)
+                self.unfinished = 0 if complete else len(line)
+                if complete:
                     records.append(Record(start, handle.tell(), line.rstrip(b"\r\n")))
                     continue
-                if time.monotonic() >= deadline:
+                if self.whole or time.monotonic() >= deadline:
                     break
                 time.sleep(min(0.05, max_wait))
                 if not self._still(handle, records, sure):
@@ -124,9 +131,104 @@ class FileSource:
             return False
         return True
 
-    def commit(self, position: int) -> None:
+    def commit(self, position: int, **about: str) -> None:
         self._first = self._first or self._fingerprint()[0]
-        write_json(self.checkpoint, {"position": position, "first_line": self._first})
+        write_json(self.checkpoint, {"position": position, "first_line": self._first, **about})
+
+
+def _in_order(name: str) -> tuple:
+    """Files in order of name, with numbers by their size: events-9 comes before events-10."""
+    return [(int(p), "") if p.isdigit() else (-1, p) for p in re.split(r"([0-9]+)", name)], name
+
+
+def is_pattern(path: str) -> bool:
+    return any(c in path for c in "*?[") and not Path(path).is_file()
+
+
+class FolderSource:
+    """The files of a folder that fit a pattern such as `events-*.jsonl`, one after the other in order of name.
+
+    A file counts as finished when a later one exists. Then it is read to its end, and the next one is begun."""
+
+    def __init__(self, pattern: str | Path, checkpoint: str | Path):
+        self.pattern, self.checkpoint = Path(pattern), Path(checkpoint)
+        if any(c in str(self.pattern.parent) for c in "*?["):
+            raise PipelineError("Only the name of the files can be a pattern, not their folder.", "usage")
+        self._told: set[str] = set()
+        self._left: tuple[Path, int] | None = None  # the file before this one, and how long it was
+        names = self._names()
+        if not names:
+            raise PipelineError(f"No file fits {self.pattern}.", "not_found")
+        at = read_json(self.checkpoint) if self.checkpoint.is_file() else None
+        if at is None:
+            self._file = self._begin(names[0])
+        elif "file" not in at:
+            raise PipelineError(f"{self.checkpoint} holds the position in a single file. Choose another one.")
+        elif at["file"] in names:
+            self._file = FileSource(self.pattern.parent / at["file"], self.checkpoint)
+        else:
+            self._file = self._begin(self._after_gone(at["file"], at["position"]))
+
+    @property
+    def name(self) -> str:
+        """The file that the last rows came from."""
+        return self._file.name
+
+    @property
+    def unfinished(self) -> int:
+        return self._file.unfinished
+
+    def _names(self) -> list[str]:
+        found = (p.name for p in self.pattern.parent.glob(self.pattern.name) if p.is_file())
+        return sorted(found, key=_in_order)
+
+    def _begin(self, name: str) -> FileSource:
+        """A file from its start. What was saved is about the one before it, until rows of this one are written."""
+        return FileSource(self.pattern.parent / name, self.checkpoint, resume=False)
+
+    def _later(self) -> list[str]:
+        names, now_ = self._names(), _in_order(self.name)
+        return [n for n in names if _in_order(n) > now_]
+
+    def _after_gone(self, name: str, position: int) -> str:
+        """The next file, when the present one was taken away. Nobody knows whether all its rows were read."""
+        later = [n for n in self._names() if _in_order(n) > _in_order(name)]
+        if not later:
+            raise PipelineError(f"{name} was moved or deleted, and no later file exists.", "not_found")
+        self._say(f"{name} is gone. It was read up to byte {position:,}. Goes on with {later[0]}.")
+        return later[0]
+
+    def _say(self, words: str) -> None:
+        if words not in self._told:
+            self._told.add(words)
+            print(f"warning: {words}", file=sys.stderr, flush=True)
+
+    def _check_left(self) -> None:
+        """Rows that come too late are not read. That must not go unnoticed."""
+        if self._left and self._left[0].is_file() and self._left[0].stat().st_size > self._left[1]:
+            self._say(
+                f"{self._left[0].name} got more rows after a later file had begun. They are not scored."
+            )
+
+    def poll(self, max_rows: int, max_wait: float) -> list[Record]:
+        """Rows of one file at a time, so that each keeps its place in its own file."""
+        while True:
+            # First whether there is a later file, then the rest of this one: so no last row is missed.
+            later = self._later()
+            self._check_left()
+            if later and not self._file.path.is_file():
+                self._file = self._begin(self._after_gone(self.name, self._file.position))
+                continue
+            self._file.whole = bool(later)
+            if records := self._file.poll(max_rows, max_wait):
+                return records
+            if not later:
+                return []
+            self._left = self._file.path, self._file.position
+            self._file = self._begin(later[0])
+
+    def commit(self, position: int) -> None:
+        self._file.commit(position, file=self.name)
 
 
 class StdinSource:
