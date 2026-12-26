@@ -222,8 +222,11 @@ def _lines(value: Any) -> bool:
 
 def _how(run: dict) -> dict:
     """What a run was trained with beside its own settings."""
+    rule = run.get("threshold_rule")
+    # "weights" is what the training finds by itself when nobody says a limit. A limit in numbers has no rule.
+    limit = None if rule == "weights" else rule or run["spec"].get("threshold")
     return {
-        **{"metric": run["metric"], "threshold": run.get("threshold_rule"), "threads": None},
+        **{"metric": run["metric"], "threshold": limit, "threads": None},
         **{
             "handle": run["spec"].get("handle"),
             "at": run["spec"].get("at"),

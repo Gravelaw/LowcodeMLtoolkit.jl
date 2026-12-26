@@ -360,6 +360,10 @@ def walk(shop, run, folder, model, options):
     # The month after: learned again with the outcomes of use, beside the version before, and all of it with a new file.
     newer = shop.renew("orders@1", folder / "new.csv")
     seen["learned again"] = newer["added"]
+    learned = training.get_run(shop.store, newer["run"])
+    assert learned["threshold_rule"] == run["threshold_rule"] and learned["metric"] == run["metric"]
+    if not run["threshold_rule"]:
+        assert learned["spec"]["threshold"] == run["spec"]["threshold"]
     seen["beside the one before"] = shop.compare_versions(newer["model"], "orders@1")["rows"]
     known = pl.read_csv(folder / "orders.csv", infer_schema=False)
     pl.concat([known, known.head(40).with_columns(id="9" + pl.col("id"))]).write_csv(folder / "next.csv")
