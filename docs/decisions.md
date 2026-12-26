@@ -245,6 +245,9 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 239 | A boosted tree with usual settings is trained beside each network, unless one was trained in the same way before. In Python, on the command line and for assistants it is asked for | On tables a tree is often as good, and people should see that without having to think of it | Only advice to train one | Akshay's approval of the spec, 2026-12-26 |
 | 240 | The version before is trained as it was drawn, with the present settings of the training | The change of the drawing is then all that differs | Taking its latest run, whatever its settings were | Same work |
 | 241 | A run that won a search is never called clearly better on the folds that chose it, for all kinds of models | The best of many tries is partly luck, and the range does not know that | A wider range; a second set of folds, which small tables cannot spare | Same work |
+| 270 | Values that do not fit the types of the table before stop the import until the user decides per column. This replaces decision 225 | A note after the fact was read too late, when the table before had already been replaced | Going on with a note; guessing which type is right | Akshay's approval of the specs, CL-23, 2026-12-26 |
+| 271 | A label that only locked test rows hold counts as new in the next file | Calling it known would show what the locked rows hold | Comparing with all rows | Same work |
+| 272 | A drafted contract refuses a file with less than half of the rows it was drafted from | A file of 29 rows in the place of 3,000 passed | Only asking for one row, and advising to raise it | Same work, CL-22a |
 
 ## Dropped from the old project
 

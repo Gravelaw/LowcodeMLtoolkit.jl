@@ -504,6 +504,7 @@ def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
     return {
         **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
+        "compared": meta.get("compared"),
         "rows": log[-1]["after"] if log else meta["rows"],
         "counted": log
         is not None,  # otherwise the steps still have to run, and `rows` is the count before them

@@ -1154,6 +1154,8 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "imported" in result and "types" in result:
+        return show_line(result)
     if "own" in result and "metrics" in result:
         return show_metrics(result)
     if "recipe" in result and "sentence" in result:

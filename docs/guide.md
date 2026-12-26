@@ -77,9 +77,17 @@ p.profile("passengers")
 | The date in one column, the time in another | a table step with `with_time(day, clock)` |
 | Computer time, such as 1504210000000 | a table step with `from_unix(created_at)` |
 | Several lists in one JSON file | `sheet="items"` |
-| Next month's file with the same layout | `like="passengers"` reuses types, roles and steps |
+| Next month's file with the same layout | `like="passengers"` reuses types, roles and steps, and compares the file with that table |
 
-With `like`, or when a file replaces a table, values that do not fit the types of that table become blanks. The import names them. A column with several currencies, such as $5 and €5, stays text; choose `amount` if the signs do not matter.
+**Compare a new file with the one before.** With `like`, or under the name of a table there is, the notes say what is different: labels, blanks or a currency that were not there before, missing and new columns, and fixes that found nothing to change. Labels that only locked test rows hold count as new. If values do not fit the types of the table before, nothing is imported until you decide per column:
+
+```python
+p.add("february.csv", like="january", own_types=["day"], accept_blanks=["weight"])
+```
+
+`own_types` takes the type of the new file. `accept_blanks` keeps the type and makes these values blank; the report repeats how many. On the command line these are `--own-type day` and `--accept-blanks weight`, with `all` for every column. The same holds when a saved query or a combination is made again.
+
+A column with several currencies, such as $5 and €5, stays text; choose `amount` if the signs do not matter.
 
 "Clean this table" finds such dates and offers the step. A file with a few letters cut in half is still read: those places show as � and are counted in a note. In JSON, a field inside a field becomes a column such as `snippet.title`.
 
@@ -781,7 +789,7 @@ ithax-ml contract passengers > passengers.toml
 ithax-ml check new.csv --contract passengers.toml
 ```
 
-The draft holds the types and the share of missing values of the table you started from. Edit it before you use it. Under `[rows]` it only asks for one row: raise `min` to the size you expect, so a file that was cut short is refused. You can add a freshness rule:
+The draft holds the types and the share of missing values of the table you started from. Edit it before you use it. Under `[rows]` it holds the number of rows of that table and refuses a file with less than half of them, because it was probably cut short. Take `expected` and `max_drop_pct` out if smaller files are normal, such as rows to predict. You can add a freshness rule:
 
 ```toml
 [freshness]

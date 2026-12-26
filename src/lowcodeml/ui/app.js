@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { addData } from "./pages-add.js";
@@ -81,12 +81,28 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
     toast(result ? words?.(result) ?? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
     if (stays) return result;
   } catch (error) {
-    if (always || mine === turn) throw error;
+    if (always || mine === turn) {
+      const fits = error.code === "misfits" && (await askToFit(error, params.name));
+      if (fits) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
+      throw error;
+    }
     toast(`Failed: ${title}. ${error.message}`, true);
     if (stays) throw error;
   }
   return undefined;
 };
+/** New rows no longer fit the types that the table had. Resolves with the settings that let them in, or null. */
+function askToFit(error, name) {
+  const parts = fitting(error);
+  return new Promise((done) => {
+    let answer = null;
+    const { box, close } = dialog(`The new rows do not fit ${name}`, form("Go on", () => {
+      answer = parts.read();
+      close();
+    }, h("p", null, "Nothing has changed yet. Say what happens to the values that do not fit."), parts.node), [closer("Cancel")]);
+    box.addEventListener("close", () => done(answer));
+  });
+}
 // Several parts of a page can need the same file at once: they share one question. A "not now" holds until the next page.
 const asked = new Map();
 window.addEventListener("hashchange", () => asked.clear());
