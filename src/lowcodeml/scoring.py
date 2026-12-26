@@ -116,7 +116,21 @@ class Scorer:
             unseen_total.update({f"{c}, blank": n for c, n in (left | blanks).items()})
             unseen_total.update({f"{target}, {k}": n for k, n in ((NO_ANSWER, endless), (FAR, far)) if n})
         notes += left_notes(left) + blank_notes(blanks, frame.height)
-        return result, notes + reach_notes(target, endless, far, self.fitted.get("largest"))
+        return result, notes + self._beyond(frame) + reach_notes(
+            target, endless, far, self.fitted.get("largest")
+        )
+
+    def _beyond(self, frame: pl.DataFrame) -> list[str]:
+        """Notes on values that no range of a network has seen, see `networks.ranges_read`."""
+        notes = []
+        for name, edges in (self.fitted["model"].get("ranges") or {}).items():
+            values = frame[name].cast(pl.Float64).fill_nan(None)
+            if count := int(((values < edges[0]) | (values > edges[-1])).sum()):
+                notes.append(
+                    f"{name}: {count:,} value(s) lie outside of the {edges[0]:g} to {edges[-1]:g} in training. The "
+                    "network goes on in a straight line there, so trust these predictions less."
+                )
+        return notes
 
     def records(
         self,

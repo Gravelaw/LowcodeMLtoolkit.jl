@@ -17,7 +17,7 @@ const TONES = ["--c1", "--c2", "--c3"];
 /** Heading, sentence and chart. `more` are further words for the note, `rest` goes to the chart. */
 function shown(app, name, r, s, title, { more = [], action, ...rest }) {
   const note = [`${sentence(r.scope.note)}.`, r.blank && `${plural(r.blank, "row")} without a value ${r.blank === 1 ? "is" : "are"} left out.`, ...more, ...(r.notes ?? [])].filter(Boolean).join(" ");
-  const keep = (extra) => app.keep({ title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
+  const keep = (extra) => app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
   return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), chart({ title, note, keep, ...rest }))];
 }
 const others = (r, column) => r.left_out_count > 0 && `Not drawn: ${plural(r.left_out_rows, "row")} with ${num(r.left_out_count)} other ${r.left_out_count === 1 ? "value" : "values"} of ${column} (${r.left_out.join(", ")}${r.left_out_count > r.left_out.length ? " and more" : ""}).`;

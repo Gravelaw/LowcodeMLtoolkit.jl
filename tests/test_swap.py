@@ -1,0 +1,185 @@
+"""Another model in the place of a tree: every step before and after the training has to work as before.
+
+A new setting of the preparation, the target or the training belongs in SETUPS, and a new step after the training in
+`walk`. What a network cannot do is refused in words, and belongs in the last test.
+"""
+
+import datetime as dt
+import importlib.util
+
+import numpy as np
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import networks, registry, training, watch
+from lowcodeml import portable as core
+from lowcodeml.scoring import Scorer, score_file
+
+TREE = "xgboost" if importlib.util.find_spec("xgboost") else "lightgbm"
+SWAPS = ["custom_network", "neural_network"]
+TARGETS = {
+    "numbers": ("regression", "amount"),
+    "two": ("classification", "left"),
+    "three": ("classification", "tier"),
+}
+RICH = {
+    "outliers": "far", "categories": "target", "transform": "auto", "interactions": 3, "groups": 3, "unusual": True,
+    "text": "words", "select": "auto", "columns": {"income": {"numeric_missing": "mean"}},
+}  # fmt: skip
+# What a run with a tree can hold, by name: the target, the settings, and how the rows are split.
+SETUPS = {
+    "usual, numbers": ("numbers", {}, "random"),
+    "usual, two classes": ("two", {}, "time"),
+    "usual, three classes": ("three", {}, "random"),
+    "rich preparation, numbers": ("numbers", {"prep": RICH}, "group"),
+    "rich preparation, two classes": ("two", {"prep": RICH, "threshold": "best", "metric": "f1"}, "group"),
+    "rich preparation, three classes": ("three", {"prep": RICH}, "group"),
+    "blanks left to the model": ("two", {"prep": {"numeric_missing": "keep"}}, "random"),
+    "preparation by itself, log target": ("numbers", {"prep": "auto", "log_target": True}, "random"),
+    "blanks estimated, components": ("two", {"prep": {"numeric_missing": "estimate", "pca": 3}}, "random"),
+    "numbers in groups": ("two", {"prep": {"bins": 5}}, "random"),
+    "rare outcomes count more": ("two", {"params": {"class_weight": "balanced"}}, "random"),
+}
+GOALS = ["absolute", "percentage", "quantile", "poisson", "tweedie"]
+
+
+def orders(seed, rows=360):
+    """Made-up orders with blanks, dates, many labels, a sentence and three targets."""
+    rng = np.random.default_rng(seed)
+    a, income = rng.normal(size=rows), np.exp(rng.normal(3, 1, rows))
+    plan = rng.choice(["free", "pro", ""], rows)
+    value = np.sin(2 * a) + (plan == "pro") + np.log(income) / 2 + rng.normal(0, 0.3, rows)
+    texts = [
+        "slow delivery and broken box",
+        "great quality would buy again",
+        "late but works fine",
+        "never again",
+    ]
+    first = dt.date(2025, 1, 1)
+    return pl.DataFrame(
+        {
+            "id": np.arange(rows) + 1000 * seed,
+            "when": [first + dt.timedelta(days=int(i)) for i in np.arange(rows) * 300 // rows],
+            "client": rng.integers(0, 60, rows).astype(str),
+            "a": pl.Series([None if hide else v for hide, v in zip(rng.random(rows) < 0.1, a.tolist(), strict=True)]),
+            "income": income,
+            "city": rng.choice([f"c{i}" for i in range(25)], rows),
+            "plan": pl.Series([p or None for p in plan.tolist()]),
+            "note": rng.choice(texts, rows),
+            "amount": np.exp(value).round(3) + 0.01,
+            "left": np.where(value > 2.2, "yes", "no"),
+            "tier": np.where(value > 2.6, "high", np.where(value > 1.6, "middle", "low")),
+        }
+    )  # fmt: skip
+
+
+def project(folder, kind, strategy):
+    task, target = TARGETS[kind]
+    others = [t for _, t in TARGETS.values() if t != target]
+    orders(0).drop(others).write_csv(folder / "orders.csv")
+    fresh = orders(1, 80).drop(others)
+    fresh.write_csv(folder / "happened.csv")
+    fresh.drop(target).write_csv(folder / "new.csv")
+    shop = lc.create(folder / "shop", task=task)
+    shop.add(folder / "orders.csv")
+    role = {"group": {"client": "group"}, "time": {"when": "time"}}.get(strategy, {})
+    shop.roles("orders", **{target: "target", "id": "id"}, **role)
+    shop.split("orders", None if strategy == "random" else strategy, folds=3)
+    if "custom_network" in SWAPS:
+        shop.save_network("own", networks.template("simple"))
+    return shop
+
+
+def params_of(model, params=None):
+    """The same settings with another model: what it aims for stays, and the rest is as usual."""
+    quick = {"custom_network": {"network": "own", "max_epochs": 6}, TREE: {"n_estimators": 20}}
+    return {**quick.get(model, {}), **(params or {})}
+
+
+def walk(shop, run, folder, model, options):
+    """Every step after a training. Gives what is compared between models."""
+    about = {"outcome": "high"} if core.is_multiclass(run["spec"]) else {}
+    seen = {}
+    assert shop.preview_prep(model, options.get("prep"))
+    shop.note(run, "Tried in place of the tree.", tags=["swap"], favourite=True)
+    simple = shop.train("ridge" if run["task"] == "regression" else "logistic")
+    shop.compare(run, simple)
+    seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
+    seen["slices"] = [s["rows"] for s in shop.slices(run, "plan")["groups"]]
+    shop.largest_errors(run)
+    row = shop.explain_row(run, id=5, **about)
+    seen["explained"] = {c["feature"] for c in row["contributions"]}
+    tried = shop.try_row(run, {"income": 1e7, "city": None}, id=5, **about)
+    assert tried["now"]["number"] is not None and any("income: above" in n for n in tried["notes"])
+    seen["tried"] = sorted(tried["values"]), sorted(tried["was"]["answer"])
+    shop.explain_rows(run, **about)
+    shop.shap_values(run, **about)
+    shop.importance(run)
+    for column in ("income", "city"):
+        shop.partial_dependence(run, column, **about)
+    seen["out of fold"] = shop.out_of_fold(run).columns
+    seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]
+    assert shop.report(folder / "report.html")["results"] and "Not yet" not in shop.summary(run)["text"]
+    shop.predict(run, folder / "new.csv", folder / "said.csv", reasons=2)
+    seen["answers"] = pl.read_csv(folder / "said.csv").columns
+    # One version in use: scored by its name, one row at a time, and watched.
+    shop.register(run, "orders")
+    version = registry.resolve(shop.store, "orders@1")
+    scorer = Scorer(version, "orders@1")
+    with watch.recorder_for(version, None) as recorder:
+        score_file(scorer, folder / "new.csv", folder / "again.csv", reasons=2, recorder=recorder)
+    assert pl.read_csv(folder / "again.csv").equals(pl.read_csv(folder / "said.csv"))
+    seen["outcomes"] = shop.add_outcomes("orders@1", folder / "happened.csv")["added"]
+    assert shop.live_use("orders@1", min_rows=50)["accuracy"]
+    shop.drift("orders@1", folder / "new.csv", min_rows=50)
+    records = pl.read_csv(folder / "new.csv", schema_overrides={"client": pl.String}).head(3).to_dicts()
+    assert len(scorer.records(records)[0]) == 3
+    shop.export(run, folder / "exported", score_table="orders")
+    return seen
+
+
+@pytest.mark.parametrize("setup", SETUPS)
+def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_path, setup):
+    kind, options, strategy = SETUPS[setup]
+    walked, swaps = {}, SWAPS if "params" not in options else SWAPS[:1]  # the other one has no such settings
+    for model in [TREE, *swaps]:
+        folder = tmp_path / model
+        folder.mkdir()
+        shop = project(folder, kind, strategy)
+        run = shop.train(model, **{**options, "params": params_of(model, options.get("params"))})
+        for name in ("prep", "log_target", "metric", "features"):  # what was set stays as it was set
+            assert (
+                name not in options or name == "prep" or run["spec"].get(name, run.get(name)) == options[name]
+            )
+        walked[model] = walk(shop, run, folder, model, options)
+    assert all(walked[model] == walked[TREE] for model in swaps)
+
+
+@pytest.mark.parametrize("goal", GOALS)
+def test_what_a_tree_aims_for_carries_over_to_a_drawn_network(torch, tmp_path, goal):
+    assert set(GOALS) == set(core.OBJECTIVES) - {"squared"}
+    shop = project(tmp_path, "numbers", "random")
+    own = {"objective": goal, "quantile": 0.8}
+    tree = shop.train(TREE, params=params_of(TREE, own))
+    run = shop.train("custom_network", params=params_of("custom_network", own), beside=["tree"])
+    assert run["network"]["loss"]["loss"] == goal
+    beside = training.get_run(shop.store, run["beside"][0]["run"])
+    assert beside["spec"]["params"]["objective"] == goal
+    assert (tree["curves"].get("level") is None) == (run["curves"].get("level") is None)
+    row = shop.explain_row(run, id=5)
+    assert (row.get("scale") == "log") == (goal in core.LOG_OBJECTIVES)
+    if goal in core.LOG_OBJECTIVES:
+        assert shop.out_of_fold(run)["predicted"].min() > 0
+        assert np.exp(row["total"]) == pytest.approx(row["prediction"])
+
+
+def test_what_a_drawn_network_cannot_do_is_said_in_words(torch, tmp_path):
+    shop = project(tmp_path, "numbers", "random")
+    for goal in ("percentage", *core.LOG_OBJECTIVES):  # as for the trees
+        with pytest.raises(core.PipelineError, match="already works with ratios"):
+            shop.train(
+                "custom_network", params=params_of("custom_network", {"output.loss": goal}), log_target=True
+            )
+    with pytest.raises(core.PipelineError, match="custom_network"):
+        shop.train("stack", params={"models": ["ridge", "custom_network"]})

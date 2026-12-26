@@ -33,15 +33,26 @@ def check(beside: Any, model: str) -> list[str]:
     return names
 
 
-def train(store: Store, wanted: list[str], split: dict, params: dict, options: dict, progress: Progress):
+def _aim(store: Store, model: str, task: str, params: dict) -> dict:
+    """The settings that make the tree aim for the same as the run it stands beside, where it can."""
+    if task != "regression":
+        return {}
+    drawn = networks.chosen(store, params, None)[2] if model == "custom_network" else {}
+    goal, level = core.goal_of({"model": model, "task": task, "params": params, "networks": drawn})
+    own = {"objective": goal} if goal in core.OBJECTIVES else {}
+    return {**own, "quantile": level} if goal == "quantile" else own
+
+
+def train(
+    store: Store, model: str, wanted: list[str], split: dict, params: dict, options: dict, progress: Progress
+):
     """The runs for `wanted`: [{as, run}]. One that was trained in the same way on the same rows is not trained again.
 
     `params` are those of the run that they stand beside, and `options` what else it is trained with."""
     asked, found, task = [], [], store.manifest()["task"]
     for name in wanted:  # everything is looked at first, so that a mistake costs no training
         if name == TREE:
-            goal = params.get("objective")
-            own = {k: params[k] for k in ("objective", "quantile") if goal in ("absolute", "quantile")}
+            own = _aim(store, model, task, params)
             own |= {"class_weight": params["class_weight"]} if "class_weight" in params else {}
             asked.append((TREE, "lightgbm", core.check_model("lightgbm", task, own), options, None))
         elif name.isdigit():

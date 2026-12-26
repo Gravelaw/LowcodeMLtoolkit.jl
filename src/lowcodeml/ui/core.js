@@ -781,7 +781,14 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
     lines.set(row, all);
     return all;
   };
-  const draw = (list) => body.replaceChildren(...(listed = list).flatMap(made));
+  let wanted = null;
+  const sift = () => {
+    for (const [row, all] of lines) for (const line of all) line.hidden = Boolean(wanted) && !wanted(row);
+  };
+  const draw = (list) => {
+    body.replaceChildren(...(listed = list).flatMap(made));
+    sift();
+  };
   let first = rows;
   const heads = shown.map((c) => {
     if (sorting && c.sort !== false) {
@@ -811,11 +818,17 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
   const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, h("table", null, h("thead", null, h("tr", null, heads)), body));
   sizes.observe(box);
   box.addEventListener("scroll", () => beyond(box), { passive: true });
-  return Object.assign(box, { listed: () => listed, again: (row) => {
+  /** Show only the rows for which `test` holds. */
+  const only = (test) => {
+    wanted = test;
+    sift();
+  };
+  return Object.assign(box, { listed: () => listed, only, again: (row) => {
     const [line, ...extra] = lines.get(row) ?? [];
     if (!line) return;
     for (const old of extra) old.remove();
     line.replaceWith(...made(row));
+    sift();
   } });
 }
 const plain = (v) => (v == null ? "" : String(v));

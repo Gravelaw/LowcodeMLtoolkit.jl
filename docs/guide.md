@@ -24,7 +24,32 @@ Add `--json` to any command to get the full result for a script.
 
 **What stays and what is saved.** Changes in the list of columns are saved with "Save" or Ctrl+S. Until then they stay while you visit other pages, and Data has a dot in the menu. A form for a new model, a chart, a query or a combination of tables also stays as you left it until you reload the page. The browser asks before you close or reload the tab if changes, a query you have not run, a combination you have begun or a comment you are typing would be lost. Every query you run is listed under "Saved and recent". Escape closes a dialog, and going back leaves its page; if you filled something in, do it twice.
 
-**The report.** "Add to report" keeps a result with its notes and cautions, and a zoomed chart with its range. Under each result you can read which table it came from, how many rows that table had and which cleaning steps it had been through. If the table has changed since, a line says so. The title, the summary and your comments are saved when you leave the box. "Remove" can be undone. "Save as HTML" makes one file that opens in any browser without the internet, and prints to PDF.
+**The report.** "Add to report" keeps a result with its notes and cautions, and a zoomed chart with its range. Under each result you can read which table it came from, how many rows that table had and which cleaning steps it had been through. If the table has changed since, a line says so. The title, the summary and your comments are saved when you leave the box. "Up" and "Down" change the order, and "Remove" can be undone. If someone changed the same words in another window, you are told and nothing is lost. "Save as HTML" makes one file that opens in any browser without the internet, and prints to PDF.
+
+The same file comes from the command line and from Python:
+
+```
+ithax-ml report                                   # what is in it
+ithax-ml report --order 2,1,3 --out march.html
+```
+
+```python
+p.add_to_report("Income by left", "compare_groups", table="people", value="income", group="left")
+p.report("march.html", title="March", summary="People who left earn less.")
+```
+
+**The whole result of a run.** Under the sentence that says what a run is worth, "Add to report…" takes everything along: that sentence, the cautions, how it was tested, its scores beside the simple guess, the other runs, the columns it relies on and those that new rows need. Untick what you leave out; the cautions always stay. A run that is no better than a simple guess says so first. The test rows are not opened for it.
+
+```
+ithax-ml summary 3                 # read it here
+ithax-ml summary 3 --add           # and put it in the report
+```
+
+In Python this is `p.summary(3, add=True)`.
+
+**Cautions** have three levels: "Do not use yet", "Read with care" and "Good to know". The three that weigh most are in sight, and the others are folded.
+
+A result that was added from the command line or Python shows its numbers. Its picture is drawn when somebody opens the Report page.
 
 **The log** is on the page "Project settings and log". It says when a table was added, cleaned, combined or removed, when the purpose changed, and when a model was trained, used or tested on the locked rows. Cleaning steps are listed by their kind and the names of their columns, with the rows before and after. The log names columns, never values from your data.
 
@@ -320,6 +345,15 @@ b = p.tune("lightgbm", {"max_depth": [2, 4]}, params={"n_estimators": 60})
 p.compare(a, b)
 ```
 
+**Name runs and write down what you think of them.** A name takes the place of the label. The run itself never changes, and the log says only that a note changed, not its words.
+
+```python
+p.note(a, "Without the postcode. Ask Ann first.", name="No postcode", tags=["idea"], favourite=True)
+p.runs("ann", tag="idea")  # runs with these words in their name, tags or note
+```
+
+On the command line: `ithax-ml note 1 "Ask Ann first." --tag idea --star`, `ithax-ml runs --tag idea` and `ithax-ml note 1 --hide`. In the browser, "Note…" on a run has the same, each line of the list has a star, and from eight runs on there is a search field. The note goes into the model card when you register the run.
+
 **Choose the split that matches real use.** Give a column the role `group` (patient, well, customer) and its rows stay together. Give a column the role `time` and validation rows always come after the training rows. The split then follows the role unless you name another strategy.
 
 The split warns when rows look alike by their id: a few copies, or several rows about the same thing, such as a video on each day. Remove the copies, or give that column the use Group. Columns that only count the rows, such as `rowid`, are no input unless you choose them.
@@ -447,6 +481,15 @@ p.partial_dependence(a, "Age")  # the average prediction as one column changes
 
 For two classes the pushes are in log-odds, because only there do they add up. With three or more classes, add `outcome="gold"` to choose the class (`--class gold` on the command line); the pushes are then scores against the average of all classes, so a chance can fall although its pushes add up to a gain, if another class gains more. Linear models compare a row with the average row. Boosted trees use the values that LightGBM or XGBoost compute. A random forest for two classes is explained in chances instead of log-odds. For an SVM with curves, a neural network, a stack and a random forest with three or more classes the values are estimated against 24 typical rows: they still add up exactly, but the credit of one column is approximate. Slow models get fewer sample rows, and the result says so. Locked test rows are not explained. All of this describes the model, not what causes the outcome, and columns that move together can share or swap credit. On the command line: `ithax-ml explain 1 --id 12` and `ithax-ml effect 1 Age`.
 
+**Try a row by hand.** Change values and see what the model says then, beside its first answer.
+
+```python
+p.try_row(a, {"Age": 70}, id=12)["said"]  # 'Chance of "yes": was 63%, now 41%.'
+p.try_row(a, {"Age": None})  # from a typical row, with a blank age
+```
+
+On the command line: `ithax-ml try 1 --id 12 --set Age=70`. In the browser, choose "Or type a row" under "Why did one row get its prediction?", or "Type a row by hand" under "Rows" on Deploy. It starts from a typical row (the middle value or the most common label) or from a row the model learned from; a locked test row is refused. You are told when a value lies outside of everything the model has learned from, or when a label or a blank is new to it. This shows what the model says, not what would happen if you changed it. Nothing you type is kept, in no file and no log, unless you add the result to the report. A forecast needs a whole history, so it cannot be tried this way.
+
 **Explain the whole model.**
 
 ```python
@@ -489,15 +532,33 @@ Everything works without a mouse too: the list "Keys" at the right names the key
 
 **Set every block.** Click a block, and its settings are in the panel at the right: the main ones first, the others under "More settings". There you can leave out the constant (bias), choose how the weights begin, give the block a stronger or weaker penalty for large weights than the rest, let it learn faster or slower, or let it keep the weights it begins with. Normalize works over the rows of a step, within each row, or by the size of each row (RMS), and has its momentum and epsilon there, Attention its dropout, Leaky ReLU its slope. The usual values are good ones. A changed setting names the usual value and has a button that brings it back. On the drawing, "2 changed" counts those under "More settings". A block of your own shows the settings of the blocks inside it. For one run only, change them on the Model page under "Settings of its blocks", also as a list of values to compare. `ithax-ml network list` names all settings.
 
+**Let numbers go in as ranges.** "One line per column" can take a number with one weight, as waves, or in ranges. For ranges, each column is cut so that about as many training rows fall into each, 16 unless you change it. A network then follows jumps and bends more easily. The cuts come only from the rows it learns from, and are not learned. The run lists them in the units of the column. Values beyond them are followed in a straight line, and predictions come with a note that says how many there were. On six real tables, ranges helped a lot on two (planets and video views, 22% and 12% less error) and not on the other four. So it is worth a try when a boosted tree beats the network.
+
+**Choose the loss.** The loss is what the network makes small while it learns. It is a setting of the block "Answer", and the drawing names it. Only what suits the target of your project is offered:
+
+| The target | Loss | It aims for |
+| --- | --- | --- |
+| classes | `cross_entropy`, the usual one | true chances |
+| | `focal` | rows that it still gets wrong, which helps when one outcome is rare. Its chances are no real shares then, and the run says so |
+| numbers | `squared`, the usual one | the average |
+| | `huber` | the average, with extreme values counting less |
+| | `absolute`, `quantile` | the middle, or a level such as 90% |
+| | `percentage` | small errors in percent |
+| | `poisson`, `tweedie` | counts, or amounts with many zeros. The answer is always above 0 |
+
+The score that compares runs is another choice. You make it with "Choose by" on the Model page, and it can be any score, whatever the loss is. For numbers, "What to aim for" on that page can also put another loss above the one in the drawing, for this run alone. In Python that is `params={"output.loss": "focal"}` for a setting of the drawing, or `"objective": "absolute"` for the run.
+
+**Put a network in the place of another model.** Choose the network under "Model" and leave the rest: the inputs, the preparation, the logarithm of the target, the split, the score, the threshold and what the model aims for stay. So do all steps after the training, from comparing and explaining to versions, scoring and live use. Two things differ. A tree can read blanks and a network cannot, so with "Leave missing" it gets the middle value and a column that marks the blanks. And a network of your own cannot be part of a stack or predict survival or future periods.
+
 **Make a block of your own.** Choose several blocks with Shift, then "Make one block…". It takes their place, can be repeated up to 20 times, and stands in the list of blocks in every project on this computer. A network holds a copy, so a later change to the block changes no network until you say so there.
 
 **Prepare the table.** Networks mind extreme values, very different scales and rare labels, and trees do not. The page looks at your table and says what to change, with a button that does it. The steps are learned from the training rows, as always.
 
 **Train it.** The left-out rows of each fold decide when to stop, and the rounds with the best score on them count. The run shows the curves of both, the drawing, and the size of each layer. When the training curve falls and the other one rises, the network learns rows by heart: use fewer units, more Dropout or a larger penalty. Another computer or a graphics card can give slightly different numbers.
 
-**Follow its advice.** Under "How the network learned", one sentence says how the training went: the steps were too large, the error was still falling at the last round, it learned its rows by heart, or it looks normal. Where one setting should help, a button copies the run with that setting changed. The form shows the old and the new value, and "Put the old value back" undoes it. Nothing is trained until you press "Train". "Step size and gradient" shows how large the steps were in each round and how strongly the errors pulled.
+**Follow its advice.** Under "How the network learned", one sentence says how the training went: the steps were too large, the error was still falling at the last round, it learned its rows by heart, or it looks normal. Where one setting should help, a button copies the run with that setting changed. The form shows the old and the new value, and "Put the old value back" undoes it. "Add to report" under the curves keeps the sentence and the suggestion too. Nothing is trained until you press "Train". "Step size and gradient" shows how large the steps were in each round and how strongly the errors pulled.
 
-**See whether it is better.** Under "Compare with", a boosted tree with its usual settings is chosen, and the run that you change next, or the version of the drawing before this one. They learn from the same rows, folds and inputs, with the same preparation. What was trained in the same way before is not trained again. The run then says for each of them "Clearly better", "Clearly worse" or "No clear difference", with the difference, its 95% range, what was changed and the time. A run that won a search is never called clearly better, because it was chosen for its scores on these same rows. In Python and on the command line, name them yourself:
+**See whether it is better.** Under "Compare with", a boosted tree with its usual settings is chosen, and the run that you change next, or the version of the drawing before this one. They learn from the same rows, folds and inputs, with the same preparation. What was trained in the same way before is not trained again. The run then says for each of them "Clearly better", "Clearly worse" or "No clear difference", with the difference, its 95% range, what was changed and the time. A run that won a search is never called clearly better, because it was chosen for its scores on these same rows. "Add to report" keeps the comparison. In Python and on the command line, name them yourself:
 
 ```python
 run = p.train("custom_network", params={"network": "churn"}, beside=["tree", "churn@1", "0003"])
@@ -506,7 +567,7 @@ p.beside(run)  # how it does against each of them
 
 `ithax-ml train custom_network --param network=churn --beside tree --beside 3` does the same. `tree` and the number of a run work beside every kind of model.
 
-**Change how it learns.** These are under "Settings of the training". The usual size of a step follows the way of learning: 0.001 for AdamW and 0.05 for SGD. SGD also has its momentum. A gradient longer than 1 is shortened, and you can change that limit or take it off with 0. When a few values of the target are extreme, choose "The average, extreme values count less" under "What to aim for" (`objective=huber`). An error then counts squared up to a distance of 1 usual spread (`extreme_from`), and only in proportion beyond it.
+**Change how it learns.** These are under "Settings of the training". The usual size of a step follows the way of learning: 0.001 for AdamW and 0.05 for SGD. SGD also has its momentum. A gradient longer than 1 is shortened, and you can change that limit or take it off with 0. When a few values of the target are extreme, choose the loss "Huber" in the Answer block, or "The average, extreme values count less" under "What to aim for" (`objective=huber`). An error then counts squared up to a distance of 1 usual spread (`extreme_from`), and only in proportion beyond it.
 
 "Search for good ones" also tries the settings of the blocks, and a grid can compare several networks.
 

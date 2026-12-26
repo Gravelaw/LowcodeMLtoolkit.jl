@@ -1,9 +1,10 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { button, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, tell, toast, when } from "./core.js";
+import { button, closer, dialog, empty, facts, field, fold, form, get, h, input, more, namesRows, notice, num, pct, plural, rowsGone, section, select, table, tell, toast, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
-import { exportRun, register } from "./pages-model.js";
+import { addResult, exportRun, notesOf, register } from "./pages-model.js";
+import { noteButton, tagsOf, written } from "./run-notes.js";
 import { aboutMetric, higher, metricName } from "./scores.js";
 
 const TONES = ["--c1", "--c2", "--c3"];
@@ -27,7 +28,7 @@ export function patternForm({ app, name, holder }, task) {
   const count = h("span"), counted = () => (count.textContent = `Compare by: ${features.chosen.length} of ${plural(usable.length, "column")}`);
   features.addEventListener("change", counted);
   counted();
-  const earlier = app.view.patterns.filter((r) => r.table === name && r.task === task).toReversed(), run = earlier.find((r) => r.id === app.query.run) ?? earlier[0];
+  const earlier = app.view.patterns.filter((r) => r.table === name && r.task === task).toReversed(), run = earlier.find((r) => r.id === app.query.run) ?? earlier.find((r) => !r.about.hidden) ?? earlier[0];
   if (run) {
     get(`${app.home()}/runs/${run.id}`).then((full) => holder.replaceChildren(...(groups ? groupsShown : unusualShown)(app, full), earlierRuns(app, earlier, run)))
       .catch((error) => holder.replaceChildren(notice("bad", error.message)));
@@ -43,13 +44,15 @@ export function patternForm({ app, name, holder }, task) {
   fold("Options", field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
 }
 
-function earlierRuns(app, runs, current) {
-  if (runs.length < 2) return h("span");
+function earlierRuns(app, all, current) {
+  const hidden = all.filter((r) => r.about.hidden && r.id !== current.id), runs = all.filter((r) => !hidden.includes(r));
+  if (all.length < 2) return h("span");
   const scores = Object.keys(runs[0].summary);
-  return section("Results for this table", null, table([
-    { key: "id", label: "Run", render: (r) => h("a", { href: app.runAddress(r), "aria-current": r.id === current.id ? "true" : null }, r.id) }, { key: "label", label: "Method", wrap: true },
+  const listed = (some) => table([
+    { key: "id", label: "Run", render: (r) => h("a", { href: app.runAddress(r), "aria-current": r.id === current.id ? "true" : null }, r.id) }, { key: "label", label: "Method", wrap: true, render: (r) => [r.label, tagsOf(r).length > 0 && h("small", { class: "differs row" }, tagsOf(r))] },
     ...scores.map((key) => ({ key, label: metricName(key), num: true, render: (r) => num(r.summary[key]?.mean, 2) })), { key: "created", label: "Made", render: (r) => when(r.created) },
-  ], runs, { label: "Results", picked: (r) => r.id === current.id }));
+  ], some, { label: "Results", picked: (r) => r.id === current.id });
+  return section("Results for this table", null, listed(runs), hidden.length > 0 && fold(plural(hidden.length, "hidden result"), listed(hidden)));
 }
 
 // ---- shared parts
@@ -57,10 +60,10 @@ function earlierRuns(app, runs, current) {
 const quality = ({ task, summary, result }) => (task === "clustering" ? `Silhouette ${num(summary.silhouette.mean, 2)}, shuffled data ${num(result.shuffled_silhouette, 2)}, stability ${num(summary.stability.mean, 2)}` : `Stability ${num(summary.stability.mean, 2)}`);
 const keeper = (app, run, title, words) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, run: run.id, text: words, scope: run.scope, method: `${run.label}. ${quality(run)}`, notes: run.notes, ...extra });
 const part = (title, ...body) => h("div", { class: "form" }, h("h3", null, title), body);
-const heading = (app, run, title, lead, words, ...more) => section(title, [
+const heading = (app, run, title, lead, words, ...rest) => section(title, [
   button("Keep as a table…", () => keepTable(app, run)), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Answer for new rows"),
-  button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run)),
-], rowsGone(run), h("p", { class: "lead" }, lead), h("p", null, words), run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)), more);
+  more(button("Add to report…", () => addResult(app, run)), noteButton(app, run), button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run))),
+], rowsGone(run), h("p", { class: "lead" }, lead), h("p", null, words), written(run), notesOf(run), rest);
 
 function keepTable(app, run) {
   const name = input(`${run.table} ${run.task === "clustering" ? "groups" : "scores"}`.slice(0, 64), { required: true });

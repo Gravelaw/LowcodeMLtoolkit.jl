@@ -489,10 +489,34 @@ class Project:
 
         return remove_metric(self.store, name)
 
-    def runs(self) -> list[dict]:
+    def runs(
+        self, words: str = "", *, tag: str | None = None, favourites: bool = False, hidden: bool = True
+    ) -> list[dict]:
+        """All training runs, or those with these `words` in their name, tags or note, with a `tag`, or with a star.
+        `hidden=False` leaves out the ones that were put out of sight."""
+        from .notes import choose
         from .training import list_runs
 
-        return list_runs(self.store)
+        return choose(list_runs(self.store), words=words, tag=tag, favourites=favourites, hidden=hidden)
+
+    def note(
+        self,
+        run: dict | str | int,
+        note: str | None = None,
+        *,
+        name: str | None = None,
+        tags: list[str] | None = None,
+        favourite: bool | None = None,
+        hidden: bool | None = None,
+    ) -> dict:
+        """Write something about a run, or read what is written when you give nothing else. What you leave out stays;
+        an empty text or list removes it. `name` takes the place of the label. The run itself never changes.
+
+        p.note(3, "Without the postcode.", tags=["idea"], favourite=True)"""
+        from .notes import write
+
+        new = {"note": note, "name": name, "tags": tags, "favourite": favourite, "hidden": hidden}
+        return write(self.store, _run_id(run), new)
 
     def beside(self, run: dict | str | int, metric: str | None = None) -> dict:
         """How a run does against those it was trained beside, see `beside` of `train`."""
@@ -518,6 +542,17 @@ class Project:
         from .insight import explain_row
 
         return explain_row(self.store, _run_id(run), **which)
+
+    def try_row(self, run: dict | str | int, values: dict[str, Any] | None = None, **which: Any) -> dict:
+        """What a model says about a row with other values, beside its first answer.
+
+        The start is a typical row, or one it learned from by `id` or `row`. None is a blank. Nothing is kept.
+
+        p.try_row(3, {"calls": 5}, id=12)["said"]  # 'Chance of "yes": was 63%, now 41%.'
+        """
+        from .tryrow import try_row
+
+        return try_row(self.store, _run_id(run), values, **which)
 
     def backtest(self, run: dict | str | int, series: str | None = None) -> dict:
         """What a forecasting run said for each window of one series, beside what really happened."""
@@ -601,6 +636,60 @@ class Project:
         from .export import export_run
 
         return export_run(self.store, _run_id(run), out, **options)
+
+    # ---- the report
+
+    def summary(
+        self, run: dict | str | int, *, add: bool = False, parts: list[str] | None = None, comment: str = ""
+    ) -> dict:
+        """The whole result of a run: the verdict in words, cautions, how it was tested, scores beside the simple
+        guess, other runs, the columns it relies on and those that new rows need. The test rows stay closed.
+
+        `add` puts it in the report. `parts` chooses some of `lowcodeml.summary.PARTS`; cautions always go along."""
+        from .report import keep_finding
+        from .summary import summary
+
+        found = summary(self.store, _run_id(run), parts)
+        if add:
+            found["added"] = keep_finding(self.store, None, {**found, "comment": comment})
+        return found
+
+    def add_to_report(self, title: str, tool: str, comment: str = "", **arguments: Any) -> dict:
+        """Work a result out and keep it for the report. `tool` is one of `lowcodeml.report.REPORTED`, for example:
+        add_to_report("Who leaves", "compare_groups", table="people", value="income", group="left")."""
+        from .report import finding_of, keep_finding
+
+        found = finding_of(self.store, tool, arguments)
+        return keep_finding(self.store, None, {**found, "title": title, "comment": comment})
+
+    def report(
+        self,
+        out: str | Path | None = None,
+        *,
+        title: str | None = None,
+        summary: str | None = None,
+        order: list[int] | None = None,
+    ) -> dict:
+        """What is in the report. With `out`, write it as one HTML file, the same as from the workbench.
+
+        `title` and `summary` are saved with the project. `order` lists the numbers of the results as they are now,
+        in the order they should get, such as [2, 1, 3].
+        """
+        from . import report as kept
+        from .report_page import save_page, usual_title
+
+        if title is not None or summary is not None:
+            kept.save_words(self.store, title, summary)
+        if order is not None:
+            kept.renumber(self.store, order)
+        file = save_page(self.store, out) if out is not None else None
+        words = kept.words(self.store)
+        results = [
+            {"number": i, "title": f.get("title"), "changed": f["changed"]}
+            for i, f in enumerate(kept.shown(self.store), 1)
+        ]
+        said = {"title": words.get("title") or usual_title(self.store), "summary": words.get("summary", "")}
+        return {**said, "results": results, "file": str(file) if file else None}
 
     # ---- operations
 

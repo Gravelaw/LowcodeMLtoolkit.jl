@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, kept, networks, own_code, portable_network, scores, tuning
+from . import cluster, folds, forecasting, kept, networks, notes, own_code, portable_network, scores, tuning
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -681,11 +681,11 @@ def train(
         for one in trials_params:
             core.check_model(name, task, one)
     for one in _with_ends(plan, trials_params) if graphs else ():
-        networks.check_trial(one, graphs)
+        networks.check_trial(one, graphs, task)
     if log_target and task != "regression":
         raise PipelineError("A log target only makes sense for regression.")
     for one in trials_params if log_target else ():
-        goal = one.get("objective")
+        goal = networks.loss_of(one, graphs, task) if graphs else one.get("objective")
         if model == "glm" or goal in ("percentage", *core.LOG_OBJECTIVES):
             raise PipelineError(
                 f"{goal or model} already works with ratios. Use it without the log target, or another objective."
@@ -725,7 +725,7 @@ def train(
     if wanted_beside:
         same = {"prep": preps[0], "features": chosen, "metric": metric, "log_target": log_target}
         same |= {"threshold": threshold, "seed": seed, "threads": asked_threads, "at": at, "within": within}
-        linked = others.train(store, wanted_beside, split, trials_params[0], same, progress)
+        linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
         started, clock = now(), time.perf_counter()  # their time is not that of this run
     roles = {r: c for c, r in store.table_entry(split["table"])["roles"].items()}
     target, id_column = split["target"], roles.get("id")
@@ -875,6 +875,8 @@ def train(
         )
     if plan and (said := tuning.over_time(plan, time.perf_counter() - clock)):
         notes.append(said)
+    if graphs and (read := networks.ranges_read(df, fitted)):
+        fitted["model"]["ranges"] = read
     if spec["steps"]:
         progress("Checking that raw rows can be scored", None)
         _check_scoring(store, split, df, fitted, code)
@@ -1071,7 +1073,9 @@ def _network_of(fitted: dict) -> dict | None:
     if model["kind"] != "graph":
         return None
     counts = {
-        s["id"]: sum(math.prod(w["shape"]) for n, w in s["weights"].items() if n not in ("mean", "spread"))
+        s["id"]: sum(
+            math.prod(w["shape"]) for n, w in s["weights"].items() if n not in ("mean", "spread", "edges")
+        )
         for s in model["steps"]
     }
     shapes, steps = {s["id"]: s["out"] for s in model["steps"]}, []
@@ -1082,6 +1086,8 @@ def _network_of(fitted: dict) -> dict | None:
         "graph": portable_network.graph_of(fitted["spec"]),
         "weights": model["count"],
         "layers": networks.layers(steps),
+        "ranges": model.get("ranges"),
+        "loss": model.get("loss"),
     }
 
 
@@ -1777,15 +1783,14 @@ def _threshold_curve(actual: np.ndarray, predicted: np.ndarray, spec: dict, own:
 
 def _level_curve(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> dict | None:
     """For a model that aims for a level instead of the average: how many real values stayed below it."""
-    params = spec["params"]
-    aims = spec["model"] == "quantile" or params.get("objective") in ("quantile", "absolute")
-    if not aims:
+    goal, level = core.goal_of(spec)
+    if goal not in ("quantile", "absolute"):
         return None
     order = np.argsort(predicted, kind="stable")
     bins = [b for b in np.array_split(order, 10) if len(b)]
     below = actual <= predicted
     return {
-        "aim": 0.5 if params.get("objective") == "absolute" else params["quantile"],
+        "aim": 0.5 if goal == "absolute" else level,
         "share": float(below.mean()),
         "predicted": [float(predicted[b].mean()) for b in bins],
         "below": [float(below[b].mean()) for b in bins],
@@ -1974,7 +1979,7 @@ def get_run(store: Store, run_id: str | int) -> dict:
     path = store.path / "runs" / run_id / "run.json"
     if not run_id.isdigit() or not path.is_file():
         raise PipelineError(f"Run {run_id} not found.", "not_found")
-    return scores.with_later(store, {"id": run_id, **read_json(path)})
+    return notes.with_note(store, scores.with_later(store, {"id": run_id, **read_json(path)}))
 
 
 def get_model_run(store: Store, run_id: str | int) -> dict:
