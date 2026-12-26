@@ -1542,6 +1542,18 @@ def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv)
         page.goto(f"{base}#/{view}")
         expect(page.locator("#main h1")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
+    page.goto(f"{base}#/fit/data?table=people")
+    expect(
+        page.locator("#main table .plot").first
+    ).to_be_visible()  # the words in these cells once made the page wider
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    whole = "(e) => e.scrollWidth <= e.clientWidth"
+    expect(page.get_by_role("columnheader", name="Goes with")).to_be_visible()
+    assert page.locator("#main .scroll:has(th)").first.evaluate(whole)
+    page.goto(f"{base}#/fit/model")
+    assert page.locator('.scroll:has(th:text-is("Run"))').evaluate(whole)
+    page.set_viewport_size({"width": 390, "height": 800})
     page.goto(f"{base}#/fit/data")
     tables.get_by_role("link", name="people_again").click()
     expect(page.get_by_role("heading", name="people_again", level=1)).to_be_visible()
