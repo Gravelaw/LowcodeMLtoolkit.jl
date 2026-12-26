@@ -323,6 +323,13 @@ async def test_questions_and_the_report(home):
         )
         assert against["references"] == {"city": "Rome"}
         assert (await call("clustermap", **at))["pairs"]
+        drawn = await call("chart", **at, across="city", up="income")
+        assert drawn["kind"] == "box" and drawn["result"]["sentence"]
+        await call("save_chart", **at, name="Incomes", settings=drawn["settings"])
+        assert (await call("chart", project=at["project"], saved="Incomes"))["kind"] == "box"
+        assert [c["name"] for c in (await call("saved_charts", project=at["project"]))["charts"]] == [
+            "Incomes"
+        ]
         averages = await call("averages", **at, value="income", by="city")
         assert averages["groups"][0]["low"] < averages["groups"][0]["mean"]
         spread = await call("value_spread", **at, column="income", by="city", kind="boxes")

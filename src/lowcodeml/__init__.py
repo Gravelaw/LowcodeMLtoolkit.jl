@@ -205,6 +205,47 @@ class Project:
 
         return density(self.store, table, x, y, **options)
 
+    def chart(
+        self,
+        table: str,
+        across: str | None = None,
+        up: str | None = None,
+        colour: str | None = None,
+        **more: Any,
+    ) -> dict:
+        """The chart that fits these columns. Options: summary, kind, where, columns, options (see the guide)."""
+        from .chartmaker import chart
+
+        return chart(self.store, table, across, up, colour, **more)
+
+    def find_kind(self, text: str) -> list[dict]:
+        """Kinds of chart by their name here, in Plotly, in Seaborn or in Altair."""
+        from .chartkinds import find_kind
+
+        return find_kind(text)
+
+    def saved_charts(self) -> list[dict]:
+        from .chartmaker import saved_charts
+
+        return saved_charts(self.store)["charts"]
+
+    def save_chart(self, name: str, chart: dict) -> dict:
+        """Save what `chart()` returned under a name. Its settings are saved, not its numbers."""
+        from .chartmaker import save_chart
+
+        return save_chart(self.store, name, chart["table"], chart["settings"])
+
+    def open_chart(self, name: str) -> dict:
+        """A saved chart, drawn from its table as it is now."""
+        from .chartmaker import open_chart
+
+        return open_chart(self.store, name)
+
+    def delete_chart(self, name: str) -> dict:
+        from .chartmaker import delete_chart
+
+        return delete_chart(self.store, name)
+
     def explain_change(
         self, table: str, value: str, before: str, after: str, segments: list[str], **options
     ) -> dict:

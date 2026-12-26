@@ -1,0 +1,176 @@
+"""The kinds of chart that can be drawn, what each needs, and the names other programs give them.
+
+A chart of a kind that is not drawn yet has a substitute. When a kind is built, its line moves from `LATER` to `KINDS`.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import NamedTuple
+
+NUMBER, LABEL, DATE = "number", "label", "date"
+
+
+class Kind(NamedTuple):
+    title: str
+    question: str
+    needs: str  # in words, for somebody whose columns do not fit
+    names: str  # what others call it
+
+
+KINDS: dict[str, Kind] = {
+    "bars": Kind("Bars", "How large is each group?", "a label", "bar barplot countplot column mark_bar px.bar"),
+    "line": Kind("Line", "How does it change?", "a date", "line lineplot time series timeline mark_line px.line trend"),
+    "beside": Kind(
+        "Bars beside each other", "How do two labels go together?", "two labels",
+        "grouped bars clustered bars barmode=group dodge hue xOffset",
+    ),
+    "stacked": Kind(
+        "Stacked bars", "What makes up each group?", "two labels, and rows or a total",
+        "barmode=stack barmode=relative stack stacked bar",
+    ),
+    "share": Kind(
+        "Shares of 100%", "Which share has each part?", "two labels, and rows or a total",
+        "barnorm=percent normalize 100% stacked percent bar proportion",
+    ),
+    "histogram": Kind(
+        "Histogram", "Which values are common?", "a number", "hist histplot displot distribution px.histogram bin"
+    ),
+    "box": Kind("Box plot", "Where do most values lie?", "a number", "box boxplot catplot mark_boxplot px.box whisker"),
+    "steps": Kind(
+        "Box with many steps", "How do large groups spread?", "a number", "boxenplot boxen letter value plot"
+    ),
+    "averages": Kind(
+        "Averages with their range", "How sure is each average?", "a number, and a label or a date",
+        "pointplot errorbar error bars error band confidence interval mark_errorbar mark_errorband error_y ci",
+    ),
+    "scatter": Kind(
+        "Points", "Do two numbers go together?", "two numbers",
+        "scatter scatterplot relplot dots mark_point mark_circle px.scatter",
+    ),
+    "density": Kind(
+        "Density grid", "Where do most rows lie?", "two numbers",
+        "density_heatmap 2d histogram histogram2d hist2d px.density_heatmap mark_rect",
+    ),
+    "hexagons": Kind("Hexagons", "Where do most rows lie?", "two numbers", "hexbin hexbin_mapbox create_hexbin"),
+    "heatmap": Kind(
+        "Heatmap", "Which pair stands out?", "two labels", "heatmap imshow px.imshow cross table crosstab matrix"
+    ),
+    "together": Kind(
+        "Columns that move together", "Which columns are alike?", "several columns",
+        "clustermap correlation matrix corr dendrogram create_dendrogram",
+    ),
+    "groups": Kind(
+        "Groups compared on many columns", "Which groups are alike?", "a label and several columns",
+        "clustermap groups z-score standard_scale",
+    ),
+}  # fmt: skip
+
+# Kinds that come later: what to use until then.
+LATER: dict[str, tuple[str, str]] = {
+    "Violin or ridgeline": ("violin violinplot ridgeline ridgeplot joyplot px.violin", "box"),
+    "Strip or swarm": ("strip stripplot swarm swarmplot beeswarm px.strip jitter", "box"),
+    "Cumulative curve": ("ecdf ecdfplot px.ecdf cumulative", "histogram"),
+    "Density curve": ("kde kdeplot rug rugplot distplot create_distplot transform_density", "histogram"),
+    "Contour lines": ("contour density_contour px.density_contour contourf", "density"),
+    "Small multiples": ("facet facetgrid facet_row facet_col small multiples trellis row column", "beside"),
+    "Trend line": ("regplot lmplot trendline residplot lowess loess transform_regression", "scatter"),
+    "Area": ("area px.area mark_area stackplot stackgroup", "line"),
+    "Slope": ("slope slopegraph", "line"),
+    "Dumbbell or lollipop": ("dumbbell lollipop dot plot stem ranged dot plot", "averages"),
+    "Diverging bars": ("likert diverging bars", "share"),
+    "Scatter matrix": ("pairplot pairgrid splom scatter_matrix px.scatter_matrix", "together"),
+    "Bubble": ("bubble size", "scatter"),
+    "Calendar": ("calendar weather heatmap", "line"),
+    "Treemap": ("treemap px.treemap", "bars"),
+    "Waterfall": ("waterfall", "bars"),
+    "Funnel": ("funnel px.funnel", "bars"),
+    "Pyramid": ("pyramid population pyramid", "beside"),
+    "Bullet": ("bullet indicator bullet", "bars"),
+    "Quantile plot": ("qq q-q probplot quantile plot", "histogram"),
+    "Joint plot": ("jointplot jointgrid marginal_x marginal_y", "density"),
+    "Parallel coordinates": ("parallel_coordinates px.parallel_coordinates andrews curves", "groups"),
+    "Flows": ("sankey parallel_categories alluvial px.parallel_categories", "heatmap"),
+    "Volcano": ("volcano manhattan", "scatter"),
+    "Steps, bump or horizon": ("step bump bumpchart horizon line_shape", "line"),
+    "Candlestick": ("candlestick ohlc", "line"),
+    "Gantt": ("gantt px.timeline create_gantt", "bars"),
+    "Donut": ("donut doughnut", "share"),
+    "Mosaic": ("mosaic marimekko mekko", "share"),
+}
+
+# Kinds that are left out for good: why, and what shows the same better.
+LEFT_OUT: dict[str, tuple[str, str, str]] = {
+    "3D chart": ("3d scatter_3d surface mesh3d line_3d isosurface volume cone", "the front hides the back", "density"),
+    "Animation": ("animation animation_frame", "frames cannot be compared or printed", "line"),
+    "Radar or polar": (
+        "radar polar spider wind rose windrose line_polar bar_polar", "the order of the axes makes the shape", "groups"
+    ),
+    "Two vertical axes": ("secondary_y twinx dual axis two axes", "the scales create the pattern", "line"),
+    "Pie": (
+        "pie px.pie mark_arc sunburst icicle funnel_area gauge", "angles are hard to compare", "share"
+    ),
+    "Map": ("map mapbox scatter_map choropleth scatter_geo density_map geoshape", "it needs a network", "bars"),
+    "Streamgraph": ("streamgraph stream graph", "it has no base line", "line"),
+    "Ternary and physics": ("ternary smith carpet quiver streamline", "it is made for physics", "scatter"),
+    "Network graph": ("network graph node link force directed", "it cannot be read when it is large", "together"),
+}  # fmt: skip
+
+
+def _plain(text: str) -> str:
+    text = re.sub(r"^(px|sns|alt|go|ff|plt|plotly|seaborn|altair)\.", "", text.strip().lower())
+    return re.sub(r"^mark_", "", text).replace("_", "").replace("-", "").replace(" ", "")
+
+
+def _fit(asked: str, title: str, names: str) -> int:
+    """How well a name fits: 3 the same, 2 begins with it, 1 holds it, 0 not at all."""
+    words = [_plain(w) for w in names.split()]
+    whole = [_plain(title), _plain(names), *words]
+    if asked in whole:
+        return 3
+    if any(w.startswith(asked) for w in whole):
+        return 2
+    return int(
+        len(asked) > 2 and (any(asked in w for w in whole) or any(len(w) > 3 and w in asked for w in words))
+    )
+
+
+def find_kind(text: str) -> list[dict]:
+    """The kinds of chart that go by this name here, in Plotly, in Seaborn or in Altair, the best first. For a kind
+    that is not drawn, `kind` is the substitute and `why` says so."""
+    asked = _plain(text)
+    if not asked:
+        return []
+    found = [
+        (
+            _fit(asked, k.title, f"{key} {k.names}"),
+            1,
+            {"kind": key, "title": k.title, "why": f"Needs {k.needs}."},
+        )
+        for key, k in KINDS.items()
+    ]
+    for title, (names, instead) in LATER.items():
+        why = f"Not drawn yet. Until then: {KINDS[instead].title.lower()}."
+        found.append((_fit(asked, title, names), 0, {"kind": instead, "title": title, "why": why}))
+    for title, (names, reason, instead) in LEFT_OUT.items():
+        why = f"Left out, because {reason}. Instead: {KINDS[instead].title.lower()}."
+        found.append((_fit(asked, title, names), 0, {"kind": instead, "title": title, "why": why}))
+    best = sorted((f for f in found if f[0]), key=lambda f: (-f[0], -f[1]))
+    exact = [f for f in best if f[0] == 3]
+    return [one for *_, one in (exact or best)[:6]]
+
+
+def fitting(across: str | None, up: str | None, colour: str | None, summary: str | None) -> list[str]:
+    """The kinds that these columns can be drawn as. Each argument is what a column holds: number, label or date."""
+    adds_up = up is None or summary == "sum"
+    if across == DATE:
+        return ["line", *(["bars", *(["averages"] if up else [])] if not colour else [])]
+    if across == LABEL and colour:
+        return ["beside", *(["stacked", "share"] if adds_up else []), "heatmap"]
+    if across == LABEL:
+        return ["bars", *(["box", "steps", "averages"] if up == NUMBER else [])]
+    if across == NUMBER and up:
+        return ["scatter", *(["density", "hexagons"] if not colour else [])]
+    if across == NUMBER:
+        return ["histogram", *(["box", "steps", "bars"] if not colour else [])]
+    return []
