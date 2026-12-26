@@ -95,7 +95,19 @@ class Scorer:
             )
             for c, n in unseen.items()
         ]
-        return result, notes
+        return result, notes + self._beyond(frame)
+
+    def _beyond(self, frame: pl.DataFrame) -> list[str]:
+        """Notes on values that no range of a network has seen, see `networks.ranges_read`."""
+        notes = []
+        for name, edges in (self.fitted["model"].get("ranges") or {}).items():
+            values = frame[name].cast(pl.Float64).fill_nan(None)
+            if count := int(((values < edges[0]) | (values > edges[-1])).sum()):
+                notes.append(
+                    f"{name}: {count:,} value(s) lie outside of the {edges[0]:g} to {edges[-1]:g} in training. The "
+                    "network goes on in a straight line there, so trust these predictions less."
+                )
+        return notes
 
     def records(
         self,

@@ -412,3 +412,8 @@
     outline: 3px solid Highlight;
   }
 }
+
+.net-cuts line {
+  stroke: var(--c1);
+  stroke-width: 1.5;
+}

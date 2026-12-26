@@ -82,7 +82,8 @@ BLOCKS: dict[str, dict] = {
         "settings": {
             "columns": _COLUMNS,
             "size": {"standard": 32, "low": 1, "high": 512, "whole": True},
-            "numbers": {"standard": "straight", "choices": ["straight", "waves"]},
+            "numbers": {"standard": "straight", "choices": ["straight", "waves", "ranges"]},
+            "ranges": {"standard": 16, "low": 2, "high": 256, "whole": True, "when": {"numbers": ["ranges"]}},
             "waves": {"standard": 8, "low": 1, "high": 64, "whole": True, "when": {"numbers": ["waves"]}},
             "frequency": {  # cycles per spread of the column
                 "standard": 0.5,
@@ -534,7 +535,7 @@ def usual_size(levels: int) -> int:
 def fixed(step: dict) -> set[str]:
     """The weights of a step that are not learned: measured ones, and those that the user does without. Those stay at
     zero, or one for a scale, so the answers need not know about them."""
-    s, out = step["settings"], {"mean", "spread"}
+    s, out = step["settings"], {"mean", "spread", "edges"}
     if s.get("bias") == "no":
         out |= {"shift", "ask_shift"}
     if s.get("learned") == "no":
@@ -579,11 +580,11 @@ def measure(
                 m, d = len(numbers), s["size"]
                 if m:
                     weights = {"shift": (m, d)}
-                    weights |= (
-                        {"weights": (m, d)}
-                        if s["numbers"] == "straight"
-                        else {"waves": (m, s["waves"]), "weights": (m, 2 * s["waves"], d)}
-                    )
+                    weights |= {
+                        "straight": {"weights": (m, d)},
+                        "waves": {"waves": (m, s["waves"]), "weights": (m, 2 * s["waves"], d)},
+                        "ranges": {"edges": (m, s["ranges"] + 1), "weights": (m, s["ranges"], d)},
+                    }[s["numbers"]]
                 weights |= {f"table{i}": (one["levels"], d) for i, one in enumerate(labels)}
                 shape = (m + len(labels), d)
         elif kind in ("dense", "output"):
@@ -940,6 +941,8 @@ def _start_weights(torch: Any, steps: list[dict], seed: int) -> list[dict]:
                 spread = small * math.sqrt(gain / wide)
                 if name == "waves":
                     spread = step["settings"]["frequency"]
+                elif name == "weights" and "edges" in step["weights"]:  # about half of the ranges are full
+                    spread *= math.sqrt(2 / shape[1])
                 value = torch.randn(shape, generator=dice) * spread
                 if name.startswith("table"):  # a label that was never there stays at zero
                     label = step["reads"]["labels"][int(name[5:])]
@@ -963,6 +966,26 @@ def _bend(torch: Any, x: Any, kind: str, slope: float = 0.01) -> Any:
         "none": lambda v: v,
     }
     return ways[kind](x)
+
+
+def _edges(values: np.ndarray, count: int) -> np.ndarray:
+    """Cuts each column into ranges with about as many rows in each. A value that many rows share can take several
+    cuts: they become one, and the last one is repeated, so that every column has as many."""
+    out = np.empty((values.shape[1], count + 1), dtype=np.float32)
+    for i, column in enumerate(values.T):
+        cuts = np.unique(np.quantile(column, np.linspace(0, 1, count + 1)).astype(np.float32))
+        out[i] = np.pad(cuts, (0, count + 1 - len(cuts)), mode="edge")
+    return out
+
+
+def _open_ends(real: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Which ranges are the first and the last of their column. They go on without end, so that values beyond those
+    of the training still count."""
+    real = np.asarray(real.cpu() if hasattr(real, "cpu") else real)
+    lowest, highest = np.zeros_like(real), real.copy()
+    lowest[:, 0] = True
+    highest[:, :-1] &= ~real[:, 1:]
+    return lowest, highest
 
 
 def _forward(
@@ -991,6 +1014,14 @@ def _forward(
                         turns = 2 * math.pi * numbers[:, :, None] * w["waves"]
                         wave = torch.cat([torch.sin(turns), torch.cos(turns)], dim=2)
                         lines.append((wave[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
+                    elif "edges" in w:
+                        low, wide = w["edges"][:, :-1], w["edges"].diff(dim=1)
+                        real = wide > 0  # equal edges stand at the end, and hold no range
+                        full = (numbers[:, :, None] - low) / torch.where(real, wide, 1.0) * real
+                        lowest, highest = _open_ends(real)
+                        full = torch.where(torch.as_tensor(lowest, device=x.device), full, full.clamp(min=0))
+                        full = torch.where(torch.as_tensor(highest, device=x.device), full, full.clamp(max=1))
+                        lines.append((full[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
                     else:
                         lines.append(numbers[:, :, None] * w["weights"] + w["shift"])
                 lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]
@@ -1094,8 +1125,13 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
                 each = gap.abs() if goal == "absolute" else gap * gap
         return (each if counts is None else each * counts[at]).mean()
 
-    def begin() -> tuple[list[dict], Any, Any, Any]:
+    def begin(places: Any) -> tuple[list[dict], Any, Any, Any]:
+        """A network that has learned nothing yet. What it measures comes from the rows it will learn from."""
         weights = [{k: v.to(device) for k, v in own.items()} for own in _start_weights(torch, steps, seed)]
+        for step, own in zip(steps, weights, strict=True):
+            if "edges" in own:
+                seen = x[places.cpu().numpy()][:, step["reads"]["numbers"]]
+                own["edges"] = torch.as_tensor(_edges(seen, step["settings"]["ranges"]), device=device)
         parts: dict[tuple[float, float], list] = {}  # by penalty and speed
         for step, own in zip(steps, weights, strict=True):
             s = step["settings"]
@@ -1155,7 +1191,7 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
     curve: dict[str, Any] = {"training": [], "validation": [], "step_size": [], "gradient": []}
     steps_made = limited = 0
     stopped = "rounds"  # or "patience", or "broken" when the numbers grew without end
-    run, shares, share, best, calm = begin(), [], 1.0, 0, 0
+    run, shares, share, best, calm = begin(learn), [], 1.0, 0, 0
     kept: list[dict] = []
     planned = (
         params["schedule"] == "falling"
@@ -1195,7 +1231,8 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
         )
     again = params["refit"] == "yes" or (params["refit"] == "auto" and len(y) < REFIT_ROWS)
     if again:
-        run, every = begin(), torch.arange(len(y), device=device)
+        every = torch.arange(len(y), device=device)
+        run = begin(every)
         for done, share in enumerate(shares[:best], 1):
             one_round(run, every, share)
             if on_round:
@@ -1285,6 +1322,8 @@ def check(model: dict, width: int | None, outputs: int) -> None:
             raise ValueError(f"the weights of {step['id']} have the wrong size")
         if not all(np.isfinite(v).all() for v in own.values()):
             raise ValueError(f"the weights of {step['id']} hold a value that is not a number")
+        if "edges" in own and (np.diff(own["edges"], axis=1) < 0).any():
+            raise ValueError(f"the ranges of {step['id']} are not in order")
         known[step["id"]] = tuple(step["out"])
     if not model["steps"] or model["steps"][-1]["kind"] != "output":
         raise ValueError("the network has no answer")
@@ -1334,6 +1373,14 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
                         turns = 2 * math.pi * numbers[:, :, None] * w["waves"]
                         wave = np.concatenate([np.sin(turns), np.cos(turns)], axis=2)
                         lines.append((wave[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
+                    elif "edges" in w:
+                        low, wide = w["edges"][:, :-1], np.diff(w["edges"], axis=1)
+                        real = wide > 0
+                        full = (numbers[:, :, None] - low) / np.where(real, wide, 1.0) * real
+                        lowest, highest = _open_ends(real)
+                        full = np.where(lowest, full, np.maximum(full, 0))
+                        full = np.where(highest, full, np.minimum(full, 1))
+                        lines.append((full[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
                     else:
                         lines.append(numbers[:, :, None] * w["weights"] + w["shift"])
                 lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]

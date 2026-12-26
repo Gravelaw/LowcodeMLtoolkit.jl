@@ -234,6 +234,8 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 239 | A boosted tree with usual settings is trained beside each network, unless one was trained in the same way before. In Python, on the command line and for assistants it is asked for | On tables a tree is often as good, and people should see that without having to think of it | Only advice to train one | Akshay's approval of the spec, 2026-12-26 |
 | 240 | The version before is trained as it was drawn, with the present settings of the training | The change of the drawing is then all that differs | Taking its latest run, whatever its settings were | Same work |
 | 241 | A run that won a search is never called clearly better on the folds that chose it, for all kinds of models | The best of many tries is partly luck, and the range does not know that | A wider range; a second set of folds, which small tables cannot spare | Same work |
+| 242 | Ranges are cut by the training rows alone, so once more when the network learns again from all rows. They are kept with the weights but are not learned | Cuts that know the left-out rows would make the error on them look better | Cutting once from all rows; learning the cuts | Akshay's approval of the spec, 2026-12-26 |
+| 243 | The first and the last range go on without end, and scoring says how many values lie beyond the training | A flat end would treat 100 and 1,000 alike without a word | Refusing such rows; a flat end | Same work |
 
 ## Dropped from the old project
 

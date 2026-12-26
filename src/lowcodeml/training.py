@@ -800,6 +800,8 @@ def train(
             if model == "baseline" or parts
             else features_used(df, fitted, list(learned[folds.prep_key(spec)].values()))
         )
+    if graphs and (read := networks.ranges_read(df, fitted)):
+        fitted["model"]["ranges"] = read
     if spec["steps"]:
         progress("Checking that raw rows can be scored", None)
         _check_scoring(store, split, df, fitted, code)
@@ -968,7 +970,9 @@ def _network_of(fitted: dict) -> dict | None:
     if model["kind"] != "graph":
         return None
     counts = {
-        s["id"]: sum(math.prod(w["shape"]) for n, w in s["weights"].items() if n not in ("mean", "spread"))
+        s["id"]: sum(
+            math.prod(w["shape"]) for n, w in s["weights"].items() if n not in ("mean", "spread", "edges")
+        )
         for s in model["steps"]
     }
     shapes, steps = {s["id"]: s["out"] for s in model["steps"]}, []
@@ -979,6 +983,7 @@ def _network_of(fitted: dict) -> dict | None:
         "graph": portable_network.graph_of(fitted["spec"]),
         "weights": model["count"],
         "layers": networks.layers(steps),
+        "ranges": model.get("ranges"),
     }
 
 

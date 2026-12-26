@@ -331,6 +331,7 @@ def test_the_example_leaves_no_setting_out():
         if k != "columns"
     }
     never = {("attention", "learns"), ("embedding", "learns")}  # dense_2 stands for them
+    never |= {("tokens", "ranges")}  # it takes the place of waves, see `ranged`
     assert seen == every - never
 
 
@@ -776,3 +777,81 @@ def test_the_winner_of_a_search_is_never_clearly_better(drawn, monkeypatch):
     assert ahead["clear"] is False and ahead["chosen_here"]
     behind = training.compare(drawn.store, [won["id"], plain["id"]], "log_loss")["runs"][1]
     assert behind["clear"] is True
+
+
+def test_ranges_are_cut_and_filled_as_by_hand(torch):
+    # Two ranges, 0 to 2 and 2 to 10. The second column has one value only, the third two of them.
+    x = np.array([[0.0, 5, 0], [1, 5, 0], [2, 5, 0], [6, 5, 1], [10, 5, 1]])
+    edges = pn._edges(x, 2)
+    assert edges.tolist() == [[0, 2, 10], [5, 5, 5], [0, 1, 1]]
+    step = {
+        "id": "t", "kind": "tokens", "from": [], "reads": {"numbers": [0, 1, 2], "labels": []},
+        "settings": {"numbers": "ranges", "ranges": 2, "size": 2},
+    }  # fmt: skip
+    own = {"edges": edges, "weights": np.tile(np.eye(2), (3, 1, 1)), "shift": np.zeros((3, 2))}
+    new = np.array([[1.0, 5, 0], [6, 7, 1], [-2, 1, 0.5], [14, 5, 3]])
+    wanted = [
+        [[0.5, 0], [0, 0], [0, 0]],
+        [[1, 0.5], [0, 0], [1, 0]],
+        [[-1, 0], [0, 0], [0.5, 0]],  # the first range goes on below, and the last one above
+        [[1, 1.5], [0, 0], [3, 0]],
+    ]
+    np.testing.assert_allclose(pn._say([step], [own], new, False), wanted)
+    theirs = {k: torch.tensor(np.asarray(v, dtype=np.float64)) for k, v in own.items()}
+    np.testing.assert_allclose(pn._forward(torch, [step], [theirs], torch.tensor(new), False), wanted)
+    exec(networks._RANGES_CODE, made := {"torch": torch})
+    cuts = made["cut"](torch.tensor(x), 2)
+    np.testing.assert_allclose(cuts, edges)
+    np.testing.assert_allclose(made["ranges"](torch.tensor(new), cuts), wanted)
+
+
+def ranged(**settings):
+    return chain(
+        node("tokens_1", "tokens", size=8, numbers="ranges", ranges=6, **settings),
+        node("pool_1", "pool", how="all"),
+        node("dense_1", "dense", units=16),
+        node("output", "output"),
+    )
+
+
+@pytest.mark.parametrize("refit", ["yes", "no"])
+def test_ranges_come_from_the_rows_that_are_learned_from(torch, refit):
+    df, fitted = trained(ranged(), refit=refit)
+    model, mask = fitted["model"], np.arange(ROWS) % 5 != 0
+    x = core.apply_prep(df, fitted["prep"], mask)[0]
+    step = model["steps"][0]
+    numbers = x[:, step["reads"]["numbers"]]
+    edges = pn._unpack(step["weights"]["edges"])
+    whole = pn._edges(numbers.astype(np.float32), 6)
+    assert (np.abs(edges - whole).max() < 1e-6) == (refit == "yes")
+    assert edges[:, 0].min() >= whole[:, 0].min() and edges[:, -1].max() <= whole[:, -1].max()
+    # The answers are those of PyTorch, and the ranges are no learned weights.
+    weights = [{k: torch.tensor(v) for k, v in one.items()} for one in pn._weights(model)]
+    theirs = pn._forward(torch, model["steps"], weights, torch.tensor(x), False)
+    np.testing.assert_allclose(pn._say(model["steps"], pn._weights(model), x, False), theirs, atol=1e-9)
+    learned = sum(v.size for own in pn._weights(model) for k, v in own.items() if k != "edges")
+    assert model["count"] == learned
+    pn.check(model, x.shape[1], 1)
+    broken = json.loads(json.dumps(model))
+    broken["steps"][0]["weights"]["edges"] = pn._pack(edges[:, ::-1].astype(np.float32))
+    with pytest.raises(ValueError, match="not in order"):
+        pn.check(broken, x.shape[1], 1)
+
+
+def test_ranges_are_shown_in_the_units_of_the_column(torch, drawn, tmp_path):
+    drawn.save_network("cut", ranged())
+    run = drawn.train("custom_network", params={"network": "cut", "max_epochs": 3})
+    b = teams()["b"]
+    edges = run["network"]["ranges"]["b"]
+    assert (
+        len(edges) == 7 and edges == sorted(edges) and b.min() <= edges[0] < -50 < 50 < edges[-1] <= b.max()
+    )
+    inside = b.filter(b.is_between(edges[2], edges[3])).len() / ROWS
+    assert 0.12 < inside < 0.21
+    far = teams()[:3].with_columns(pl.Series("b", [0.0, 1e4, None]))
+    far.write_csv(tmp_path / "far.csv")
+    notes = drawn.predict(run["id"], tmp_path / "far.csv", tmp_path / "out.csv")["notes"]
+    assert [n for n in notes if n.startswith("b: 1 value(s) lie outside")]
+    code = drawn.network_code("cut")
+    exec(code, made := {})
+    assert sum(p.numel() for p in made["Network"]().parameters()) == run["network"]["weights"]

@@ -17,12 +17,12 @@ const HINTS = {
 const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
   columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
-  slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
+  slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
   momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift", learns: "Learns",
 };
 const FIELD_HINTS = {
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
-  slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others. Known as attention dropout.", waves: "More waves can follow finer patterns.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
+  slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others. Known as attention dropout.", waves: "More waves can follow finer patterns.", ranges: "Each column is cut so that about as many rows fall into each range. More can follow finer patterns, and need more rows.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
   bias: "One learned number per unit that is added. Known as bias. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
   penalty: "Multiplies the penalty of the training for this block. 0: none. Known as weight decay.", speed: "Multiplies the size of a step for this block. Known as learning rate.", learns: "No keeps the weights as they begin.",
   momentum: "The share that each step adds to the averages that predictions use. Known as momentum.", epsilon: "Keeps columns that hardly vary from being blown up. Known as epsilon.", learned: "Lets the network undo the common scale where that helps.",
@@ -31,7 +31,7 @@ const VALUES = {
   relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
   batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", average: "Their average", largest: "The largest", all: "All of them, side by side",
   yes: "Yes", no: "No", auto: "To suit the activation", he: "He, for ReLU", glorot: "Glorot (Xavier), for tanh and sigmoid",
-  straight: "one weight each", waves: "waves, for patterns that repeat or jump",
+  straight: "one weight each", waves: "waves, for patterns that repeat or jump", ranges: "ranges, for jumps and bends",
 };
 /** The settings of the training, in the words of the Model page. */
 export const TRAINING = {
@@ -724,6 +724,23 @@ export function drawingDiffers(app, graph, { settings, gone, arrows, before, ...
   ].filter(Boolean);
 }
 
+/** Where each column was cut, in its own units. */
+function rangeTable(ranges) {
+  const strip = (edges) => {
+    const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"), wide = edges.at(-1) - edges[0] || 1;
+    for (const [k, v] of Object.entries({ viewBox: "0 0 200 16", width: 200, height: 16, class: "net-cuts", "aria-hidden": "true" })) svg.setAttribute(k, v);
+    for (const edge of edges) {
+      const line = document.createElementNS(NS, "line"), x = 1 + 198 * ((edge - edges[0]) / wide);
+      for (const [k, v] of Object.entries({ x1: x, x2: x, y1: 1, y2: 15 })) line.setAttribute(k, v);
+      svg.append(line);
+    }
+    return svg;
+  };
+  return [table([
+    { key: "name", label: "Column", head: true }, { key: "count", label: "Ranges", num: true }, { key: "low", label: "From", num: true }, { key: "cuts", label: "Cuts", render: (r) => h("span", { title: r.edges.map((v) => num(v)).join(", ") }, strip(r.edges)) }, { key: "high", label: "To", num: true },
+  ], Object.entries(ranges).map(([name, edges]) => ({ name, edges, count: edges.length - 1, low: edges[0], high: edges.at(-1) })), { label: "Ranges of the numbers" }), h("small", null, "Each range holds about as many training rows. A column with fewer different values gets fewer ranges. Beyond the ends, the network goes on in a straight line.")];
+}
+
 /** The network that a run learned with. */
 export function networkSection(app, run) {
   const { name, graph, weights, layers } = run.network, { parts } = app.info.networks, [plain, version] = name.split("@");
@@ -732,6 +749,7 @@ export function networkSection(app, run) {
     if (!networks.some((n) => n.name === plain)) await app.act("save_network", { name: plain, graph, note: `From run ${run.id}` });
     app.go("model", { view: "network", name: plain, ...(networks.some((n) => n.name === plain && n.versions.includes(Number(version)) && n.version !== Number(version)) ? { version } : {}) });
   }, "text")), h("p", null, `${num(weights)} weights. The drawing is kept with the run, so it stays as it was when the network learned.`),
+  run.network.ranges && fold(`Ranges of the numbers, ${plural(Object.keys(run.network.ranges).length, "column")}`, rangeTable(run.network.ranges)),
   picture(graph, parts, { height: 420, label: plain, sizes: Object.fromEntries(layers.map((l) => [l.node, l.out])) }), fold(`Step by step, ${plural(layers.length, "step")}`, layerTable(layers, graph, parts)));
 }
 

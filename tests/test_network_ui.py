@@ -348,3 +348,17 @@ def test_a_network_is_compared_with_a_tree_and_the_version_before(builder, page)
     # The next change is compared with this run.
     expect(beside.get_by_label("Run 0003, which these settings come from")).to_be_checked()
     expect(beside.get_by_label("Version 1, the one before, as it was drawn")).not_to_be_checked()
+
+
+def test_the_run_shows_where_numbers_were_cut(builder, page):  # noqa: F811
+    graph = builder.network("attention")
+    next(n for n in graph["nodes"] if n["kind"] == "tokens")["settings"] |= {"numbers": "ranges", "ranges": 5}
+    builder.save_network("cut", graph)
+    builder.train("custom_network", params={"network": "cut", "max_epochs": 2})
+    page.reload()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="0001", exact=True).click()
+    page.get_by_text(re.compile("^Ranges of the numbers")).click()
+    found = page.get_by_role("region", name="Ranges of the numbers")
+    expect(found.get_by_role("row", name=re.compile("^age"))).to_contain_text("5")
+    assert found.locator(".net-cuts").first.locator("line").count() == 6

@@ -2108,7 +2108,7 @@ _TREE_LIMITS = {
 }
 _WHOLE = {  # settings that count something
     *("n_estimators", "max_iter", "num_leaves", "max_depth", "min_child_samples", "layers", "units"),
-    *("max_epochs", "patience", "batch_size", "heads", "repeat", "size", "waves"),
+    *("max_epochs", "patience", "batch_size", "heads", "repeat", "size", "waves", "ranges"),
 }
 _LIMITS = {  # lowest and highest value for each setting
     "ridge": {"alpha": (0, 1e12)},
