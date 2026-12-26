@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 from . import __version__, data, report
 from .portable import PipelineError
 from .project import Store, write_atomic
-from .words import num, p_text, plural, precision
+from .words import listed, num, p_text, plural, precision
 
 UI = Path(__file__).parent / "ui"
 MOST_ROWS = 15  # a longer table is folded
@@ -75,7 +75,7 @@ pre{margin:0;padding:14px 18px;background:var(--tint);border-radius:10px;font-si
 .kept-tip{position:fixed;max-width:300px;padding:6px 10px;background:var(--ink);border-radius:8px;color:#fff;font-size:13px;line-height:1.4;white-space:pre-line;pointer-events:none}
 @media(width>=1000px){.with-list{grid-template-columns:220px minmax(0,1fr)}.with-list nav{position:sticky;top:28px;align-self:start;max-height:calc(100vh - 56px);overflow:auto}}
 @page{margin:18mm 16mm}
-@media print{body{font-size:10.5pt}header{padding:0 0 18px;background:none;border-bottom:2px solid var(--ink);color:var(--ink)}header>div,.body{width:100%}.by{margin-bottom:14px;color:var(--soft)}.mark i{print-color-adjust:exact;-webkit-print-color-adjust:exact}.body{display:block;padding:20px 0 0}nav{margin-bottom:24px}nav a{padding:2px 0}h1{font-size:26pt}h2{font-size:15pt}.lead{font-size:13pt}.s,summary,table,nav{font-size:9pt}main>*+*{margin-top:22px;padding-top:22px}.comment,pre{border:1px solid var(--line)}.comment,.kept,tr{break-inside:avoid}thead{display:table-header-group}h2+p,h2+p+p:has(+.wide),h3+p,.care,p:has(+.kept){break-after:avoid}th,td{padding-right:12px;overflow-wrap:break-word}.many :is(th,td){overflow-wrap:anywhere}.wide{overflow:visible}.kept{max-width:150mm}.kept-tip{display:none}}
+@media print{body{font-size:10.5pt}header{padding:0 0 18px;background:none;border-bottom:2px solid var(--ink);color:var(--ink)}header>div,.body{width:100%}.by{margin-bottom:14px;color:var(--soft)}.mark i{print-color-adjust:exact;-webkit-print-color-adjust:exact}.body{display:block;padding:20px 0 0}nav{margin-bottom:24px}nav a{padding:2px 0}h1{font-size:26pt}h2{font-size:15pt}.lead{font-size:13pt}.s,summary,table,nav{font-size:9pt}main>*+*{margin-top:22px;padding-top:22px}.comment,pre{border:1px solid var(--line)}.comment,.kept,tr{break-inside:avoid}thead{display:table-header-group}h2+p,h2+p+p:has(+.wide),h3+p,.care,p:has(+.kept){break-after:avoid}th,td{padding-right:12px;overflow-wrap:break-word}.many :is(th,td){overflow-wrap:anywhere}.wide{overflow:visible}.kept{max-width:150mm}.kept-tip{display:none}details::details-content{content-visibility:visible;block-size:auto}}
 """
 # The parts of the font, and the letters each of them has.
 FONTS = {
@@ -240,7 +240,8 @@ def source_of(finding: dict) -> str:
         rows, steps = was.get("rows"), was.get("steps") or []
         counted = "" if rows is None else f" with {plural(rows, 'row')}"
         after = f"after these steps: {'; '.join(steps)}" if steps else "without cleaning steps"
-        made.append(f"Table {name}{counted}, {after}")
+        read = f" from {report.file_words(was)}" if was.get("file") else ""
+        made.append(f"Table {name}{counted}{read}, {after}")
         if rows is not None:  # "all 420 rows" says nothing new beside a table with 420 rows
             whole += [f"all {plural(rows, 'row')}", f"{name}: all {plural(rows, 'row')}"]
     scope = "; ".join(s for s in (finding.get("scope") or "").split("; ") if s and s not in whole)
@@ -298,22 +299,49 @@ def _more_notes(lines: list[str]) -> str:
     return _tag("details", _text("summary", plural(len(lines), "more note")), items)
 
 
-def _about_the_data(store: Store) -> str:
+def _earlier_files(store: Store, findings: list[dict]) -> list[dict]:
+    """Files that a result came from and that no table holds any more, because it was replaced or removed."""
+    known, found = store.manifest()["tables"], {}
+    now = {name: data.table_meta(store, name)["source"]["sha256"][:16] for name in known}
+    for place, finding in enumerate(findings, 1):
+        for name, was in (finding.get("made") or {}).items():
+            if was.get("sha256") and now.get(name) != was["sha256"]:
+                row = found.setdefault(
+                    (name, was["sha256"], *was["steps"]), {**was, "name": name, "places": []}
+                )
+                row["places"].append(str(place))
+    return [
+        {
+            "name": was["name"],
+            "file": report.file_words(was),
+            "before": was["read"],
+            "rows": was["rows"],
+            "steps": "; ".join(was["steps"]) or "none",
+            "sha256": was["sha256"],
+            "used": f"earlier, for result {listed(was['places'], 20)}",
+        }
+        for was in found.values()
+    ]
+
+
+def _about_the_data(store: Store, findings: list[dict]) -> str:
     from .stats import test_log
 
-    tables = []
+    tables, earlier = [], _earlier_files(store, findings)
     for name, entry in store.manifest()["tables"].items():
         meta, log = data.table_meta(store, name), data.step_log(store, name)
         tables.append(
             {
                 "name": name,
-                "file": meta["source"]["name"],
+                "file": report.file_words(report.file_of(meta)),
                 "before": meta["rows"],
                 "rows": log[-1]["after"] if log else meta["rows"] if log == [] else None,
                 "steps": "; ".join(report.step_words(s) for s in entry["steps"]) or "none",
                 "sha256": meta["source"]["sha256"][:16],
+                "used": "now",
             }
         )
+    tables += earlier
     asked = [
         {
             **{k: t[k] for k in ("number", "table", "method")},
@@ -331,8 +359,10 @@ def _about_the_data(store: Store) -> str:
             "including any not shown above. About 1 in 20 tests looks unusual by chance alone. The adjusted p allows "
             "for how many were run (Holm)."
         )
-    heads = {"name": "Table", "file": "Made from", "before": "Rows at first", "rows": "Rows now"}
-    heads |= {"steps": "Steps", "sha256": "SHA-256 starts with"}
+    heads = {"name": "Table", "file": "Made from", "before": "Rows at first", "rows": "Rows after steps"}
+    heads |= {"steps": "Steps", "sha256": "SHA-256 starts with"} | (
+        {"used": "In the project"} if earlier else {}
+    )
     tests = {"number": "Test", "table": "Table", "method": "Method", "asked": "Columns", "p": "p"}
     tests |= {"p_holm": "p, adjusted"}
     numbers = ("before", "rows", "number", "p", "p_holm")
@@ -342,7 +372,9 @@ def _about_the_data(store: Store) -> str:
 
     return _tag(
         "section",
-        "<h2>Data and tests</h2><p>The tables of the project on the day of this report.</p>",
+        "<h2>Data and tests</h2><p>The tables of the project on the day of this report"
+        + (", and the earlier files that results came from" if earlier else "")
+        + ".</p>",
         _grid(columns(heads), tables),
         _text("p", said),
         _folded(f"All {num(len(asked))} tests", columns(tests), asked) if asked else "",
@@ -382,7 +414,7 @@ def write_page(store: Store) -> str:
         "main",
         _text("p", summary, class_="lead"),
         *(_result(f, i) for i, f in enumerate(findings, 1)),
-        _about_the_data(store),
+        _about_the_data(store, findings),
     )
     body = _tag("div", contents if long else "", main, class_="body with-list" if long else "body")
     return (

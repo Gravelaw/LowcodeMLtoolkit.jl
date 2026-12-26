@@ -1415,7 +1415,9 @@ def _questions(app: Server) -> None:
     @app.tool("Add a result to the report")
     def add_to_report(
         project: Project,
-        title: str,
+        title: Annotated[
+            str, Field(description="Stands below the program's own title, marked as yours. Can be left empty")
+        ],
         tool: Literal[tuple(report.REPORTED)],
         arguments: Annotated[
             dict[str, Any], Field(description="The arguments of that tool, without the project")
@@ -1423,14 +1425,15 @@ def _questions(app: Server) -> None:
         comment: Annotated[str, Field(description="What it means, in a sentence or two")] = "",
     ) -> dict:
         """Put a result in the project's report. The numbers are computed again from the tool and arguments
-        you name, so you cannot type them in. The user opens the report in the workbench."""
+        you name, so you cannot type them in. The program writes the title from the question. The user opens the report in the workbench."""
         if "project" in arguments:
             raise PipelineError("Leave the project out of the arguments.")
         store = app.store(project)
         found = report.finding_of(store, tool, arguments)
-        said = f"{one_line(comment, 1000)} (Comment by an assistant.)" if comment.strip() else ""
-        new = {**found, "title": one_line(title, 200), "comment": said}
-        return report.keep_finding(store, None, new)
+        title, comment = one_line(title, 200).strip(), one_line(comment, 1000).strip()
+        said = f"“{title}” (Title by an assistant.)" if title else ""
+        said += f"{chr(10) if said else ''}{comment} (Comment by an assistant.)" if comment else ""
+        return report.keep_finding(store, None, {**found, "comment": said}, name=(tool, arguments))
 
     @app.tool("Save the report as a file")
     def save_report(

@@ -2912,7 +2912,7 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     saved.value.save_as(tmp_path / "report.html")
     page.goto((tmp_path / "report.html").as_uri())
     for text in ("Zoomed in: only day from", "The table t has changed since this was made.", "Look at spring",
-                 "Which groups differ", "Table t with 240 rows, without cleaning steps", "keep rows where score > 2"):  # fmt: skip
+                 "Which groups differ", "Table t with 240 rows from t.csv, without cleaning steps", "keep rows where score > 2"):  # fmt: skip
         expect(page.get_by_text(text).first).to_be_visible()
     assert page.evaluate("document.fonts.check('16px \"Hanken Grotesk\"')")
     assert not page.evaluate("performance.getEntriesByType('resource').filter((r) => /^http/.test(r.name))")

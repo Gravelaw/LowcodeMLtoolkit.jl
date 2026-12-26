@@ -375,7 +375,7 @@ async def test_questions_and_the_report(home):
         assert odd["result"]["top"][0]["reasons"]
         assert await call("get_run", project="demo", run=odd["id"]) == odd
 
-        report = {"project": "demo", "title": "Income", "comment": "People who left earn more."}
+        report = {"project": "demo", "title": "Income rises 900%", "comment": "People who left earn more."}
         arguments = {"table": "people", **test}
         await call("add_to_report", **report, tool="compare_groups", arguments=arguments)
         await call("add_to_report", **report, tool="summarize", arguments={"table": "people", "by": ["city"]})
@@ -386,7 +386,17 @@ async def test_questions_and_the_report(home):
             await call.refused("add_to_report", **report, tool="relate_columns", arguments=wrong)
     kept = json.loads((home / "work" / "demo" / "findings.json").read_text(encoding="utf-8"))
     assert kept[0]["text"] == said
-    assert kept[0]["comment"].endswith("(Comment by an assistant.)")
+    # An invented title must not stand as a heading: the program writes that from the question.
+    assert [f["title"] for f in kept] == [
+        "income by left in people",
+        "Rows by city in people",
+        "SQL on no table",
+        "city and left in people",
+    ]
+    own = (
+        "“Income rises 900%” (Title by an assistant.)\nPeople who left earn more. (Comment by an assistant.)"
+    )
+    assert kept[0]["comment"] == own
     assert [c["num"] for c in kept[1]["columns"]] == [False, True]
 
 
