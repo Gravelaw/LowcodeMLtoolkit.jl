@@ -335,7 +335,7 @@ back["table"]  # a new table with the verdict as target
 
 - **The random rows show what the search missed.** They come from all rows that are not on the list for their score. The order is mixed and the file does not say which rows were flagged, so nobody is swayed. A known answer in the table, such as the target, is left out of the file.
 - Leave the verdict blank when nobody knows. Such rows are left out and never count as no; the checked rows then stand for them.
-- With a column of the role id, verdicts find their rows by it. An id that repeats is refused, and so is one that is not on the list: Excel drops zeros in front of a number and digits after the 15th. Without such a column the list has row numbers and a checksum of the table.
+- With a column of the role id, verdicts find their rows by it. An id that repeats is refused, and so is one that is not on the list: Excel drops zeros in front of a number and digits after the 15th. The other columns are compared too, so a list is refused when one column was sorted or moved without the others. Without such a column the list has row numbers and a checksum of the table.
 - The new table has a weight, `stands_for`: 1 for a flagged row, and for a random one the number of rows it stands for. **Scores count by it, learning does not**, because one random row can stand for a thousand others. `p.train("lightgbm", learn_weight=True)`, or `--with-weight`, learns with it too. Both are scored the same way, so compare them.
 - `p.lists()` shows the lists with what was found on each, also who checked them if you say so with `judge="..."`.
 - On the command line: `ithax-ml make-list 3`, `ithax-ml read-list 1 checked.xlsx`, `ithax-ml lists`. In the browser: "Make a list to check…" beside the flagged rows.
