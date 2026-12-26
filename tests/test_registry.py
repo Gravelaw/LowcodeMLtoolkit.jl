@@ -50,7 +50,9 @@ def test_a_worse_version_is_stopped_and_can_be_waived_and_rolled_back(model):
 def test_a_version_that_comes_back_still_says_what_was_set_aside(model):
     model.promote("churn", 1, waive=True, **WHO)
     model.register(model.train("baseline"), "churn")
-    detail = next(g["detail"] for g in reg.gates(model.store, "churn", 2) if "production" in g["gate"])
+    detail = next(
+        g["detail"] for g in reg.gates(model.store, "churn", 2) if g["gate"].startswith("not worse")
+    )
     assert re.fullmatch(r"Log loss: version 1 0\.\d{1,4}, version 2 0\.\d{1,4}", detail)
     model.promote("churn", 2, waive=True, **WHO)
     model.rollback("churn", **WHO)
@@ -206,7 +208,7 @@ def test_a_decision_about_another_version_changes_nothing(model):
     model.promote("churn", 2, waive=True, expected=1, **WHO)
     shown = model.models()[0]
     assert (shown["back_to"], shown["live_since"]["version"], shown["live_since"]["by"]) == (1, 2, "dana")
-    assert "restarted" in model.rollback("churn", expected=2, **WHO)["note"]
+    assert "change to it by themselves" in model.rollback("churn", expected=2, **WHO)["note"]
     with pytest.raises(PipelineError, match="Production is now version 1, not 2") as refused:
         model.rollback("churn", expected=2, **WHO)
     assert refused.value.code == "changed"

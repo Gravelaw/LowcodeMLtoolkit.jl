@@ -24,6 +24,7 @@ from .project import read_json, write_json
 from .scoring import Scorer
 
 if TYPE_CHECKING:
+    from .follow import Follower
     from .watch import Recorder
 
 
@@ -237,10 +238,12 @@ def run_stream(
     follow: bool = True,
     stop: threading.Event | None = None,
     recorder: Recorder | None = None,
+    follower: Follower | None = None,
 ) -> dict:
     """Write results first, then save the position. The order is what makes the guarantee true.
 
     `unfinished_bytes` counts a last line without a line end. It is not scored, as it may still be growing.
+    With a `follower`, each batch is answered by the version that is in production then, and counted as its use.
     """
     if scorer.forecasts:
         raise PipelineError(
@@ -255,6 +258,9 @@ def run_stream(
             if not follow or getattr(source, "ended", False):
                 break
             continue
+        if follower:
+            follower.look()
+            scorer, recorder = follower.now.scorer, follower.now.recorder
         good, bad = score_batch(scorer, source.name, batch, unseen, recorder)
         out.write(good)
         rejects.write(bad)

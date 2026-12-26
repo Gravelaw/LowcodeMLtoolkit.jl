@@ -1,7 +1,8 @@
-"""A small HTTP service for one registered model."""
+"""A small HTTP service for one registered model, or for whichever version of it is in production."""
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import threading
 import time
@@ -16,10 +17,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from .follow import Follower
 from .insight import explain_records
 from .portable import PATTERN_TASKS, ROW, PipelineError
-from .registry import OpenBundle
-from .watch import outcomes_of, recorder_for, write_outcomes
+from .watch import outcomes_of, write_outcomes
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
@@ -60,29 +61,28 @@ def create_app(
     api_key: str | None = None,
     allow_code: bool = False,
     watch: str | Path | bool = False,
+    follow: bool = False,
 ) -> FastAPI:
-    """`watch` keeps a record of live use: True in the project of the model, or a folder."""
-    bundle = OpenBundle(path, allow_code=allow_code)
-    manifest, scorer, lock = bundle.manifest, bundle.scorer, threading.Lock()
-    model = {"name": manifest["name"], "version": scorer.version}
-    model |= {"run": manifest["run"], "sha256": scorer.sha256}
+    """`watch` keeps a record of live use: True in the project of the model, or a folder. With `follow` the service
+    changes to another version by itself when that one goes to production."""
+    follower = Follower(path, follow=follow, allow_code=allow_code, watch=watch)
+    name, first, lock = follower.now.names["name"], follower.now.scorer, threading.Lock()
     counts: Counter = Counter()
-    recorder = recorder_for(Path(path), None if watch is True else watch, bundle) if watch else None
 
     @asynccontextmanager
     async def life(_: FastAPI):
+        follower.start()
         yield
-        if recorder:
-            recorder.close()
+        follower.close()
 
     app = FastAPI(
-        title=f"{manifest['name']} predictions",
-        version=scorer.sha256[:12],
+        title=f"{name} predictions",
+        version="production" if follow else first.sha256[:12],
         redoc_url=None,
         docs_url=None,
         lifespan=life,
     )
-    app.state.bundle = bundle  # keeps the unpacked files alive
+    app.state.follower = follower
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -128,31 +128,32 @@ def create_app(
                 413, PipelineError(f"Send at most {MAX_ROWS:,} rows, or use batch scoring.", "too_large")
             )
         asked: list = []
-        rows, notes = scorer.records(body.rows, seen=lambda *found: asked.extend(found))
-        if body.strict and any(n.startswith("Ignored") for n in notes):
-            raise PipelineError(notes[0], "extra_columns")
-        ids = {}
-        if recorder:
-            if recorder.needs_keys:
-                call = uuid.uuid4().hex
-                ids["prediction_ids"] = [f"{call}-{i}" for i in range(len(rows))]
-            recorder.add(*asked, ids.get("prediction_ids"))
+        with follower.use() as live:
+            rows, notes = live.scorer.records(body.rows, seen=lambda *found: asked.extend(found))
+            if body.strict and any(n.startswith("Ignored") for n in notes):
+                raise PipelineError(notes[0], "extra_columns")
+            ids = {}
+            if live.recorder:
+                if live.recorder.needs_keys:
+                    call = uuid.uuid4().hex
+                    ids["prediction_ids"] = [f"{call}-{i}" for i in range(len(rows))]
+                live.recorder.add(*asked, ids.get("prediction_ids"))
         with lock:
             counts["rows_total"] += len(rows)
             counts["unknown_value_warnings_total"] += sum("never seen" in n for n in notes)
-        return {"model": model, "predictions": rows, "warnings": notes, **ids}
+        return {"model": live.names, "predictions": rows, "warnings": notes, **ids}
 
     @app.post("/v1/outcomes")
     def outcomes(body: OutcomesRequest) -> dict:
         """What really happened to rows that were answered before, for the accuracy over time."""
-        if not recorder:
+        if not watch:
             raise PipelineError(
                 "This service keeps no record of its answers. Start it with --watch.", "usage"
             )
-        if scorer.forecasts or scorer.spec["task"] in PATTERN_TASKS:
+        if first.forecasts or first.spec["task"] in PATTERN_TASKS:  # the same for every version of a model
             raise PipelineError(
                 "Outcomes of a forecast are the later rows of its history. Add them as a table or file."
-                if scorer.forecasts
+                if first.forecasts
                 else "Groups and unusual rows have no real outcome to compare with.",
                 "usage",
             )
@@ -163,8 +164,12 @@ def create_app(
                 "actual": pl.Series([str(o.actual) for o in body.outcomes], dtype=pl.String),
             }
         )
-        lines = outcomes_of(scorer, sent.lazy(), "id", "actual")
-        write_outcomes(recorder.folder, lines)
+        with follower.use() as live:
+            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual")
+            write_outcomes(live.recorder.folder, lines)
+        for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
+            with contextlib.suppress(PipelineError):  # such as a class that this version did not know
+                write_outcomes(folder, outcomes_of(scorer, sent.lazy(), "id", "actual"))
         return {"received": lines.height}
 
     @app.post("/v1/explain")
@@ -173,30 +178,38 @@ def create_app(
             return problem(
                 413, PipelineError(f"Send at most {MAX_EXPLAINED:,} rows to explain.", "too_large")
             )
-        rows, notes = explain_records(scorer, body.rows, body.outcome)
-        return {"model": model, "explanations": rows, "warnings": notes}
+        with follower.use() as live:
+            rows, notes = explain_records(live.scorer, body.rows, body.outcome)
+        return {"model": live.names, "explanations": rows, "warnings": notes}
 
     @app.get("/v1/schema")
     def schema() -> dict:
+        live = follower.now
         keys = ("inputs", "target", "classes", "threshold", "task")
-        keys += ("forecast",) if manifest.get("forecast") else ()  # its rows are a history, not questions
-        return {"model": model, **{k: manifest[k] for k in keys}}
+        keys += (
+            ("forecast",) if live.manifest.get("forecast") else ()
+        )  # its rows are a history, not questions
+        return {"model": live.names, **{k: live.manifest[k] for k in keys}}
 
     @app.get("/health")
     def health() -> dict:
+        names, waiting = follower.now.names, follower.waiting
         return {
             "status": "ok",
-            "model": manifest["name"],
-            **{k: model[k] for k in ("version", "run", "sha256")},
+            "model": name,
+            **{k: names[k] for k in ("version", "run", "sha256")},
+            "follows_production": follow,
+            **({"could_not_open_version": waiting} if waiting is not None else {}),
         }
 
     @app.get("/metrics", response_class=PlainTextResponse)
     def metrics() -> str:
+        live = follower.now
         with lock:
-            counts["watch_errors_total"] = recorder.errors if recorder else 0
+            counts["watch_errors_total"] = live.recorder.errors if live.recorder else 0
             lines = [f"lowcodeml_{name} {value}" for name, value in sorted(counts.items())]
             lines.append(f'lowcodeml_seconds_bucket{{le="+Inf"}} {counts["seconds_count"]}')
-        lines.append(f'lowcodeml_model_info{{name="{manifest["name"]}",sha256="{scorer.sha256[:16]}"}} 1')
+        lines.append(f'lowcodeml_model_info{{name="{name}",sha256="{live.scorer.sha256[:16]}"}} 1')
         return "\n".join(lines) + "\n"
 
     return app
@@ -210,6 +223,7 @@ def serve(
     api_key: str | None = None,
     allow_code=False,
     watch: str | Path | bool = False,
+    follow: bool = False,
 ) -> None:
     import uvicorn
 
@@ -217,5 +231,5 @@ def serve(
         raise PipelineError(
             "Other computers can reach this address, so an API key is required (ITHAX_ML_API_KEY).", "usage"
         )
-    app = create_app(path, api_key=api_key, allow_code=allow_code, watch=watch)
+    app = create_app(path, api_key=api_key, allow_code=allow_code, watch=watch, follow=follow)
     uvicorn.run(app, host=host, port=port, log_level="warning")
