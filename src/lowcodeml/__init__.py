@@ -398,6 +398,12 @@ class Project:
 
         return list_runs(self.store)
 
+    def beside(self, run: dict | str | int, metric: str | None = None) -> dict:
+        """How a run does against those it was trained beside, see `beside` of `train`."""
+        from .beside import show
+
+        return show(self.store, _run_id(run), metric)
+
     def compare(self, *runs: dict | str | int, metric: str | None = None) -> dict:
         from .training import compare
 

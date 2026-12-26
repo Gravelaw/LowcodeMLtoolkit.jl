@@ -1,0 +1,135 @@
+"""Runs that are trained and shown beside another one, so that a change is judged on the same rows and folds."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from . import networks, portable_network, training
+from . import portable as core
+from .portable import PipelineError
+from .project import Progress, Store
+
+TREE = "tree"
+
+
+def check(beside: Any, model: str) -> list[str]:
+    """`tree`: a boosted tree with its usual settings. Others are the numbers of runs, or saved networks."""
+    beside = [beside] if isinstance(beside, str | int) else beside or []
+    if not isinstance(beside, list | tuple) or any(
+        isinstance(b, bool) or not isinstance(b, str | int) for b in beside
+    ):
+        raise PipelineError(
+            'beside must be a list such as ["tree", "0003", "churn@1"]: a boosted tree with its usual settings, a '
+            "run, or a saved network.",
+            "usage",
+        )
+    names = list(dict.fromkeys(str(b) for b in beside))
+    drawn = [n for n in names if n != TREE and not n.isdigit()]
+    if drawn and model != "custom_network":
+        raise PipelineError(
+            f"'{drawn[0]}' is neither tree nor the number of a run. Networks can only stand beside a custom_network.",
+            "usage",
+        )
+    return names
+
+
+def train(store: Store, wanted: list[str], split: dict, params: dict, options: dict, progress: Progress):
+    """The runs for `wanted`: [{as, run}]. One that was trained in the same way on the same rows is not trained again.
+
+    `params` are those of the run that they stand beside, and `options` what else it is trained with."""
+    asked, found, task = [], [], store.manifest()["task"]
+    for name in wanted:  # everything is looked at first, so that a mistake costs no training
+        if name == TREE:
+            goal = params.get("objective")
+            own = {k: params[k] for k in ("objective", "quantile") if goal in ("absolute", "quantile")}
+            own |= {"class_weight": params["class_weight"]} if "class_weight" in params else {}
+            asked.append((TREE, "lightgbm", core.check_model("lightgbm", task, own), options, None))
+        elif name.isdigit():
+            run = training.get_model_run(store, name)
+            spec = run["spec"]
+            if run["split"] == split["id"]:
+                asked.append(("run", None, None, None, run["id"]))
+                continue
+            same = {k: spec[k] for k in ("prep", "features", "log_target", "seed")}
+            own = core.check_model(run["model"], task, spec["params"])
+            asked.append(("run", run["model"], own, {**options, **same}, None))
+        else:  # as it was drawn: a changed setting of a block is part of what is compared
+            plain = {k: v for k, v in params.items() if "." not in k and k != "network"}
+            whole, _, _ = networks.chosen(store, {**plain, "network": name}, None)
+            whole = core.check_model("custom_network", task, whole)
+            asked.append(("network", "custom_network", whole, options, None))
+    runs = training.list_runs(store) if any(run is None for *_, run in asked) else []
+    for kind, model, own, how, run in asked:
+        if run is None:
+            same = [r for r in runs if _same(r, split, model, own, how)]
+            if same:
+                run = same[-1]["id"]
+            else:
+
+                def say(stage: str, share: float | None = None) -> None:
+                    progress(f"First, to compare with: {stage[:1].lower()}{stage[1:]}", share)
+
+                made = training.train(store, model, params=own, split_id=split["id"], progress=say, **how)
+                runs.append(made)
+                run = made["id"]
+        if run not in [f["run"] for f in found]:
+            found.append({"as": kind, "run": run})
+    return found
+
+
+def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
+    """Whether training would give this run again."""
+    spec = run["spec"]
+    if run["split"] != split["id"] or run["model"] != model or len(run["trials"]) > 1:
+        return False
+    rule = run["threshold_rule"] or (0.5 if spec["threshold"] is None else spec["threshold"])
+    return (
+        spec["params"] == params
+        and sorted(spec["features"]) == sorted(how["features"])
+        and all(spec[k] == how[k] for k in ("prep", "log_target", "seed"))
+        and run["metric"] == how["metric"]
+        and rule == how["threshold"]
+    )
+
+
+def show(store: Store, run_id: str | int, metric: str | None = None) -> dict:
+    """How a run does against those that stand beside it, fold by fold. Runs that were deleted are left out."""
+    run, out = training.get_model_run(store, run_id), []
+    metric = metric or run["metric"]
+    for link in run.get("beside") or []:
+        try:
+            other = training.get_model_run(store, link["run"])
+            before, now = training.compare(store, [other["id"], run["id"]], metric)["runs"]
+        except PipelineError:
+            continue
+        both = run["model"] == other["model"] == "custom_network"
+        out.append(
+            {
+                **{k: v for k, v in now.items() if k not in ("run", "label", "params", "features", "score")},
+                **{"as": link["as"], "run": other["id"], "label": other["label"]},
+                "score": now["score"],
+                "their_score": before["score"],
+                "their_seconds": before["seconds"],
+                "drawing": _drawing(run["spec"], other["spec"]) if both else None,
+            }
+        )
+    return {"run": run["id"], "metric": metric, "beside": out}
+
+
+def _drawing(mine: dict, other: dict) -> dict:
+    """What differs between two drawings: settings of blocks, blocks, and arrows."""
+    now, before = portable_network.graph_of(mine), portable_network.graph_of(other)
+    a, b = portable_network.tunable(now), portable_network.tunable(before)
+    ids = [{n["id"]: n["kind"] for n in g["nodes"]} for g in (now, before)]
+    arrows = [sorted(map(tuple, g["edges"])) for g in (now, before)]
+    return {
+        "settings": [
+            {"setting": k, "now": a[k]["value"], "before": b[k]["value"]}
+            for k in a
+            if k in b and a[k]["value"] != b[k]["value"]
+        ],
+        "new": [k for k in ids[0] if ids[0][k] != ids[1].get(k)],
+        "gone": [k for k in ids[1] if ids[1][k] != ids[0].get(k)],
+        "arrows": arrows[0] != arrows[1],
+        "before": before,
+    }
