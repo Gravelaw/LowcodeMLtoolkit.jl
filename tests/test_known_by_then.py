@@ -1,0 +1,472 @@
+"""Matching by ID and time: each row gets the last result of its own ID that was known by then."""
+
+import datetime as dt
+import random
+
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import PipelineError, data
+from lowcodeml.cli import main
+
+START = dt.datetime(2026, 3, 1, 6)
+
+
+def at(hours: float) -> dt.datetime:
+    return START + dt.timedelta(hours=hours)
+
+
+def read(p, table):
+    return data.scoped_scan(p.store, table)[0].collect()
+
+
+def project(folder, task="analysis", **tables):
+    p = lc.create(folder / "line", task=task)
+    for name, columns in tables.items():
+        pl.DataFrame(columns).write_parquet(folder / f"{name}.parquet")
+        p.add(folder / f"{name}.parquet")
+    return p
+
+
+@pytest.fixture
+def line(tmp_path):
+    """A log every hour for three products. A was sampled twice, B once and late, C never."""
+    return project(
+        tmp_path,
+        log={
+            "time": [at(h) for h in range(5)] * 3,
+            "sku": ["A"] * 5 + ["B"] * 5 + ["C"] * 5,
+            "speed": [float(i) for i in range(15)],
+            "speed2": [float(i % 4) for i in range(15)],
+        },
+        lab={
+            "sku": ["A", "B", "A"],
+            "sampled_at": [at(-1), at(1.5), at(2)],
+            "result_at": [at(1), at(3.5), at(2.5)],
+            "moisture": [10.0, 20.0, 11.0],
+        },
+    )
+
+
+def test_each_row_gets_the_last_result_known_by_then(line):
+    found = line.combine("log", "lab")
+    recipe = found["recipe"]
+    assert (recipe["repeats"], recipe["known_by"], recipe["dated"]) == ("latest", "time", "result_at")
+    left = found["left"]
+    assert [left[k] for k in ("matched", "early", "old", "alone", "undated")] == [5, 5, 0, 5, 0]
+    assert "5 of the 15 rows of log get the last row of lab with the same sku" in found["sentence"]
+    assert not found["warnings"]
+    asked = line.combine("log", "lab", dated="sampled_at")["warnings"]
+    assert "Choose the date on which the value was there" in " ".join(asked)
+    line.combine("log", "lab", save="t")
+    rows = line.query("SELECT sku, moisture, hours_since_lab FROM t").rows()
+    assert rows[:5] == [("A", None, None), ("A", 10, 0), ("A", 10, 1), ("A", 11, 0.5), ("A", 11, 1.5)]
+    assert rows[5:10] == [("B", None, None)] * 4 + [("B", 20, 0.5)]
+    assert rows[10:] == [("C", None, None)] * 5  # never the value of another product
+
+
+def test_no_later_result_changes_a_row(line, tmp_path):
+    line.combine("log", "lab", save="t")
+    before = line.query("SELECT * FROM t WHERE time <= TIMESTAMP '2026-03-01 08:00'").rows()
+    later = pl.read_parquet(tmp_path / "lab.parquet").with_columns(
+        moisture=pl.when(pl.col("result_at") > at(2)).then(999.0).otherwise(pl.col("moisture"))
+    )
+    later.write_parquet(tmp_path / "lab2.parquet")
+    line.add(tmp_path / "lab2.parquet")
+    line.combine("log", "lab2", save="t2")
+    assert line.query("SELECT * FROM t2 WHERE time <= TIMESTAMP '2026-03-01 08:00'").rows() == before
+
+
+@pytest.mark.parametrize("keep", ["all", "matching"])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"back": "90 minutes"},
+        {"delay": "2 hours"},
+        {"delay": 0.25, "back": "3 days"},
+        {"known_by": "day"},
+        {"known_by": "day", "same_day": True, "back": "2 days"},
+        {"dated": "lab_day"},
+        {"dated": "lab_day", "same_day": True, "back": 1},
+        {"known_by": "tick", "dated": "lab_tick", "back": 5, "delay": 2},
+    ],
+)
+def test_it_equals_a_plain_loop(tmp_path, options, keep):
+    rng = random.Random(4)
+    pick = lambda n, f, blank: [None if rng.random() < blank else f() for _ in range(n)]  # noqa: E731
+    log = {
+        "time": pick(400, lambda: at(rng.randrange(400) / 4), 0.05),
+        "id": pick(400, lambda: rng.randrange(8), 0.05),
+    }
+    lab = {
+        "taken": pick(60, lambda: at(rng.randrange(400) / 4), 0.1),
+        "id": pick(60, lambda: rng.randrange(2, 9), 0.05),
+    }
+    for table, name in ((log, "day"), (lab, "lab_day")):
+        source = table["time" if name == "day" else "taken"]
+        table[name] = [t and t.date() for t in source]
+        table["tick" if name == "day" else "lab_tick"] = [
+            t and int((t - START).total_seconds() // 3600) for t in source
+        ]
+    lab |= {"a": pick(60, rng.random, 0.4), "b": pick(60, lambda: rng.choice("xyz"), 0)}
+    p = project(tmp_path, log=log, lab=lab)
+    settings = {
+        "on": "id",
+        "repeats": "latest",
+        "known_by": "time",
+        "dated": "taken",
+        "columns": ["a", "b"],
+    } | options
+    found = p.combine("log", "lab", keep=keep, save=None, **settings)
+    meta = p.combine("log", "lab", keep=keep, save="t", **settings)
+    assert meta["rows"] == found["rows"]
+
+    known_by, dated = settings["known_by"], settings["dated"]
+    numbers = known_by == "tick"
+    days = known_by == "day" or dated == "lab_day"
+    unit = dt.timedelta(days=1)
+    lengths = {
+        "90 minutes": unit / 16,
+        "2 hours": unit / 12,
+        "3 days": 3 * unit,
+        "2 days": 2 * unit,
+        None: None,
+    }
+    length = lambda v: v if numbers or v is None else lengths[v] if isinstance(v, str) else v * unit  # noqa: E731
+    back, delay = length(options.get("back")), length(options.get("delay")) or (0 if numbers else 0 * unit)
+    whole = lambda t: dt.datetime(t.year, t.month, t.day)  # noqa: E731
+
+    def moment(t):
+        return t if numbers or isinstance(t, dt.datetime) else whole(t)
+
+    expected = []
+    for i in range(400):
+        now, best = log[known_by][i], {}
+        for j in range(60):
+            then = lab[dated][j]
+            if None in (now, then, log["id"][i]) or lab["id"][j] != log["id"][i]:
+                continue
+            known = moment(then) + delay
+            here, there = moment(now), moment(then)
+            if days:
+                known, here = whole(known) + (0 if options.get("same_day") else 1) * unit, whole(here)
+            if known > here:
+                continue
+            old = here - (whole(there) if days else there)
+            for name in ("row", "a", "b"):
+                if name == "row" or lab[name][j] is not None:
+                    order = (there, j)
+                    if name not in best or order > best[name][0]:
+                        best[name] = (order, old, lab.get(name, lab["b"])[j])
+        young = {k: v for k, (_, old, v) in best.items() if back is None or old <= back}
+        if keep == "all" or "row" in young:
+            expected.append((log["id"][i], young.get("a"), young.get("b")))
+    assert read(p, "t").select("id", "a", "b").rows() == expected
+    assert 0 < sum(e[2] is not None for e in expected) < 400
+
+
+def test_blanks_of_a_column_that_is_there_are_filled(tmp_path):
+    log = {"time": [at(h) for h in range(4)] * 2, "sku": ["A"] * 4 + ["B"] * 4, "note": [None] * 8}
+    log["moisture"] = [None, 10.0, None, None, None, None, 7.0, None]
+    lab = {"sku": ["A", "B"], "moisture": [10.0, 8.0], "note": ["fine", "wet"]}
+    p = project(tmp_path, log=log, lab=lab)
+    found = p.combine("log", "lab")  # 7.0 differs, so moisture is not filled by itself
+    assert found["recipe"]["repeats"] == "each"
+    assert (found["recipe"]["fill"], found["recipe"]["columns"]) == (["note"], ["moisture"])
+    found = p.combine("log", "lab", fill="moisture")
+    assert (
+        "6 blanks of moisture are filled from lab. 1 value that lab has otherwise stays as it is."
+        in found["warnings"]
+    )
+    p.combine("log", "lab", fill=["moisture", "note"], save="t")
+    rows = p.query("SELECT moisture, note FROM t").rows()
+    assert rows == [(10.0, "fine")] * 4 + [(8.0, "wet")] * 2 + [(7.0, "wet"), (8.0, "wet")]
+    with pytest.raises(PipelineError, match="cannot be filled"):
+        p.combine("log", "lab", fill="sku")
+    with pytest.raises(PipelineError, match="summary cannot fill"):
+        p.combine("log", "lab", fill="note", repeats="summary")
+
+
+def test_filling_also_waits_until_a_result_is_known(line, tmp_path):
+    log = pl.read_parquet(tmp_path / "log.parquet").with_columns(moisture=pl.lit(None, pl.Float64))
+    log.write_parquet(tmp_path / "log2.parquet")
+    line.add(tmp_path / "log2.parquet")
+    found = line.combine("log2", "lab")
+    assert found["recipe"]["fill"] == ["moisture"]
+    line.combine("log2", "lab", save="t")
+    assert line.query("SELECT moisture FROM t LIMIT 5").rows() == [(None,), (10,), (10,), (11,), (11,)]
+
+
+def test_a_sample_shows_the_rows_of_the_result(line):
+    for keep in ("all", "matching"):
+        line.combine("log", "lab", keep=keep, save="t")
+        whole = line.query("SELECT sku, moisture FROM t").rows()
+        found = line.combine("log", "lab", keep=keep, sample={"rows": 4})
+        assert [(r["sku"], r["moisture"]) for r in found["preview"]["rows"]] == whole[:4]
+        found = line.combine("log", "lab", keep=keep, sample={"column": "sku", "values": ["B"], "rows": 5})
+        assert len(found["preview"]["rows"]) == (5 if keep == "all" else 1)
+
+
+def test_what_cannot_be_matched_by_time_is_refused(line):
+    for options, words in (
+        ({"known_by": "speed"}, "To say what came first"),
+        ({"known_by": "nope"}, "no column named"),
+        ({"back": "soon"}, "no length of time"),
+        ({"back": -1}, "below 0"),
+        ({"repeats": "each", "back": "1 day"}, "cannot be used"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            line.combine("log", "lab", **options)
+
+
+def test_it_works_between_added_tables(tmp_path):
+    p = project(
+        tmp_path,
+        products={"sku": ["A", "B"], "line": ["x", "y"]},
+        log={"time": [at(0), at(2), at(4)] * 2, "sku": ["A"] * 3 + ["B"] * 3, "speed": [1.0, 2, 3, 4, 5, 6]},
+        lab={"sku": ["A", "A", "B"], "result_at": [at(1), at(3), at(9)], "moisture": [10.0, 20.0, 30.0]},
+    )
+    links = [
+        {"tables": ["log"], "on": [["sku", "sku"]], "repeats": "each"},
+        {"tables": ["lab"], "to": "log", "on": [["sku", "sku"]], "repeats": "latest"},
+    ]
+    p.combine("products", [], links=links, save="t")
+    assert (
+        p.query("SELECT sku, moisture FROM t").rows()
+        == [("A", None), ("A", 10), ("A", 20)] + [("B", None)] * 3
+    )
+
+
+def made_up(folder, seed):
+    """Two tables recorded at no fixed interval, with blanks in every column."""
+    rng = random.Random(seed)
+    pick = lambda n, f, blank: [None if rng.random() < blank else f() for _ in range(n)]  # noqa: E731
+    log = {
+        "time": pick(300, lambda: at(rng.randrange(800) / 8), 0.05),
+        "id": pick(300, lambda: rng.randrange(6), 0.05),
+    }
+    lab = {
+        "taken": pick(80, lambda: at(rng.randrange(800) / 8), 0.1),
+        "id": pick(80, lambda: rng.randrange(1, 7), 0.05),
+    }
+    lab["ended"] = [
+        t and (None if rng.random() < 0.2 else t + dt.timedelta(hours=rng.randrange(20)))
+        for t in lab["taken"]
+    ]
+    lab |= {"a": pick(80, rng.random, 0.3)}
+    return project(folder, log=log, lab=lab), log, lab
+
+
+HOUR = dt.timedelta(hours=1)
+
+
+@pytest.mark.parametrize("keep", ["all", "matching"])
+@pytest.mark.parametrize("on", ["id", []])
+@pytest.mark.parametrize("how", ["nearest", "near 3", "period", "8 before", "all before"])
+def test_the_other_ways_equal_a_plain_loop(tmp_path, how, on, keep):
+    p, log, lab = made_up(tmp_path, 7)
+    options = {
+        "nearest": {"repeats": "nearest"},
+        "near 3": {"repeats": "nearest", "back": "3 hours"},
+        "period": {"until": "ended"},
+        "8 before": {"repeats": "summary", "back": "8 hours"},
+        "all before": {"repeats": "summary"},
+    }[how]
+    if "before" in how:
+        options["measures"] = {"a": ["average", "highest", "median"]}
+    else:
+        options["columns"] = ["a"]
+    settings = {"on": on, "known_by": "time", "dated": "taken", "keep": keep} | options
+    assert (
+        p.combine("log", "lab", **settings)["rows"] == p.combine("log", "lab", save="t", **settings)["rows"]
+    )
+    expected = []
+    for now, own in zip(log["time"], log["id"], strict=True):
+        there = [
+            (then, j)
+            for j, then in enumerate(lab["taken"])
+            if None not in (now, then)
+            and (on == [] or (None not in (own, lab["id"][j]) and own == lab["id"][j]))
+        ]
+        if "before" in how:
+            rows = [j for t, j in there if t <= now and (how == "all before" or now - t < 8 * HOUR)]
+            values = sorted(lab["a"][j] for j in rows if lab["a"][j] is not None)
+            half = len(values) // 2
+            middle = values and (values[half] if len(values) % 2 else (values[half - 1] + values[half]) / 2)
+            count = None if now is None else len(rows)
+            line = (sum(values) / len(values), values[-1], middle) if values else (None,) * 3
+            line, found = (count, *line), bool(rows)
+        else:
+            if how == "period":
+                there = [max((t, j) for t, j in there if t <= now)] if any(t <= now for t, _ in there) else []
+                there = [(t, j) for t, j in there if lab["ended"][j] is None or now <= lab["ended"][j]]
+            elif how == "near 3":
+                there = [(t, j) for t, j in there if abs(now - t) <= 3 * HOUR]
+            best = min(there, key=lambda x: (abs(now - x[0]), x[0], -x[1]), default=None)
+            line, found = (lab["a"][best[1]] if best else None,), best is not None
+        if found or keep == "all":
+            expected.append(line)
+    new = ["number_of_lab", "average_a", "highest_a", "median_a"] if "before" in how else ["a"]
+    rows = read(p, "t").select(new).rows()
+    assert len(rows) == len(expected)
+    for got, line in zip(rows, expected, strict=True):
+        assert got == pytest.approx(line)
+    assert any(line[-1] is not None for line in expected)
+
+
+def test_a_log_beside_results_is_summarized_up_to_each_result(tmp_path):
+    p = project(
+        tmp_path,
+        lab={"sampled": [at(8), at(16), at(24), at(41)], "sku": ["A"] * 4, "strength": [1.0, 2, 3, 4]},
+        log={
+            "time": [at(h / 4) for h in range(200)],
+            "sku": ["A"] * 200,
+            "speed": [float(i) for i in range(200)],
+        },
+    )
+    found = p.combine("lab", "log")
+    recipe = found["recipe"]
+    assert [recipe[k] for k in ("repeats", "known_by", "dated", "back")] == [
+        "summary",
+        "sampled",
+        "time",
+        "8 hours",
+    ]
+    assert "in the 8 hours before" in found["sentence"]
+    p.combine("lab", "log", save="t")
+    rows = p.query("SELECT number_of_log, average_speed FROM t").rows()
+    assert rows == [(32, 16.5), (32, 48.5), (32, 80.5), (32, 148.5)]
+    p.combine(
+        "lab", "log", known_by="sampled", dated="time", repeats="summary", save="all"
+    )  # everything before
+    assert p.query('SELECT number_of_log FROM "all"').rows() == [(33,), (65,), (97,), (165,)]
+
+
+def test_a_limit_is_suggested_from_the_gaps_and_can_differ_by_column(tmp_path):
+    lab = {
+        "id": ["P"] * 9,
+        "day": [dt.date(2026, 1, 1) + dt.timedelta(days=7 * i) for i in range(8)] + [None],
+    }
+    lab |= {
+        "weight": [70.0 + i for i in range(9)],
+        "scan": [1.0, None, None, None, 2.0, None, None, None, None],
+    }
+    visits = {"id": ["P"] * 60, "date": [dt.date(2026, 1, 2) + dt.timedelta(days=2 * i) for i in range(60)]}
+    p = project(tmp_path, visits=visits, lab=lab)
+    found = p.combine("visits", "lab", repeats="latest")
+    facts = found["links"][0]["time"]
+    assert (facts["gaps"]["words"], facts["gaps"]["suggest"]) == (["7 days", "7 days"], "7 days")
+    assert facts["gaps_of"]["scan"]["suggest"] == "4 weeks"
+    assert "usually come 7 days apart" in " ".join(found["warnings"])
+    p.combine("visits", "lab", repeats="latest", back="7 days", back_of={"scan": "4 weeks"}, save="t")
+    rows = p.query("SELECT date, weight, scan FROM t").rows()
+    for day, weight, scan in rows:
+        passed = (day - dt.date(2026, 1, 1)).days
+        assert (weight is None) == (passed > 49 + 7)
+        assert scan == (1.0 if passed <= 28 else 2.0 if passed <= 56 else None)
+
+
+def test_nearest_says_that_it_looks_ahead(line):
+    found = line.combine("log", "lab", repeats="nearest", dated="result_at")
+    assert "from after their own time" in " ".join(found["warnings"])
+
+
+def test_a_split_says_what_was_copied(tmp_path):
+    """One result on many rows is still one result: for the split, for the target and for tables matched by time."""
+    log = {
+        "time": [at(h) for h in range(40)],
+        "sku": [f"S{h // 8}" for h in range(40)],
+        "y": [h % 5 for h in range(40)],
+    }
+    lab = {"sku": [f"S{i // 2}" for i in range(10)], "result_at": [at(4 * i + 1) for i in range(10)]}
+    p = project(tmp_path, "regression", log=log, lab=lab | {"moisture": [float(i) for i in range(10)]})
+    p.combine("log", "lab", save="t")
+    p.roles("t", y="target")
+    assert "'sku' has 5 values in 40 rows" in " ".join(p.split("t")["warnings"])
+    p.roles("t", y="target", sku="group")
+    assert not p.split("t", folds=2)["warnings"]
+    p.roles("t", y=None, moisture="target")
+    assert "'moisture' was copied from lab to many rows" in p.split("t", folds=2)["warnings"][0]
+    p.combine("log", "lab", on=[], repeats="latest", save="u")
+    p.roles("u", y="target")
+    assert "Give 'time' the use Time" in " ".join(p.split("u")["warnings"])
+
+
+def test_new_rows_are_combined_like_the_old_ones_and_the_model_says_how(tmp_path):
+    rng = random.Random(1)
+    parts = {}
+    for name, first in (("", 0), ("_may", 500)):
+        hours = range(first, first + 200)
+        parts[f"log{name}"] = {"time": [at(h) for h in hours], "sku": [f"S{h // 10}" for h in hours]}
+        parts[f"log{name}"]["y"] = [rng.random() for _ in hours]
+        parts[f"lab{name}"] = {
+            "sku": [f"S{h // 10}" for h in hours if h % 4 == 1],
+            "result_at": [at(h) for h in hours if h % 4 == 1],
+        }
+        parts[f"lab{name}"]["moisture"] = [rng.random() for h in hours if h % 4 == 1]
+    p = project(tmp_path, "regression", **parts)
+    p.combine("log", "lab", back="2 hours", save="t")
+    p.combine("log_may", "lab_may", like="t", save="t_may")
+    assert read(p, "t").columns == read(p, "t_may").columns  # hours_since_lab, not hours_since_lab_may
+    p.roles("t", y="target", sku="group")
+    p.split("t")
+    run = p.train("linear")
+    said = p.register(run, "m")["made_by"]["moisture"]
+    assert said == (
+        "moisture, from lab with the same sku, the last one by result_at that was known at time, at most 2 hours old"
+    )
+    with pytest.raises(PipelineError, match="settings come from the saved table"):
+        p.combine("log_may", "lab_may", like="t", keep="matching")
+    with pytest.raises(PipelineError, match="Name as many tables"):
+        p.combine("log_may", ["lab_may", "lab"], like="t")
+
+
+def test_a_time_setting_alone_does_not_give_up_the_match(line):
+    """Without `on`, the columns are suggested. Only an empty list matches by time alone."""
+    assert line.combine("log", "lab", back="1 day")["recipe"]["on"] == [["sku", "sku"]]
+    assert line.combine("log", "lab", repeats="latest")["recipe"]["on"] == [["sku", "sku"]]
+    assert line.combine("log", "lab", on=[], repeats="latest")["recipe"]["on"] == []
+
+
+def test_the_command_line_matches_by_time(line, monkeypatch, capsys):
+    monkeypatch.chdir(line.store.path)
+    assert main(["combine", "log", "lab", "--in-time", "latest", "--back", "2 hours"]) == 0
+    assert "that was known by then" in capsys.readouterr().out
+    assert main(["combine", "log", "lab", "--back", "2 hours", "--save", "wide"]) == 0
+    line.combine("log", "lab", back="2 hours", save="same")
+    assert read(line, "wide").equals(read(line, "same"))
+    assert main(["combine", "log", "lab", "--like", "wide", "--save", "next"]) == 0
+    assert read(line, "next").equals(read(line, "wide"))
+    assert main(["combine", "lab", "log", "--in-time", "before", "--back", "a while"]) == 3
+    assert main(["combine", "log", "lab", "--time-only"]) == 0
+    assert "with the same sku" not in capsys.readouterr().out
+    assert main(["combine", "log", "lab", "--like", "wide", "--back", "1 day"]) == 2
+    assert main(["combine", "log", "lab", "--stack", "--back", "1 day"]) == 2
+
+
+def test_a_test_does_not_count_a_copied_result_as_many(line):
+    line.combine("log", "lab", save="wide")
+    found = line.relate("wide", "speed", "moisture")
+    said = [c["detail"] for c in found["checks"] if "copied from lab" in c["detail"]]
+    assert said and "5 rows hold about 3 different results" in said[0]
+    assert "copied from lab" not in str(line.relate("log", "speed", "speed2")["checks"])
+
+
+def test_one_result_per_product_is_not_given_to_the_time_before_it(tmp_path):
+    log = {
+        "time": [at(h) for h in range(12)],
+        "sku": [f"S{h // 4}" for h in range(12)],
+        "y": [h % 5 for h in range(12)],
+    }
+    lab = {"sku": ["S0", "S1"], "result_at": [at(2), at(5)], "moisture": [1.0, 2.0]}
+    facts = {"sku": ["S0", "S1", "S2"], "designed_at": [at(-90)] * 3, "width": [1, 2, 3]}
+    p = project(tmp_path, "regression", log=log, lab=lab, facts=facts)
+    assert p.combine("log", "lab")["recipe"]["repeats"] == "latest"
+    assert p.combine("log", "facts")["recipe"]["repeats"] == "each"  # known all along
+    found = p.combine("log", "lab", repeats="each", save="t") and p.combine("log", "lab", repeats="each")
+    text = "3 rows of log get values of lab that are dated later than the row (result_at is after time)"
+    assert text in " ".join(found["warnings"])
+    p.roles("t", y="target", sku="group")
+    assert text in " ".join(p.split("t", folds=2)["warnings"])

@@ -1,6 +1,6 @@
 // The pad for SQL: a normal text field with the same text in colours behind it, suggestions at the caret and a mark
 // at the place of a mistake. The browser keeps doing what it does best: selecting, undoing, reading aloud.
-import { h } from "./core.js";
+import { h, heightOf, highest, lowerEdge } from "./core.js";
 import { suggest, tokens } from "./sql-text.js";
 
 /**
@@ -12,7 +12,9 @@ export function pad(on, { label, describedby }) {
   const colours = h("pre", { "aria-hidden": "true" }), id = `pad-${Math.random().toString(36).slice(2, 8)}`;
   const box = h("ul", { id, class: "suggestions", role: "listbox", "aria-label": "Suggestions", hidden: true });
   const field = h("textarea", { id: `${id}-text`, class: "mono", spellcheck: "false", autocapitalize: "off", autocomplete: "off", rows: 1, "aria-label": label, "aria-describedby": describedby, "aria-autocomplete": "list", "aria-controls": id });
-  const node = h("div", { class: "pad" }, h("div", { class: "pad-text" }, colours, field), box);
+  const area = h("div", { class: "pad-text" }, colours, field), high = (size) => (size ? area.style.setProperty("--pane-height", `${size}px`) : area.style.removeProperty("--pane-height"));
+  const node = h("div", { class: "pad" }, area, lowerEdge("the query", { name: () => "query", now: () => area.offsetHeight, most: highest, set: high }), box);
+  high(heightOf("query"));
   let wrong = null, found = null, chosen = 0, asked = 0;
 
   function paint() {

@@ -212,3 +212,15 @@ def test_a_stale_way_back_and_a_question_about_a_column(cli, capsys):
     assert cli("roles", "people", "--not-known-before", "income")[0] == 0
     log = [e["event"] for e in Store(".").audit_log()]
     assert log[-2:] == ["known before the outcome", "no longer known before the outcome"]
+
+
+def test_groups_side_by_side(cli, capsys):
+    code, found = cli("describe", "people", "age", "city", "--by", "left", "--figures", "both")
+    assert code == 0 and [r["name"] for r in found["rows"][:2]] == [
+        "age, median (quartiles)",
+        "age, mean (SD)",
+    ]
+    assert cli("describe", "people", "--one-row", "last", "--visit", "day=1")[0] == 2
+    assert main(["describe", "people", "age", "--by", "left"]) == 0
+    printed = capsys.readouterr().out
+    assert "age, median (quartiles)" in printed and "standardized difference" in printed

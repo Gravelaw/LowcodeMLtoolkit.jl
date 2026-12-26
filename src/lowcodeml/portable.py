@@ -1024,6 +1024,16 @@ def _fit_power(values: np.ndarray, how: str, rng: np.random.Generator) -> dict |
     return power if better else None
 
 
+def _unbend(values: np.ndarray, power: dict) -> np.ndarray:
+    """The way back from `_bend`."""
+    lam, rest = power["lambda"], 2 - power["lambda"]
+    out, up = np.empty_like(values), ~(values < 0)
+    out[up] = np.expm1(values[up]) if abs(lam) < 1e-8 else (values[up] * lam + 1) ** (1 / lam) - 1
+    down = values[~up]
+    out[~up] = -np.expm1(-down) if abs(rest) < 1e-8 else 1 - (1 - rest * down) ** (1 / rest)
+    return out * power["unit"] + power["shift"]
+
+
 def _numbers(column: pl.Series, s: dict, read: Any = None) -> np.ndarray:
     """A number column with limits, fill value and curve applied, before scaling. `read(name)` gives another
     column of the same rows, for blanks that are estimated from those."""
@@ -5261,13 +5271,23 @@ PATTERNS: dict[str, dict] = {
         "params": {"trees": 200, "rows_per_tree": 256},
         "measure": "score",
     },
+    "neighbours": {
+        "label": "Unlike its neighbours (LOF)",
+        "task": "anomaly",
+        "params": {"neighbours": 50},
+        "measure": "score",
+    },
 }
 MAX_GROUPS = 50
 FIT_ROWS = 200_000  # groups and distances are learned from at most this many rows; every row gets an answer
 CHECK_ROWS = 5_000  # the silhouette compares every pair of rows
 CHECK_ROWS_ANOMALY = 50_000
+SMALL = 20_000  # up to this many rows, groups are learned again 20 times instead of 5
 WIDE = 300  # matrix columns; the size of these models grows with the square of it
 BLOCK = 65_536
+NEAR_ROWS = 2_000  # fewest rows for comparing a row with its neighbours
+NEAR_BLOCK = 8_192
+AVERAGES, ROWS_PER_AVERAGE, FEWEST_AVERAGED = 2_000, 20, 10
 
 
 def check_pattern(name: str, task: str, params: dict) -> dict:
@@ -5285,6 +5305,7 @@ def check_pattern(name: str, task: str, params: dict) -> dict:
         )
     params = {**defaults, **params}
     limits = {"groups": (2, MAX_GROUPS), "trees": (10, 2000), "rows_per_tree": (16, 65_536)}
+    limits["neighbours"] = (10, 200)
     for key, value in params.items():
         low, high = limits[key]
         if key == "groups" and value is None:  # chosen from the data before the fit
@@ -5308,13 +5329,20 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
     if x.shape[1] == 0 or not np.any(np.ptp(x, axis=0) > 0):
         raise PipelineError("Every row has the same values in these columns, so there is nothing to find.")
     params = check_pattern(spec["model"], spec["task"], spec["params"])
-    if spec["model"] in ("gaussian_mixture", "distance") and x.shape[1] > WIDE:
+    if spec["model"] == "neighbours" and mask is None and len(x) < NEAR_ROWS:
+        raise PipelineError(
+            f"{len(x):,} rows are too few to compare each with its neighbours. At least {NEAR_ROWS:,} are needed. "
+            "Use the distance from the average row instead."
+        )
+    if spec["model"] in ("gaussian_mixture", "distance", "neighbours") and x.shape[1] > WIDE:
         raise PipelineError(
             f"These inputs become {x.shape[1]:,} columns after encoding; this method takes at most {WIDE}. "
             "Leave out columns with many labels, or use k-means or an isolation forest."
         )
     model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"])
     if spec["task"] == "clustering":
+        return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
+    if spec["share"] is None:  # only the order of the rows is asked for
         return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
     share = float(spec["share"])
     if not 0 < share < 0.5:
@@ -5346,6 +5374,8 @@ def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int
                 "whiten": whiten.tolist(),
                 "notes": [],
             }
+        if name == "neighbours":
+            return _fit_neighbours(params, rows, seed)
         k = params["groups"]
         if k is None:
             raise PipelineError("Choose the number of groups.")
@@ -5409,6 +5439,70 @@ def _fit_forest(params: dict, x: np.ndarray, seed: int) -> dict:
     return {"kind": "forest", "trees": trees, "steps": steps, "usual": float(_path_length(size)), "notes": []}
 
 
+def _fit_neighbours(params: dict, x: np.ndarray, seed: int) -> dict:
+    """The local outlier factor (LOF) against averages of small groups of rows, so that no real row is kept.
+
+    Averages of few rows are dropped: a lone odd row must not make its surroundings normal."""
+    from sklearn.cluster import MiniBatchKMeans
+
+    count = max(1, min(AVERAGES, len(x) // ROWS_PER_AVERAGE))
+    found = MiniBatchKMeans(count, random_state=seed, n_init=1, batch_size=NEAR_BLOCK).fit(x).labels_
+    rows = np.bincount(found, minlength=count)
+    sums = np.column_stack([np.bincount(found, column, minlength=count) for column in x.T])
+    kept = rows >= FEWEST_AVERAGED
+    centers, rows = sums[kept] / rows[kept, None], rows[kept]
+    if len(centers) < FEWEST_AVERAGED:
+        raise PipelineError(
+            "Too many rows are the same to compare each with its neighbours. Use the distance instead."
+        )
+    k = min(params["neighbours"], len(centers) - 1)
+    if len(centers) < 500:
+        k = min(k, max(3, len(centers) // 10))
+    away, near = _nearest(centers, centers, k + 1)
+    others = near != np.arange(len(centers))[:, None]
+    others[others.all(axis=1), -1] = False  # equal averages can push one out of its own list
+    away, near = away[others].reshape(-1, k), near[others].reshape(-1, k)
+    reach = away[:, -1]
+    return {
+        "kind": "neighbours",
+        "centers": centers.tolist(),
+        "rows": rows.tolist(),
+        "neighbours": k,
+        "reach": reach.tolist(),
+        "density": (1 / (np.maximum(away, reach[near]).mean(axis=1) + 1e-10)).tolist(),
+        "notes": [
+            f"The model keeps {len(centers):,} averages of at least {rows.min():,} rows each, and no single row. That "
+            "lowers the risk that a person is recognized, but guarantees nothing."
+        ],
+    }
+
+
+def _nearest(x: np.ndarray, centers: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+    """Distance to and number of the `k` nearest centres, nearest first.
+
+    A fast product finds the candidates, a few more than needed. Their distance is then added up column by column,
+    because the last digits of a product depend on the batch size."""
+    rough = np.sum(x * x, axis=1)[:, None] + np.sum(centers * centers, axis=1) - 2 * (x @ centers.T)
+    some = min(k + 16, len(centers))
+    near = np.sort(np.argpartition(rough, some - 1, axis=1)[:, :some], axis=1)
+    away = np.zeros(near.shape)
+    for j in range(centers.shape[1]):
+        away += (x[:, j, None] - centers[:, j][near]) ** 2
+    order = np.argsort(away, axis=1, kind="stable")[:, :k]
+    return np.sqrt(np.take_along_axis(away, order, axis=1)), np.take_along_axis(near, order, axis=1)
+
+
+def _neighbour_scores(model: dict, x: np.ndarray) -> np.ndarray:
+    """How much thinner it is around a row than around its neighbours. About 1 is usual."""
+    centers, reach, density = (np.array(model[k], dtype=np.float64) for k in ("centers", "reach", "density"))
+    scores = np.empty(len(x))
+    for i in range(0, len(x), NEAR_BLOCK):
+        away, near = _nearest(x[i : i + NEAR_BLOCK], centers, model["neighbours"])
+        spread = np.maximum(away, reach[near]).mean(axis=1) + 1e-10
+        scores[i : i + NEAR_BLOCK] = density[near].mean(axis=1) * spread
+    return scores
+
+
 def predict_patterns(model: dict, x: np.ndarray) -> np.ndarray:
     """For groups: a table with one number per group, the highest where the row belongs. That is the
     probability of the group, or minus the distance to its centre. For unusual rows: a score, higher is
@@ -5421,6 +5515,8 @@ def _predict_block(model: dict, x: np.ndarray) -> np.ndarray:
     if model["kind"] == "forest":
         return _forest_scores(model, x)
     x = x.astype(np.float64)
+    if model["kind"] == "neighbours":
+        return _neighbour_scores(model, x)
     if model["kind"] == "distance":
         return np.sqrt(_squares(x, model["center"], model["whiten"]))
     if model["kind"] == "centers":
@@ -5476,15 +5572,18 @@ def group_numbers(values: np.ndarray) -> np.ndarray:
 
 
 def _pattern_columns(values: np.ndarray, spec: dict, output: str) -> list[pl.Series]:
-    """`label`: the group, or yes/no. `probability`: the number behind it. `both`: the two together."""
+    """`label`: the group with its name if it has one, or yes/no. `probability`: the number behind it."""
     name, measure = spec["target"], PATTERNS[spec["model"]]["measure"]
     if spec["task"] == "clustering":
         answer, number = group_numbers(values), np.abs(values.max(axis=1))
     else:
         answer, number = values >= spec["threshold"], values
         measure = f"{name}_{measure}"
-    found = {"label": pl.Series(name, answer), "probability": pl.Series(measure, number)}
-    return list(found.values()) if output == "both" else [found[output]]
+    label, behind = [pl.Series(name, answer)], [pl.Series(measure, number)]
+    if names := spec.get("group_names"):
+        known = np.array([names.get(str(g + 1)) or f"Group {g + 1}" for g in range(values.shape[1])])
+        label.append(pl.Series(f"{name}_name", known[answer - 1], dtype=pl.String))
+    return {"label": label, "probability": behind, "both": label + behind}[output]
 
 
 def group_scores(x: np.ndarray, groups: np.ndarray) -> dict[str, float]:
@@ -5502,29 +5601,53 @@ def group_scores(x: np.ndarray, groups: np.ndarray) -> dict[str, float]:
     }
 
 
-def check_patterns(df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, repeats: int = 5) -> list[dict]:
+def _came_back(first: np.ndarray, second: np.ndarray, before: int, after: int) -> list[float | None]:
+    """For each group of `first`, the best overlap with any group of `second`."""
+    pairs = np.bincount((first - 1) * after + second - 1, minlength=before * after).reshape(before, after)
+    own = pairs.sum(axis=1)
+    best = (pairs / np.maximum(own[:, None] + pairs.sum(axis=0) - pairs, 1)).max(axis=1)
+    return [float(b) if rows else None for b, rows in zip(best, own, strict=True)]
+
+
+def rounds_for(task: str, rows: int) -> int:
+    """How often an answer is learned again. One group needs more rounds than all of them together."""
+    return 20 if task == "clustering" and rows <= SMALL else 5
+
+
+def check_patterns(
+    df: pl.DataFrame, spec: dict, fitted: dict, on_round=None, returned: list[list] | None = None
+) -> list[dict]:
     """How much the answer depends on which rows were seen: learn again from random halves of the rows.
 
     `stability` compares both answers for the same rows. For groups it is the adjusted Rand index: 1 is the
     same grouping, 0 is chance. For unusual rows it is the rows that both flag, out of all that either flags.
     `group_scores` says how clear the groups are.
+
+    `returned` collects, for each round, how much of every group came back: the rows in both the group and the
+    new group most like it, out of all rows in either (Jaccard). None where no row of the group was looked at.
     """
     from sklearn.metrics import adjusted_rand_score
 
     groups, seed, n = spec["task"] == "clustering", spec["seed"], df.height
-    sample = df[some_rows(n, CHECK_ROWS if groups else CHECK_ROWS_ANOMALY, seed)]
-    x, _ = apply_prep(sample, fitted["prep"])
-    usual = predict_patterns(fitted["model"], x)
-    rounds = []
+    looked = some_rows(n, CHECK_ROWS_ANOMALY, seed)
+    few = some_rows(n, CHECK_ROWS, seed) if groups else looked
+    looked = np.union1d(looked, few)  # a small group would hardly be seen among the few
+    few, sample = np.searchsorted(looked, few), df[looked]
+    usual, _ = predict_pipeline(fitted, sample)
+    x = apply_prep(sample[few], fitted["prep"])[0] if groups else None
+    rounds, repeats = [], rounds_for(spec["task"], n)
     for number in range(repeats):
         rng = np.random.default_rng([seed, number])
         half = np.zeros(n, dtype=bool)
         half[rng.choice(n, min(n // 2, FIT_ROWS), replace=False)] = True
-        again, _ = predict_pipeline(fit_patterns(df, {**spec, "seed": seed + number + 1}, half), sample)
+        other = fit_patterns(df, {**spec, "seed": seed + number + 1, "share": None}, half)
+        again, _ = predict_pipeline(other, sample)
         if groups:
             first, second = group_numbers(usual), group_numbers(again)
-            scores = {"stability": float(adjusted_rand_score(first, second))}
-            scores |= group_scores(x, second)
+            if returned is not None:
+                returned.append(_came_back(first, second, usual.shape[1], again.shape[1]))
+            scores = {"stability": float(adjusted_rand_score(first[few], second[few]))}
+            scores |= group_scores(x, second[few])
         else:
             count = max(1, round(len(usual) * spec["share"]))
             first, second = (set(np.argsort(-v, kind="stable")[:count].tolist()) for v in (usual, again))

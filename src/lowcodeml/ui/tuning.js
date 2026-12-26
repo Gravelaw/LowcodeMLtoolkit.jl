@@ -74,10 +74,9 @@ export function searchResult(run, keep, { label, setting }) {
 
   const top = [];
   for (const t of done) top.push({ x: t.trial, y: !top.length || cost(t) < cost(top.at(-1).of) ? t.mean : top.at(-1).y, of: !top.length || cost(t) < cost(top.at(-1).of) ? t : top.at(-1).of });
-  for (const p of top) p.tip = `after trial ${p.x}: ${num(p.y)}`;
   if (done.length > 2) {
-    const title = "How the search went", series = [{ name: "Best so far", tone: "--c2", points: top }, { name: "A trial", tone: "--c1", loose: true, points: done.map((t) => ({ x: t.trial, y: t.mean, tip: tipOf(t) })) }];
-    parts.push([title, chart({ title, keep: keep(title, tuning.said), legend: legendOf(series.map((one) => [one.name, one.tone])), svg: lines(title, series, { x: "Trial", y: name }),
+    const title = "How the search went", series = [{ name: "Best so far", tone: "--c2", points: top }, { name: "A trial", tone: "--c1", loose: true, points: done.map((t) => ({ x: t.trial, y: t.mean, said: tipOf(t).split("\n").slice(1).join("\n").replace(`${name} `, "") })) }];
+    parts.push([title, chart({ title, keep: keep(title, tuning.said), legend: legendOf(series.map((one) => [one.name, one.tone])), svg: lines(title, series, { x: "Trial", y: name, head: (i) => `Trial ${i}${several ? `, ${label(done.find((t) => t.trial === i).model)}` : ""}` }),
       data: { columns: [{ key: "trial", label: "Trial", num: true }, several && { key: "model", label: "Model" }, { key: "mean", label: name, num: true }, { key: "sd", label: "±", num: true }].filter(Boolean), rows: done.map((t) => ({ trial: t.trial, model: t.model && label(t.model), mean: t.mean, sd: t.sd })) },
       note: `${better} is better. When the line has long been flat, more trials would hardly help.` })]);
   }

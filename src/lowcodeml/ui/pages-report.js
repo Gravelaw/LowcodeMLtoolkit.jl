@@ -23,7 +23,8 @@ function saved(box, key, before, keep) {
   box.addEventListener("focusout", () => {
     const now = box.value;
     if (!typed.has(name)) return;
-    saving = keep(now).then(() => {
+    // One after the other: an earlier save that is slow would otherwise undo a later one.
+    saving = saving.then(() => keep(now)).then(() => {
       before = now;
       if (typed.get(name) === now) typed.delete(name);
       toast("Saved.");
@@ -44,6 +45,7 @@ function sourceOf(f) {
 const careful = (f) => f.notes?.length > 0 && `Read with care: ${f.notes.join(" ").replaceAll(" 'Clean this table' can repair it.", "")}`;
 
 export async function reportPage(app) {
+  await saving; // words from the visit before, or the page would show the ones they replace
   const home = app.home(), [findings, words] = await Promise.all([get(`${home}/findings`), get(`${home}/report`)]);
   if (!findings.length) return { title: "Report", body: empty("Your report is empty", h("p", null, "Press “Add to report” on a chart or a test in ", h("a", { href: app.address("explore") }, "Explore"), " to keep it here.")) };
   const title = input(), summary = h("textarea", { rows: 5 }), keep = () => put(`${home}/report`, { title: title.value, summary: summary.value });

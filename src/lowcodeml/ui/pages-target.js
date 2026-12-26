@@ -42,6 +42,27 @@ export const vouched = (goal, columns, change) => (columns.length ? h("p", null,
 /** The columns of a table of which somebody said that they are known before `goal`. */
 const knownFor = (app, name, goal) => (app.view.known_before[name]?.target === goal ? app.view.known_before[name].columns : []);
 
+/** What setting test rows aside does to blanks that were filled from rows a model may not know, or nothing. */
+export function fillsNote(name, info, ahead = false) {
+  const steps = info.fills_ahead, columns = [...new Set(steps.flatMap((s) => s.columns))], goal = targetOf(info), apart = [...new Set(steps.flatMap((s) => s.within ?? []))];
+  if (!steps.length) return null;
+  const inputs = columns.filter((c) => info.roles[c] !== "target" && info.roles[c] !== "event");
+  return notice("warn", [`Blanks in ${brief(columns)} are filled ${ahead ? "from later rows, which a forecast cannot know" : "from all rows, so also from the test rows, and scores would look too good"}. “Set aside” undoes this fill in ${name}.`,
+    ahead ? "Those values are blank again." : inputs.length > 0 && `Models then fill ${inputs.length === columns.length ? "these blanks" : brief(inputs)} with the same kind of value, learned from their training rows only${apart.length ? `, for all rows together and not for each ${brief(apart)}` : ""}.`,
+    columns.includes(goal) && `Rows without ${goal} are not used.`].filter(Boolean).join(" "));
+}
+/** For a table that was made after such a fill, where it cannot be undone: say so, and lead to the table before it. */
+function guessedNote(app, name, close) {
+  const { tables } = app.view, columns = Object.keys(tables[name].guessed).filter((c) => tables[name].roles[c] !== "ignore");
+  if (!columns.length) return "";
+  let from = tables[name].source.copied?.table;
+  while (tables[from] && Object.keys(tables[from].guessed).length) from = tables[from].source.copied?.table;
+  return notice("warn", `Blanks in ${brief(columns)} were filled from all rows before ${name} was made, so also from its test rows. Scores can look too good.`, tables[from] && button(`Use ${from} instead`, () => {
+    close();
+    app.go("data", { table: from, choose: "target" });
+  }));
+}
+
 /** `at`: "target", "inputs" or "rows", the step to begin with. */
 export function targetDialog(app, name, at = "target") {
   const ahead = app.view.task === "forecasting", survival = app.view.task === "survival", box = h("div", { class: "form" });
@@ -140,7 +161,7 @@ export function targetDialog(app, name, at = "target") {
       scarce.textContent = few ? `${few} You can later say how many rows you can handle.` : "";
     };
     const picker = picking(survival ? "Column with the time" : "Column to predict", columns, before ? [before] : [], about, show, { one: true });
-    body.replaceChildren(h("p", null, survival ? "Which column says how long each row was watched, until it happened or until nobody looked any more? And which one says if it had happened?" : ahead ? "Which number do you want to know in advance?" : "Which column holds the answer you want to know in advance, for rows where you do not have it yet?"),
+    body.replaceChildren(guessedNote(app, name, close), h("p", null, survival ? "Which column says how long each row was watched, until it happened or until nobody looked any more? And which one says if it had happened?" : ahead ? "Which number do you want to know in advance?" : "Which column holds the answer you want to know in advance, for rows where you do not have it yet?"),
       stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", picker.node,
       h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), scarce, outdates());
     show();

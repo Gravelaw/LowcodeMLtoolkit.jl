@@ -305,6 +305,8 @@ def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # n
     page.reload()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     page.get_by_role("link", name="0001", exact=True).click()
+    # The Model page showed this run already. A part opened before the new page is there would be shut by it.
+    expect(page.get_by_role("heading", name="Model", level=1)).to_be_focused()
     net = page.locator("[data-run]")
     expect(net.get_by_text("the steps are too large")).to_be_visible()
     page.get_by_text("Step size and gradient", exact=True).click()

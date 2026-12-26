@@ -20,6 +20,7 @@ from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
 from .training import (
+    GROUP_NAMES,
     _beats,
     get_run,
     get_split,
@@ -52,7 +53,8 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        for file in ("model.json", "portable.py", "portable_forecast.py", "portable_network.py", "steps.py"):
+        engines = ("portable.py", "portable_forecast.py", "portable_network.py")
+        for file in ("model.json", *engines, "steps.py", GROUP_NAMES):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)
@@ -94,6 +96,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "label": run["label"],
             "task": run["task"],
             "inputs": scorer.spec["inputs"],
+            "made_by": _made_by(store, run["snapshot"], scorer.spec["inputs"]),
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
@@ -127,6 +130,12 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     version = int(store.last_folder)
     store.audit("model registered", model=name, version=version, run=run["id"])
     return {"version": version, **manifest}
+
+
+def _made_by(store: Store, snapshot: str, inputs: dict) -> dict[str, str]:
+    """How "Combine tables" made some of the inputs, so that new rows can be prepared in the same way."""
+    rules = tables.read_json(store.path / "data" / snapshot / "meta.json")["options"].get("rules", {})
+    return {c: rules[c] for c in inputs if c in rules}
 
 
 def _event(spec: dict) -> dict | None:
@@ -263,6 +272,7 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
             f"- Trained on `{lineage['source']['name']}` (SHA-256 `{lineage['source']['sha256'][:16]}…`), {run['rows']:,} rows",
             *facts,
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
+            *(f"  - {c}: {text}" for c, text in manifest["made_by"].items()),
             "",
             "## Known limits",
             "",
@@ -276,11 +286,18 @@ def _pattern_facts(run: dict) -> list[str]:
     found = run["result"]
     if run["task"] == "clustering":
         return [
-            f"- Group {g['group']} ({g['share']:.0%} of rows): {'; '.join(g['traits']) or 'close to the average row'}"
+            f"- {patterns.called(g)} ({g['share']:.0%} of rows"
+            + (f"; comes back {patterns.returns(g)}" if "comes_back" in g else "")
+            + f"): {'; '.join(g['traits']) or 'close to the average row'}"
+            + (f". {g['note']}" if g.get("note") else "")
             for g in found["groups"]
         ]
+    checked = (
+        [f"- Checked with known cases: {patterns.known_words(run['known'])}"] if run.get("known") else []
+    )
     return [
         f"- Flags a score from {found['threshold']:.4g}: {found['flagged']:,} of the training rows",
+        *checked,
         f"- Relies most on: {', '.join(c['column'] for c in found['columns'][:5])}",
     ]
 
@@ -571,11 +588,13 @@ def _pattern_gates(store: Store, name: str, version: int, manifest: dict, check)
     """Without a target there is no score on test rows. What counts is whether the answer holds up."""
     run, scores = get_run(store, manifest["run"]), manifest["validation"]
     needed = patterns.STABLE[run["task"]]
-    check(
-        "stable",
-        scores["stability"] >= needed,
-        f"Learned again from half of the rows: stability {scores['stability']:.2f}, at least {needed} is needed.",
-    )
+    said = f"Learned again from half of the rows: stability {scores['stability']:.2f}, at least {needed} is needed."
+    groups = run["result"]["groups"] if run["task"] == "clustering" else []
+    weak = [g for g in groups if (g.get("comes_back") or 1) < needed]  # older runs do not know it
+    if weak:
+        names = [f"group {g['group']} by {g['comes_back']:.0%}" for g in weak]
+        said += f" Each group must come back by at least {needed:.0%}: {patterns.listed(names)}."
+    check("stable", scores["stability"] >= needed and not weak, said)
     if run["task"] == "clustering":
         mixed = run["result"]["shuffled_silhouette"]
         detail = f"silhouette {scores['silhouette']:.2f}, shuffled {mixed:.2f}"

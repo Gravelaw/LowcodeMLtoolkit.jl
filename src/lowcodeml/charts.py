@@ -9,15 +9,18 @@ import math
 
 import numpy as np
 import polars as pl
+import scipy
 
 from . import data as tables
-from .explore import AGGREGATES, _fitting, _key, doubts, filtered, period_name
+from .cluster import _tree
+from .explore import AGGREGATES, PARTS, _fitting, _key, doubts, filtered, has_order, period_name, with_parts
 from .portable import ROW, PipelineError
 from .project import Store
 from .stats import show, words
 
 SERIES = 3  # as many as there are colours that are easy to tell apart
 FEW_BARS, MANY_BARS = 5, 100
+CELLS = 40  # of a heatmap, along each side
 FIELDS = 50  # of a density grid, along each side
 HEXAGONS = (
     40,
@@ -175,6 +178,7 @@ def histogram(
     at a part of the axis with finer classes.
     """
     lf, scope = filtered(store, table, where)
+    lf = with_parts(lf, [by])
     schema = lf.collect_schema()
     _number(schema, column)
     if bars is not None and not (isinstance(bars, int) and 1 <= bars <= MANY_BARS):
@@ -261,6 +265,7 @@ def boxes(
     left on either side, and no lines. Their number is log2(n) - 3, so the last one still rests on several rows.
     """
     lf, scope = filtered(store, table, where)
+    lf = with_parts(lf, [by])
     schema = lf.collect_schema()
     _number(schema, column)
     if by == column:
@@ -330,7 +335,7 @@ def _boxes(rows: pl.LazyFrame, steps: bool = False) -> tuple[list[dict], int, pl
     )
     ranked = groups.sort(["n", "label"], descending=[True, False], nulls_last=True)
     shown, others = ranked.head(MOST_GROUPS), ranked[MOST_GROUPS:]
-    number = shown.schema["label"].is_numeric() or shown.schema["label"] == pl.Boolean
+    number = has_order(shown.schema["label"]) or shown.schema["label"] == pl.Boolean
     shown = shown.sort("label" if number else "median", descending=not number, nulls_last=True)
     reach = 1.5 * (pl.col("q3") - pl.col("q1"))
     room = max(50, min(DOTS, ALL_DOTS // max(shown.height, 1)))
@@ -465,6 +470,7 @@ def grouped_bars(
             "Put the bars beside each other, or choose the number of rows or the total."
         )
     lf, scope = filtered(store, table, where)
+    lf = with_parts(lf, [by, split])
     schema = lf.collect_schema()
     _label(schema, by), _label(schema, split)
     if by == split:
@@ -498,7 +504,7 @@ def grouped_bars(
     lines = df.group_by("a").agg(rows=pl.col("rows").sum())
     ranked = lines.sort(["rows", "a"], descending=[True, False], nulls_last=True)
     shown, rest = ranked.head(MOST_GROUPS), ranked[MOST_GROUPS:]
-    if schema[by].is_numeric():
+    if has_order(schema[by]):
         shown = shown.sort("a", nulls_last=True)
     whole = form != "beside" and bool(others)
     amount = (
@@ -586,6 +592,79 @@ def _bars_sentence(by: str, split: str, groups: list[dict], series: list[str], f
     return f"The largest bar is {by} = {most[1]} with {split} = {most[2]}: {show(most[0])}."
 
 
+def _alike(sides: list, values: list[list], keeps: list[bool]) -> tuple[list, list[list], list[list]]:
+    """Lines and columns of a crossing with like ones side by side, except along a side that has an order.
+
+    Two groups are alike when their rows are shared out alike, whatever their size."""
+    grid, trees = np.array(values, dtype=float), [[], []]
+    for axis in (0, 1):
+        lines = grid if axis == 0 else grid.T
+        if keeps[axis] or min(lines.shape) < 3:
+            continue
+        size = np.abs(lines).sum(axis=1, keepdims=True)
+        order, trees[axis] = _tree(scipy.spatial.distance.pdist(lines / np.where(size == 0, 1, size)))
+        sides[axis] = sides[axis].gather(order)
+        grid = np.take(grid, order, axis=axis)
+    return sides, grid.tolist(), trees
+
+
+def crossing(
+    store: Store,
+    table: str,
+    by: str,
+    split: str,
+    *,
+    how: str = "rows",
+    value: str | None = None,
+    where: str | None = None,
+) -> dict:
+    """One figure for each pair of two labels as a table of cells: the 40 largest values of each label."""
+    r = grouped_bars(store, table, by, split, how=how, value=value, where=where)
+    lf, scope = filtered(store, table, where)
+    lf = with_parts(lf, [by, split])
+    column = {"rows": pl.len(), **({how: AGGREGATES[how](pl.col(value))} if how != "rows" else {})}
+    df = (
+        lf.group_by(a=pl.col(by), b=pl.col(split))
+        .agg(**{f"figure_{k}": e for k, e in column.items()})
+        .collect()
+    )
+    figure = f"figure_{how}"
+    sides, notes, keeps = [], [], []
+    for key, name in (("a", by), ("b", split)):
+        sizes = df.group_by(key).agg(n=pl.col("figure_rows").sum()).sort(["n", key], descending=[True, False])
+        shown = sizes.head(CELLS)
+        own = has_order(shown.schema[key])  # months, hours and ages stay in their order
+        shown = shown.sort(key, nulls_last=True) if own else shown
+        keeps.append(own)
+        sides.append(shown[key])
+        if sizes.height > CELLS:
+            notes.append(
+                f"Drawn are the {CELLS} largest of {sizes.height:,} values of {name}. The table has them all."
+            )
+    found = {(a, b): v for a, b, v in df.select("a", "b", figure).iter_rows()}
+    values = [[found.get((a, b), 0 if how in ("rows", "sum") else None) for b in sides[1]] for a in sides[0]]
+    trees: list[list] = [[], []]
+    if all(v is not None for row in values for v in row):
+        sides, values, trees = _alike(sides, values, keeps)
+    names = [_names(side) for side in sides]
+    known = [(v, i, j) for i, row in enumerate(values) for j, v in enumerate(row) if v is not None]
+    sentence = "No pair has a value."
+    if known:
+        v, i, j = max(known, key=lambda cell: cell[0])
+        sentence = f"The highest value is {show(v)}, for {by} = {names[0][i]} and {split} = {names[1][j]}."
+    drawn = {k: r[k] for k in ("by", "split", "measure", "how", "columns", "rows", "pairs", "doubt")}
+    return drawn | {
+        "row_names": names[0],
+        "column_names": names[1],
+        "row_tree": trees[0],
+        "column_tree": trees[1],
+        "values": values,
+        "sentence": sentence,
+        "notes": notes,
+        "scope": scope,
+    }
+
+
 def averages(
     store: Store,
     table: str,
@@ -604,6 +683,7 @@ def averages(
     if shows not in ("range", "spread"):
         raise PipelineError("shows must be range or spread.")
     lf, scope = filtered(store, table, where)
+    lf = with_parts(lf, [by])
     schema = lf.collect_schema()
     share = schema.get(value) == pl.Boolean
     if not share:
@@ -641,7 +721,7 @@ def averages(
     else:
         ranked = found.sort(["rows", "group"], descending=[True, False], nulls_last=True)
         shown, others = ranked.head(MOST_GROUPS), ranked[MOST_GROUPS:]
-        ordered = schema[by].is_numeric() or schema[by] == pl.Boolean
+        ordered = has_order(schema[by]) or schema[by] == pl.Boolean
         shown = shown.sort("group" if ordered else "mean", descending=not ordered, nulls_last=True)
     names = [period_name(d, period) for d in shown["group"]] if dated else _names(shown["group"])
     groups = [
@@ -670,7 +750,7 @@ def averages(
     if shows == "range":
         from .stats import _repeated_check
 
-        plain = by.rpartition(":")[0] if dated else by
+        plain = by.rpartition(":")[0] if dated or by.rpartition(":")[2] in PARTS else by
         notes += [
             c["detail"]
             .replace("The test counts", "The range counts")

@@ -10,12 +10,14 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import numpy as np
 import polars as pl
 import pytest
 from conftest import people
 from playwright.sync_api import Error, expect, sync_playwright
+from test_fill import filled_study
 from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
@@ -28,6 +30,7 @@ from test_weights import drawn
 from test_whole_rows import islands
 
 import lowcodeml as lc
+from lowcodeml import dashboards
 
 
 @pytest.fixture
@@ -108,13 +111,13 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     expect(page.locator(".lead")).to_contain_text("left = no averages")
     click("Add to report")
 
-    take(page, "Question", "Summarize and chart")
-    field("Show").select_option("together")
+    take(page, "Question", "Make a chart")
+    field("Kind of chart").select_option("together")
     expect(page.get_by_role("figure", name="Columns that move together")).to_contain_text("income")
     field("Look for").select_option("strength")
     expect(page.get_by_role("figure", name="Columns that move together")).to_contain_text("city")
-    field("Show").select_option("groups")
-    field("Groups in").select_option("city")
+    field("Kind of chart").select_option("groups")
+    field("Across").select_option("city")
     expect(page.get_by_role("figure", name="Groups of city compared")).to_contain_text("Rome")
 
     go("Model")
@@ -128,7 +131,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     expect(page.get_by_role("figure", name="Rows with the same reasons")).to_be_visible()
     field("Show").select_option("dots")
     click("Show the largest errors")
-    page.get_by_label("Largest errors").get_by_role("button").first.click()
+    page.get_by_role("region", name="Largest errors").get_by_role("button").first.click()
     expect(page.locator(".lead", has_text="Chance of")).to_contain_text('Chance of "yes" for id')
     field("Column").select_option("age")
     expect(page.get_by_role("figure", name="How age changes the prediction")).to_be_visible()
@@ -295,7 +298,7 @@ def test_a_target_with_three_classes(page, workbench, tmp_path):
     page.get_by_text("Coefficients", exact=True).click()
     expect(page.get_by_role("columnheader", name="Class").last).to_be_visible()
     page.get_by_role("button", name="Show the largest errors").click()
-    errors = page.get_by_label("Largest errors")
+    errors = page.get_by_role("region", name="Largest errors")
     expect(errors).to_contain_text("Chance given to the real one")
     page.locator('label.field:has(> span:text-is("Class to explain")) > select').select_option("gold")
     errors.get_by_role("button").first.click()
@@ -561,12 +564,42 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     page.get_by_label("Group to describe").select_option("2")
     profile = page.get_by_role("figure", name="What sets group 2 apart")
     expect(profile).to_be_visible()
+    page.get_by_role("button", name="Name group 1", exact=True).click()
+    page.get_by_role("button", name=re.compile('^Use "')).click()
+    page.get_by_label("Note", exact=True).fill("Send them the catalogue.")
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("button", name="Name group 1, now")).to_be_visible()
+    expect(page.get_by_text("Send them the catalogue.")).to_be_visible()
+    page.get_by_role("button", name="Find groups").click()
+    page.get_by_role("button", name="Take these names").click(timeout=60_000)
+    expect(page.get_by_role("button", name="Name group 1, now")).to_be_visible()
+    page.get_by_label("Group to describe").select_option("2")
     profile.locator("xpath=..").get_by_role("button", name="Add to report").click()
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
 
     take(page, "Question", "Which rows are unusual?")
+    page.get_by_label("Rows you can check").fill("20")
+    page.get_by_label("Column with known cases").select_option("city")
+    page.get_by_label("The value that marks a known case").select_option("Lima")
     page.get_by_role("button", name="Find unusual rows").click()
     expect(page.get_by_role("figure", name="Spread of the scores")).to_be_visible(timeout=60_000)
+    expect(
+        page.get_by_text(re.compile("of your .* known cases are among the 12 flagged rows"))
+    ).to_be_visible()
+    # A second method, and what the two agree on.
+    page.get_by_role("combobox", name="Method").select_option("neighbours")
+    expect(page.get_by_role("spinbutton", name="Neighbours")).to_be_visible()
+    page.get_by_role("button", name="Find unusual rows").click()
+    expect(page.get_by_text("600 rows are too few to compare each with its neighbours")).to_be_visible(
+        timeout=60_000
+    )
+    page.get_by_role("combobox", name="Method").select_option("isolation_forest")
+    expect(page.get_by_role("spinbutton", name="Neighbours")).to_be_hidden()
+    page.get_by_role("button", name="Find unusual rows").click()
+    page.get_by_role("button", name="Compare side by side").click(timeout=60_000)
+    expect(page.get_by_text("flagged by both results")).to_be_visible()
+    expect(page.get_by_role("region", name="Place of each row")).to_contain_text("7")
+
     page.get_by_role("button", name="Why is id 7 unusual?").click()
     expect(page.get_by_role("figure", name="Why id 7 is unusual")).to_contain_text("spend = 900")
     page.get_by_role("link", name="Answer for new rows").click()
@@ -800,6 +833,126 @@ def test_the_width_of_the_panes_is_set_and_stays(page, workbench, csv, tmp_path)
     expect(page.get_by_role("button", name="Fold the menu")).to_be_visible()
     menu.dblclick()
     assert width("#top") == 240
+
+
+def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, tmp_path):
+    """Diagrams, charts, tables and the drawing of a network: by dragging, with the keys, and kept."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "tall", task="classification")
+    p.add(csv)
+    p.add(csv, name="other")
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    base = workbench.split("#")[0]
+    page.goto(workbench)
+    expect(page.get_by_role("link", name="tall").first).to_be_visible()
+
+    def edge(name):
+        found = page.get_by_role("separator", name=name)
+        expect(found).to_be_visible(timeout=30_000)
+        return found
+
+    def drag(name, down):
+        edge(name).scroll_into_view_if_needed()
+        box = edge(name).bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x, y + down / 2)
+        page.mouse.move(x, y + down)
+        page.mouse.up()
+
+    def height(place):
+        return round(page.locator(place).first.evaluate("(n) => n.getBoundingClientRect().height"))
+
+    # A table: lower, a little higher with a key, the same after a reload, and back with a double click.
+    rows, name = "#main .scroll", "Height of Rows of people"
+    page.goto(f"{base}#/tall/data?table=people&view=rows")
+    edge(name)
+    usual = height(rows)
+    drag(name, -200)
+    assert height(rows) == usual - 200
+    edge(name).press("ArrowDown")
+    assert height(rows) == usual - 184
+    expect(edge(name)).to_have_attribute("aria-valuenow", str(usual - 184))
+    page.reload()
+    edge(name)
+    expect(page.locator(rows)).to_have_css("height", f"{usual - 184}px")
+    expect(edge(name)).to_have_attribute("aria-valuenow", str(usual - 184))  # also without the focus
+
+    # Full screen: turning a page draws the part again and stays there.
+    page.get_by_role("button", name="Full screen").click()
+    expect(page.locator(":fullscreen")).to_have_count(1)
+    page.get_by_role("button", name="Next").click()
+    expect(page.get_by_role("heading", name="Rows 101 to 200")).to_be_visible()
+    assert page.evaluate("Boolean(document.fullscreenElement)") and height(rows) > usual - 184
+    page.get_by_role("button", name="Leave full screen").click()
+    expect(page.locator(":fullscreen")).to_have_count(0)
+    assert height(rows) == usual - 184
+    edge(name).dblclick()
+    assert height(rows) == usual
+    edge(name).press("Home")
+    assert height(rows) == 160  # its heading and three rows
+    edge(name).press("End")
+    assert height(rows) <= 2 * page.evaluate("innerHeight")
+    edge(name).press("Enter")
+    assert height(rows) == usual
+
+    # A chart is drawn anew at its height, and keeps it for another column.
+    page.goto(f"{base}#/tall/explore?table=people")
+    chart = page.locator(".lower-edge:visible").first
+    expect(chart).to_be_visible()
+
+    # First drawn at a usual width and then once more at the width it has on the page.
+    def drawn():
+        wide = "(n) => Math.abs(n.viewBox.baseVal.width - n.clientWidth)"
+        end = time.monotonic() + 20
+        while page.locator(".chart-box .plot").first.evaluate(wide) >= 16:
+            assert time.monotonic() < end
+            page.wait_for_timeout(50)
+
+    drawn()
+    before = height(".chart-box .plot")
+    drag(chart.get_attribute("aria-label"), 150)
+    assert abs(height(".chart-box .plot") - before - 150) <= 3
+    page.reload()
+    expect(chart).to_be_visible()
+    drawn()
+    assert abs(height(".chart-box .plot") - before - 150) <= 3
+
+    page.goto(f"{base}#/tall/data?view=combine")
+    page.get_by_role("checkbox", name=re.compile("^other")).check()
+    edge("Height of the diagram")
+    before = height(".sideways-board")
+    drag("Height of the diagram", 90)
+    assert height(".sideways-board") == before + 90
+
+    # The network builder: both side panes and the drawing.
+    page.goto(f"{base}#/tall/model?view=network&from=empty")
+    edge("Width of the blocks").press("ArrowRight")
+    edge("Width of the settings").press("ArrowLeft")
+    widths = "[...document.querySelectorAll('.net-list, .net-side')].map((n) => n.offsetWidth)"
+    assert page.evaluate(widths) == [212, 302]
+    edge("Height of the drawing").press("Home")
+    assert height(".net-canvas") == 260
+    page.locator(".net-tools").get_by_role("button", name="Full screen").click()
+    expect(page.locator(":fullscreen")).to_have_count(1)
+    assert height(".net-canvas") > 500
+    page.locator(".net-tools").get_by_role("button", name="Leave full screen").click()
+    expect(page.locator(":fullscreen")).to_have_count(0)
+    page.set_viewport_size({"width": 360, "height": 760})
+    for view in (
+        "data?table=people&view=rows",
+        "data?view=combine",
+        "explore",
+        "model?view=network&from=empty",
+    ):
+        page.goto(f"{base}#/tall/{view}")
+        expect(page.locator(".lower-edge:visible").first).to_be_visible(timeout=30_000)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
+    assert not problems
 
 
 def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
@@ -1663,6 +1816,123 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     assert not problems
 
 
+def test_the_menu_says_what_uses_each_table(page, workbench, csv, tmp_path):
+    """The open table on each page, what uses the others, and which was made from which."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "uses", task="classification")
+    for name in ("people", "other"):
+        p.add(csv, name=name)
+    p.save_copy("people", "people cleaned")
+    p.save_copy("people cleaned", "people cleaned twice")
+    p.save_query("SELECT a.* FROM people a JOIN other b USING (id)", "both")
+    p.roles("people cleaned", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people cleaned")
+    run = p.train("logistic")
+    p.register(run["id"], "leavers")
+    (p.store.path / "models" / "leavers" / "production.json").write_text(
+        '{"production": 1, "previous": [], "history": []}'
+    )
+    page.goto(workbench)
+    base = workbench.split("#")[0]
+    menu = page.get_by_role("navigation", name="Tables")
+    lines = menu.locator("[data-table]")
+
+    def line(name):
+        return menu.locator(f"[data-table='{name}']")
+
+    # Each table stands below the one it was made from.
+    page.goto(f"{base}#/uses/data?table=other")
+    expect(menu.locator("[aria-current=page]")).to_contain_text("other")
+    names = lines.evaluate_all("(all) => all.map((n) => n.dataset.table)")
+    assert names == ["people", "people cleaned", "people cleaned twice", "other", "both"]
+    assert menu.locator(".inside").count() == 2
+    expect(line("other").locator(".uses")).to_have_text("Explore")
+    expect(line("people").locator(".uses")).to_have_count(0)
+    expect(line("people cleaned").locator(".uses")).to_have_text("Model, test rows, live model")
+    expect(line("people cleaned twice").locator(".uses")).to_have_text("From people cleaned")
+    expect(line("both").locator(".uses")).to_have_text(re.compile("From (people, other|other, people)"))
+
+    # The Model page works with another table than the one that was looked at last.
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Model").click()
+    expect(menu.locator("[aria-current]")).to_have_count(1)
+    expect(menu.locator("[aria-current]")).to_contain_text("people cleaned")
+    more = line("people cleaned").get_by_role("button", name="What uses people cleaned")
+    more.press("Enter")
+    told = page.get_by_role("group", name="What uses people cleaned")
+    expect(told).to_contain_text("New models learn from it and predict left")
+    expect(told).to_contain_text("The live model leavers learned from it")
+    expect(told).to_contain_text("Used to make people cleaned twice")
+    expect(more).to_have_attribute("aria-expanded", "true")
+    page.keyboard.press("Tab")
+    expect(told.get_by_role("link").first).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(told).to_be_hidden()
+    more.click()
+    told.get_by_role("link", name="Made from people").click()
+    expect(page.get_by_role("heading", name="people", level=1)).to_be_visible()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Report").click()
+    expect(menu.locator("[aria-current]")).to_have_count(0)
+    assert not problems
+
+
+def test_the_menu_says_which_table_is_being_worked_on(page, workbench, csv, tmp_path):
+    """In words, for every table of a job and for one that is still to come, also in the folded menu."""
+    p = lc.create(tmp_path / "projects" / "busy", task="classification")
+    for name in ("people", "other"):
+        p.add(csv, name=name)
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    page.goto(workbench)
+    page.goto(f"{workbench.split('#')[0]}#/busy/report")
+    menu = page.get_by_role("navigation", name="Tables")
+    expect(menu.get_by_role("link", name="people")).to_be_visible()
+
+    def go_on(*jobs):
+        page.evaluate(
+            """async (all) => {
+                const { jobs } = await import("./core.js");
+                jobs.going.clear();
+                all.forEach((job, i) => jobs.going.set(String(i), { title: job.kind, stage: "", project: "busy", running: true, cancel() {}, ...job }));
+                jobs.changed();
+            }""",
+            list(jobs),
+        )
+
+    def said():
+        return menu.locator("[data-table]").evaluate_all(
+            "(all) => all.map((n) => [n.dataset.table, n.querySelector('small').textContent])"
+        )
+
+    before = said()
+    go_on(
+        {"kind": "train", "params": {}, "share": 0.4},
+        {"kind": "import", "params": {"name": "new"}, "running": False},
+    )
+    assert said() == [["people", "Training"], before[1], ["new", "Waiting"]]
+    assert menu.locator(".busy .done-share").first.evaluate("(n) => n.style.width") == "40%"
+    go_on(
+        {
+            "kind": "save_combine",
+            "params": {"base": "people", "links": [{"tables": ["other"]}], "name": "all"},
+        }
+    )
+    assert said() == [["people", "Combining"], ["other", "Combining"], ["all", "Combining"]]
+    go_on({"kind": "query", "params": {"sql": 'SELECT people FROM "other"'}})
+    assert said() == [before[0], ["other", "Querying"]]
+    go_on({"kind": "train", "params": {}, "project": "elsewhere"})
+    assert said() == before
+
+    page.keyboard.press("Control+b")
+    go_on({"kind": "suggest_cleaning", "params": {"table": "other"}, "share": None})
+    page.get_by_role("button", name="Tables, working on other").click()
+    expect(page.locator("#tables")).to_contain_text("other Checking")
+    go_on()
+    expect(page.get_by_role("button", name="Tables", exact=True)).to_be_visible()
+    expect(page.locator("#tables")).not_to_contain_text("Checking")
+
+
 def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv):
     """The font comes from the app itself, the colours stay as chosen, and no page is wider than the screen."""
     problems = []
@@ -1755,16 +2025,16 @@ def test_the_button_of_the_left_panel_is_always_in_reach(page, workbench, csv, t
     question = page.get_by_role("button", name="Question: Why did a number change?")
     question.press("Enter")
     cards = page.get_by_role("group", name="Question", exact=True).get_by_role("button")
-    expect(cards.nth(4)).to_be_focused()
+    expect(cards.nth(5)).to_be_focused()
     page.keyboard.press("ArrowUp")
-    expect(cards.nth(2)).to_be_focused()
+    expect(cards.nth(3)).to_be_focused()
     page.keyboard.press("Escape")
     expect(question).to_be_focused()
     question.press("Enter")
-    expect(cards.nth(4)).to_be_focused()
+    expect(cards.nth(5)).to_be_focused()
     page.keyboard.press("Home")
     page.keyboard.press("Enter")
-    expect(page.get_by_role("button", name="Question: Summarize and chart")).to_be_visible()
+    expect(page.get_by_role("button", name="Question: Make a chart")).to_be_visible()
 
 
 def test_panes_fold_and_stay_folded(page, workbench, csv, tmp_path):
@@ -2254,6 +2524,26 @@ def test_the_words_for_the_report_stay_after_a_visit_to_another_page(page, workb
     page.goto(f"{home}/report")
     expect(page.get_by_label("Summary")).to_have_value("What matters most")
 
+    # Leaving the box saves the words. A page opened meanwhile must not show the ones that were read just before.
+    page.evaluate("""() => {
+        const real = window.fetch, wait = (ms) => new Promise((done) => setTimeout(done, ms));
+        let read;
+        const once = new Promise((done) => (read = done));
+        window.fetch = async (address, options) => {
+            if (!String(address).endsWith("words/report")) return real(address, options);
+            if (options?.method === "PUT") return Promise.race([once, wait(1500)]).then(() => real(address, options));
+            const answer = await real(address, options);
+            read();
+            await wait(500);
+            return answer;
+        };
+    }""")
+    page.get_by_label("Summary").fill("Something else")
+    page.goto(f"{home}/data?table=t")
+    expect(page.get_by_label("a is used as", exact=True)).to_be_visible()
+    page.goto(f"{home}/report")
+    expect(page.get_by_label("Summary")).to_have_value("Something else")
+
 
 FOCUS = "document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent"
 
@@ -2726,7 +3016,7 @@ def test_explore_draws_time_whole_and_marks_an_older_answer(page, workbench, tmp
     page.goto(home)
     answer = page.locator(".says").first
     expect(answer.get_by_role("heading", name="Number of rows")).to_be_visible()  # never a total by itself
-    page.locator(".panel").get_by_label("And each").select_option("channel")
+    page.locator(".panel").get_by_label("Colour").select_option("channel")
     expect(answer.locator("figure .legend").first).to_contain_text("phone")
     expect(answer).to_contain_text("The last month is not complete")
 
@@ -2770,16 +3060,14 @@ def test_everyday_charts_on_explore(page, workbench, tmp_path):
         label.locator("select").select_option(value)
 
     # Both columns are named, and all five age groups are there although only three get a colour.
-    take_field("For each", "study")
-    take_field("And each", "agegroup")
+    take_field("Across", "study")
+    take_field("Colour", "agegroup")
     expect(says.get_by_role("heading", name="Number of rows by agegroup and study")).to_be_visible()
     expect(says.locator(".legend")).to_contain_text("study = 1")
     assert page.evaluate("document.querySelector('.says svg.plot').plot.made.targets.length") == 10
-    take_field("For each", "arm")
-    expect(says.locator("svg.plot").first).to_contain_text("arm placebo, agegroup")
 
-    take_field("Show", "spread")
-    take_field("Number", "pressure")
+    take_field("Colour", "")
+    take_field("Across", "pressure")
     expect(lead).to_contain_text("Half of the values lie between")
     bars = "document.querySelector('.says svg.plot').plot.made.targets.map((t) => t.tip)"
     wide = page.evaluate(bars)
@@ -2788,13 +3076,13 @@ def test_everyday_charts_on_explore(page, workbench, tmp_path):
     says.get_by_role("button", name="Zoom in").click()
     expect(says.locator(".state")).to_contain_text("In this part each bar is")
     assert not set(page.evaluate(bars)) & set(wide)
-    take_field("Split by", "arm")
+    take_field("Colour", "arm")
     expect(says.locator(".legend")).to_contain_text("arm = high")
     expect(says).to_contain_text("other value of arm (usual)")
 
-    take_field("Show", "boxes")
-    take_field("Number", "pressure")
-    take_field("For each", "arm")
+    take_field("Colour", "")
+    take_field("Across", "arm")
+    take_field("Up", "pressure")
     expect(lead).to_contain_text("lowest for arm = high")
     says.get_by_role("link", name="Test whether they differ").click()
     page.get_by_role("button", name="Test", exact=True).click()
@@ -2802,17 +3090,17 @@ def test_everyday_charts_on_explore(page, workbench, tmp_path):
     expect(page.get_by_role("heading", name="Average pressure by arm")).to_be_visible()
 
     page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t")
-    take_field("Show", "bars")
-    take_field("Split by", "arm")
-    take_field("For each", "arm")  # the two lists never name the same column
-    expect(says.locator(".chart-box")).to_be_visible()
-    take_field("Split by", "study")
-    take_field("Bars", "share")
+    take_field("Up", "")
+    take_field("Colour", "study")
+    take_field("Kind of chart", "share")
     expect(lead).to_contain_text("The share of study = 1 is highest for arm =")
     says.get_by_role("button", name="Add to report").click()
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
 
-    take_field("Show", "grid")
+    take_field("Colour", "")
+    take_field("Across", "weight")
+    take_field("Up", "pressure")
+    take_field("Kind of chart", "density")
     expect(lead).to_contain_text("Half of the rows lie in")
     says.get_by_role("application").focus()
     page.keyboard.press("ArrowRight")
@@ -2847,6 +3135,20 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     add("Report (2)")
 
     page.goto(f"{home}/report")
+    # The title is saved on the way to the summary. That save is slow, and must not undo the next one.
+    page.evaluate(
+        """() => {
+            const send = fetch;
+            let slow = true;
+            window.fetch = async (to, how) => {
+                if (slow && how?.method === "PUT" && String(to).endsWith("/report")) {
+                    slow = false;
+                    await new Promise((done) => setTimeout(done, 400));
+                }
+                return send(to, how);
+            };
+        }"""
+    )
     page.get_by_label("Title").fill("Arms compared")
     page.get_by_label("Summary").fill("No arm stands out")
     comment = page.get_by_label("Your comment").first
@@ -2890,7 +3192,8 @@ def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, w
     page.goto(workbench)
     home = f"{page.url.split('#')[0]}#/years"
     page.goto(f"{home}/explore?table=t")
-    page.locator(".panel select").nth(1).select_option("mean")
+    page.locator('label.field:has(> span:text-is("Up")) > select').select_option("score")
+    page.locator('label.field:has(> span:text-is("Summary")) > select').select_option("mean")
     expect(page.locator(".says .notice")).to_contain_text("score is 999 in 8 rows")
     page.locator(".chart-box").get_by_role("button", name="Add to report").click()
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
@@ -3092,7 +3395,7 @@ def test_a_visit_table_is_cleaned_beside_its_quality(page, workbench, tmp_path):
     assert p.frame("visits")["weight"].to_list() == [60 + i // 4 for i in rows]
     state.get_by_role("button", name="Undo the last fix").click()
     expect(state).to_contain_text("Undone.")
-    expect(line).to_contain_text("25.0%")
+    expect(line).to_contain_text("25.0%", timeout=60_000)  # measured again in a process of its own
 
     # In a project that only explores, an average can go into the table itself.
     click("← All fixes")
@@ -3339,6 +3642,53 @@ def test_weights_of_the_rows_from_the_dialog_to_the_run(page, workbench, tmp_pat
     assert not problems, problems
 
 
+def test_from_a_filled_table_to_a_model(page, workbench, tmp_path):
+    """A project that explored, with blanks filled from all rows, can go on to predict."""
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = filled_study(tmp_path)
+    p.save_copy("people", "cleaned")
+    shutil.move(tmp_path / "study", tmp_path / "projects" / "study")
+    page.goto(workbench)
+    page.get_by_role("link", name="study", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("button", name="An outcome or a category").click()
+    expect(page.get_by_role("heading", name="Which table holds the answer?")).to_be_visible()
+    expect(page.locator("#main .acts a").first).to_be_focused()
+    expect(page.get_by_text("cleaned: blanks were filled from all rows")).to_be_visible()
+
+    # The copy cannot undo the fill, so its dialog leads to the table before it.
+    page.locator("#main").get_by_role("link", name="cleaned").click()
+    box = page.get_by_role("dialog")
+    expect(box.get_by_text("Blanks in age and arm were filled from all rows")).to_be_visible()
+    box.get_by_role("button", name="Use people instead").click()
+    box = page.get_by_role("dialog", name="Choose what to predict from people")
+    expect(box.get_by_text("were filled from all rows")).to_have_count(0)
+    box.get_by_role("radio", name="ill").check()
+    box.get_by_role("button", name="Next").click()
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_text("“Set aside” undoes this fill in people")).to_be_visible()
+    box.get_by_role("button", name="Set aside").click()
+    expect(page.get_by_text("test rows, locked").first).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+
+
+def test_a_refused_purpose_is_explained_beside_the_buttons(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "trial")
+    patients().write_csv(tmp_path / "patients.csv")
+    p.add(tmp_path / "patients.csv")
+    p.roles("patients", days="target", progressed="event")
+    p.steps("patients", [{"op": "derive", "name": "copy", "formula": "progressed"}])
+    page.goto(workbench)
+    page.get_by_role("link", name="trial", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("button", name="How long until something happens").click()
+    expect(
+        page.locator("#main").get_by_role("alert").get_by_text("uses the target 'progressed'")
+    ).to_be_visible()
+
+
 def test_compare_several_groups_by_rank(page, workbench, tmp_path):
     rng = np.random.default_rng(3)
     arm = np.repeat(["low", "high", "placebo"], 9)
@@ -3371,6 +3721,43 @@ def test_compare_several_groups_by_rank(page, workbench, tmp_path):
     expect(page.locator(".notice", has_text="Shuffled groups give a fairer")).to_have_count(0)
     choice("Measured on").select_option("arm")
     expect(shuffle).to_be_hidden()
+
+
+def test_the_first_table_of_a_study(page, workbench, tmp_path):
+    rows = [
+        {"patient": f"p{i}", "week": w, "arm": "ab"[i % 2], "score": float(i % 9 + w * (i % 2))}
+        for i in range(40)
+        for w in (0, 4)
+    ]
+    pl.DataFrame(rows).write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "projects" / "study")
+    p.add(tmp_path / "t.parquet")
+    p.roles("t", patient="group")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/study/explore?table=t&q=glance&b=arm")
+    press = page.get_by_role("button", name="Describe", exact=True)
+    press.click()
+    lead = page.locator(".lead").first
+    expect(lead).to_contain_text("40 different values of patient: 20 in 'a', 20 in 'b'")
+    expect(page.locator(".notice")).to_contain_text("Choose which row should count")
+    expect(page.get_by_role("rowheader", name="score, median (quartiles)")).to_be_visible()
+
+    page.get_by_label("Rows with the same patient").select_option("visit")
+    page.get_by_label("Column of the visits").select_option("week")
+    page.get_by_label("Visit", exact=True).fill("4")
+    page.locator(".panel").first.get_by_text("Options", exact=True).click()
+    page.get_by_label("P-values").check()
+    press.click()
+    expect(lead).to_contain_text("They differ most in score")
+    expect(page.get_by_role("columnheader", name="p", exact=True)).to_be_visible()
+    expect(page.get_by_text("test run in this project")).to_be_visible()
+    with page.expect_download() as got:
+        page.get_by_role("button", name="Download").first.click()
+    assert "arm = a (20)" in got.value.path().read_text(encoding="utf-8")
+    page.get_by_role("button", name="Add to report").first.click()
+    page.goto(f"{page.url.split('#')[0]}#/study/report")
+    page.get_by_text("Numbers", exact=True).click()
+    expect(page.get_by_role("cell", name="score, median (quartiles)")).to_be_visible()
 
 
 def test_two_quick_clicks_do_not_leave_the_page_pale(page, workbench, tmp_path):
@@ -3409,26 +3796,200 @@ def test_averages_many_steps_hexagons_and_swap_on_explore(page, workbench, tmp_p
         named = page.locator("span", has_text=re.compile(f"^{name}$"))
         return panel.locator("label").filter(has=named).locator("select")
 
-    choice("Show").select_option("averages")
-    choice("Average of").select_option("pressure")
-    choice("For each").select_option("arm")
+    choice("Across").select_option("arm")
+    choice("Up").select_option("pressure")
+    expect(says).to_contain_text("Rings are values beyond that")
+    choice("Kind of chart").select_option("steps")
+    expect(says).to_contain_text("Rings are values beyond the last box")
+    choice("Kind of chart").select_option("averages")
     expect(says.get_by_role("heading", name="Average pressure by arm")).to_be_visible()
     expect(says).to_contain_text("how sure each average is")
     choice("Lines show").select_option("spread")
     expect(says).to_contain_text("one standard deviation to each side")
-    choice("For each").select_option("day:month")
+    choice("Across").select_option("day")
     expect(says.get_by_role("heading", name="Average pressure over time")).to_be_visible()
-    choice("Show").select_option("boxes")
-    expect(says).to_contain_text("Rings are values beyond that")
-    choice("Boxes").select_option("steps")
-    expect(says).to_contain_text("Rings are values beyond the last box")
-    choice("Show").select_option("grid")
-    panel.get_by_text("Options", exact=True).click()
-    choice("Fields").select_option("hexagons")
+    choice("Across").select_option("weight")
+    expect(says.locator(".lead")).to_contain_text("rank correlation")
+    choice("Kind of chart").select_option("hexagons")
     expect(says.locator(".lead")).to_contain_text("hexagons that hold any")
-    choice("Show").select_option("bars")
-    before = choice("For each").input_value(), choice("Split by").input_value()
+    choice("Up").select_option("")
+    choice("Across").select_option("arm")
+    choice("Colour").select_option("site")
+    expect(says.get_by_role("heading", name="Number of rows by arm and site")).to_be_visible()
     panel.get_by_role("button", name="Swap the two").click()
-    assert (choice("Split by").input_value(), choice("For each").input_value()) == before
-    expect(says.get_by_role("heading", name=f"Number of rows by {before[1]} and {before[0]}")).to_be_visible()
+    expect(says.get_by_role("heading", name="Number of rows by site and arm")).to_be_visible()
+    assert (choice("Across").input_value(), choice("Colour").input_value()) == ("site", "arm")
+    assert not problems
+
+
+def test_a_chart_is_made_found_saved_and_opened_again(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    n = 900
+    at = np.datetime64("2024-01-04T00:00:00") + rng.integers(0, 200 * 24, n).astype("timedelta64[h]")
+    table = pl.DataFrame(
+        {
+            "at": pl.Series(at.astype("datetime64[ms]")),
+            "arm": rng.choice(["placebo", "low", "high"], n),
+            "weight": rng.normal(70, 9, n).round(1),
+            "pressure": rng.normal(120, 12, n).round(1),
+        }
+    )
+    table.write_parquet(tmp_path / "t.parquet")
+    project = lc.create(tmp_path / "projects" / "maker")
+    project.add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/maker/explore?table=t")
+    says, panel = page.locator(".says").first, page.locator(".panel").first
+    lead = says.locator(".lead")
+
+    def choice(name):
+        named = page.locator("span", has_text=re.compile(f"^{name}$"))
+        return panel.locator("label").filter(has=named).locator("select")
+
+    # It opens on the rows over time. A new chart is read out, and the focus stays on the list.
+    expect(lead).to_contain_text("The number of rows is highest for")
+    choice("By").focus()
+    choice("By").select_option("weekday")
+    expect(says.get_by_role("heading", name="Number of rows by weekday of at")).to_be_visible()
+    expect(says.locator("svg.plot").first).to_contain_text(re.compile("Monday.*Tuesday.*Sunday"))
+    expect(choice("By")).to_be_focused()
+    expect(page.locator("#spoken")).to_contain_text("Number of rows by weekday of at")
+
+    # Names of other programs. The first columns that fit are filled in, and a missing kind names what to use.
+    panel.get_by_text("Find a kind of chart").click()
+    name = panel.get_by_role("searchbox", name="Name")
+    name.fill("px.strip")
+    expect(panel).to_contain_text("Not drawn yet. Until then: box plot.")
+    name.fill("hexbin")
+    panel.get_by_role("button", name="Hexagons").click()
+    expect(lead).to_contain_text("hexagons that hold any")
+    expect(choice("Kind of chart")).to_have_value("hexagons")
+
+    panel.get_by_role("button", name="Save this chart").click()
+    page.get_by_role("dialog").get_by_label("Name").fill("Where they lie")
+    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(panel.get_by_text("Saved charts (1)")).to_be_visible()
+    choice("Kind of chart").select_option("scatter")
+    expect(lead).to_contain_text("rank correlation")
+    panel.get_by_text("Saved charts (1)").click()
+    panel.get_by_role("link", name="Where they lie").click()
+    expect(lead).to_contain_text("hexagons that hold any")
+    [kept] = project.saved_charts()
+    assert kept["settings"]["kind"] == "hexagons" and "result" not in kept
+
+    # Saved under the same name it takes the place of the first one, and a deleted one can be put back.
+    choice("Kind of chart").select_option("density")
+    expect(lead).to_contain_text(re.compile("of the [0-9,]+ fields"))
+    panel.get_by_role("button", name="Save this chart").click()
+    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(page.get_by_role("dialog")).to_be_hidden()
+    assert [c["settings"]["kind"] for c in project.saved_charts()] == ["density"]
+    panel.get_by_text("Saved charts (1)").click()
+    panel.get_by_role("button", name="Delete Where they lie").click()
+    panel.get_by_role("button", name="Put it back").click()
+    expect(panel.get_by_role("link", name="Where they lie")).to_be_visible()
+    assert not problems
+
+
+def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    n = 900
+    days = pl.Series(np.datetime64("2024-01-01") + rng.integers(0, 200, n)).cast(pl.Date)
+    arm = rng.choice(["placebo", "low", "high"], n)
+    table = pl.DataFrame({"day": days, "arm": arm, "pressure": rng.normal(120, 12, n).round(1)})
+    table.write_parquet(tmp_path / "t.parquet")
+    project = lc.create(tmp_path / "projects" / "boards")
+    project.add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    home = f"{page.url.split('#')[0]}#/boards/explore"
+
+    def press(role, name, within=page, **options):
+        within.get_by_role(role, name=name, exact=True, **options).focus()
+        page.keyboard.press("Enter")
+
+    # A chart that is on the page goes to a new dashboard.
+    page.goto(f"{home}?table=t")
+    press("button", "Add to dashboard")
+    page.get_by_role("dialog").get_by_label("Name of the new dashboard").fill("Trial")
+    page.keyboard.press("Enter")
+    expect(page.locator(".toast")).to_contain_text("Added to Trial.")
+    page.goto(f"{home}?view=dashboards")
+    parts = page.locator(".dashboard > .part")
+    expect(parts).to_have_count(1)
+
+    # A chart from the builder, and one number.
+    press("button", "Add a chart")
+    page.locator('label.field:has(> span:text-is("Across")) > select').select_option("arm")
+    expect(page.locator(".says .lead").first).to_contain_text("arm")
+    press("button", "Add to this dashboard")
+    expect(parts).to_have_count(2)
+    press("button", "Add a number")
+    press("button", "Add", page.get_by_role("dialog"))
+    expect(parts).to_have_count(3)
+    june = days.dt.month().eq(6).sum()
+    expect(parts.nth(2).locator(".big")).to_have_text(str(june))
+    expect(parts.nth(2)).to_contain_text("Jul 2024 is left out")
+
+    # Enter on a mark keeps its value and filters nothing. The button beside it does.
+    rows = page.locator(".dashboard").locator("xpath=preceding-sibling::p[@role='status']")
+    expect(rows).to_have_text("900 of 900 rows")
+    parts.nth(1).locator(".stage-plot").focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("Enter")
+    only = parts.nth(1).get_by_role("button", name="Show only")
+    expect(only).to_be_visible()
+    expect(rows).to_have_text("900 of 900 rows")
+    chosen = only.inner_text().removeprefix("Show only ")
+    page.keyboard.press("Tab")
+    expect(only).to_be_focused()
+    page.keyboard.press("Enter")
+    count = int((arm == chosen).sum())
+    expect(rows).to_have_text(f"{count} of 900 rows")
+    expect(page.locator("#spoken")).to_contain_text(f"{count} of 900 rows")
+    expect(parts.nth(0)).to_contain_text(f"{count} of 900 rows")
+
+    # The filter is saved, and Clear shows all rows again.
+    page.reload()
+    expect(rows).to_have_text(f"{count} of 900 rows")
+    press("button", "Clear")
+    expect(rows).to_have_text("900 of 900 rows")
+
+    # The order, taking a chart away and bringing it back.
+    first = parts.nth(0).locator("h2")
+    was = first.inner_text()
+    menu = parts.nth(0).locator(".tile-menu > button")
+    menu.focus()
+    page.keyboard.press("Enter")
+    press("button", "Down", page.locator(".menu:popover-open"))
+    expect(parts.nth(1).locator("h2")).to_have_text(was)
+    expect(parts.nth(1).locator(".tile-menu > button")).to_be_focused()
+    parts.nth(1).locator(".tile-menu > button").press("Enter")
+    press("button", "Remove", page.locator(".menu:popover-open"))
+    expect(parts).to_have_count(2)
+    press("button", "Undo")
+    expect(parts).to_have_count(3)
+    expect(parts.nth(1).locator("h2")).to_have_text(was)
+
+    # A change of the table is there at the next opening. No row left is said in the frame.
+    project.steps("t", [{"op": "filter", "formula": "arm != 'low'"}])
+    page.reload()
+    left = int((arm != "low").sum())
+    expect(rows).to_have_text(f"{left} of {left} rows")
+    dashboards.save_dashboard(project.store, "Trial", filters=[{"column": "pressure", "from": 9999}])
+    page.reload()
+    expect(parts.nth(0)).to_contain_text("No rows match.")
+    press("button", "Clear the filters", parts.nth(0))
+    expect(rows).to_have_text(f"{left} of {left} rows")
+
+    # One file for others, with the values it holds.
+    page.locator(".head").get_by_role("button", name="More").click()
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Save as a page").click()
+    saved.value.save_as(tmp_path / "trial.html")
+    text = (tmp_path / "trial.html").read_text(encoding="utf-8")
+    assert "Filters do not work in this file" in text and "Rows in Jun 2024" in text
     assert not problems

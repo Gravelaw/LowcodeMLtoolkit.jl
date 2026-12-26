@@ -1,5 +1,5 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
-import { ApiError, button, checkbox, empty, field, fold, form, goTo, h, input, jumps, notice, num, pct, plural, problem, s, section, select, split, steady, step, table, tell, tick, toast } from "./core.js";
+import { ApiError, button, checkbox, choice, empty, field, fold, form, goTo, h, input, jumps, notice, num, pct, plural, problem, s, section, select, split, steady, step, table, tell, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
 import { SUMMARIES as WORDS } from "./builder.js";
 import { diagram } from "./diagram.js";
@@ -9,12 +9,19 @@ import { sqlFrom } from "./pages-sql.js";
  * What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. `idea`: the last suggestion and the
  * share of rows that it matched on both sides. Neither is part of the recipe.
  */
-const LATER = { on: null, repeats: null, measures: null, columns: null, loose: false, auto: false };
+const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true };
+const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, auto: false, ...TIME };
 const LINK = { to: null, keep: "all", ...LATER };
 const WEAK = 0.5; // a chosen match is much weaker when it finds less than half of what the suggested one finds
 const ALIKE = 0.7; // as in combine.py: tables of one kind share this part of their columns
 /** Also reads a combination that was saved when it could have only one link. */
 const linksOf = ({ how, base, tables, links, alike, ...link }) => (how === "rows" ? [] : links ?? [{ to: null, ...link, tables }]).map((l) => ({ ...LINK, ...l }));
+/** Rows that belong together in time. `before` is a summary, but only of the time before each row. */
+const byTime = (l) => ["latest", "nearest", "period"].includes(l.repeats) || Boolean(l.known_by);
+/** Whether a table is linked: by columns with the same values, or by the time alone. */
+const tied = (l) => Boolean(l?.on && (l.on.length || byTime(l)));
+/** "8 hours" as it is, and 30 as a number. */
+const span = (text) => (text.trim() === "" ? null : Number.isFinite(Number(text)) ? Number(text) : text.trim());
 const SAMPLE = { how: "first", rows: 100, seed: 0, column: null, values: [] }, FEWEST = 100, MOST = 10000, PAGE = 100;
 // What was chosen stays while the app is open, also when the page is drawn anew.
 const drafts = new Map();
@@ -82,7 +89,7 @@ export function combinePage(app) {
   const chosen = () => state.links[state.picked], facts = () => found?.links?.[state.picked];
   /** What hangs on each table, so that a change can be seen. */
   function passed() {
-    const behind = (l) => state.links.filter((x) => x !== l && x.on?.length && l.tables.includes(x.to)).map((x) => [x.tables, x.on, x.keep, x.repeats, x.measures, x.columns, behind(x)]);
+    const behind = (l) => state.links.filter((x) => x !== l && tied(x) && l.tables.includes(x.to)).map((x) => [x.tables, x.on, x.keep, x.repeats, x.measures, x.columns, x.known_by, x.age, behind(x)]);
     return new Map(state.links.map((l) => [l.tables[0], JSON.stringify(behind(l))]));
   }
   const holder = (name) => state.links.find((l) => l.tables.includes(name));
@@ -95,26 +102,27 @@ export function combinePage(app) {
 
   // ---- asking for the result, again after every change
 
+  let anew = false; // the settings of the match depend on the next answer
   let asked = 0, timer = null, stop = null, found = null, typed = null;
-  /** `anew`: the tables or the match changed, so the choices below them are suggested again. */
-  function change(update, anew = false) {
+  /** `all`: the tables or the match changed, so the choices below them are suggested again. */
+  function change(update, all = false) {
     const before = passed();
     Object.assign(state, update, { touched: true });
     // The choices of a table can name columns that another one passes on to it. They change together.
     const now = passed();
     state.links = state.links.map((l) => ((l.measures || l.columns) && before.get(l.tables[0]) !== now.get(l.tables[0]) ? { ...l, renew: true } : l));
     state.picked = Math.max(0, Math.min(state.picked, state.links.length - 1));
-    if (anew) {
+    if (all) {
       found = null;
       drawMatch();
       adding.replaceChildren();
       trying.replaceChildren();
     }
-    look(anew ? 150 : 500);
+    look(all ? 150 : 500);
     drawDiagram();
   }
   /** Change the link that is shown. */
-  const relink = (update, anew = false) => change({ links: state.links.with(state.picked, { ...chosen(), ...update }) }, anew);
+  const relink = (update, all = false) => change({ links: state.links.with(state.picked, { ...chosen(), ...update }) }, all);
   /** Reports on a job, and cancels it when something newer was asked for. */
   const saying = (mine) => (text, cancel) => {
     if (mine !== asked) return cancel?.();
@@ -151,7 +159,8 @@ export function combinePage(app) {
           const auto = result.links[i].suggested || state.links[i].auto;
           return { ...l, auto, idea: auto && result.links[i].linked ? { to: l.to, on: l.on, shares: sharesOf(result.links[i]) } : state.links[i].idea };
         });
-        if (guessed || !match.querySelector("select")) drawMatch();
+        if (guessed || anew || !match.querySelector("select")) drawMatch();
+        anew = false;
         if (guessed || !adding.children.length) drawAdding();
         drawDiagram();
         if (!result.ready) trying.replaceChildren();
@@ -277,7 +286,7 @@ export function combinePage(app) {
   function below(name, other) {
     for (let at = name, steps = 0; at !== state.base && steps <= state.links.length; steps++) {
       const link = holder(at);
-      if (!link?.on?.length) return false;
+      if (!tied(link)) return false;
       at = boxOf(link.to);
       if (at === other) return true;
     }
@@ -285,7 +294,7 @@ export function combinePage(app) {
   }
   /** A line between two columns. The table farther from the start gives its columns to the nearer one. */
   function link(a, columnA, b, columnB) {
-    const linked = (n) => n === state.base || holder(n).on?.length > 0;
+    const linked = (n) => n === state.base || tied(holder(n));
     /** How far a table is from the start. One without a line is the farthest. */
     const steps = (n, seen = 0) => (n === state.base ? 0 : !linked(n) || seen > state.links.length ? Infinity : 1 + steps(boxOf(holder(n).to), seen + 1));
     const beside = (n, other) => n !== state.base && linked(n) && boxOf(holder(n).to) === other;
@@ -340,7 +349,7 @@ export function combinePage(app) {
       boxes: [{ key: state.base, title: state.base, rows: tables[state.base].rows, columns: own(state.base) }, ...state.links.map((l) => ({
         key: l.tables[0], title: joined(l.tables), rows: l.tables.reduce((sum, n) => sum + tables[n].rows, 0), columns: [...new Set(l.tables.flatMap(own))],
       }))],
-      links: state.links.map((l, i) => ({ key: l.tables[0], to: boxOf(l.to), pairs: l.on ?? [], words: words(i), more: found?.links?.[i]?.sentence, bad: found?.links?.[i]?.left?.matched === 0 })),
+      links: state.links.map((l, i) => ({ key: l.tables[0], to: boxOf(l.to), pairs: l.on?.length ? l.on : tied(l) && l.known_by ? [[l.known_by, l.dated]] : [], words: words(i), more: found?.links?.[i]?.sentence, bad: found?.links?.[i]?.left?.matched === 0 })),
       picked: chosen()?.tables[0],
     });
   }
@@ -367,24 +376,69 @@ export function combinePage(app) {
     button("+ Also match on…", () => pairsBox.replaceChildren(...rows([...on, ["", ""]]).flat()), "text")].flat();
     const pairsBox = h("div", { class: "form" }, rows(pairs));
     const text = pairs.some(([a, b]) => left[a] === "text" && right[b] === "text");
+    const [mine, theirs] = info.moments, timed = mine.length > 0 && theirs.length > 0, alone = now.on?.length === 0 && byTime(now);
     const hint = h("small", null, `Left: ${near}. Right: ${far}. ${info.linked && now.auto ? "Suggested, because the names and values fit. Change it if it is wrong." : ""}`);
-    const nears = [state.base, ...state.links.filter((l) => l !== now && l.on?.length && !below(l.tables[0], now.tables[0])).map((l) => l.tables[0])];
-    const parts = [...[step(3, "Match rows where", now.on?.length ? now.on.map(([a, b]) => (a === b ? a : `${a} = ${b}`)).join(", ") : "Not chosen yet"),
+    const nears = [state.base, ...state.links.filter((l) => l !== now && tied(l) && !below(l.tables[0], now.tables[0])).map((l) => l.tables[0])];
+    const parts = [...[step(3, "Match rows where", now.on?.length ? now.on.map(([a, b]) => (a === b ? a : `${a} = ${b}`)).join(", ") : alone ? "The time" : "Not chosen yet"),
       state.links.length > 1 && field("Table to link", select(state.links.map((l) => [l.tables[0], joined(l.tables)]), now.tables[0], show)),
       nears.length > 1 && field("Link it to", select(nears, near, (to) => relink({ ...LATER, loose: now.loose, to }, true))),
-      hint, pairsBox,
+      ...(alone ? [] : [hint, pairsBox]),
+      (timed || alone) && tick("They only share the time", checkbox(alone, { onchange: (e) => relink({ ...LATER, loose: now.loose, to: near, ...(e.target.checked && { on: [], repeats: "latest" }) }, true) })),
       text && tick("Ignore capitals and spaces", checkbox(now.loose, { onchange: (e) => relink({ loose: e.target.checked }) }))].filter(Boolean)];
-    if (info.linked && info.left.matched) {
-      const keys = joined(pairs.map(([a]) => a));
-      if (info.right.most > 1) parts.push(h("div", { class: "more-on-match" }, h("h3", null, "Several rows for one match"), h("small", null, `One ${keys} has up to ${num(info.right.most)} rows in ${far}.`),
-        radios("Several rows for one match", now.repeats, [["summary", "Summarize them. No row is repeated."], ["each", `Keep them all. Rows of ${near} are repeated.`]], (repeats) => {
-          adding.replaceChildren();
-          relink({ repeats, measures: null, columns: null });
-        }), now.repeats === "summary" && button("Choose what to calculate", () => goTo(adding), "text")));
+    if (info.linked && (info.left.matched || byTime(now))) {
+      const keys = joined(pairs.map(([a]) => a)), several = info.right.most > 1, same = alone ? "" : ` with the same ${keys}`;
+      const every = several ? ["each", "Keep them all", `Rows of ${near} are repeated.`] : ["each", `The one row${same}`, "On all rows, also on those before it was known."];
+      const ways = [["summary", several ? "Summarize them" : "A summary", "No row is repeated."], every];
+      if (timed) ways.unshift(["latest", "The last one known by then", "For results that come now and then: a lab test, a visit."], ["before", "A summary of the time before", "For a log beside results: the average of the last 8 hours."]);
+      if (timed) ways.push(["nearest", "The nearest in time", "Looks ahead too. To describe, not to predict."]);
+      if (timed && theirs.length > 1) ways.push(["period", "The period around the row", "For a batch, a shift or a treatment, with a start and an end."]);
+      const way = now.repeats === "summary" && now.known_by ? "before" : now.repeats, offered = alone ? ways.filter(([k]) => !["each", "summary"].includes(k)) : ways;
+      const end = theirs.find((c) => /end|until|stop/i.test(c)) ?? theirs.at(-1);
+      const to = (key) => {
+        adding.replaceChildren();
+        anew = true;
+        relink({ ...TIME, repeats: key === "before" ? "summary" : key, measures: null, columns: null, fill: null, ...(key === "before" && { known_by: now.known_by ?? mine[0], dated: now.dated ?? theirs[0] }), ...(key === "period" && { dated: theirs.find((c) => c !== end), until: end }) });
+      };
+      const title = "Which rows count";
+      if (timed) parts.push(h("div", { class: "more-on-match" }, choice(title, offered, way, to).node, byTime(now) && timing(info, now, near, far)));
+      else if (several) parts.push(h("div", { class: "more-on-match" }, h("h3", null, "Several rows for one match"), h("small", null, `One ${keys} has up to ${num(info.right.most)} rows in ${far}.`),
+        radios("Several rows for one match", now.repeats, [["summary", "Summarize them. No row is repeated."], ["each", `Keep them all. Rows of ${near} are repeated.`]], to)));
+      if (now.repeats === "summary") parts.push(button("Choose what to calculate", () => goTo(adding), "text"));
       parts.push(h("div", { class: "more-on-match" }, h("h3", null, `Rows of ${near} without a match`),
         radios("Rows without a match", now.keep, [["all", "Keep them, with blanks"], ["matching", "Leave them out"]], (keep) => relink({ keep }))));
     }
     match.replaceChildren(...parts);
+  }
+
+  /** What says when, how old a value may be, and how much later than its moment it was known. */
+  function timing(info, now, near, far) {
+    const [mine, theirs] = info.moments, before = now.repeats === "summary", period = now.repeats === "period", facts = info.time;
+    const set = (update) => {
+      anew = true;
+      relink(update);
+    };
+    const own = (list, at) => (list.includes(at) || !at ? list : [at, ...list]); // a number that counts up
+    const when = (key, list, label, hint) => field(label, select(own(list, now[key]), now[key], (v) => set({ [key]: v })), hint);
+    const long = (key, label, hint, placeholder) => field(label, input(now[key] ?? "", { placeholder, onchange: (e) => set({ [key]: span(e.target.value) }) }), hint);
+    const gaps = facts?.gaps, usual = gaps && now.back == null && !period && (before || now.repeats === "latest") ? gaps.suggest : null;
+    const limits = Object.entries(now.back_of ?? {}), rest = Object.keys(info.options.right).filter((c) => !(c in (now.back_of ?? {})) && ![now.dated, ...now.on.map(([, b]) => b)].includes(c));
+    const limit = (c, v) => {
+      const { [c]: _, ...others } = now.back_of ?? {};
+      set({ back_of: v == null ? (Object.keys(others).length ? others : null) : { ...others, [c]: v } });
+    };
+    return h("div", { class: "form" },
+      when("known_by", mine, `When, in ${near}`),
+      when("dated", theirs, period ? `Start, in ${far}` : `When, in ${far}`, before || period ? null : "When the result was there, not when the sample was taken."),
+      period && when("until", theirs, `End, in ${far}`, "A blank means that it still goes on."),
+      !period && long("back", before ? "How much time before" : now.repeats === "nearest" ? "At most this far away" : "At most this old", gaps && `Two rows of ${before ? near : far} are usually ${gaps.words[0]} apart.`, before ? "everything before" : "no limit"),
+      usual != null && button(`Use ${usual}`, () => set({ back: usual }), "text"),
+      ["latest", "summary"].includes(now.repeats) && fold("More about the time",
+        long("delay", "Known this much later", `Such as 2 hours, if ${now.dated} says when a sample was taken.`, "at once"),
+        facts?.by_day && tick("A day counts on the day itself", checkbox(now.same_day, { onchange: (e) => set({ same_day: e.target.checked }) })),
+        !before && h("div", { class: "form" }, h("small", null, "A limit for one column, where values stay true for longer or shorter:"),
+          limits.map(([c, v]) => field(c, input(v, { onchange: (e) => limit(c, span(e.target.value)) }), facts?.gaps_of?.[c] && `Usually ${facts.gaps_of[c].words[0]} apart.`)),
+          rest.length > 0 && select([["", "Add a column…"], ...rest], "", (c) => c && limit(c, facts?.gaps_of?.[c]?.suggest ?? now.back ?? usual ?? (facts?.dates ? "1 day" : 1)), { "aria-label": "Add a limit for a column" }))),
+      !before && tick("Add a column with its age", checkbox(now.age, { onchange: (e) => relink({ age: e.target.checked }) })));
   }
 
   /** `working`: a new result is on its way. */
@@ -432,15 +486,21 @@ export function combinePage(app) {
     const parts = [h("section", null, h("p", { class: "lead" }, found.sentence), found.warnings.map((w) => notice("warn", w, w.includes("if capitals") && button("Match them too", () => {
       change({ links: state.links.map((l, i) => (found.links[i].would_match > 0 ? { ...l, loose: true } : l)) });
       match.replaceChildren();
-    }, "text"))), weaker())];
+    }, "text"), w.includes("how old a value may be") && state.links.map((l, i) => {
+      const old = found.links[i].time?.older > 0 && l.back == null && found.links[i].time.gaps.suggest;
+      return old && w.includes(`Rows of ${found.links[i].other} `) && button(`Use ${old}`, () => {
+        anew = true;
+        change({ links: state.links.with(i, { ...l, back: old }) });
+      }, "text");
+    }))), weaker())];
     if (state.how === "rows") {
       const rows = found.tables.map((t) => ({ label: t.table, value: t.rows }));
       parts.push(chart({ title: "Rows from each table", keep, svg: bars("Rows from each table", rows), data: { columns: [{ key: "label", label: "table" }, { key: "value", label: "rows", num: true }], rows } }));
       if (found.partly.length) parts.push(fold("Columns that are not in every table", table([{ key: "column", label: "Column" }, { key: "missing", label: "Missing in", wrap: true }], found.partly.map((p) => ({ column: p.column, missing: joined(p.missing_in) })))));
     } else if (facts()?.linked) {
-      const sides = [facts().left, facts().right];
+      const sides = [facts().left, facts().right].map((x) => ({ ...x, off: (x.early ?? 0) + (x.old ?? 0), blank: x.blank + (x.undated ?? 0) }));
       const blank = sides.some((x) => x.blank), title = "How many rows find a match";
-      const kinds = [["Match", "--c1", "matched"], ["No match", "--c-rest", "alone"], ...(blank ? [["Nothing to match on", "--c2", "blank"]] : [])];
+      const kinds = [["Match", "--c1", "matched"], ["No match", "--c-rest", "alone"], ...(blank ? [["Nothing to match on", "--c2", "blank"]] : []), ...(sides[0].off ? [["Not at that time", "--c3", "off"]] : [])];
       const data = { columns: [{ key: "table" }, { key: "rows", num: true }, ...kinds.map(([label, , k]) => ({ key: k, label: label.toLowerCase(), num: true }))], rows: sides };
       parts.push(section(state.links.length > 1 ? `What matches between ${sides[0].table} and ${sides[1].table}` : "What matches", null,
         chart({ title, keep, legend: legendOf(kinds), svg: shares(title, sides.map((x) => ({ label: x.table, total: x.rows, parts: kinds.map(([label, tone, k]) => ({ label, tone, value: x[k] })) }))), data }),
@@ -500,8 +560,8 @@ export function combinePage(app) {
   /** Which columns the other table gives. It stays on screen while the result is worked out again. */
   function drawAdding() {
     const info = facts(), now = chosen();
-    if (state.how === "rows" || !info?.linked || !info.left.matched) return adding.replaceChildren();
-    const { right, fits, other } = info.options, used = new Set(now.on.map(([, b]) => b));
+    if (state.how === "rows" || !info?.linked || !(info.left.matched || byTime(now))) return adding.replaceChildren();
+    const { right, fits, other } = info.options, used = new Set([...now.on.map(([, b]) => b), now.dated, now.until]);
     const columns = Object.keys(right).filter((c) => !used.has(c));
     if (now.repeats === "summary") {
       const measures = { ...now.measures }, all = Object.keys(WORDS);
@@ -513,11 +573,17 @@ export function combinePage(app) {
       adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column. The number of rows is always added.`)),
         table([{ key: "column", label: "Column" }, ...all.map((m) => ({ key: m, label: WORDS[m], render: (r) => fits[r.column].includes(m) ? checkbox(measures[r.column]?.includes(m), { "aria-label": `${WORDS[m]} of ${r.column}`, onchange: (e) => toggle(r.column, m, e.target.checked) }) : h("i", { "aria-hidden": "true" }, "–") }))], columns.map((column) => ({ column })), { label: `How to summarize ${other}` })));
     } else {
-      const ticked = new Set(now.columns ?? columns);
-      adding.replaceChildren(section(`Columns to add from ${other}`, null, h("fieldset", { class: "across", "aria-label": `Columns to add from ${other}` }, columns.map((c) => tick(c, checkbox(ticked.has(c), { onchange: (e) => {
+      const filled = new Set(now.fill ?? []), same = (a, b) => a.toLowerCase() === b.toLowerCase(), isFilled = (c) => [...filled].some((f) => same(f, c));
+      const free = columns.filter((c) => !isFilled(c)), ticked = new Set(now.columns ?? free);
+      const fills = info.fills.length > 0 && h("fieldset", { class: "across" }, h("legend", null, `${boxOf(now.to)} has these too. Fill their blanks, and add no second column`), info.fills.map((c) => tick(c, checkbox(filled.has(c), { onchange: (e) => {
+        e.target.checked ? filled.add(c) : filled.delete(c);
+        adding.replaceChildren();
+        relink({ fill: [...filled], columns: columns.filter((x) => (same(x, c) ? !e.target.checked : ticked.has(x))) });
+      } }))));
+      adding.replaceChildren(section(`Columns to add from ${other}`, null, h("fieldset", { class: "across", "aria-label": `Columns to add from ${other}` }, free.map((c) => tick(c, checkbox(ticked.has(c), { onchange: (e) => {
         e.target.checked ? ticked.add(c) : ticked.delete(c);
-        relink({ columns: columns.filter((x) => ticked.has(x)) });
-      } }))))));
+        relink({ columns: free.filter((x) => ticked.has(x)) });
+      } })))), fills));
     }
   }
 
