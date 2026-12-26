@@ -138,7 +138,7 @@ export async function againDialog(app, name, outdated = false) {
       if (done.report) await put(`${app.home()}/reports/open`, { name: done.report.id });
       await go("report");
     };
-    const ends = h("div", { class: "actions" }, done.results.length > 0 && button("Open the report", openReport, "main"), done.runs.length > 0 && button("Look at the new runs", () => go("model", { run: done.runs[0].run })), button("Close", () => box.close()));
+    const ends = h("div", { class: "actions" }, done.results.length > 0 && button("Open the report", openReport, "main"), done.runs.length > 0 && button("Look at the new runs", () => go("model", { run: done.runs[0].run })), !done.same && button("See the overview", () => go("explore", { table: name })), button("Close", () => box.close()));
     step(done.same ? "Nothing to do again" : "Done again", [
       h("p", { class: "lead" }, done.words),
       !done.same && table([{ key: "table", label: "Table" }, count("before", "Rows before"), count("now", "Rows now")], rows, { label: "Tables made again" }),

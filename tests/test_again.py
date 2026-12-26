@@ -20,6 +20,7 @@ from lowcodeml import (
     stats,
     training,
 )
+from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.words import p_text
 
@@ -276,3 +277,22 @@ def test_what_was_made_from_others_takes_no_file(files):
             again.again(p.store, "sales", files / "march.csv")
         with pytest.raises(PipelineError, match="being updated"):
             space.free_space(p.store, ["x"])
+
+
+def test_from_the_command_line_and_python(files, capsys):
+    p = project(files, "typed")
+    folder = ["-p", str(p.store.path)]
+    before = p.look_again("sales")
+    assert before["file"] is None and before["hangs"]["tables"]
+    with pytest.raises(PipelineError, match="need a file"):
+        p.look_again("sales", options={"sheet": "x"})
+    capsys.readouterr()
+    assert main(["again", "sales", str(files / "march.csv"), "--look", *folder]) == 0
+    said = capsys.readouterr().out
+    assert "720 rows" in said and "Made from sales:" in said and not p.renewals()
+    assert main(["again", "sales", str(files / "march.csv"), "--title", "March", *folder]) == 0
+    said = capsys.readouterr().out
+    assert "“March”" in said and "filter moved" in said and "warning" in said
+    assert p.renewals("sales")[0]["file"] == "march.csv"
+    assert main(["again", "sales", *folder]) == 0
+    assert "up to date" in capsys.readouterr().out

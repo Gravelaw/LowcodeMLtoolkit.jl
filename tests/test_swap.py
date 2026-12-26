@@ -294,7 +294,7 @@ def walk(shop, run, folder, model, options):
     assert beside["comparable"] and sum(
         beside["agreement"][k] for k in ("both_right", "both_wrong", "only_first", "only_second")
     )
-    assert set(run.get("simple_guess", {}).values()) <= {"middle", "best"}
+    assert set(run.get("simple_guess", {}).values()) <= {"middle", "best", "answer"}
     seen["looked at for weak spots"] = shop.weak_spots(run)["columns"]
     seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
     slices = shop.slices(run, "plan")["groups"]
@@ -357,6 +357,15 @@ def walk(shop, run, folder, model, options):
         assert shop.outcomes_arrive("orders", silence="no", after=20)["silence"] == "no"
     assert shop.live_use("orders@1", min_rows=50)["arrival"]["arrive"] == "all"
     shop.export(run, folder / "exported", score_table="orders")
+    # The month after: learned again with the outcomes of use, beside the version before, and all of it with a new file.
+    newer = shop.renew("orders@1", folder / "new.csv")
+    seen["learned again"] = newer["added"]
+    seen["beside the one before"] = shop.compare_versions(newer["model"], "orders@1")["rows"]
+    known = pl.read_csv(folder / "orders.csv", infer_schema=False)
+    pl.concat([known, known.head(40).with_columns(id="9" + pl.col("id"))]).write_csv(folder / "next.csv")
+    again = shop.again("orders", folder / "next.csv", runs=[run["id"]])
+    assert not again["runs_failed"] and len(again["runs"]) == 1, again["runs_failed"]
+    seen["made again"] = again["tables"][0]["rows"], [r["title"] for r in again["results"]]
     return seen
 
 
