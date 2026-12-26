@@ -159,12 +159,21 @@ def frame(store: Store, sql: str) -> pl.DataFrame:
         return pl.read_parquet(_run(store, sql, Path(folder))[0], glob=False, memory_map=False)
 
 
-def save_query(store: Store, sql: str, name: str, like: str | None = None) -> dict:
+def save_query(
+    store: Store,
+    sql: str,
+    name: str,
+    like: str | None = None,
+    accept_blanks: bool | list[str] = False,
+    own_types: bool | list[str] = False,
+) -> dict:
     """Keep the result as a table of the project. It remembers the query and the exact tables it read.
 
-    Saving again under the same name runs the query on today's tables and keeps types, roles and steps.
+    Saving again under the same name runs the query on today's tables and keeps types, roles and steps. Values that
+    no longer fit those types are refused, see `data.import_table`.
     """
-    return keep_result(store, sql, name, like=like, warnings=[TOTALS])
+    fits = {"accept_blanks": accept_blanks, "own_types": own_types}
+    return keep_result(store, sql, name, like=like, warnings=[TOTALS], fits=fits)
 
 
 # Added when the project makes models.
@@ -186,12 +195,14 @@ def keep_result(
     defaults: dict | None = None,
     came_from: dict[str, tuple[str, str]] | None = None,
     later: list[str] | None = None,
+    fits: dict | None = None,
 ) -> dict:
     """What `save_query` does, for any part of the tool that writes its own SQL.
 
     `options` are remembered beside the query, `warnings` only matter to projects that make models, and
     `defaults` are the types and roles of a table that is new. `came_from` names the table and column behind
-    each column, where it may have a new name. `later` are notes on summaries that count later rows.
+    each column, where it may have a new name. `later` are notes on summaries that count later rows, and `fits` says
+    what to do with values that do not fit the types from before.
     """
     name = check_name(name, "table name")
     known = store.manifest()["tables"]
@@ -220,9 +231,8 @@ def keep_result(
         meta["notes"] += later or []  # also without models: the project can get another purpose
         return result, meta
 
-    return tables.add_table(
-        store, name, fetch, like=like, options={"sql": sql.strip(), **(options or {})}, defaults=defaults
-    )
+    options = {"sql": sql.strip(), **(options or {})}
+    return tables.add_table(store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {}))
 
 
 def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) -> Path | None:

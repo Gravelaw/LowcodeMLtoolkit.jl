@@ -21,7 +21,7 @@ import os
 import re
 import threading
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import partial
@@ -279,6 +279,93 @@ def cast_failures(lf: pl.LazyFrame, types: dict[str, str], limit: int = 20) -> d
                 "examples": [{"row": r, "value": v} for r, v in sample.iter_rows()],
             }
     return report
+
+
+MANY_LABELS = 200  # above this, new labels of a column are only counted
+SIGNS = "$€£¥₹%"
+
+
+def signs_in(column: str) -> dict[str, pl.Expr]:
+    """Whether a text column has each of the signs that say what an amount is in."""
+    value = clean_text(column)
+    return {m: value.str.contains(m, literal=True).any() for m in SIGNS}
+
+
+def signs_of(lf: pl.LazyFrame, columns: list[str]) -> dict[str, list[str]]:
+    """The signs that each of these columns has. Numbers that are stored as numbers have none."""
+    schema = lf.collect_schema()
+    texts = [c for c in columns if schema[c] == pl.String]
+    found: dict[str, list[str]] = {c: [] for c in columns}
+    if texts:
+        ask = [e.alias(f"{i}|{m}") for i, c in enumerate(texts) for m, e in signs_in(c).items()]
+        seen = lf.select(ask).collect(engine="streaming").row(0, named=True)
+        found |= {c: [m for m in SIGNS if seen[f"{i}|{m}"]] for i, c in enumerate(texts)}
+    return found
+
+
+def describe_columns(typed: pl.LazyFrame, types: dict[str, str]) -> dict[str, dict]:
+    """What a later file can be compared with: the labels of each category and the share of blanks per column."""
+    columns = [c for c in typed.collect_schema() if c in types]
+    if not columns:
+        return {}
+    labels = [c for c in columns if types[c] == "category"]
+    ask = [pl.len().alias("rows"), *(pl.col(c).null_count().alias(f"{i}") for i, c in enumerate(columns))]
+    ask += [pl.col(c).drop_nulls().unique().implode().alias(f"{c}|labels") for c in labels]
+    seen = typed.select(ask).collect(engine="streaming").row(0, named=True)
+    known = {c: {"blanks": seen[f"{i}"] / max(seen["rows"], 1)} for i, c in enumerate(columns)}
+    for column in labels:
+        known[column]["labels"] = seen[f"{column}|labels"]
+    return known
+
+
+def compare(
+    lf: pl.LazyFrame,
+    types: dict[str, str],
+    known: dict[str, dict],
+    *,
+    typed: pl.LazyFrame | None = None,
+    signs: dict[str, list[str]] | None = None,
+    sure: Iterable[str] = (),
+) -> dict:
+    """What is different in new rows, for whoever reads them: an import, a contract, scoring.
+
+    `types` are the expected types. `known` says per column what was there before: `labels`, `blanks` (a share) and
+    `signs`, each only where it is to be compared. What somebody has worked out already need not be read again:
+    `typed` are the same rows in these types, `signs` those of the new rows, and columns that are `sure` do fit.
+    Returns `misfits`: values that do not fit the type; `labels`: new ones; `blanks` in a column that had none, or
+    in every row of one that had values; and `signs`, such as € where there was $.
+    """
+    schema = lf.collect_schema()
+    types = {c: t for c, t in types.items() if c in schema}
+    doubt = {c: t for c, t in types.items() if c not in set(sure)}
+    found: dict = {"misfits": cast_failures(lf, doubt), "labels": {}, "blanks": {}, "signs": {}}
+    known = {c: k for c, k in known.items() if c in types}
+    signed = [c for c, k in known.items() if "signs" in k]
+    now = {**signs_of(lf, [c for c in signed if c not in (signs or {})]), **(signs or {})}
+    for column in signed:
+        if set(now[column]) - set(before := known[column]["signs"]):
+            found["signs"][column] = {"before": before, "now": now[column]}
+    typed = cast_table(lf, types) if typed is None else typed
+    if counted := [c for c, k in known.items() if "blanks" in k]:
+        ask = [pl.len(), *(pl.col(c).null_count().alias(f"{i}") for i, c in enumerate(counted))]
+        rows, *blank = typed.select(ask).collect(engine="streaming").row(0)
+        for column, count in zip(counted, blank, strict=True):
+            count -= found["misfits"].get(column, {}).get("count", 0)
+            before = known[column]["blanks"]
+            if count and (not before or (count == rows and before < 1)):
+                found["blanks"][column] = {"count": count, "of": rows}
+    for column in [c for c, k in known.items() if "labels" in k]:
+        counts = typed.select(pl.col(column).cast(pl.String)).drop_nulls().group_by(column).len()
+        fresh = counts.filter(~pl.col(column).is_in(known[column]["labels"] or [""]))
+        fresh = fresh.sort(["len", column], descending=[True, False]).collect(engine="streaming")
+        if fresh.height:
+            few = max(fresh.height, len(known[column]["labels"])) <= MANY_LABELS
+            found["labels"][column] = {
+                "count": fresh.height,
+                "rows": int(fresh["len"].sum()),
+                "labels": fresh[column].head(20).to_list() if few else [],
+            }
+    return found
 
 
 # ---------------------------------------------------------------- table steps

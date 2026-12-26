@@ -201,7 +201,17 @@ def _link_view(link: dict) -> dict:
     return {k: link[k] for k in ("tables", "to", "linked", "sentence", "own") if k in link}
 
 
-_IMPORT_CUT = ("source.sha256", "dialect", "options", "id", "file", "columns")
+_IMPORT_CUT = (
+    "source.sha256",
+    "dialect",
+    "options",
+    "id",
+    "file",
+    "columns",
+    "signs",
+    "compared.labels",
+    "compared.misfits",
+)
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
@@ -402,6 +412,21 @@ class Sample(BaseModel):
         str | None, Field(description="With chosen: a column of the first table, or of any with how=rows")
     ] = None
     values: Annotated[list[str] | None, Field(description="With chosen: the values to look for")] = None
+
+
+Accept = Annotated[
+    list[str] | None,
+    Field(
+        description="After a refusal: columns whose values that do not fit the table before may become blanks. "
+        "Those values are lost in the table, so ask the user"
+    ),
+]
+OwnTypes = Annotated[
+    list[str] | None,
+    Field(
+        description="After a refusal: columns that take the type of the new rows, not that of the table before"
+    ),
+]
 
 
 class Server:
@@ -672,11 +697,15 @@ def _projects_and_data(app: Server) -> None:
             str | None, Field(description="For a SQLite or DuckDB file: the query to read")
         ] = None,
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
-        """Copy a data file into a project as a table. Types are detected from every row; read the notes."""
+        """Copy a data file into a project as a table. Types are detected from every row; read the notes. With
+        `like` or `replace` it is compared with that table: `compared.says` lists the differences, tell the user."""
         approved(answer)
         path = str(app.file(project, folder, file))
         options = {"like": like, "sheet": sheet, "header_row": header_row, "separator": separator}
+        options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(
             ctx, project, "import", path=path, name=table, **options, encoding=encoding, sql=sql
         )
@@ -813,10 +842,13 @@ def _projects_and_data(app: Server) -> None:
         answer: Annotated[Answered, Resolve(may_save)],
         like: Annotated[str | None, Field(description="Reuse types, roles and steps of this table")] = None,
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
         """Keep the result of a query as a table that can be explored, split and trained on."""
         approved(answer)
-        return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like)
+        fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like, **fits)
 
     @app.tool("Try a combination of tables", reads=True)
     async def try_combine(
@@ -836,10 +868,13 @@ def _projects_and_data(app: Server) -> None:
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_save)],
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
         """Keep a combination as a table. Use try_combine first and pass on its warnings."""
         approved(answer)
-        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump())
+        fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump(), **fits)
 
     def may_remove(project: str, table: str, ctx: Context) -> Elicit[Approval]:
         app.store(project).table_entry(table)
