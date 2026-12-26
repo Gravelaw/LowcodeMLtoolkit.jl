@@ -933,10 +933,12 @@ class _Hunt:
             self.notes.append(said)
         if stopped:
             self.notes.append(
-                f"{stopped} of them stopped after their first fold, which was worse than any fold of the best trial then."
+                f"{stopped} of {len(self.entries)} trials stopped after their first fold, which was worse than any fold of the best trial then."
             )
         if failed:
-            self.notes.append(f"{len(failed)} could not be trained. The first reason: {failed[0]['error']}")
+            self.notes.append(
+                f"{len(failed)} of {len(self.entries)} trials could not be trained. The first reason: {failed[0]['error']}"
+            )
         out = []
         for number in sorted(self.entries):
             entry = {k: v for k, v in self.entries[number].items() if k != "error"}

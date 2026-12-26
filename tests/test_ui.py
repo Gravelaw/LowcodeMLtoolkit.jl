@@ -2867,4 +2867,12 @@ def test_a_forecast_finds_its_model(page, workbench, tmp_path):
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
     expect(page.get_by_role("heading", name="What the search found in 8 trials")).to_be_visible()
     expect(page.get_by_role("figure", name="Score by kind of model")).to_be_visible()
+    take(page, "Model", "LightGBM")
+    trees = page.locator('label.field:has(> span:text-is("Trees"))')
+    expect(trees).to_be_visible()
+    page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
+    expect(trees).to_be_hidden()  # the search looks after them now
+    page.get_by_label("Trials, at most").fill("4")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
     assert not problems, problems

@@ -523,11 +523,10 @@ form,
 }
 .search-range {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem);
-  gap: 8px;
-  align-items: center;
+  gap: 4px;
 }
 .search-range > .row {
+  padding-left: 25px;
   flex-wrap: nowrap;
 }
 .search-range input:not([type="checkbox"]) {

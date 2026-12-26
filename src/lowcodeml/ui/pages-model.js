@@ -112,7 +112,7 @@ async function outcomes(app, name, info, box) {
 // ---- training
 
 /** The settings of a model in plain words. The name that the libraries use stands below each. */
-const SETTINGS = {
+export const SETTINGS = {
   alpha: "Penalty for large weights", reg_lambda: "Penalty for large weights", C: "Freedom to fit the rows", max_iter: "Steps, at most", n_estimators: "Trees", max_depth: "Depth, -1 for any", num_leaves: "Leaves per tree", min_child_samples: "Rows per leaf, at least",
   colsample_bynode: "Share of columns per split", colsample_bytree: "Share of columns per tree", subsample: "Share of rows per tree", kernel: "Shape of the border", gamma: "Reach of one row", layers: "Layers", units: "Units per layer",
   learning_rate: "Size of a step", max_epochs: "Rounds, at most", device: "Runs on", combine: "Weights",
@@ -226,17 +226,16 @@ function trainForm(app, now, info, old, calmer, done) {
     if (any && changed) box.open = true;
     if (!app.info.search.spaces[task][key]) return holder.replaceChildren(own.goals, box);
     const part = searchForm(app, { task, model: key, boxes: own.fields, names: SETTINGS });
-    const plain = read, way = select([["own", "Use the values below"], ["search", "Search for good ones"]], "own", () => {
+    const spot = h("div", { hidden: true }), plain = read, way = select([["own", "Use the values below"], ["search", "Search for good ones"]], "own", () => {
       const searching = way.value === "search";
-      part.node.hidden = !searching;
-      if (searching) part.node.append(stops);
-      else stops.remove();
+      spot.hidden = !searching;
+      part.node.append(stops);
+      spot.replaceChildren(...(searching ? [part.node] : []));
       tip.hidden = searching;
       if (searching) part.show();
       else for (const one of Object.values(own.fields)) one.hidden = false;
       recount();
     });
-    part.node.hidden = true;
     tip.hidden = false;
     for (const one of Object.values(own.fields)) one.hidden = false;
     read = () => {
@@ -246,7 +245,7 @@ function trainForm(app, now, info, old, calmer, done) {
       for (const p of Object.keys(space)) delete asked.params[p];
       return { params: asked.params, grid: null, search: { ...search, space } };
     };
-    holder.replaceChildren(own.goals, field("Settings", way), part.node, box);
+    holder.replaceChildren(own.goals, field("Settings", way), spot, box);
   };
   let touched = Boolean(old);
   threshold.addEventListener("change", () => (touched = true));

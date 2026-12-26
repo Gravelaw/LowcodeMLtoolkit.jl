@@ -269,7 +269,9 @@ def train(
             if said := search.words():
                 notes.append(said)
             if failed := sum("problem" in t for t in log):
-                notes.append(f"{failed} could not be trained. The first reason: {problem}")
+                notes.append(
+                    f"{failed} of {len(log)} trials could not be trained. The first reason: {problem}"
+                )
         else:
             for number, params in enumerate(trials, 1):
                 stage = f"Trial {number} of {len(trials)}, " if len(trials) > 1 else ""

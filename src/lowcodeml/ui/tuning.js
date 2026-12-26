@@ -14,8 +14,8 @@ export const withAuto = (options) => [AUTO, ...options];
 export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, changed = () => {} }) {
   const info = app.info.search, auto = model === "auto", spaces = info.spaces[task];
   const trials = input(auto ? info.trials.auto : info.trials.one, { type: "number", min: 2, max: info.trials.most }), minutes = input(10, { type: "number", min: 0.1, step: "any" });
-  const limits = [h("div", { class: "two" }, field("Trials, at most", trials), field("Minutes, at most", minutes, "Empty: no limit.")),
-    h("small", null, "It ends at whichever comes first. The last models are finished, then the best one is trained on all rows.")];
+  const limits = [h("div", { class: "two" }, field("Trials, at most", trials), field("Minutes, at most", minutes)),
+    h("small", null, "It ends at whichever comes first. Leave the minutes empty for no time limit. The last models are finished, then the best one is trained on all rows.")];
   const number = (box, words) => {
     const value = Number(box.value);
     if (box.value.trim() === "" || Number.isNaN(value)) throw Object.assign(new Error(`${words}: "${box.value}" is not a number.`), { control: box });

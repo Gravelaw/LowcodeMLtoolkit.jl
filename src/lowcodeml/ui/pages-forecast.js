@@ -1,7 +1,7 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { aged, button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { countFits, exportRun, notesOf, searchFound, register, scoreTest, trained, worth } from "./pages-model.js";
+import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTest, trained, worth } from "./pages-model.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, withAuto } from "./tuning.js";
 import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
@@ -47,7 +47,7 @@ export function forecastTrainForm(app, now, old) {
     use: (aim) => { for (const [p, v] of Object.entries(aim)) { boxes[p].value = v; boxes[p].dispatchEvent(new Event("change", { bubbles: true })); } },
   }) });
   const name = input("", { maxlength: 80 }), seed = input(spec?.seed ?? 42, { type: "number" }), log = checkbox(spec?.log_target);
-  const words = { trend: "Trend", season: "Season", lags: "Past values to use (0: automatic)", objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)" };
+  const words = { ...SETTINGS, trend: "Trend", season: "Season", lags: "Past values to use (0: automatic)", objective: "What to aim for", quantile: "Level (0.9: 9 in 10 stay below)" };
   let read = () => ({}), recount = () => {};
   const show = (key) => {
     queueMicrotask(() => recount());
@@ -75,22 +75,24 @@ export function forecastTrainForm(app, now, old) {
       return { params, grid: Object.keys(grid).length ? grid : null };
     };
     boxes = Object.fromEntries(rows);
-    const fields = Object.fromEntries(rows.map(([p, box]) => [p, field(words[p] ?? p, box)])), aim = boxes.objective;
+    const fields = Object.fromEntries(rows.map(([p, box]) => [p, field(words[p] ?? p, box, SETTINGS[p] && h("span", { class: "mono" }, p))])), aim = boxes.objective;
     const level = () => { if (aim) fields.quantile.hidden = aim.value !== "quantile"; };
     aim?.addEventListener("change", level);
     level();
     metric.say();
     const several = LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination."), own = rows.length ? [h("div", { class: "two" }, rows.map(([p]) => fields[p])), several].filter(Boolean) : [];
     if (!app.info.search.spaces.forecasting[key] || !LEARNERS.has(key)) return holder.replaceChildren(...own);
-    const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words }), plain = read;
+    const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words }), spot = h("div", { hidden: true }), plain = read;
+    const ordinary = () => Object.keys(app.info.search.spaces.forecasting[key]).forEach((p) => (fields[p].hidden = false));
+    ordinary();
     const way = select([["own", "Use the values below"], ["search", "Search for good ones"]], "own", () => {
-      part.node.hidden = way.value === "own";
+      spot.hidden = way.value === "own";
+      spot.replaceChildren(...(spot.hidden ? [] : [part.node]));
       several.hidden = way.value !== "own";
       if (way.value === "search") part.show();
-      else for (const p of Object.keys(app.info.search.spaces.forecasting[key])) fields[p].hidden = false;
+      else ordinary();
       recount();
     });
-    part.node.hidden = true;
     read = () => {
       const asked = plain();
       if (way.value === "own") return asked;
@@ -98,7 +100,7 @@ export function forecastTrainForm(app, now, old) {
       for (const p of Object.keys(space)) delete asked.params[p];
       return { params: asked.params, search: { ...search, space } };
     };
-    holder.replaceChildren(field("Settings", way), part.node, ...own);
+    holder.replaceChildren(field("Settings", way), spot, ...own);
   };
   const first = all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show), { settings } = now;
   show(first);
