@@ -9,6 +9,7 @@ import io
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 import polars as pl
@@ -31,6 +32,7 @@ def look(
     path: str | Path,
     *,
     types: dict[str, str] | None = None,
+    before: Callable[[dict[str, str]], dict[str, str]] | None = None,
     folder: str | Path | None = None,
     progress: Progress = silent,
     **options,
@@ -40,7 +42,8 @@ def look(
     `columns` have the type `found` and the one in use. `rows` are the first ones, with the values that do not fit
     their type as written, named in `misfits`. `rows_in_file` is a number or, unless `exact`, an estimate. `questions`
     have the `setting` that answers each of them and its likely answer, with which the rows are shown. `settings` say
-    for each one if it was found or chosen. `folder` is where a working copy may lie for a moment.
+    for each one if it was found or chosen. `before` says which types a known table brings along, by the types found.
+    `folder` is where a working copy may lie for a moment.
     """
     path, given = Path(path), {k: v for k, v in options.items() if v is not None}
     if unknown := given.keys() - set(reading.SETTINGS):
@@ -58,7 +61,7 @@ def look(
             work = Path(place) / f"try-{len(questions)}"
             work.mkdir()
             try:
-                seen = _shown(path, part, pieces, work, given, types or {}, questions, progress)
+                seen = _shown(path, part, pieces, work, given, types or {}, before, questions, progress)
                 part_known = next((p for p in inside if p["name"] == given["sheet"]), {})
                 if seen["rows_in_file"] is None:
                     seen["rows_in_file"] = part_known.get("rows")
@@ -82,6 +85,7 @@ def _shown(
     work: Path,
     given: dict,
     types: dict[str, str],
+    before: Callable[[dict[str, str]], dict[str, str]] | None,
     questions: list[dict],
     progress: Progress,
 ) -> dict:
@@ -109,6 +113,7 @@ def _shown(
         ) from error
     if "header_row" not in settings and meta.get("header") and data._header_is_data(meta["header"], found):
         raise data._ask_names(meta["header"])
+    types = {**(before(found) if before else {}), **types}
     chosen, unused = data._chosen_types({c: t for c, t in types.items() if c in found}, found)
     used = {**found, **chosen}
     misfits = core.cast_failures(frame.lazy(), {c: t for c, t in chosen.items() if t != found[c]}, 3)

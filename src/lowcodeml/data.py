@@ -279,6 +279,8 @@ def add_table(
         **({"made_blank": blank} if blank else {}),
     )
     more = {"replaced": replaced, "now_outdated": now_outdated(store, name)}
+    if chosen:
+        more["types"] = meta["types"] | chosen
     return {"table": name, **meta, **more}
 
 
@@ -309,7 +311,7 @@ def _check_chosen(lf: pl.LazyFrame, chosen: dict[str, str], meta: dict, accepted
     ]
 
 
-def _taken_over(store: Store, old: dict, found: dict[str, str]) -> dict[str, str]:
+def types_like(store: Store, old: dict, found: dict[str, str]) -> dict[str, str]:
     """The types that a file gets from the table whose layout it follows, where they differ from what was `found`."""
     imported = snapshot_meta(store, old["snapshot"])["types"]
     # A column that was renamed can have its new name in the next file already.
@@ -438,7 +440,7 @@ class _Before:
         `view` has the typed rows, if all types were clear at once. Otherwise they are written there now when that
         `fits` in memory: they are read several times here, and the first look at the table needs them too."""
         found, accepted = meta["types"], _listed(accept, list(meta["types"]))
-        taken = _taken_over(self.store, self.entry, found) | self.chosen
+        taken = types_like(self.store, self.entry, found) | self.chosen
         taken = {c: t for c, t in taken.items() if c not in own}
         types = {**found, **taken}
         self.view_types = found
@@ -592,7 +594,7 @@ def _name_table(
     entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
     old, before = manifest["tables"].get(like or name), manifest["tables"].get(name)
     if old:
-        entry["types"] = {c: t for c, t in _taken_over(store, old, meta["types"]).items() if c not in own}
+        entry["types"] = {c: t for c, t in types_like(store, old, meta["types"]).items() if c not in own}
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
         for kept in ("prep", "known_before", "independent", "rules", "outcomes", "once"):
             if old.get(kept):

@@ -37,6 +37,7 @@ class Part(NamedTuple):
     path: Path
     name: str | None
     label: str
+    settings: dict | None = None  # that hold for this one alone
 
 
 def data_files() -> set[str]:
@@ -294,9 +295,10 @@ def import_together(
     if differ not in (None, KEEP, REFUSE):
         raise PipelineError(f"Unknown choice '{differ}' for parts that differ. Use: {KEEP} or {REFUSE}.")
     settings = {k: v for k, v in settings.items() if v is not None and k != "sheet"}
-    if unknown := settings.keys() - set(reading.SETTINGS):
-        raise PipelineError(f"Unknown setting '{min(unknown)}'.", "usage")
-    reading.check_settings(settings)
+    for some in (settings, *(p.settings or {} for p in parts)):
+        if unknown := some.keys() - set(reading.SETTINGS):
+            raise PipelineError(f"Unknown setting '{min(unknown)}'.", "usage")
+        reading.check_settings(some)
     options = {
         "header_row": 1,
         **settings,
@@ -304,6 +306,7 @@ def import_together(
         "source_column": source_column,
     }
     options |= {"differ": differ, "same": same or None}
+    options |= {"each": {p.label: p.settings for p in parts if p.settings} or None}
 
     def fetch(work: Path) -> tuple[Path, dict]:
         with tempfile.TemporaryDirectory(dir=work.parent, ignore_cleanup_errors=True) as place:
@@ -343,21 +346,16 @@ def _read_all(parts: list[Part], place: Path, settings: dict, progress: Progress
         def say(stage: str, share: float | None = None, label: str = part.label, at: int = at) -> None:
             progress(f"{label}: {stage}", (at + (share or 0)) / len(parts))
 
+        own = {**settings, **(part.settings or {}), **({"sheet": part.name} if part.name else {})}
         try:
-            file, meta = data.read_file(
-                part.path, work, {**settings, **({"sheet": part.name} if part.name else {})}, say
-            )
+            file, meta = data.read_file(part.path, work, own, say)
             rows = core.scan(file, meta["dialect"]).drop(ROW)
             first = rows.head(FIRST).with_row_index(ROW).collect()
             if not first.height:
                 raise PipelineError("it has no data rows.", "empty")
             comma = meta["dialect"].get("separator") == ";"
             types, _ = data.infer_types(first.lazy(), first.height, prefer_comma=comma)
-            if (
-                "header_row" not in settings
-                and meta.get("header")
-                and data._header_is_data(meta["header"], types)
-            ):
+            if "header_row" not in own and meta.get("header") and data._header_is_data(meta["header"], types):
                 raise data._ask_names(meta["header"])
             count = rows.select(pl.len()).collect(engine="streaming").item()
         except PipelineError as error:
@@ -429,7 +427,7 @@ def _ask_differ(found: list[dict], twice: list[list[str]], renamed: dict[str, st
         f"The parts are not alike. {'; '.join(said)}{more}.{hint} Put them together all the same, with blanks where a "
         "part has no such column (differ = keep), or leave a part out.",
         "parts_differ",
-        [*found, *({"same_file": labels} for labels in twice)] or [{}],
+        [*found, *({"same_file": labels} for labels in twice), *([{"renamed": renamed}] if renamed else [])],
     )
 
 

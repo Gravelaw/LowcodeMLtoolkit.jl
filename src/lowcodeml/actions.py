@@ -95,10 +95,19 @@ def drop_upload(store: Store, path: Path) -> None:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def look_at_file(store: Store, path: str, progress: Progress | None = None, **options: Any) -> dict:
-    """What a file holds, before it is added. Nothing is saved."""
+def look_at_file(
+    store: Store, path: str, like: str | None = None, progress: Progress | None = None, **options: Any
+) -> dict:
+    """What a file holds, before it is added. Nothing is saved. With `like`, it is read as the next file of that table."""
     (store.path / ".tmp").mkdir(exist_ok=True)
-    return look.look(path, folder=store.path / ".tmp", progress=progress or training.silent, **options)
+    before = None
+    if like:
+        entry = store.table_entry(like)
+        given = {k: v for k, v in options.items() if v is not None}
+        options = data.settings_like(store, like, Path(path)) | given
+        before = lambda found: data.types_like(store, entry, found)  # noqa: E731
+    say = progress or training.silent
+    return look.look(path, folder=store.path / ".tmp", before=before, progress=say, **options)
 
 
 def import_together(
@@ -110,10 +119,10 @@ def import_together(
     **options: Any,
 ) -> dict:
     """Several files, or several sheets or tables of files, as one table. Each source has a `path`, and `sheet` for one
-    part of it; without it all parts count."""
+    part of it; without it all parts count. `settings` of a source hold for it alone."""
     chosen = []
     for one in sources:
-        path = Path(one["path"])
+        path, own = Path(one["path"]), one.get("settings") or {}
         several = len(sources) > 1 and one.get("sheet")
         same_file = len({s["path"] for s in sources}) == 1
         found = parts.parts_of([path], [one["sheet"]] if one.get("sheet") else None)
@@ -123,7 +132,7 @@ def import_together(
             found = [
                 p._replace(label=path.name if len(found) == 1 else f"{path.name}, {p.name}") for p in found
             ]
-        chosen += found
+        chosen += [p._replace(settings=own) for p in found]
     done = parts.import_together(
         store, chosen, name, source=source, progress=progress or training.silent, **options
     )

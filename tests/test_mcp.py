@@ -758,3 +758,30 @@ async def test_rows_that_belong_together_are_answered_through_the_assistant(home
         assert not (await call("split_data", project="demo", table="people"))["related"]["questions"]
         await call("set_columns", project="demo", table="people", not_independent=["day"])
         assert p.store.table_entry("people")["independent"] == []
+
+
+async def test_a_file_is_looked_at_and_its_parts_become_one_table(home):
+    """Names, types and what is in doubt, without a value from the file; then a folder as one table."""
+    (home / "shared" / "title.csv").write_text("Zanzibar report\n\nid,town\n1,Quito\n2,Lima\n")
+    folder = home / "shared" / "months"
+    folder.mkdir()
+    (folder / "jan.csv").write_text("id,Qty\n1,2\n")
+    (folder / "feb.csv").write_text("id,Quantity\n2,3\n")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await call("create_project", name="demo")
+        seen = await call("look_at_file", project="demo", folder="shared", file="title.csv")
+        assert seen["questions"][0]["setting"] == {"header_row": 3}
+        assert [c["name"] for c in seen["columns"]] == ["id", "town"] and seen["rows_in_file"] == 2
+        assert "Quito" not in json.dumps(seen) and "rows" not in seen
+        into = {"project": "demo", "folder": "shared", "table": "towns", "file": "title.csv"}
+        assert "seem to be in row 3" in await call.refused("import_file", **into)
+        added = await call("import_file", **into, header_row=3, types={"id": "text"})
+        assert added["types"]["id"] == "text"
+        many = {"project": "demo", "folder": "shared", "path": "months", "table": "months"}
+        said = await call.refused("import_together", **many)
+        assert "feb.csv" in said and "Quantity" in said
+        one = await call("import_together", **many, same={"Quantity": "Qty"})
+        assert one["rows"] == 2 and one["columns"] == ["id", "Qty", "from_file"]
+    assert not list((home / "work" / "demo" / ".tmp").glob("*"))

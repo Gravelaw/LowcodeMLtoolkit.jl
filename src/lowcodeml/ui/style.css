@@ -599,6 +599,13 @@ details[open] > summary::before {
   border: 1px solid var(--line);
   border-radius: var(--radius-12);
 }
+/* Once files are chosen, they matter more than the place for the next ones. */
+.places.some:has(> .place > .drop:not([hidden])) {
+  height: 236px;
+}
+.places.some .drop > .icon {
+  display: none;
+}
 .places > nav {
   padding: var(--space-10) var(--space-8);
   overflow: auto;
@@ -750,6 +757,8 @@ details[open] > summary::before {
   color: var(--soft);
 }
 .file {
+  display: grid;
+  overflow-wrap: anywhere;
   grid-template-columns: 20px minmax(0, 1fr);
   gap: 0 var(--space-10);
   align-items: center;
@@ -783,9 +792,76 @@ details[open] > summary::before {
   align-items: center;
   max-width: none;
 }
-.adding li > :first-child {
+.adding li > div:not(.wide) {
   display: grid;
-  overflow-wrap: anywhere;
+}
+.file-open {
+  position: relative;
+  justify-content: flex-start;
+  padding: var(--space-6) var(--space-32) var(--space-6) 0;
+  background: none;
+  border-color: transparent;
+  text-align: left;
+}
+.file-open:not(:disabled)::after {
+  position: absolute;
+  right: var(--space-10);
+  width: 12px;
+  height: 12px;
+  background: var(--chevron) center / contain no-repeat;
+  content: "";
+}
+.file-open[aria-expanded="true"]::after {
+  transform: rotate(180deg);
+}
+.file-open:disabled {
+  color: inherit;
+  opacity: 1;
+}
+/* A file before it is added (pages-look.js): questions, first rows, the type of each column. */
+.look {
+  min-width: 0;
+  padding-bottom: var(--space-14);
+}
+.look[aria-busy="true"] > :not(.stage) {
+  opacity: 0.55;
+}
+.look td {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kinds td {
+  min-width: 118px;
+}
+.kinds select {
+  width: 100%;
+  max-width: none;
+  min-height: 34px;
+  font-size: var(--text-small);
+}
+.kinds .changed select {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.parts {
+  display: grid;
+  gap: var(--space-4);
+  max-height: 260px;
+  padding: var(--space-2);
+  overflow: auto;
+  list-style: none;
+}
+.parts li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: var(--space-4) var(--space-12);
+  align-items: center;
+  max-width: none;
+}
+.parts li > button {
+  grid-column: 3;
 }
 .adding li > .wide {
   grid-column: 1 / -1;
@@ -2956,6 +3032,22 @@ dialog.large {
   }
 }
 @media (width < 640px) {
+  .adding li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .adding li > .file-open {
+    grid-column: 1 / -1;
+  }
+  .parts li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .parts li > input {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .parts li > button {
+    grid-column: 2;
+  }
   .places {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);

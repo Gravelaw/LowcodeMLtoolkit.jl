@@ -658,7 +658,8 @@ def _import_sources(workspace: Workspace, store: Store, params: dict) -> dict:
     sources = []
     for one in wanted[: parts.MOST_FILES]:
         found = _import_source(workspace, store, {k: one[k] for k in ("upload", "root", "file") if k in one})
-        sources.append({"path": found["path"], **({"sheet": one["sheet"]} if one.get("sheet") else {})})
+        kept = {k: one[k] for k in ("sheet", "settings") if one.get(k)}
+        sources.append({"path": found["path"], **kept})
     names = list(dict.fromkeys(Path(s["path"]).name for s in sources))
     return {**params, "sources": sources, "source": names[0] if len(names) == 1 else f"{len(names)} files"}
 

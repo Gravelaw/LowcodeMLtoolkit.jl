@@ -93,12 +93,23 @@ p.add("titanic.csv", "passengers")
 p.profile("passengers")
 ```
 
-**Open a messy file.** The separator, the encoding and the column types are detected from every row. Results list what was guessed under `notes`.
+**See a file before it is added.** "Add data…" shows the first eight rows of each file, with a list under each name that holds its type. Change a type there, or choose "leave out" for a column nobody needs. Where something is in doubt, such as a title above the names, a file without names or lines that are too short, a question stands above the rows, and nothing is added until you answer it. "Settings of the file" has the rest: separator, letters, quotes, lines to leave out. The rows of a large file are read from its start, middle and end, so the window opens at once.
+
+```python
+seen = p.look("titanic.csv", types={"ticket": "text"})
+seen["questions"]                       # each with the setting that answers it
+p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
+```
+
+`ithax-ml add titanic.csv --look` prints the same, and `--type ticket=text` chooses a type. In Python and on the command line, a file with an open question is refused, and the message names the setting.
 
 | Situation | Option |
 | --- | --- |
 | Title rows above the header | `header_row=3` |
-| One sheet of a workbook | `sheet="March"` |
+| Names in two rows, such as 2023 above Q1 | `name_rows=2` |
+| A row with units below the names | `skip_below=1` |
+| Another separator, quote or comment sign | `separator="|"`, `quote="'"`, `comment="#"` |
+| One sheet of a workbook, table of a database or file in a zip | `sheet="March"` |
 | Prices such as `$1,200.50` | column type `amount` |
 | Prices such as `1.200,50` | column type `amount_comma` |
 | Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
@@ -111,7 +122,19 @@ p.profile("passengers")
 | Several lists in one JSON file | `sheet="items"` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps, and compares the file with that table |
 
-**A report with a title and a total.** When the column names seem to stand further down, "Add data…" shows the first rows and asks, before anything is imported. Elsewhere the first note names the row, and `ask_header=True` stops instead. A last row that says "Total" or "Sum", with a number that is the sum of the rows above, is found on "Clean this table". The fix removes every row with that word, so the total of the next file goes too. When rows are scored, no row is removed, so a total there still gets a prediction.
+**Several parts in one go.** A workbook, a SQLite or DuckDB file and a zip can hold many tables. "Add data…" lists them to tick, and "Make one table" puts them under each other, with a column `from_file` that says where each row came from. For a folder that the app may read, there is "Use this folder as one table". Parts with other columns are named first, with those that are perhaps the same under another name, and so is a file that is there twice.
+
+```python
+p.add("year.xlsx", parts=True)                       # each sheet a table
+p.add("year.xlsx", parts=["Jan", "Feb"], as_one=True)
+p.add("sales/", as_one=True, files="*.csv", same={"Quantity": "Qty"}, differ="keep")
+```
+
+On the command line: `ithax-ml add year.xlsx --all-sheets --as-one`, `ithax-ml add sales/ --as-one --match "*.csv"`. Files packed as `.gz` are read directly.
+
+**Paste a table.** "Paste a table…" in "Add data…" takes cells from Excel, a web page or a mail, up to 5 MB. Excel copies only the digits it shows, so choose the file itself when all of them matter.
+
+**A report with a title and a total.** When the column names seem to stand further down, every way of adding a file asks before anything is imported. A last row that says "Total" or "Sum", with a number that is the sum of the rows above, is found on "Clean this table". The fix removes every row with that word, so the total of the next file goes too. When rows are scored, no row is removed, so a total there still gets a prediction.
 
 **Different spellings and typing errors.** On "Clean this table", choose "Replace values…", tick a column and press "Find similar spellings". First come values that differ only in capitals, spaces, accents, punctuation or the order of words, such as `São Paulo` and `Sao Paulo`. Then come values that may be typing errors: one change from 5 letters on, two from 9. Swapped letters count as one change, and the common spelling needs ten times as many rows. Tick the groups that are the same, and change the name that stays if you like. None is ticked for you, because "hyperthyroidism" and "hypothyroidism" are also two changes apart. Values with different numbers, such as `visit 1` and `visit 2`, are never proposed.
 

@@ -1,84 +1,214 @@
-// Adding data: choose one or several files, name the tables, and import them one after another.
-import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, fitting, grouped, get, h, input, notice, num, plural, problem, select, size, start, table, tell, toast, upload, url } from "./core.js";
+// Adding data: choose one or several files, look into them, name the tables, and add them one after another or as one.
+import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, problem, select, size, start, tell, tick, toast, url } from "./core.js";
 import { icon } from "./icons.js";
+import { canAsk, partsOf, preview } from "./pages-look.js";
 
-const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
+const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb,.gz,.zip".split(",");
 const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
-const ICONS = { xlsx: "table", xls: "table", xlsm: "table", xlsb: "table", ods: "table", parquet: "stack", sqlite: "data", sqlite3: "data", db: "data", duckdb: "data", ddb: "data" };
+const ICONS = { xlsx: "table", xls: "table", xlsm: "table", xlsb: "table", ods: "table", parquet: "stack", sqlite: "data", sqlite3: "data", db: "data", duckdb: "data", ddb: "data", zip: "stack" };
 const iconOf = (kind) => ICONS[kind] ?? "sheet";
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 const columnsOf = (result) => result.columns.map((c) => c.toLowerCase()).sort().join("\n");
 
+const TOGETHER = "from_file"; // the usual name of the column that says where a row came from
+const PASTED = 5 * 1024 * 1024;
+
 export function addData(app) {
   const project = app.id, here = location.hash, names = Object.keys(app.view.tables);
-  const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "", () => files.forEach(again));
-  const sheet = input(""), header = input("", { type: "number", min: 0, placeholder: "1" }), sql = h("textarea", { rows: 2, class: "mono" });
-  let files = [], running = false, leaving = false;
+  const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "", () => files.forEach((f) => f.view.read()));
+  let files = [], running = false, leaving = false, open = null, mode = "many";
+  let queue = Promise.resolve(); // files are sent and read one after another
 
   // ---- choosing
 
-  /** A table name made from the file name. Two files never get the same one. */
-  function nameFor(label) {
-    const wanted = label.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9 _-]+/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64) || "table";
-    const taken = new Set(files.map((f) => f.name.value.trim().toLowerCase()));
+  /** A table name that nothing else here has. */
+  function free(words) {
+    const wanted = words.replace(/[^A-Za-z0-9 _-]+/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64) || "table";
+    const taken = new Set(files.flatMap((f) => [f.name, ...f.view.parts.map((p) => p.name)]).map((n) => n.value.trim().toLowerCase()));
     let name = wanted;
     for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${wanted.slice(0, 60)}_${i}`;
     return name;
   }
-  function add(key, source, label, bytes) {
+  /** `more`: `first`, a file that stands for a whole folder, `folder`, or `pasted`. */
+  function add(key, source, label, bytes, more = {}) {
     if (files.some((f) => f.key === key)) return;
-    const name = input(nameFor(label), { maxlength: 64, required: true, "aria-label": `Table name for ${label}`, oninput: () => {
-      again(file);
+    const name = input(free(label.replace(/\.gz$/i, "").replace(/\.[^.]+$/, "")), { maxlength: 64, "aria-label": `Table name for ${label}`, oninput: () => {
       hint(file);
+      // A name that is taken brings the types and settings of that table along.
+      if (file.follows !== followed(file)) file.view.read();
     } });
-    const file = { key, source, label, bytes, name, hint: h("small"), said: h("div", { class: "wide" }) };
+    const file = { key, source, label, bytes, name, hint: h("small"), mark: h("small", { class: "wide warn" }), ...more };
+    file.view = preview(file, app, project, {
+      like: () => (file.follows = followed(file)),
+      others: () => files.filter((f) => f !== file && !f.done).map((f) => f.view),
+      same: (code) => files.filter((f) => f !== file && !f.done && f.view.open().some((q) => q.code === code && q.setting)).map((f) => f.view),
+      together: () => mode === "one" && units().length > 1,
+      free, onward: () => box.querySelector(".go > .main"),
+      changed: () => {
+        if (!running) box.querySelector("form > [role=alert]").replaceChildren(); // what it said may be settled now
+        if (open && open !== file) open.view.draw(); // it may offer one answer for both
+        draw();
+      },
+    });
     files.push(file);
+    open ??= file;
+    queue = queue.then(() => files.includes(file) && file.view.settled());
   }
+  const followed = (file) => like.value || (names.includes(file.name.value.trim()) ? file.name.value.trim() : null);
   function addFiles(chosen) {
     if (running) return;
     const wrong = [...chosen].filter((f) => !usable(f.name)).map((f) => f.name);
     for (const f of chosen) if (usable(f.name)) add(`${f.name}/${f.size}/${f.lastModified}`, { upload: f }, f.name, f.size);
-    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB files. For a folder, open it and choose the files in it.`)] : []));
+    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, gz or zip files. For a folder, open it and choose the files in it.`)] : []));
     if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }
-  /** Another table to compare with: what was asked about the old one no longer counts. */
-  const again = (file) => {
-    if (file.fits) file.said.replaceChildren();
-    file.fits = null;
+  function addPasted(text) {
+    if (running || !text.trim()) return;
+    if (text.length > PASTED) return note.replaceChildren(notice("warn", `This is more than ${size(PASTED)}. Save it as a file and choose that.`));
+    const label = "pasted table.tsv", blob = new File([text], label, { type: "text/tab-separated-values" });
+    add(`pasted/${files.length}/${text.length}`, { upload: blob }, label, blob.size, { pasted: true });
+    open = files.at(-1);
+    paste.value = "";
+    pasting(false);
+    tell("The pasted table is shown below.");
+    draw();
+  }
+  /** What the app copied for this dialog and nobody needs any more. */
+  const forget = (file) => {
+    file.view.cancel?.();
+    if (typeof file.source.upload === "string" && !file.gone) del(`projects/${url(project)}/uploads/${file.source.upload}`).catch(() => {});
+    file.gone = true;
   };
   const remove = (file) => {
     files = files.filter((f) => f !== file);
+    forget(file);
+    if (open === file) open = files[0] ?? null;
     draw();
   };
   const hint = (file) => {
     const wanted = file.name.value.trim(), old = !file.done && names.includes(wanted) ? app.view.tables[wanted] : null;
-    file.replaces = old?.original.rows;
     file.hint.className = old ? "warn" : "";
     file.hint.replaceChildren(...(old ? [`Replaces the ${plural(old.original.rows, "row")} of ${wanted}. Its fixes, types and uses stay. `, button("Keep both", () => {
-      let free = 2;
-      while (names.includes(`${wanted}_${free}`) || files.some((f) => f.name.value.trim() === `${wanted}_${free}`)) free += 1;
-      file.name.value = `${wanted}_${free}`;
-      hint(file);
+      let n = 2;
+      while (names.includes(`${wanted}_${n}`) || files.some((f) => f.name.value.trim() === `${wanted}_${n}`)) n += 1;
+      file.name.value = `${wanted}_${n}`;
+      file.name.dispatchEvent(new Event("input"));
       file.name.focus();
     }, "text", { "aria-label": `Keep both ${wanted} and ${file.label}` })] : []));
     label();
   };
+  /** The tables that would come out: one for each file, or for each ticked part of it. */
+  const units = () => files.flatMap((file) => {
+    const ticked = file.view.ticked();
+    if (ticked.length > 1) return ticked.filter((p) => !p.done).map((part) => ({ file, part, name: part.name, label: `${part.title} in ${file.label}` }));
+    return file.done ? [] : [{ file, part: ticked[0] ?? null, name: file.name, label: file.label }];
+  });
+  const rowsOf = (name) => app.view.tables[name.value.trim()]?.original.rows;
   /** The button says what it will do. */
   const label = () => {
-    const go = box?.querySelector(".go > .main"), open = files.filter((f) => !f.done), old = open.filter((f) => f.replaces != null);
-    if (go) go.textContent = open.length > 1 ? `Import ${open.length} files${old.length ? `, replace ${plural(old.length, "table")}` : ""}` : old.length ? `Replace ${old[0].name.value.trim()}` : "Import";
+    const go = box?.querySelector(".go > .main"), all = units(), one = all.length < 2 || mode === "one";
+    const old = all.filter((u) => rowsOf(u.name) != null), added = all.length - old.length;
+    const single = mode === "one" && all.length > 1 ? together.name : all[0]?.name;
+    if (go) go.textContent = one ? (single && rowsOf(single) != null ? `Replace ${single.value.trim()}` : "Add table") : [added && `Add ${plural(added, "table")}`, old.length && `${added ? "replace" : "Replace"} ${plural(old.length, "table")}`].filter(Boolean).join(", ");
   };
 
+  // ---- several parts as one table
+
+  const together = { name: input("", { maxlength: 64, oninput: () => label() }), column: input(TOGETHER, { maxlength: 64 }), said: h("div", { class: "form" }), node: h("div", { class: "form", hidden: true }), touched: false };
+  together.name.addEventListener("input", () => { together.touched = true; });
+  const cards = h("div");
+  function drawTogether() {
+    const all = units(), several = all.length > 1 && !files.some((f) => f.done);
+    together.node.hidden = !several;
+    if (!several) return;
+    if (!together.touched) together.name.value = files.length === 1 ? files[0].name.value : common(files.map((f) => f.name.value));
+    if (cards.dataset.count !== `${all.length}${mode}`) {
+      cards.dataset.count = `${all.length}${mode}`;
+      const held = cards.contains(document.activeElement);
+      cards.replaceChildren(picks("What comes out", "comes-out", [["many", `Keep ${num(all.length)} tables`, "Each one becomes a table of its own."], ["one", "Make one table", "All rows under each other, with a column that says where each one came from."]], mode, (value) => {
+        mode = value;
+        for (const f of files) f.view.draw();
+        draw();
+      }).node);
+      if (held) cards.querySelector("input:checked").focus();
+    }
+    more.hidden = mode !== "one";
+  }
+  /** What the names have in common at the start: "sales" for sales_2023 and sales_2024. */
+  function common(all) {
+    let n = 0;
+    while (all.every((name) => n < name.length && name[n] === all[0][n])) n += 1;
+    return all[0].slice(0, n).replace(/[^A-Za-z]+$/, "") || "together";
+  }
+  const more = h("div", { class: "form" }, h("div", { class: "row" }, field("Table name", together.name), field("Column that says where a row came from", together.column)), together.said);
+  together.node.append(cards, more);
+  /** The parts are not alike: which ones, and what can be done about it. `about` keeps the answer. */
+  function askDiffer(error, about) {
+    const pairs = Object.entries(error.details.find((d) => d.renamed)?.renamed ?? {}), ticks = pairs.map(([there, name]) => [there, name, checkbox(true)]);
+    const go = () => {
+      about.differ = "keep";
+      about.same = Object.fromEntries(ticks.filter(([,, t]) => t.checked).map(([there, name]) => [there, name]));
+      box.querySelector(".go > .main").click();
+    };
+    const parts = error.details.filter((d) => d.part), twice = error.details.filter((d) => d.same_file);
+    return h("div", { class: "notice warn", role: "group", "aria-label": "The parts are not alike" }, h("p", null, h("b", null, "The parts are not alike."), " Nothing was added yet."),
+      h("ul", null, parts.slice(0, 5).map((d) => h("li", null, `${d.part}: ${[d.lacks.length && `has no ${joined(d.lacks.slice(0, 6))}`, d.more.length && `has ${joined(d.more.slice(0, 6))}, which most others lack`].filter(Boolean).join(", and ")}.`)),
+        parts.length > 5 && h("li", null, `${parts.length - 5} more differ.`), twice.map((d) => h("li", null, `${joined(d.same_file)} are the same file. Remove one of them, or its rows count twice.`))),
+      ticks.map(([there, name, t]) => tick(`${there} is ${name} under another name`, t)),
+      h("div", { class: "row" }, button("Make one table all the same", go), parts.length > 0 && h("small", null, "What a part lacks is left blank.")));
+  }
+
+  // ---- the list of files
+
+  /** The files that have other columns than most, or than the first when no layout is more common. */
+  function mark() {
+    const read = files.filter((f) => f.view.seen && f.view.parts.length < 2), layout = (f) => f.view.seen.columns.map((c) => c.name.toLowerCase()).sort().join("\n");
+    const usual = read.length > 1 && [...grouped(read, layout).values()].reduce((a, b) => (b.length > a.length ? b : a));
+    for (const f of files) {
+      f.mark.textContent = "";
+      if (!usual || !read.includes(f) || usual.includes(f)) continue;
+      const mine = f.view.seen.columns.map((c) => c.name), theirs = usual[0].view.seen.columns.map((c) => c.name);
+      const lacks = theirs.filter((c) => !mine.includes(c)), extra = mine.filter((c) => !theirs.includes(c)), some = (list) => list.slice(0, 3).join(", ") + (list.length > 3 ? " …" : "");
+      f.mark.textContent = `Another layout than ${usual.length > 1 ? "the others" : usual[0].label}: ${[lacks.length && `has no ${some(lacks)}`, extra.length && `has ${some(extra)}`].filter(Boolean).join(", ")}.`;
+    }
+  }
   const rows = h("ul", { class: "adding", "aria-label": "Chosen files" });
   const note = h("div", { role: "status" });
+  /** The line of one file. It stays in the page, so that nobody loses the field they are typing in. */
+  function lineOf(f) {
+    f.about = h("small");
+    f.fold = button([h("span", { class: "file" }, icon(f.folder ? "folder" : iconOf(f.label.split(".").at(-1).toLowerCase()), 20), h("span", null, f.label), f.about)], () => {
+      open = open === f ? null : f;
+      draw();
+    }, "file-open");
+    f.count = h("small");
+    f.said = h("small", { class: "wide warn" });
+    f.view.node.classList.add("wide");
+    return h("li", null, f.fold, h("div", null, f.name, f.hint, f.count), button("Remove", () => remove(f), "text", { "aria-label": `Remove ${f.label}` }), f.mark, f.said, f.view.node);
+  }
+  function line(f) {
+    f.line ??= lineOf(f);
+    hint(f);
+    const several = f.view.ticked().length > 1, shut = f !== open || Boolean(f.done);
+    f.about.textContent = f.done ? (f.old != null ? `Replaced, ${plural(f.done.rows, "row")} instead of ${num(f.old)}` : `Added, ${plural(f.done.rows, "row")}`) : f.folder ? `Shown below: ${f.first.file.split("/").at(-1)}` : [size(f.bytes), f.view.words()].filter(Boolean).join(", ");
+    f.fold.setAttribute("aria-expanded", String(!shut));
+    f.fold.disabled = Boolean(f.done);
+    f.name.hidden = f.hint.hidden = Boolean(f.done) || several || (mode === "one" && units().length > 1);
+    f.count.textContent = f.done ? (several ? "" : f.done.table) : several ? `${plural(f.view.ticked().length, partsOf(f.label))} chosen` : "";
+    f.line.children[2].hidden = Boolean(f.done);
+    f.said.textContent = f.done || !shut ? "" : f.view.error ? f.view.error.message : f.view.open().length || f.view.fits || f.view.more ? "This file has a question. Open it to answer." : "";
+    f.view.node.hidden = shut;
+    return f.line;
+  }
   function draw() {
+    mark();
     rows.hidden = !files.length;
-    rows.replaceChildren(h("li", { "aria-hidden": "true" }, h("small", null, "File"), h("small", null, "Table name")), ...files.map((f) => {
-      hint(f);
-      return h("li", null, h("span", { class: "file" }, icon(iconOf(f.label.split(".").at(-1).toLowerCase()), 20), h("span", null, f.label), h("small", null, f.done ? (f.old != null ? `Replaced, ${plural(f.done.rows, "row")} instead of ${num(f.old)}` : `Added, ${plural(f.done.rows, "row")}`) : size(f.bytes))),
-        f.done ? h("span", null, f.done.table) : h("div", null, f.name, f.hint), !f.done && button("Remove", () => remove(f), "text", { "aria-label": `Remove ${f.label}` }), f.said);
-    }));
+    folder.node.classList.toggle("some", files.length > 0);
+    const lines = files.map(line);
+    for (const n of [...rows.children]) if (!lines.includes(n)) n.remove();
+    lines.forEach((n, i) => rows.children[i] !== n && rows.insertBefore(n, rows.children[i] ?? null));
+    drawTogether();
     label();
     folder.draw();
   }
@@ -87,7 +217,20 @@ export function addData(app) {
     addFiles([...picker.files]);
     picker.value = ""; // the list below says what is chosen, and the same file can be chosen again
   } });
-  const drop = h("div", { class: "drop" }, icon("upload", 36), h("b", null, "Drop files here"), button("Choose files…", () => picker.click()), picker, h("small", null, "CSV, TSV, Excel, Parquet, SQLite or DuckDB. Each file becomes a table."));
+  const paste = h("textarea", { rows: 4, class: "mono", "aria-label": "Pasted table", placeholder: "Paste the cells here, with their names in the first row", onpaste: (e) => {
+    const text = e.clipboardData?.getData("text/plain");
+    if (!text?.includes("\n") || paste.value) return; // a word is still being typed
+    e.preventDefault();
+    addPasted(text);
+  } });
+  const pasteBox = h("div", { class: "form", hidden: true }, paste, h("div", { class: "row" }, button("Use this table", () => addPasted(paste.value)), button("Cancel", () => pasting(false), "text")));
+  const ways = h("div", { class: "row" }, button("Choose files…", () => picker.click()), button("Paste a table…", () => pasting(true)));
+  function pasting(on) {
+    pasteBox.hidden = !on;
+    for (const n of drop.children) if (n !== pasteBox && n !== picker) n.hidden = on;
+    (on ? paste : ways.lastElementChild).focus();
+  }
+  const drop = h("div", { class: "drop" }, icon("upload", 36), h("b", null, "Drop files here"), ways, picker, pasteBox, h("small", null, "CSV, TSV, Excel, Parquet, SQLite or DuckDB, also packed as zip or gz. You see each file before it is added."));
   const last = before; // opening the dialog begins at the files of this computer and forgets it
   const folder = places(app, drop, {
     find: (root, path) => files.find((f) => f.key === `${root}:${path}`),
@@ -95,82 +238,103 @@ export function addData(app) {
       for (const [path, e] of entries) add(`${root}:${path}`, { root, file: path }, e.name, e.bytes);
       draw();
     },
+    whole: (root, path, name, entries, kind) => {
+      add(`folder ${root}:${path}`, { folder: { root, path }, files: `*.${kind}` }, `${name || root}, all ${kind} files`, null, { folder: true, first: { root, file: entries[0][0] } });
+      const made = files.at(-1);
+      made.name.value = "";
+      made.name.value = free(name || root);
+      open = made;
+      draw();
+    },
     remove,
   });
 
-  // ---- importing
+  // ---- adding
 
-  /** The row with the names as somebody set it. Null: nobody did, so the import asks when the first row looks like data. */
-  const rowOf = (file) => ((said) => (said === "" ? null : Number(said)))(file.header?.value ?? header.value);
-  /** Upload if needed, then import. Resolves with undefined when it was cancelled. */
-  async function bring(file, params, say, place) {
-    if (file.source.upload instanceof Blob) {
-      const sent = await upload(project, file.source.upload, (text, ...more) => say(place ? `${place}: ${text}` : text, ...more));
-      if (!sent) return undefined;
-      file.source = { upload: sent.upload };
+  const place = (say, words) => (text, ...rest) => say(words ? `${words}: ${text}` : text, ...rest);
+  /** What the job is told of one table, or of all as one. */
+  function told(unit, all) {
+    const { file, part } = unit, { sql, ...settings } = file.view.chosen;
+    const params = { name: unit.name.value.trim(), like: like.value || null, types: file.view.types, ...settings, ...file.view.fits?.read() };
+    if (file.folder) return ["import_together", { ...params, ...file.source, ...answered(file) }];
+    const rest = all.some((u) => u !== unit && u.file === file && !u.done);
+    return ["import", { ...params, ...file.source, sql: sql ?? null, sheet: part?.title ?? null, keep: rest }];
+  }
+  const answered = (about) => ({ differ: about.differ ?? null, same: about.same ?? null });
+  const asOne = (all) => ["import_together", { name: together.name.value.trim(), like: like.value || null, types: Object.assign({}, ...files.map((f) => f.view.types)), ...answered(together), ...together.fits?.read(),
+    source_column: together.column.value.trim() === TOGETHER ? null : together.column.value.trim(),
+    sources: all.map(({ file, part }) => ({ ...file.source, sheet: part?.title ?? null, settings: file.view.chosen })) }];
+
+  /** The first thing that only the person can answer, or null. */
+  function unanswered() {
+    const file = files.find((f) => !f.done && (f.view.open().length || (f.view.error && !f.view.fits)));
+    if (!file) return null;
+    open = file;
+    file.view.draw();
+    draw();
+    const [question] = file.view.open(), group = question && file.view.node.querySelector(".notice.warn");
+    const words = question ? `Answer this first: ${group?.getAttribute("aria-label") ?? question.text}` : files.length > 1 ? `${file.label} cannot be read. Fix it or remove it.` : "This file cannot be read. The reason is below its name.";
+    return Object.assign(new ApiError({ title: files.length > 1 && question ? `${file.label}: ${words}` : words }), { at: group?.querySelector("button") ?? file.view.node });
+  }
+  async function addAll(say) {
+    if (!files.length) throw new ApiError({ title: "Choose a file first." });
+    try {
+      running = true; // closing the dialog does not call it off
+      for (const f of files) {
+        if (f.done) continue;
+        if (files.length > 1) say(`Reading ${f.label}`);
+        if (!(await f.view.settled(place(say, files.length > 1 && f.label)))) return void note.replaceChildren(h("p", null, "Stopped. Nothing was added yet."));
+      }
+    } finally {
+      running = false;
     }
-    const told = { ...params, name: file.name.value, header_row: rowOf(file), short_lines: file.short?.value ?? null, long_lines: file.long?.value ?? null, ask_header: !file.header, ...file.fits?.read(), ...file.source };
-    const { result } = await start(project, "import", told, `Import ${file.name.value}`, (text, ...more) => say(place ? `${place}, ${file.label}: ${text}` : text, ...more));
-    return result;
-  }
-  function failed(file, error) {
-    file.asks = ["names_or_data", "short_lines", "long_lines"].includes(error.code);
-    file.fits = error.code === "misfits" ? fitting(error) : null;
-    if (file.fits) {
-      file.said.replaceChildren(h("div", { class: "form" }, notice("warn", `${file.label} does not fit ${like.value || file.name.value.trim()}. Nothing was imported yet. Choose what happens to these values, then import it again.`), file.fits.node));
-      return file.fits.node.querySelector("select").focus({ preventScroll: true });
+    const all = units();
+    if (!all.length) throw new ApiError({ title: files.some((f) => f.done) ? "Everything is added." : "Tick at least one part." });
+    const stop = unanswered();
+    if (stop && !box.open) {
+      files.forEach(forget);
+      return toast(`Nothing was added. ${stop.message}`, true);
     }
-    if (error.code === "title_rows") return askHeader(file, error.details);
-    const [asked] = error.details ?? [], them = asked?.lines === 1 ? "this line" : `these ${num(asked?.lines ?? 0)} lines`;
-    if (error.code === "names_or_data") file.header = select([["0", "No, they are the first row of data"], ["1", "Yes, these are the names"]]);
-    if (error.code === "short_lines") file.short = select([["leave_out", `Leave out ${them}`], ["keep", `Read ${them}, with blanks at the end`]]);
-    if (error.code === "long_lines") file.long = select([["leave_out", `Leave out ${them}`]]);
-    error.message = error.message.replace(/ \((?:short|long)_lines = \w+\)/g, ""); // the choice is a field below
-    const named = file.header?.tagName === "SELECT" ? "Are these the names of the columns?" : `Row with the column names in ${file.label}`;
-    file.said.replaceChildren(...[problem(error), file.header && field(named, file.header), file.short && field("Lines with fewer values than names", file.short), file.long && field("Lines with too many values", file.long), file.asks && h("small", null, "Then import again.")].filter(Boolean));
-    return undefined;
-  }
-  /** The names seem to stand further down: the first rows to look at, and one press for the row that looks right. */
-  function askHeader(file, [{ header_row: likely }, ...seen]) {
-    const wide = Math.max(...seen.map((r) => r.cells.length)), title = `First rows of ${file.label}`;
-    const cells = Array.from({ length: wide }, (_, i) => ({ key: `${i}`, label: `${i + 1}`, render: (r) => r.cells[i] ?? "" }));
-    file.header = input(likely, { type: "number", min: 1 });
-    const yes = button(`Yes, import from row ${likely}`, () => {
-      file.header.value = likely;
-      box.querySelector(".go > .main").click();
-    });
-    file.asks = true;
-    file.said.replaceChildren(h("div", { class: "form" }, notice("warn", `Are the names in row ${likely}? ${file.label} seems to begin with a title. Nothing was imported yet.`),
-      table([{ key: "row", label: "Row" }, ...cells], seen, { label: title, picked: (r) => r.row === likely }), h("div", { class: "row" }, yes), field(`Row with the column names in ${file.label}`, file.header, "Or type another row, then import again.")));
-    return yes.focus({ preventScroll: true });
-  }
-  async function importAll(say) {
-    const open = files.filter((f) => !f.done);
-    if (!open.length) throw new ApiError({ title: "Choose a file first." });
-    const wanted = files.map((f) => (f.done?.table ?? f.name.value).trim().toLowerCase());
-    const twice = wanted.find((n, i) => wanted.indexOf(n) !== i);
-    if (twice) throw Object.assign(new ApiError({ title: `Two files have the table name "${twice}". Give each its own name.` }), { control: files.findLast((f) => f.name.value.trim().toLowerCase() === twice).name });
-    const params = { like: like.value || null, sheet: sheet.value || null, sql: sql.value.trim() || null };
+    if (stop) {
+      setTimeout(() => { // after the reason is shown below
+        stop.at.scrollIntoView({ block: "center" });
+        stop.at.focus({ preventScroll: true });
+      });
+      throw stop;
+    }
+    const one = mode === "one" && all.length > 1, wanted = (one ? [together] : all).map((u) => u.name.value.trim().toLowerCase());
+    const empty = wanted.indexOf("");
+    if (empty >= 0) throw Object.assign(new ApiError({ title: "Give the table a name." }), { control: (one ? [together] : all)[empty].name });
+    const used = [...files.filter((f) => f.done).map((f) => f.done.table.toLowerCase()), ...wanted], twice = wanted.find((n) => used.indexOf(n) !== used.lastIndexOf(n));
+    if (twice) throw Object.assign(new ApiError({ title: `Two files have the table name "${twice}". Give each its own name.` }), { control: all.findLast((u) => u.name.value.trim().toLowerCase() === twice).name });
     const stay = (event) => event.preventDefault(); // the files that wait are only known to this page
-    if (open.length > 1) addEventListener("beforeunload", stay);
+    if (all.length > 1) addEventListener("beforeunload", stay);
     running = what.disabled = true;
     note.replaceChildren();
+    together.said.replaceChildren();
+    const done = [];
     let stopped = false, wrong = null;
     try {
-      for (const [i, file] of open.entries()) {
+      for (const [i, unit] of (one ? [{ all: true, name: together.name, label: together.name.value }] : all).entries()) {
+        const { file, part } = unit, before_ = rowsOf(unit.name);
         try {
-          const result = await bring(file, params, say, open.length > 1 && `File ${i + 1} of ${open.length}`);
+          const [kind, params] = unit.all ? asOne(all) : told(unit, all), many = !one && all.length > 1;
+          const { result } = await start(project, kind, params, `Add ${unit.name.value.trim()}`, place(say, many && `Table ${i + 1} of ${all.length}, ${unit.label}`));
           if (!result) {
             stopped = true;
             break;
           }
-          file.said.replaceChildren();
-          file.old = file.replaces;
-          file.done = result;
-          if (files.length > 1 && app.id === project) app.menu().catch(() => {}); // the import went well, whatever the menu shows
+          unit.done = result;
+          done.push({ result, old: before_ ?? null });
+          if (part) part.done = result;
+          for (const f of unit.all ? files : [file]) {
+            if (!unit.all && f.view.ticked().some((p) => !p.done) && f.view.ticked().length > 1) continue;
+            Object.assign(f, { done: result, old: before_ ?? null, gone: true });
+          }
+          if (all.length > 1 && app.id === project) app.menu().catch(() => {}); // the import went well, whatever the menu shows
         } catch (error) {
           wrong ??= error;
-          failed(file, error);
+          failed(unit, error, all);
           if (error.code === "offline") break;
         }
         draw();
@@ -179,31 +343,49 @@ export function addData(app) {
       removeEventListener("beforeunload", stay);
       running = what.disabled = false;
       draw();
-      files.find((f) => !f.done && f.said.childElementCount)?.said.scrollIntoView({ block: "nearest" });
     }
-    const added = files.filter((f) => f.done).map((f) => f.done), replaced = files.filter((f) => f.done && f.old != null).length;
-    const count = `${added.length} of ${files.length} files ${added.length === 1 ? "was" : "were"} added`;
-    if (!box.open) return away(added, stopped, wrong, count, replaced);
+    finish(done, stopped, wrong, one ? 1 : all.length);
+  }
+  function failed(unit, error, all) {
+    // A question about one part has its name in front.
+    const file = unit.file ?? (canAsk(error) && all.find((u) => [u.part?.title, u.file.label].some((name) => name && error.message.startsWith(name)))?.file);
+    if (file) {
+      open = file;
+      return error.code === "parts_differ" ? file.view.put(askDiffer(error, file)) : file.view.refuse(error);
+    }
+    together.fits = error.code === "misfits" ? fitting(error) : null;
+    return together.said.replaceChildren(...(error.code === "parts_differ" ? [askDiffer(error, together)] : together.fits ? [notice("warn", "Some values do not fit yet. Nothing was added. Choose what happens to them, then press the button again."), together.fits.node] : [problem(error)]));
+  }
+  function finish(done, stopped, wrong, wanted) {
+    const before_ = files.filter((f) => f.done).length, added = done.map((d) => d.result), replaced = done.filter((d) => d.old != null).length;
+    results.push(...done);
+    const count = `${results.length} of ${results.length + wanted - done.length} tables ${results.length === 1 ? "was" : "were"} added`;
+    if (!box.open) return away(added, stopped, wrong, wanted > 1 ? count : "", replaced);
     if (stopped) {
-      if (files.length > 1) note.replaceChildren(h("p", null, `Stopped. ${count}.`));
-    } else if (wrong && files.length === 1 && (files[0].fits || files[0].asks)) return; // the question stands below the file
-    else if (wrong) throw files.length > 1 ? new ApiError({ title: `${count}. The reason is below each file that is missing. Fix it or remove the file, then import again.` }) : hushed();
-    else if (added.length > 1) finished(added, replaced);
+      if (wanted > 1) note.replaceChildren(h("p", null, `Stopped. ${count}.`));
+    } else if (wrong) {
+      const asks = files.find((f) => !f.done && (f.view.open().length || f.view.fits || f.view.more)) || together.said.querySelector("button, select");
+      const first = (together.said.childElementCount && mode === "one" ? together.said : open?.view.node)?.querySelector(".notice button, fieldset select, .notice");
+      first?.scrollIntoView({ block: "nearest" });
+      if (first?.matches("button, select")) first.focus({ preventScroll: true });
+      if (wanted === 1 && before_ === 0 && asks) return; // the question stands below the file
+      throw new ApiError({ title: wanted > 1 ? `${count}. The reason is below each file that is missing. Fix it or remove the file, then press the button again.` : "Nothing was added. The reason is below." });
+    } else if (results.length > 1) finished(results.map((r) => r.result), results.filter((r) => r.old != null).length);
     else {
       if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`);
       else if (added[0].compared?.says.length) toast(`Added ${added[0].table}. ${plural(added[0].compared.says.length, "difference")} from ${added[0].compared.with}, listed under File.`);
       leave("data", { table: added[0].table });
     }
   }
-  /** One file that failed says so in its own line. */
-  const hushed = () => new ApiError({ title: "The file was not added. The reason is below its name." });
+  const results = []; // every table that this dialog made
 
   /** The dialog was closed in the meantime: say how it ended, and do not take the person away from their work. */
   function away(added, stopped, wrong, count, replaced) {
     const at = added.length ? app.address("data", { table: added[0].table }, project) : null;
-    if (wrong) toast(`${files.length > 1 ? `${count}. ` : ""}${wrong.message}`, true, at);
-    else if (stopped) toast(files.length > 1 ? `Stopped. ${count}.` : `Cancelled: Import ${files[0].label}.`, false, at);
-    else toast(added.length > 1 ? (replaced ? `${outcome(added, replaced)}.` : `${added.length} files were added.`) : `${replaced ? "Replaced" : "Added"} ${added[0].table}.${old(added) ? ` ${old(added)}` : ""}`, false, at);
+    if (wrong) toast(`${count ? `${count}. ` : ""}${wrong.message}`, true, at);
+    else if (stopped) toast(count ? `Stopped. ${count}.` : `Cancelled: Add ${files[0].label}.`, false, at);
+    else toast(added.length > 1 ? (replaced ? `${outcome(added, replaced)}.` : `${added.length} tables were added.`) : `${replaced ? "Replaced" : "Added"} ${added[0].table}.${old(added) ? ` ${old(added)}` : ""}`, false, at);
+    for (const f of files) if (!f.done) forget(f);
     if (added.length && app.id === project) !names.length && location.hash === here ? app.reload() : app.menu();
   }
 
@@ -234,10 +416,9 @@ export function addData(app) {
     title.focus();
   }
 
-  const options = fold("File options", h("small", null, "These hold for every file you import here."), field("Excel sheet", sheet, "Empty means the first sheet."), field("Row with the column names", header, "Raise this when there are title rows above the table. 0 means that the file has no names."), field("SQL query (SQLite and DuckDB files only)", sql, "Needed when the file holds more than one table. For other files, import them first and then use Query with SQL."));
-  const what = h("fieldset", { class: "form" }, folder.node, note, rows, names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."), options);
+  const what = h("fieldset", { class: "form" }, folder.node, note, together.node, rows, names.length > 0 && field("Types and uses", like, "For next month's file or rows to predict, reuse a table you already set up."));
   let box = null;
-  box = dialog("Add data", form("Import", importAll, what), [closer()]).box;
+  box = dialog("Add data", form("Add table", addAll, what), [closer()]).box;
   box.classList.add("large");
   if (last && last.root in app.info.roots) folder.open(last.root, last.path);
   // Anywhere in the dialog, because a browser opens a file that is dropped beside the marked area.
@@ -252,9 +433,9 @@ export function addData(app) {
     addFiles([...e.dataTransfer.files]);
   });
   box.addEventListener("close", () => {
-    const added = files.filter((f) => f.done);
-    if (running || leaving || !added.length || location.hash !== here) return;
-    files.every((f) => f.done) ? app.go("data", { table: added[0].done.table }) : app.reload();
+    if (!running) for (const f of files) if (!f.done) forget(f);
+    if (running || leaving || !results.length || location.hash !== here) return;
+    files.every((f) => f.done) ? app.go("data", { table: results[0].result.table }) : app.reload();
   });
   draw();
 }
@@ -310,6 +491,7 @@ function places(app, own, chosen) {
     const open_ = files.map((e) => [inside(e.name), e]).filter(([at]) => !chosen.find(shown.root, at));
     foot.replaceChildren(...[
       files.length > 1 && open_.length > 0 && button(open_.length < files.length ? `Choose the other ${plural(open_.length, "file")}` : `Choose all ${num(open_.length)} files${wanted ? " found" : " here"}`, () => chosen.add(shown.root, open_), "text"),
+      ...ofOneKind(files).map(([kind, some]) => button(`Use ${ofOneKind(files).length > 1 ? `the ${kind} files of ` : ""}this folder as one table`, () => chosen.whole(shown.root, shown.path, shown.path.split("/").at(-1), some.map((e) => [inside(e.name), e]), kind), "text")),
       bare.length > 0 && button(`Show ${plural(bare.length, "folder")} without data files`, () => {
         all = true;
         entries();
@@ -318,6 +500,8 @@ function places(app, own, chosen) {
       shown.total > shown.entries.length && h("small", null, `Only the first ${num(shown.entries.length)} of ${num(shown.total)} are shown.`),
     ].filter(Boolean));
   }
+  /** Kinds of files that this folder has several of, so that they could be one table. */
+  const ofOneKind = (files) => (search.value.trim() ? [] : [...grouped(files, (e) => e.name.split(".").at(-1).toLowerCase())].filter(([, some]) => some.length > 1));
   function draw() {
     if (!shown) return;
     const steps = shown.path ? shown.path.split("/") : [];

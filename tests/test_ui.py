@@ -108,7 +108,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
 
     click("Add data…")
     page.set_input_files("input[type=file]", csv)
-    click("Import")
+    click("Add table")
     page.get_by_label("left is used as", exact=True).select_option("target")
     page.get_by_label("id is used as", exact=True).select_option("id")
     page.locator(".savebar").get_by_role("button", name="Save").click()
@@ -683,15 +683,15 @@ def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):
     uploads = []
     page.route(re.compile(r"/uploads\?"), uploads.append)  # not answered yet
     page.set_input_files("input[type=file]", tmp_path / "big.csv")
-    dialog.get_by_role("button", name="Import").click()
     expect(dialog.get_by_role("status").filter(has_text="Uploading big.csv")).to_be_visible()
     expect(dialog.get_by_role("progressbar")).to_be_visible()
-    dialog.locator(".stage").get_by_role("button", name="Cancel").click()
-    expect(dialog.get_by_role("progressbar")).to_be_hidden()
+    dialog.locator(".look .stage").get_by_role("button", name="Cancel").click()
+    expect(dialog.get_by_role("progressbar")).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Read the file")).to_be_visible()
     page.unroute(re.compile(r"/uploads\?"))
 
-    dialog.get_by_role("button", name="Import").click()
-    expect(dialog.locator(".stage")).to_contain_text("50%")
+    dialog.get_by_role("button", name="Add table").click()
+    expect(dialog.locator(".go .stage")).to_contain_text("50%")
     expect(page.locator(".going")).to_contain_text("50%")
     held.discard("import")
     expect(dialog).to_have_count(0)
@@ -752,25 +752,29 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     expect(dialog.get_by_label("Table name for track_2025.csv")).to_have_count(1)
     page.set_input_files("input[type=file]", [tmp_path / "players.csv", tmp_path / "broken.csv"])
 
-    dialog.get_by_label("Table name for broken.csv").fill("Track_2023")
-    dialog.get_by_role("button", name="Import 6 files").click()
-    expect(dialog).to_contain_text("Two files have the table name")
-    dialog.get_by_label("Table name for broken.csv").fill("broken")
-    dialog.get_by_role("button", name="Import 6 files").click()
-    expect(dialog).to_contain_text("4 of 6 files were added")
-    expect(chosen).to_contain_text("Added, 2 rows")
+    # Everything is looked at before anything is added.
     expect(chosen).to_contain_text("The file has no data rows.")
-    expect(page.locator("#top .tables")).to_contain_text("track_2022")  # already in the menu
-    expect(dialog.get_by_label("Row with the column names in players.csv")).to_have_value("3")
+    expect(chosen).to_contain_text("Another layout than the others: has no s, has name.")
+    dialog.get_by_role("button", name="Add 6 tables").click()
+    expect(dialog).to_contain_text("players.csv: Answer this first: Are the names in row 3?")
+    dialog.get_by_role("button", name="Yes, use row 3").click()
+    expect(dialog.get_by_label("Type of name")).to_be_visible()
+    dialog.get_by_role("button", name="Add 6 tables").click()
+    expect(dialog).to_contain_text("broken.csv cannot be read. Fix it or remove it.")
+    assert not p.store.manifest()["tables"]
     dialog.get_by_role("button", name="Remove broken.csv").click()
-    dialog.get_by_role("button", name="Import", exact=True).click()
+    dialog.get_by_label("Table name for players.csv").fill("Track_2023")
+    dialog.get_by_role("button", name="Add 5 tables").click()
+    expect(dialog).to_contain_text("Two files have the table name")
+    dialog.get_by_label("Table name for players.csv").fill("players")
+    dialog.get_by_role("button", name="Add 5 tables").click()
 
     expect(dialog.get_by_role("heading", name="5 tables added")).to_be_focused()
     assert p.frame("players")["name"].to_list() == ["Bo", "Ann"]
     dialog.get_by_role("button", name="Put them under each other…").click()
     expect(page.get_by_role("radio", name="Put tables under each other")).to_be_checked()
     expect(page.locator(".lead")).to_contain_text("The result has 7 rows")
-    assert not problems
+    assert all("422" in p for p in problems)  # the browser notes that broken.csv was refused
 
 
 def test_the_import_asks_about_names_and_lines(page, workbench, tmp_path):
@@ -784,18 +788,17 @@ def test_the_import_asks_about_names_and_lines(page, workbench, tmp_path):
     page.get_by_role("button", name="Add data…").first.click()
     dialog = page.get_by_role("dialog")
     page.set_input_files("input[type=file]", tmp_path / "lab.csv")
-    again = dialog.get_by_role("button", name="Import", exact=True)
-    again.click()
-    expect(dialog.get_by_label("Lines with too many values")).to_have_value("leave_out")
-    expect(dialog).to_contain_text("Line 5: 5,s1,0.71,9")
-    again.click()
-    few = dialog.get_by_label("Lines with fewer values than names")
-    few.select_option("Read these 19 lines, with blanks at the end")
-    again.click()
-    names = dialog.get_by_label("Are these the names of the columns?")
-    names.select_option("No, they are the first row of data")
-    expect(few).to_have_value("keep")
-    again.click()
+    many = dialog.get_by_role("group", name="Leave out this line?")
+    expect(many).to_contain_text("Line 5: 5,s1,0.71,9")
+    many.get_by_role("button", name="Leave it out").click()
+    expect(many).to_have_count(0)
+    dialog.get_by_role("group", name="Leave out these 19 lines?").get_by_role(
+        "button", name="Keep them"
+    ).click()
+    dialog.get_by_role("button", name="No, they are data").click()
+    expect(dialog.get_by_label("Type of column 1")).to_be_visible()
+    expect(dialog.locator(".notice.warn")).to_have_count(0)
+    dialog.get_by_role("button", name="Add table").click()
     expect(dialog).to_be_hidden()
     assert p.frame("lab").height == 198 and p.frame("lab").columns[1:] == ["column 1", "column 2", "column 3"]
 
@@ -837,7 +840,7 @@ def test_folders_show_what_they_hold(page, workbench, tmp_path):
     expect(dialog.get_by_label("Table name for a.csv")).to_have_value("a")
     expect(dialog.get_by_role("checkbox", name="a.csv")).to_be_focused()
     dialog.get_by_role("button", name="Choose the other 1 file").click()
-    expect(dialog.get_by_role("button", name="Import 2 files")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Add 2 tables")).to_be_visible()
     dialog.get_by_role("navigation", name="Path").get_by_role("button", name="projects").press("Enter")
     expect(entries.filter(has_text="data2 data files")).to_be_focused()
 
@@ -847,7 +850,7 @@ def test_folders_show_what_they_hold(page, workbench, tmp_path):
     dialog.get_by_role("searchbox", name="Search in this folder").fill("wave_1")
     expect(entries).to_have_count(3)
     dialog.get_by_role("button", name="Choose all 3 files found").click()
-    expect(dialog.get_by_role("button", name="Import 5 files")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Add 5 tables")).to_be_visible()
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
     page.get_by_role("button", name="Add data…").first.click()
@@ -1036,20 +1039,24 @@ def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
     waiting = []
     page.route(re.compile(r"/uploads\?name=b"), waiting.append)
     page.set_input_files("input[type=file]", files)
-    dialog.get_by_role("button", name="Import 3 files").click()
-    expect(dialog.locator(".stage")).to_contain_text("File 2 of 3: Uploading b.csv")
-    expect(dialog.get_by_role("button", name="Remove c.csv")).to_be_disabled()
-    dialog.locator(".stage").get_by_role("button", name="Cancel").click()
-    expect(dialog).to_contain_text("Stopped. 1 of 3 files was added.")
-    assert list(p.store.manifest()["tables"]) == ["a"]
+    dialog.get_by_role(
+        "button", name="b.csv", exact=False
+    ).first.click()  # the files are read one after another
+    dialog.locator(".look .stage:visible").get_by_role("button", name="Cancel").click()
+    expect(dialog.get_by_role("button", name="Read the file")).to_be_visible()
+    dialog.get_by_role("button", name="Add 3 tables").click()
+    expect(dialog.locator(".go .stage")).to_contain_text("b.csv: Uploading b.csv")
+    dialog.locator(".go .stage").get_by_role("button", name="Cancel").click()
+    expect(dialog).to_contain_text("Stopped. Nothing was added yet.")
+    assert not p.store.manifest()["tables"]
 
-    dialog.get_by_role("button", name="Import 2 files").click()
-    expect(dialog.locator(".stage")).to_contain_text("File 1 of 2: Uploading b.csv")
+    dialog.get_by_role("button", name="Add 3 tables").click()
+    expect(dialog.locator(".go .stage")).to_contain_text("b.csv: Uploading b.csv")
     dialog.get_by_role("button", name="Close", exact=True).click()
     page.goto(page.url.split("#")[0] + "#/two/data")
     expect(page.get_by_role("button", name="Project two")).to_be_visible()
     waiting[-1].continue_()
-    expect(page.locator("#toasts")).to_contain_text("3 files were added.")
+    expect(page.locator("#toasts")).to_contain_text("3 tables were added.")
     assert sorted(p.store.manifest()["tables"]) == ["a", "b", "c"]
     assert not other.store.manifest()["tables"]
     page.locator("#toasts").get_by_role("link", name="Open").click()
@@ -2994,12 +3001,12 @@ def test_messages_come_back_after_files_were_added(page, workbench, csv, tmp_pat
     first = dialog.locator("input[aria-label^='Table name for']").first
     given = name.input_value()
     name.fill(first.input_value())
-    dialog.get_by_role("button", name="Import", exact=False).last.click()
+    dialog.get_by_role("button", name="Add 2 tables").click()
     expect(name).to_have_attribute("aria-invalid", "true")
     expect(name).to_be_focused()
     name.fill(given)
     page.keyboard.press("Escape")  # brings the message into the dialog, which then draws itself anew
-    dialog.get_by_role("button", name="Import", exact=False).last.click()
+    dialog.get_by_role("button", name="Add 2 tables").click()
     dialog.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("navigation", name="Tables").get_by_role("link", name="small").click()
     page.get_by_label("a is used as", exact=True).select_option("id")
@@ -3246,7 +3253,7 @@ def test_a_weak_match_and_a_replaced_table_say_so(page, workbench, tmp_path):
     dialog.get_by_role("button", name="Keep both towns").click()
     expect(dialog.get_by_label("Table name for towns.csv")).to_have_value("towns_2")
     page.set_input_files("input[type=file]", [tmp_path / "customers.csv"])
-    dialog.get_by_role("button", name="Import 2 files, replace 1 table").click()
+    dialog.get_by_role("button", name="Add 1 table, replace 1 table").click()
     title = dialog.get_by_role("heading", name="1 table added, 1 table replaced")
     expect(title).to_be_visible()
     assert p.frame("towns").height == 20 and p.frame("towns_2").height == 2
@@ -4198,11 +4205,13 @@ def test_a_report_with_a_title_and_a_total_is_put_right_in_a_few_clicks(page, wo
     page.get_by_role("button", name="Add data…").first.click()
     dialog = page.get_by_role("dialog")
     page.set_input_files("input[type=file]", tmp_path / "sales.csv")
-    dialog.get_by_role("button", name="Import", exact=True).click()
     expect(dialog).to_contain_text("Are the names in row 4?")
-    expect(dialog.get_by_role("region", name="First rows of sales.csv")).to_contain_text("Made by hand")
-    assert not p.store.manifest()["tables"]
-    dialog.get_by_role("button", name="Yes, import from row 4").click()
+    expect(dialog.get_by_label("Row with the column names in sales.csv")).to_contain_text(
+        "Row 3: Made by hand"
+    )
+    expect(dialog.get_by_role("region", name="First rows of sales.csv")).to_contain_text("Region")
+    dialog.get_by_role("button", name="Yes, use row 4").click()
+    dialog.get_by_role("button", name="Add table").click()
     expect(dialog).to_have_count(0)
     assert p.frame("sales").columns[1:] == ["Region", "Amount"]
 
