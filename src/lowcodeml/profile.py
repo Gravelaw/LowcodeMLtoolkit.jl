@@ -283,7 +283,9 @@ def _relations(
         return []
     goal, out = _target_numbers(df[target]), []
     if len(both) == 2 and core._is_numeric(df[target].dtype):
-        value = tables.event_values(df[event])[-1]
+        value = tables.likely_event(tables.event_values(df[event]))
+        if value is None:  # sooner or later than usual is not known before somebody says what happened
+            return []
         spec = {"task": "survival", "target": target, "event": {"column": event, "value": value}}
         goal = core.learning_signal(core.real_values(df, spec))[:, None]
     for name in names:

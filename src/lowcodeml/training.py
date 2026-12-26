@@ -42,7 +42,7 @@ from .portable import FOLD, ROW, TEST, PipelineError
 from .profile import suspects
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
-from .survival import event_of
+from .survival import check_times, event_of
 from .tuning import MAX_TRIALS
 
 RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
@@ -161,7 +161,14 @@ def make_split(
     }
     df = pl.read_parquet(view, columns=[ROW, *deciding], glob=False)
     before = df.height
+    if event:
+        check_times(df, target, event, positive)
     used = df[target].is_not_null() & (df[event].is_not_null() if event else True)
+    # A period with a blank value is not a period in which nothing happened, so these rows are kept until the periods
+    # are known.
+    blanks = task == "forecasting" and (combine == "sum" or gaps == "zero")
+    if blanks:
+        used |= df[by_role["time"]].is_not_null() if "time" in by_role else used
     df = df.filter(used)
     if before > df.height:
         what = f"'{target}' or '{event}'" if event else "a target value"
@@ -194,6 +201,15 @@ def make_split(
         settings, found = forecasting.split_settings(df, by_role, wanted)
         warnings += found
         folds_of_rows = forecasting.pf.assign_windows(df, settings)
+        if (
+            blanks
+            and (
+                late := forecasting.pf.period_numbers(df[by_role["time"]], settings) > settings["last"]
+            ).any()
+        ):
+            warnings.append(f"{int(late.sum()):,} rows after the last known value are not used.")
+            used = used.scatter(used.arg_true().filter(pl.Series(late)), False)
+            df, folds_of_rows = df.filter(pl.Series(~late)), folds_of_rows[~late]
     else:
         folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target)
     if classes and len(classes) > 2:
