@@ -4,8 +4,8 @@ import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
 import { trendForm } from "./pages-forecast.js";
-import { bars, chart, curve, heatmap, intervals, legendOf, line, padded, picture, scatterPlot, timeline } from "./charts.js";
-import { barsForm, boxForm, doubt, gridForm, HOW, sentence, spreadForm, twoLabels, whereField } from "./pages-charts.js";
+import { bars, boxPlot, chart, curve, heatmap, intervals, legendOf, line, padded, picture, scatterPlot, timeline } from "./charts.js";
+import { averageForm, barsForm, boxForm, doubt, gridForm, HOW, sentence, spreadForm, twoLabels, whereField } from "./pages-charts.js";
 import { whatStays } from "./pages-saved.js";
 import { curvesForm, soonerForm } from "./pages-survival.js";
 import { patternForm } from "./pages-patterns.js";
@@ -89,7 +89,7 @@ function columnsOf(app, info) {
 
 function chartForm({ app, name, columns, holder }) {
   const options = h("div");
-  const kinds = { summary: summaryForm, spread: spreadForm, boxes: boxForm, bars: barsForm, scatter: scatterForm, grid: gridForm, together: togetherForm, groups: groupMapForm };
+  const kinds = { summary: summaryForm, spread: spreadForm, boxes: boxForm, averages: averageForm, bars: barsForm, scatter: scatterForm, grid: gridForm, together: togetherForm, groups: groupMapForm };
   let latest = 0; // shared by all kinds, so a slow answer never replaces a chart chosen after it
   const show = (kind) => {
     const [draw, ...fields] = kinds[kind](app, name, columns);
@@ -115,6 +115,7 @@ function chartForm({ app, name, columns, holder }) {
     ["summary", "One number per group or period", "Bars, or a line over time."],
     ["spread", "How a number is spread", "Histogram: how many rows have which values."],
     ["boxes", "A number in each group", "Box plot: the middle, the usual range and unusual values."],
+    ["averages", "An average with its range", "How sure each average is, or how far the rows spread."],
     ["bars", "Two labels together", "Bars beside each other, stacked, or as shares of 100%."],
     ["scatter", "Two numbers, row by row", "Scatter chart: each point is a row."],
     ["grid", "Where most rows lie", "Density grid: two numbers in a large table."],
@@ -270,16 +271,32 @@ function groupsForm({ app, name, columns, ...rest }) {
   const { a, b } = app.query, value = select(columns.values, columns.values.includes(a) ? a : columns.values.find((c) => c !== columns.labels[0])), group = select(columns.labels, columns.labels.includes(b) ? b : columns.labels.find((c) => c !== value.value));
   const only = input(""), pair = select([["", "Different subjects"], ...columns.all.map((c) => [c, `Same subjects, matched by ${c}`])], "");
   const method = select([["mean", "Averages (Welch)"], ["rank", "Typical values, by rank"]], "mean"), smallest = input("", { type: "number", step: "any", min: 0 }), [where, whereBox] = whereField();
+  const shuffle = select([["", "The t distribution"], ["yes", "Shuffled groups"]], ""), person = Object.entries(app.view.tables[name].roles).find(([, role]) => role === "group")?.[0];
+  const one = select([["", "Not chosen yet"], ["first", "The first"], ["last", "The last"], ["average", "Their average"]], "");
+  const shuffled = field("p-value from", shuffle, "Shuffled groups are fairer below 10 rows per group."), single = person && field(`Rows with the same ${person}`, one, "They count as one. Say which row stands for them.");
+  const smallestField = field("Smallest difference that matters", smallest, "Decide this before you look.");
+  const ranked = () => method.value === "rank", apart = () => ranked() && !pair.value;
+  const fit = () => {
+    shuffled.hidden = !apart();
+    if (single) single.hidden = !apart() || person === group.value || person === value.value;
+    smallestField.hidden = ranked(); // it is about averages
+  };
+  for (const control of [method, pair, group, value]) control.addEventListener("change", fit);
+  fit();
   return form("Test", async () => {
     const r = await app.act("compare_groups", {
+      permutation: !shuffled.hidden && !!shuffle.value, one_row: (single && !single.hidden && one.value) || null,
       table: name, value: value.value, group: group.value, groups: only.value.trim() ? only.value.split(",").map((g) => g.trim()) : null,
-      pair: pair.value || null, method: method.value, smallest_effect: smallest.value ? Number(smallest.value) : null, where: where(),
+      pair: pair.value || null, method: method.value, smallest_effect: !ranked() && smallest.value ? Number(smallest.value) : null, where: where(),
     });
     const data = { columns: [{ key: "group", label: group.value }, { key: "n", label: "rows", num: true }, { key: "mean", label: "average", num: true }, { key: "median", num: true }, { key: "sd", label: "spread (SD)", num: true }], rows: r.groups };
     const figures = [];
     if (r.differences && r.interval) {
-      const title = `Average difference in ${value.value} within pairs`;
+      const title = `${r.boxes ? "Typical" : "Average"} difference in ${value.value} within pairs`;
       figures.push({ title, data, svg: intervals(title, [{ label: "Difference", estimate: r.estimate, interval: r.interval, tip: `${num(r.estimate)}\n${range(r.interval)}` }], { label: "The dashed line means no difference." }) });
+    } else if (r.boxes) {
+      const title = `${value.value} by ${group.value}`;
+      figures.push({ title, data, svg: boxPlot(title, r.boxes, value.value, { by: group.value }), note: "The box holds the middle half of the rows, and the line in it is the middle value. Rings are values far from the rest." });
     } else {
       const title = `Average ${value.value} by ${group.value}`;
       const drawn = r.groups.map((g) => {
@@ -289,7 +306,11 @@ function groupsForm({ app, name, columns, ...rest }) {
       const middle = drawn.reduce((sum, d) => sum + d.estimate, 0) / drawn.length;
       figures.push({ title, data, svg: intervals(title, drawn, { zero: middle, label: `Average ${value.value}. The dashed line is the mean of the groups.` }), note: "The lines are approximate 95% ranges for each average." });
     }
-    if (r.pairs?.length && r.pairs[0].interval) {
+    if (r.pairs?.length && "chance" in r.pairs[0] && r.p != null) {
+      const rows = r.pairs.map((p) => ({ label: `${p.first} above ${p.second}`, estimate: p.chance, interval: p.interval, low: p.interval?.[0], high: p.interval?.[1], p: p.p, tip: p.interval ? `${pct(p.chance)}\n${pct(p.interval[0])} to ${pct(p.interval[1])}` : `${pct(p.chance)}\nThe groups do not overlap` }));
+      const title = "Which groups differ", share = (key) => (p) => (p[key] == null ? "" : pct(p[key]));
+      figures.push({ title, data: { columns: [{ key: "label", label: "pair" }, { key: "estimate", label: "chance", num: true, render: share("estimate") }, { key: "low", num: true, render: share("low") }, { key: "high", num: true, render: share("high") }, { key: "p", label: "p (adjusted)", num: true, render: (p) => pText(p.p) }], rows }, svg: intervals(title, rows, { zero: 0.5, label: "Chance that a value of the first group is larger. At the dashed line it is one half." }), note: "The ranges allow for the number of pairs. A range across the dashed line may be chance." });
+    } else if (r.pairs?.length && r.pairs[0].interval) {
       const rows = r.pairs.map((p) => ({ label: `${p.first} − ${p.second}`, estimate: p.difference, interval: p.interval, low: p.interval[0], high: p.interval[1], p: p.p, tip: `${num(p.difference)}\n${range(p.interval)}` }));
       const title = "Which groups differ";
       figures.push({ title, data: { columns: [{ key: "label", label: "pair" }, { key: "estimate", label: "difference", num: true }, { key: "low", num: true }, { key: "high", num: true }, { key: "p", label: "p (adjusted)", num: true, render: (p) => pText(p.p) }], rows }, svg: intervals(title, rows, { label: `Difference in ${value.value}. A range across the dashed line may be chance.` }) });
@@ -297,7 +318,7 @@ function groupsForm({ app, name, columns, ...rest }) {
     answer({ app, name, ...rest }, r, figures);
   }, field("Number", value), field("Between groups in", group), fold("Options",
     field("Only these groups", only, "Separate with commas."), field("Measured on", pair), field("Compare", method),
-    field("Smallest difference that matters", smallest, "Decide this before you look."), whereBox));
+    shuffled, single, smallestField, whereBox));
 }
 
 function relateForm({ app, name, columns, ...rest }) {
