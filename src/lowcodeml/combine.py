@@ -119,12 +119,15 @@ def check(
             found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
             if how == "columns":
                 found["warnings"] += _there_already(store, plan.recipe) + _doubtful(store, plan.recipe)
+            if how == "columns" and found["ready"]:
+                roles = store.table_entry(recipe["base"])["roles"]
+                found["later"] = plan.later(next((c for c, r in roles.items() if r == "time"), None))
             if found["ready"]:
                 say("Making a preview", None)
                 found["sql"] = plan.sql()
                 found["preview"] = _shown(connection, plan, sample, Path(folder))
     if how == "columns" and store.manifest()["task"] != "analysis":
-        found["warnings"] += _split_notes(store, plan, found)
+        found["warnings"] += _split_notes(store, plan, found) + found.get("later", [])
     if apart := data.rows_apart(store, names):
         found["sentence"] += f" {apart}"
     return {"recipe": plan.recipe, "scope": {"note": scope}, **found}
@@ -202,6 +205,7 @@ def save(store: Store, name: str, progress: Progress | None = None, **recipe) ->
         label=label,
         options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)},
         warnings=[sql.TOTALS] if summary else [],
+        later=found.get("later", []),
         defaults=_defaults(store, found),
         came_from=found["came_from"],
     )
@@ -1696,6 +1700,53 @@ class _Columns:
             "copied": [link.copied() for link in self.root.links if link.recipe["repeats"] != "summary"],
         }
 
+    def later(self, moment: str | None) -> list[str]:
+        """Summaries that count rows dated after the row they are added to. A model that has to answer on that day
+        would learn from the future. `moment` is the date that counts, otherwise every date of the first table does."""
+        dates, out = [moment] if moment in self.root.dates else [*self.root.dates], []
+        for link in self.root.links if dates else ():
+            if link.time:  # its rows are matched by their moments, and `_Link.later` speaks for them
+                continue
+            query, found = _latest(link, False)
+            known = [d for d in dates if d not in {a for a, _ in link.recipe["on"]}]
+            for label in dict.fromkeys(label for label, *_ in found):
+                asked = [
+                    (mine, c, i, self.root.dates[mine] or day)
+                    for mine in known
+                    for i, (of, c, day) in enumerate(found)
+                    if of == label
+                ]
+                if not asked:
+                    continue
+                counts = ", ".join(
+                    "count(*) FILTER ({0} > {1}), count({0})".format(
+                        *(
+                            f"CAST({v} AS {'DATE' if day else 'TIMESTAMP'})"
+                            for v in (f"o.d{i}", f"l.{quoted(m)}")
+                        )
+                    )
+                    for m, _, i, day in asked
+                )
+                same = " AND ".join(f"{k} = o.k{j}" for j, k in enumerate(link.keys(0, "l.")))
+                facts = self.db.execute(
+                    f"SELECT {counts} FROM {self.root.source} l JOIN ({query}) o ON {same}"
+                ).fetchall()[0]
+                worst: dict[str, tuple[int, int, str]] = {}
+                for (mine, column, *_), n, of in zip(asked, facts[::2], facts[1::2], strict=True):
+                    if n > worst.get(mine, (0,))[0]:
+                        worst[mine] = n, of, column
+                if not worst:
+                    continue
+                parts = [
+                    f"after {mine} for {n:,} of {_count(of)} (by {column})"
+                    for mine, (n, of, column) in sorted(worst.items(), key=lambda w: w[1][0])[:3]
+                ]
+                out.append(
+                    f"The summary of {label} also counts rows dated {_and(parts)}. {data.NOT_KNOWN_YET}, and scores look "
+                    "too good. Then leave those rows out with a query, one that only joins earlier rows."
+                )
+        return out
+
     def _link_info(self, i: int) -> dict:
         link = self.found.get(i) or _Link({**self.specs[i], "on": None}, self.root, self.others[i])
         return link.about()
@@ -1845,6 +1896,28 @@ class _Columns:
         if alone and only:
             out.append(f"Left out, because there is no match in {_or(only)}: {_and(alone)}.")
         return out
+
+
+def _latest(link: _Link, summed: bool) -> tuple[str, list[tuple[str, str, bool]]]:
+    """The latest date per key in the rows that a link summarises, also of the tables behind it. With the query come
+    its columns: the table, the name, and whether it is a day without a time."""
+    summed = summed or link.recipe["repeats"] == "summary"
+    other, keys = link.other, {b for _, b in link.recipe["on"]}
+    found = [(other.label, c, day) for c, day in other.dates.items() if summed and c not in keys]
+    values, joins = [f"max(r.{quoted(c)})" for _, c, _ in found], []
+    for n, behind in enumerate(other.links):
+        if behind.time:
+            continue
+        query, more = _latest(behind, summed)
+        if more:
+            same = " AND ".join(f"{k} = b{n}.k{j}" for j, k in enumerate(behind.keys(0, "r.")))
+            joins.append(f"LEFT JOIN ({query}) b{n} ON {same}")
+            values += [f"max(b{n}.d{i})" for i in range(len(more))]
+            found += more
+    columns = [f"{k} AS k{j}" for j, k in enumerate(link.keys(1, "r."))]
+    columns += [f"{v} AS d{i}" for i, v in enumerate(values)]
+    by = ", ".join(str(j + 1) for j in range(len(link.recipe["on"])))
+    return f"SELECT {', '.join(columns)} FROM {other.source} r {' '.join(joins)} GROUP BY {by}", found
 
 
 def _plain_id(pair: list[str] | tuple[str, str]) -> bool:

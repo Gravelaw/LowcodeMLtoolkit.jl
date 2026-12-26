@@ -20,6 +20,9 @@ export function nameOf(node, graph, parts) {
 }
 /** How many of the settings that are folded away are not as usual. */
 const rarely = (node, parts) => Object.entries(parts[node.kind].settings).filter(([k, rule]) => rule.more && (node.settings?.[k] ?? rule.standard) !== rule.standard).length;
+const LOSS = { squared: "squared error", huber: "Huber loss", absolute: "absolute error", percentage: "error in percent", quantile: "quantile loss", poisson: "Poisson loss", tweedie: "Tweedie loss", cross_entropy: "cross-entropy", focal: "focal loss" };
+/** What a network learns to get right, inside a sentence. */
+export const lossName = (loss) => LOSS[loss] ?? loss;
 /** The settings of a block in a few words. */
 export function brief(node, graph, parts) {
   const rare = rarely(node, parts);
@@ -33,7 +36,7 @@ function main(node, graph, parts) {
     input: () => columns, embedding: () => columns, tokens: () => `${columns}, ${all.size} each`,
     dense: () => `${units}, ${bendName(all.activation)}`, attention: () => `${all.heads} heads`, activation: () => bendName(all.kind),
     normalize: () => ({ batch: "over the rows", layer: "within a row", rms: "by the size of a row" })[all.over], dropout: () => `ignores ${num(100 * all.rate)}%`, join: () => HOW[all.how], pool: () => HOW[all.how],
-    output: () => "the prediction", custom: () => [all.repeat > 1 ? `${all.repeat} times in a row` : `${(graph.blocks?.[node.block]?.nodes.length ?? 2) - 2} blocks inside`, Object.keys(node.set ?? {}).length && "changed"].filter(Boolean).join(", "),
+    output: () => `learns by ${lossName(all.loss === "auto" ? parts.output.settings.loss.usual ?? "the usual loss" : all.loss)}`, custom: () => [all.repeat > 1 ? `${all.repeat} times in a row` : `${(graph.blocks?.[node.block]?.nodes.length ?? 2) - 2} blocks inside`, Object.keys(node.set ?? {}).length && "changed"].filter(Boolean).join(", "),
   }[node.kind]?.() ?? "";
 }
 

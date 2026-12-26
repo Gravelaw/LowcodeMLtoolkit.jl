@@ -331,6 +331,8 @@ def test_the_example_leaves_no_setting_out():
         if k != "columns"
     }
     never = {("attention", "learns"), ("embedding", "learns")}  # dense_2 stands for them
+    never |= {("tokens", "ranges")}  # it takes the place of waves, see `ranged`
+    never |= {("output", k) for k in pn._LOSS}  # each loss has tests of its own
     assert seen == every - never
 
 
@@ -348,7 +350,7 @@ def test_every_setting_counts_in_training_answers_and_code(torch, kind):
     inputs = pn.matrix_inputs(fitted["prep"])
     steps = pn.measure(pn.take_apart(graph), inputs, 3 if kind == "three" else 1)
     made: dict = {}
-    exec(networks.code_of(steps, inputs), made)
+    exec(networks.code_of(steps, inputs, "regression" if kind == "numbers" else "classification"), made)
     net = made["Network"]().double().eval()
     assert sum(p.numel() for p in net.parameters()) == model["count"] == sum(s["count"] for s in steps)
     middle = 0
@@ -672,6 +674,60 @@ def test_an_extreme_value_moves_the_predictions_less(torch):
     assert predictions("huber", True) < 12 < 5 * 12 < predictions("squared", True)
 
 
+def with_loss(loss, **settings):
+    graph = networks.template("simple")
+    return pn.with_settings(graph, {"output.loss": loss, **{f"output.{k}": v for k, v in settings.items()}})
+
+
+@pytest.mark.parametrize(
+    ("loss", "own"),
+    [("squared", {}), ("huber", {"extreme_from": 0.5}), ("absolute", {}), ("percentage", {}), ("quantile", {"level": 0.8}),
+     ("poisson", {}), ("tweedie", {}), ("cross_entropy", {}), ("focal", {"focus": 1.5})],
+)  # fmt: skip
+def test_the_loss_in_the_drawing_is_what_the_network_learns_and_the_code_says(torch, loss, own):
+    task = "classification" if loss in pn.LOSSES["classification"] else "regression"
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(400, 1))
+    y = np.exp(x[:, 0] + rng.normal(size=400) / 2) if task == "regression" else (x[:, 0] > 1).astype(float)
+    spec = {
+        "task": task, "model": "custom_network", "seed": 0, "networks": {"n@1": with_loss(loss, **own)},
+        "params": core.check_model("custom_network", task, {"network": "n@1", "max_epochs": 40, "refit": "no"}),
+    }  # fmt: skip
+    state = [{"name": "a", "kind": "number", "flag": False}]
+    left_out = np.arange(400) % 5 == 0
+    model = pn.fit(spec, x, y, state, inner=lambda k: [(~left_out, left_out)])
+    assert model["loss"] == {"loss": loss, **own} == pn.loss_of(spec)
+    curve = model["learning"]
+    assert curve["validation"][curve["best"] - 1] < 0.95 * curve["validation"][0]
+
+    # The code gives the same loss for the same scores, up to a constant and a scale.
+    steps = [{"id": "output", "kind": "output", "settings": model["steps"][-1]["settings"], "out": (1,)}]
+    made = {}
+    exec("import torch\nfrom torch import nn\n" + "\n".join(networks._loss_code(steps[0], task)), made)
+    said = pn._say(model["steps"], pn._weights(model), x, False)[left_out]
+    ours = made["loss"](torch.tensor(said), torch.tensor(y[left_out])).item()
+    scale = {"squared": pn._begins(loss, y)[1] ** 2} if task == "regression" else {}
+    if loss in ("cross_entropy", "focal", "squared"):
+        best = curve["validation"][curve["best"] - 1] * scale.get(loss, 1)
+        assert ours == pytest.approx(best, rel=1e-4)
+    # A step up or down for all rows makes the loss larger: this is what the network has learned to get right.
+    scores, truth = (
+        pn._say(model["steps"], pn._weights(model), x, False)[~left_out],
+        torch.tensor(y[~left_out]),
+    )
+    least = made["loss"](torch.tensor(scores), truth).item()
+    assert all(made["loss"](torch.tensor(scores + by), truth).item() > least for by in (-0.5, 0.5))
+
+
+def test_a_loss_has_to_suit_the_target(torch):
+    inputs = [{"name": "a", "of": ["a"], "label": False, "at": 0}]
+    said = pn.inspect(with_loss("focal"), inputs, 1, 100, "regression")
+    assert not said["ready"] and "for classes" in said["problems"][0]["text"]
+    assert said["problems"][0]["fix"]["value"] == "auto"
+    assert pn.inspect(with_loss("auto"), inputs, 1, 100, "regression")["ready"]
+    assert not pn.inspect(with_loss("huber"), inputs, 1, 100, "classification")["ready"]
+
+
 def tried(rows, noise, columns, **params):
     """The advice after a training on a made-up table with `columns` that mean nothing."""
     rng = np.random.default_rng(0)
@@ -776,3 +832,81 @@ def test_the_winner_of_a_search_is_never_clearly_better(drawn, monkeypatch):
     assert ahead["clear"] is False and ahead["chosen_here"]
     behind = training.compare(drawn.store, [won["id"], plain["id"]], "log_loss")["runs"][1]
     assert behind["clear"] is True
+
+
+def test_ranges_are_cut_and_filled_as_by_hand(torch):
+    # Two ranges, 0 to 2 and 2 to 10. The second column has one value only, the third two of them.
+    x = np.array([[0.0, 5, 0], [1, 5, 0], [2, 5, 0], [6, 5, 1], [10, 5, 1]])
+    edges = pn._edges(x, 2)
+    assert edges.tolist() == [[0, 2, 10], [5, 5, 5], [0, 1, 1]]
+    step = {
+        "id": "t", "kind": "tokens", "from": [], "reads": {"numbers": [0, 1, 2], "labels": []},
+        "settings": {"numbers": "ranges", "ranges": 2, "size": 2},
+    }  # fmt: skip
+    own = {"edges": edges, "weights": np.tile(np.eye(2), (3, 1, 1)), "shift": np.zeros((3, 2))}
+    new = np.array([[1.0, 5, 0], [6, 7, 1], [-2, 1, 0.5], [14, 5, 3]])
+    wanted = [
+        [[0.5, 0], [0, 0], [0, 0]],
+        [[1, 0.5], [0, 0], [1, 0]],
+        [[-1, 0], [0, 0], [0.5, 0]],  # the first range goes on below, and the last one above
+        [[1, 1.5], [0, 0], [3, 0]],
+    ]
+    np.testing.assert_allclose(pn._say([step], [own], new, False), wanted)
+    theirs = {k: torch.tensor(np.asarray(v, dtype=np.float64)) for k, v in own.items()}
+    np.testing.assert_allclose(pn._forward(torch, [step], [theirs], torch.tensor(new), False), wanted)
+    exec(networks._RANGES_CODE, made := {"torch": torch})
+    cuts = made["cut"](torch.tensor(x), 2)
+    np.testing.assert_allclose(cuts, edges)
+    np.testing.assert_allclose(made["ranges"](torch.tensor(new), cuts), wanted)
+
+
+def ranged(**settings):
+    return chain(
+        node("tokens_1", "tokens", size=8, numbers="ranges", ranges=6, **settings),
+        node("pool_1", "pool", how="all"),
+        node("dense_1", "dense", units=16),
+        node("output", "output"),
+    )
+
+
+@pytest.mark.parametrize("refit", ["yes", "no"])
+def test_ranges_come_from_the_rows_that_are_learned_from(torch, refit):
+    df, fitted = trained(ranged(), refit=refit)
+    model, mask = fitted["model"], np.arange(ROWS) % 5 != 0
+    x = core.apply_prep(df, fitted["prep"], mask)[0]
+    step = model["steps"][0]
+    numbers = x[:, step["reads"]["numbers"]]
+    edges = pn._unpack(step["weights"]["edges"])
+    whole = pn._edges(numbers.astype(np.float32), 6)
+    assert (np.abs(edges - whole).max() < 1e-6) == (refit == "yes")
+    assert edges[:, 0].min() >= whole[:, 0].min() and edges[:, -1].max() <= whole[:, -1].max()
+    # The answers are those of PyTorch, and the ranges are no learned weights.
+    weights = [{k: torch.tensor(v) for k, v in one.items()} for one in pn._weights(model)]
+    theirs = pn._forward(torch, model["steps"], weights, torch.tensor(x), False)
+    np.testing.assert_allclose(pn._say(model["steps"], pn._weights(model), x, False), theirs, atol=1e-9)
+    learned = sum(v.size for own in pn._weights(model) for k, v in own.items() if k != "edges")
+    assert model["count"] == learned
+    pn.check(model, x.shape[1], 1)
+    broken = json.loads(json.dumps(model))
+    broken["steps"][0]["weights"]["edges"] = pn._pack(edges[:, ::-1].astype(np.float32))
+    with pytest.raises(ValueError, match="not in order"):
+        pn.check(broken, x.shape[1], 1)
+
+
+def test_ranges_are_shown_in_the_units_of_the_column(torch, drawn, tmp_path):
+    drawn.save_network("cut", ranged())
+    run = drawn.train("custom_network", params={"network": "cut", "max_epochs": 3})
+    b = teams()["b"]
+    edges = run["network"]["ranges"]["b"]
+    assert (
+        len(edges) == 7 and edges == sorted(edges) and b.min() <= edges[0] < -50 < 50 < edges[-1] <= b.max()
+    )
+    inside = b.filter(b.is_between(edges[2], edges[3])).len() / ROWS
+    assert 0.12 < inside < 0.21
+    far = teams()[:3].with_columns(pl.Series("b", [0.0, 1e4, None]))
+    far.write_csv(tmp_path / "far.csv")
+    notes = drawn.predict(run["id"], tmp_path / "far.csv", tmp_path / "out.csv")["notes"]
+    assert [n for n in notes if n.startswith("b: 1 value(s) lie outside")]
+    code = drawn.network_code("cut")
+    exec(code, made := {})
+    assert sum(p.numel() for p in made["Network"]().parameters()) == run["network"]["weights"]

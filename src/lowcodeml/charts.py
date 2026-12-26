@@ -806,7 +806,7 @@ def averages(
             c["detail"]
             .replace("The test counts", "The range counts")
             .replace("its p-value is too small", "it is too short")
-            for c in _repeated_check(store, table, value, plain, where)
+            for c in _repeated_check(store, table, [value, plain], where)
         ]
     return {
         "value": value,

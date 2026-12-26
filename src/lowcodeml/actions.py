@@ -32,6 +32,7 @@ from . import (
     forecasting,
     insight,
     networks,
+    notes,
     overview,
     own_code,
     patterns,
@@ -42,8 +43,10 @@ from . import (
     space,
     sql,
     stats,
+    summary,
     survival,
     training,
+    tryrow,
     visits,
     watch,
 )
@@ -74,7 +77,7 @@ def set_task(store: Store, task: str) -> dict:
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
             for entry in manifest["tables"].values():
-                data.check_steps(entry["steps"], entry["roles"], task)
+                data.check_steps(entry["steps"], entry["roles"], task, kept=entry["steps"])
             manifest["task"] = task
             manifest.pop("active_split", None)
 
@@ -199,6 +202,13 @@ def delete_block(store: Store, name: str) -> dict:
     return networks.delete_block(name)
 
 
+def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
+    """A row that was tried by hand, for the report."""
+    from .report import finding_of
+
+    return finding_of(store, "try_row", {"run": model, **asked})
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> dict:
     return {"code": networks.network_code(store, network, graph)}
 
@@ -255,6 +265,8 @@ IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
+    "name_groups": patterns.name_groups,
+    "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
     "steps": set_steps,
     "prep": set_prep,
@@ -311,6 +323,8 @@ IMMEDIATE: dict[str, Callable] = {
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
     "test_log": stats.test_log,
+    "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
+    "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
     "missing_columns": missing_columns,
     "metrics": scores.list_metrics,
     "try_metric": scores.try_metric,
@@ -334,6 +348,9 @@ IMMEDIATE: dict[str, Callable] = {
     "slices": training.slices,
     "explain_row": insight.explain_row,
     "explain_rows": insight.explain_rows,
+    "row_form": tryrow.row_form,
+    "try_row": tryrow.try_row,
+    "tried_row": lambda store, model, **asked: tried_row(store, model, **asked),
     "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,

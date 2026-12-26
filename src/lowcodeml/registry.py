@@ -15,10 +15,21 @@ import polars as pl
 from . import data as tables
 from . import forecasting, insight, own_code, patterns, scores
 from . import portable as core
+from .notes import in_words
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
-from .training import _beats, get_run, get_split, raw_inputs, score_words, suspect_words
+from .summary import LEVELS, cautions, verdict
+from .training import (
+    GROUP_NAMES,
+    _beats,
+    get_run,
+    get_split,
+    raw_inputs,
+    score_words,
+    simple_on_test,
+    suspect_words,
+)
 
 BUNDLE_FORMAT = 1
 GOLDEN_ROWS = 20
@@ -42,7 +53,8 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        for file in ("model.json", "portable.py", "portable_forecast.py", "portable_network.py", "steps.py"):
+        engines = ("portable.py", "portable_forecast.py", "portable_network.py")
+        for file in ("model.json", *engines, "steps.py", GROUP_NAMES):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)
@@ -104,7 +116,9 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "runs_project_code": scorer.needs_code,
             "notes": [*([] if pattern or not (w := suspect_words(store, run)) else [w]), *run["notes"]],
         }
-        (work / "CARD.md").write_text(_card(manifest, run, split), encoding="utf-8", newline="\n")
+        (work / "CARD.md").write_text(
+            _card(manifest, run, split, cautions(store, run)), encoding="utf-8", newline="\n"
+        )
         files = sorted(p for p in work.iterdir() if p.is_file())
         manifest["files"] = {p.name: core.sha256_file(p) for p in files}
         write_json(work / "manifest.json", manifest)
@@ -181,7 +195,8 @@ def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]
     return scorer.frame(frame.lazy()), notes
 
 
-def _card(manifest: dict, run: dict, split: dict | None) -> str:
+def _card(manifest: dict, run: dict, split: dict | None, known: list[dict]) -> str:
+
     def line(name: str, scores: dict | None) -> str:
         return (
             f"| {name} | "
@@ -193,7 +208,7 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
     if split is None:
         what, checked = core.PATTERN_TASKS[run["task"]], len(run["folds"])
         scores = [line(f"Learned again from {checked} random halves", manifest["validation"])]
-        facts, warnings = _pattern_facts(run), manifest["notes"]
+        facts, warnings = _pattern_facts(run), []
         intro = f"{run['label']}: finds {what}. There is no target, so there is no accuracy to report."
     else:
         scores = [
@@ -216,13 +231,18 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
             facts.append(
                 f"- Forecasts {ahead['horizon']} periods ({ahead['every']}) from the rows it is given"
             )
-        warnings = split["warnings"] + manifest["notes"]
+        warnings = split["warnings"]
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
+    said = verdict(run)
+    warnings = [f"{LEVELS[c['level']]}: {c['text']}" for c in known] + warnings
+    written = in_words(run["about"])
     return "\n".join(
         [
             f"# {manifest['name']}",
             "",
             intro,
+            "",
+            " ".join(filter(None, [said["lead"], said["more"]])),
             "",
             "| Scores | |",
             "| --- | --- |",
@@ -233,6 +253,7 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
             *(f"  - {c}: {text}" for c, text in manifest["made_by"].items()),
             "",
+            *(["## Notes", "", *(f"- {line}" for line in written), ""] if written else []),
             "## Known limits",
             "",
             *([f"- {w}" for w in warnings] or ["- None recorded."]),
@@ -245,11 +266,18 @@ def _pattern_facts(run: dict) -> list[str]:
     found = run["result"]
     if run["task"] == "clustering":
         return [
-            f"- Group {g['group']} ({g['share']:.0%} of rows): {'; '.join(g['traits']) or 'close to the average row'}"
+            f"- {patterns.called(g)} ({g['share']:.0%} of rows"
+            + (f"; comes back {patterns.returns(g)}" if "comes_back" in g else "")
+            + f"): {'; '.join(g['traits']) or 'close to the average row'}"
+            + (f". {g['note']}" if g.get("note") else "")
             for g in found["groups"]
         ]
+    checked = (
+        [f"- Checked with known cases: {patterns.known_words(run['known'])}"] if run.get("known") else []
+    )
     return [
         f"- Flags a score from {found['threshold']:.4g}: {found['flagged']:,} of the training rows",
+        *checked,
         f"- Relies most on: {', '.join(c['column'] for c in found['columns'][:5])}",
     ]
 
@@ -468,6 +496,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     simple = {"forecasting": "repeating the last season", "survival": "the same curve for every row"}
     simple = simple.get(run["task"], "the average")
     check(f"better than {simple}", better, f"{named} {manifest['validation'][metric]:.4g}")
+    if mine is not None:
+        _beats_on_test(store, run, mine, named, simple, check)
     current = _pointer(folder.parent)["production"]
     if current and current != version:
         live = _read_manifest(version_folder(store, name, current))
@@ -501,6 +531,27 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     return checks
 
 
+def _beats_on_test(store: Store, run: dict, mine: dict, named: str, simple: str, check) -> None:
+    """A model can do well in validation and fail on later rows. The simple guess on the same rows tells."""
+    gate, metric = f"better than {simple} on the test rows", run["metric"]
+    try:  # scored by a version of the app that did not compare
+        guess = (
+            mine["simple"] if "simple" in mine else simple_on_test(store, run, get_split(store, run["split"]))
+        )
+    except PipelineError as error:
+        check(gate, False, f"Not known: {error}")
+        return
+    if metric not in mine["scores"]:
+        check(gate, False, f"{named} cannot be worked out on the test rows, so there is nothing to compare.")
+        return
+    if metric not in guess:  # such as precision, for a guess that never says yes
+        check(gate, True, f"{named} {mine['scores'][metric]:.4g}. The simple guess has none.")
+        return
+    ours, theirs = (core.loss(metric, s[metric], run["spec"]) for s in (mine["scores"], guess))
+    detail = f"{named} {mine['scores'][metric]:.4g}, {simple} {guess[metric]:.4g}"
+    check(gate, ours < theirs, detail)
+
+
 def _same_rows(store: Store, folder: Path, version: int, manifest: dict, check) -> None:
     """Running services change with production, so whoever asks them must already send what the new version needs."""
     current = _pointer(folder.parent)["production"]
@@ -517,11 +568,13 @@ def _pattern_gates(store: Store, name: str, version: int, manifest: dict, check)
     """Without a target there is no score on test rows. What counts is whether the answer holds up."""
     run, scores = get_run(store, manifest["run"]), manifest["validation"]
     needed = patterns.STABLE[run["task"]]
-    check(
-        "stable",
-        scores["stability"] >= needed,
-        f"Learned again from half of the rows: stability {scores['stability']:.2f}, at least {needed} is needed.",
-    )
+    said = f"Learned again from half of the rows: stability {scores['stability']:.2f}, at least {needed} is needed."
+    groups = run["result"]["groups"] if run["task"] == "clustering" else []
+    weak = [g for g in groups if (g.get("comes_back") or 1) < needed]  # older runs do not know it
+    if weak:
+        names = [f"group {g['group']} by {g['comes_back']:.0%}" for g in weak]
+        said += f" Each group must come back by at least {needed:.0%}: {patterns.listed(names)}."
+    check("stable", scores["stability"] >= needed and not weak, said)
     if run["task"] == "clustering":
         mixed = run["result"]["shuffled_silhouette"]
         detail = f"silhouette {scores['silhouette']:.2f}, shuffled {mixed:.2f}"
@@ -702,6 +755,13 @@ def judge_shape(name: str, base: dict, now: dict, warn: float, alert: float) -> 
             "note": "Almost every value is different, so a shift means nothing.",
         }
     counts, unknown = np.array(now["counts"]), 0
+    if base["missing"] >= 1:  # there is no shape to compare with, and the model does not use the column
+        if missing < 1:
+            row |= {"status": "warning", "note": "Always empty in training, so the model does not use it."}
+        return row
+    if not counts.sum():  # nothing but blanks has no shape either: only how many there are can say something
+        gone = missing - base["missing"]
+        return {**row, "status": "alert" if gone >= 0.2 else "warning" if gone >= 0.05 else "ok"}
     expected = base["share"]
     if base["kind"] == "category":
         expected = [*base["share"].values(), base["other"]]
@@ -784,7 +844,7 @@ def drift(
     # places than the folds, and some models are too sure of their own rows. A real shift shows in both.
     shapes = [baseline[k] for k in ("prediction", "prediction_final") if k in baseline]
     found = [_compare_shape("(prediction)", shape, answers, warn, alert) for shape in shapes]
-    prediction = min(found, key=lambda row: row["psi"])
+    prediction = min(found, key=lambda row: row["psi"] or 0)
     status = worst(c["status"] for c in [*columns, prediction])
     columns.sort(key=lambda c: -(c["psi"] or 0))
     return {

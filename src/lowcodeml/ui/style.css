@@ -2604,6 +2604,39 @@ dialog.large {
   color: var(--soft);
   font-size: var(--text-small);
 }
+.star {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--soft);
+}
+.star[aria-pressed="true"] {
+  color: var(--accent);
+}
+.star[aria-pressed="true"] .icon {
+  fill: currentcolor;
+}
+.row-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  gap: var(--space-14);
+  align-items: start;
+}
+.to-answer {
+  display: none;
+}
+@media (width < 1000px) {
+  .to-answer {
+    display: block;
+  }
+}
+.written > p {
+  white-space: pre-wrap;
+}
 .tag.gold {
   background: var(--gold-bg);
   color: var(--gold-ink);

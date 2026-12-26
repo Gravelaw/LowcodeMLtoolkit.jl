@@ -1,6 +1,7 @@
 """A project is a folder. This module owns its layout, its manifest and its audit log.
 
-project.toml      what the user decided: types, roles, table steps, active split. The only mutable file.
+project.toml      what the user decided: types, roles, table steps, active split. It changes by editing, and so do
+                  findings.json, report.json and notes/. All else is written once.
 steps.py          optional: the user's own table steps
 metrics.py        optional: the user's own scores in Python; runs only after the user allowed it
 scores/<run>.json scores that were added to a run after its training
@@ -11,6 +12,7 @@ networks/<name>/  drawn neural networks, one file per version, never changed
 models/<name>/    registered versions and which one is in production
 audit.jsonl       append-only record of imports, cleaning, splits, trainings, predictions, test unlocks and
                   promotions, chained by hash. It names columns and never holds values from the data
+notes/<run>.json  what people wrote about a run: a name, a note, tags, a star. The run itself stays as it was
 findings.json     results that were kept for the report; report.json has its title and summary
 """
 
@@ -245,7 +247,9 @@ class Store:
             "tables": {},
         }
         write_atomic(path / "project.toml", tomli_w.dumps(manifest))
-        write_atomic(path / ".gitignore", "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\n.tmp/\n.*lock\n")
+        write_atomic(
+            path / ".gitignore", "data/\nsplits/\nruns/\nmodels/\njobs/\nexports/\nsearches/\n.tmp/\n.*lock\n"
+        )
         store = cls(path)
         store.audit("project created", task=task)
         return store

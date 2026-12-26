@@ -152,28 +152,45 @@ def _copied_check(store: Store, table: str, columns: list[str], where: str | Non
     return []
 
 
-def _repeated_check(store: Store, table: str, value: str, group: str, where: str | None) -> list[dict]:
-    """A number that belongs to an order is the same in every line of it. A test would count it once per line."""
+def _repeated_check(store: Store, table: str, columns: list[str], where: str | None) -> list[dict]:
+    """Several rows about one order, video or person are not separate answers, and a test counts them as such. Worst is
+    a number that belongs to the order and is the same in every line of it. `columns` are those of the test."""
     lf, _ = filtered(store, table, where)
-    keys = [c for c in lf.collect_schema() if tables.names_rows(c) and c not in (value, group)][:4]
+    roles = store.table_entry(table)["roles"]
+    # A column with the role id or group has been looked at before.
+    keys = [
+        c
+        for c in lf.collect_schema()
+        if tables.names_rows(c) and c not in columns and roles.get(c) not in ("id", "group")
+    ][:4]
+    worst: tuple[float, list[dict]] = (1.0, [])
     for key in keys:
+        seen = lf.select(key, *dict.fromkeys(columns)).drop_nulls().group_by(key)
+        same = (pl.col(columns[0]).min() == pl.col(columns[0]).max()).alias("__same")
         found = (
-            lf.select(key, value, group)
-            .drop_nulls()
-            .group_by(key)
-            .agg(pl.len().alias("rows"), (pl.col(value).min() == pl.col(value).max()).alias("same"))
-            .select(pl.len().alias("keys"), pl.col("rows").sum(), pl.col("same").all())
+            seen.agg(pl.len().alias("__rows"), same)
+            .select(pl.len().alias("keys"), pl.col("__rows").sum().alias("rows"), pl.col("__same").all())
             .collect(engine="streaming")
             .row(0, named=True)
         )
-        if found["keys"] and found["same"] and found["keys"] < 0.95 * found["rows"]:
+        rows, different = found["rows"] or 0, found["keys"]
+        if not different or different >= 0.95 * rows:
+            continue
+        few = f"{rows:,} rows have only {different:,} different values of {key}"
+        if found["__same"]:
             text = (
-                f"{value} is the same in all rows with one {key}, and {found['rows']:,} rows have only "
-                f"{found['keys']:,} different values of {key}. The test counts them as {found['rows']:,} separate "
-                f"answers, so its p-value is too small. Test a table with one row per {key} instead."
+                f"{columns[0]} is the same in all rows with one {key}, and {few}. The test counts them as {rows:,} "
+                f"separate answers, so its p-value is too small. Test a table with one row per {key} instead."
             )
             return [_check("repeated values", False, text)]
-    return []
+        # Few values that come back all the time, such as category_id, are labels and not things with several rows.
+        if different >= max(50, 0.01 * rows) and different / rows < worst[0]:
+            text = (
+                f"{few}. Rows with the same {key} are often alike, and the test counts each of them as a separate "
+                f"answer, so its p-value can be far too small. Test a table with one row per {key} instead."
+            )
+            worst = different / rows, [_check("repeated rows", False, text)]
+    return worst[1]
 
 
 def _range_of_mean(values: np.ndarray) -> dict:
@@ -461,7 +478,7 @@ def compare_groups(
     else:
         verdict = _verdict(result["interval"], smallest_effect)
     if not pair:
-        checks += _repeated_check(store, table, value, group, where)
+        checks += _repeated_check(store, table, [value, group], where)
     sides = _sides(value, group, _as_stored(names, stored))
     if pair:
         sides = (
@@ -836,6 +853,7 @@ def relate_categories(
 ) -> dict:
     """Do two sets of labels go together?"""
     df, n, checks, scope = _rows(store, table, [first, second], where)
+    checks += _repeated_check(store, table, [first, second], where)
     text = pl.DataFrame({"r": words(df[first]), "c": words(df[second])})
     rows, columns = sorted(text["r"].unique().to_list()), sorted(text["c"].unique().to_list())
     if min(len(rows), len(columns)) < 2:
@@ -943,6 +961,7 @@ def relate_numbers(
 ) -> dict:
     """Do two numbers move together? pearson: straight line; spearman and kendall: any steady rise or fall."""
     df, n, checks, scope = _rows(store, table, [first, second], where)
+    checks += _repeated_check(store, table, [first, second], where)
     a, b = _numeric(df, first), _numeric(df, second)
     if a.std() == 0 or b.std() == 0:
         raise PipelineError("One of the columns never changes, so a correlation is not defined.")
@@ -1074,6 +1093,8 @@ def regression(
     names = [outcome, *factors, *([cluster] if cluster else [])]
     df, n, checks, scope = _rows(store, table, names, where, independent=cluster is None)
     checks += _code_checks(df, factors)
+    if not cluster:
+        checks += _repeated_check(store, table, [outcome, *factors], where)
     stored = df.schema
     if stored[outcome] == pl.Boolean:
         df = df.with_columns(words(df[outcome]))

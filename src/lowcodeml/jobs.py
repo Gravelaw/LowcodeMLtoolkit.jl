@@ -16,6 +16,7 @@ from pathlib import Path
 
 import psutil
 
+from . import kept
 from .folds import MEMORY_LIMIT, kill_tree, tree
 from .portable import PipelineError
 from .project import Store, now, read_json, write_json
@@ -42,7 +43,11 @@ def job_folder(store: Store, job_id: str) -> Path:
 
 def get_job(store: Store, job_id: str) -> dict:
     folder = job_folder(store, job_id)
-    return {"id": job_id, **read_json(folder / "request.json"), **read_json(folder / "status.json")}
+    job = {"id": job_id, **read_json(folder / "request.json"), **read_json(folder / "status.json")}
+    # A tuning that ended too early still tells which trials it finished.
+    if job["state"] in FINISHED - {"succeeded"} and (found := kept.read(folder / kept.TRIALS)):
+        job["kept"] = found
+    return job
 
 
 def list_jobs(store: Store, limit: int = 50) -> list[dict]:
@@ -304,6 +309,7 @@ def work(project: str, job_id: str) -> int:
             write_json(folder / "status.json", status)
 
     progress.enough = (folder / ENOUGH).exists  # asked between trials
+    progress.trials = folder / kept.TRIALS  # each finished trial is written there at once
     progress("Starting")
     try:
         status |= {
