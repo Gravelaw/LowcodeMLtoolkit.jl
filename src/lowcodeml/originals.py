@@ -59,7 +59,7 @@ def about(recipe: dict) -> list[dict]:
 
 
 def _checked(store: Store, meta: dict, spec: dict) -> dict:
-    recipe = _recipe(store, meta)
+    recipe, versions = _recipe(store, meta)
     needed = core.read_inputs(spec)
     answers = [] if spec["task"] in core.PATTERN_TASKS else core.answer_columns(spec)
     names = {now: c for c, now in core.names_after(spec["steps"], recipe["columns"]).items()}
@@ -72,7 +72,9 @@ def _checked(store: Store, meta: dict, spec: dict) -> dict:
             raise PipelineError(said["why"], "sources")
         return said
     try:
-        found = _try(store, recipe, needed, _spare(store, recipe, meta["source"].get("made", {}), answers))
+        found = _try(
+            store, recipe, versions, needed, _spare(store, recipe, meta["source"].get("made", {}), answers)
+        )
     except PipelineError as error:
         write_json(kept, {"why": str(error)})
         raise
@@ -80,13 +82,15 @@ def _checked(store: Store, meta: dict, spec: dict) -> dict:
     return found
 
 
-def _recipe(store: Store, meta: dict) -> dict:
+def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
+    """What is kept beside the model, and the import of each table that it learned from."""
     query, inputs = meta["options"]["sql"], meta["source"]["inputs"]
-    known, parts = store.manifest()["tables"], {}
+    known, parts, versions = store.manifest()["tables"], {}, {}
     for name, was in inputs.items():
         if name not in known:
             raise PipelineError(f"{name} is no longer in the project.", "sources")
-        one = tables.table_meta(store, name)
+        now = tables.table_meta(store, name)
+        one = versions[name] = _version(store, name, was) or now
         if "inputs" in one["source"]:
             raise PipelineError(
                 f"{name} is itself made from other tables. Only tables that were imported from a file can be given again.",
@@ -94,9 +98,10 @@ def _recipe(store: Store, meta: dict) -> dict:
             )
         if "of_run" in one["source"]:
             raise PipelineError(f"{name} holds answers of a model, not rows of a file.", "sources")
-        if tables.fingerprint(store, name) != was:
+        if one is now and tables.fingerprint(store, name) != was:
             raise PipelineError(
-                f"{name} changed after the tables were put together. Update the combined table and train again.",
+                f"{name} changed after the tables were put together, or its rows from that time are gone. Update the "
+                "combined table and train again.",
                 "sources",
             )
         steps = known[name]["steps"]
@@ -105,7 +110,7 @@ def _recipe(store: Store, meta: dict) -> dict:
                 f"{name} has a fix in Python, which is not repeated on new files here.", "sources"
             )
         parts[name] = {
-            "types": tables.file_types(store, name),
+            "types": _types(one, known[name]),
             "steps": steps,
             "file": one["source"]["name"],
             "sha256": one["source"]["sha256"],
@@ -124,7 +129,7 @@ def _recipe(store: Store, meta: dict) -> dict:
             "Leave them blank there and let the preparation of the model fill them.",
             "sources",
         )
-    return {
+    recipe = {
         "format": 1,
         "query": query,
         "first": first,
@@ -132,6 +137,23 @@ def _recipe(store: Store, meta: dict) -> dict:
         "tables": parts,
         "spare": {},
     }
+    return recipe, versions
+
+
+def _types(meta: dict, entry: dict) -> dict[str, str]:
+    return {**meta["types"], **{c: t for c, t in entry["types"].items() if c in meta["types"]}}
+
+
+def _version(store: Store, name: str, was: str) -> dict | None:
+    """The import that a table had when the tables were put together. A newer file with the same fixes leaves the earlier
+    one in the project until somebody frees up its space."""
+    entry = store.table_entry(name)
+    for path in (store.path / "data").glob("*/meta.json"):
+        meta = tables.snapshot_meta(store, path.parent.name)
+        if digest([meta["id"], _types(meta, entry), entry["steps"]]) == was:
+            tables.source_file(store, meta["id"])  # says so when its rows were deleted
+            return meta
+    return None
 
 
 def first_table(query: str, names: list[str]) -> str:
@@ -183,17 +205,26 @@ def _spare(store: Store, recipe: dict, made: dict, answers: list[str]) -> dict[s
     return {t: c for t, c in out.items() if c}
 
 
-def _try(store: Store, recipe: dict, needed: dict, spare: dict[str, list[str]]) -> dict:
+def _try(
+    store: Store, recipe: dict, versions: dict[str, dict], needed: dict, spare: dict[str, list[str]]
+) -> dict:
     """Refuse a query that gives a row another answer when other rows come with it, by trying it."""
     first, wanted = recipe["first"], list(needed)
-    rows = tables.source_scan(store, first).head(TRIED).collect().drop(ROW)
-    ready: dict[str, Any] = {n: tables.view_path(store, n) for n in recipe["tables"] if n != first}
+
+    def imported(name: str) -> pl.LazyFrame:
+        return core.scan(tables.source_file(store, versions[name]["id"]), versions[name]["dialect"])
+
+    current = {n for n, meta in versions.items() if meta["id"] == store.table_entry(n)["snapshot"]}
+    rows = imported(first).head(TRIED).collect().drop(ROW)
+    ready: dict[str, Any] = {
+        n: tables.view_path(store, n) if n in current else imported(n) for n in recipe["tables"] if n != first
+    }
 
     def result(some: pl.DataFrame, recipe: dict = recipe, blank: bool = False) -> pl.DataFrame:
         given = {**ready, first: some.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64)).lazy()}
         if blank:
             for table, columns in spare.items():
-                lf = given[first] if table == first else tables.source_scan(store, table)
+                lf = given[first] if table == first else imported(table)
                 given[table] = lf.drop(columns)
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
             path = ps.put_together(recipe, given, Path(folder))

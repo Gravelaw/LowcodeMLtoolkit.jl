@@ -146,6 +146,26 @@ def test_a_query_that_looks_across_the_first_table_is_refused(clinic, tmp_path, 
         clinic.predict(run, {"patients": tmp_path / "patients.csv"}, tmp_path / "x.csv")
 
 
+def test_a_newer_file_in_the_project_does_not_stop_the_older_combination(clinic, tmp_path):
+    combined(clinic)
+    before = clinic.train("logistic")
+    files = new_files(tmp_path / "june")
+    clinic.add(files["patients"], "patients")  # next month's rows, with the same fixes
+    clinic.add(files["visits"], "visits")
+    run = clinic.train("logistic", params={"C": 0.5})
+    assert run["originals"]["ready"], run["originals"]
+    assert [t["imported"] for t in run["originals"]["tables"]] == [
+        t["imported"] for t in before["originals"]["tables"]
+    ]
+    clinic.predict(run, files, tmp_path / "from_files.csv")
+    clinic.predict(run, {"patients": "patients", "visits": "visits"}, tmp_path / "from_tables.csv")
+    assert (tmp_path / "from_files.csv").read_bytes() == (tmp_path / "from_tables.csv").read_bytes()
+
+    clinic.steps("visits", [])  # another fix is another table
+    changed = clinic.train("logistic", params={"C": 0.2})
+    assert "visits changed after the tables were put together" in changed["originals"]["why"]
+
+
 def test_tables_that_cannot_be_given_again_are_named(clinic, tmp_path):
     clinic.save_query("SELECT * FROM visits", "copied")
     clinic.combine("patients", "copied", save="all", on="id")

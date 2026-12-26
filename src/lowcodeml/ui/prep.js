@@ -161,7 +161,7 @@ export function prepTries(standard, tried = {}, saved = null) {
   saved?.act("saved", { kind: "preparation" }).then(({ saved: found }) => {
     const usable = found.filter((one) => !one.damaged);
     if (!usable.length) return;
-    others = checks("Compare with saved ones", usable.map((one) => [`${one.name}@${one.version}`, `${one.name}, version ${one.version}`]), [], "Each is tried whole, beside the one above and on the same folds.");
+    others = checks("Compare with saved ones", usable.map((one) => [`${one.name}@${one.version}`, `${one.name}, version ${one.version}`]), [], "Each is tried whole, beside the one above and on the same folds. This needs fixed settings, not a search for them.");
     whole.replaceChildren(others);
   }, () => {}); // the form works without them
   return { node: fold("Try other preparations too", box, whole), grid, saved: () => others?.chosen ?? [] };

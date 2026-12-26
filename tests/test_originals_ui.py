@@ -24,7 +24,9 @@ def test_predicting_from_the_original_tables(page, workbench, tmp_path):  # noqa
     visits(np.arange(900, 930), 5).write_csv(tmp_path / "visits_may.csv")
     p.add(tmp_path / "patients_may.csv")
     p.add(tmp_path / "visits_may.csv")
-    p.combine("patients", "visits", save="all", on="id")  # the newest table, and it has all columns of patients
+    p.combine(
+        "patients", "visits", save="all", on="id"
+    )  # the newest table, and it has all columns of patients
     p.roles("all", ill="target", id="id")
     p.split("all")
     run = p.train("logistic")

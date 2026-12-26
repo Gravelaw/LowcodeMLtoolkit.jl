@@ -116,3 +116,37 @@ def test_the_numbers_of_a_chart(tmp_path):
     assert seen[0] == ("Group", "Rows", "Rows 2")
     assert [r[0] for r in seen[1:]] == ["=1+1", "7", "yes"] and float(seen[1][2]) == 0.5
     assert data.numbers_excel("Empty", columns, [], [])
+
+
+def test_excel_days_keep_the_type_of_the_table_before(tmp_path):
+    """A project from before days were read as days has them as moments. Its models and combinations must go on."""
+    p = lc.create(tmp_path / "work" / "shop", task="regression")
+    rows = 120
+    old = pl.DataFrame(
+        {
+            "id": range(rows),
+            "bought": [dt.datetime(2024, 1, 1) + dt.timedelta(days=i % 90) for i in range(rows)],
+            "price": [float(i % 7) for i in range(rows)],
+            "bill": [i % 90 + 2.0 * (i % 7) for i in range(rows)],
+        }
+    )
+    old.write_csv(tmp_path / "orders.csv", datetime_format="%Y-%m-%d %H:%M:%S")
+    p.add(tmp_path / "orders.csv", "orders")
+    kind = data.file_types(p.store, "orders")["bought"]
+    assert kind == "datetime"
+    p.roles("orders", bill="target", id="id")
+    p.split("orders")
+    run = p.train("ridge")
+
+    book = tmp_path / "june.xlsx"
+    data.write_excel(old.lazy(), book, [("From", "June")], "orders")
+    p.add(book, "fresh")
+    assert data.file_types(p.store, "fresh")["bought"] == "date"  # a table of its own has days
+    p.add(book, "june", like="orders")
+    p.add(book, "orders")
+    for name in ("june", "orders"):
+        assert data.file_types(p.store, name)["bought"] == kind
+        assert p.frame(name)["bought"].to_list() == old["bought"].to_list()
+    p.predict(run, tmp_path / "orders.csv", tmp_path / "csv.csv")
+    p.predict(run, book, tmp_path / "xlsx.csv")
+    assert (tmp_path / "csv.csv").read_bytes() == (tmp_path / "xlsx.csv").read_bytes()
