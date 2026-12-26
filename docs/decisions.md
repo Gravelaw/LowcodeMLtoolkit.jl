@@ -246,6 +246,11 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 262 | A copy remembers which table it was copied from, also when an earlier copy has the same rows | Two copies with the same rows shared one record, so the second named the wrong table. They now take up disk space twice | Keeping the record apart from the files | Found while building 261 |
 | 263 | Large panes are made higher by their lower edge and open on the full screen. They cannot be moved or put side by side | Their order follows the steps of the work, and a page that everybody arranges cannot be explained in a guide | Free layout with panes to drag about | Owner's request, 2026-12-26 |
 | 264 | "Full screen" is a word and shows only where a part has a large table or diagram | An icon alone has to be guessed, and a small table gains nothing | An icon on every part | Owner's request, 2026-12-26 |
+| 270 | The width of histogram bars follows Freedman and Diaconis and is rounded to 1, 2, 2.5 or 5 times a power of ten. The cars of the usual example get 5 bars from 10 to 35 instead of 6 from 10.4 to 33.9 | People read "20 to 25" and not "18.2 to 22.2". The exact number of bars can still be typed | The rule without rounding, as the spec sheet had it | Spec SV-31, approved 2026-12-26 |
+| 271 | Two labels in a summary are drawn as groups of bars, with the label that has at most three values as the colour. When both have more, all pairs are listed with both names | A label such as "2, 3" said nothing about which column is which | Always three colours, which would leave out most of an age group | Akshay's screenshot, 2026-12-26 |
+| 272 | Box plots lie on their side and are ordered by the middle value; numbers keep their own order | Names of groups are read without turning them, as in the other bars | Upright boxes | Same work |
+| 273 | A box plot draws every row of groups up to 200 rows (fewer with many groups), and no box below 5 rows | A box hides two tops, and a quarter of 4 rows says nothing | Dots only below 50 rows; a box for everything | Same work |
+| 274 | Only numbers of rows and totals can be stacked | Averages do not add up to anything | Stacking them with a warning | Same work |
 
 ## Dropped from the old project
 
