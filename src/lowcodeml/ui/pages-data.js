@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, lostNotes, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -97,7 +97,7 @@ const opened = new Map();
  */
 function made(app, name, info, things, inShort) {
   const mine = app.view.split?.table === name ? app.view.split : null, models = app.view.task !== "analysis";
-  const said = info.options.combine, from = info.source, lost = lostNotes(info.notes, info.types);
+  const said = info.options.combine, from = info.source, lost = madeBlank(info), differs = info.compared?.says ?? [];
   const update = async () => {
     const result = await app.run("save_combine", { name, ...said }, `Update ${name}`, { always: true });
     if (!result) return;
@@ -111,9 +111,10 @@ function made(app, name, info, things, inShort) {
   });
   const target = targetOf(info), choose = (at) => () => targetDialog(app, name, at), where = () => whereDialog(app, name, () => removeTable(app, name));
   const steps = [
-    { title: said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
+    { title: said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : differs.length ? `${plural(differs.length, "difference")} from ${info.compared.with}` : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
       h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
-      lost.length > 0 && notice("warn", lost.length === 1 ? lost[0] : "Some values do not fit:", lost.length > 1 && list(lost)),
+      differs.length > 0 && h("div", { class: "form", style: { flex: "1 0 100%" } }, h("h3", null, `Compared with ${info.compared.with}`), list(differs.slice(0, 3)), differs.length > 3 && fold(`${differs.length - 3} more`, list(differs.slice(3))),
+        lost.length > 0 && h("small", null, `Changing the type of ${lost.length === 1 ? lost[0] : "these columns"} shows the values again.`)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
       from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, said ? "Change the combination" : "Open the query"), button("Details…", where, "text")] },
@@ -343,8 +344,8 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     c ? edit(c, change) : edits.delete(column);
   }
   const words = !model ? ROW_WORDS : ({ forecasting: SERIES_WORDS, survival: EVENT_WORDS })[app.view.task] ?? (Object.values(info.roles).includes("event") ? { ...ROLE_WORDS, event: "Event: only for time until something happens" } : ROLE_WORDS);
-  const apart = (c) => info.left_out[c.column] ?? (namesRows(c.column) && app.view.task !== "forecasting" ? "names rows" : null);
-  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows", "few values": "called an id" }[apart(c)] ?? "names the rows"})` : model ? "Input (automatic)" : "Used (automatic)");
+  const apart = (c) => info.left_out[c.column];
+  const auto = (c) => (now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? "Input (automatic)" : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
@@ -468,7 +469,8 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     if (!profile) offer(`${plural(info.rows, "row")}: measuring every column takes a while.`);
     draw();
   }
-  return [h("header", null, tabs, status, top, fullScreen()), info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), grid, bar];
+  const notes = info.notes.filter((n) => !info.compared?.says.includes(n)); // those stand under step 1
+  return [h("header", null, tabs, status, top, fullScreen()), notes.length > 0 && fold(`${plural(notes.length, "note")} from the import`, list(notes)), grid, bar];
 }
 
 /** The values of one column: a chart, and its facts beside it. `p`: the profile it comes from. */

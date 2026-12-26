@@ -30,7 +30,7 @@ from .portable import FOLD, ROW, TEST, PipelineError
 from .profile import suspects
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
-from .survival import event_of
+from .survival import check_times, event_of
 from .tuning import MAX_TRIALS
 
 RULES = ("best", "best_f1")  # ways to choose the threshold from validation rows
@@ -139,7 +139,14 @@ def make_split(
     deciding = {target, *filter(None, [event]), *(by_role[r] for r in ("group", "time") if r in by_role)}
     df = pl.read_parquet(view, columns=[ROW, *deciding], glob=False)
     before = df.height
+    if event:
+        check_times(df, target, event, positive)
     used = df[target].is_not_null() & (df[event].is_not_null() if event else True)
+    # A period with a blank value is not a period in which nothing happened, so these rows are kept until the periods
+    # are known.
+    blanks = task == "forecasting" and (combine == "sum" or gaps == "zero")
+    if blanks:
+        used |= df[by_role["time"]].is_not_null() if "time" in by_role else used
     df = df.filter(used)
     if before > df.height:
         what = f"'{target}' or '{event}'" if event else "a target value"
@@ -170,6 +177,15 @@ def make_split(
         settings, found = forecasting.split_settings(df, by_role, wanted)
         warnings += found
         folds_of_rows = forecasting.pf.assign_windows(df, settings)
+        if (
+            blanks
+            and (
+                late := forecasting.pf.period_numbers(df[by_role["time"]], settings) > settings["last"]
+            ).any()
+        ):
+            warnings.append(f"{int(late.sum()):,} rows after the last known value are not used.")
+            used = used.scatter(used.arg_true().filter(pl.Series(late)), False)
+            df, folds_of_rows = df.filter(pl.Series(~late)), folds_of_rows[~late]
     else:
         folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target)
     if classes and len(classes) > 2:
@@ -214,7 +230,12 @@ def make_split(
         labelled.filter(pl.col(FOLD) != TEST).sink_parquet(work / "dev.parquet")
         labelled.filter(pl.col(FOLD) == TEST).drop(FOLD).sink_parquet(work / "test.parquet")
         write_json(work / "split.json", record)
-    store.update(lambda m: m.update(active_split={"id": split_id, "table": table}))
+
+    def lock(manifest: dict) -> None:
+        manifest["locks"] = {**tables.locks(manifest), table: split_id}  # other tables keep theirs
+        manifest["active_split"] = {"id": split_id, "table": table}
+
+    store.update(lock)
     store.audit(
         "split created", split=split_id, table=table, checksum=checksum, test_rows=record["rows"]["test"]
     )
@@ -425,17 +446,17 @@ def feature_choice(
             continue
         if why := unusual.get(column):
             words = {
-                "few values": "its name says that it tells things apart, such as customers, but it has only "
-                f"{few.get(column)} values",
                 "names rows": "it only names the rows, and new rows have other names",
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]
-            how = "Give it the role 'feature' to use it."
-            if why == "few values":
-                how = "If they are labels, such as kinds or places, give it the type category to use it."
-            notes.append(f"'{column}' was left out: {words}. {how}")
+            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
             continue
+        if role is None and column in few and split["types"].get(column) != "category":
+            notes.append(
+                f"'{column}' is called an id but has only {few[column]} values, so it is used as an input. If they are "
+                "labels, such as kinds or places, give it the type category."
+            )
         if role is None and split["types"].get(column) == "text":
             notes.append(
                 f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
@@ -2181,6 +2202,11 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     }
     with contextlib.suppress(PipelineError):  # the score itself must not get lost for it
         entry["simple"] = simple_on_test(store, run, split, own)
+    if run["split"] in store.manifest().get("released", []):
+        entry["warning"] = (
+            "These test rows were open to everybody for a while, because the purpose of the project was changed to "
+            "analysis after they were set aside. The score is only fair if nobody used what they saw."
+        )
     if earlier:
         entry["warning"] = (
             f"Test rows from this file were already used {len(earlier)} time(s) in this project. "

@@ -1,5 +1,6 @@
 """What the workbench finds to clean, the fixes that need no formula, and the preparation kept with a table."""
 
+import openpyxl
 import polars as pl
 import pytest
 
@@ -421,3 +422,57 @@ def test_a_fix_saved_while_the_table_is_measured_mixes_nothing_up(messy, monkeyp
     assert blanks() == 0
     messy.steps("t", [])
     assert blanks() == before
+
+
+def _sales(folder, kind, label="Total", total=None, rows=50, columns=("Region", "Amount")):
+    """A report with a title in row 1, the names in row 4, `rows` sales and a total."""
+    amounts = [round(10 + i * 1.37, 2) for i in range(rows)]
+    lines = [["Sales of May"], [], ["Made by Zoë"], list(columns)]
+    lines += [[f"R{i % 5}", a] for i, a in enumerate(amounts)]
+    lines += [[label, round(sum(amounts), 2) if total is None else total]]
+    path = folder / f"sales.{kind}"
+    if kind == "csv":
+        path.write_text("\n".join(",".join(map(str, line)) for line in lines), encoding="utf-8")
+    else:
+        book = openpyxl.Workbook()
+        for line in lines:
+            book.active.append(line)
+        book.save(path)
+    return path, sum(amounts)
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+def test_a_total_in_the_last_row_goes_and_the_sum_is_right(tmp_path, kind):
+    path, right = _sales(tmp_path, kind)
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(path, "sales", header_row=4)
+    (found,) = [f for f in p.suggest_cleaning("sales")["found"] if f["kind"] == "total row"]
+    assert found["text"] == 'The last row looks like a total: Region says "Total"' and found["rows"] == 1
+    p.steps("sales", found["steps"])
+    df = p.frame("sales")
+    assert df.height == 50 and df["Amount"].sum() == pytest.approx(right)
+    assert not [f for f in p.suggest_cleaning("sales")["found"] if f["kind"] == "total row"]
+    # The total of the next month goes too.
+    p.add(_sales(tmp_path, kind, label="TOTAL ", rows=30)[0], "sales", header_row=4)
+    assert p.frame("sales").height == 30
+
+
+@pytest.mark.parametrize(
+    "wrong", [{"label": "Total Energy"}, {"total": 12.5}, {"total": 0}, {"rows": 1}, {"label": "R9"}]
+)
+def test_what_only_resembles_a_total_stays(tmp_path, wrong):
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(_sales(tmp_path, "csv", **wrong)[0], header_row=4)
+    assert not [f for f in p.suggest_cleaning("sales")["found"] if f["kind"] == "total row"]
+
+
+def test_a_total_beside_dates_lets_them_be_dates_afterwards(tmp_path):
+    lines = [f"2024-05-{i % 28 + 1:02d},{i}" for i in range(40)]
+    (tmp_path / "t.csv").write_text("\n".join(["Sales day,Amount", *lines, f"Sum:,{sum(range(40))}"]))
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv")
+    total = next(f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "total row")["steps"]
+    p.steps("t", total)
+    day = next(f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "dates")
+    p.steps("t", [*total, *day["steps"]])
+    assert p.frame("t")["Sales day_as_date"].dtype == pl.Date and p.frame("t").height == 40
