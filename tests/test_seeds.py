@@ -7,7 +7,7 @@ import sys
 import numpy as np
 import polars as pl
 import pytest
-from test_trust import project
+from test_trust import BOOSTED, project
 
 from lowcodeml import cli, registry, training
 from lowcodeml import portable as core
@@ -48,7 +48,7 @@ def model_of(p, run):
     return json.loads((p.store.path / "runs" / run["id"] / "model.json").read_text())
 
 
-@pytest.mark.parametrize("model", core.AVERAGED)
+@pytest.mark.parametrize("model", BOOSTED)
 @pytest.mark.parametrize(
     ("target", "params"),
     [("amount", {}), ("amount", {"objective": "poisson"}), ("sold", {}), ("tier", {})],
@@ -82,7 +82,7 @@ def test_the_answer_is_the_average_where_trees_add_up(shops, model, target, para
     assert row["total"] == pytest.approx(row["start"] + sum(c["contribution"] for c in row["contributions"]))
 
 
-@pytest.mark.parametrize("model", core.AVERAGED)
+@pytest.mark.parametrize("model", BOOSTED)
 def test_one_seed_gives_the_same_model_as_before(shops, model):
     p = shops["sold"]
     plain, one = p.train(model, params=DRAWN), p.train(model, params=DRAWN, seeds=1)
@@ -106,8 +106,8 @@ def test_equal_models_are_named(shops):
     p = shops["sold"]
     plain = {"n_estimators": 20, "subsample": 1.0, "colsample_bytree": 1.0}
     same = "models are the same"
-    assert any(same in n for n in p.train("xgboost", params=plain, seeds=2)["notes"])
-    assert not any(same in n for n in p.train("xgboost", params=DRAWN, seeds=2)["notes"])
+    assert any(same in n for n in p.train(BOOSTED[-1], params=plain, seeds=2)["notes"])
+    assert not any(same in n for n in p.train(BOOSTED[-1], params=DRAWN, seeds=2)["notes"])
 
 
 def test_a_search_averages_only_the_best_trial(shops):
@@ -148,7 +148,7 @@ def test_from_the_command_line_to_the_card_and_the_export(shops, tmp_path, capsy
     p = shops["sold"]
     where = ["--project", str(p.store.path), "--json"]
     params = [f"--param={k}={v}" for k, v in DRAWN.items()]
-    assert cli.main(["train", "xgboost", "--seeds", "3", "--beside", "tree", *params, *where]) == 0
+    assert cli.main(["train", BOOSTED[-1], "--seeds", "3", "--beside", "tree", *params, *where]) == 0
     run = json.loads(capsys.readouterr().out)
     assert run["spec"]["seeds"] == 3
     assert training.get_model_run(p.store, run["beside"][0]["run"])["spec"]["seeds"] == 3

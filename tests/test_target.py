@@ -5,7 +5,7 @@ import json
 import numpy as np
 import polars as pl
 import pytest
-from test_trust import project
+from test_trust import BOOSTED, project
 
 from lowcodeml import cli, target, watch
 from lowcodeml import portable as core
@@ -40,7 +40,7 @@ def answers(model, scale, train, new, params=None):
 AVERAGE, MIDDLE = {"scale": "log", "answer": "average"}, {"scale": "log", "answer": "middle"}
 SOME = {
     "ridge": {}, "svm": {}, "lightgbm": {"n_estimators": 60}, "random_forest": {"n_estimators": 60},
-    "xgboost": {"n_estimators": 40}, "stack": {"models": ["ridge", "lightgbm"]},
+    **({"xgboost": {"n_estimators": 40}} if "xgboost" in BOOSTED else {}), "stack": {"models": ["ridge", "lightgbm"]},
 }  # fmt: skip
 
 

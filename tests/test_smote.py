@@ -5,7 +5,7 @@ import json
 import numpy as np
 import polars as pl
 import pytest
-from test_trust import project
+from test_trust import BOOSTED, project
 
 from lowcodeml import cli, training
 from lowcodeml import portable as core
@@ -53,7 +53,7 @@ def slope(chance):
     return LogisticRegression(C=np.inf).fit(raw, REAL).coef_[0, 0]
 
 
-KINDS = ["logistic", "lightgbm", "xgboost", "random_forest", "svm", "neural_network"]
+KINDS = ["logistic", *BOOSTED, "random_forest", "svm", "neural_network"]
 
 
 @pytest.mark.parametrize("model", KINDS)

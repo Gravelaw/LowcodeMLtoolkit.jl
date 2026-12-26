@@ -5,7 +5,7 @@ import json
 import numpy as np
 import polars as pl
 import pytest
-from test_trust import project
+from test_trust import BOOSTED, project
 
 from lowcodeml import cli, training
 from lowcodeml import portable as core
@@ -54,7 +54,7 @@ def shop(request, tmp_path_factory):
 
 CASES = [
     *(("lightgbm", {"objective": goal}) for goal in ("squared", "poisson", "tweedie")),
-    *(("xgboost", {"objective": goal}) for goal in core.OBJECTIVES),
+    *(("xgboost", {"objective": goal}) for goal in core.OBJECTIVES if "xgboost" in BOOSTED),
     ("random_forest", {}),
 ]
 
@@ -69,7 +69,7 @@ def test_a_number_never_moves_the_wrong_way(shop, model, params):
     assert wrong_way(p, p.train(model, params=quick))[0] > 1e-3  # without it, it does
 
 
-@pytest.mark.parametrize("model", core.DIRECTED)
+@pytest.mark.parametrize("model", [*BOOSTED, "random_forest"])
 @pytest.mark.parametrize("more", [{}, {"params": {"class_weight": "balanced"}}, {"smote": True}])
 def test_a_chance_never_moves_the_wrong_way(shop, model, more):
     p = shop["classification"]
@@ -82,7 +82,7 @@ def test_a_logarithm_and_a_bent_column_keep_the_direction(shop):
     p = shop["regression"]
     prep = {"transform": "power", "outliers": "iqr"}
     run = p.train(
-        "xgboost", params={"n_estimators": 40}, prep=prep, log_target=True, directions={"price": "down"}
+        BOOSTED[-1], params={"n_estimators": 40}, prep=prep, log_target=True, directions={"price": "down"}
     )
     assert wrong_way(p, run)[0] <= 1e-9
 
@@ -119,7 +119,7 @@ def test_three_outcomes_have_no_direction(tmp_path):
 def test_from_the_command_line_to_the_card(shop, capsys):
     p = shop["regression"]
     where = ["--project", str(p.store.path), "--json"]
-    assert cli.main(["train", "xgboost", "--direction", "price=down", "--beside", "tree", *where]) == 0
+    assert cli.main(["train", BOOSTED[-1], "--direction", "price=down", "--beside", "tree", *where]) == 0
     run = json.loads(capsys.readouterr().out)
     assert run["spec"]["directions"] == {"price": "down"}
     beside = training.get_model_run(p.store, run["beside"][0]["run"])
@@ -128,4 +128,4 @@ def test_from_the_command_line_to_the_card(shop, capsys):
     version = p.register(run, "sales")
     card = next((p.store.path / "models").rglob("*.md")).read_text()
     assert version and "price only down" in card
-    assert cli.main(["train", "xgboost", "--direction", "price", *where]) != 0
+    assert cli.main(["train", BOOSTED[-1], "--direction", "price", *where]) != 0
