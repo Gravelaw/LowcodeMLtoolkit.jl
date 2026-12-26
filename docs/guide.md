@@ -557,6 +557,16 @@ p.train("lightgbm", smote={"neighbours": 5, "share": 0.5})  # half as many
 
 It is off, and weights stay the advice: in studies made-up rows seldom ranked cases better, and they bend the chances, which are then corrected as above. The rows are made from the training part of each fold alone. Validation and test rows are always real, and so are the rows that say when to stop and how to correct the chances. Whole numbers stay whole, labels take the most frequent one among the neighbours, and with the use Group a neighbour is always somebody else. The run says how many rows were made up. It cannot be combined with `class_weight` or with a stack. In the browser it is an answer to "How much outcomes count", and on the command line `ithax-ml train lightgbm --smote 50% --beside weights`.
 
+**One direction per column.** When you know that a higher price never sells more, say so, and the model cannot learn the opposite from chance:
+
+```python
+p.train("lightgbm", directions={"price": "down", "stock": "up"})
+```
+
+While all other inputs stay the same, the answer then never moves the other way as the column grows. A blank is not part of that promise. It works with LightGBM, XGBoost and the random forest, for numbers and for two outcomes. With LightGBM it does not work when the model aims for the middle, for errors in percent or for a level; XGBoost can do that. A column with a direction cannot be put in groups or become part of a product, a component or a group of rows. In the browser it is "One direction per column" on the Model page, and on the command line `--direction price=down`.
+
+A column cannot be given a weight: trees only ask "above or below", so it would change almost nothing. Leave a column out, give it a direction, or weigh rows.
+
 **Choose where yes begins.** With `threshold="best"`, the model says yes from the chance where the chosen score is best on validation rows. The run shows the score for every threshold.
 
 **When yes is rare.** Below 5% yes, the app says so, because a model that always says no then looks good by accuracy. Say how many rows you can handle, such as 20 calls for every 1,000 customers:

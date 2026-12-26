@@ -188,6 +188,7 @@ def run_view(run: dict) -> dict:
             "weight",
             "learn_weight",
             "smote",
+            "directions",
             "seed",
         )
         if k in spec
@@ -1579,6 +1580,13 @@ def _models(app: Server) -> None:
                 "when class_weight was used"
             ),
         ] = None,
+        directions: Annotated[
+            dict[str, Literal["up", "down"]] | None,
+            Field(
+                description='Columns that may push the answer only one way, such as {"price": "down"}. For lightgbm, '
+                "xgboost and random_forest. Only what the user knows to be true"
+            ),
+        ] = None,
         smote: Annotated[
             bool | dict[str, float] | None,
             Field(
@@ -1624,6 +1632,7 @@ def _models(app: Server) -> None:
             "calibrate": calibrate,
             "learn_weight": learn_weight,
             "smote": smote,
+            "directions": directions,
             "seed": seed,
         }
         more["label"] = label

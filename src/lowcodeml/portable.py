@@ -2527,6 +2527,80 @@ def uneven(spec: dict) -> bool:
     return spec["params"].get("class_weight", "none") != "none" or bool(spec.get("smote"))
 
 
+# ---- one direction per column
+
+DIRECTIONS = {"up": 1, "down": -1}
+LEVEL_GOALS = ("absolute", "percentage", "quantile")  # LightGBM keeps no direction with these
+DIRECTED = ("lightgbm", "xgboost", "random_forest")
+
+
+def check_directions(
+    directions: Any, features: list[str], model: str, task: str, classes: int
+) -> dict[str, str]:
+    """The columns that may push the answer only up or only down, or a plain reason why that is not possible."""
+    if not directions:
+        return {}
+    if not isinstance(directions, dict) or any(
+        way not in ("up", "down", "any") for way in directions.values()
+    ):
+        raise PipelineError(
+            'directions must name columns with "up", "down" or "any", such as {"price": "down"}.'
+        )
+    asked = {name: way for name, way in directions.items() if way != "any"}
+    if not asked:
+        return {}
+    if away := [name for name in asked if name not in features]:
+        raise PipelineError(
+            f"A direction needs a column that the model learns from, and {away[0]} is not one."
+        )
+    if model not in DIRECTED:
+        raise PipelineError(
+            f"{MODELS[model]['label'] if model in MODELS else 'A search over kinds of models'}: this cannot keep a "
+            "direction per column. Use LightGBM, XGBoost or a random forest, or leave the directions out."
+        )
+    if task == "survival":
+        raise PipelineError(
+            "Directions do not work for the time until something happens yet. Leave them out."
+        )
+    if task == "classification" and classes > 2:
+        raise PipelineError(
+            "With three or more outcomes a column has no single direction: more of one is less of another. Leave the "
+            "directions out."
+        )
+    return asked
+
+
+def _ways(spec: dict, state: list[dict]) -> list[int] | None:
+    """The direction of each matrix column: 1 only up, -1 only down, 0 any."""
+    if not (asked := spec.get("directions")):
+        return None
+    out: list[int] = []
+    for s in state:
+        width = len(prep_names([s]))
+        name = s["name"]
+        inside = [
+            n
+            for n in s.get("of") or []
+            if n in asked and s["kind"] in ("product", "component", "group", "unusual")
+        ]
+        if inside or (name in asked and width and s["kind"] != "number"):
+            how = {
+                "bins": "is put in groups",
+                "product": "is part of a product",
+                "component": "is mixed into components",
+                "group": "helps to find the group of a row",
+                "unusual": "helps to say how unusual a row is",
+            }.get(s["kind"], "holds labels")
+            raise PipelineError(
+                f"{(inside or [name])[0]} {how}, so it cannot keep one direction. Change the preparation, or leave its "
+                "direction out."
+            )
+        out += [0] * width
+        if name in asked and width:
+            out[-width] = DIRECTIONS[asked[name]]
+    return out
+
+
 def undoes_weights(spec: dict) -> bool:
     """Whether outcomes count differently while the model learns and its chances are real shares again afterwards."""
     return (
@@ -2602,6 +2676,7 @@ def fit_model(
     fair: bool = False,
     rows: np.ndarray | None = None,
     odds: tuple[np.ndarray, int] | None = None,
+    ways: list[int] | None = None,
 ):
     """Fit one model and return it as plain JSON data. Nothing is pickled.
 
@@ -2610,6 +2685,7 @@ def fit_model(
     chances are learned with `rows` alone.
     `odds` holds how much more each outcome counts while the model learns, and how many of the rows are real; those
     come first, and only they say when to stop.
+    `ways` holds the direction in which each column may push the answer, see `check_directions`.
     `inner(k)` splits these training rows again, for models that must check themselves while they learn.
     """
     from threadpoolctl import threadpool_limits
@@ -2676,7 +2752,9 @@ def fit_model(
     several = {"num_class": classes} if classes > 1 else {}
     if name == "random_forest":
         uneven = rows is not None
-        return _fit_random_forest(params, classify, x, y, categorical, seed, threads, classes, weight, uneven)
+        return _fit_random_forest(
+            params, classify, x, y, categorical, seed, threads, classes, weight, uneven, ways
+        )
     goal = "squared" if classify or survival else params["objective"]
     if not classify and not survival:
         _check_goal(goal, y)
@@ -2685,6 +2763,12 @@ def fit_model(
         weight /= weight.mean()
     if name == "lightgbm":
         import lightgbm as lgb
+
+        if ways and goal in LEVEL_GOALS:
+            raise PipelineError(
+                "LightGBM cannot keep a direction per column while it aims for the middle, for small errors in percent or "
+                "for a level. XGBoost can, or aim for the average."
+            )
 
         settings = {
             "objective": _cox_goal(y)
@@ -2708,6 +2792,7 @@ def fit_model(
             "subsample_freq": 1 if float(params["subsample"]) < 1 else 0,
             "colsample_bytree": float(params["colsample_bytree"]),
             "reg_lambda": float(params["reg_lambda"]),
+            **({"monotone_constraints": ways} if ways else {}),
             "seed": seed,
             "num_threads": threads,
             "deterministic": True,
@@ -2756,6 +2841,8 @@ def fit_model(
     more = {"quantile_alpha": float(params["quantile"])} if goal == "quantile" else {}
     more |= {"tweedie_variance_power": TWEEDIE_POWER} if goal == "tweedie" else {}
     settings = {"objective": aim, **several, **more}
+    if ways:
+        settings["monotone_constraints"] = f"({','.join(map(str, ways))})"
     if survival:  # it learns from our own slopes, so that both kinds of trees learn for the same goal
         settings["base_score"] = 0.0
         return _fit_xgboost(params, settings, x, y[:, 0], categorical, seed, threads, goal=_cox_goal(y))
@@ -3013,7 +3100,7 @@ FOREST_PARTS = 8  # groups of trees that can grow side by side. Another number g
 
 
 def _fit_random_forest(
-    params, classify, x, y, categorical, seed, threads, classes, weight=None, uneven=False
+    params, classify, x, y, categorical, seed, threads, classes, weight=None, uneven=False, ways=None
 ):
     """A random forest grown by LightGBM. Each tree sees its own rows, each split its own columns.
 
@@ -3039,6 +3126,7 @@ def _fit_random_forest(
         # must also stand for as many cases as five average rows.
         **({"min_sum_hessian_in_leaf": float(leaf)} if uneven else {}),
         "cat_l2": 0.0,
+        **({"monotone_constraints": ways} if ways else {}),
         "num_threads": 1,
         "deterministic": True,
         "force_col_wise": True,
@@ -4220,12 +4308,13 @@ def _fit_part(
             return made.split(plain(k))
 
     settings = (spec["model"], spec["task"], spec["params"], x, y, state, spec["seed"], spec["threads"])
+    ways = _ways(spec, state)
     outcome = sample_weights(spec, y, seen, rows)
     weight, odds = _both(outcome, rows), _odds(outcome, y, made)
     if spec["model"] == "custom_network" and x.shape[1]:
         model = network_engine().fit(spec, x, y, state, classes, inner, weight, rows, odds)
     else:
-        model = fit_model(*settings, classes, inner, weight, corrects(spec, classes), rows, odds)
+        model = fit_model(*settings, classes, inner, weight, corrects(spec, classes), rows, odds, ways)
     if spec["task"] == "classification":
         _correct_chances(df, spec, mask, model, settings, classes, inner, outcome, rows, made)
     if seen is not None:
@@ -4597,6 +4686,7 @@ def _correct_chances(
                     much,
                     rows=own,
                     odds=odds,
+                    ways=_ways(spec, state),
                 )
             if classes > 1:  # how many outcomes the answers have
                 part["seen"] = list(range(classes))

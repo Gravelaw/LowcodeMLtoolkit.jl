@@ -235,6 +235,9 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
                 f"{weights['effective']:,.0f} equal ones"
                 + ("" if weights["learned"] else ". Only the scores use it; the model learned without")
             )
+        if ways := run["spec"].get("directions"):
+            said = ", ".join(f"{name} only {way}" for name, way in ways.items())
+            facts.append(f"- Columns that push the answer one way: {said}, while all others stay the same")
         if made := run.get("made_up"):
             named = zip(made["outcomes"], made["final"]["real"], made["final"]["made_up"], strict=True)
             shown = [f"{m:,} made-up beside {r:,} real rows with {n}" for n, r, m in named if m][:5]

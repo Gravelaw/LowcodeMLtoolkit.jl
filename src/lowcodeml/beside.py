@@ -56,7 +56,8 @@ def train(
         if name == TREE:
             own = _aim(store, model, task, params)
             own |= {"class_weight": params["class_weight"]} if "class_weight" in params else {}
-            asked.append((TREE, "lightgbm", core.check_model("lightgbm", task, own), options, None))
+            how = {**options, "directions": None} if own.get("objective") in core.LEVEL_GOALS else options
+            asked.append((TREE, "lightgbm", core.check_model("lightgbm", task, own), how, None))
         elif name == WEIGHTS:
             if "class_weight" not in core.model_settings(model, task):
                 raise PipelineError(
@@ -74,6 +75,7 @@ def train(
             own = core.check_model(run["model"], task, spec["params"])
             same["calibrate"] = spec.get("calibrate", "no" if task == "classification" else "auto")
             same |= {"learn_weight": spec.get("learn_weight", True), "smote": spec.get("smote")}
+            same["directions"] = spec.get("directions")
             asked.append(("run", run["model"], own, {**options, **same}, None))
         else:  # as it was drawn: a changed setting of a block is part of what is compared
             plain = {k: v for k, v in params.items() if "." not in k and k != "network"}
@@ -120,6 +122,7 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         and spec.get("learn_weight", True) == how.get("learn_weight", True)
         and spec.get("handle") == how.get("handle")
         and spec.get("smote") == how.get("smote")
+        and (spec.get("directions") or {}) == (how.get("directions") or {})
     )
 
 

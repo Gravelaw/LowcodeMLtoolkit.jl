@@ -535,6 +535,7 @@ def _settings(run: dict) -> dict:
         **{k: spec.get(k) for k in names},
         "learn_weight": spec.get("learn_weight", True),
         "smote": spec.get("smote"),
+        "directions": spec.get("directions") or {},
     }
 
 

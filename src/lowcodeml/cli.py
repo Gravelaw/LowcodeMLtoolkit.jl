@@ -332,6 +332,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="make chances real shares again; auto: when outcomes were weighted",
     )
     p.add_argument(
+        "--direction",
+        action="append",
+        default=[],
+        metavar="COLUMN=WAY",
+        help="a column that may push the answer only `up` or only `down`, such as price=down; may be repeated",
+    )
+    p.add_argument(
         "--smote",
         nargs="?",
         const="100%",
@@ -791,6 +798,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             calibrate=args.calibrate,
             learn_weight=not args.no_weight,
             smote=_smote(args),
+            directions=_directions(args.direction),
             seed=args.seed,
             threads=args.threads,
             label=args.label,
@@ -1172,6 +1180,16 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
                 f"{file}: {error} Added before it: {tables}.", error.code, error.details
             ) from error
     return added
+
+
+def _directions(asked: list[str]) -> dict[str, str]:
+    out = {}
+    for one in asked:
+        name, _, way = one.rpartition("=")
+        if not name or way not in ("up", "down"):
+            raise PipelineError(f"'{one}' is not a direction. Write price=down or age=up.")
+        out[name] = way
+    return out
 
 
 def _smote(args: argparse.Namespace) -> dict | None:

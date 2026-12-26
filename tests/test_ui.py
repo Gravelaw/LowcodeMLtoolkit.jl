@@ -16,6 +16,7 @@ import polars as pl
 import pytest
 from conftest import people
 from playwright.sync_api import Error, expect, sync_playwright
+from test_directions import sales
 from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
@@ -3335,6 +3336,40 @@ def test_made_up_rows_from_the_form_to_the_comparison(page, workbench, tmp_path)
     ).to_be_visible()
     expect(how).to_have_value("smote")
     expect(form.get_by_label("Rows of a rare outcome")).to_have_value("0.5")
+    assert not problems, problems
+
+
+def test_a_direction_per_column_from_the_form(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "sales", task="regression")
+    sales(500).drop("sold", "w").write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", amount="target")
+    p.split("t", folds=2)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/sales/model'")
+    form = page.locator("#main form").first
+    ways = form.get_by_text("One direction per column", exact=True)
+    expect(form.get_by_role("button", name="Train", exact=True)).to_be_visible()
+    expect(ways).to_be_hidden()  # a straight line cannot keep to it
+    take(page, "Model", "LightGBM")
+    ways.click()
+    form.locator("details", has_text="a higher price never sells more").get_by_label(
+        "Which column"
+    ).select_option("price")
+    form.locator("label", has_text=re.compile("^priceOnly upOnly down$")).locator("select").select_option(
+        "down"
+    )
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    assert p.runs()[-1]["spec"]["directions"] == {"price": "down"}
+    form = page.locator("#main form").first
+    form.get_by_role("button", name="Remove the direction of price").click()
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text(re.compile("no directions|price only down")).first).to_be_visible()
     assert not problems, problems
 
 

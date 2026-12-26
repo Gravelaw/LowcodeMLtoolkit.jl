@@ -181,6 +181,22 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (typeof standard === "string" && text.trim() === standard) return standard;
     throw new Error(typeof standard === "string" ? `"${text}" is neither a number nor "${standard}".` : `"${text}" is not a number.`);
   };
+  // Columns that may push the answer only one way. They are kept while the model changes, and used where they work.
+  const DIRECTED = ["lightgbm", "xgboost", "random_forest"], WAYS = [["up", "Only up"], ["down", "Only down"]];
+  const directions = { ...spec?.directions }, wayRows = h("div", { class: "form" }), steady = usable.filter((c) => !["category", "text"].includes(info.types[c]));
+  const drawWays = () => wayRows.replaceChildren(...Object.entries(directions).map(([name, way]) => h("div", { class: "row" }, field(name, select(WAYS, way, (v) => (directions[name] = v))), button("Remove", () => {
+    delete directions[name];
+    drawWays();
+  }, "text", { "aria-label": `Remove the direction of ${name}` }))));
+  const addWay = select([["", "Choose a column"], ...steady], "", (name) => {
+    if (name) directions[name] ??= "up";
+    addWay.value = "";
+    drawWays();
+  });
+  drawWays();
+  const ways = fold("One direction per column", h("small", null, "For what you know to be true, such as: a higher price never sells more. While all other inputs stay the same, the answer then never moves the other way."), field("Which column", addWay), wayRows);
+  if (Object.keys(directions).length) ways.open = true;
+  const directed = task !== "survival" && !several && steady.length > 0;
   // Made-up rows keep their settings while the model changes.
   const share = select([["1", "As many as the others"], ["0.5", "Half as many"], ["0.25", "A quarter"], ["0.1", "A tenth"]], String(spec?.smote?.share ?? 1)), neighbours = input(spec?.smote?.neighbours ?? 5, { type: "number", min: 1, max: 50 }), besides = checkbox(true);
   if (spec?.smote && !share.value) share.append(new Option(pct(spec.smote.share), spec.smote.share, true, true));
@@ -248,6 +264,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const show = (key) => {
     if (setter && shown !== key) keepAim(shown, (p) => setter[p]?.value);
     shown = key;
+    ways.hidden = !directed || !DIRECTED.includes(key);
     correct.hidden = key === "stack" || key === "baseline";
     ask = () => {};
     ran = () => {};
@@ -379,7 +396,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     const search = asked.search && { ...asked.search, ...(asked.search.space || Object.keys(ways).length ? { space: { ...asked.search.space, ...ways } } : {}) };
     const invented = setter?.class_weight?.value === SMOTE, beside = [...(asked.beside ?? []), ...(invented && besides.checked && !besides.parentElement.hidden ? ["weights"] : [])];
     const run = await app.run("train", {
-      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
+      model: model.value, params: asked.params, grid: Object.keys(grid).length ? grid : null, ...(beside.length ? { beside } : {}), ...(!ways.hidden && Object.keys(directions).length ? { directions } : {}), ...(invented ? { smote: { neighbours: Number(neighbours.value), share: Number(share.value) } } : {}), ...(search ? { search, stop_weak: stopSearch.checked ? null : false } : { stop_weak: Object.keys(grid).length > 0 && stopWeak.checked }), metric: metric.value, features: features.chosen, label: name.value.trim(), seed: Number(seed.value),
       prep: chosen, ...(now.weight && !learnWeight.checked ? { learn_weight: false } : {}), ...(task === "classification" && !correct.hidden ? { calibrate: calibrate.value } : {}),
       ...(survival ? survival.read() : several ? {} : task === "classification" ? threshold.value === "handle" ? { handle: handle.value } : { threshold: threshold.value === "0.5" ? 0.5 : threshold.value || null } : { log_target: logTarget.checked }),
     }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || app.info.models[model.value].label}`, { say, at: (made) => app.address("model", { run: made.id }, home), words: trained });
@@ -389,7 +406,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     name.value = "";
     app.go("model", { run: run.id, reuse: 1 }, trained(run)); // the form keeps these settings, so one can be changed at a time
   }, model.node, holder, survival && survival.nodes, scarce && h("div", { class: "form" }, h("p", null, scarce), !several && h("div", null, purer)), metric.node, chosenFor, !several && near && [say, handle.node], h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
-  prep.node, tries.node,
+  prep.node, tries.node, ways,
   fold("More", field("Name of this run", name), several || survival ? null : task === "classification" ? !near && [say, handle.node] : tick("Predict the logarithm (for amounts with a long tail)", logTarget), task === "classification" && correct, weighs, field("Seed", seed)));
   asForm.network = (name) => {
     wantedNetwork = name;
@@ -667,6 +684,7 @@ function whatDiffers(run, other, except = []) {
   if ((a.calibrate ?? "no") !== (b.calibrate ?? "no")) out.push({ yes: "chances always corrected", no: "chances not corrected", auto: "chances corrected when outcomes are weighted or rows made up" }[a.calibrate ?? "no"]);
   if (a.learn_weight !== b.learn_weight) out.push(a.learn_weight ? "learned with the weights" : "learned without the weights");
   if (!same(a.smote ?? null, b.smote ?? null)) out.push(a.smote ? `made-up rows${b.smote ? `, ${pct(a.smote.share, 0)} and ${plural(a.smote.neighbours, "neighbour")}` : ""}` : "no made-up rows");
+  if (!same(a.directions ?? {}, b.directions ?? {})) out.push(Object.keys(a.directions ?? {}).length ? Object.entries(a.directions).map(([c, way]) => `${c} only ${way}`).join(", ") : "no directions");
   if (a.log_target !== b.log_target) out.push(a.log_target ? "the logarithm" : "no logarithm");
   if (a.seed !== b.seed) out.push(`seed ${a.seed}`);
   return out.join(", ");

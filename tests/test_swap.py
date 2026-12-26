@@ -197,5 +197,8 @@ def test_what_a_drawn_network_cannot_do_is_said_in_words(torch, tmp_path):
             shop.train(
                 "custom_network", params=params_of("custom_network", {"output.loss": goal}), log_target=True
             )
+    for model in SWAPS:  # the form keeps the directions, and uses them again with a tree
+        with pytest.raises(core.PipelineError, match="cannot keep a direction"):
+            shop.train(model, params=params_of(model), directions={"income": "up"})
     with pytest.raises(core.PipelineError, match="custom_network"):
         shop.train("stack", params={"models": ["ridge", "custom_network"]})

@@ -593,6 +593,7 @@ def train(
     calibrate: str = "auto",
     learn_weight: bool = True,
     smote: dict | bool | None = None,
+    directions: dict[str, str] | None = None,
     seed: int = 42,
     threads: int | None = None,
     split_id: str | None = None,
@@ -627,6 +628,9 @@ def train(
 
     `smote` adds made-up rows of a rare outcome while the model learns (SMOTE): true, or settings such as
     `{"neighbours": 5, "share": 1.0}`. Scores and tests use real rows only.
+
+    `directions` says which columns may push the answer only one way while all others stay the same, such as
+    `{"price": "down"}`. For boosted trees and the random forest.
 
     When the split has a column with weights, scores count each row by its weight. `learn_weight` false makes the model
     learn as if all rows counted the same; the scores stay weighted, so both can be compared.
@@ -756,6 +760,11 @@ def train(
     mine, left_out = scores.for_training(store, metric, task, split["classes"])
     scores.check_metric(metric, task, split["classes"], mine)
     chosen, notes = feature_choice(store, split, features)
+    directions = core.check_directions(directions, chosen, model, task, len(split["classes"] or []))
+    if directions and (named := [c for c in directions if split["types"].get(c) in ("category", "text")]):
+        raise PipelineError(
+            f"{named[0]} holds labels, so there is no higher or lower. Leave its direction out."
+        )
     unticked = []
     if features:
         with contextlib.suppress(PipelineError):  # a table can have only columns that must be chosen by hand
@@ -785,6 +794,7 @@ def train(
             "within": within,
         }
         same |= {"calibrate": calibrate, "handle": handle, "learn_weight": learn_weight, "smote": smote}
+        same["directions"] = directions
         if handle is not None:
             same["threshold"] = None
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
@@ -823,6 +833,7 @@ def train(
         **({"weight": split["weight"]} if split.get("weight") else {}),
         **({"learn_weight": False} if split.get("weight") and not learn_weight else {}),
         **({"smote": smote} if smote else {}),
+        **({"directions": directions} if directions else {}),
         "metric": metric,
         "metrics": mine,
         "split": split["settings"],
