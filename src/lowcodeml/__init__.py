@@ -955,6 +955,24 @@ class Project:
 
         return list_models(self.store)
 
+    def compare_versions(
+        self,
+        first: str,
+        second: str | None = None,
+        source: str | None = None,
+        *,
+        key: str | None = None,
+        actual: str | None = None,
+        options: dict | None = None,
+        by: str = "",
+    ) -> dict:
+        """Whether a version such as "churn@3" is better than another one, by default the one in production, on rows that
+        neither learned from. `source` is a table or a file with outcomes; without it the locked test rows of the first
+        version are opened for both, which is recorded."""
+        from .against import compare_versions
+
+        return compare_versions(self.store, first, second, source, key, actual, options, by)
+
     def promote(self, name: str, version: int, *, by: str, reason: str, **options: Any) -> dict:
         from .registry import promote
 

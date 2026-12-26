@@ -1,6 +1,8 @@
 // Deploy: use a model on new rows, watch for drift, and move versions in and out of production.
 import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
 import { brief } from "./columns.js";
+import { chart, intervals } from "./charts.js";
+import { scoreText } from "./scores.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
 import { liveSection } from "./pages-live.js";
 import { cardDialog } from "./model-card.js";
@@ -232,12 +234,45 @@ function versionTable(app, m) {
   return section(`Versions of ${m.name}`, m.back_to ? button("Roll back…", () => rollBack(app, m)) : null, table([
     { key: "version", label: "Version", render: (v) => (v.production ? h("b", null, `${v.version}, in production`) : String(v.version)) },
     { key: "do", label: "", render: (v) => (v.production ? "" : button("Promote…", () => promote(app, m, v.version), "text", { "aria-label": `Promote ${m.name} version ${v.version}` })) },
+    m.production && compares(m) && { key: "beside", label: "Beside the live one", wrap: true, render: (v) => (v.production ? "" : [v.beside_live && h("span", { class: v.beside_live.verdict === "worse" ? "bad" : "" }, `${SAID[v.beside_live.verdict]} `), button(v.beside_live ? "Again…" : "Compare…", () => compareDialog(app, m, v), "text", { "aria-label": `Compare ${m.name} version ${v.version} with the live version` })]) },
     { key: "card", label: "Card", render: (v) => button("Read", () => cardDialog(app, `${m.name}@${v.version}`), "text", { "aria-label": `Read the card of ${m.name} version ${v.version}` }) },
     { key: "label", label: "Model", wrap: true, render: (v) => [v.label, noteOf(app, v.run)] }, { key: "run", label: "Run", render: (v) => h("a", { href: app.runAddress(app.view.patterns.find((r) => r.id === v.run) ?? { id: v.run }) }, v.run) },
     { key: "validation", label: "Validation", render: (v) => score(v.validation, v) }, { key: "test", label: "Test rows", render: (v) => (["clustering", "anomaly"].includes(v.task) ? "no target" : score(v.test, v)) }, { key: "created", label: "Registered", render: (v) => when(v.created) },
-  ], m.versions.toReversed()),
+  ].filter(Boolean), m.versions.toReversed()), besideParts(app, m),
   h("p", null, last ? `Version ${last.version} ${last.event === "model rolled back" ? "was put back" : "went live"} on ${when(last.time)} by ${last.by}: “${last.reason.replace(/\.$/, "")}”.` : "No version is in production yet.",
     waived.length > 0 && h("span", { class: "warn" }, `${last.event === "model rolled back" ? " When it was promoted," : ""} ${plural(waived.length, "check")} failed and ${waived.length === 1 ? "was" : "were"} set aside: ${waived.join(", ")}.`), last && [" ", h("a", { href: app.address("project") }, "Log")]));
+}
+
+const SAID = { better: "Clearly better", same: "No clear difference", worse: "Clearly worse", unknown: "Not known" };
+const compares = (m) => ["classification", "regression"].includes(m.versions.at(-1).task);
+
+/** Ask on which rows a version is compared with the one in production. against.py works it out. */
+function compareDialog(app, m, v) {
+  const tables = Object.keys(app.view.tables), by = person(), sure = checkbox(false, { required: true }), opens = tick("Open the locked test rows for both versions", sure);
+  const rows = select([["", `The locked test rows of version ${v.version}`], ...tables.map((t) => [t, `${t}, which holds what happened`])], "", () => {
+    opens.hidden = rows.value !== "";
+    sure.required = rows.value === "";
+  });
+  const { close } = dialog(`Compare version ${v.version} with version ${m.production}`, form("Compare", async (say) => {
+    remember(by);
+    const found = await app.run("compare_versions", { first: `${m.name}@${v.version}`, source: rows.value || null, by: by.value }, `Compare ${m.name} version ${v.version} with version ${m.production}`, { say });
+    close();
+    if (found) app.reload();
+  }, h("p", null, "Both versions answer the same rows. Rows that one of them learned from are left out, by id or by date."), field("Rows", rows), opens, field("Your name", by, "Written to the audit log.")), [closer("Cancel")]);
+}
+
+/** What the comparisons with the version in production say, each with its range. */
+function besideParts(app, m) {
+  return m.versions.filter((v) => v.beside_live && !v.production).toReversed().map((v) => {
+    const r = v.beside_live, model = `${m.name}@${v.version}`, title = `Version ${v.version} beside version ${m.production}, in production`, sign = r.higher ? 1 : -1;
+    const keep = async () => app.keep(await app.act("as_finding", { tool: "compare_versions", arguments: { first: model } }));
+    const ends = r.low == null ? null : [sign * r.low, sign * r.high].sort((a, b) => a - b), name = metricName(r.metric);
+    const rows = [{ what: `Version ${v.version}`, score: r.score }, { what: `Version ${m.production}`, score: r.other }, { what: "Difference", score: sign * r.lead, low: ends?.[0], high: ends?.[1] }];
+    return h("div", { class: "form" }, h("h3", null, title), h("p", { class: "lead" }, r.words),
+      ends ? chart({ title, keep, svg: intervals(title, [{ label: "Difference", estimate: sign * r.lead, interval: ends, tip: `${scoreText(r.metric, sign * r.lead)}\n${scoreText(r.metric, ends[0])} to ${scoreText(r.metric, ends[1])}` }], { label: `${name}: version ${v.version} minus version ${m.production}. The dashed line means no difference.` }),
+        data: { columns: [{ key: "what", label: "Version" }, { key: "score", label: name, num: true }, { key: "low", num: true }, { key: "high", num: true }], rows }, note: `${r.higher ? "Right" : "Left"} of the dashed line, version ${v.version} is better. The line is the 95% range.` })
+        : h("div", { class: "tools" }, button("Add to report", keep, "text")));
+  });
 }
 
 /** Do what was decided in a dialog. When production changed since the page was drawn, the page shows it behind the message. */

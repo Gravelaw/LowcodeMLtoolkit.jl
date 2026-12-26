@@ -965,6 +965,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-code", action="store_true")
     p = command("check", "Show the promotion gates for a version", actions)
     p.add_argument("model", help="name@version")
+    p = command("compare", "Is a version better than the live one, on rows neither learned from?", actions)
+    p.add_argument("model", help="name@version")
+    p.add_argument("other", nargs="?", help="another version (default: the one in production)")
+    p.add_argument("--in", dest="source", help="table or file with outcomes (default: the locked test rows)")
+    p.add_argument("--key", help="column with the id of each row (default: as in training)")
+    p.add_argument("--actual", help="column with what happened (default: the target)")
+    p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
+    file_options(p)
     p = command("promote", "Make a version the production version", actions)
     p.add_argument("model", help="name@version")
     p.add_argument("--by", required=True)
@@ -1665,6 +1673,12 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
     if action == "check":
         gates = registry.gates(store, *_name_version(args.model))
         return gates, 0 if all(g["passed"] for g in gates) else 4
+    if action == "compare":
+        from .against import compare_versions
+
+        asked = {"key": args.key, "actual": args.actual, "options": _file_options(args), "by": args.by}
+        found = compare_versions(store, args.model, args.other, args.source, **asked)
+        return found, 0 if found["verdict"] in ("better", "same") else 4
     if action == "promote":
         name, version = _name_version(args.model)
         try:
@@ -2167,6 +2181,8 @@ def show(result: Any) -> str:
         return result["text"]
     if "audit_log_intact" in result:
         return show_origin(result)
+    if "words" in result and "left_out" in result:
+        return result["words"]
     if "groups_tried" in result:
         return "\n".join(weak.lines(result))
     if "groups" in result and "all" in result:

@@ -1536,8 +1536,8 @@ def _weight_notes(spec: dict, plain: dict, summary: dict, weight: np.ndarray | N
         else f"with the weights in '{spec['weight']}'"
     )
     notes = [
-        f"{said[0].upper()}{said[1:]} {_short(summary[metric]['mean'])} {how}"
-        + (f"; {_short(plain[metric]['mean'])} if every row counts the same" if metric in plain else "")
+        f"{said[0].upper()}{said[1:]} {short_number(summary[metric]['mean'])} {how}"
+        + (f"; {short_number(plain[metric]['mean'])} if every row counts the same" if metric in plain else "")
         + f". {len(weight):,} rows, about as precise as {core.effective_rows(weight):,.0f} equal ones."
     ]
     if not spec.get("learn_weight", True):
@@ -3006,7 +3006,7 @@ def _slice_range(
         found = core.leave_out(score, block)[0]
         if "low" in found:
             out["low"], out["high"] = _within(metric, spec, found["low"], found["high"])
-            out["note"] = _shaky(spec, metric, actual, predicted, weight).replace(" of the test rows", "")
+            out["note"] = shaky(spec, metric, actual, predicted, weight).replace(" of the test rows", "")
         else:
             out["note"] = "Without some of the rows this score cannot be worked out, so no range is known."
     return out
@@ -3070,7 +3070,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         )
         if same := (entry.get("unweighted") or {}).get(run["metric"]):
             entry["range"]["words"] += (
-                f" With every row counted the same it would be {_short(same)}. The {rows:,} test rows are about as "
+                f" With every row counted the same it would be {short_number(same)}. The {rows:,} test rows are about as "
                 f"precise as {entry['effective']:,.0f} equal ones."
             )
     if run["split"] in store.manifest().get("released", []):
@@ -3189,7 +3189,7 @@ def _ranged(
         least += "" if weight is None or kind == "groups" else " of equal weight"
         note = f"The test rows are too few for a range: that needs {least}."
     else:
-        out["blocks"], note = kind, _shaky(spec, metric, actual, said, weight)
+        out["blocks"], note = kind, shaky(spec, metric, actual, said, weight)
         asked = {"only": metric, "own": own, "times": spec.get("times")}
 
         def both(use: np.ndarray) -> list[float | None]:
@@ -3236,7 +3236,7 @@ def _within(metric: str, spec: dict, low: float, high: float) -> tuple[float, fl
     return max(low, 0.0), high
 
 
-def _shaky(
+def shaky(
     spec: dict, metric: str, actual: np.ndarray, said: np.ndarray, weight: np.ndarray | None = None
 ) -> str:
     """Why the range may be too narrow, or nothing."""
@@ -3280,10 +3280,10 @@ def range_words(run: dict, found: dict) -> str:
     named = named[0].upper() + named[1:]
     if found["score"] is None:
         return found["note"]
-    said = f"{named} on the test rows: {_short(found['score'])}"
+    said = f"{named} on the test rows: {short_number(found['score'])}"
     if found["low"] is not None:
-        said += f", between {_short(found['low'])} and {_short(found['high'])} (95% range)"
-    said += f". {simple[0].upper()}{simple[1:]}: {'none' if found['simple'] is None else _short(found['simple'])}. "
+        said += f", between {short_number(found['low'])} and {short_number(found['high'])} (95% range)"
+    said += f". {simple[0].upper()}{simple[1:]}: {'none' if found['simple'] is None else short_number(found['simple'])}. "
     clear = found["low"] is not None and found["simple"] is not None
     if found["verdict"] == "unclear":
         said += "Whether the model is better is unclear."
@@ -3293,13 +3293,13 @@ def range_words(run: dict, found: dict) -> str:
         said += "Not better."
     if found.get("far"):
         said += (
-            f" Validation is far from the test: it said {_short(run['summary'][metric]['mean'])}. The test rows "
+            f" Validation is far from the test: it said {short_number(run['summary'][metric]['mean'])}. The test rows "
             "differ from the others, or an input knows the answer."
         )
     return f"{said} {found['note']}".strip()
 
 
-def _short(value: float) -> str:
+def short_number(value: float) -> str:
     return f"{value:,.0f}" if abs(value) >= 1000 else f"{value:.3g}"
 
 

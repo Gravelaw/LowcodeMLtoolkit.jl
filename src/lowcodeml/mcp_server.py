@@ -2520,6 +2520,41 @@ def _operations(app: Server) -> None:
         Deploy page."""
         return app.act(project, "model_card", model=model)
 
+    def may_compare(
+        project: str, first: str, ctx: Context, second: str | None = None, source: str | None = None
+    ) -> Approval | Elicit[Approval]:
+        store = app.store(project)
+        manifest = registry.read_json(registry.resolve(store, first) / "manifest.json")
+        looks = (
+            training.get_split(store, manifest["lineage"]["split"])["evaluations"] if source is None else []
+        )
+        if source is not None or any(e["run"] == manifest["run"] and "scores" in e for e in looks):
+            return ALREADY  # no locked rows are opened for it
+        question = (
+            f"Open the locked test rows of '{project}' to compare {first} with {second or 'the live version'}? This is "
+            "recorded and cannot be undone. The score is only honest the first time."
+        )
+        return ask(ctx, question, f'run: ithax-ml model compare {first} -p "{store.path}"')
+
+    @app.tool("Compare two versions", risky=True)
+    async def compare_versions(
+        project: Project,
+        first: Annotated[str, Field(description='The new version, such as "churn@3"')],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_compare)],
+        second: Annotated[str | None, Field(description="Default: the version in production")] = None,
+        source: Annotated[
+            str | None,
+            Field(description="Table with outcomes. Default: the locked test rows of the new version"),
+        ] = None,
+    ) -> dict:
+        """Is a version clearly better than the live one, on rows that neither learned from? Report `words`. The user is
+        asked before locked test rows are opened."""
+        by = approved(answer)
+        return await app.job(
+            ctx, project, "compare_versions", first=first, second=second, source=source, by=by
+        )
+
     @app.tool("Trace a prediction file", reads=True)
     def origin_of_predictions(
         project: Project,

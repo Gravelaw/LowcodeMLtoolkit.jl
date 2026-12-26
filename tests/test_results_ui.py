@@ -133,3 +133,21 @@ def test_a_card_is_completed_and_a_file_traced(page, opened, shop):  # noqa: F81
     main.get_by_role("combobox", name="File of this project").select_option("out.csv")
     expect(main.get_by_role("region", name="Origin of out.csv")).to_contain_text("Learned from")
     picture(page, "origin")
+
+
+def test_a_version_beside_the_live_one(page, opened, shop):  # noqa: F811
+    said = {"meant_for": "calls", "not_meant_for": "prices", "contact": "Ada"}
+    shop.register(shop.train("logistic", features=["age"]), "churn", **said)
+    shop.promote("churn", 1, by="Ada", reason="first", waive=True)
+    shop.split("people", seed=7)
+    shop.register(shop.train("logistic"), "churn")
+    main = opened("deploy?tab=versions")
+    main.get_by_role("button", name="Compare churn version 2 with the live version").click()
+    box = page.get_by_role("dialog")
+    box.get_by_label("Your name").fill("Ada")
+    box.get_by_label("Open the locked test rows for both versions").check()
+    box.get_by_role("button", name="Compare", exact=True).click()
+    expect(box).to_have_count(0)
+    part = main.get_by_role("heading", name="Version 2 beside version 1, in production")
+    expect(part).to_be_visible()
+    picture(page, "beside-live")

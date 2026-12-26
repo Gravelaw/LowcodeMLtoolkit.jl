@@ -291,8 +291,8 @@ def outcomes_of(
 
     Outcomes that the model does not know are counted in `strange`, and the other rows are used. Without it, or when
     nothing else is left, they are refused."""
-    spec = scorer.spec
     if scorer.forecasts:
+        spec = scorer.spec
         panel = pf.build_panel(scorer.frame(lf), spec["split"], spec["target"])
         row, step = np.nonzero(np.isfinite(panel["y"]))
         names = pl.Series(np.array(panel["names"], dtype=object)[row], dtype=pl.String)
@@ -300,21 +300,41 @@ def outcomes_of(
             step + panel["first"], names if spec["split"].get("group") else None, spec["target"]
         )
         return _outcome_lines(keys, pl.Series("a", panel["y"][row, step]))
+    frame = outcome_rows(scorer, lf, key, actual, strange)
+    return _outcome_lines(frame["key"], frame["a"])
+
+
+def outcome_rows(
+    scorer: Scorer,
+    lf: pl.LazyFrame,
+    key: str | None = None,
+    actual: str | None = None,
+    strange: dict[str, int] | None = None,
+    need_key: bool = True,
+) -> pl.DataFrame:
+    """The rows that say what happened: `key` with their ids and `a` with the outcome in the form of the answers. When
+    ids are not needed, `key` can be blank."""
+    spec = scorer.spec
     key, actual = key or spec.get("id") or "prediction_id", actual or spec["target"]
     schema = lf.collect_schema()
     in_file = core.names_before(spec["steps"], schema)  # the next file can have the names it always had
     key, actual = (c if c in schema else in_file.get(c, c) for c in (key, actual))
-    missing = [c for c in (key, actual) if c not in schema]
+    missing = [c for c in (key, actual) if c not in schema and (need_key or c != key)]
     if missing:
         raise PipelineError(
             f"The outcomes have no column '{missing[0]}'. They need the id of each row and what really happened. "
             f"Name the columns with key and actual. Found: {', '.join(c for c in schema if c != ROW)}.",
             "column_missing",
         )
+    if ROW not in schema:
+        lf = lf.with_row_index(ROW)
     known = tables.types_after(spec["steps"], spec["inputs"])
     kind = known.get(spec["id"], "text") if spec.get("id") else "text"
     frame = lf.select(
-        core.cast_expr(key, kind, schema[key]).alias("key"),
+        ROW,
+        (core.cast_expr(key, kind, schema[key]) if key in schema else pl.lit(None, dtype=pl.String)).alias(
+            "key"
+        ),
         core.clean_text(actual).alias("text"),
         (
             core.cast_expr(actual, spec["target_type"], schema[actual])
@@ -322,7 +342,7 @@ def outcomes_of(
             else pl.lit(None)
         ).alias("a"),
     ).collect()
-    frame = frame.filter(pl.col("key").is_not_null() & pl.col("text").is_not_null())
+    frame = frame.filter(pl.col("text").is_not_null() & (pl.col("key").is_not_null() | (not need_key)))
     if spec["task"] == "classification":
         if blank := [_as_read(old) for old, new in (spec.get("outcomes") or {}).items() if not new]:
             frame = frame.filter(~_plainly(pl.col("text")).is_in(blank))  # these were unknown in training too
@@ -339,7 +359,7 @@ def outcomes_of(
             f"Expected: {expected}.",
             "type_mismatch",
         )
-    return _outcome_lines(frame["key"], frame["a"])
+    return frame
 
 
 def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:

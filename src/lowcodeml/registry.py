@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import card, forecasting, insight, own_code, patterns, rare, related, renames, scores
+from . import against, card, forecasting, insight, own_code, patterns, rare, related, renames, scores
 from . import data as tables
 from . import portable as core
 from .described import shared_labels
@@ -530,6 +530,8 @@ def list_models(store: Store) -> list[dict]:
             manifest = read_json(folder / "manifest.json")
             if manifest["test"] is None and manifest["lineage"]["split"]:
                 manifest["test"] = _later_test(store, manifest)
+            live = pointer["production"]
+            beside = against.latest(store, home.name, int(folder.name), live) if live else None
             versions.append(
                 {
                     "version": int(folder.name),
@@ -538,6 +540,7 @@ def list_models(store: Store) -> list[dict]:
                         k: manifest[k]
                         for k in ("run", "label", "task", "created", "metric", "validation", "test", "inputs")
                     },
+                    "beside_live": beside,
                     "forecast": manifest.get("forecast"),
                     "runs_project_code": manifest.get("runs_project_code", False),
                 }
@@ -626,35 +629,46 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         _beats_on_test(store, run, mine, named, simple, check)
     current = _pointer(folder.parent)["production"]
     if current and current != version:
-        live = _read_manifest(version_folder(store, name, current))
-        # The checksum covers row numbers and folds. Only the split itself also stands for the data in them.
-        if live["lineage"]["split"] != manifest["lineage"]["split"]:
-            check(
-                "not worse than production",
-                False,
-                "Validated on different rows, so the scores are not comparable.",
-            )
-        else:
-            old, new = live["validation"].get(metric), manifest["validation"][metric]
-            before = get_run(store, live["run"])
-            if not scores.same_meaning(metric, run, before):
-                old = (
-                    None  # a score of the user's own with this name, but with other costs or another formula
-                )
-            size = {
-                k: r["summary"].get(metric, {}).get("size", v)
-                for k, r, v in (("new", run, new), ("old", before, old))
-            }
-            passed = old is not None and core.loss(metric, size["new"], run["spec"]) <= core.loss(
-                metric, size["old"], run["spec"]
-            )
-            check(
-                "not worse than production",
-                passed,
-                f"{named}: version {current} {'has none' if old is None else f'{old:.4g}'}, "
-                f"version {version} {new:.4g}",
-            )
+        check("not worse than production", *_beside_live(store, name, version, current, manifest))
     return checks
+
+
+def _beside_live(store: Store, name: str, version: int, current: int, manifest: dict) -> tuple[bool, str]:
+    """Only a clear difference on the same rows says that a version is worse than the one in production."""
+    found = against.latest(store, name, version, current)
+    live = version_folder(store, name, current)
+    if found is None and _read_manifest(live)["lineage"]["split"] == manifest["lineage"]["split"]:
+        new, old = (
+            Scorer(version_folder(store, name, version), f"{name}@{version}"),
+            Scorer(live, f"{name}@{current}"),
+        )
+        if manifest["task"] in ("regression", "classification"):
+            found = against.on_validation(store, new, old)
+        else:
+            return _by_validation(store, version, current, manifest, _read_manifest(live))
+    if found is None:
+        if manifest["task"] in ("survival", "forecasting"):
+            return False, "Validated on different rows, so the scores are not comparable."
+        return (
+            False,
+            "Not known: they were validated on different rows. Compare this version with the live one first.",
+        )
+    return found["verdict"] in ("better", "same"), found["words"]
+
+
+def _by_validation(store: Store, version: int, current: int, manifest: dict, live: dict) -> tuple[bool, str]:
+    """Forecasts and survival models: the average over the same folds, without a range."""
+    metric, run, before = manifest["metric"], get_run(store, manifest["run"]), get_run(store, live["run"])
+    named = score_words(metric, run["spec"])
+    old, new = live["validation"].get(metric), manifest["validation"][metric]
+    if not scores.same_meaning(metric, run, before):
+        old = None  # a score of the user's own with this name, but with other costs or another formula
+    sizes = [r["summary"].get(metric, {}).get("size", v) for r, v in ((run, new), (before, old))]
+    passed = old is not None and core.loss(metric, sizes[0], run["spec"]) <= core.loss(
+        metric, sizes[1], run["spec"]
+    )
+    said = "has none" if old is None else f"{old:.4g}"
+    return passed, f"{named[0].upper()}{named[1:]}: version {current} {said}, version {version} {new:.4g}"
 
 
 def _beats_on_test(store: Store, run: dict, mine: dict, named: str, simple: str, check) -> None:

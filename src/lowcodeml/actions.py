@@ -16,6 +16,7 @@ from typing import Any
 import polars as pl
 
 from . import (
+    against,
     beside,
     chartmaker,
     charts,
@@ -333,6 +334,7 @@ BACKGROUND: dict[str, Callable] = {
     "add_metric": scores.add_metric,
     "score_runs": scores.score_runs,
     "weak_spots": weak.weak_spots,
+    "compare_versions": against.compare_versions,
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,

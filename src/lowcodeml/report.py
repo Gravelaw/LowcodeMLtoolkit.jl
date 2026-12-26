@@ -374,6 +374,7 @@ REPORTED = {
     "score_by_group": "slices",
     "largest_errors": "largest_errors",
     "origin_of_predictions": "lineage",
+    "compare_versions": "compare_versions",
 }
 
 
@@ -625,6 +626,12 @@ def _worst_rows(store: Store, run: str | int, limit: int = 10) -> dict:
     }
 
 
+def _versions(store: Store, first: str, second: str | None = None) -> dict:
+    from .against import finding
+
+    return finding(store, first, second)
+
+
 def _origin(store: Store, file: str) -> dict:
     from .registry import origin
 
@@ -636,6 +643,7 @@ _WRITTEN = {
     "largest_errors": _worst_rows,
     "find_weak_spots": weak.finding,
     "origin_of_predictions": _origin,
+    "compare_versions": _versions,
 }
 
 
