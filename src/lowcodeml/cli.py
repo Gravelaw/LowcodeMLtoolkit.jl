@@ -1891,8 +1891,9 @@ def _run_network(store: Store, args: argparse.Namespace) -> Any:
     if args.action == "show":
         return networks.get_network(store, args.network)["graph"]
     if args.action == "check":
-        said = networks.check_network(store, args.network)
-        return {k: said[k] for k in ("ready", "weights", "problems", "layers", "ranges")}
+        said = networks.check_network(store, args.network, places=True)
+        keys = ("ready", "weights", "problems", "layers", "ranges", "other_ranges")
+        return {k: said[k] for k in keys if k in said}
     if args.action == "save":
         try:
             graph = json.loads(args.file.read_text(encoding="utf-8"))

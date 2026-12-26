@@ -62,7 +62,7 @@ _MAY_LEARN = {"learns": _YES, "speed": {**_FASTER, "when": {"learns": ["yes"]}}}
 _LEARNS = {"start": _START, "penalty": {**_TIMES, "when": {"learns": ["yes"]}}, **_MAY_LEARN}
 # What a network can learn to get right. "auto" is the first one that suits the target.
 LOSSES = {
-    "regression": ["squared", "huber", "absolute", "percentage", "quantile", "poisson", "tweedie"],
+    "regression": ["squared", "huber", "absolute", "percentage", "quantile", "poisson", "tweedie", "range"],
     "classification": ["cross_entropy", "focal"],
 }
 STEP_LOSSES = ("squared", "huber", "absolute", "quantile")  # those for values around 0
@@ -73,6 +73,8 @@ _LOSS = {
         "for": {task: ["auto", *names] for task, names in LOSSES.items()},
     },
     "level": {"standard": 0.5, "low": 0.001, "high": 0.999, "when": {"loss": ["quantile"]}},
+    # Three answers for each row: a low one, the middle and a high one. `share` of the rows should lie between.
+    "share": {"standard": 0.8, "low": 0.1, "high": 0.99, "when": {"loss": ["range"]}},
     "extreme_from": {"standard": 1.0, "low": 0.1, "high": 10.0, "when": {"loss": ["huber"]}},
     "focus": {"standard": 2.0, "low": 0.1, "high": 5.0, "when": {"loss": ["focal"]}},
 }
@@ -878,7 +880,7 @@ def measure(
                 weights["apart"] = (members, *shape)
         elif kind in ("dense", "output"):
             if kind == "output":
-                units = outputs
+                units = 3 if s["loss"] == "range" and outputs == 1 else outputs
             elif s["like"] == "units":
                 units = s["units"] or first[-1]
             else:
@@ -1307,6 +1309,13 @@ def fit(
     with plainly():
         steps = measure(take_apart(graph_of(spec)), matrix_inputs(state), outputs, ahead=ahead)
     aim = loss_of(spec)
+    if (
+        aim["loss"] != "range" and steps[-1]["settings"]["loss"] == "range"
+    ):  # the goal of the run stands above it
+        with plainly():
+            drawn = take_apart(graph_of(spec))
+            drawn[-1]["settings"]["loss"] = aim["loss"]
+            steps = measure(drawn, matrix_inputs(state), outputs, ahead=ahead)
     if ahead and aim["loss"] not in STEP_LOSSES:
         raise PipelineError(
             f"The loss {aim['loss']} does not work for whole series, because their values are moved to an average of 0. "
@@ -2035,6 +2044,8 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
     counts = None if weight is None else torch.as_tensor(weight.astype(np.float32), device=device)
     level, extreme, focus = (aim.get(k, 0.0) for k in ("level", "extreme_from", "focus"))
     power = core.TWEEDIE_POWER
+    if goal == "range":
+        levels = torch.tensor([(1 - aim["share"]) / 2, 0.5, (1 + aim["share"]) / 2], device=device)
     limit = float(params["gradient_limit"]) or math.inf
     members, link = members_of(steps), _link(classes, classify, goal)
 
@@ -2063,8 +2074,14 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
                 else ((2 - power) * log).exp() / (2 - power) - truth * ((1 - power) * log).exp() / (1 - power)
             )
         else:
-            gap = truth - (said if itself or several else said[:, 0])
-            if goal == "quantile":
+            gap = (
+                (truth[:, None] - said)
+                if goal == "range"
+                else truth - (said if itself or several else said[:, 0])
+            )
+            if goal == "range":
+                each = torch.maximum(levels * gap, (levels - 1) * gap).mean(1)
+            elif goal == "quantile":
                 each = torch.maximum(level * gap, (level - 1) * gap)
             elif goal == "huber":  # squared up to `extreme`, and from there a straight line
                 size = gap.abs()
@@ -2602,8 +2619,14 @@ def lines_read(steps: list[dict]) -> int:
     return max((s["out"][0] for s in steps if s["kind"] == "readings"), default=0)
 
 
-def predict(model: dict, x: np.ndarray, quick: bool = False) -> np.ndarray:
-    """One number per row, or one chance per class. With `quick` the last digits can depend on the other rows."""
+def gives_range(model: dict) -> bool:
+    return (model.get("loss") or {}).get("loss") == "range"
+
+
+def predict(model: dict, x: np.ndarray, quick: bool = False, whole: bool = False) -> np.ndarray:
+    """One number per row, or one chance per class. With `quick` the last digits can depend on the other rows.
+
+    A network that gives a range answers with the middle of it. With `whole` it gives all three: low, middle, high."""
     from threadpoolctl import threadpool_limits
 
     steps, weights = _filled(model["steps"]), _weights(model)
@@ -2631,4 +2654,7 @@ def predict(model: dict, x: np.ndarray, quick: bool = False) -> np.ndarray:
         else:
             said = [_say(steps, weights, part, quick) for part in parts]
     out = _averaged(np.concatenate(said), model["link"])
+    if gives_range(model):  # each is learned by itself, so in a few rows they can stand in the wrong order
+        out = np.sort(out, axis=1)
+        return out if whole else out[:, 1]
     return out if model["link"] in ("softmax", "itself", "steps") else out[:, 0]

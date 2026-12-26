@@ -236,6 +236,8 @@ def _in_words(
         said = f"{what}: {say(now)}, about the same as before."
     else:
         said = f"{what}: was {say(was)}, now {say(now)}."
+    if (low := after.get(f"{target}_low")) is not None and (high := after.get(f"{target}_high")) is not None:
+        said += f" The range goes from {num(low)} to {num(high)}."
     if task == "classification" and first != last:
         said += f" The answer changes from {first} to {last}."
     if task == "anomaly":

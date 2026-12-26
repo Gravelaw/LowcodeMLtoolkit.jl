@@ -318,6 +318,17 @@ export function levelPart(run, keep) {
   return [title, { keep: keep(title, text), svg: lines(title, series, { x: "Predictions in ten groups, from low to high", y: "Real values below, in %", head: (i) => `Predictions around ${num(l.predicted[i - 1])}` }), legend: legendOf(series.map((s) => [s.name, s.tone])), data: { columns: [{ key: "predicted", label: "Average prediction", num: true }, { key: "below", label: "Real values below", num: true, render: (r) => pct(r.below) }, { key: "rows", label: "Rows", num: true }], rows: at.map((_, i) => ({ predicted: l.predicted[i], below: l.below[i], rows: l.rows[i] })) }, note: `${text} Where the lines lie apart, the level is too low or too high for that group.` }];
 }
 
+/** For a network that answers with a range: how many real values it really held. */
+export function heldPart(run, keep) {
+  const r = run.held_range;
+  if (!r) return null;
+  const title = "Does the range hold what it should?", text = `The range should hold ${pct(r.share, 0)} of the real values, and held ${pct(r.held)} of ${plural(r.rows, "validation row")}. ${pct(r.below)} were below it and ${pct(r.above)} above. Half of the ranges are narrower than ${num(r.width)}.`;
+  const at = r.parts.map((_, i) => i + 1), between = (p) => `${num(p.from)} to ${num(p.to)}`;
+  if (!at.length) return [title, [h("p", null, text)]];
+  const series = [{ name: "Real values inside the range", tone: "--c1", points: at.map((x, i) => ({ x, y: 100 * r.parts[i].held, said: `${pct(r.parts[i].held)} of ${num(r.parts[i].rows)}` })) }, { name: `Aim: ${pct(r.share, 0)}`, tone: "--c-rest", points: at.map((x) => ({ x, y: 100 * r.share, said: "" })) }];
+  return [title, { keep: keep(title, text), svg: lines(title, series, { x: "Predictions in five groups, from low to high", y: "Real values inside, in %", head: (i) => `Predictions from ${between(r.parts[i - 1])}` }), legend: legendOf(series.map((s) => [s.name, s.tone])), data: { columns: [{ key: "predictions", label: "Predictions" }, { key: "held", label: "Real values inside", num: true, render: (p) => pct(p.held) }, { key: "rows", label: "Rows", num: true }], rows: r.parts.map((p) => ({ predictions: between(p), held: p.held, rows: p.rows })) }, note: text }];
+}
+
 /** Every score of a run in plain words, next to the simplest answer. */
 export function allScores(run, simple) {
   const mine = run.spec.metrics ?? {}, base = run.baseline ?? {};

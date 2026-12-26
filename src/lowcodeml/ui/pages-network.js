@@ -18,7 +18,7 @@ const HINTS = {
 const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
   part: "Part of the series", length: "Lines in each piece", columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
-  slope: "Slope below zero", alpha: "How far below zero it goes", like: "Width", times: "Times that", hides: "Ignore", smoothing: "Share of doubt in each class", starts_at: "Before learning, it answers", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
+  share: "Share of the rows it should hold", slope: "Slope below zero", alpha: "How far below zero it goes", like: "Width", times: "Times that", hides: "Ignore", smoothing: "Share of doubt in each class", starts_at: "Before learning, it answers", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
   loss: "Loss, what it learns to get right", level: "Level, 0.9: 9 in 10 stay below", extreme_from: "Extreme from this distance, in usual spreads", focus: "Focus on the hard rows", members: "Members, networks that learn side by side",
   latest: "The latest reading is", longest: "Longest series", memory: "Kind of memory", layers: "Layers", direction: "Reads", gives: "Gives on", window: "Lines at a time", gaps: "Distance between them", sees: "Looks at", order: "Order of the lines",
   momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift", learns: "Learns",
@@ -26,6 +26,7 @@ const FIELDS = {
 const FIELD_HINTS = {
   part: "In a forecast of whole series, the past is what is known up to the start. Ahead is what is known in advance about each period to forecast.", length: "The number of lines must divide by it. 7 makes a line for each week of daily values.",
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
+  share: "0.8: eight in ten real values should lie between the low and the high answer. The run says how many really did.",
   alpha: "ELU ends at this number below zero. 1 is usual.", like: "Follow another width, and the block fits wherever you put it.", times: "2 is twice as wide. Residual networks often widen their inside.",
   hides: "Whole lines teach Attention not to lean on a single column or moment.", smoothing: "0.1 lets it learn 90% yes instead of a plain yes, so it is less sure of itself. Its chances then lie closer to the middle. Only while it learns. Known as label smoothing.",
   starts_at: "With a rare class, the first rounds then do not go into learning how rare it is. Class weights count.",
@@ -50,7 +51,7 @@ const VALUES = {
   batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", take_away: "Take the others from the first", likeness: "How alike two paths are (cosine)", average: "Their average", largest: "The largest", last: "The last one", all: "All of them, side by side",
   yes: "Yes", no: "No", auto: "To suit the activation", he: "He, for ReLU", glorot: "Glorot (Xavier), for tanh and sigmoid",
   squared: "Squared error, aims for the average", huber: "Huber, extreme values count less", absolute: "Absolute error, aims for the middle", percentage: "Error in percent", quantile: "A low or high level (quantile)", poisson: "Poisson, for counts", tweedie: "Tweedie, for amounts with many zeros",
-  cross_entropy: "Cross-entropy, for chances", focal: "Focal, for rare outcomes",
+  cross_entropy: "Cross-entropy, for chances", focal: "Focal, for rare outcomes", range: "A range: low, middle and high",
   straight: "one weight each", waves: "waves, for patterns that repeat or jump", ranges: "ranges, for jumps and bends",
 };
 // Where the same value means something else in one setting.
@@ -819,7 +820,7 @@ function rangeTable(ranges) {
 }
 
 /** The loss of a run, with the setting that belongs to it. */
-const lossWords = ({ loss, level, extreme_from: extreme, focus }) => `${lossName(loss)}${level != null ? ` at the ${num(100 * level)}% level` : extreme != null ? `, extreme from ${num(extreme)} usual spreads` : focus != null ? ` with a focus of ${num(focus)}` : ""}`;
+const lossWords = ({ loss, level, extreme_from: extreme, focus, share }) => `${lossName(loss)}${level != null ? ` at the ${num(100 * level)}% level` : extreme != null ? `, extreme from ${num(extreme)} usual spreads` : share != null ? ` for ${num(100 * share)}% of the rows` : focus != null ? ` with a focus of ${num(focus)}` : ""}`;
 const idleWords = ({ idle, units }) => `${num(idle)} of ${plural(units, "unit")} always give 0`;
 /** A step of a network in words, also one inside a block. */
 function stepName({ step, node, kind }, graph, parts) {
@@ -927,7 +928,7 @@ export function networkPart(app, { own, tip, stops, old, advised, wanted, task, 
       state.replaceChildren(h("small", { role: "status" }, "Checking the network against the table…"));
       let answer, graph;
       try {
-        [answer, { graph }] = await Promise.all([app.act("check_network", { network: ref(), ...form_ }), app.act("get_network", { network: ref() })]);
+        [answer, { graph }] = await Promise.all([app.act("check_network", { network: ref(), places: true, ...form_ }), app.act("get_network", { network: ref() })]);
       } catch (error) {
         if (turn === mine) state.replaceChildren(problem(error));
         return;
@@ -964,7 +965,7 @@ export function networkPart(app, { own, tip, stops, old, advised, wanted, task, 
       const optimizer = own.boxes.optimizer, sizes = app.info.models.custom_network.usual.learning_rate.optimizer;
       const search = () => { // the check gives the ranges for the first optimizer; another one takes other steps
         const { from, to } = answer.ranges.learning_rate, by = sizes[optimizer.value] / sizes.adamw, right = (v) => Number((v * by).toPrecision(6));
-        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } } });
+        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys({ ...answer.ranges, ...answer.other_ranges }).map((k) => [k, word(k)])), others: Object.fromEntries(Object.entries(answer.other_ranges ?? {}).filter(([k]) => own.boxes[k] || k.includes("."))), changed, space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } } });
       };
       let usual = search();
       optimizer.onchange = () => {

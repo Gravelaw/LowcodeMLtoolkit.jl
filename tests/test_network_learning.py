@@ -1,12 +1,15 @@
 """How a drawn network learns, and the smaller blocks and choices: activations, widths, whole lines, factors."""
 
 import itertools
+import json
 
 import numpy as np
+import polars as pl
 import pytest
 from test_networks import INPUTS, chain, node, prepared, problem, trained
 
-from lowcodeml import networks
+import lowcodeml as lc
+from lowcodeml import networks, tuning
 from lowcodeml import portable as core
 from lowcodeml import portable_network as pn
 from lowcodeml.portable import PipelineError
@@ -369,3 +372,109 @@ def test_what_goes_on_inside_does_not_change_the_answers(torch):
     old = {k: v for k, v in fitted["model"].items() if k != "inside"}  # a run from before this existed
     np.testing.assert_array_equal(pn.predict(old, x), pn.predict(fitted["model"], x))
     assert networks.training_advice(fitted["spec"], old) is not None
+
+
+# ---------------------------------------------------------------- a range instead of one number
+
+
+def ranged(share=0.8, **output):
+    return chain(node("input_1", "input"), node("dense_1", "dense", units=32), node("output", "output", loss="range", share=share, **output))  # fmt: skip
+
+
+def spread_out(rows=3000):
+    """The higher `a`, the more the target varies: a range has to be wider there."""
+    rng = np.random.default_rng(3)
+    a = rng.uniform(0, 1, rows)
+    return pl.DataFrame({"a": a, "y": 10 + 5 * a + rng.normal(size=rows) * (0.2 + 2 * a)})
+
+
+@pytest.mark.parametrize("members", [1, 3])
+def test_a_range_is_learned_at_once_and_holds_about_its_share(torch, members):
+    df = spread_out()
+    folds = pl.Series(core.FOLD, np.arange(len(df)) % 3)
+    df = df.with_columns(pl.int_range(len(df)).alias(core.ROW), folds)
+    spec = {
+        "target": "y", "classes": [], "task": "regression", "labels": None, "features": ["a"], "prep": {}, "model": "custom_network",
+        "params": core.check_model("custom_network", "regression", {"network": "n@1", "max_epochs": 60}),
+        "networks": {"n@1": ranged(members=members)}, "threshold": 0.5, "log_target": False, "seed": 0, "threads": 1,
+    }  # fmt: skip
+    learn = np.arange(len(df)) % 3 != 0
+    fitted = json.loads(json.dumps(core.fit_pipeline(df, spec, learn)))
+    pn.check(fitted["model"], 1, 1)
+    middle, ends = core.predict_pipeline(fitted, df)[0], core.range_of(fitted, df)
+    assert (ends[:, 0] <= middle).all() and (middle <= ends[:, 1]).all()
+    held = core.held_in(df["y"].to_numpy()[~learn], ends[~learn], middle[~learn])
+    assert 0.74 < held["held"] < 0.86 and held["held"] + held["below"] + held["above"] == pytest.approx(1)
+    assert len(held["parts"]) == 5 and all(0.65 < p["held"] < 0.95 for p in held["parts"])
+    wide = ends[:, 1] - ends[:, 0]
+    a = df["a"].to_numpy()
+    assert wide[a > 0.8].mean() > 2 * wide[a < 0.2].mean()
+    # The table of predictions has the middle under the name of the target, as every other model, and both ends beside.
+    table, _ = core.predictions_table({**fitted, "spec": {**fitted["spec"], "id": None}}, df)
+    assert table.columns == ["y", "y_low", "y_high"] and table["y"].to_list() == pytest.approx(
+        middle.tolist()
+    )
+
+
+def test_the_code_learns_the_same_range(torch):
+    step = {"settings": pn.settings_of(node("output", "output", loss="range", share=0.5)), "out": (3,)}
+    made: dict = {}
+    exec("import torch\nfrom torch import nn\n" + "\n".join(networks._loss_code(step, "regression")), made)
+    said, truth = torch.tensor([[1.0, 2.0, 3.0]]), torch.tensor([5.0])
+    assert made["loss"](said, truth).item() == pytest.approx((0.25 * 4 + 0.5 * 3 + 0.75 * 2) / 3)
+
+
+def test_another_goal_takes_the_place_of_a_range(torch):
+    """With a goal chosen for the run, the network has one answer again."""
+    _, fitted = trained(ranged(), "numbers", max_epochs=2, objective="absolute")
+    assert fitted["model"]["steps"][-1]["out"] == [1] and not pn.gives_range(fitted["model"])
+
+
+def test_a_run_says_how_many_rows_its_range_held(torch, tmp_path):
+    spread_out(900).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "demo", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=3)
+    p.save_network("wide", ranged(share=0.6))
+    run = p.train("custom_network", params={"network": "wide", "max_epochs": 30})
+    held = run["held_range"]
+    assert held["share"] == 0.6 and held["rows"] == 720 and 0.4 < held["held"] < 0.8
+    oof = pl.read_parquet(p.store.path / "runs" / run["id"] / "oof.parquet")
+    assert ((oof["actual"] >= oof["low"]) & (oof["actual"] <= oof["high"])).mean() == pytest.approx(
+        held["held"]
+    )
+    tested = p.final_evaluation(run)
+    assert tested["held_range"]["rows"] == 180
+    said = p.train("custom_network", params={"network": "wide", "max_epochs": 1, "learning_rate": 1e-6})
+    if abs(said["held_range"]["held"] - 0.6) > 0.05:
+        assert any("The range should hold 60%" in n for n in said["notes"])
+    tried = p.try_row(run["id"], {"a": 0.5})
+    assert "The range goes from" in tried["said"] and set(tried["now"]["answer"]) == {"y", "y_low", "y_high"}
+
+
+@pytest.mark.parametrize("name", ["simple", "careful", "residual", "wide_and_deep", "attention"])
+def test_every_place_to_look_is_one_the_network_can_take(torch, tmp_path, name):
+    spread_out(200).with_columns(kind=pl.Series(["a", "b"] * 100)).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "demo", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=3)
+    p.save_network("mine", networks.template(name))
+    said = p.check_network("mine", places=True)
+    more, standard = said["other_ranges"], core.MODELS["custom_network"]["params"]
+    assert more and not set(more) & set(said["ranges"])
+    assert set(more) <= {*said["settings"], *standard}
+    for key, place in more.items():
+        for value in place if isinstance(place, list) else place.values():
+            params, _, graphs = networks.chosen(p.store, {"network": "mine", key: value}, None)
+            networks.check_trial(params, graphs, "regression")
+            if key in standard:
+                core.check_model("custom_network", "regression", params)
+    usual = networks.look(p.store, None, None, False)
+    [graph] = graphs.values()
+    ranges = networks.ranges(graph, usual["inputs"], usual["outputs"])
+    plan = tuning.plan(
+        "custom_network", "regression", {"network": "mine"}, {"trials": 9, "space": more}, 160, ranges
+    )
+    assert set(plan.space["custom_network"]) == set(more)

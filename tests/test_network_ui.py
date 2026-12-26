@@ -292,11 +292,19 @@ def test_the_settings_of_blocks_are_searched_from_the_model_page(builder, page, 
     page.get_by_text("Where to look", exact=True).click()
     page.get_by_label("Dense 1: units: from").fill("4")
     page.get_by_label("Dense 1: units: to").fill("8")
+    # Any other setting can be searched too, of a block and of the training.
+    more = page.get_by_label(re.compile("^Search another setting"))
+    more.select_option(label="Dense 1: activation")
+    page.get_by_label("Dense 1: activation: values to try").fill("relu, gelu")
+    more.select_option("warm_up")
+    page.get_by_label("Rounds of small steps first, 0 for none: to").fill("3")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     expect(page.get_by_role("heading", name="What the search found in 2 trials")).to_be_visible()
     run = builder.runs()[1]  # the boosted tree beside it came first
     assert run["tuning"]["space"]["custom_network"]["dense_1.units"] == {"from": 4, "to": 8}
+    assert run["tuning"]["space"]["custom_network"]["dense_1.activation"] == ["relu", "gelu"]
+    assert run["tuning"]["space"]["custom_network"]["warm_up"] == {"from": 0, "to": 3}
 
 
 def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # noqa: F811

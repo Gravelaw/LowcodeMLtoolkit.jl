@@ -205,6 +205,7 @@ _RUN_PARTS = [
     "tuning",
     "suggested_threshold",
     "threshold_rule",
+    "held_range",
     "explanation",
     "members",
     "result",
@@ -2395,8 +2396,9 @@ def _models(app: Server) -> None:
         Nothing is trained or saved. Give network or graph."""
         if (network is None) == (graph is None):
             raise PipelineError("Give either network or graph.", "usage")
-        said = app.act(project, "check_network", network=network, graph=graph)
-        return {k: said[k] for k in ("ready", "weights", "problems", "layers", "ranges", "pytorch")}
+        said = app.act(project, "check_network", network=network, graph=graph, places=True)
+        keys = ("ready", "weights", "problems", "layers", "ranges", "other_ranges", "pytorch")
+        return {k: said[k] for k in keys if k in said}
 
     @app.tool("Save a network")
     def save_network(

@@ -1396,6 +1396,20 @@ def train(
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
         notes.append(_no_better(metric, spec, summary, fitted["model"].get("trees")))
 
+    held_range = None
+    if best["ends"] is not None:
+        much = None if judge.weight is None else judge.weight[used]
+        wanted = fitted["model"]["loss"]["share"]
+        held_range = {
+            "share": wanted,
+            **core.held_in(best["actual"][used], best["ends"][used], best["oof"][used], much),
+        }
+        if abs(held_range["held"] - wanted) > 0.05:
+            notes.append(
+                f"The range should hold {wanted:.0%} of the rows, and held {held_range['held']:.0%} of the validation rows. "
+                f"Count on the second number, or ask for a {'larger' if held_range['held'] < wanted else 'smaller'} share."
+            )
+
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
         (work / "portable.py").write_bytes(engine)
@@ -1407,7 +1421,9 @@ def train(
             (work / "metrics.py").write_bytes(score_code)
         write_json(work / "model.json", fitted)
         write_json(work / insight.CENTER, insight.background(store, split["id"], fitted))
-        _oof_table(df, spec, best["actual"], best["oof"], used).write_parquet(work / "oof.parquet")
+        _oof_table(df, spec, best["actual"], best["oof"], used, best["ends"]).write_parquet(
+            work / "oof.parquet"
+        )
         write_json(
             work / "run.json",
             {
@@ -1439,6 +1455,7 @@ def train(
                 else None,
                 "suggested_threshold": suggestion,
                 "threshold_rule": rule,
+                "held_range": held_range,
                 "handled": rare.counts(*held, spec["threshold"], much) if two else None,
                 "explanation": explanation,
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
@@ -1817,8 +1834,9 @@ class _Judge:
     def score(self, number: int, spec: dict, results: Iterator[dict], on_fold: Callable) -> dict:
         """Score all folds of one trial. `results` gives what `portable.fit_fold` found for each."""
         before, members = len(self.took), _Members(self.df, spec)
+        ends: dict = {}
         found, oof, actual, last = core.cross_validate(
-            self.df, spec, on_fold, self.learned[folds.prep_key(spec)], members.add, results, self.own
+            self.df, spec, on_fold, self.learned[folds.prep_key(spec)], members.add, results, self.own, ends
         )
         # A time split never validates its first block.
         used = ~np.isnan(oof[:, 0] if oof.ndim == 2 else oof)
@@ -1836,6 +1854,7 @@ class _Judge:
         if self.best is None or rank < self.best["rank"]:
             self.best = {"rank": rank, "number": number + 1, "spec": spec, "scores": found, "used": used}
             self.best |= {"oof": oof, "actual": actual, "last": last, "members": members}
+            self.best["ends"] = ends.get("rows")
         entry = {
             "trial": number + 1,
             "params": spec["params"],
@@ -2321,7 +2340,14 @@ class _Members:
         return out or None
 
 
-def _oof_table(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray, used: np.ndarray):
+def _oof_table(
+    df: pl.DataFrame,
+    spec: dict,
+    actual: np.ndarray,
+    oof: np.ndarray,
+    used: np.ndarray,
+    ends: np.ndarray | None = None,
+):
     """Validation rows with the real and the predicted value. Three or more classes are written as labels,
     followed by one probability per class."""
     keep = pl.Series(used)
@@ -2334,7 +2360,8 @@ def _oof_table(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray
         chances = {f"chance_{i}": oof[used, i + 1] for i in range(len(spec["times"]))}
         return out.with_columns(**real, predicted=oof[used, 0], **chances)
     if not core.is_multiclass(spec):
-        return out.with_columns(actual=actual[used], predicted=oof[used])
+        more = {} if ends is None else {"low": ends[used, 0], "high": ends[used, 1]}
+        return out.with_columns(actual=actual[used], predicted=oof[used], **more)
     names = core.probability_columns(spec)
     return out.with_columns(
         df[spec["target"]].filter(keep).cast(pl.String).alias("actual"),
@@ -3032,6 +3059,11 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         actual = core.real_values(test, {**spec, "log_target": False})
         rows, asked = test.height, {"own": own, "times": spec.get("times")}
         much = core.row_weights(test, spec)
+        if (ends := core.range_of(fitted, test)) is not None:
+            entry["held_range"] = {
+                "share": fitted["model"]["loss"]["share"],
+                **core.held_in(actual, ends, predicted, much),
+            }
         result = core.score_metrics(actual, predicted, spec["task"], spec["threshold"], **asked, weight=much)
         if much is not None:
             entry["effective"] = round(core.effective_rows(much), 1)

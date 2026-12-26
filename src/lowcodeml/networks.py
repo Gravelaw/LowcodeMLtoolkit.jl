@@ -927,9 +927,11 @@ def check_network(
     prep: dict | str | None = None,
     log_target: bool = False,
     target_scale: dict | str | None = None,
+    places: bool = False,
 ) -> dict:
     """What there is to say about a network before it is trained: the size of every step, the number of weights, problems
-    with a change that solves them, and what the preparation of the table should do for it."""
+    with a change that solves them, and what the preparation of the table should do for it. With `places`, also where a
+    search could look for each of the other settings."""
     from . import tuning
 
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
@@ -974,6 +976,9 @@ def check_network(
         for name, rule in (pn.tunable(graph) if said["ready"] else {}).items()
         if rule.get("only") in (None, _task(store))
     }
+    if places and said["ready"]:
+        others = {k: rule for k, rule in said["settings"].items() if k not in found}
+        said["other_ranges"] = other_ranges(graph, others, table["inputs"], table["outputs"], ahead)
     said["pytorch"] = pn.installed()
     return said
 
@@ -1148,6 +1153,45 @@ def ranges(
     return found
 
 
+def other_ranges(graph: dict, rules: dict[str, dict], inputs: list[dict], outputs: int, ahead: bool) -> dict:
+    """Where a search could look for the settings that it leaves alone by itself. A list holds only what works in this
+    drawing. Settings that say what is asked, such as the loss, are left out: runs could not be compared by them."""
+    # The training first, as `portable.MODELS` has it.
+    out: dict[str, Any] = {
+        "warm_up": {"from": 0, "to": 10},
+        "average_weights": ["no", "yes"],
+        "optimizer": ["adamw", "sgd", "muon"],
+        "schedule": ["careful", "steady", "falling"],
+        "gradient_limit": [0.5, 1.0, 5.0, 0],
+        "batch_size": [32, 64, 128, 256, 512],
+        "second_memory": [0.95, 0.99, 0.999],
+    }
+    asks = {*pn._LOSS, "part", "latest"}
+    for name, rule in rules.items():
+        if rule["setting"] in asks:
+            continue
+        works = lambda v, name=name: _works(graph, {name: v}, inputs, outputs, ahead)  # noqa: E731
+        if "choices" in rule:
+            some = [v for v in rule["choices"] if works(v)]
+            place = some if len(some) > 1 else None
+        else:
+            low, high, now = rule["low"], rule["high"], rule["value"]
+            if rule.get("whole"):
+                some = [
+                    v for v in (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256, 512) if low <= v <= high
+                ]
+                some = [v for v in some if (now or 64) / 4 <= v <= max(8, 4 * (now or 64)) and works(v)]
+                place = some if len(some) > 1 else None
+            elif (now and high / max(low, 1e-12) >= 100) or (low == 0 and high > 1):
+                ends = max(low, (now or 1) / 10), min(high, (now or 1) * 10)
+                place = {"from": ends[0], "to": ends[1]}
+            else:
+                place = {"from": low, "to": min(high, max(0.5, 2 * now))}
+        if place:
+            out[name] = place
+    return out
+
+
 def _works(graph: dict, change: dict, inputs: list[dict], outputs: int, ahead: bool = False) -> bool:
     try:
         return pn.inspect(pn.with_settings(graph, change), inputs, outputs, ahead=ahead)["ready"]
@@ -1297,6 +1341,7 @@ _LOSS_CODE = {
     "absolute": "nn.functional.l1_loss(said, truth)",
     "percentage": "((truth - said) / truth).abs().mean()",
     "quantile": "torch.maximum({level} * (truth - said), ({level} - 1) * (truth - said)).mean()",
+    "range": "torch.maximum(levels * (truth[:, None] - said), (levels - 1) * (truth[:, None] - said)).mean()",
     "poisson": "nn.functional.poisson_nll_loss(said, truth)",
     "tweedie": "((2 - {p}) * said).exp().div(2 - {p}).sub(truth * ((1 - {p}) * said).exp() / (1 - {p})).mean()",
     "cross_entropy": "nn.functional.{entropy}(said, truth)",
@@ -1356,7 +1401,12 @@ def _loss_code(answer: dict, task: str) -> list[str]:
         about += " The network gives the logarithm of the answer."
     if s["members"] > 1:
         about += " Every member learns by itself."
-    lines += [f'    """{about}"""'] + ([] if many else ["    said = said[:, 0]"])
+    if loss == "range":
+        about += " The network gives three numbers: low, middle and high."
+        ends = [round((1 - s["share"]) / 2, 6), 0.5, round((1 + s["share"]) / 2, 6)]
+        lines += [f'    """{about}"""', f"    levels = torch.tensor({ends}, device=said.device)"]
+    else:
+        lines += [f'    """{about}"""'] + ([] if many else ["    said = said[:, 0]"])
     if s["members"] > 1:
         lines.append(f"    truth = truth.repeat_interleave({s['members']}, dim=0)")
     if loss == "focal":

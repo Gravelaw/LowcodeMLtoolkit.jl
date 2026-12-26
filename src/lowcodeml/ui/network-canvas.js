@@ -20,7 +20,7 @@ export function nameOf(node, graph, parts) {
 }
 /** How many of the settings that are folded away are not as usual. */
 const rarely = (node, parts) => Object.entries(parts[node.kind].settings).filter(([k, rule]) => rule.more && (node.settings?.[k] ?? rule.standard) !== rule.standard).length;
-const LOSS = { squared: "squared error", huber: "Huber loss", absolute: "absolute error", percentage: "error in percent", quantile: "quantile loss", poisson: "Poisson loss", tweedie: "Tweedie loss", cross_entropy: "cross-entropy", focal: "focal loss" };
+const LOSS = { squared: "squared error", huber: "Huber loss", absolute: "absolute error", percentage: "error in percent", quantile: "quantile loss", poisson: "Poisson loss", tweedie: "Tweedie loss", cross_entropy: "cross-entropy", focal: "focal loss", range: "range loss" };
 /** What a network learns to get right, inside a sentence. */
 export const lossName = (loss) => LOSS[loss] ?? loss;
 const markOf = () => h("span", { class: "net-mark", "aria-hidden": "true" }, "!");

@@ -1,5 +1,5 @@
 // Automatic tuning: what to search on the left, and what the search found on the right.
-import { checkbox, checks, field, fold, h, input, num, pct, plural, select, table, tick } from "./core.js";
+import { checkbox, checks, field, fold, h, input, num, pct, plural, select, table, tell, tick } from "./core.js";
 import { bars, chart, legendOf, lines, scatterPlot, swarm } from "./charts.js";
 import { costOf, higher, metricName, scoreText } from "./scores.js";
 
@@ -11,7 +11,7 @@ export const withAuto = (options) => [AUTO, ...options];
  * The limits and the ranges of a search. `kinds`: [[key, label]] for the model "auto". `boxes`: the fields of the
  * settings of one model by name, hidden while a search looks after them. `space`: its ranges, when they are not the usual ones. `read()` gives what the engine wants.
  */
-export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, changed = () => {} }) {
+export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = {}, space = null, others = {}, changed = () => {} }) {
   const info = app.info.search, auto = model === "auto", spaces = info.spaces[task];
   const trials = input(auto ? info.trials.auto : info.trials.one, { type: "number", min: 2, max: info.trials.most }), minutes = input(10, { type: "number", min: 0.1, step: "any" });
   const forecast = task === "forecasting", each = input("", { type: "number", min: 1, step: "any", placeholder: "no limit" });
@@ -37,7 +37,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
       },
     };
   }
-  const lines_ = Object.entries(space ?? spaces[model] ?? {}).map(([name, place]) => {
+  const line = ([name, place]) => {
     const on = checkbox(true), list = Array.isArray(place), words = names[name] ?? name;
     const low = input(list ? place.join(", ") : place.from, { "aria-label": list ? `${words}: values to try` : `${words}: from` }), high = list ? null : input(place.to, { "aria-label": `${words}: to` });
     const show = () => {
@@ -47,10 +47,24 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     on.addEventListener("change", show);
     show();
     return { name, words, on, low, high, node: h("div", { class: "search-range" }, tick(words, on), h("span", { class: "row" }, low, high && "to", high)) };
+  };
+  const lines_ = Object.entries(space ?? spaces[model] ?? {}).map(line), spot = h("div", { class: "form" }, lines_.map((l) => l.node));
+  // Every other setting can be searched too. Each one more needs more trials, so none of them is there from the start.
+  const left = Object.keys(others), which = select([["", "Choose a setting"], ...left.map((name) => [name, names[name] ?? name])], "", () => {
+    const name = which.value;
+    if (!name) return;
+    const made = line([name, others[name]]);
+    lines_.push(made);
+    spot.append(made.node);
+    which.querySelector(`option[value="${CSS.escape(name)}"]`).remove();
+    which.value = "";
+    made.low.focus();
+    tell(`${made.words} is searched too.`);
+    changed();
   });
   const value = (text) => (text.trim() !== "" && !Number.isNaN(Number(text)) ? Number(text) : text.trim());
   return {
-    node: h("div", { class: "form" }, limits, fold("Where to look", h("small", null, "The usual ranges are filled in. A setting without a tick keeps its value from below."), lines_.map((l) => l.node))),
+    node: h("div", { class: "form" }, limits, fold("Where to look", h("small", null, "The usual ranges are filled in. A setting without a tick keeps its value from below."), spot, left.length > 0 && field("Search another setting", which, "Each further setting needs more trials. With many trials the best one is partly luck, so check it on the test rows."))),
     names: () => lines_.filter((l) => l.on.checked).map((l) => l.name),
     show: () => lines_.forEach((l) => l.on.dispatchEvent(new Event("change"))),
     read() {

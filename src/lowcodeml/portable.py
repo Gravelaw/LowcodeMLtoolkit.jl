@@ -3530,6 +3530,7 @@ _TREE_LIMITS = {
     "quantile": (0.001, 0.999),
 }
 _WHOLE = {  # settings that count something
+    *("warm_up", "rebuild_first", "gaps", "length", "longest", "members", "window"),  # of networks
     *("n_estimators", "max_iter", "num_leaves", "max_depth", "min_child_samples", "layers", "units"),
     *(
         "max_trees",
@@ -6148,7 +6149,7 @@ def _fit_on_scale(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, state: 
     model = part["model"]
     model["target"] = {**target, "answer": "middle", "shift": 0.0}
     goal = goal_of(spec)[0] if spec["model"] != "stack" else None
-    if wanted["answer"] != "average" or goal == "quantile":
+    if wanted["answer"] != "average" or goal in ("quantile", "range"):
         return part
     model["target"]["answer"] = "average"
     if not held:
@@ -7097,6 +7098,42 @@ def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = N
     return decode(values, fitted["spec"], fitted["model"]), unseen
 
 
+def range_of(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = None) -> np.ndarray | None:
+    """The low and the high end for each row, from a network that learned a range. None for every other model."""
+    model, spec = fitted["model"], fitted["spec"]
+    if model["kind"] != "graph" or not network_engine().gives_range(model):
+        return None
+    ends = lambda x: network_engine().predict(model, x, whole=True)[:, [0, 2]]  # noqa: E731
+    return np.sort(decode(_in_turn(df, fitted["prep"], mask, ends)[0], spec, model), axis=1)
+
+
+def held_in(
+    actual: np.ndarray, ends: np.ndarray, middle: np.ndarray, weight: np.ndarray | None = None
+) -> dict:
+    """How many rows a range really held, all together and from the lowest fifth of the predictions to the highest."""
+    held = (actual >= ends[:, 0]) & (actual <= ends[:, 1])
+    much = np.ones(len(held)) if weight is None else weight
+    share = lambda at: float(np.average(held[at], weights=much[at])) if much[at].sum() > 0 else None  # noqa: E731
+    order = np.argsort(middle, kind="stable")
+    parts = [at for at in np.array_split(order, 5) if len(at)] if len(order) >= 50 else []
+    return {
+        "held": share(np.arange(len(held))),
+        "below": float(np.average(actual < ends[:, 0], weights=much)),
+        "above": float(np.average(actual > ends[:, 1], weights=much)),
+        "width": float(np.median(ends[:, 1] - ends[:, 0])),
+        "rows": len(held),
+        "parts": [
+            {
+                "from": float(middle[at].min()),
+                "to": float(middle[at].max()),
+                "held": share(at),
+                "rows": len(at),
+            }
+            for at in parts
+        ],
+    }
+
+
 def members_of(fitted: dict) -> list[dict]:
     """The members of a stack as pipelines of their own."""
     whole = fitted["model"]
@@ -7684,6 +7721,7 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
         "fitted": fitted,
         "prep": fitted["prep"],
         "answers": decode(answers, spec, fitted["model"]),
+        "ends": range_of(fitted, df, valid),
         "members": members,
     }
 
@@ -7696,6 +7734,7 @@ def cross_validate(
     on_member=None,
     results=None,
     own: dict | None = None,
+    ends: dict | None = None,
 ):
     """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit.
 
@@ -7703,6 +7742,7 @@ def cross_validate(
     For a stack, `on_member(fold, number, rows, share, predictions)` also gets what each member said.
     `results` gives what `fit_fold` found for each fold, when the folds are computed elsewhere.
     `own` holds the user's own scores, see `own_scores`. Without it they are read from the settings.
+    `ends` gets the low and the high end of each validation row under "rows", if the model gives a range.
     """
     learned = {} if learned is None else learned
     own = own_scores(spec) if own is None else own
@@ -7715,6 +7755,8 @@ def cross_validate(
         found = next(results) if results else fit_fold(df, spec, number, learned.get(number))
         learned[number] = found["prep"]
         oof[valid] = found["answers"]
+        if ends is not None and found.get("ends") is not None:
+            ends.setdefault("rows", np.full((df.height, 2), np.nan))[valid] = found["ends"]
         much = None if weight is None else weight[valid]
         asked = {"own": own, "times": spec.get("times"), "weight": much}
         scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"], **asked))
@@ -7762,7 +7804,14 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
             columns.append(pl.Series(target if output == "probability" else f"{target}_probability", values))
     else:
         # A number without end is no answer. It stays blank, and whoever writes the table says so.
-        columns.append(pl.Series(target, np.where(np.isfinite(values), values, np.nan)).fill_nan(None))
+        ends = range_of(fitted, df)
+        named = [(target, values)]
+        named += (
+            []
+            if ends is None
+            else [(f"{target}_{word}", ends[:, i]) for i, word in enumerate(("low", "high"))]
+        )
+        columns += [pl.Series(n, np.where(np.isfinite(v), v, np.nan)).fill_nan(None) for n, v in named]
     return pl.DataFrame(columns), unseen
 
 
