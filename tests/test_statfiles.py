@@ -245,3 +245,31 @@ def test_the_window_takes_a_catalog_beside_the_sas_files(page, workbench, tmp_pa
     expect(dialog).to_have_count(0)
     assert list(p.store.manifest()["tables"]) == ["survey"]
     assert not list((p.store.path / ".tmp").glob("upload-*"))
+
+
+@pytest.mark.parametrize(
+    "kind, formats",
+    [
+        ("sav", {"slept": "TIME8", "clock": "TIME8", "away": "DTIME14", "month": "MOYR8"}),
+        ("sas7bdat", {"slept": "TIME8.", "clock": "TIME8.", "away": "MMSS8.", "month": "MONYY7."}),
+        ("xpt", {"slept": "TIME8.", "clock": "TIME8.", "away": "MMSS8.", "month": "MONYY7."}),
+    ],
+)
+def test_lengths_of_time_keep_their_days(project, tmp_path, kind, formats):
+    """26:30 is 26.5 hours, as from Excel, and not half past two. A time of day stays one."""
+    day = (dt.date(2023, 5, 1) - (dt.date(1582, 10, 14) if kind == "sav" else dt.date(1960, 1, 1))).days
+    rows = {
+        "slept": [95400.0, 3600.0, None],
+        "clock": [9000.0, 60.0, None],
+        "away": [60.0, 5400.0, None],
+        "month": [day * (86400.0 if kind == "sav" else 1.0)] * 3,
+    }
+    WRITERS[kind](pl.DataFrame(rows), str(tmp_path / f"t.{kind}"), variable_format=formats)
+    added = project.add(tmp_path / f"t.{kind}")
+    frame = project.frame("t")
+    assert frame["slept"].to_list() == [26.5, 1.0, None]
+    assert frame["away"].to_list() == [pytest.approx(1 / 60, abs=1e-6), 1.5, None]
+    assert [str(v)[:5] for v in frame["clock"].to_list()[:2]] == ["02:30", "00:01"]
+    assert frame["month"].to_list() == [dt.date(2023, 5, 1)] * 3
+    (note,) = [n for n in added["notes"] if "lengths of time" in n]
+    assert note.startswith("away, slept:")

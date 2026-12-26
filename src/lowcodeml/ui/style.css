@@ -2290,6 +2290,7 @@ html:has(.savebar) {
   max-width: 100%;
   max-height: var(--pane-height, 76vh);
   overflow: auto;
+  isolation: isolate; /* its fixed heads never lie over a button beside it, such as that of a dialog */
 }
 table {
   border-collapse: separate;

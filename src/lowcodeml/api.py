@@ -181,7 +181,7 @@ class Workspace:
             raise PipelineError("That folder does not exist.", "not_found")
         entries, until = [], time.monotonic() + 0.5
         for entry in sorted(os.scandir(folder), key=lambda e: e.name.lower()):
-            if entry.name.startswith("."):
+            if entry.name.startswith((".", parts.OPEN_IN_OFFICE)):
                 continue
             try:
                 if entry.is_dir():
@@ -218,7 +218,7 @@ def _peek(folder: os.DirEntry, until: float) -> dict:
                     if time.monotonic() > until:
                         return {"files": None, "data": True if count else None}
                     project |= entry.name == "project.toml"
-                    if entry.name.startswith(".") or entry.name.lower() in NO_DATA:
+                    if entry.name.startswith((".", parts.OPEN_IN_OFFICE)) or entry.name.lower() in NO_DATA:
                         continue
                     if entry.is_symlink() or getattr(entry, "is_junction", bool)():
                         sure = False

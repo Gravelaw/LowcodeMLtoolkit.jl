@@ -168,7 +168,7 @@ def _as_before(meta: dict, table: str) -> dict:
     """What somebody said when these files were put together."""
     options, chosen = meta["options"], meta.get("chosen", ())
     kept = {k: options[k] for k in chosen if k in options}
-    kept |= {k: options[k] for k in ("source_column", "differ", "same") if options.get(k)}
+    kept |= {k: options[k] for k in ("source_column", "differ", "same", "read_as") if options.get(k)}
     return kept | {"like": table, "keep_test_rows": True}
 
 
