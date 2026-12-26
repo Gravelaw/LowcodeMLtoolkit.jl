@@ -1,0 +1,210 @@
+"""The overview next month: which findings are new, gone, changed, or the same within chance.
+
+Both sides are overviews that were kept (overview.py). Nothing is worked out again on old rows, which may be gone."""
+
+from __future__ import annotations
+
+import math
+
+from scipy.stats import norm
+
+from . import data as tables
+from . import overview, samples
+from .links import LIMIT
+from .portable import PipelineError
+from .project import Progress, Store, read_json, silent
+
+ALPHA = 0.05
+WIDTH = 2 * 1.96  # standard errors from the lower to the upper end of a range
+WORDS = {"changed": "Changed", "new": "New", "gone": "Gone", "same": "The same within chance"}
+_WEAK = "too weak to be listed"
+_FEWER = "Findings about {target} are left out, because other rows are locked as test rows now."
+
+
+def _pair(link: dict) -> tuple:
+    return (*sorted(link["columns"]), link.get("target"))
+
+
+def _links(kept: dict) -> dict[tuple, dict]:
+    """Every link that the overview kept, also those that were not strong enough for a finding."""
+    found = {_pair(link): link for link in [*kept.get("links", []), *kept.get("with", [])]}
+    return found | {_pair(f): f for f in kept["findings"] if f["kind"] == "link"}
+
+
+def earlier(store: Store, table: str, understand: str | None = None, where: str | None = None) -> list[dict]:
+    """The overviews of the table from before its last change that could be compared with, the latest first."""
+    understand = overview._asked(store, table, understand)
+    where, now_ = overview._only_where(store, table, where), tables.fingerprint(store, table)
+    latest: dict[str, dict] = {}
+    for file in samples.folder(store).glob(f"{table}-*.json"):
+        kept = read_json(file)
+        if (kept["table"], kept["understand"], kept.get("where")) != (table, understand, where):
+            continue
+        if kept["made_of"] != now_ and kept["made"] > latest.get(kept["made_of"], {"made": ""})["made"]:
+            latest[kept["made_of"]] = kept
+    return sorted(latest.values(), key=lambda k: k["made"], reverse=True)
+
+
+def _about(kept: dict) -> dict:
+    return {"made": kept["made"], "made_of": kept["made_of"], "rows": kept["scope"]["total"]}
+
+
+def _strength(link: dict) -> str:
+    if "listed" in link:
+        return _WEAK
+    return f"{abs(link['strength']):.2f} (likely {link['low']:.2f} to {link['high']:.2f})"
+
+
+def _known(link: dict) -> float | None:
+    return None if "listed" in link else link["strength"]
+
+
+def _chance(was: dict, now_: dict) -> float:
+    """The chance (p-value) of two strengths this far apart when nothing changed. Rows that are in both files make this
+    too careful, never too bold."""
+    error = math.hypot(was["high"] - was["low"], now_["high"] - now_["low"]) / WIDTH
+    apart = abs(now_["strength"] - was["strength"])
+    return float(2 * norm.sf(apart / error)) if error else float(apart == 0)
+
+
+def _too_weak(link: dict, rows: int) -> dict:
+    """The strongest that a link may have been which was looked at and not listed: its range began below the limit."""
+    half = (link["high"] - link["low"]) / 2 * math.sqrt(link["rows"] / max(rows, 1))
+    return {"strength": LIMIT + half, "low": LIMIT, "high": LIMIT + 2 * half, "listed": False}
+
+
+def _changed(chances: dict[str, float]) -> set[str]:
+    """Which of them differ by more than chance, by the method of Holm: one false alarm in twenty overviews."""
+    found: set[str] = set()
+    for i, (key, p) in enumerate(sorted(chances.items(), key=lambda one: one[1])):
+        if p > ALPHA / (len(chances) - i):
+            break
+        found.add(key)
+    return found
+
+
+def since(
+    store: Store,
+    table: str,
+    understand: str | None = None,
+    where: str | None = None,
+    against: str | None = None,
+    *,
+    progress: Progress = silent,
+) -> dict | None:
+    """The findings of a table beside those from before its rows changed. `against` is the `made_of` of an earlier
+    overview; without it the last one is taken. None when there is none from before."""
+    choice = earlier(store, table, understand, where)
+    if not choice:
+        if against:
+            raise PipelineError(f"There is no overview of {table} from before.", "not_found")
+        return None
+    before = choice[0] if against is None else next((k for k in choice if k["made_of"] == against), None)
+    if before is None:
+        raise PipelineError("That overview is no longer there. Compare with the last one.", "not_found")
+    overview.overview(store, table, understand, where, progress=progress)  # made now, unless it is there
+    place = overview._place(
+        store, table, overview._asked(store, table, understand), overview._only_where(store, table, where)
+    )
+    after = read_json(place)
+    return _compared(store, before, after) | {"choice": [_about(k) for k in choice]}
+
+
+def _compared(store: Store, before: dict, after: dict) -> dict:
+    table, notes = after["table"], []
+    here = {c["name"] for c in after["columns"]}
+    there = {c["name"] for c in before["columns"]}
+    was = {f["id"]: f for f in before["findings"]}
+    now_ = {f["id"]: f for f in after["findings"]}
+    aside = store.table_entry(table).get("aside", {})
+    hidden: set[str] = set()
+    if before["split"] != after["split"]:
+        hidden = {t for t in (before["target"], after["target"]) if t}
+        if hidden:
+            notes.append(_FEWER.format(target=" and ".join(sorted(hidden))))
+    old_links, new_links = _links(before), _links(after)
+
+    lines, chances, pairs = [], {}, {}
+    for key in dict.fromkeys([*now_, *was]):
+        new, old = now_.get(key), was.get(key)
+        one = new or old
+        if hidden & {*one["columns"], one.get("target")} or (
+            new and overview._still_aside(aside.get(key), new, after["made_of"])
+        ):
+            continue
+        if not new and key in aside:
+            continue
+        line = {
+            "id": key,
+            "kind": one["kind"],
+            "columns": one["columns"],
+            "now": new and new["sentence"],
+            "was": old and old["sentence"],
+            "chart": new and new.get("chart"),
+            "why": None,
+        }
+        if one["kind"] == "link":
+            a, b = old or old_links.get(_pair(one)), new or new_links.get(_pair(one))
+            if set(one["columns"]) <= here & there:
+                a = a or (
+                    _too_weak(b, before["scope"]["total"]) if len(old_links) < overview.KEPT_LINKS else None
+                )
+                b = b or (
+                    _too_weak(a, after["scope"]["total"])
+                    if a and len(new_links) < overview.KEPT_LINKS
+                    else None
+                )
+            if a and b:  # both are known, also where one side was too weak for a finding
+                chances[key], pairs[key] = _chance(a, b), (a, b)
+        lines.append(line)
+    real = _changed(chances)
+
+    for line in lines:
+        key, missing = (
+            line["id"],
+            [c for c in line["columns"] if c not in (here if line["was"] and not line["now"] else there)],
+        )
+        if key in chances:
+            a, b = pairs[key]
+            unlisted = "new" if "listed" in a else "gone" if "listed" in b else "changed"
+            line["status"] = unlisted if key in real else "same"
+            line["strength"] = {"was": _known(a), "now": _known(b), "p": chances[key]}
+            line["why"] = f"Strength {_strength(b)}, was {_strength(a)}."
+        elif line["now"] and line["was"]:
+            line["status"] = "same" if line["now"] == line["was"] else "changed"
+        elif line["now"]:
+            line["status"] = "new"
+            line["why"] = f"The column {missing[0]} is new." if missing else None
+        else:
+            line["status"] = "gone"
+            line["why"] = f"The column {missing[0]} is no longer there." if missing else None
+    if any(line["kind"] != "link" and line["status"] == "changed" for line in lines):
+        notes.append("Counts and shares are compared as they are, without a test.")
+    order = [*WORDS]
+    lines.sort(key=lambda line: order.index(line["status"]))
+    counts = {s: sum(line["status"] == s for line in lines) for s in order}
+    return {
+        "table": table,
+        "understand": after["understand"],
+        "where": after.get("where"),
+        "before": _about(before),
+        "after": _about(after),
+        "since": lines,
+        "counts": counts,
+        "columns_new": sorted(here - there),
+        "columns_gone": sorted(there - here),
+        "words": in_words(table, before, after, counts),
+        "notes": notes,
+    }
+
+
+def in_words(table: str, before: dict, after: dict, counts: dict[str, int]) -> str:
+    """One sentence for the head of the list."""
+    rows = f"{table} has {after['scope']['total']:,} rows, {before['scope']['total']:,} at the last overview."
+    if not any(counts.values()):
+        return f"{rows} Nothing stands out, then or now."
+    said = [
+        f"{counts[k]} {w}" for k, w in (("changed", "changed"), ("new", "new"), ("gone", "gone")) if counts[k]
+    ]
+    same = f"{counts['same']} the same within chance" if counts["same"] else ""
+    return f"{rows} Findings: {', '.join([*said, *([same] if same else [])])}."

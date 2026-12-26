@@ -29,6 +29,7 @@ from . import (
     kept,
     notes,
     outcomes,
+    overview_again,
     report,
     report_words,
     summary,
@@ -589,6 +590,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="show all findings, not only the first five")
     p.add_argument(
         "--even-so", action="store_true", help="also when it can show locked test rows of another table"
+    )
+    p.add_argument(
+        "--since",
+        action="store_true",
+        help="what is new, gone or changed since the overview before the rows changed",
     )
 
     p = command("about", "What there is to know about a column, or how strongly two go together")
@@ -1900,6 +1906,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.keep:
             return project.keep_differences(args.table, args.other, *args.keep, by=args.by), 0
         return project.compare_tables(args.table, args.other, args.by), 0
+    if name == "overview" and args.since:
+        found = project.overview_since(args.table, args.understand, args.where)
+        return found or f"There is no overview of {args.table} from before its last change.", 0
     if name == "overview":
         if args.even_so:
             project.may_explore(args.table)
@@ -3280,6 +3289,8 @@ def show(result: Any) -> str:
         return show_versus(result)
     if "maybe_codes" in result and "findings" in result:
         return show_overview(result)
+    if "since" in result:
+        return show_since(result)
     if "column_tree" in result:
         return show_clustermap(result)
     if "start_prediction" in result and "features" in result:
@@ -3612,6 +3623,20 @@ def show_tests(result: dict) -> str:
 
 _P_VALUES = (("p", "p"), ("adjusted", "p_adjusted"))
 _WHO = ("value", "group", "first", "second", "outcome", "factors", "time", "event")
+
+
+def show_since(result: dict) -> str:
+    """The findings of an overview beside those from before."""
+    lines, last = [result["words"]], None
+    for one in result["since"]:
+        if one["status"] != last:
+            last = one["status"]
+            lines.append(f"{overview_again.WORDS[last]}:")
+        lines.append(f"  {one['now'] or one['was']}")
+        if one["now"] and one["was"] and one["now"] != one["was"]:
+            lines.append(f"    before: {one['was']}")
+        lines += [f"    {one['why']}"] if one["why"] else []
+    return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
 
 
 def show_overview(result: dict) -> str:

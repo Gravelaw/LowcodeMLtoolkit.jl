@@ -249,6 +249,16 @@ class Project:
 
         return overview(self.store, table, understand, where)
 
+    def overview_since(
+        self, table: str, understand: str | None = None, where: str | None = None, against: str | None = None
+    ) -> dict | None:
+        """Which findings of the overview are new, gone, changed or the same within chance since the overview from
+        before the table changed, for example with next month's file. None when there is none from before. `choice` lists
+        the earlier ones, and `against` takes one by its `made_of`."""
+        from .overview_again import since
+
+        return since(self.store, table, understand, where, against)
+
     def about(self, table: str, column: str, second: str | None = None, where: str | None = None) -> dict:
         """One column: its blanks, odd values, the five columns that go with it most and its last months. With `second`:
         how strongly the two go together, and whether that may be chance."""

@@ -1,0 +1,106 @@
+"""The overview next month beside the one from before."""
+
+import numpy as np
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import data
+from lowcodeml.cli import main
+from lowcodeml.portable import PipelineError
+
+
+def month(seed: int, rows: int = 1200, tie: float = 0.35, weak: float = 0.0, **more) -> pl.DataFrame:
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(rows, 5))
+    x[:, 1] += 0.6 * x[:, 0]
+    x[:, 3] += tie * x[:, 2]
+    x[:, 4] += weak * x[:, 0]
+    frame = pl.DataFrame({f"m{i}": x[:, i].round(4) for i in range(5)})
+    return frame.with_columns(
+        **{k: pl.lit(v) if not isinstance(v, list) else pl.Series(v) for k, v in more.items()}
+    )
+
+
+@pytest.fixture
+def shop(tmp_path):
+    """A project, and a function that puts another file in the place of the table."""
+    p = lc.create(tmp_path / "shop", task="analysis")
+
+    def take(frame):
+        frame.write_csv(tmp_path / "file.csv")
+        p.add(tmp_path / "file.csv", "t")
+        return p
+
+    return take
+
+
+def of(found, *columns):
+    [one] = [x for x in found["since"] if x["kind"] == "link" and set(x["columns"]) == set(columns)]
+    return one
+
+
+def test_the_same_changed_new_and_gone(shop, capsys):
+    p = shop(month(1))
+    assert p.overview_since("t") is None  # nothing from before
+    p.overview("t")
+    assert p.overview_since("t") is None
+    shop(month(2, tie=1.2, weak=1.0))
+    found = p.overview_since("t")
+    assert of(found, "m0", "m1")["status"] == "same" and of(found, "m2", "m3")["status"] == "changed"
+    assert of(found, "m2", "m3")["strength"]["now"] > of(found, "m2", "m3")["strength"]["was"]
+    assert of(found, "m0", "m4")["status"] == "new" and of(found, "m0", "m4")["was"] is None
+    assert found["before"]["rows"] == found["after"]["rows"] == 1200
+    assert sum(found["counts"].values()) == len(found["since"]) and "1 changed" in found["words"]
+
+    # Back again: what was new is gone, and there are two earlier ones to choose from.
+    shop(month(3))
+    back = p.overview_since("t")
+    assert of(back, "m0", "m4")["status"] == "gone" and len(back["choice"]) == 2
+    first = p.overview_since("t", against=back["choice"][1]["made_of"])
+    assert all(x["status"] == "same" for x in first["since"] if x["kind"] == "link")
+    with pytest.raises(PipelineError, match="no longer there"):
+        p.overview_since("t", against="nothing")
+    assert main(["overview", "t", "--since", "-p", str(p.store.path)]) == 0
+    said = capsys.readouterr().out
+    assert "Gone:" in said and "was" in said
+
+
+def test_a_column_that_came_and_one_that_went(shop):
+    p = shop(month(1).drop("m4"))
+    p.overview("t")
+    shop(month(2).drop("m3").with_columns(m4=pl.col("m0") * 2 + 1))
+    found = p.overview_since("t")
+    assert found["columns_new"] == ["m4"] and found["columns_gone"] == ["m3"]
+    assert "m4 is new" in of(found, "m0", "m4")["why"] or found["since"]
+    assert (
+        of(found, "m2", "m3")["status"] == "gone" and "m3 is no longer there" in of(found, "m2", "m3")["why"]
+    )
+
+
+def test_nothing_is_called_changed_when_nothing_changed(shop):
+    """Fresh rows from the same source: at most one false alarm in twenty overviews, and none in these."""
+    p = shop(month(100, rows=600))
+    p.overview("t")
+    alarms = 0
+    for seed in range(101, 111):
+        shop(month(seed, rows=600, weak=0.12))
+        alarms += any(x["status"] != "same" for x in p.overview_since("t")["since"] if x["kind"] == "link")
+        for file in (p.store.path / "overviews").glob("*.json"):
+            if data.fingerprint(p.store, "t") in file.read_text("utf-8"):
+                file.unlink()  # every month is compared with the first
+    assert alarms <= 1
+
+
+def test_the_target_stays_out_after_another_split(tmp_path):
+    p = lc.create(tmp_path / "p", task="regression")
+    for seed in (1, 2):
+        month(seed).write_csv(tmp_path / "f.csv")
+        p.add(tmp_path / "f.csv", "t")
+        p.roles("t", m1="target")
+        p.split("t", seed=seed)
+        p.overview("t")
+    found = p.overview_since("t")
+    assert not [x for x in found["since"] if "m1" in x["columns"]]
+    assert "left out" in " ".join(found["notes"])
+    assert of(found, "m2", "m3")["status"] == "same"

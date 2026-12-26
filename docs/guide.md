@@ -255,6 +255,8 @@ p.overview("customers", understand="churned")
 
 On the command line it is `ithax-ml overview customers --understand churned`, with `--all` for more than five findings.
 
+**The overview next month.** When the rows of a table were replaced, for example by next month's file, the overview has a part "Since the last overview". It says which findings changed, are new, are gone, or are the same within chance. A link counts as changed only when its strength moved by more than chance, and one that was just too weak to be listed before is not called new. Counts and shares are compared as they are. If other test rows were set aside, findings about the target are left out. With several earlier overviews, "Compare with" chooses one. The same with `p.overview_since("customers")` or `ithax-ml overview customers --since`.
+
 - **Only some rows.** Write a formula beside "Only rows where", such as `region == "West"`. Every finding then says which rows it is about. In Python it is `where=`, on the command line `--where`.
 - **Is it the same in every group?** Some links turn round or nearly vanish once rows are compared only with others of their own group or time. Big hospitals treat the worst cases, so a good treatment can look bad. Such a link says so: "Turns round inside each region". The app cannot know which of the two figures is the right one for your question.
 - **What could you predict?** A table without a target lists up to five columns that a model could learn, each with the reason.

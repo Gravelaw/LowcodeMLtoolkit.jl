@@ -66,6 +66,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `overview.py` | what stands out in a table: findings, their next steps, one open question, and the quick first look |
+| `overview_again.py` | two overviews of a table beside each other: what is new, gone, changed or the same within chance |
 | `inside.py` | whether a link is the same inside each group and over time |
 | `blanks.py` | which columns are blank together, and what goes with their blanks |
 | `about.py` | what stands below the chart of one or two columns |

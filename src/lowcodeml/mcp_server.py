@@ -1556,12 +1556,22 @@ def _projects_and_data(app: Server) -> None:
             str | None, Field(description="Column of interest, whose links come first")
         ] = None,
         where: Annotated[str | None, Field(description='Only these rows, such as region == "West"')] = None,
+        since_last: Annotated[
+            bool,
+            Field(
+                description="Instead: what is new, gone or changed since the overview before the last file"
+            ),
+        ] = False,
     ) -> dict:
         """What stands out in a table: at most eight findings, each with its id, how sure it is and next steps with
         exact settings. `questions` hold what only the user knows: ask, do not guess. Links are what goes together,
         not causes. A test of a listed link on the same rows does
         not confirm it. Start here with a table nobody has looked at."""
-        return await app.job(ctx, project, "overview", table=table, understand=understand, where=where)
+        found = await app.job(ctx, project, "overview", table=table, understand=understand, where=where)
+        if not since_last or "findings" not in found:
+            return found
+        beside = app.act(project, "overview_since", table=table, understand=understand, where=where)
+        return beside or {"words": f"There is no overview of {table} from before its last change."}
 
     @app.tool("Look at one or two columns", reads=True)
     async def about_column(
