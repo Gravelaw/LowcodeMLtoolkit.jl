@@ -126,6 +126,17 @@ class Project:
         set_roles(self.store, table, roles)
         return self.store.table_entry(table)["roles"]
 
+    def names(self, table: str, file: str | Path | None = None, **columns: dict | None) -> dict:
+        """Names for the codes of columns: `names("trial", phase={2: "Phase II", 3: "Phase III"})`, or from a `file`
+        with column, code and name, or a data dictionary of REDCap. None takes the names of a column away. Charts and
+        tables say the names, and every number stays as it is. Without anything it answers the names that there are."""
+        from . import codes
+
+        out = codes.from_file(self.store, table, file) if file else {}
+        if columns:
+            codes.set_names(self.store, table, columns)
+        return out | {"codes": codes.codes_of(self.store, table)}
+
     def steps(self, table: str, steps: list[dict]) -> list[dict]:
         """Set the table steps. Returns the row count before and after each one."""
         from .data import set_steps

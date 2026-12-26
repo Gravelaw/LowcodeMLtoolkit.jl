@@ -938,6 +938,47 @@ def _projects_and_data(app: Server) -> None:
             out |= app.act(project, "known_before", table=table, columns=not_known_before, known=False)
         return out | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
 
+    @app.tool("Name codes")
+    def name_codes(
+        project: Project,
+        table: Table,
+        names: Annotated[
+            dict[str, dict[str, str] | None] | None,
+            Field(
+                description='Column to names by code: {"phase": {"2": "Phase II"}}. null takes the names of a column '
+                "away. Use only names that the user or a data dictionary gives, never guesses"
+            ),
+        ] = None,
+        kind: Annotated[
+            Literal["steps", "labels", "amounts"] | None,
+            Field(
+                description="steps on a scale (usual), labels without an order, or amounts that stay numbers"
+            ),
+        ] = None,
+        folder: Annotated[
+            str | None, Field(description="Folder of a file with names, from list_projects")
+        ] = None,
+        file: Annotated[
+            str | None,
+            Field(
+                description="A file with the columns column, code and name, or a data dictionary of REDCap"
+            ),
+        ] = None,
+    ) -> dict:
+        """Give codes a name, so that charts and tables say "Phase III" instead of 3. No number changes, and filters
+        and SQL still use the code. Without names or a file it lists the names there are."""
+        from . import codes
+
+        store = app.store(project)
+        out: dict = {}
+        if file:
+            path = app.file(project, folder or "", file)
+            out = codes.from_file(store, table, path, by="an assistant")
+        if names:
+            ready = {c: n and {"names": n, **({"kind": kind} if kind else {})} for c, n in names.items()}
+            codes.set_names(store, table, ready, by="an assistant")
+        return out | {"codes": codes.codes_of(store, table)}
+
     @app.tool("Suggest cleaning", reads=True)
     async def suggest_cleaning(project: Project, table: Table, ctx: Context) -> dict:
         """Look for repeated rows, blanks, stand-ins for "unknown", different spellings and numbers kept as

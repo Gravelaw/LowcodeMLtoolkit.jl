@@ -165,7 +165,9 @@ def strongest(
     read = list(dict.fromkeys([*names, *goal, *([person] if person else []), *([moment] if moment else [])]))
     out |= {"person": person, "in_order": moment}
     some = samples.some_rows(store, table, read, most)
-    words = [c for c, e in codes.codes_of(store, table).items() if e["kind"] == "labels" and c in some.columns]
+    words = [
+        c for c, e in codes.codes_of(store, table).items() if e["kind"] == "labels" and c in some.columns
+    ]
     some = some.with_columns(pl.col(words).cast(pl.String))  # somebody said that these numbers have no order
     whole, df, per = _side_by_side(some, names, person, moment)
     if whole is None:
@@ -849,7 +851,9 @@ def overview(
     schema, by_name = lf.collect_schema(), {f["name"]: f for f in facts["columns"]}
     progress("Looking for links between columns")
     found = strongest(store, table, facts["columns"], understand)
-    findings = _about_target(store, table, by_name, understand or target) + _together(_said(store, table, lf), found)
+    findings = _about_target(store, table, by_name, understand or target) + _together(
+        _said(store, table, lf), found
+    )
     progress("Looking for faults")
     suggested = clean.suggest(store, table)
     findings += _wrong(suggested, facts["columns"], scope["total"])

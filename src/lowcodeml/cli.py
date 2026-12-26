@@ -300,6 +300,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--not-known-before", action="append", metavar="COLUMN", help="take that answer back, so ask again"
     )
 
+    p = command("names", "Show or give names for codes, such as 3 = Phase III")
+    p.add_argument("table")
+    p.add_argument("column", nargs="?")
+    p.add_argument("names", nargs="*", type=_pair, metavar="code=name")
+    p.add_argument("--title", help="what the column is called in full")
+    p.add_argument(
+        "--kind", choices=["steps", "labels", "amounts"], help="what the codes are (default: steps)"
+    )
+    p.add_argument(
+        "--from",
+        dest="names_file",
+        metavar="FILE",
+        help="a table with column, code and name, or a data dictionary of REDCap",
+    )
+    p.add_argument("--clear", action="store_true", help="take the names of this column away")
+
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
     p.add_argument("file", nargs="?")
@@ -1000,6 +1016,23 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.not_known_before:
             data.set_known_before(store, args.table, args.not_known_before, known=False)
         return store.table_entry(args.table)["roles"], 0
+    if name == "names":
+        from . import codes
+
+        if args.names_file:
+            return codes.from_file(store, args.table, args.names_file), 0
+        if (args.names or args.title is not None or args.kind or args.clear) and not args.column:
+            raise PipelineError("Say which column the names are for.", "usage")
+        if args.clear:
+            codes.set_names(store, args.table, {args.column: None})
+        elif args.names or args.title is not None or args.kind:
+            old = codes.codes_of(store, args.table).get(args.column, {"names": {}})
+            given = {"names": old["names"] | dict(args.names)}
+            given |= {k: v for k, v in (("title", args.title), ("kind", args.kind)) if v is not None}
+            codes.set_names(store, args.table, {args.column: given})
+        if args.column:
+            return codes.to_name(store, args.table, args.column), 0
+        return {"codes": codes.codes_of(store, args.table)}, 0
     if name == "steps":
         if args.file:
             return data.set_steps(
@@ -1725,6 +1758,21 @@ def show(result: Any) -> str:
         return show_groups(result)
     if "visit_covariance" in result:
         return show_visits(result)
+    if "codes" in result and "alike" in result:
+        lines = [result["title"] or result["column"]]
+        lines += [
+            f"  {c['code']:>8}  {c['name'] or '(no name)':40} {c['rows']:>9,} rows" for c in result["codes"]
+        ]
+        same = result["alike"]
+        return "\n".join([*lines, *([f"The same codes are in {', '.join(same)}."] if same else [])])
+    if "left_out" in result and "named" in result:
+        lines = [f"left out: {i['why']}" for i in result["left_out"]]
+        return "\n".join([*lines, f"Names were given to {len(result['named']):,} columns."])
+    if result.keys() == {"codes"}:
+        names = result["codes"].items()
+        return "\n".join(
+            f"{c}: {', '.join(f'{k} = {n}' for k, n in e['names'].items())}" for c, e in names
+        ) or ("No column has names for its codes.")
     if "maybe_codes" in result and "findings" in result:
         return show_overview(result)
     if "column_tree" in result:

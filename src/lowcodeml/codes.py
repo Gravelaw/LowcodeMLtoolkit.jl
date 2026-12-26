@@ -4,6 +4,7 @@ use the code, so no number changes when a name is given."""
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -305,6 +306,19 @@ def from_file(
         "codes": ready,
         "saved": save,
     }
+
+
+def from_upload(store: Store, table: str, upload: str, save: bool = False) -> dict:
+    """`from_file` for a file that the browser sent. Without `save` it only shows what fits."""
+    if not re.fullmatch(r"[0-9a-f]{32}", upload):
+        raise PipelineError("The uploaded file is gone. Add it again.", "not_found")
+    files = list((store.path / ".tmp" / f"upload-{upload}").glob("*"))
+    if not files:
+        raise PipelineError("The uploaded file is gone. Add it again.", "not_found")
+    done = from_file(store, table, files[0], save=save)
+    if save:
+        shutil.rmtree(files[0].parent, ignore_errors=True)
+    return done
 
 
 def read_names(path: str | Path) -> dict[str, dict]:
