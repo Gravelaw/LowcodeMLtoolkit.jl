@@ -767,6 +767,7 @@ async def test_a_file_is_looked_at_and_its_parts_become_one_table(home):
     folder.mkdir()
     (folder / "jan.csv").write_text("id,Qty\n1,2\n")
     (folder / "feb.csv").write_text("id,Quantity\n2,3\n")
+    (folder / "mar.csv").write_text("id,Qty\n3,4\n")
     client, asked = connect(server(home).mcp, YES)
     async with client:
         call = Assistant(client, asked)
@@ -783,5 +784,5 @@ async def test_a_file_is_looked_at_and_its_parts_become_one_table(home):
         said = await call.refused("import_together", **many)
         assert "feb.csv" in said and "Quantity" in said
         one = await call("import_together", **many, same={"Quantity": "Qty"})
-        assert one["rows"] == 2 and one["columns"] == ["id", "Qty", "from_file"]
+        assert one["rows"] == 3 and one["columns"] == ["id", "Qty", "from_file"]
     assert not list((home / "work" / "demo" / ".tmp").glob("*"))
