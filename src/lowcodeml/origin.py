@@ -183,7 +183,10 @@ class Origins:
             trail.then(table, rule, "combine")
         elif before:
             trail.then(table, f"taken from {_said(before)}", "combine")
-        if made.get("earlier"):
+        # Tables made before "before" was told apart from "by then" say only True.
+        if made.get("earlier") == "before" or (
+            made.get("earlier") and "not on the day itself" in (rule or "")
+        ):
             trail.earlier, trail.reads = trail.earlier | trail.reads, set()
         return trail
 
@@ -246,6 +249,17 @@ class Origins:
                 out |= trail.reads if trail.made is None else set()
         return out
 
+    def beside(self, table: str) -> set[tuple[str, str]]:
+        """What a target that was itself fetched from the time before was made from. It was known before the row, but
+        another column from there knows the target."""
+        known = self.of(table)
+        return {
+            source
+            for column in self.target_of(table)
+            if column in known and known[column].made is None
+            for source in known[column].earlier
+        }
+
 
 def _sentence(column: str, trail: _Trail) -> str:
     steps = [
@@ -263,6 +277,24 @@ def _sentence(column: str, trail: _Trail) -> str:
     return out + "."
 
 
+def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict]:
+    """For whoever combines these tables with `base`: per table its columns that hold a target, were made from one, or
+    have the name of the one that `base` has, and per table its own targets. What was known before each row is no
+    answer."""
+    all_ = Origins(store)
+    if not any(all_.target_of(t) for t in all_.tables):
+        return {}, {}
+    mine, answers = set(all_.target_of(base)), all_.answers(base)
+    out = {
+        name: {
+            c for c, trail in all_.of(name).items()
+            if c in mine or c in all_.target_of(name) or trail.reads & (answers | all_.answers(name))
+        }
+        for name in names if name != base
+    }  # fmt: skip
+    return out, {name: set(all_.target_of(name)) for name in names}
+
+
 def origins(store: Store, table: str) -> dict[str, dict]:
     """In one sentence for each column of a table, where it comes from."""
     return _origins(Origins(store), table)
@@ -272,11 +304,12 @@ def _origins(all_: Origins, table: str) -> dict[str, dict]:
     if table not in all_.tables:
         all_.store.table_entry(table)  # says which tables there are
     answers, mine = all_.answers(table), set(all_.target_of(table))
+    beside = all_.beside(table)
     out = {}
     for column, trail in all_.of(table).items():
         if column == "*":
             continue
-        now = trail.reads & answers if column not in mine else set()
+        now = trail.reads & answers | trail.earlier & beside if column not in mine else set()
         read = sorted(now or (trail.earlier & answers if column not in mine else set()))
         out[column] = {
             "sentence": _sentence(column, trail),
@@ -296,7 +329,8 @@ def for_inputs(store: Store, table: str, inputs: list[str]) -> tuple[dict[str, s
     all_ = Origins(store)
     called = tables.names_now(store, table)
     raw = {called.get(c, c): t for c, t in all_._raw(table).items()}
-    answers, in_file = all_.answers(table), {n: c for c, n in called.items()}
+    answers, beside = all_.answers(table), all_.beside(table)
+    in_file = {n: c for c, n in called.items()}
     made = {
         in_file[c]: raw[c].rule
         if raw[c].rule and not any(p["kind"] == "fix" for p in raw[c].path)
@@ -306,7 +340,11 @@ def for_inputs(store: Store, table: str, inputs: list[str]) -> tuple[dict[str, s
     }
     now, mine, warnings = all_.of(table), all_.target_of(table), {}
     for column in inputs:
-        if column in now and column not in mine and (read := sorted(now[column].reads & answers)):
+        if (
+            column in now
+            and column not in mine
+            and (read := sorted(now[column].reads & answers | now[column].earlier & beside))
+        ):
             said = _said([f"{c} of {t}" for t, c in read])
             warnings[column] = (
                 f"'{column}' was made from the target ({said}), so it can give the answer away. Give it the use Not used, "

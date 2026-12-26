@@ -777,7 +777,7 @@ def prepare_history(lf: pl.LazyFrame, spec: dict, code: Any = None) -> pl.DataFr
     """Read rows as the training rows were read. Unlike in other tasks, filters apply here too: the rows are
     history to learn from, not questions that each need an answer."""
     plain = core.prepare_for_scoring(lf, {**spec, "steps": []}, code)
-    return core.apply_steps(plain, spec["steps"], code=code)[0]
+    return core.apply_steps(plain.drop(core.SIGNS_SAID, strict=False), spec["steps"], code=code)[0]
 
 
 def forecast_rows(fitted: dict, df: pl.DataFrame) -> tuple[pl.DataFrame, dict, list[str]]:

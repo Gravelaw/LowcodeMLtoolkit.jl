@@ -1055,6 +1055,8 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
     # An unknown column gets its message from the step itself.
     before = lf.select(ROW, *(used if reads or step.get("op") != "dedupe" else names)).collect()
     try:
+        if step["op"] in ("derive", "filter"):
+            core.check_kinds(step["formula"], before.schema)
         after, _ = core.apply_steps(before, [step])
     except PipelineError as error:
         raise PipelineError(str(error).removeprefix("Step 1: "), error.code, error.details) from error

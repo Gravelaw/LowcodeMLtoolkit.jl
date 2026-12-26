@@ -304,7 +304,25 @@ for _ in range(60):
 # ---- the rule
 
 
-def test_the_lock_and_the_layer_are_in_the_package():
-    assert Path(lowcodeml.__file__).with_name("store_files.py").is_file()
-    text = Path(files.__file__).read_text(encoding="utf-8")
-    assert not re.search(r"pyarrow", text)
+# Parquet files that are no stored rows, by module: files that people give or take away, and results that are read once.
+OTHER_FILES = {
+    "__init__.py": 1,  # a forecast for a script
+    "cli.py": 1,  # --out
+    "combine.py": 1,  # a preview
+    "data.py": 3,  # many files of the user as one, and typed rows on their way into the project
+    "portable.py": 1,  # goes along with saved models, so it knows no project
+    "reshape.py": 1,  # a preview
+    "samples.py": 3,  # rows for a quick first look, which can be made again at any time
+    "scoring.py": 1,  # predictions
+    "sql.py": 3,  # results of a query
+}
+
+
+def test_only_one_module_knows_how_rows_are_stored():
+    """Use `store_files` to read and write tables, splits and the rows of a run. A project may keep them in either form."""
+    calls = re.compile(r"\b(?:read|scan|write|sink)_parquet(?:_schema)?\((?!\))")
+    found = {}
+    for file in sorted(Path(lowcodeml.__file__).parent.glob("*.py")):
+        if file.name != "store_files.py" and (n := len(calls.findall(file.read_text(encoding="utf-8")))):
+            found[file.name] = n
+    assert found == OTHER_FILES
