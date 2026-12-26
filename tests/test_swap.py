@@ -298,7 +298,7 @@ def walk(shop, run, folder, model, options):
     number = (
         "income" if "income" in run["spec"]["features"] else "a"
     )  # where the income is the weight of a row
-    tried = shop.try_row(run, {number: 1e7, "city": None}, id=5, **about)
+    tried = shop.try_row(run, {number: 1e3, "city": None}, id=5, **about)
     assert tried["now"]["number"] is not None and any(
         f"{number}: 1 value is far outside" in n for n in tried["notes"]
     )
@@ -328,7 +328,7 @@ def walk(shop, run, folder, model, options):
     shop.drift("orders@1", folder / "new.csv", min_rows=50)
     records = pl.read_csv(folder / "new.csv", schema_overrides={"client": pl.String}).head(3).to_dicts()
     assert len(scorer.records(records)[0]) == 3
-    records = [{c: r[c] for c in ["id", *run["spec"]["features"]] if c in r} for r in records]
+    records = [{c: r[c] for c in core.read_inputs(run["spec"])} for r in records]
     done = scorer.each_record(
         [records[0], {**records[1], "a": "a lot"}, {**records[2], "a": 1e6}], strict=True
     )
