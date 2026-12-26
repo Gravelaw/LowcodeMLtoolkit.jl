@@ -347,6 +347,21 @@ def test_a_cleaned_table_shows_its_fixes_after_a_split_too(messy):
     assert mine in space._old_copies(store, store.manifest())
 
 
+def test_averages_beside_a_scale_do_not_stop_the_search(tmp_path):
+    """The average of a patient whose answers are all -9 is -9.0, beside averages such as 2.5."""
+    rows = range(80)
+    data_ = {f"average_Q{k}": [-9.0 if i % 16 == 0 else (i + k) % 9 / 2 for i in rows] for k in range(1, 5)}
+    data_ |= {
+        f"most_common_Q{k}": [-9.0 if i % 16 == 0 else float((i + k) % 5) for i in rows] for k in range(1, 5)
+    }
+    pl.DataFrame(data_).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv")
+    (found,) = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "unknown"]
+    assert found["columns"] == [f"most_common_Q{k}" for k in range(1, 5)]
+    assert found["steps"][0]["values"] == [-9]
+
+
 def test_a_copy_keeps_the_fixes_and_the_first_table_can_go_back(messy, tmp_path):
     store = messy.store
     messy.types("t", speed="number", accept_blanks=True)
@@ -385,3 +400,24 @@ def test_a_copy_keeps_the_fixes_and_the_first_table_can_go_back(messy, tmp_path)
     for wrong in ("cleaned.csv", "../out.csv", "a\\b.csv", "out.txt", ".csv"):
         with pytest.raises(PipelineError):
             messy.save_file("t", wrong)
+
+
+def test_a_fix_saved_while_the_table_is_measured_mixes_nothing_up(messy, monkeypatch):
+    """Facts are kept beside the rows they belong to, so a wrong pair would stay wrong."""
+    find, fill = data.scoped_file, [{"op": "fill", "columns": ["round"], "value": 0}]
+
+    def blanks():
+        return next(c["missing"] for c in messy.profile("t")["columns"] if c["name"] == "round")
+
+    def saved_just_after(*asked):
+        found = find(*asked)
+        monkeypatch.setattr(data, "scoped_file", find)
+        messy.steps("t", fill)
+        return found
+
+    before = messy.frame("t")["round"].null_count()
+    monkeypatch.setattr(data, "scoped_file", saved_just_after)
+    assert blanks() == before > 0
+    assert blanks() == 0
+    messy.steps("t", [])
+    assert blanks() == before

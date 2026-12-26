@@ -120,6 +120,12 @@ class Project:
 
         return suggest(self.store, table)
 
+    def find_values(self, table: str, values: list) -> dict:
+        """Which columns hold any of these values, such as 99, and whether it lies outside all their other values."""
+        from .clean import find_values
+
+        return find_values(self.store, table, values)
+
     def suggest_fills(self, table: str) -> dict:
         """How a model should fill the blanks of each column, and why. Nothing is changed."""
         from .clean import suggest_fills

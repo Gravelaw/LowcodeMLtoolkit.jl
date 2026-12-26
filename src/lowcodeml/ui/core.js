@@ -723,7 +723,7 @@ const sizes = new ResizeObserver((seen) => {
  * columns: [{key, label, num, render, wrap, sort, head}]; sort: a key or a function of the row; head: this column names
  * the row, so it is read out with every other cell. Give each table a `label`, its name. `order` remembers
  * {key, down} for a table that is drawn again. With `sorting`, the rows are a part of a larger table that somebody
- * else sorts: every heading calls it with its key. The result has again(row), which draws one line anew, and
+ * else sorts: every heading calls it with its key, except those with sort: false. The result has again(row), which draws one line anew, and
  * listed(), the rows in the order they have now.
  */
 export function table(columns, rows, { picked, label, more, order = {}, sorting } = {}) {
@@ -743,7 +743,7 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
   const draw = (list) => body.replaceChildren(...(listed = list).flatMap(made));
   let first = rows;
   const heads = shown.map((c) => {
-    if (sorting) {
+    if (sorting && c.sort !== false) {
       return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(c.label ?? c.key, () => sorting(c.key)));
     }
     if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : c.label ?? c.key);

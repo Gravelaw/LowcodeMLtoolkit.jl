@@ -197,9 +197,8 @@ def _explain_pattern(
         found = _find_other(store, scorer, table, id, row)
         return _placed(run, table, found, patterns.explain_unusual(scorer.fitted, found, usual)[0])
     rows = patterns.learned_rows(store, run)[ROW]
-    if id is None:
-        rows = rows.filter(rows == row - 1)
-    found = scorer.frame(raw_inputs(store, run, scorer.spec["inputs"], rows).lazy())
+    lf = raw_inputs(store, run, scorer.spec["inputs"], rows).lazy()
+    found = scorer.frame(lf) if id is not None else _frame_of(scorer, lf, pl.col(ROW) == row - 1)
     if id is not None:
         found = found.filter(pl.col(scorer.spec["id"]).cast(pl.String) == str(id).strip())
     found = _single(found, id, row, f" among the rows run {run['id']} learned from")
@@ -513,6 +512,13 @@ def _sample(store: Store, run: dict, rows: int, columns: list[str] | None = None
     return dev.sort(ROW).collect(engine="streaming")
 
 
+def _frame_of(scorer: Scorer, lf: pl.LazyFrame, wanted: pl.Expr) -> pl.DataFrame:
+    """Some rows, prepared for the model. Where blanks are filled from other rows, those are read as well."""
+    if any(core.reads_neighbours(s) for s in scorer.spec["steps"]):
+        return scorer.frame(lf).filter(wanted)
+    return scorer.frame(lf.filter(wanted))
+
+
 def _many(
     store: Store, run: dict, scorer: Scorer, table: str | None, rows: int | None
 ) -> tuple[pl.DataFrame, int]:
@@ -525,7 +531,7 @@ def _many(
     total = lf.select(pl.len()).collect().item()
     if rows and total > rows:
         chosen = np.random.default_rng(run["spec"]["seed"]).choice(total, rows, replace=False)
-        lf = lf.filter(pl.col(ROW).is_in(pl.Series(np.sort(chosen)).implode()))
+        return _frame_of(scorer, lf, pl.col(ROW).is_in(pl.Series(np.sort(chosen)).implode())), total
     return scorer.frame(lf), total
 
 
@@ -547,13 +553,14 @@ def _find_other(store: Store, scorer: Scorer, table: str, id: str | int | None, 
     core.require_columns(schema, spec["inputs"])
     key = spec["id"]
     if id is None:
-        lf = lf.filter(pl.col(ROW) == row - 1)
+        return _single(_frame_of(scorer, lf, pl.col(ROW) == row - 1), id, row, f" in '{table}'")
+    if any(core.reads_neighbours(s) for s in spec["steps"]):
+        pass  # as in _frame_of
     elif key in spec["inputs"]:
         typed = core.cast_expr(key, spec["inputs"][key], schema[key])
         lf = lf.filter(typed.cast(pl.String) == str(id).strip())
-    found = scorer.frame(lf)
-    if id is not None:  # the id can also be made by a table step
-        found = found.filter(pl.col(key).cast(pl.String) == str(id).strip())
+    # The id can also be made by a table step.
+    found = scorer.frame(lf).filter(pl.col(key).cast(pl.String) == str(id).strip())
     return _single(found, id, row, f" in '{table}'")
 
 

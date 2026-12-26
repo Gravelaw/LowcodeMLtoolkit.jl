@@ -414,7 +414,16 @@ def _check_scoring(store: Store, split: dict, df: pl.DataFrame, fitted: dict, co
         try:
             raw = raw_inputs(store, split, spec["inputs"], sample[ROW])
             frame = core.apply_steps(raw, spec["steps"], scoring=True, code=steps)[0]
-            again, expected = (core.predict_pipeline(fitted, f)[0] for f in (frame, sample))
+            alone = pl.Series(np.ones(raw.height, dtype=bool))
+            for number, step in enumerate(
+                spec["steps"]
+            ):  # a value from a row outside the sample cannot come back
+                if core.reads_neighbours(step):
+                    before = core.apply_steps(raw, spec["steps"][:number], scoring=True, code=steps)[0]
+                    alone &= before.select(
+                        pl.all_horizontal(pl.col(step["columns"]).is_not_null())
+                    ).to_series()
+            again, expected = (core.predict_pipeline(fitted, f.filter(alone))[0] for f in (frame, sample))
             if np.allclose(again, expected, rtol=1e-6, atol=1e-9):
                 return
         except Exception as error:  # a python step is the user's own code
@@ -444,8 +453,9 @@ def scoring_plan(
         elif step["op"] == "derive" and step["name"] in needed:
             needed = (needed - {step["name"]}) | reads
             kept.append(step)
-        elif step["op"] != "derive" and reads & needed:
+        elif core.changes(step) & needed:
             kept.append(core.only_for(step, needed))
+            needed |= core.step_columns(kept[-1])  # filling from other rows also reads who and when
     inputs = {c: types[c] for c in types if c in needed}
     return inputs, kept[::-1]
 
