@@ -11,6 +11,7 @@ import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, ne
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
+import { pairPart } from "./pages-pair.js";
 import { tryParts } from "./pages-try.js";
 import { fits, noteButton, star, tagsOf, written } from "./run-notes.js";
 import { searchForm, searchResult, withAuto } from "./tuning.js";
@@ -556,7 +557,9 @@ async function ranking(app, all, now, chosen) {
     lacking.length > 0 && h("p", null, `${plural(lacking.length, "run")} without this score: ${lacking.map((r) => r.id).join(", ")}. `, button("Work it out", async () => {
       if (await app.run("score_runs", { run_ids: lacking.map((r) => r.id) }, `Work out ${metricName(metric)}`, { always: true })) app.reload();
     }, "text")),
-    h("p", null, h("small", null, `${metricName(metric)}: ${aboutMetric(metric, own)}; ${direction(metric, own)}. Measured on validation ${ahead ? "windows" : "rows"}. When two runs cannot be told apart, prefer the simpler one.`))),
+    h("p", null, h("small", null, `${metricName(metric)}: ${aboutMetric(metric, own)}; ${direction(metric, own)}. Measured on validation ${ahead ? "windows" : "rows"}. When two runs cannot be told apart, prefer the simpler one.`)),
+    ranked.length > 1 && !app.query.beside && h("p", null, button("Compare in detail", () => app.go("model", { ...app.query, run: current.id, beside: (ranked.find((r) => r.id !== current.id) ?? ranked[0]).id }), "text"), " What differs between two runs, and whether they go wrong on the same rows.")),
+    app.query.beside && all.some((r) => r.id === app.query.beside && r.id !== current.id) ? await pairPart(app, all, current.id, app.query.beside, metric in current.summary ? metric : null, settingWords) : null,
     current.task === "forecasting" ? forecastDetail(app, current, metric) : detail(app, current, metric),
     other.length > 0 && fold(`${plural(other.length, "run")} on other rows, not comparable with these`, elsewhere),
   ].filter(Boolean);
@@ -711,6 +714,9 @@ export function notesOf(run, app) {
 
 /** What one step of a number is, behind a coefficient. */
 const SCALED = { standard: "Numbers were scaled first by their average and spread", robust: "Numbers were scaled first by their middle and quartiles", minmax: "Numbers were scaled first from lowest to highest" };
+
+/** A setting of a model and its value in plain words. */
+const settingWords = (name, value) => [(SETTINGS[name] ?? SETTING[name] ?? name).split(",")[0], CHOICE[value] ?? value];
 
 /** What one run did otherwise than another, in a few words. */
 function whatDiffers(run, other, except = []) {

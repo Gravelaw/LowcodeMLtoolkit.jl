@@ -22,6 +22,7 @@ from .portable import (
 )
 from .project import Store
 from .report import groups_words
+from .side_by_side import beside_words
 from .words import listed, num, pct, plural
 
 LEVELS = {"stop": "Do not use yet", "care": "Read with care", "know": "Good to know"}
@@ -362,17 +363,7 @@ def _other_runs(store: Store, run: dict, most: int = 5) -> dict | None:
     for row in found["runs"]:
         said = "this run"
         if row["run"] != run["id"]:
-            difference = row.get("difference")
-            better = "better" if difference and (difference > 0) == up else "worse"
-            said = (
-                "the same"
-                if not difference
-                else f"clearly {better}"
-                if row.get("clear")
-                else f"{better}, but it won a search here, so it may be luck"
-                if row.get("chosen_here")
-                else f"{better}, could be chance"
-            )
+            said = beside_words(row, up)
         rows.append(
             {
                 "id": row["run"],

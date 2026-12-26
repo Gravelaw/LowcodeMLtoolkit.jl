@@ -47,6 +47,7 @@ from . import (
     reshape,
     samples,
     scores,
+    side_by_side,
     similar,
     space,
     sql,
@@ -278,6 +279,13 @@ def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
     return finding_of(store, "try_row", {"run": model, **asked})
 
 
+def as_finding(store: Store, tool: str, arguments: dict) -> dict:
+    """A result in the form that the report keeps, see `REPORTED` in report.py."""
+    from .report import finding_of
+
+    return finding_of(store, tool, arguments)
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> dict:
     return {"code": networks.network_code(store, network, graph)}
 
@@ -434,6 +442,7 @@ IMMEDIATE: dict[str, Callable] = {
     "look_at_target": target.look,
     "suggest_prep": features.suggest,
     "compare": training.compare,
+    "side_by_side": side_by_side.side_by_side,
     "beside": beside.show,
     "slices": training.slices,
     "limit": rare.limit,
@@ -442,6 +451,7 @@ IMMEDIATE: dict[str, Callable] = {
     "row_form": tryrow.row_form,
     "try_row": tryrow.try_row,
     "tried_row": lambda store, model, **asked: tried_row(store, model, **asked),
+    "as_finding": as_finding,
     "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,

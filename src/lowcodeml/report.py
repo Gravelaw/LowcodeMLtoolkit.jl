@@ -398,7 +398,7 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
         if not {"run"} <= set(arguments) <= {"run", "parts"}:
             raise PipelineError("summary needs a run, and can take parts.", "usage")
         return summary(store, arguments["run"], arguments.get("parts"))
-    request = {"action": tool, "params": arguments}
+    request = {"action": tool, "params": {**arguments}}
     if tool == "try_row":
         from .tryrow import finding
 
@@ -410,6 +410,10 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
             raise PipelineError(f"{tool} needs one argument for the report: run.", "usage")
         of = _importance if tool == "importance" else _groups
         return {**of(store, arguments["run"]), "request": request}
+    if tool == "compare_runs" and arguments.pop("detail", False):
+        from .side_by_side import finding
+
+        return {**finding(store, **arguments), "request": request}
     if tool == "compare_runs":
         params = {"run_ids" if k == "runs" else k: v for k, v in arguments.items()}
         return {**_scores(store, run_action(store, "compare", params)), "request": request}

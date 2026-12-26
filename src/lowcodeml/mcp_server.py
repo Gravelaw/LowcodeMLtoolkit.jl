@@ -2299,8 +2299,22 @@ def _models(app: Server) -> None:
         return notes.write(store, run, changes, assistant=True, replace=replace)
 
     @app.tool("Compare runs", reads=True)
-    def compare_runs(project: Project, runs: list[str], metric: str | None = None) -> dict:
+    def compare_runs(
+        project: Project,
+        runs: list[str],
+        metric: str | None = None,
+        detail: Annotated[
+            bool, Field(description="For two runs: which settings differ, and errors in common")
+        ] = False,
+    ) -> dict:
         """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise."""
+        if detail:
+            if not 1 <= len(runs) <= 2:
+                raise ToolError("The detail is for two runs, or for one beside the best other one.")
+            found = app.act(
+                project, "side_by_side", first=runs[0], second=(runs[1:] or [None])[0], metric=metric
+            )
+            return {**found, "settings": [s for s in found["settings"] if not s["same"]]}
         return app.act(project, "compare", run_ids=runs, metric=metric)
 
     @app.tool("Score per group", reads=True)

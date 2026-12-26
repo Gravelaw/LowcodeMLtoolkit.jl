@@ -771,6 +771,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("compare", "Compare runs fold by fold")
     p.add_argument("runs", nargs="+")
     p.add_argument("--metric")
+    p.add_argument(
+        "--detail", action="store_true", help="two runs: what was set otherwise, and errors in common"
+    )
     p = command("evaluate", "Score a run on the test rows. This is recorded")
     p.add_argument("run")
     p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
@@ -1346,6 +1349,10 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         project.note(args.run, args.text, **given)
         run = training.get_run(project.store, args.run)
         return {k: run[k] for k in ("id", "label", "trained_as", "about")}, 0
+    if name == "compare" and args.detail:
+        if len(args.runs) > 2:
+            raise PipelineError("--detail is for two runs, or for one beside the best other one.", "usage")
+        return project.side_by_side(*args.runs, metric=args.metric), 0
     if name == "compare":
         return project.compare(*args.runs, metric=args.metric), 0
     if name == "limit":
@@ -2119,6 +2126,8 @@ def show(result: Any) -> str:
         ]
         lines += [f"warning: {w['column']}: {w['evidence']}" for w in result["warnings"]]
         return "\n".join(lines)
+    if "agreement" in result:
+        return show_side_by_side(result)
     if "runs" in result and "reference" in result:
         lines = [result["message"]] if result["message"] else []
         for r in result["runs"]:
@@ -2152,6 +2161,26 @@ def show(result: Any) -> str:
         for k, v in result.items()
         if k not in ("options", "dialect")
     )
+
+
+def show_side_by_side(result: dict) -> str:
+    """Two runs: the sentence, what differs, the scores and the errors in common."""
+    lines = [result["sentence"], "", "What differs:"]
+    lines += [f"  {s['setting']}: {s['first']} | {s['second']}" for s in result["settings"] if not s["same"]]
+    if len(lines) == 3:
+        lines.append("  nothing")
+    if result["scores"]:
+        lines += [
+            "",
+            f"{'Scores':28} {'run ' + result['runs'][0]['id']:>12} {'run ' + result['runs'][1]['id']:>12}",
+        ]
+        lines += [
+            f"  {s['name']:26} {short(s['first']['mean']):>12} {short(s['second']['mean']):>12}"
+            for s in result["scores"]
+        ]
+    if same := result["agreement"]:
+        lines += ["", same["sentence"], same["rule"]]
+    return "\n".join(lines)
 
 
 def short(value: Any) -> str:

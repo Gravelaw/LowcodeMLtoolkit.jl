@@ -723,6 +723,15 @@ class Project:
 
         return compare(self.store, [_run_id(r) for r in runs], metric)
 
+    def side_by_side(
+        self, first: dict | str | int, second: dict | str | int | None = None, metric: str | None = None
+    ) -> dict:
+        """Two runs in detail: what was set otherwise, the scores in each fold, and on how many validation rows both,
+        one or none was right. Without a `second` run, the best other one on the same rows."""
+        from .side_by_side import side_by_side
+
+        return side_by_side(self.store, _run_id(first), None if second is None else _run_id(second), metric)
+
     def slices(self, run: dict | str | int, column: str) -> dict:
         from .training import slices
 

@@ -1650,6 +1650,15 @@ def _usual_label(model: str, spec: dict) -> str:
     return f"Network {name}, version {version}"
 
 
+def kind_of(run: dict) -> str:
+    """The kind of model of a run, whatever name the run has."""
+    if run["task"] == "forecasting":
+        from .portable_forecast import FORECASTERS
+
+        return FORECASTERS[run["model"]]["label"]
+    return _usual_label(run["model"], run["spec"])
+
+
 def _network_of(fitted: dict) -> dict | None:
     """What is worth showing of a trained network, without its weights."""
     model, params = fitted["model"], fitted["spec"]["params"]
