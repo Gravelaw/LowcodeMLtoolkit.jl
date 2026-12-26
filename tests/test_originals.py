@@ -1,0 +1,346 @@
+"""Predict from the original tables of a combination (FE-19)."""
+
+import asyncio
+import json
+import re
+import subprocess
+import sys
+import zipfile
+
+import numpy as np
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import networks
+from lowcodeml.cli import main
+from lowcodeml.portable import PipelineError
+from lowcodeml.registry import lineage
+
+
+def patients(rows, seed=0, start=0):
+    rng = np.random.default_rng(seed)
+    age = rng.normal(50, 10, rows).round(1)
+    return pl.DataFrame(
+        {
+            "id": np.arange(start, start + rows),
+            "age": age,
+            "city": rng.choice(["Oslo", "Rome", "Lima"], rows),
+            "ill": np.where(age + rng.normal(0, 8, rows) > 50, "yes", "no"),
+        }
+    )
+
+
+def visits(ids, seed=1):
+    rng = np.random.default_rng(seed)
+    who = rng.choice(ids, len(ids) * 4)
+    return pl.DataFrame(
+        {"id": who, "pain": rng.integers(0, 10, len(who)), "cost": rng.gamma(2, 30, len(who)).round(2)}
+    )
+
+
+@pytest.fixture
+def clinic(tmp_path):
+    p = lc.create(tmp_path / "work" / "clinic", task="classification")
+    people = patients(300)
+    people.write_csv(tmp_path / "patients.csv")
+    visits(people["id"]).write_csv(tmp_path / "visits.csv")
+    p.add(tmp_path / "patients.csv")
+    p.add(tmp_path / "visits.csv")
+    p.steps("visits", [{"op": "filter", "formula": "pain > 0"}])
+    return p
+
+
+def combined(p):
+    """The table, with the ways that the app offers."""
+    p.combine("patients", "visits", save="all", on="id")
+    return ready(p)
+
+
+def ready(p, table="all", **roles):
+    p.roles(table, ill="target", id="id", **roles)
+    p.split(table)
+    return p
+
+
+def new_files(folder, seed=7):
+    folder.mkdir()
+    people = patients(80, seed, 1000)
+    people.drop("ill").write_csv(folder / "patients.csv")
+    visits(people["id"], seed).write_csv(folder / "visits.csv")
+    return {"patients": folder / "patients.csv", "visits": folder / "visits.csv"}
+
+
+def same(one, other):
+    a, b = (pl.read_csv(p).sort("id") for p in (one, other))
+    assert a.columns == b.columns and a["id"].to_list() == b["id"].to_list()
+    for c in a.columns:
+        if a[c].dtype == pl.Float64:
+            assert np.allclose(a[c], b[c], rtol=0, atol=1e-9), c
+        else:
+            assert a[c].to_list() == b[c].to_list(), c
+
+
+@pytest.mark.parametrize("model", ["logistic", "lightgbm", "neural_network"])
+def test_the_same_answers_as_the_finished_table(clinic, tmp_path, model):
+    combined(clinic)
+    run = clinic.train(model)
+    assert run["originals"]["ready"], run["originals"]
+    assert run["originals"]["first"] == "patients"
+    assert [t["name"] for t in run["originals"]["tables"]] == ["patients", "visits"]
+    assert "ill" not in run["originals"]["tables"][0]["columns"]
+    # The rows the model learned from, by both ways.
+    clinic.predict(run, "all", tmp_path / "a.csv", output="both")
+    made = clinic.predict(run, {"patients": tmp_path / "patients.csv"}, tmp_path / "b.csv", output="both")
+    same(tmp_path / "a.csv", tmp_path / "b.csv")
+    assert "taught the model" in " ".join(made["notes"])
+    assert "visits is the table in the project" in " ".join(made["notes"])
+    # New ones.
+    files = new_files(tmp_path / "new")
+    made = clinic.predict(run, files, tmp_path / "c.csv")
+    assert made["rows"] == 80 and set(made["sources"]) == {"patients", "visits"}
+    assert "taught" not in " ".join(made["notes"])
+    # The same by hand: put together in the project, then scored as one table.
+    clinic.add(files["patients"], "patients new")
+    clinic.add(files["visits"], "visits new")
+    clinic.steps("visits new", clinic.store.table_entry("visits")["steps"])
+    clinic.combine("patients new", "visits new", save="all new", like="all")
+    clinic.predict(run, "all new", tmp_path / "d.csv")
+    same(tmp_path / "c.csv", tmp_path / "d.csv")
+
+
+BY_HAND = """
+WITH v AS (SELECT id, avg(pain) AS pain, sum(cost)::DOUBLE AS cost FROM visits GROUP BY id)
+SELECT p.*, v.pain, v.cost {more} FROM patients p LEFT JOIN v ON v.id = p.id
+"""
+
+
+def by_hand(p, more="", ending=""):
+    p.save_query(BY_HAND.format(more=more) + ending, "all")
+    return ready(p)
+
+
+def test_a_query_by_hand(clinic, tmp_path):
+    run = by_hand(clinic).train("logistic")
+    assert run["originals"]["ready"], run["originals"]
+    clinic.predict(run, "all", tmp_path / "a.csv")
+    clinic.predict(
+        run, {"patients": tmp_path / "patients.csv", "visits": tmp_path / "visits.csv"}, tmp_path / "b.csv"
+    )
+    same(tmp_path / "a.csv", tmp_path / "b.csv")
+
+
+@pytest.mark.parametrize(
+    ("more", "ending", "words"),
+    [
+        (", rank() OVER (ORDER BY p.age) AS place", "", "place changes"),
+        (", p.age - avg(p.age) OVER () AS older", "", "older changes"),
+        ("", "UNION ALL SELECT *, 1.0, 1.0 FROM patients", "under each other"),
+        ("", "WHERE p.age > (SELECT avg(age) FROM patients)", "more or fewer rows"),
+    ],
+)
+def test_a_query_that_looks_across_the_first_table_is_refused(clinic, tmp_path, more, ending, words):
+    run = by_hand(clinic, more, ending).train("logistic")
+    assert not run["originals"]["ready"] and words in run["originals"]["why"]
+    with pytest.raises(PipelineError, match=re.escape(run["originals"]["why"][:30])):
+        clinic.predict(run, {"patients": tmp_path / "patients.csv"}, tmp_path / "x.csv")
+
+
+def test_tables_that_cannot_be_given_again_are_named(clinic, tmp_path):
+    clinic.save_query("SELECT * FROM visits", "copied")
+    clinic.combine("patients", "copied", save="all", on="id")
+    assert "copied is itself made from other tables" in ready(clinic).train("logistic")["originals"]["why"]
+
+    clinic.combine("patients", "visits", save="second", on="id")
+    clinic.steps("visits", [])
+    run = ready(clinic, "second").train("logistic")
+    assert "visits changed after the tables were put together" in run["originals"]["why"]
+    plain = ready(clinic, "patients").train("logistic")
+    assert "originals" not in plain
+    with pytest.raises(PipelineError, match="did not learn from tables that were put together"):
+        clinic.predict(plain, {"patients": tmp_path / "patients.csv"}, tmp_path / "x.csv")
+
+
+def test_what_is_wrong_with_the_files_is_said(clinic, tmp_path):
+    run = combined(clinic).train("logistic")
+    files, out = new_files(tmp_path / "new"), tmp_path / "x.csv"
+    broken = tmp_path / "broken.csv"
+    pl.read_csv(files["visits"]).with_columns(pl.lit("high").alias("pain")).write_csv(broken)
+    fewer = tmp_path / "fewer.csv"
+    pl.read_csv(files["patients"]).drop("age").write_csv(fewer)
+    for given, words in (
+        ({**files, "visits": broken}, "visits: some values do not fit"),
+        ({**files, "patients": fewer}, "patients: the column age is missing"),
+        ({"visits": files["visits"]}, "Give the new rows of patients"),
+        ({**files, "doctors": broken}, "does not know a table doctors"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            clinic.predict(run, given, out)
+    assert not out.exists()
+
+
+def test_a_changed_visits_file_is_scored_again(clinic, tmp_path):
+    run = combined(clinic).train("logistic")
+    files, out = new_files(tmp_path / "new"), tmp_path / "x.csv"
+    first = clinic.predict(run, files, out, run_key="monday")
+    assert clinic.predict(run, files, out, run_key="monday")["unchanged"]
+    visits(np.arange(1000, 1080), 99).write_csv(files["visits"])
+    again = clinic.predict(run, files, out, run_key="monday")
+    assert not again["unchanged"] and again["output_sha256"] != first["output_sha256"]
+    seen = lineage(clinic.store, out)["predictions"]["sources"]
+    assert seen == again["sources"] and seen["visits"]["sha256"] != first["sources"]["visits"]["sha256"]
+
+
+def test_a_packed_model_and_the_command(clinic, tmp_path, monkeypatch, capsys):
+    run = combined(clinic).train("logistic")
+    clinic.register(run, "ill")
+    pack = tmp_path / "ill.lcml"
+    project = str(clinic.store.path)
+    assert main(["model", "package", "ill@1", "--out", str(pack), "-p", project]) == 0
+    with zipfile.ZipFile(pack) as archive:
+        kept = archive.read("sources.json").decode()
+    assert "GROUP BY" in kept and "Tromsø" not in kept and "Oslo" not in kept
+    files = new_files(tmp_path / "new")
+    clinic.predict(run, files, tmp_path / "a.csv")
+    away = tmp_path / "away"
+    away.mkdir()
+    monkeypatch.chdir(away)
+    tables = [a for n, f in files.items() for a in ("--table", f"{n}={f}")]
+    assert main(["score", "--model", str(pack), *tables, "--out", "b.csv"]) == 0
+    same(tmp_path / "a.csv", away / "b.csv")
+    # The first table with --in, and the visits of the project.
+    line = ["score", "--run", run["id"], "--in", str(files["patients"]), "-p", project, "--out", "c.csv"]
+    assert main([*line, "--table", f"visits={files['visits']}"]) == 0
+    same(tmp_path / "a.csv", away / "c.csv")
+    capsys.readouterr()
+
+    inbox = tmp_path / "inbox"
+    for day in ("monday", "tuesday"):
+        new_files(inbox / day) if inbox.is_dir() else (inbox.mkdir(), new_files(inbox / day))
+    (inbox / "tuesday" / "visits.csv").unlink()  # still to come
+    asked = ["score", "--model", str(pack), "--inbox", str(inbox), "--out", "results", "--once"]
+    assert main(asked) == 0
+    assert [p.name for p in (away / "results").glob("*.csv")] == ["monday.csv"]
+    same(tmp_path / "a.csv", away / "results" / "monday.csv")
+    before = (away / "results" / "monday.csv").stat().st_mtime_ns
+    visits(np.arange(1000, 1080), 7).write_csv(inbox / "tuesday" / "visits.csv")
+    assert main(asked) == 0
+    assert (away / "results" / "tuesday.csv").is_file()
+    assert (away / "results" / "monday.csv").stat().st_mtime_ns == before
+
+
+def test_an_export_predicts_on_its_own(clinic, tmp_path):
+    run = combined(clinic).train("logistic")
+    made = clinic.export(run, tmp_path / "out")
+    assert {"sources.sql", "predict.py", "portable_sources.py", "model.json"} <= set(made["files"])
+    assert "duckdb==" in (tmp_path / "out" / "pyproject.toml").read_text()
+    files = new_files(tmp_path / "new")
+    clinic.predict(run, files, tmp_path / "a.csv", output="both")
+    # Without lowcodeml: any import of it fails.
+    (tmp_path / "out" / "lowcodeml.py").write_text("raise ImportError")
+    line = [sys.executable, "predict.py", *(f"{n}={f}" for n, f in files.items())]
+    done = subprocess.run(line, cwd=tmp_path / "out", capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    same(tmp_path / "a.csv", tmp_path / "out" / "new-predictions.csv")
+
+
+def test_groups_from_the_original_tables(clinic, tmp_path):
+    clinic.combine("patients", "visits", save="all", on="id")
+    q = lc.create(tmp_path / "groups", task="analysis")
+    q.add(tmp_path / "patients.csv")
+    q.add(tmp_path / "visits.csv")
+    q.combine("patients", "visits", save="all", on="id")
+    q.roles("all", id="id")
+    run = q.find_groups("all", groups=3)
+    assert run["originals"]["ready"], run["originals"]
+    q.predict(run, "all", tmp_path / "a.csv", output="both")
+    q.predict(run, {"patients": tmp_path / "patients.csv"}, tmp_path / "b.csv", output="both")
+    same(tmp_path / "a.csv", tmp_path / "b.csv")
+
+    q.steps("patients", [{"op": "fill", "columns": ["age"], "how": "mean"}])
+    q.combine("patients", "visits", save="all", on="id")
+    why = q.find_groups("all", groups=3)["originals"]["why"]
+    assert "Blanks of age in patients were filled from all" in why
+
+
+def test_a_recipe_from_somebody_else_reaches_no_files(clinic, tmp_path):
+    run = combined(clinic).train("logistic")
+    folder = clinic.store.path / "runs" / run["id"]
+    recipe = json.loads((folder / "sources.json").read_text())
+    for query, words in (
+        ("SELECT * FROM read_csv('/etc/passwd')", "not available here"),
+        ("COPY (SELECT 1) TO 'x.csv'", "Only one query"),
+        ("SELECT * FROM '/etc/passwd'", "could not be put together"),
+    ):
+        (folder / "sources.json").write_text(json.dumps({**recipe, "query": query}))
+        with pytest.raises(PipelineError, match=words):
+            clinic.predict(run, {"patients": tmp_path / "patients.csv"}, tmp_path / "x.csv")
+
+
+def test_drift_and_an_assistant(clinic, tmp_path):
+    from test_mcp import Assistant, connect
+
+    from lowcodeml.api import Workspace
+    from lowcodeml.mcp_server import Server
+
+    run = combined(clinic).train("logistic")
+    clinic.register(run, "ill")
+    files = new_files(tmp_path / "new")
+    seen = clinic.drift("ill@1", files, min_rows=50)
+    assert seen["rows"] == 80 and {"age", "city"} <= {c["column"] for c in seen["columns"]}
+    pack = clinic.store.path / "models" / "ill" / "0001"
+    line = [a for n, f in files.items() for a in ("--table", f"{n}={f}")]
+    assert main(["drift", "--model", str(pack), *line, "--min-rows", "50"]) in (0, 5)
+    clinic.add(files["patients"], "patients new")
+    clinic.add(files["visits"], "visits new")
+    clinic.predict(run, files, tmp_path / "a.csv", with_ids=True)
+
+    async def ask():
+        client, asked = connect(Server(Workspace(tmp_path / "work", [])).mcp)
+        async with client:
+            tables = {"patients": "patients new", "visits": "visits new"}
+            call = Assistant(client, asked)
+            said = await call(
+                "score_table", project="clinic", out="x.csv", run=run["id"], original_tables=tables
+            )
+            assert said["rows"] == 80
+            await call("check_drift", project="clinic", model="ill@1", original_tables=tables)
+
+    asyncio.run(ask())
+    same(tmp_path / "a.csv", clinic.store.path / "exports" / "x.csv")
+
+
+def test_a_drawn_network_in_place_of_the_trees(clinic, tmp_path, torch):
+    """Every step around the model stays the same, also away from the app."""
+    combined(clinic).save_network("own", networks.template("simple"))
+    run = clinic.train("custom_network", params={"network": "own", "max_epochs": 3})
+    files = new_files(tmp_path / "new")
+    clinic.predict(run, files, tmp_path / "a.csv", output="both")
+    clinic.export(run, tmp_path / "out")
+    line = [sys.executable, "predict.py", *(f"{n}={f}" for n, f in files.items())]
+    done = subprocess.run(line, cwd=tmp_path / "out", capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    same(tmp_path / "a.csv", tmp_path / "out" / "new-predictions.csv")
+
+
+def test_a_forecast_from_the_original_tables(tmp_path):
+    p = lc.create(tmp_path / "sales", task="forecasting")
+    days = pl.date_range(pl.date(2024, 1, 1), pl.date(2024, 6, 30), eager=True)
+    sold = (
+        50
+        + 10 * np.sin(np.arange(len(days)) / 7 * 2 * np.pi)
+        + np.random.default_rng(0).normal(0, 1, len(days))
+    )
+    pl.DataFrame({"day": days, "shop": "a", "sold": sold.round(2)}).write_csv(tmp_path / "sales.csv")
+    pl.DataFrame({"shop": ["a"], "size": [120]}).write_csv(tmp_path / "shops.csv")
+    p.add(tmp_path / "sales.csv")
+    p.add(tmp_path / "shops.csv")
+    p.combine("sales", "shops", save="all", on="shop")
+    p.roles("all", sold="target", day="time", shop="group")
+    p.split("all", horizon=7)
+    run = p.train("last_value")
+    assert run["originals"]["ready"], run["originals"]
+    p.predict(run, "all", tmp_path / "a.csv")
+    p.predict(run, {"sales": tmp_path / "sales.csv"}, tmp_path / "b.csv")
+    a, b = pl.read_csv(tmp_path / "a.csv"), pl.read_csv(tmp_path / "b.csv")
+    assert a.equals(b) and a.height == 7

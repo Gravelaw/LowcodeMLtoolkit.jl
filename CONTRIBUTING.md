@@ -18,7 +18,7 @@ CI runs the same two commands. A pull request is tested on Linux with Python 3.1
 
 ## Rules that protect the results
 
-- **`portable.py`, `portable_forecast.py` and `portable_network.py` import nothing else from lowcodeml.** They are copied into the runs and exports that need them. A change there must keep old exports meaningful, because each run keeps its own copy.
+- **`portable.py`, `portable_forecast.py`, `portable_network.py` and `portable_sources.py` import nothing else from lowcodeml.** They are copied into the runs and exports that need them. A change there must keep old exports meaningful, because each run keeps its own copy.
 - **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
 - **Preparation learns from training rows only.** Table steps learn nothing from the data. `fill` with an average is the one exception, and only a project without models may use it.
 - **SQL only reads.** Every query goes through `sql._check`. Add to its lists only what cannot write a file, open one or run hidden SQL.
@@ -48,10 +48,12 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `portable.py` | types, formulas, splits, preparation, models, metrics |
 | `portable_forecast.py` | regular periods, windows, forecasting models, ranges |
 | `portable_network.py` | drawn networks: the blocks, their sizes, training with PyTorch, answers without it |
+| `portable_sources.py` | new files of the original tables: read with their fixes and put together by the query |
+| `originals.py` | whether a model can take its original tables, the recipe beside it, and opening them for scoring |
 | `networks.py` | saved networks and their versions, ready-made ones, blocks of one's own, checks against a table, PyTorch code |
 | `library.py` | what a person keeps for all projects: kinds, versions, checksums, files for another computer |
 | `reuse.py` | saved fixes, preparations and values to try in a project: what fits, other column names, newer versions |
-| `prepared.py` | The table a model gets: the learning rows after the preparation, to look at and to save |
+| `prepared.py` | the table a model gets: the learning rows after the preparation, to look at and to save |
 | `project.py` | the project folder, its manifest and the audit log |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
 | `space.py` | what can be deleted to free disk space, and what would be lost |

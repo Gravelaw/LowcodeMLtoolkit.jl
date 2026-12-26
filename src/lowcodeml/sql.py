@@ -30,34 +30,14 @@ from . import data as tables
 from . import portable as core
 from . import renames
 from .portable import PipelineError
+from .portable_sources import as_text as _text
+from .portable_sources import plain_types, quoted
 from .project import Store, check_name
 from .sql_words import explained, unreadable
 
 # Lists of what is allowed, not of what is forbidden: something new in DuckDB is then refused, not let in.
 _READING = {"SELECT_NODE", "SET_OPERATION_NODE", "RECURSIVE_CTE_NODE", "CTE_NODE"}
 _TABLE_FUNCTIONS = {"range", "generate_series", "unnest"}
-_KEPT_TYPES = {
-    "boolean",
-    "tinyint",
-    "smallint",
-    "integer",
-    "bigint",
-    "utinyint",
-    "usmallint",
-    "uinteger",
-    "ubigint",
-    "float",
-    "double",
-    "decimal",
-    "varchar",
-    "enum",
-    "date",
-    "timestamp",
-    "timestamp_s",
-    "timestamp_ms",
-    "timestamp_ns",
-    "timestamp with time zone",
-}
 MAX_ROWS = 1000
 QUICK = 8.0  # seconds before a query that somebody waits for becomes a job
 EXTRA = 2.0  # seconds to find out more about a result that is there already
@@ -567,15 +547,8 @@ def write(
     """Write the result as Parquet, in types that the rest of the tool can hold."""
     result = connection.sql(_bare(sql))
     names = tables.column_names(result.columns, notes)
-    columns = []
-    for position, (name, kind) in enumerate(zip(names, result.types, strict=True), 1):
-        value = f"#{position}"
-        if kind.id in ("hugeint", "uhugeint"):  # every sum of whole numbers; too large a total is an error
-            value = f"CAST({value} AS BIGINT)"
-        elif kind.id not in _KEPT_TYPES:
-            value = f"CAST({value} AS VARCHAR)"
-        columns.append(f"{value} AS {quoted(name)}")
-    result = result.project(", ".join(columns))
+    values = zip(plain_types(result.types), names, strict=True)
+    result = result.project(", ".join(f"{value} AS {quoted(name)}" for value, name in values))
     if limit is not None:
         result = result.limit(limit)
     written = target.parent / "out" / target.name
@@ -589,11 +562,3 @@ def _bare(sql: str) -> str:
     text = sql.encode()
     ends = (at for at, _ in duckdb.tokenize(sql) if text[at : at + 1] == b";")
     return text[: next(ends, len(text))].decode() + "\n"
-
-
-def quoted(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
-
-
-def _text(value: Path) -> str:
-    return "'" + value.as_posix().replace("'", "''") + "'"

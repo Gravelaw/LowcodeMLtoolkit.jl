@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import kept, own_code, renames, scores, tuning
+from . import kept, originals, own_code, renames, scores, tuning
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -344,9 +344,11 @@ def train(
         write_json(work / "model.json", fitted)
         oof = _window_table(panel, spec, tested)
         oof.write_parquet(work / "oof.parquet")
+        behind = originals.remember(store, split["snapshot"], fitted["spec"], work)
         write_json(
             work / "run.json",
             {
+                **behind,
                 "created": started,
                 "label": label or pf.FORECASTERS[model]["label"],
                 "task": "forecasting",

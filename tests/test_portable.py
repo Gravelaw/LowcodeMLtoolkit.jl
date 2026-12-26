@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 
 from lowcodeml import portable as core
-from lowcodeml import portable_network
+from lowcodeml import portable_network, portable_sources
 
 ALLOWED = {"numpy", "polars", "scipy", "sklearn", "lightgbm", "xgboost", "threadpoolctl"}
 
@@ -39,6 +39,11 @@ def test_only_allowed_packages_are_imported():
         "portable",
         "threadpoolctl",
         "torch",
+    }
+    assert imported_modules(portable_sources.__file__, "portable") - standard == {
+        "duckdb",
+        "polars",
+        "portable",
     }
 
 

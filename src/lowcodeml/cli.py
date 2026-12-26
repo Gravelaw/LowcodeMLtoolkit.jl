@@ -116,6 +116,19 @@ def _rename_option(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _tables_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--table",
+        dest="tables",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=FILE",
+        help="for a model of tables that were put together: new rows of one of them (may be given again). One that is "
+        "left out is the table in the project",
+    )
+
+
 def _pair(text: str) -> tuple[str, str]:
     key, equals, value = text.partition("=")
     if not equals or not key:
@@ -897,12 +910,15 @@ def build_parser() -> argparse.ArgumentParser:
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--run")
     source.add_argument("--model", help="name@version, name@production, or a bundle file or folder")
+    p.add_argument("--in", dest="source", help="CSV, Excel or Parquet file, or a Parquet folder or pattern")
+    _tables_option(p)
     p.add_argument(
-        "--in",
-        dest="source",
-        required=True,
-        help="CSV, Excel or Parquet file, or a Parquet folder or pattern",
+        "--inbox",
+        metavar="FOLDER",
+        help="wait for subfolders with a file for every table, such as patients.csv and visits.csv, and score each "
+        "one once; --out is then a folder",
     )
+    p.add_argument("--once", action="store_true", help="with --inbox: score what is there, then stop")
     p.add_argument("--out", required=True, help=".csv or .parquet file")
     p.add_argument("--output", choices=["label", "probability", "both"], default="label")
     p.add_argument("--contract", help="example of the expected output file")
@@ -942,7 +958,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("drift", "Compare new rows with a model's training data, or check a forecaster's accuracy")
     p.add_argument("--model", required=True)
-    p.add_argument("--in", dest="source", required=True)
+    p.add_argument("--in", dest="source")
+    _tables_option(p)
     p.add_argument("--warn", type=float, default=0.1)
     p.add_argument("--alert", type=float, default=0.25)
     p.add_argument("--min-rows", type=int, default=1000)
@@ -1126,6 +1143,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "stream":
         return _run_stream(args), 0
     if name == "drift":
+        if bool(args.source) == bool(args.tables):
+            raise PipelineError("Give the rows with --in, or each table with --table NAME=FILE.", "usage")
         path = Path(args.model)
         if path.is_file() or (path / "manifest.json").is_file():  # a packaged model needs no project
             result = _drift_of_bundle(path, args)
@@ -1477,7 +1496,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         more = ({"options": options} if options else {}) | (
             {"rename": dict(args.rename)} if args.rename else {}
         )
-        result = project.drift(args.model, args.source, **_drift_limits(args), **more)
+        result = project.drift(args.model, dict(args.tables) or args.source, **_drift_limits(args), **more)
         return result, 5 if result["status"] == "alert" else 0
     if name == "live":
         if args.collect:
@@ -1511,6 +1530,11 @@ def _drift_of_bundle(path: Path, args: argparse.Namespace) -> dict:
     from .scoring import open_source
 
     bundle = OpenBundle(path, allow_code=args.allow_code)
+    if args.tables:
+        from .originals import rows_of
+
+        with rows_of(None, bundle.folder, dict(args.tables), _file_options(args)) as lf:
+            return drift(bundle.scorer, bundle.baseline, lf, **_drift_limits(args))
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
         lf, _ = open_source(Path(args.source), Path(work), _file_options(args))
         lf = as_learned(lf, dict(args.rename), core.read_inputs(bundle.scorer.spec))
@@ -1764,7 +1788,118 @@ def _recorder(args: argparse.Namespace, bundle: Any) -> Any:
     return recorder_for(path, None if args.watch is True else args.watch, bundle)
 
 
+def _tables_of(args: argparse.Namespace) -> dict:
+    """The recipe of the tables that were put together for the model."""
+    from .originals import recipe_of
+
+    scorer, _bundle = _scorer(args)  # an unpacked file is there as long as the bundle
+    return recipe_of(scorer.folder)
+
+
+def _score_tables(args: argparse.Namespace, given: dict[str, str], out: Path, run_key: str | None) -> dict:
+    """Score new files of the tables that were put together for the model."""
+    from .export import note_scoring, score_originals
+
+    store = Store(args.project) if (Path(args.project) / "project.toml").is_file() else None
+    scorer, bundle = _scorer(args)
+    with _recorder(args, bundle) as recorder:
+        result = score_originals(
+            store,
+            scorer,
+            given,
+            out,
+            file_options=_file_options(args),
+            output=args.output,
+            contract=args.contract,
+            reasons=args.reasons,
+            run_key=run_key,
+            recorder=recorder,
+            with_ids=args.with_ids,
+            rename=dict(args.rename),
+        )
+    if store:
+        note_scoring(store, scorer, ", ".join(Path(p).name for p in given.values()), result)
+    return result
+
+
+def _score_inbox(args: argparse.Namespace) -> tuple[Any, int]:
+    """Score every subfolder that holds a file for each table, once. A folder whose files change is scored again."""
+    from .portable import sha256_file
+
+    inbox, out = Path(args.inbox), Path(args.out)
+    if not inbox.is_dir():
+        raise PipelineError(f"There is no folder {inbox}.", "not_found")
+    if out.suffix.lower() in (".csv", ".parquet"):
+        raise PipelineError(
+            "With --inbox, --out is a folder: each subfolder gets a file with its name.", "usage"
+        )
+    names = list(_tables_of(args)["tables"])
+    fixed, seen, done, scored, failed = dict(args.tables), {}, {}, [], []
+
+    def files_of(folder: Path) -> dict[str, Path] | None:
+        found = {p.stem.casefold(): p for p in sorted(folder.iterdir()) if p.is_file() and p.name[0] != "."}
+        given = {n: Path(fixed[n]) if n in fixed else found.get(n.casefold()) for n in names}
+        return None if None in given.values() else given
+
+    def look(folder: Path) -> bool:
+        """Whether something still has to be waited for: files that are being copied."""
+        if not (given := files_of(folder)):
+            return False
+        now = {n: (p.stat().st_size, p.stat().st_mtime_ns) for n, p in given.items()}
+        if done.get(folder) == now:
+            return False
+        if seen.get(folder) != now:
+            seen[folder] = now
+            return True
+        done[folder] = now
+        target = out / f"{folder.name}.csv"
+        manifest = target.with_name(f"{target.name}.manifest.json")
+        if target.is_file() and manifest.is_file():
+            before = json.loads(manifest.read_text(encoding="utf-8")).get("sources", {})
+            if {n: s["sha256"] for n, s in before.items()} == {n: sha256_file(p) for n, p in given.items()}:
+                return False
+        try:
+            result = _score_tables(args, {n: str(p) for n, p in given.items()}, target, None)
+        except PipelineError as error:
+            failed.append(folder.name)
+            print(f"{folder.name}: {error}", file=sys.stderr)
+            return False
+        scored.append({"folder": folder.name, "rows": result["rows"], "path": result["path"]})
+        print(f"{folder.name}: {result['rows']:,} predictions in {result['path']}", file=sys.stderr)
+        return False
+
+    with _stop_signals() as stop:
+        while not stop.is_set():
+            waiting = [look(p) for p in sorted(inbox.iterdir()) if p.is_dir() and p.name[0] != "."]
+            if args.once and not any(waiting):
+                break
+            stop.wait(1 if any(waiting) else 5)
+    return {"scored": scored, "failed": failed}, 3 if failed else 0
+
+
 def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
+    if args.inbox:
+        if args.source or args.run_key or args.contract or args.data_contract:
+            raise PipelineError(
+                "Leave out --in, --run-key, --contract and --data-contract with --inbox.", "usage"
+            )
+        return _score_inbox(args)
+    if args.once:
+        raise PipelineError("--once belongs to --inbox.", "usage")
+    if args.tables:
+        if args.data_contract:
+            raise PipelineError(
+                "Check each file with `ithax-ml check` first, without --data-contract.", "usage"
+            )
+        given = dict(args.tables)
+        if args.source:
+            first = _tables_of(args)["first"]
+            if first in given:
+                raise PipelineError(f"{first} is given twice, with --in and --table.", "usage")
+            given = {first: args.source, **given}
+        return _score_tables(args, given, Path(args.out), args.run_key), 0
+    if not args.source:
+        raise PipelineError("Give the rows with --in, or each table with --table NAME=FILE.", "usage")
     from . import renames
     from .check import check_file
     from .export import note_scoring

@@ -608,7 +608,22 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 
 **Left out unless you say so.** Columns that name the rows, such as `customer_id`, and columns that were summarised from the same rows as the target are no inputs by default. Tick them, or give them the role `feature`, to use them.
 
-**Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same: `p.combine(..., like="the training table")` does it for new tables, and a query has to be run on them.
+**Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same: `p.combine(..., like="the training table")` does it for new tables, or give the model the original tables.
+
+**Predict from the original tables.** A model that learned from tables that were put together can do that part itself. On Deploy, choose "I have the original tables" under "Rows", and one table for each. Every row of the first table gets an answer. A table that rarely changes can stay the one in the project. Each table gets the types and fixes it had, except that no row of the first one is removed.
+
+```python
+p.predict(run, {"patients": "patients_may.csv", "visits": "visits_may.csv"}, "may.csv")
+```
+
+```sh
+ithax-ml score --model ill@production --table patients=patients_may.csv --table visits=visits_may.csv --out may.csv
+ithax-ml score --model ill@production --inbox arrivals --out results
+```
+
+With `--inbox` it waits for subfolders of `arrivals` that hold a file for each table, such as `may/patients.csv` and `may/visits.csv`, and scores each once. If a file changes, that folder is scored again. `--once` stops when nothing is left. `ithax-ml drift` takes `--table` too.
+
+At training, 200 rows of the first table are put together once as a whole and once in two halves. If a row then gets other values, as with a rank or an average over all rows, this way of predicting is refused and the run says why. It is also refused when one of the tables was itself made from others, or changed after they were put together. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 

@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code, sql
+from . import originals, own_code, sql
 from . import portable as core
 from . import rules as table_rules
 from .folds import usable_cores
@@ -414,6 +414,7 @@ def _find(
             "portable_sha256": core.hashlib.sha256(engine).hexdigest(),
             "notes": notes,
         }
+        run |= originals.remember(store, source["snapshot"], fitted["spec"], work)
         write_json(work / "run.json", run)
     return trained(store, "groups found" if task == "clustering" else "unusual rows found")
 

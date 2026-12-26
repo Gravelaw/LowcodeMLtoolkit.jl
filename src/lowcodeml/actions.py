@@ -36,6 +36,7 @@ from . import (
     networks,
     notes,
     origin,
+    originals,
     outcomes,
     overview,
     own_code,
@@ -148,7 +149,7 @@ def remove_table(store: Store, table: str) -> dict:
 
 def score(
     store: Store,
-    source: str,
+    source: str | None = None,
     model: str | None = None,
     run: str | None = None,
     output: str = "label",
@@ -157,8 +158,10 @@ def score(
     reasons: int = 0,
     live: bool = False,
     rename: dict[str, str] | None = None,
+    original_tables: dict[str, str | None] | None = None,
 ) -> dict:
-    """Score a table of the project into its exports folder. `live` counts its rows as use of the model. `rename` says
+    """Score a table of the project into its exports folder. With `original_tables`, the rows come from the tables behind the
+    one that the model learned from: {name then: table with the new rows}. `live` counts its rows as use of the model. `rename` says
     which columns the model knows under another name: {column of the table: input of the model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
@@ -181,6 +184,18 @@ def score(
         raise PipelineError("Choose a run or a registered model.")
     if live:
         recorder = watch.recorder_for(folder)
+    if original_tables is not None:
+        if strange := [t for t in original_tables.values() if t and t not in store.manifest()["tables"]]:
+            raise PipelineError(
+                f"There is no table {', '.join(strange)}. Import the file first.", "not_found"
+            )
+        options = {"output": output, "contract": example, "reasons": reasons, "with_ids": True}
+        with recorder or contextlib.nullcontext():
+            result = export.score_originals(store, scorer, original_tables, out, recorder=recorder, **options)
+        export.note_scoring(store, scorer, ", ".join(filter(None, original_tables.values())), result)
+        return result
+    if not source:
+        raise PipelineError("Choose the table with the rows first.", "usage")
     columns = data.table_meta(store, source)["columns"]
     try:
         result = export.score_table_file(
@@ -298,17 +313,24 @@ def network_code(store: Store, network: str | None = None, graph: dict | None = 
 def drift_check(
     store: Store,
     model: str,
-    source: str,
+    source: str | dict[str, str | None],
     warn: float = 0.1,
     alert: float = 0.25,
     min_rows: int = 1000,
     options: dict | None = None,
     rename: dict[str, str] | None = None,
 ) -> dict:
+    """Compare new rows with those a version learned from. `source` can also be the original tables, by name."""
     folder = registry.resolve(store, model)
     scorer, baseline = Scorer(folder, model), registry.read_json(folder / "baseline.json")
     limits = {"warn": warn, "alert": alert, "min_rows": min_rows}
-    with registry.rows_for(store, scorer, source, options, rename) as lf:
+    if isinstance(source, dict):
+        if rename:
+            raise PipelineError(originals.OWN_NAMES, "usage")
+        rows = originals.rows_of(store, folder, source, options)
+    else:
+        rows = registry.rows_for(store, scorer, source, options, rename)
+    with rows as lf:
         return registry.drift(scorer, baseline, lf, **limits)
 
 

@@ -387,6 +387,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "suspects": training.open_suspects(store, run),
                     "inputs": list(core.read_inputs(run["spec"])) if "inputs" in run["spec"] else [],
                 }
+                | {"originals": run.get("originals")}
                 | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
@@ -590,7 +591,7 @@ def _table(store: Store, name: str) -> dict:
         "log": log or [],
         # What fixes call otherwise than the file does: {name in the file: name now}.
         "renamed": {c: n for c, n in data.names_now(store, name).items() if c != n},
-        "original": {"rows": meta["rows"], "types": meta["types"]},
+        "original": {"rows": meta["rows"], "types": meta["types"], "imported": meta.get("imported")},
         "types": data.table_types(store, name),
         "roles": entry["roles"],
         "steps": entry["steps"],

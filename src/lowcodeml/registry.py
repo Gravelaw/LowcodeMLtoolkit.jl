@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import forecasting, insight, own_code, patterns, rare, related, renames, scores
+from . import forecasting, insight, originals, own_code, patterns, rare, related, renames, scores
 from . import portable as core
 from .notes import in_words
 from .portable import ROW, PipelineError
@@ -59,7 +59,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
         engines = ("portable.py", "portable_forecast.py", "portable_network.py")
-        for file in ("model.json", *engines, "steps.py", GROUP_NAMES):
+        for file in ("model.json", *engines, "steps.py", GROUP_NAMES, originals.FILE):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         scorer = Scorer(work, name)
@@ -1073,7 +1073,11 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
         and any(e["model"] == v["model"] and e["version"] == v["version"] for v in versions)
     ]
     return {
-        "predictions": {k: record[k] for k in ("created", "input", "input_sha256", "rows", "output_sha256")},
+        "predictions": {
+            k: record[k]
+            for k in ("created", "input", "input_sha256", "sources", "rows", "output_sha256")
+            if k in record
+        },
         "run": {k: run[k] for k in ("id", "created", "label", "metric", "summary", "environment")},
         "training_data": tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"],
         "steps": (split or run)["steps"],

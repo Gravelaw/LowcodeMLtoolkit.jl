@@ -414,6 +414,7 @@ def score_file(
     with_ids: bool = False,
     known_rows: Callable[[str], list[str]] | None = None,
     rename: dict[str, str] | Callable[[list[str]], dict[str, str]] | None = None,
+    originals: Callable[[Path], tuple[pl.LazyFrame, dict]] | None = None,
 ) -> dict:
     """Score a file and write predictions in one step: either the complete file appears or nothing does.
 
@@ -423,6 +424,7 @@ def score_file(
     `with_ids` puts the columns that name the rows in front, for a model without an id column. `known_rows` gets the
     checksum of the input and returns notes when the model has learned from these rows. `rename` says which columns the
     model knows under another name: {name in the file: name of the model}, or a function that gets the columns.
+    `originals` puts the rows together from the original tables, see `originals.open_originals`; `source` only names them.
     """
     source, out = Path(source), Path(out)
     if out.suffix.lower() not in (".csv", ".parquet"):
@@ -436,13 +438,17 @@ def score_file(
     refuse_same_file(out, source, *([contract] if contract else []))
     manifest_path = out.with_name(out.name + ".manifest.json")
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
-        lf, origin = open_source(source, Path(folder), options or {})
+        lf, origin = (
+            originals(Path(folder)) if originals else open_source(source, Path(folder), options or {})
+        )
         request = {"input_sha256": origin["sha256"], "model_sha256": scorer.sha256, "output": output}
         request["contract_sha256"] = core.sha256_file(contract) if contract else None
         if callable(rename):
             rename = rename(lf.collect_schema().names())
         if rename:
             request["read_as"] = rename
+        if "sources" in origin:
+            request["sources"] = origin["sources"]
         if scorer.names_sha256:  # other names are another answer
             request["names_sha256"] = scorer.names_sha256
         if run_key and out.is_file() and manifest_path.is_file():
@@ -474,6 +480,7 @@ def score_file(
             result = _named(lf, result, scorer.spec["target"])
         if known_rows:
             notes = [*known_rows(origin["sha256"]), *notes]
+        notes = [*origin.get("notes", []), *notes]
     id_column = scorer.spec.get("id")
     if id_column:
         _check_ids(result[id_column])

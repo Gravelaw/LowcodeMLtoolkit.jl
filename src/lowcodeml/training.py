@@ -27,6 +27,7 @@ from . import (
     kept,
     networks,
     notes,
+    originals,
     outcomes,
     own_code,
     portable_network,
@@ -1362,9 +1363,11 @@ def train(
         write_json(work / "model.json", fitted)
         write_json(work / insight.CENTER, insight.background(store, split["id"], fitted))
         _oof_table(df, spec, best["actual"], best["oof"], used).write_parquet(work / "oof.parquet")
+        behind = originals.remember(store, split["snapshot"], fitted["spec"], work)
         write_json(
             work / "run.json",
             {
+                **behind,
                 "created": started,
                 "label": label or _usual_label(model, spec),
                 "task": task,

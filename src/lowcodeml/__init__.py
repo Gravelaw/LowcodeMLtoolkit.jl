@@ -865,16 +865,27 @@ class Project:
 
         return final_evaluation(self.store, _run_id(run), by)
 
-    def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
+    def predict(
+        self,
+        run: dict | str | int,
+        source: str | Path | dict[str, str | Path],
+        out: str | Path,
+        **options: Any,
+    ) -> dict:
         """Score a file or an imported table. Options: output, contract, reasons, run_key, and rename for columns that
-        the model knows under another name: {"Income": "income"}."""
-        from .export import note_scoring, score_table_file
+        the model knows under another name: {"Income": "income"}. A run that learned from tables that were put together
+        also takes new files of those tables: {"patients": "new.csv", "visits": "visits.csv"}. A table that is left out
+        is the one in the project."""
+        from .export import note_scoring, score_originals, score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run
 
         run_id = get_run(self.store, _run_id(run))["id"]
         scorer = Scorer(self.store.path / "runs" / run_id, f"run {run_id}")
-        if str(source) in self.store.manifest()["tables"]:
+        if isinstance(source, dict):
+            result = score_originals(self.store, scorer, source, out, **options)
+            source = ", ".join(Path(s).name for s in source.values() if s)
+        elif str(source) in self.store.manifest()["tables"]:
             result = score_table_file(self.store, scorer, str(source), Path(out), **options)
         else:
             result = score_file(scorer, source, out, **options)
@@ -963,11 +974,12 @@ class Project:
 
         return rollback(self.store, name, by=by, reason=reason, **options)
 
-    def drift(self, model: str, source: str | Path, **options: Any) -> dict:
-        """Compare new rows with the rows a registered model was trained on."""
+    def drift(self, model: str, source: str | Path | dict[str, str | Path], **options: Any) -> dict:
+        """Compare new rows with the rows a registered model was trained on. `source` as in `predict`."""
         from .actions import drift_check
 
-        return drift_check(self.store, model=model, source=str(source), **options)
+        source = source if isinstance(source, dict) else str(source)
+        return drift_check(self.store, model=model, source=source, **options)
 
     def live_use(self, model: str, **options: Any) -> dict:
         """How a model that is watched did in use, over time. Options: every, min_rows, warn, alert."""

@@ -189,6 +189,7 @@ _RUN_PARTS = [
     "left_out",
     "suspects",
     "relies",
+    "originals",
 ]
 _RUN_CUT = ("result.map", "result.scores", "explanation.rows")
 _CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level")
@@ -2577,9 +2578,18 @@ def _operations(app: Server) -> None:
     @app.tool("Score a table")
     async def score_table(
         project: Project,
-        table: Annotated[str, Field(description="Table with the rows to predict; import the file first")],
         out: Annotated[str, Field(description="Name of a new .csv or .parquet file in the exports folder")],
         ctx: Context,
+        table: Annotated[
+            str | None, Field(description="Table with the rows to predict; import the file first")
+        ] = None,
+        original_tables: Annotated[
+            dict[str, str] | None,
+            Field(
+                description="Instead of table, for a model of a combined table (`originals` of the run): name of each "
+                "original table, and the imported table with its new rows. Others stay as they are in the project"
+            ),
+        ] = None,
         run: Annotated[str | None, Field(description="Run id")] = None,
         model: Annotated[
             str | None, Field(description="Or a model such as churn@2 or churn@production")
@@ -2599,10 +2609,12 @@ def _operations(app: Server) -> None:
         ] = None,
     ) -> dict:
         """Write predictions for every row of a table to a file in the project's exports folder."""
+        if (table is None) == (original_tables is None):
+            raise PipelineError("Give either table or original_tables.", "usage")
         if (app.store(project).path / "exports" / Path(out).name).exists():
             raise PipelineError(f"{out} already exists in the exports folder. Choose another name.", "exists")
         options = {"run": run, "model": model, "output": output, "reasons": reasons, "live": live}
-        options["rename"] = rename
+        options |= {"rename": rename, "original_tables": original_tables}
         return await app.job(ctx, project, "score", source=table, name=out, **options)
 
     @app.tool("Export a run")
@@ -2711,8 +2723,12 @@ def _operations(app: Server) -> None:
     async def check_drift(
         project: Project,
         model: Annotated[str, Field(description="Registered model, such as churn@production")],
-        table: Annotated[str, Field(description="Table with newer rows")],
         ctx: Context,
+        table: Annotated[str | None, Field(description="Table with newer rows")] = None,
+        original_tables: Annotated[
+            dict[str, str] | None,
+            Field(description="Instead of table: the original tables with newer rows, as in score_table"),
+        ] = None,
         rename: Annotated[
             dict[str, str] | None,
             Field(description='Columns with another name in the model: {"Income": "income"}'),
@@ -2720,7 +2736,10 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """Do newer rows still look like the rows the model learned from? For a forecaster: is it still as
         accurate? Fewer than 1,000 rows give no verdict."""
-        return await app.job(ctx, project, "drift", model=model, source=table, rename=rename)
+        if (table is None) == (original_tables is None):
+            raise PipelineError("Give either table or original_tables.", "usage")
+        source = original_tables or table
+        return await app.job(ctx, project, "drift", model=model, source=source, rename=rename)
 
     @app.tool("See how a model does in use", reads=True)
     def model_in_use(
