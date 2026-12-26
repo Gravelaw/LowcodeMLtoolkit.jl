@@ -16,6 +16,8 @@
 }
 :root,
 [data-theme="light"] {
+  --menu: min(var(--menu-width, 240px), 40vw);
+  --settings: min(var(--panel-width, 300px), 50%);
   --font: "Hanken Grotesk", system-ui, "Segoe UI", sans-serif;
   --page: #edf2f2;
   --bg: #ffffff;
@@ -43,6 +45,7 @@
   --c-rest: #7c8a90;
   --heat: 0.8; /* the strongest cell of a clustermap still lets its number be read */
   color-scheme: light;
+  scrollbar-color: var(--control) transparent; /* every part that scrolls takes it over */
 }
 [data-theme="dark"] {
   --page: #0c1a1e;
@@ -70,6 +73,7 @@
   --c-rest: #7e9098;
   --heat: 0.6;
   color-scheme: dark;
+  scrollbar-color: var(--control) transparent;
 }
 * {
   box-sizing: border-box;
@@ -79,7 +83,7 @@
 }
 body {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: var(--menu) minmax(0, 1fr);
   min-height: 100vh;
   margin: 0;
   background: var(--page);
@@ -582,13 +586,176 @@ summary::marker {
 .folded {
   padding: 10px 0 4px;
 }
-.drop {
-  padding: 18px;
-  border: 1.5px dashed var(--control);
+/* Adding data (pages-add.js): the places files can come from at the left, what is in the open one at the right. */
+.places {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  height: min(360px, 52vh); /* the same for every place, so that nothing below it moves */
+  overflow: hidden;
+  border: 1px solid var(--line);
   border-radius: 10px;
 }
-.drop.over {
+.places > nav {
+  padding: 10px 8px;
+  overflow: auto;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.places :is(ul, ol) {
+  padding: 0;
+  list-style: none;
+}
+.places li {
+  max-width: none;
+}
+.places > nav li:has(> small) {
+  padding: 14px 10px 5px;
+}
+.places > nav button {
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  background: none;
+  border-color: transparent;
+  text-align: left;
+}
+.places > nav button:hover {
   background: var(--tint);
+}
+.places > nav [aria-current] {
+  background: var(--bg);
+  border-color: var(--line);
+}
+.places > nav [aria-current] .icon,
+.entry > .icon:first-child,
+.drop > .icon {
+  color: var(--accent);
+}
+.places > nav span {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.places > nav span > small {
+  font-weight: 400;
+}
+.place {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+}
+.drop {
+  display: grid;
+  gap: 12px;
+  place-content: center;
+  justify-items: center;
+  margin: 14px;
+  padding: 14px;
+  border: 1.5px dashed var(--control);
+  border-radius: 10px;
+  text-align: center;
+}
+.drop > b {
+  font-size: 16px;
+}
+.places.over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.places.over .place {
+  background: var(--tint);
+}
+.folder-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 12px 14px 10px;
+}
+.folder-view[aria-busy="true"] {
+  opacity: 0.55;
+}
+.folder-view > input {
+  flex: none;
+}
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.crumbs li + li::before {
+  margin-right: 8px;
+  color: var(--soft);
+  content: "›";
+}
+.entries {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -6px;
+  padding: 2px 6px !important; /* room for the ring of the keyboard focus */
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.entry {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 10px;
+  background: none;
+  border: 0;
+  border-radius: 7px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.entry:hover {
+  background: var(--panel);
+}
+.entry:focus-visible {
+  outline-offset: -2px;
+}
+.entry:has(:checked) {
+  background: var(--tint);
+}
+.entry > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.entry > small {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.entry > small:last-child {
+  min-width: 62px;
+  text-align: right;
+}
+.entry > .icon {
+  color: var(--soft);
+}
+.entry > .icon:first-child {
+  fill: var(--tint);
+}
+.nothing {
+  padding: 18px 10px;
+  color: var(--soft);
+}
+.file {
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: center;
+}
+.file > .icon {
+  grid-row: span 2;
+  color: var(--accent);
+}
+.file > small {
+  grid-column: 2;
 }
 .files {
   max-height: 280px;
@@ -813,6 +980,10 @@ summary::marker {
     padding-right: 42px;
   }
 }
+/* Without tables there is nothing to keep room for. */
+.tables:not(:has(li)) {
+  min-height: 0;
+}
 /* Room for three tables, and for four when there are more. */
 .tables:has(li:nth-child(3)) {
   min-height: 170px;
@@ -890,7 +1061,7 @@ summary::marker {
   box-shadow: 0 12px 36px rgb(4 20 26 / 28%);
 }
 #recent {
-  inset: auto auto 16px 250px;
+  inset: auto auto 16px calc(var(--menu) + 10px);
   padding: 14px;
 }
 .menu > a {
@@ -905,6 +1076,48 @@ summary::marker {
 }
 .menu > a[aria-current] {
   font-weight: 600;
+}
+
+/* The edge of a pane, to be dragged (`edge` in core.js). */
+.edge {
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  touch-action: none;
+}
+.edge::before {
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  content: "";
+}
+.edge:is(:hover, :focus-visible, :active)::before {
+  background: var(--accent);
+}
+.edge:focus-visible {
+  outline: none;
+}
+.menu-edge {
+  position: fixed;
+  inset: 0 auto 0 calc(var(--menu) - 5px);
+  z-index: 4;
+  width: 10px;
+}
+.menu-edge:not(:hover, :focus-visible, :active)::before {
+  height: 36px;
+  background: #4d7580; /* it can be seen that there is something to hold */
+}
+.panel-edge {
+  position: absolute;
+  inset: 0 auto 0 var(--settings);
+  width: 20px;
+}
+[data-sizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+[data-sizing] #main {
+  pointer-events: none; /* no chart answers to the pointer on the way */
 }
 
 /* ---- the row strip */
@@ -1082,11 +1295,55 @@ section,
 }
 .split {
   display: grid;
-  grid-template-columns: 300px 24px minmax(0, 1fr);
+  position: relative;
+  grid-template-columns: var(--settings) minmax(0, 1fr);
+  column-gap: 20px;
   align-items: start;
 }
-/* The line between the panel and the answer. It folds the panel, and is all that is left of it then. */
-.pane-line,
+/* The heading of the panel, with the button that folds it. Folded, a narrow strip with the same icon is left. */
+.pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: -8px -8px -8px 0;
+  color: var(--soft);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.pane-fold {
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--soft);
+}
+.pane-fold:hover {
+  color: var(--ink);
+}
+.pane-open {
+  position: sticky;
+  top: 16px;
+  display: none;
+  gap: 12px;
+  justify-items: center;
+  width: 44px;
+  padding: 12px 0 16px;
+  border-color: var(--line);
+  border-radius: 12px;
+}
+.pane-open > span {
+  writing-mode: vertical-rl;
+}
+.split.shut {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.split.shut > .pane-open {
+  display: grid;
+}
+.split.shut > :is(.panel, .edge) {
+  display: none;
+}
 .folder {
   display: grid;
   place-items: center;
@@ -1096,49 +1353,12 @@ section,
   border: 0;
   color: var(--soft);
 }
-.pane-line {
-  position: sticky;
-  top: 16px;
-  gap: 10px;
-  align-content: center;
-  width: 16px;
-  height: 56px;
-  margin-inline: 4px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-.pane-line:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.pane-line::before,
 .folder::before {
   width: 7px;
   height: 7px;
   border: solid currentcolor;
   border-width: 0 2px 2px 0;
   content: "";
-  rotate: 135deg;
-}
-.pane-line[aria-expanded="false"] {
-  width: 40px;
-  height: 160px;
-  margin: 0 16px 0 0;
-  border-radius: 12px;
-  color: var(--ink);
-}
-.pane-line[aria-expanded="false"]::before {
-  rotate: -45deg;
-}
-.pane-line > span {
-  writing-mode: vertical-rl;
-}
-.split:has(> .pane-line[aria-expanded="false"]) {
-  grid-template-columns: auto minmax(0, 1fr);
-}
-.split:has(> .pane-line[aria-expanded="false"]) > .panel {
-  display: none;
 }
 /* A part of a page folds to its heading. The button carries the state, so a part that is drawn again stays folded. */
 .folder {
@@ -1773,7 +1993,13 @@ dialog {
   color: var(--ink);
   box-shadow: 0 20px 60px rgb(4 20 26 / 35%);
 }
-/* The scrollbar ends before the round corners. */
+/* The scrollbar ends before the round corners. That needs the older way to style it. */
+dialog {
+  scrollbar-color: auto;
+}
+dialog * {
+  scrollbar-color: var(--control) transparent;
+}
 dialog::-webkit-scrollbar {
   width: 14px;
 }
@@ -2107,8 +2333,8 @@ dialog.large {
 
 /* The folded menu: icons only. Their words stay for screen readers and as a note at the pointer. */
 @media (width >= 1000px) {
-  [data-menu="folded"] body {
-    grid-template-columns: 64px minmax(0, 1fr);
+  [data-menu="folded"] {
+    --menu: 64px;
   }
   [data-menu="folded"] #top {
     padding: 20px 10px 14px;
@@ -2280,15 +2506,17 @@ dialog.large {
   }
   .rail,
   #fold-menu,
-  .pane-line {
+  .edge,
+  .pane-head,
+  .split.shut > .pane-open {
     display: none;
   }
   .split,
-  .split:has(> .pane-line[aria-expanded="false"]) {
+  .split.shut {
     grid-template-columns: minmax(0, 1fr);
     gap: 20px;
   }
-  .split:has(> .pane-line[aria-expanded="false"]) > .panel {
+  .split.shut > .panel {
     display: grid;
   }
   .step-row {
@@ -2299,6 +2527,19 @@ dialog.large {
   }
 }
 @media (width < 640px) {
+  .places {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    height: min(480px, 70vh);
+  }
+  .places > nav {
+    max-height: 130px;
+    border-width: 0 0 1px;
+  }
+  .places > nav li:has(> small),
+  .entry > small:not(:last-child) {
+    display: none;
+  }
   #top {
     position: static;
   }
@@ -2383,6 +2624,7 @@ dialog.large {
   }
   .mark i,
   .waits,
+  .edge::before,
   .blank > span > span {
     background: CanvasText;
     forced-color-adjust: none;

@@ -20,7 +20,12 @@ const PATHS = {
   jobs: "M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2",
   bin: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
   menu: "M4 5h16v14H4zM10 5v14M16 10l-2 2 2 2",
+  unfold: "M4 5h16v14H4zM10 5v14M14 10l2 2-2 2",
   table: "M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14",
+  sheet: "M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7M12.5 12v5",
+  stack: "M12 3l9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5",
+  upload: "M7 18a4.5 4.5 0 01-.6-9A6 6 0 0118 8.5a4.8 4.8 0 01-.5 9.5M12 20v-8M8.5 15L12 11.5l3.5 3.5",
+  next: "M9 6l6 6-6 6",
   disk: "M4 14h16v5H4zM6 5h12l2 9H4z",
 };
 
