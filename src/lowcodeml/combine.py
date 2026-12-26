@@ -37,9 +37,11 @@ MEASURES = {
     "different": "count(DISTINCT {})",
     "most_common": "mode({0} ORDER BY {0})",  # the first one when several are as common, so it is always the same
 }
+# "last" is not one number but several: the last rows before each row, side by side. See `in_time.py`.
+WAYS = [*MEASURES, "last"]
 _FITS = {
-    "number": list(MEASURES),
-    "yes/no": ["average", "different", "most_common"],
+    "number": WAYS,
+    "yes/no": ["average", "different", "most_common", "last"],
     "date": ["lowest", "highest", "different"],
     "text": ["most_common", "different"],
 }
@@ -50,6 +52,7 @@ EACH = 5  # with repeated rows, this many of each are shown, so that a sample ha
 ALIKE = 0.7  # tables of one kind share at least this part of their columns
 EXAMPLES = 5
 TOO_MANY = 100_000_000
+MOST_SIDE_BY_SIDE = 2000  # columns that the last rows may add
 # A number under such a name stands for a word, such as PTMEDNAM for a drug. NAM and TERM are usual in clinical tables.
 _CODE_NAME = re.compile(r"([Nn]ame|[Cc]ode|[Tt]ype|[Cc]ategory|NAME|NAM|CODE|TYPE|CATEGORY|TERM)$")
 _GOES_ON = ("total", "lowest", "highest")  # summaries that stay true one table further: a total of totals
@@ -93,6 +96,10 @@ def check(
     such as "8 hours", and `back_of` holds such limits for single columns. Days without a time count from the next day,
     or on the day itself with same_day. `age` adds a column that says how old the value is. With an empty `on`, tables
     are matched by time alone.
+
+    `last` puts that many of the last rows before each row side by side, as speed_back_1 for the last one, speed_back_2
+    for the one before it, and so on. It belongs to such a summary, for the columns that have "last" among their measures,
+    or for all numbers when `measures` is left out. Drawn networks read them in order.
 
     `fill` lists columns that both tables have. Their blanks get the value of the other table, instead of a second
     column. A value that is there is never changed.
@@ -339,11 +346,13 @@ def _link(
     for name in tables:
         store.table_entry(name)
     for column, asked in (measures or {}).items():
-        wrong = [m for m in asked if m not in MEASURES]
+        wrong = [m for m in asked if m not in WAYS]
         if wrong:
-            raise PipelineError(f"Unknown summary '{wrong[0]}' for {column}. Use: {', '.join(MEASURES)}.")
+            raise PipelineError(f"Unknown summary '{wrong[0]}' for {column}. Use: {', '.join(WAYS)}.")
     if on is not None and any(len(pair) != 2 for pair in on):
         raise PipelineError("Each match needs two columns: one of the first table and one of the other.")
+    if repeats is None and time.get("last") is not None:
+        repeats = "summary"
     if repeats is None and any(v for k, v in time.items() if k != "age"):
         repeats = "period" if time.get("until") else "latest"
     time = in_time.checked(repeats, time)
@@ -398,7 +407,9 @@ def summarised_together(recipe: dict, target: str | None, columns: list[str]) ->
         passes = any(x.get("to") in link["tables"] for x in links)
         names = {f"number_of_{behind[0]}"}
         for column, measures in (link.get("measures") or {}).items():
-            names |= {f"{m}_{column}" for m in measures}
+            names |= {f"{m}_{column}" for m in measures if m != "last"}
+            if "last" in measures:
+                names |= {f"{column}_back_{i}" for i in range(1, (link.get("last") or 0) + 1)}
             # `_called` keeps the name of a total that comes from a table further on.
             if passes and column.startswith(("number_of_", *(f"{m}_" for m in measures if m in _GOES_ON))):
                 names.add(column)
@@ -837,7 +848,7 @@ class _Table:
             if link.repeated:  # a repeated total would count twice
                 before = {c: "repeated" if how == "total" else how for c, how in before.items()}
             for name, column, how in link.added:
-                if how == "age":  # no figure that could be summed up
+                if how and how.split()[0] in ("age", "last"):  # no figure that could be summed up
                     how = None
                 elif column is None:
                     how = "total"  # the number of rows
@@ -851,6 +862,15 @@ class _Table:
         if self.links:
             return self.query()
         return "\n  UNION ALL BY NAME\n  ".join(f"SELECT * FROM {quoted(n)}" for n in self.names)
+
+    @staticmethod
+    def _in(link: _Link, i: int, count: str, first: str, joined: str) -> str:
+        """One new column of a summary of the time before each row."""
+        _, column, how = link.added[i]
+        if column is None:
+            return count
+        several = " " in (how or "")
+        return link.time.beside(column, how, first, joined) if several else f"{joined}.v{i}"
 
     def numbered(self) -> str:
         if self.links:
@@ -899,14 +919,20 @@ class _Table:
                     where.append(time.reached(first, joined))
                 continue
             elif link.time:
-                source = part("other", at, some or link.other.rows())
+                several = link.recipe["last"]  # then rows of the same moment need an order
+                rows = link.other.numbered() if several else link.other.rows()
+                if some:
+                    rows = (
+                        f"SELECT row_number() OVER () AS {_NR}, * FROM (\n  {some}\n  )" if several else some
+                    )
+                source = part("other", at, rows)
                 joined = part("before", at, link.time.before(first, source))
                 # Nothing in that time is a count of 0. Without a moment, nobody can say.
                 moment = f"{first}.{quoted(link.recipe['known_by'])}"
                 count = f"CASE WHEN {moment} IS NOT NULL THEN coalesce({joined}.v0, 0) END"
                 chosen += [
-                    f"{count if c is None else f'{joined}.v{i}'} AS {quoted(n)}"
-                    for i, (n, c, _) in enumerate(link.added)
+                    f"{self._in(link, i, count, first, joined)} AS {quoted(n)}"
+                    for i, (n, *_) in enumerate(link.added)
                 ]
                 how = "LEFT JOIN" if link.recipe["keep"] == "all" else "JOIN"
                 joins.append(f"{how} {joined} ON {first}.{_NR} = {joined}.nr")
@@ -1344,8 +1370,12 @@ class _Link:
         rows = f"{self.other.label}{f' with the same {same}' if same else ''}{f', {self.time.rule()}' if self.time else ''}"
         out = {}
         for name, column, how in self.added:
+            way, _, place = (how or "").partition(" ")
             what = "how old the value is" if how == "age" else "number of rows" if column is None else column
-            if how and how != "age" and column:
+            if place:
+                which = "the last row" if place == "1" else f"row {place} counted back"
+                what = f"{'how old it is' if way == 'age' else column} in {which}"
+            elif how and how != "age" and column:
                 what = f"{how.replace('_', ' ')} of {column}"
             out[name] = f"{what}, from {rows}"
         limits = self.recipe["back_of"] or {}
@@ -1554,7 +1584,13 @@ class _Link:
 
     def _valid_measures(self, asked: dict[str, list[str]] | None) -> dict[str, list[str]]:
         if asked is None:
-            return self._suggest_measures()
+            if not self.recipe["last"]:
+                return self._suggest_measures()
+            asked = {
+                c: ["last"]
+                for c, kind in self.right.items()
+                if "last" in _FITS[kind] and not self._says_which(c)
+            }
         out = {}
         for column, wanted in asked.items():
             if column not in self.right:
@@ -1567,16 +1603,41 @@ class _Link:
                 )
             if wanted:
                 out[column] = list(dict.fromkeys(wanted))
+        several = [c for c, wanted in out.items() if "last" in wanted]
+        if several and not self.time:
+            raise PipelineError(
+                "The last rows side by side need to know what came last. Say known_by and dated, the two columns with "
+                "the moments."
+            )
+        if self.time:
+            self.recipe["last"] = (self.recipe["last"] or in_time.LAST) if several else None
+        if several and (wide := (len(several) + 1) * self.recipe["last"]) > MOST_SIDE_BY_SIDE:
+            raise PipelineError(
+                f"This would add {wide:,} columns. Choose fewer rows side by side, or fewer columns.",
+                "too_large",
+            )
         return out
+
+    def _says_which(self, column: str) -> bool:
+        """Whether a column only names things or says what belongs together, so that it is nothing to measure."""
+        return _is_id(column) or column in ({b for _, b in self.recipe["on"]} | {self.recipe["dated"]})
 
     def wanted(self) -> list[tuple[str, str | None, str | None]]:
         """New columns: their name, the column they come from and the summary. No column means the row count."""
         if self.recipe["repeats"] == "summary":
-            return [(f"number_of_{self.other.ending}", None, None)] + [
-                (self._called(column, measure), column, measure)
-                for column, measures in self.recipe["measures"].items()
-                for measure in measures
-            ]
+            out = [(f"number_of_{self.other.ending}", None, None)]
+            places = range(1, (self.recipe["last"] or 0) + 1)
+            for column, measures in self.recipe["measures"].items():
+                for measure in measures:
+                    if measure == "last":  # 1 is the last one, so the names stay true however many there are
+                        out += [(f"{column}_back_{i}", column, f"last {i}") for i in places]
+                    else:
+                        out.append((self._called(column, measure), column, measure))
+            if self.recipe["age"]:
+                out += [
+                    (f"{self.time.age_name()}_back_{i}", self.recipe["dated"], f"age {i}") for i in places
+                ]
+            return out
         keys, chosen = {b for _, b in self.recipe["on"]}, self.recipe["columns"]
         keys |= self.time.not_added() if self.time else set()
         chosen = chosen if chosen is not None else [c for c in self.right if c not in keys]

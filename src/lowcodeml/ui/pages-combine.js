@@ -1,7 +1,7 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
 import { ApiError, button, checkbox, choice, empty, field, fold, form, goTo, h, input, jumps, notice, num, pct, plural, problem, s, section, select, split, steady, step, table, tell, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
-import { SUMMARIES as WORDS } from "./builder.js";
+import { SUMMARIES } from "./builder.js";
 import { diagram } from "./diagram.js";
 import { sqlFrom } from "./pages-sql.js";
 
@@ -9,7 +9,8 @@ import { sqlFrom } from "./pages-sql.js";
  * What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. `idea`: the last suggestion and the
  * share of rows that it matched on both sides. Neither is part of the recipe.
  */
-const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true };
+const WORDS = { ...SUMMARIES, last: "the last ones" };
+const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true, last: null };
 const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, auto: false, ...TIME };
 const LINK = { to: null, keep: "all", ...LATER };
 const WEAK = 0.5; // a chosen match is much weaker when it finds less than half of what the suggested one finds
@@ -320,7 +321,7 @@ export function combinePage(app) {
   /** One button per added table, with what it adds, so that none seems to be gone when the next one is ticked. */
   function drawTurns() {
     const many = (l, info) => {
-      if (l.repeats === "summary") return 1 + Object.values(l.measures ?? {}).reduce((n, m) => n + m.length, 0);
+      if (l.repeats === "summary") return 1 + Object.values(l.measures ?? {}).flat().reduce((n, m) => n + (m === "last" ? l.last : 1), 0) + (l.last && l.age ? l.last : 0);
       return (l.columns ?? Object.keys(info.options.right).filter((c) => !l.on.some(([, b]) => b === c))).length;
     };
     const lines = state.how === "columns" && state.links.length > 1 && found?.links ? state.links : [];
@@ -564,13 +565,18 @@ export function combinePage(app) {
     const { right, fits, other } = info.options, used = new Set([...now.on.map(([, b]) => b), now.dated, now.until]);
     const columns = Object.keys(right).filter((c) => !used.has(c));
     if (now.repeats === "summary") {
-      const measures = { ...now.measures }, all = Object.keys(WORDS);
+      const measures = { ...now.measures }, all = Object.keys(WORDS).filter((m) => m !== "last" || byTime(now)), side = () => Object.values(measures).some((m) => m.includes("last"));
       const toggle = (c, m, on) => {
         const now = all.filter((x) => (x === m ? on : measures[c]?.includes(x)));
         now.length ? (measures[c] = now) : delete measures[c];
-        relink({ measures: { ...measures } });
+        several.hidden = !side();
+        relink({ measures: { ...measures }, last: side() ? number() : null });
       };
-      adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column. The number of rows is always added.`)),
+      // As many as are typed, within what is possible.
+      const many = input(now.last ?? 20, { type: "number", min: 1, max: 100, onchange: () => relink({ last: number() }) }), number = () => (many.value = Math.min(100, Math.max(1, Math.round(Number(many.value)) || 20)), Number(many.value));
+      const several = h("div", { class: "row", hidden: !side() }, field("How many side by side", many, "The last one is number 1. Up to 100."), tick("Add how long ago each one was", checkbox(now.age, { onchange: (e) => relink({ age: e.target.checked }) })));
+      adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column. The number of rows is always added.${byTime(now) ? ' "The last ones" puts the last rows before each row side by side, so that a network can read them in order.' : ""}`)),
+        several,
         table([{ key: "column", label: "Column" }, ...all.map((m) => ({ key: m, label: WORDS[m], render: (r) => fits[r.column].includes(m) ? checkbox(measures[r.column]?.includes(m), { "aria-label": `${WORDS[m]} of ${r.column}`, onchange: (e) => toggle(r.column, m, e.target.checked) }) : h("i", { "aria-hidden": "true" }, "–") }))], columns.map((column) => ({ column })), { label: `How to summarize ${other}` })));
     } else {
       const filled = new Set(now.fill ?? []), same = (a, b) => a.toLowerCase() === b.toLowerCase(), isFilled = (c) => [...filled].some((f) => same(f, c));

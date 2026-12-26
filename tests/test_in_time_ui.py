@@ -90,3 +90,32 @@ def test_results_are_matched_in_time_by_choices_alone(page, workbench, line):  #
     expect(lead).to_contain_text("get a summary of the rows of log with the same sku in the")
     expect(page.get_by_label("How much time before")).to_have_value(re.compile("hours"))
     assert not [p for p in problems if "400" not in p]
+
+
+def test_the_last_rows_of_a_log_are_put_side_by_side(page, workbench, line):  # noqa: F811
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.get_by_role("link", name="line").first.click()
+    page.get_by_role("link", name="Combine tables").click()
+    page.get_by_label("Start from").select_option("lab")
+    page.get_by_role("checkbox", name=re.compile("^log")).check()
+    take(page, "Which rows count", "A summary of the time before")
+    page.get_by_role("checkbox", name="average of speed").uncheck()
+    page.get_by_role("checkbox", name="the last ones of speed").check()
+    many = page.get_by_label("How many side by side")
+    expect(many).to_have_value("20")
+    many.fill("5")
+    many.press("Enter")
+    expect(page.get_by_role("columnheader", name=re.compile("speed_back_5"))).to_be_visible()
+    expect(page.get_by_role("columnheader", name=re.compile("speed_back_6"))).to_have_count(0)
+    expect(page.get_by_role("columnheader", name=re.compile("hours_since_log_back_5"))).to_be_visible()
+    page.get_by_role("checkbox", name="Add how long ago each one was").uncheck()
+    expect(page.get_by_role("columnheader", name=re.compile("hours_since_log_back_5"))).to_have_count(0)
+    page.get_by_label("Table name").fill("wide")
+    page.get_by_role("button", name="Save as a new table").click()
+    expect(page.get_by_text("Saved wide with 6 rows.")).to_be_visible()
+    names = line.query("SELECT * FROM wide").columns
+    assert {f"speed_back_{i}" for i in range(1, 6)} <= set(names)
+    assert not problems

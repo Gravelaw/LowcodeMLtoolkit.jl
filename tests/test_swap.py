@@ -140,11 +140,23 @@ def orders(seed, rows=360):
     )  # fmt: skip
 
 
-def project(folder, kind, strategy, steps=None):
+def with_readings(rows, many=5):
+    """The same orders with the last readings of two sensors, 1 the latest. Some orders have only a few."""
+    rng = np.random.default_rng(3)
+    there = np.arange(many) < rng.integers(0, many + 1, len(rows))[:, None]
+    readings = {(name, k): rng.normal(size=len(rows)) for name in ("heat", "speed") for k in range(many)}
+    return rows.with_columns(
+        pl.Series(f"{name}_back_{k + 1}", np.where(there[:, k], values, np.nan)).fill_nan(None)
+        for (name, k), values in readings.items()
+    )
+
+
+def project(folder, kind, strategy, steps=None, network="simple"):
     task, target = TARGETS[kind]
     others = [t for _, t in TARGETS.values() if t != target]
-    orders(0).drop(others).write_csv(folder / "orders.csv")
-    fresh = orders(1, 80).drop(others)
+    more = with_readings if network == "over_time" else lambda rows: rows
+    more(orders(0).drop(others)).write_csv(folder / "orders.csv")
+    fresh = more(orders(1, 80).drop(others))
     fresh.write_csv(folder / "happened.csv")
     fresh.drop(target).write_csv(folder / "new.csv")
     shop = lc.create(folder / "shop", task=task)
@@ -157,7 +169,7 @@ def project(folder, kind, strategy, steps=None):
         shop.steps("orders", steps)
     shop.split("orders", None if strategy in ("random", "weight") else strategy, folds=3)
     if "custom_network" in SWAPS:
-        shop.save_network("own", networks.template("simple"))
+        shop.save_network("own", networks.template(network))
     if kind == "two":
         shop.add_metric("Cost 5:1", costs=COSTS)
     return shop
@@ -278,6 +290,16 @@ def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_pa
             )
         walked[model] = walk(shop, run, folder, model, options)
     assert all(walked[model] == walked[TREE] for model in swaps)
+
+
+def test_a_network_that_reads_a_log_keeps_every_step_working(torch, tmp_path):
+    walked = {}
+    for model in (TREE, "custom_network"):
+        folder = tmp_path / model
+        folder.mkdir()
+        shop = project(folder, "two", "random", network="over_time")
+        walked[model] = walk(shop, shop.train(model, params=params_of(model)), folder, model, {})
+    assert walked[TREE] == walked["custom_network"]
 
 
 @pytest.mark.parametrize("goal", GOALS)

@@ -19,8 +19,10 @@ if TYPE_CHECKING:
     from .combine import _Link
 
 ONE = ("latest", "nearest", "period")  # ways that give each row one row of the other table
-SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age")
+SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age", "last")
 ORIGINAL = dict.fromkeys(SETTINGS) | {"same_day": False, "age": True}
+LAST = 20  # readings side by side when nobody says how many
+MOST_LAST = 100
 NR = '"__nr"'  # no column of a table can start with two underscores
 # Compared pairs that a summary may need. A second log over a year and a lab value per hour, each with the 8 hours
 # before it, is 500 million.
@@ -69,6 +71,12 @@ def checked(repeats: str | None, given: dict) -> dict:
         raise PipelineError(f"repeats='{repeats}' has no {'delay' if out['delay'] else 'back'}.")
     if out["back_of"] and repeats not in (None, "latest", "nearest"):
         raise PipelineError("back_of belongs to repeats='latest' or 'nearest'.")
+    if out["last"] is not None:
+        if repeats != "summary":
+            raise PipelineError("last puts several rows side by side, so it belongs to repeats='summary'.")
+        number = out["last"]
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= MOST_LAST:
+            raise PipelineError(f"last is a whole number from 1 to {MOST_LAST}. Got: {number!r}.")
     spans = [("back", out["back"]), ("delay", out["delay"]), *(out["back_of"] or {}).items()]
     for name, span in spans:
         if isinstance(span, str) and not _SPAN.fullmatch(span):
@@ -113,6 +121,11 @@ def rough(seconds: float) -> str:
 def rounded(seconds: float) -> str:
     """The next usual length that is not shorter, such as 8 hours."""
     return rough(next((n for n in _ROUND if n >= seconds * 0.999), seconds))
+
+
+def _place(how: str | None) -> int:
+    """3 for the measures "last 3" and "age 3" of rows side by side, 0 for all others."""
+    return int((how or "").partition(" ")[2] or 0)
 
 
 class InTime:
@@ -356,9 +369,11 @@ class InTime:
             when.append(f"{now} {apart} {then} + {self._span(self.back)}")
         lines = [f"{first}.{NR} AS nr"]
         for i, (_, column, measure) in enumerate(link.added if added is None else added):
-            lines.append(
-                f"{'count(*)' if column is None else link.calculated(column, measure, 'o.')} AS v{i}"
-            )
+            if not _place(measure):
+                value = "count(*)" if column is None else link.calculated(column, measure, "o.")
+                lines.append(f"{value} AS v{i}")
+        if added is None and self.recipe["last"]:
+            lines.append(self._latest())
         return (
             "SELECT\n    " + ",\n    ".join(lines) + f"\n  FROM {first}\n  JOIN (SELECT *{shifts} FROM {source}) o\n    ON "
             + "\n    AND ".join(when) + f"\n  GROUP BY {first}.{NR}"
@@ -488,6 +503,25 @@ class InTime:
         ).fetchall()[0][0]
 
     # -- in words
+
+    def _latest(self) -> str:
+        """The latest rows before each row, the last one first. A blank keeps its place, so that every new column shows
+        the same row at the same place."""
+        dated, columns = quoted(self.recipe["dated"]), {c for _, c, how in self.link.added if _place(how)}
+        kept = ", ".join(f"{quoted(c)} := o.{quoted(c)}" for c in sorted(columns | {self.recipe["dated"]}))
+        order = f"struct_pack(at := {self._moment(f'o.{dated}')}, nr := o.{NR})"
+        return f"arg_max(struct_pack({kept}), {order}, {self.recipe['last']}) AS latest"
+
+    def beside(self, column: str, how: str, first: str, joined: str) -> str:
+        """One of the latest rows: what it holds in a column, or how long before the row it was."""
+        value = f"{joined}.latest[{_place(how)}].{quoted(column)}"
+        if not how.startswith("age"):
+            return value
+        now, then = self._now(first), self._then(value)
+        if not self.dates:
+            return f"{now} - {then}"
+        unit, parts = ("day", "") if self.by_day else ("millisecond", " / 3600000.0")
+        return f"date_diff('{unit}', {then}, {now}){parts}"
 
     def rule(self) -> str:
         """Which row of the other table counts, for somebody who has to prepare new rows in the same way."""

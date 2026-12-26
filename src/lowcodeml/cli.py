@@ -264,6 +264,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="how old the values of this column may be",
     )
     p.add_argument("--delay", metavar="LENGTH", help="how long after its moment a value was known")
+    p.add_argument(
+        "--last",
+        type=int,
+        metavar="N",
+        help="put the last N rows before each row side by side, as speed_back_1",
+    )
     p.add_argument("--same-day", action="store_true", help="days without a time count on the day itself")
     p.add_argument(
         "--fill", action="append", metavar="COLUMN", help="fill the blanks of a column that both tables have"
@@ -936,7 +942,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "fill": args.fill,
             }
             time = {k: _span(getattr(args, k)) for k in ("back", "delay")}
-            time |= {k: getattr(args, k) for k in ("known_by", "dated", "until")} | {
+            time |= {k: getattr(args, k) for k in ("known_by", "dated", "until", "last")} | {
                 "same_day": args.same_day
             }
             time["back_of"] = {c: _span(v) for c, v in args.back_of} or None
@@ -945,7 +951,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             if args.time_only:
                 recipe["on"] = []
                 recipe["repeats"] = recipe["repeats"] or "latest"
-            asked = {k: v for k, v in time.items() if v}
+            asked = {k: v for k, v in time.items() if v or (k == "last" and v is not None)}
             if args.like:
                 others = [v for k, v in recipe.items() if k not in ("base", "tables", "keep")]
                 if any(others) or asked or args.matching or args.time_only:
@@ -971,6 +977,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             or args.back_of
             or args.delay
             or args.same_day
+            or args.last is not None
             or args.like
             or args.fill
         ):

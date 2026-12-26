@@ -441,6 +441,20 @@ def _attention() -> dict:
     return _own(graph, "Attention block", 2)
 
 
+def _over_time() -> dict:
+    """The readings in order, beside everything else."""
+    graph = _chain(
+        _node("readings_1", "readings"),
+        _node("recurrent_1", "recurrent", units=64),
+        _node("join_1", "join", how="beside"),
+        _node("dense_2", "dense", units=64),
+        _node("output", "output"),
+    )
+    graph["nodes"] += [_node("input_1", "input"), _node("dense_1", "dense", units=64)]
+    graph["edges"] += [["input_1", "dense_1"], ["dense_1", "join_1"]]
+    return graph
+
+
 TEMPLATES: dict[str, dict] = {
     "simple": {
         "label": "Simple",
@@ -478,6 +492,13 @@ TEMPLATES: dict[str, dict] = {
         "Known as a transformer.",
         "make": _attention,
     },
+    "over_time": {
+        "label": "Readings over time",
+        "about": "Memory reads the last readings of a log in order, beside the other columns. Combine tables puts them there, "
+        'with "The last ones". Known as a GRU.',
+        "make": _over_time,
+        "needs": "readings",
+    },
 }
 
 
@@ -509,7 +530,7 @@ def settings_in_words() -> dict[str, dict[str, str]]:
             can = ", ".join(rule["choices"])
         else:
             can = f"{rule['low']:g} to {rule['high']:g}"
-        only = " and ".join(f"{k} {' or '.join(v)}" for k, v in rule.get("when", {}).items())
+        only = " and ".join(f"{k} {' or '.join(map(str, v))}" for k, v in rule.get("when", {}).items())
         usual = rule["standard"] if isinstance(rule["standard"], str) else f"{rule['standard']:g}"
         return f"{can}; usually {usual}" + (f"; only with {only}" if only else "")
 
@@ -729,7 +750,7 @@ def look(
     log_target = bool(log_target) and store.manifest()["task"] == "regression"
     key = json.dumps(settings, sort_keys=True)
     found = _look(str(store.path.resolve()), split["id"], tuple(names), key, log_target)
-    return {**found, "advice": _prep_advice(found, settings, log_target)}
+    return {**found, "prep": settings, "advice": _prep_advice(found, settings, log_target)}
 
 
 def _prep_advice(found: dict, prep: dict, log_target: bool) -> list[dict]:
@@ -806,11 +827,23 @@ def check_network(
     table = look(store, features, prep, log_target)
     said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"], store.manifest()["task"])
     said["problems"] += [p for p in table["advice"] if not p.get("log_target")]
+    if any(s["kind"] == "readings" for s in said["steps"]) and not table["prep"]["missing_flag"]:
+        said["problems"].append(
+            {
+                "node": None,
+                "level": "warn",
+                "text": "The preparation does not mark blanks, so a series with fewer readings looks as if it had usual "
+                "ones in their place.",
+                "fix": {"do": "prep", "prep": {"missing_flag": True}, "words": "Mark blanks"},
+            }
+        )
     lonely = {i["name"] for i in table["inputs"]}
     for step in said["steps"]:
+        seen = step.get("reads", {})
         for at in [
-            *step.get("reads", {}).get("numbers", []),
-            *(o["at"] for o in step.get("reads", {}).get("labels", [])),
+            *seen.get("numbers", []),
+            *(o["at"] for o in seen.get("labels", [])),
+            *(at for part in ("lines", "blanks") for line in seen.get(part, []) for at in line),
         ]:
             lonely -= {i["name"] for i in table["inputs"] if i["at"] == at}
     if said["ready"] and lonely:
@@ -1010,6 +1043,13 @@ def _more_code(me: str, step: dict) -> list[str]:
     s, out = step["settings"], []
     if s.get("members", 1) == 1 and (way := _STARTS.get(s.get("start", "auto"))):
         names = ["in_proj_weight", "out_proj.weight"] if step["kind"] == "attention" else ["weight"]
+        if step["kind"] == "recurrent":
+            both = 2 if s["direction"] == "both" else 1
+            names = [
+                f"ways[{i // both}][{i % both}].weight_{part}_l0"
+                for i in range(s["layers"] * both)
+                for part in ("ih", "hh")
+            ]
         out += [way.format(f"self.{me}.{name}") for name in names]
     usual = {k: rule["standard"] for k, rule in pn.BLOCKS[step["kind"]]["settings"].items()}
     told = [
@@ -1041,6 +1081,52 @@ def ranges(x, edges):
     full = (x[:, :, None] - low) / torch.where(real, wide, 1.0) * real
     full = torch.cat([full[:, :, :1], full[:, :, 1:].clamp(min=0)], dim=2)
     return torch.where(last, full, full.clamp(max=1))
+
+
+'''
+
+
+_READINGS_CODE = '''def moments(x, places, blanks, told):
+    """Readings as (rows, moments, series), the oldest first, and which moments hold any. A column of zeros and one of
+    ones behind x stand for what no column holds. A blank is 0, and the series in `told` say when they are blank."""
+    x = torch.cat([x, x.new_zeros(len(x), 1), x.new_ones(len(x), 1)], dim=1)
+    blank = x[:, torch.tensor(blanks)]
+    return torch.cat([x[:, torch.tensor(places)] * (1 - blank), blank[:, :, told]], dim=2), blank.amin(dim=2) < 0.5
+
+
+'''
+_MEMORY_CODE = '''class Memory(nn.Module):
+    """A GRU or LSTM that skips moments without any reading."""
+
+    def __init__(self, kind, size, units, layers=1, both=False, dropout=0.0, every=False):
+        super().__init__()
+        self.every, self.dropout = every, nn.Dropout(dropout)
+        sizes = [size] + [units * (1 + both)] * (layers - 1)
+        self.ways = nn.ModuleList(nn.ModuleList(kind(n, units, batch_first=True) for _ in range(1 + both)) for n in sizes)
+
+    def forward(self, x, there):
+        rows, moments, _ = x.shape
+        count, place = there.sum(1), torch.arange(moments, device=x.device).expand(rows, moments)
+        order = torch.where(there, place, place + moments).argsort(dim=1)  # the empty moments go to the end
+        turned = torch.where(place < count[:, None], count[:, None] - 1 - place, place)
+        pick = lambda values, at: values.gather(1, at[:, :, None].expand(-1, -1, values.shape[2]))
+        x = pick(x, order)
+        for i, ways in enumerate(self.ways):
+            x = self.dropout(x) if i else x
+            said = [way(pick(x, turned) if j else x)[0] for j, way in enumerate(ways)]
+            last = torch.cat([s[torch.arange(rows, device=x.device), (count - 1).clamp(min=0)] for s in said], dim=1)
+            x = torch.cat([pick(s, turned) if j else s for j, s in enumerate(said)], dim=2)
+            x = x * (place < count[:, None])[:, :, None]
+        if not self.every:
+            return last * (count > 0)[:, None]
+        return torch.zeros_like(x).scatter(1, order[:, :, None].expand(-1, -1, x.shape[2]), x)
+
+
+'''
+_WAVES_CODE = '''def order(moments, size):
+    """A pattern for each place, counted back from the last one."""
+    turns = torch.arange(moments).flip(0)[:, None] / 10_000 ** (torch.arange(0, size, 2) / size)
+    return torch.stack([turns.sin(), turns.cos()], dim=2).flatten(1)[:, :size]
 
 
 '''
@@ -1114,8 +1200,28 @@ def _loss_code(answer: dict, task: str) -> list[str]:
     return [*lines, f"    return {_LOSS_CODE[loss].format(**kept, p=core.TWEEDIE_POWER, entropy=entropy)}"]
 
 
+def _pool_code(me: str, come: str, how: str, there: str | None) -> list[str]:
+    """Several lines as one row of numbers. Lines that hold nothing do not count."""
+    if not there:
+        way = {"average": ".mean(dim=1)", "largest": ".amax(dim=1)", "last": "[:, -1]", "all": ".flatten(1)"}
+        return [f"{me} = {come}{way[how]}"]
+    held, some = f"{there}[:, :, None]", f"{there}.any(dim=1, keepdim=True)"
+    if how == "last":
+        at = f"{there}.shape[1] - 1 - {there}.flip(1).long().argmax(dim=1)"
+        return [f"{me} = {come}[torch.arange(len(x)), {at}] * {some}"]
+    return [
+        f"{me} = "
+        + {
+            "average": f"({come} * {held}).sum(dim=1) / {there}.sum(dim=1, keepdim=True).clamp(min=1)",
+            "largest": f"torch.where({held}, {come}, {pn.FAR}).amax(dim=1) * {some}",
+            "all": f"({come} * {held}).flatten(1)",
+        }[how]
+    ]
+
+
 def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
     names: dict[str, str] = {}
+    there: dict[str, str] = {}  # what says which lines of a step hold something
     for step in steps:
         plain = "".join(c if c.isalnum() else "_" for c in step["id"])
         while plain in names.values() or not plain[0].isalpha():
@@ -1133,11 +1239,29 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
         own = step["weights"].get("apart")
         if own:
             first = ", 1" if len(own) == 3 else ""  # a line begins with one factor for all its numbers
-            begin = "torch.randn({}).sign()" if kind == "input" else "torch.randn({})"
+            begin = "torch.randn({}).sign()" if kind in ("input", "readings") else "torch.randn({})"
             shape = f"{own[0]}, {own[1]}{first}"
-            begin = begin.format(shape) + (f".repeat(1, 1, {own[2]})" if first else "")
+            repeat = f".repeat(1, 1, {own[2]})" if first else ""
+            if kind == "readings":  # a series begins with one factor for all its moments
+                shape, repeat = f"{own[0]}, 1, {own[2]}", f".repeat(1, {own[1]}, 1)"
+            begin = begin.format(shape) + repeat
             make.append(f"self.{me}_apart = nn.Parameter({begin})")
         come, size = got[0] if got else "x", step["in"][0][-1] if step["in"] else 0
+        known = [there.get(f) for f in step["from"]]
+        full = " | ".join(dict.fromkeys(known)) if known and all(known) else None
+        if full and len(step["out"]) == 2:
+            there[step["id"]] = f"({full})" if "|" in full else full
+        if kind == "readings":
+            spots = [at.tolist() for at in pn._spots(step["reads"], len(inputs))]
+            make.append(f"# The oldest moment first. Series: {', '.join(step['reads']['series'])}")
+            make.append(f"self.{me}_places, self.{me}_blanks = {spots[0]}, {spots[1]}")
+            run.append(
+                f"{me}, {me}_there = moments(x, self.{me}_places, self.{me}_blanks, {pn._told(step['reads'])})"
+            )
+            there[step["id"]] = f"{me}_there"
+            if own:
+                run.append(f"{me} = apart({me}, self.{me}_apart)")
+            continue
         if kind in ("input", "embedding", "tokens"):
             numbers, labels = step["reads"]["numbers"], step["reads"]["labels"]
             parts = [f"x[:, {numbers}]"] if numbers else []
@@ -1240,17 +1364,48 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
                 asked.append("affine=False" if s["over"] == "batch" else "elementwise_affine=False")
             make.append(f"self.{me} = {'' if what == 'BatchLines' else 'nn.'}{what}({', '.join(asked)})")
             run.append(f"{me} = self.{me}({come})")
+        elif kind == "recurrent":
+            asked = [f"nn.{s['memory'].upper()}", str(size), str(s["units"])]
+            asked += [f"layers={s['layers']}"] if s["layers"] > 1 else []
+            asked += ["both=True"] if s["direction"] == "both" else []
+            asked += [f"dropout={s['dropout']}"] if s["dropout"] and s["layers"] > 1 else []
+            asked += ["every=True"] if s["gives"] == "every" else []
+            make.append(f"self.{me} = Memory({', '.join(asked)})")
+            all_there = f"torch.ones({come}.shape[:2], dtype=torch.bool, device=x.device)"
+            run.append(f"{me} = self.{me}({come}, {full or all_there})")
+        elif kind == "window":
+            back = (s["window"] - 1) * s["gaps"]
+            before = back if s["sees"] == "earlier" else (s["window"] - 1) // 2 * s["gaps"]
+            asked = [str(size), str(s["units"]), str(s["window"])]
+            asked += ([f"dilation={s['gaps']}"] if s["gaps"] > 1 else []) + (
+                [] if s["bias"] == "yes" else ["bias=False"]
+            )
+            make.append(f"self.{me} = nn.Conv1d({', '.join(asked)})")
+            if bend := _bend_code(s, "activation"):
+                make.append(f"self.{me}_bend = {bend}")
+            held = f"({come} * {full}[:, :, None])" if full else come
+            run.append(f"{me} = nn.functional.pad({held}.transpose(1, 2), ({before}, {back - before}))")
+            run.append(f"{me} = self.{me}({me}).transpose(1, 2)")
+            if bend:
+                run.append(f"{me} = self.{me}_bend({me})")
         elif kind == "attention":
+            if s["order"] == "learned":
+                make.append(f"self.{me}_order = nn.Parameter(torch.zeros({step['in'][0][0]}, {size}))")
+                run.append(f"{me} = {come} + self.{me}_order")
+                come = me
+            elif s["order"] == "waves":
+                run.append(f"{me} = {come} + order({step['in'][0][0]}, {size}).to({come})")
+                come = me
             asked = [str(size), str(s["heads"])] + ([f"dropout={s['dropout']}"] if s["dropout"] else [])
             asked += ([] if s["bias"] == "yes" else ["bias=False"]) + ["batch_first=True"]
             make.append(f"self.{me} = nn.MultiheadAttention({', '.join(asked)})")
-            run.append(f"{me} = self.{me}({come}, {come}, {come}, need_weights=False)[0]")
+            hide = f", key_padding_mask=(~{full}) * {pn.FAR}" if full else ""
+            run.append(f"{me} = self.{me}({come}, {come}, {come}, need_weights=False{hide})[0]")
         elif kind == "join":
             sign = {"add": " + ", "multiply": " * "}.get(s["how"])
             run.append(f"{me} = " + (sign.join(got) if sign else f"torch.cat([{', '.join(got)}], dim=-1)"))
         elif kind == "pool":
-            way = {"average": ".mean(dim=1)", "largest": ".amax(dim=1)", "all": ".flatten(1)"}[s["how"]]
-            run.append(f"{me} = {come}{way}")
+            run += _pool_code(me, come, s["how"], full)
         if step["in"]:
             make += _more_code(me, step)
     columns = [
@@ -1271,6 +1426,13 @@ def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
     )
     if any(s["settings"].get("numbers") == "ranges" and s["reads"]["numbers"] for s in steps):
         helper += _RANGES_CODE.splitlines()
+    kinds = {s["kind"] for s in steps}
+    for text, used in (
+        (_READINGS_CODE, "readings" in kinds),
+        (_MEMORY_CODE, "recurrent" in kinds),
+        (_WAVES_CODE, any(s["settings"].get("order") == "waves" for s in steps)),
+    ):
+        helper += text.splitlines() if used else []
     if members > 1:
         helper += _APART_CODE.splitlines()[1:]
     return "\n".join(

@@ -2151,6 +2151,9 @@ def _curves(
     }
 
 
+READINGS_ASKED = 120_000_000  # one to four minutes on a small processor
+
+
 def explain(
     df: pl.DataFrame,
     fitted: dict,
@@ -2167,6 +2170,9 @@ def explain(
     _, valid = core.fold_masks(df[FOLD].to_numpy(), spec["split"])[-1]
     rng = np.random.default_rng(spec["seed"])
     chosen = np.flatnonzero(valid)
+    if model["kind"] == "graph" and (lines := portable_network.lines_read(model["steps"])):
+        # Each column is one more pass over all readings of each row, so many columns are measured on fewer rows.
+        rows = min(rows, max(500, READINGS_ASKED // (lines * len(spec["features"]) * repeats)))
     if len(chosen) > rows:
         chosen = np.sort(rng.choice(chosen, rows, replace=False))
     sample, truth = df[chosen], actual[chosen]

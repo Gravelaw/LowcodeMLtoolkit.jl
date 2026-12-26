@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 
+import polars as pl
 import pytest
 from playwright.sync_api import expect
 from test_ui import page, take, workbench  # noqa: F401  (the fixtures of the other walk)
@@ -449,3 +450,44 @@ def test_the_pane_works_at_twice_the_size(builder, page):  # noqa: F811
         box = one.bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= 640 and 0 <= box["y"] <= 400
     assert page.evaluate("document.documentElement.scrollWidth") <= 640
+
+
+def test_readings_over_time_are_set_in_words(page, workbench, tmp_path):  # noqa: F811
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rows = [
+        {
+            "left": "yes" if i % 3 else "no",
+            "age": i % 7,
+            **{f"heat_back_{k}": (i * k) % 11 for k in range(1, 7)},
+        }
+        for i in range(90)
+    ]
+    pl.DataFrame(rows).write_csv(tmp_path / "wide.csv")
+    p = lc.create(tmp_path / "projects" / "demo", task="classification")
+    p.add(tmp_path / "wide.csv")
+    p.roles("wide", left="target")
+    p.split("wide", folds=3)
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="Build a neural network").click()
+    page.get_by_role("link", name="Readings over time").click()
+    readings, memory = block(page, "Readings over time 1"), block(page, "Memory 1")
+    expect(readings).to_contain_text("the oldest first")
+    expect(memory).to_contain_text("GRU, 64 units")
+    expect(page.locator(".net-canvas")).to_contain_text("6 lines of 1")
+    readings.click()
+    expect(page.get_by_label("The latest reading is")).to_have_value("first")
+    page.get_by_role("spinbutton", name="Longest series").fill("4")
+    page.get_by_role("spinbutton", name="Longest series").press("Enter")
+    expect(page.locator(".net-canvas")).to_contain_text("4 lines of 1")
+    memory.click()
+    expect(page.get_by_label("Share of looks to ignore")).to_be_hidden()  # only between several layers
+    page.get_by_role("combobox", name="Kind of memory").select_option(label="LSTM")
+    page.get_by_role("combobox", name="Reads", exact=True).select_option(label="Both ways")
+    page.get_by_role("combobox", name="Gives on").select_option(label="What it knows at every line")
+    expect(memory).to_contain_text("LSTM, 64 units")
+    expect(page.get_by_text("Changed. Usual: GRU, the usual one")).to_be_visible()
+    assert not problems

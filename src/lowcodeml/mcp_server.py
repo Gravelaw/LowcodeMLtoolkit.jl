@@ -410,6 +410,14 @@ class InTime(BaseModel):
         str | float | None, Field(description="How long after `dated` a value was known. Ask the user")
     ] = None
     age: Annotated[bool, Field(description="Add a column that says how old the value is")] = True
+    last: Annotated[
+        int | None,
+        Field(
+            description="With summary, known_by and dated: put this many of the last rows before each row side by side, as "
+            "speed_back_1 (the last), speed_back_2 and so on, for the columns with the measure last. For drawn networks "
+            "that read in order"
+        ),
+    ] = None
 
 
 class Link(InTime):
@@ -473,7 +481,7 @@ class Recipe(InTime):
     ] = None
     measures: Annotated[
         dict[str, list[str]] | None,
-        Field(description=f"With summary, column to a list of: {', '.join(combine.MEASURES)}"),
+        Field(description=f"With summary, column to a list of: {', '.join(combine.WAYS)}"),
     ] = None
     columns: Annotated[list[str] | None, Field(description="With each: columns to add; all if left out")] = (
         None

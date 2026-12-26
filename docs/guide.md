@@ -637,6 +637,16 @@ The score that compares runs is another choice. You make it with "Choose by" on 
 
 **Let several networks answer together.** "Members" in the block "Answer" trains several small networks in one drawing, and the answer is their average, which is usually steadier than a single one. The members share almost all weights: each has only its own factors behind the first block and its own last step, so 8 members are hardly larger than one network. They do take longer, up to 8 times for 8. On six real tables, 8 members had a lower error than one network on every one: between 8% and 14% lower on four (cancer, planets, video views, card fraud), and hardly lower on two (diabetes, chess). A boosted tree was still better on planets and video views, and far quicker. 8 is a good start on a processor and 32 on a graphics card. In Python that is `params={"output.members": 8}`. The PyTorch code has a function `together` that takes the average.
 
+**Read the last readings of a log in order.** An average hides whether something climbed, or what came before what. A network can read the readings one after the other:
+
+1. On "Combine tables", choose "A summary of the time before" and tick "the last ones" for the columns of the log. Up to 100 readings then stand side by side, such as `speed_back_1` for the latest, with how long ago each one was. None is from after the time of the row. See "The last rows side by side".
+2. Begin with the ready-made network "Readings over time". Its block "Readings" finds these columns by their names and puts them in order. You can also choose them, and how many to read.
+3. "Memory" goes through them from the oldest to the latest and keeps what matters, as a GRU or an LSTM. "Sliding window" looks at a few neighbours at a time and is quicker. "Attention" compares every reading with every other one, and knows their order when you set "Order of the lines" to waves or learned.
+
+A row with few readings, or none, is no problem: what is not there is skipped. All other steps stay as they are, because the readings are ordinary columns, and a boosted tree can use them too.
+
+Train that tree first, and give it averages as well. On made-up machines with 20 readings of two sensors, a tree was nearly as good as a network when the level or a trend decided (ROC AUC 0.82 and 0.79 against 0.84 and 0.81). When it mattered which sensor jumped first, Memory reached 0.96 and the tree 0.89, and averages alone told nothing. More readings take longer: 100 of two sensors for 1,500 rows took about a minute, and the tree 10 seconds. With many readings, what the model relies on is measured on fewer rows, and the run says on how many.
+
 **Put a network in the place of another model.** Choose the network under "Model" and leave the rest: the inputs, the preparation, the logarithm of the target, the split, the score, the threshold and what the model aims for stay. So do all steps after the training, from comparing and explaining to versions, scoring and live use. Two things differ. A tree can read blanks and a network cannot, so with "Leave missing" it gets the middle value and a column that marks the blanks. And a network of your own cannot be part of a stack or predict survival or future periods.
 
 **Make a block of your own.** Choose several blocks with Shift, then "Make one block…". It takes their place, can be repeated up to 20 times, and stands in the list of blocks in every project on this computer. A network holds a copy, so a later change to the block changes no network until you say so there.
@@ -674,7 +684,7 @@ print(p.network_code("churn"))  # the same network as PyTorch code
 
 A network is plain JSON with `nodes` and `edges`, in the folder `networks` of the project. On the command line, `ithax-ml network start careful churn` begins, `show` and `save` let you change it in an editor, and `check` looks at it. Then: `ithax-ml train custom_network --param network=churn`. An AI assistant can draw, check and train networks as well.
 
-Networks read tables and predict a number or a class. Images, texts and forecasts are not possible yet. A network cannot be part of a stack.
+Networks read tables and predict a number or a class. They can also read the last readings of a log, see above. Images, texts and forecasts are not possible yet. A network cannot be part of a stack.
 
 ## Scores: which one to choose, and your own
 
@@ -1004,10 +1014,13 @@ The app suggests one of the first two if both tables have dates and several rows
 p.combine("log", "lab", repeats="latest", back="8 hours", save="log_with_lab")
 p.combine("log", "lab", dated="sampled_at", delay="2 hours", back_of={"ph": "1 hour"})
 p.combine("lab", "log", repeats="summary", known_by="sampled_at", back="1 hour")
+p.combine("lab", "log", known_by="sampled_at", last=20)
 p.combine("log", "weather", on=[], repeats="latest")
 ```
 
 On the command line: `ithax-ml combine log lab --in-time latest --back "8 hours"`. The other choices are `nearest`, `period --until ended_at` and `before`, and `--time-only` leaves the ID out.
+
+**The last rows side by side.** An average hides the order: a temperature that climbs and one that falls can have the same one. Under "A summary of the time before", tick "The last ones" for a column and say how many. Each row then gets `speed_back_1` for the last one before it, `speed_back_2` for the one before that, and so on, up to 100, with columns that say how long ago each one was. A row with fewer of them gets blanks. Rows from later never count. Every model can use these columns, and a drawn network can read them in order with the block "Readings over time". In Python: `last=20`, on the command line `--in-time before --last 20`.
 
 **Fill blanks from the other table.** If both tables have the column, tick it under "Fill their blanks, and add no second column". Only blanks get a value, from the same ID. A value that is there is never changed, and the page says how many differ. In Python: `fill=["sex", "birth_year"]`. If the value is in another row of the same table, fill it there with the cleaning step "Fill blanks from other rows". An average over all patients or products is a guess about somebody else, so use it last.
 

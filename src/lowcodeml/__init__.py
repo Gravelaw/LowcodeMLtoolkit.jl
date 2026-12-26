@@ -79,7 +79,8 @@ class Project:
 
         In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
         back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
-        summarizes only the time before each row. on=[] matches by time alone.
+        summarizes only the time before each row, and last=20 puts the last 20 rows before it side by side. on=[] matches
+        by time alone.
 
         `like` takes all settings from a saved combination, for new tables of the same kind: base and tables stand
         for those that it was made from, in the same order. Without `save`, sample chooses the rows of the preview:

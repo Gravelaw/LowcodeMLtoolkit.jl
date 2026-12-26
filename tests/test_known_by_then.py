@@ -470,3 +470,81 @@ def test_one_result_per_product_is_not_given_to_the_time_before_it(tmp_path):
     assert text in " ".join(found["warnings"])
     p.roles("t", y="target", sku="group")
     assert text in " ".join(p.split("t", folds=2)["warnings"])
+
+
+@pytest.mark.parametrize(
+    "options", [{}, {"delay": "2 hours", "back": "3 days"}, {"by": "day"}, {"by": "tick"}]
+)
+def test_the_last_rows_stand_side_by_side(tmp_path, options):
+    """Against a slow version in Python: nothing that came later, the last one first, and blanks at their place."""
+    rng, by = random.Random(5), options.get("by", "time")
+    options = {k: v for k, v in options.items() if k != "by"}
+    orders = {
+        "id": [rng.randrange(6) for _ in range(60)],
+        "time": [at(rng.randrange(400) / 4) for _ in range(60)],
+    }
+    log = {
+        "id": [rng.randrange(1, 7) for _ in range(300)],
+        "read_at": [at(rng.randrange(400) / 4) for _ in range(300)],
+        "speed": [rng.random() if rng.random() > 0.2 else None for _ in range(300)],
+        "open": [rng.random() > 0.5 for _ in range(300)],
+        "note": ["x"] * 300,
+    }
+    hour = lambda t: int((t - START).total_seconds() // 3600)  # noqa: E731
+    orders |= {"day": [t.date() for t in orders["time"]], "tick": [hour(t) for t in orders["time"]]}
+    log |= {"day": [t.date() for t in log["read_at"]], "tick": [hour(t) for t in log["read_at"]]}
+    p = project(tmp_path, orders=orders, log=log)
+    dated = {"time": "read_at"}.get(by, by)
+    settings = {
+        "on": "id",
+        "known_by": by,
+        "dated": dated,
+        "last": 4,
+        "measures": {"speed": ["last", "average"], "open": ["last"]},
+    }
+    made = p.combine("orders", "log", save="t", **settings, **options)["options"]
+    kept = made["combine"]
+    assert made["rules"]["speed_back_2"].startswith(
+        "speed in row 2 counted back, from log with the same id, by "
+    )
+    assert (kept["repeats"], kept["last"]) == ("summary", 4)
+    unit, expected = dt.timedelta(hours=1), []
+    delay, back = (2 * unit, 72 * unit) if options else (0 * unit, None)
+    for i in range(60):
+        now, found = orders[by][i], []
+        for j in range(300):
+            then = log[dated][j]
+            if by == "time":
+                fits = then + delay <= now and (back is None or now - then < back)
+            else:  # a day counts from the next one
+                fits = then < now if by == "day" else then <= now
+            if log["id"][j] == orders["id"][i] and fits:
+                old = (
+                    (now - then) / unit if by == "time" else (now - then).days if by == "day" else now - then
+                )
+                found.append((then, j, log["speed"][j], log["open"][j], old))
+        last = sorted(found, reverse=True)[:4]
+        last += [(None,) * 5] * (4 - len(last))
+        expected.append((len(found), *(x for k in (2, 3, 4) for x in (row[k] for row in last))))
+    said = p.query("SELECT * FROM t")
+    age = {"time": "hours_since_log", "day": "days_since_log", "tick": "tick_since_log"}[by]
+    names = [f"{c}_back_{k}" for c in ("speed", "open", age) for k in range(1, 5)]
+    assert [n for n in said.columns if "_back_" in n] == names
+    assert said.select("number_of_log", *names).rows() == expected
+    assert any(row[4] is None for row in expected) and any(row[4] is not None for row in expected)
+
+
+def test_the_last_rows_need_to_know_what_came_last(line):
+    found = line.combine("lab", "log", known_by="sampled_at", last=2)
+    assert found["recipe"]["measures"] == {"speed": ["last"], "speed2": ["last"]}
+    assert found["recipe"]["repeats"] == "summary"
+    for options, words in (
+        ({"last": 0, "known_by": "sampled_at"}, "whole number from 1 to 100"),
+        ({"last": 101, "known_by": "sampled_at"}, "whole number from 1 to 100"),
+        ({"last": 3, "repeats": "latest"}, "belongs to repeats='summary'"),
+        ({"last": 3, "repeats": "summary"}, "known_by and dated"),
+        ({"repeats": "summary", "measures": {"speed": ["last"]}}, "Say known_by and dated"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            line.combine("lab", "log", **options)
+    assert line.combine("lab", "log", known_by="sampled_at", last=2, age=False)["recipe"]["age"] is False
