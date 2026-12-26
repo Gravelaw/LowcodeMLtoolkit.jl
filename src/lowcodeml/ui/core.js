@@ -23,6 +23,9 @@ function fill(node, props, children) {
 /** Whether a column called this, such as customer_id, only tells rows apart, unlike an amount such as different_customer_id. `names_rows` in data.py asks the same. */
 export const namesRows = (column) => /(^|[^A-Za-z])(id|Id|ID)$|[a-z](Id|ID)$|^U?SUBJID$/.test(column) && !/^(number_of|different|average|total|median|spread)_/.test(column);
 
+/** Columns that a fix made as dates. The other new columns do not say what they hold. */
+export const madeDates = (info) => info.steps.filter((s) => s.op === "derive" && /^\s*(with_time|read_date|from_unix)\(/.test(s.formula) && info.derived.includes(s.name)).map((s) => s.name);
+
 // ---- requests
 
 /** The key of the address, until the app has answered to it. An old address must not replace the key of the open tabs. */

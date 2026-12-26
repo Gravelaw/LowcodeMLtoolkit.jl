@@ -549,7 +549,7 @@ function cleaning(app, name, mine) {
   /** Go on with measuring. It makes way for a job that somebody asked for, so it is asked again after each of them. */
   function look() {
     again = looking; // the one at work may be about to stop
-    if (looking || !context || !current() || lastLook(app, name)) return;
+    if (looking || !context || !current() || (profile && lastLook(app, name))) return; // the Data page may have looked, but this page has not measured
     looking = true;
     trouble = null;
     measuring.replaceChildren(stage);

@@ -242,6 +242,37 @@ def test_a_forecast_asks_for_the_date(page, workbench, tmp_path):
     assert roles["sales"] == "target" and roles["shop"] == "group" and "time" in roles.values()
 
 
+def test_a_date_and_a_time_of_day_become_the_date_of_a_forecast(page, workbench, tmp_path):
+    rows = [f"{1 + i // 24:02} Jan 2022,{i % 24:02}:05:{i % 60:02},{10 + i % 24}" for i in range(24 * 28)]
+    (tmp_path / "meter.csv").write_text("\n".join(["Day,Clock,Used", *rows]), "utf-8")
+    p = lc.create(tmp_path / "projects" / "meter", task="forecasting")
+    p.add(tmp_path / "meter.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="meter").first.click()
+    page.get_by_text("Found: dates or times to put right").wait_for()  # the Data page has looked already
+    page.get_by_role("button", name="Clean this table").click()
+    used = page.get_by_role("row").filter(has=page.get_by_label("Tick Used", exact=True))
+    expect(used).to_contain_text("10 to 33")  # and this page measures all the same
+    page.get_by_role("button", name="Found (1)").click()
+    page.get_by_role("button", name=re.compile("^Fix: Day")).click()
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.locator(".clean-state")).to_contain_text("Saved in meter as fix 1")
+    page.get_by_role("navigation").get_by_role("link", name="Data").click()
+    page.get_by_role("link", name="Choose what to predict").click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("radio", name="Used").check()
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_label("Column with the date")).to_have_value("Day_with_time")
+    box.get_by_role("button", name="Next").click()
+    box.get_by_label("Periods to forecast").fill("24")
+    box.get_by_role("button", name="Set aside").click()
+    page.get_by_text("24 test rows, locked").wait_for()
+    assert (
+        lc.open(tmp_path / "projects" / "meter").store.table_entry("meter")["roles"]["Day_with_time"]
+        == "time"
+    )
+
+
 def test_a_target_with_three_classes(page, workbench, tmp_path):
     """Train on three classes in the browser and read the results per class."""
     problems = []

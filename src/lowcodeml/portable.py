@@ -315,6 +315,41 @@ def _date(text: str) -> pl.Expr:
     return pl.lit(moment.replace(tzinfo=None) if len(text) > 10 else moment.date())
 
 
+_DATE_WORDS = {"yyyy": "%Y", "yy": "%y", "mmmm": "%B", "mmm": "%b", "mm": "%m", "dd": "%d"}
+_TIME_WORDS = {"hh": "%H", "mi": "%M", "ss": "%S"}
+TIMES = ("%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p")
+
+
+def _read_date(value: pl.Expr, form: str) -> pl.Expr:
+    """`read_date(day, "yy.dd.mm")`: text in a form that no column type covers. With hh, mi and ss also a time."""
+    words = {**_DATE_WORDS, **_TIME_WORDS}
+    pattern = re.sub(r"yyyy|yy|mmmm|mmm|mm|dd|hh|mi|ss", lambda m: words[m[0]], form.lower())
+    if not {"%Y", "%y"} & set(re.findall("%[A-Za-z]", pattern)):
+        raise PipelineError(
+            f"'{form}' has no year. Write the form with yyyy or yy, mm, dd, and hh, mi, ss for a time."
+        )
+    if "%d" not in pattern:  # a month: its first day
+        value, pattern = pl.concat_str([_text(value).str.strip_chars(), pl.lit(" 01")]), pattern + " %d"
+    text = _text(value).str.strip_chars()
+    if "%H" in pattern:
+        return text.str.to_datetime(pattern, strict=False, time_unit="us")
+    return text.str.to_date(pattern, strict=False)
+
+
+def _with_time(day: pl.Expr, time: pl.Expr) -> pl.Expr:
+    """`with_time(day, time)`: a date and a time of day such as 16:55:52 or 4:55 PM, as one moment."""
+    clock = _text(time).str.strip_chars().str.to_uppercase()
+    read = pl.coalesce(clock.str.to_time(form, strict=False) for form in TIMES)
+    return day.cast(pl.Date).dt.combine(read, time_unit="us")
+
+
+def _from_unix(value: pl.Expr) -> pl.Expr:
+    """`from_unix(created)`: seconds or milliseconds since 1970, which computers use for moments, in UTC."""
+    number = value.cast(pl.Float64)
+    seconds = pl.when(number.abs() < 1e11).then(number).otherwise(number / 1000)
+    return (seconds * 1e6).round(0).cast(pl.Int64, strict=False).cast(pl.Datetime("us"))
+
+
 # Every function works on one row at a time, so none of them can leak information between rows.
 FUNCTIONS = {
     "log": lambda a: a.log(),
@@ -334,6 +369,9 @@ FUNCTIONS = {
     "replace": lambda a, old, new: _text(a).str.replace_all(old, new, literal=True),
     "concat": lambda *a: pl.concat_str([_text(x) for x in a]),
     "date": _date,
+    "read_date": _read_date,
+    "with_time": _with_time,
+    "from_unix": _from_unix,
     "year": lambda a: a.dt.year(),
     "month": lambda a: a.dt.month(),
     "day": lambda a: a.dt.day(),
@@ -347,6 +385,7 @@ FUNCTIONS = {
     "text": _text,
 }
 _PLAIN_ARGUMENTS = {"date": {0}, "round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
+_PLAIN_ARGUMENTS["read_date"] = {1}
 _PLAIN_ARGUMENTS["quantile"] = {1}
 
 
@@ -2391,6 +2430,9 @@ def fit_model(
             "num_leaves": int(params["num_leaves"]),
             "max_depth": int(params["max_depth"]),
             "min_child_samples": int(params["min_child_samples"]),
+            # A leaf of rows that are already sure has almost no weight, so its answer explodes. With a rare outcome
+            # LightGBM's own limit of 0.001 lets that happen in every tree. 1 is what XGBoost uses.
+            **({"min_sum_hessian_in_leaf": 1.0} if classify else {}),
             "subsample": float(params["subsample"]),
             "subsample_freq": 1 if float(params["subsample"]) < 1 else 0,
             "colsample_bytree": float(params["colsample_bytree"]),

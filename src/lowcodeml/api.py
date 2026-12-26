@@ -59,7 +59,7 @@ from .project import (
 )
 
 UI = Path(__file__).parent / "ui"
-DATA_FILES = data.TEXT_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
+DATA_FILES = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
 NO_DATA = {
     "node_modules",
     "__pycache__",
@@ -397,7 +397,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     async def upload(project: str, name: str, request: Request) -> dict:
         store = workspace.store(project)
         if Path(name).suffix.lower() not in DATA_FILES or name != Path(name.replace("\\", "/")).name:
-            raise PipelineError("Use a CSV, TSV, Excel, Parquet, SQLite or DuckDB file.", "unsupported")
+            raise PipelineError("Use a CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB file.", "unsupported")
         key = uuid.uuid4().hex
         folder = store.path / ".tmp" / f"upload-{key}"
         folder.mkdir(parents=True)

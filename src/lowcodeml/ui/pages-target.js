@@ -1,5 +1,5 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { busy, button, dialog, field, h, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
+import { busy, button, dialog, field, h, madeDates, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { likelyEvent } from "./pages-survival.js";
 import { splitForm } from "./pages-model.js";
@@ -22,7 +22,7 @@ export const targetOf = (info) => Object.keys(info.roles).find((c) => info.roles
 /** The columns a model learns from when nobody says otherwise. `feature_choice` in training.py does the same. */
 export const inputsOf = (info) => [...Object.keys(info.types), ...info.derived].filter((c) => info.roles[c] === "feature" || (!info.roles[c] && info.types[c] !== "text" && !info.left_out[c]));
 /** Why a column is no input by itself. The reasons come from `left_out` in data.py. */
-const LEFT_OUT = { "names rows": "names the rows", "same rows": "worked out from the same rows as the answer" };
+const LEFT_OUT = { "names rows": "names the rows", "row number": "counts the rows", "same rows": "worked out from the same rows as the answer" };
 
 /**
  * Columns that may give the answer away, each as a question with two answers. found: [{column, evidence}];
@@ -254,8 +254,9 @@ export function targetDialog(app, name, at = "target") {
 
   async function dates(body) {
     const info = table(), goal = targetOf(info), by = Object.fromEntries(Object.entries(info.roles).map(([c, r]) => [r, c]));
-    const all = Object.keys(info.types).filter((c) => c !== goal), dated = all.filter((c) => info.types[c].startsWith("date"));
-    const time = select([["", "Choose a column"], ...dated, ...all.filter((c) => !dated.includes(c))], by.time ?? (dated.length === 1 ? dated[0] : ""), () => show());
+    const all = [...Object.keys(info.types), ...info.derived].filter((c) => c !== goal), made = madeDates(info), dated = [...made, ...all.filter((c) => info.types[c]?.startsWith("date"))];
+    const usual = made.length ? made : dated; // a date that somebody made was made for this
+    const time = select([["", "Choose a column"], ...dated, ...all.filter((c) => !dated.includes(c))], by.time ?? (usual.length === 1 ? usual[0] : ""), () => show());
     const series = select([["", "The table is one series"], ...all], by.group ?? "");
     const change = () => ({
       ...(time.value && time.value !== by.time ? { [time.value]: "time" } : {}),

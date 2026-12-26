@@ -38,6 +38,23 @@ MANY_VALUES = 50_000  # a text column with more different values than this is no
 MOST_SPELLINGS = 200
 MOST_ANSWERS = 12  # a column with more different values than this does not hold a few answers
 EXAMPLES = 6
+LONGEST_LABEL = 60  # letters of a usual value; longer ones are texts, which nobody counts by their spelling
+# Ways to write a date that no column type covers. Each is tried on every value; the columns that a type can read
+# have been dates since the import.
+DATE_FORMS = [
+    *(f"yy{s}{rest[0]}{s}{rest[1]}" for s in ".-/" for rest in (("dd", "mm"), ("mm", "dd"))),
+    *("yyyymmdd", "yyyy.mm.dd", "yyyy.dd.mm", "yyyy-dd-mm", "yyyy/dd/mm", "yyyy-mm", "yyyy/mm", "mm/yyyy"),
+    *("mmm yyyy", "mmmm yyyy", "mmm-yyyy"),
+    *(
+        f"{day} {clock}"
+        for clock in ("hh:mi:ss", "hh:mi")
+        for day in ("dd/mm/yyyy", "mm/dd/yyyy", "dd.mm.yyyy", "dd-mm-yyyy", "yyyy/mm/dd", "dd mmm yyyy")
+    ),
+]
+CLOCK = r"^\s*\d{1,2}:\d{2}(:\d{2})?(\s*[AaPp][Mm])?\s*$"
+UNIX_NAMES = re.compile(
+    r"(^|[^a-z])(at|on|ts|time|date|stamp|timestamp|epoch|unix|created|updated)([^a-z]|$)"
+)
 SLICES = 100  # how many pieces the picture of the blanks cuts the rows into
 MOST_LINES = 12  # and how many groups of columns it shows
 
@@ -115,6 +132,7 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         elif values.dtype.is_numeric():
             found += _in_numbers(name, values)
     found += [_leave_out(kind, columns, total) for kind, columns in useless.items() if columns]
+    found += _dates(lf, schema, roles)
     if blanks:
         found.append(_blanks(lf, blanks, total) | {"unused": unused})
     kinds = {c: _kind(schema[c]) for c in names}
@@ -449,11 +467,12 @@ def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
         pl.col("value").str.strip_chars().str.replace_all(r"\s+", " ").first().over("same").alias("best")
     )
     odd = known.filter(pl.col("value") != pl.col("best"))
-    if odd.height:
+    if odd.height and known["value"].str.len_chars().median() <= LONGEST_LABEL:
         rows = int(odd["rows"].sum())
         pairs = dict(zip(odd["value"].to_list(), odd["best"].to_list(), strict=True))
         old, new = next(iter(pairs.items()))
         few = odd.height <= MOST_SPELLINGS
+        spaces = (odd["value"].str.strip_chars().str.replace_all(r"\s+", " ") == odd["best"]).all()
         found.append(
             {
                 "kind": "spelling",
@@ -461,11 +480,13 @@ def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
                 "rows": rows,
                 "text": f'{name} spells the same value in different ways, such as "{old}" and "{new}"',
                 "why": f"They count as different values now. This changes {rows:,} rows"
-                + (" to the most common spelling." if few else " to small letters."),
+                + (" to the most common spelling." if few else " to small letters.")
+                if few or not spaces
+                else f"They count as different values now. This removes the extra spaces from {rows:,} rows.",
                 "steps": [
                     {"op": "replace", "column": name, "values": pairs}
                     if few
-                    else {"op": "tidy", "columns": [name], "case": "lower"}
+                    else {"op": "tidy", "columns": [name], **({} if spaces else {"case": "lower"})}
                 ],
             }
         )
@@ -504,6 +525,124 @@ def _short_and_long(name: str, known: pl.DataFrame) -> list[dict]:
             "why": "They count as different values now. If they mean the same, replace one with the other.",
         }
     ]
+
+
+def _dates(lf: pl.LazyFrame, schema: pl.Schema, roles: dict) -> list[dict]:
+    """Dates and times that the app does not see as such: a time of day beside its date, a date in an unusual form,
+    and the seconds or milliseconds that computers count from 1970. Each comes with a new column that is a date."""
+    names = [c for c in schema if c != ROW and roles.get(c) not in ("ignore", "target", "id")]
+    days = [c for c in names if schema[c] == pl.Date]
+    found = []
+    for name in names:
+        if schema[name].is_integer() or schema[name].is_float():
+            found += _computer_time(lf, name) or _odd_date(lf, name, schema)
+        elif schema[name] == pl.String:
+            first = lf.select(pl.col(name).drop_nulls().head(200)).collect()[name]
+            if first.len() and first.str.contains(CLOCK).all():
+                found += _time_of_day(lf, name, days, list(schema))
+            elif first.len() and first.str.contains(r"\d{2}").all():
+                found += _odd_date(lf, name, schema)
+    return [
+        f for f in found if f.get("steps", [{}])[0].get("name") not in schema
+    ]  # not what was made already
+
+
+def _as_date(columns: list[str], rows: int, text: str, why: str, name: str, formula: str) -> list[dict]:
+    step = {"op": "derive", "name": name, "formula": formula}
+    return [{"kind": "dates", "columns": columns, "rows": rows, "text": text, "why": why, "steps": [step]}]
+
+
+def _in_formula(name: str) -> str:
+    return name if name.isidentifier() and name not in {*core.FUNCTIONS, "col"} else f"[{name}]"
+
+
+def _time_of_day(lf: pl.LazyFrame, name: str, days: list[str], order: list[str]) -> list[dict]:
+    fits, rows = (
+        lf.select(fits=pl.col(name).str.contains(CLOCK).all(), rows=pl.col(name).count()).collect().row(0)
+    )
+    if not fits or not days:
+        return []
+    day = min(days, key=lambda d: abs(order.index(d) - order.index(name)))  # the nearest one
+    return _as_date(
+        [day, name],
+        rows,
+        f"{day} has the date and {name} the time of day",
+        "Together they are one moment. Trends and forecasts by hour need that.",
+        f"{day}_with_time",
+        f"with_time({_in_formula(day)}, {_in_formula(name)})",
+    )
+
+
+def _computer_time(lf: pl.LazyFrame, name: str) -> list[dict]:
+    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).replace("_", " ").lower()  # createdAt as "created at"
+    if not UNIX_NAMES.search(words):
+        return []
+    column = pl.col(name)
+    seen = lf.select(
+        low=column.min(), high=column.max(), rows=column.count(), whole=(column % 1 == 0).all()
+    ).collect(engine="streaming")
+    low, high, rows, whole = seen.row(0)
+    if not rows or not whole or low == high:
+        return []
+    unit = next(
+        (
+            u
+            for u, size in (("seconds", 1), ("milliseconds", 1000))
+            if 5e8 * size < low and high < 4.2e9 * size
+        ),
+        None,
+    )
+    if not unit:  # not between 1985 and 2103
+        return []
+    return _as_date(
+        [name],
+        rows,
+        f"{name} looks like a moment that computers count in {unit} from 1970",
+        "As a number it cannot be grouped by day or month, or used for a forecast.",
+        f"{name}_as_date",
+        f"from_unix({_in_formula(name)})",
+    )
+
+
+def _odd_date(lf: pl.LazyFrame, name: str, schema: pl.Schema) -> list[dict]:
+    """A column whose every value is a date in one of DATE_FORMS. Several forms can fit, such as 24.01.02."""
+    if schema[name].is_float() or lf.select(pl.col(name).drop_nulls().head(1)).collect().is_empty():
+        return []
+    one = lf.select(pl.col(name).drop_nulls().first().cast(pl.String).str.strip_chars()).collect().item()
+    if not (forms := [f for f in DATE_FORMS if re.fullmatch(_shape(f), one)]):
+        return []
+    values = lf.select(pl.col(name).drop_nulls().cast(pl.String).str.strip_chars().alias("v")).collect()
+    rows, values = values.height, values.unique()
+    fitting = []
+    for form in forms:
+        read = values.select(
+            pl.col("v").str.contains(f"^{_shape(form)}$"), d=core._read_date(pl.col("v"), form)
+        )
+        sensible = pl.col("d").cast(pl.Date).dt.year().is_between(1900, 2100)
+        if values.height > 1 and read["v"].all() and read.select(sensible.fill_null(False).all()).item():
+            fitting.append(form)
+    if len(fitting) == 1:
+        return _as_date(
+            [name],
+            rows,
+            f'{name} holds dates written as {fitting[0]}, such as "{values["v"].min()}"',
+            "Like this they cannot be grouped by month or used for a forecast.",
+            f"{name}_as_date",
+            f'read_date({_in_formula(name)}, "{fitting[0]}")',
+        )
+    if not fitting or f"{name}_as_date" in schema:
+        return []
+    text = f"{name} holds dates that can be read as {' or '.join(fitting)}"
+    why = f'Make a new column with the right one, such as read_date({_in_formula(name)}, "{fitting[0]}").'
+    return [{"kind": "dates", "columns": [name], "rows": rows, "text": text, "why": why}]
+
+
+def _shape(form: str) -> str:
+    """What a value in this form looks like, as a pattern."""
+    two = r"\d{2}" if form.isalpha() else r"\d{1,2}"
+    words = {"yyyy": r"\d{4}", "yy": r"\d{2}", "mmmm": r"[A-Za-z]{4,9}", "mmm": r"[A-Za-z]{3}"}
+    parts = re.split(r"(yyyy|yy|mmmm|mmm|mm|dd|hh|mi|ss)", form)
+    return "".join(words.get(p, two if i % 2 else re.escape(p)) for i, p in enumerate(parts))
 
 
 def _nearly_numbers(counts: pl.DataFrame) -> dict | None:
