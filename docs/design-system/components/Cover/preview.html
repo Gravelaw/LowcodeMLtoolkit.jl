@@ -1,0 +1,58 @@
+<!-- @dsCard height=288 -->
+<style>
+body{margin:0;padding:0;background:var(--bg)}
+.cover{position:relative;width:960px;height:288px;overflow:hidden;background:var(--bg)}
+.cover svg{position:absolute;inset:0;width:960px;height:288px}
+.words{position:absolute;left:32px;bottom:32px;width:440px}
+.words b{display:block;font:700 96px/.95 var(--font);letter-spacing:-.035em;color:var(--ink);white-space:nowrap}
+.words span{display:block;margin-top:var(--space-16);font:400 14px/1.45 var(--font);color:var(--soft)}
+.side{fill:var(--side)}.gold{fill:var(--gold)}.accent{fill:var(--accent)}.tint{fill:var(--tint)}
+.bar{rx:var(--radius-4)}
+</style>
+<div class="cover">
+<!-- blocks: side 288x288, gold 128 wide, accent 64 wide, tint for the rows to learn from
+     arrangement: the app itself, a dark slab with the work beside it, bleeding off the right edge
+     pattern: "gold only for what is predicted, blanks and test rows": a table of cells in which one column and a few cells are gold
+     scales: cells 24 high on a pitch of 32 (space-32, gap space-8), corners radius-4 -->
+<svg viewBox="0 0 960 288" aria-hidden="true">
+<rect class="side" x="480" y="0" width="192" height="288"/>
+<path class="gold" d="M512 160h32v96h-32zM560 64h32v192h-32zM608 112h32v144h-32z"/>
+<rect class="accent bar" x="688" y="4" width="56" height="24"/>
+<rect class="tint bar" x="752" y="4" width="56" height="24"/>
+<rect class="tint bar" x="816" y="4" width="56" height="24"/>
+<rect class="gold bar" x="880" y="4" width="96" height="24"/>
+<rect class="tint bar" x="688" y="36" width="56" height="24"/>
+<rect class="tint bar" x="752" y="36" width="56" height="24"/>
+<rect class="tint bar" x="816" y="36" width="56" height="24"/>
+<rect class="gold bar" x="880" y="36" width="96" height="24"/>
+<rect class="gold bar" x="688" y="68" width="56" height="24"/>
+<rect class="tint bar" x="752" y="68" width="56" height="24"/>
+<rect class="tint bar" x="816" y="68" width="56" height="24"/>
+<rect class="gold bar" x="880" y="68" width="96" height="24"/>
+<rect class="accent bar" x="688" y="100" width="56" height="24"/>
+<rect class="tint bar" x="752" y="100" width="56" height="24"/>
+<rect class="gold bar" x="816" y="100" width="56" height="24"/>
+<rect class="gold bar" x="880" y="100" width="96" height="24"/>
+<rect class="accent bar" x="688" y="132" width="56" height="24"/>
+<rect class="tint bar" x="752" y="132" width="56" height="24"/>
+<rect class="tint bar" x="816" y="132" width="56" height="24"/>
+<rect class="gold bar" x="880" y="132" width="96" height="24"/>
+<rect class="tint bar" x="688" y="164" width="56" height="24"/>
+<rect class="gold bar" x="752" y="164" width="56" height="24"/>
+<rect class="tint bar" x="816" y="164" width="56" height="24"/>
+<rect class="gold bar" x="880" y="164" width="96" height="24"/>
+<rect class="tint bar" x="688" y="196" width="56" height="24"/>
+<rect class="tint bar" x="752" y="196" width="56" height="24"/>
+<rect class="tint bar" x="816" y="196" width="56" height="24"/>
+<rect class="gold bar" x="880" y="196" width="96" height="24"/>
+<rect class="accent bar" x="688" y="228" width="56" height="24"/>
+<rect class="tint bar" x="752" y="228" width="56" height="24"/>
+<rect class="tint bar" x="816" y="228" width="56" height="24"/>
+<rect class="gold bar" x="880" y="228" width="96" height="24"/>
+<rect class="tint bar" x="688" y="260" width="56" height="24"/>
+<rect class="tint bar" x="752" y="260" width="56" height="24"/>
+<rect class="tint bar" x="816" y="260" width="56" height="24"/>
+<rect class="gold bar" x="880" y="260" width="96" height="24"/>
+</svg>
+<div class="words"><b>Ithax-ML</b><span>Models from tables, without code and without fooling yourself.</span></div>
+</div>

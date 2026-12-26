@@ -298,7 +298,7 @@ def test_the_run_page_says_what_to_try_next_and_fills_it_in(builder, page):  # n
     assert advice["change"] == {"learning_rate": 0.05}
     page.reload()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    page.get_by_role("link", name="0001", exact=True).click()
+    # The page shows the only run by itself. Choosing it once more would draw the page anew, and close what is open.
     net = page.locator("[data-run]")
     expect(net.get_by_text("the steps are too large")).to_be_visible()
     page.get_by_text("Step size and gradient", exact=True).click()

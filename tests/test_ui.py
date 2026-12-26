@@ -506,6 +506,7 @@ def test_preparations_are_tried_and_groups_become_inputs(page, workbench, tmp_pa
     best = lc.open(tmp_path / "projects" / "shop").runs()[-1]["spec"]["prep"]
     assert (best["groups"], best["unusual"]) == (4, True)
 
+    page.get_by_role("button", name="More", exact=True).click()
     page.get_by_text("Reuse settings").click()
     expect(page.get_by_role("checkbox", name="4 groups of similar rows")).to_be_checked()
     page.get_by_role("button", name="Train", exact=True).click()
