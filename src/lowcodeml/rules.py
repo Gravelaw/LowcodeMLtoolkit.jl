@@ -39,6 +39,9 @@ def set_rules(store: Store, table: str, rules: list[dict], revision: int | None 
             rule = _tidy(rule)
             if rule not in before:  # one whose column went away since may stay, and says so
                 core.rule_tests(rule, schema)
+                for formula in (rule.get("formula"), rule.get("when")):
+                    if formula:
+                        core.check_kinds(formula, schema)
                 if rule.get("level") == "stop" and (held := core.rule_columns(rule) & _answers(store, table)):
                     raise PipelineError(
                         f"It uses {' and '.join(sorted(held))}, which new rows do not have, so it can only warn."
@@ -119,6 +122,18 @@ def for_model(store: Store, table: str, all_steps: list[dict], inputs: dict, ste
         else:
             checked.append(rule)
     return {k: v for k, v in (("rules", checked), ("rules_not_checked", left)) if v}
+
+
+def learned_signs(store: Store, table: str, inputs: dict, steps: list[dict]) -> dict:
+    """The signs of the amounts that a model learns from, so that € in place of $ is not taken for the same."""
+    columns = core.amount_columns({"inputs": inputs, "steps": steps})
+    if not columns:
+        return {}
+    known = tables.table_meta(store, table).get("signs", {})
+    rest = [c for c in columns if c not in known]
+    return {"signs": {c: known[c] for c in columns if c in known} | (
+        core.signs_of(tables.source_scan(store, table), rest) if rest else {}
+    )}  # fmt: skip
 
 
 def touched(store: Store, table: str) -> set[str] | None:

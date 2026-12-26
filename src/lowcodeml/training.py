@@ -22,6 +22,7 @@ import polars as pl
 
 from . import (
     cluster,
+    each_row,
     folds,
     forecasting,
     kept,
@@ -32,6 +33,7 @@ from . import (
     portable_network,
     rare,
     related,
+    renames,
     scores,
     tuning,
 )
@@ -375,7 +377,7 @@ def _check_weights(column: pl.Series) -> list[str]:
 
 def _copied_values(store: Store, table: str, by_role: dict[str, str], strategy: str) -> list[str]:
     """One lab result that "Combine tables" wrote to every second of its product is still one result."""
-    links = tables.table_meta(store, table)["options"].get("copied", [])
+    links = renames.copied(store, table)
     said, view = [], pl.scan_parquet(tables.view_path(store, table), glob=False)
     there, target = view.collect_schema().names(), by_role["target"]
     for link in links:
@@ -640,7 +642,8 @@ def feature_choice(
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]
-            notes.append(f"'{column}' was left out: {words}. Give it the role 'feature' to use it.")
+            more = "" if why == "empty" else " Give it the role 'feature' to use it."
+            notes.append(f"'{column}' was left out: {words}.{more}")
             continue
         if role is None and column in few and types.get(column) != "category":
             notes.append(
@@ -726,6 +729,23 @@ def _group_column(split: dict) -> list[str]:
 
 def _weight_column(spec: dict) -> list[str]:
     return [spec["weight"]] if spec.get("weight") else []
+
+
+def learned(store: Store, run: dict, scorer: Any) -> dict | None:
+    """Between which numbers each column lay in the rows that a run learned from. None when they were deleted."""
+    if scorer.forecasts:
+        return None
+    try:
+        if run["task"] in core.PATTERN_TASKS:
+            rows = pl.read_parquet(
+                store.path / "runs" / run["id"] / "rows.parquet", columns=[ROW], glob=False
+            )
+            frame = scorer.frame(raw_inputs(store, run, scorer.spec["inputs"], rows[ROW]).lazy())
+        else:
+            frame = pl.read_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
+    except (PipelineError, OSError):
+        return None
+    return each_row.learned_from(frame, scorer.spec)
 
 
 def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
@@ -1093,6 +1113,7 @@ def train(
         "seed": seed,
         "threads": threads,
         **table_rules.for_model(store, split["table"], split["steps"], inputs, steps),
+        **table_rules.learned_signs(store, split["table"], inputs, steps),
     }
     rows = tables.split_file(store, split["id"], "dev")
     if event:
@@ -1147,7 +1168,9 @@ def train(
         judge.keep, judge.unsaid = keep, unsaid
         if plan:
             wants = stop_weak if stop_weak is not None else df.height >= SMALL_TABLE
-            hunt = _Hunt(judge, plan, spec, threads_for, k, wants, stop_weak, seed, scales, said_answer)
+            hunt = _Hunt(
+                judge, plan, spec, threads_for, k, wants, stop_weak, seed, scales, said_answer, seeds
+            )
             trials = hunt.run(rows, specs, cores, progress)
             notes += hunt.notes
         else:
@@ -1237,7 +1260,9 @@ def train(
                 f"Only {few} validation rows have {rare.yes_label(spec)}, so the scores swing by chance."
             )
         progress("Explaining on validation rows", None)
-        explanation = explain(df, best["last"], best["actual"], metric, threshold=spec["threshold"], own=own)
+        rest = hunt.rest(time.perf_counter() - clock) if plan else None
+        asked = {"threshold": spec["threshold"], "own": own, "seconds": rest}
+        explanation = explain(df, best["last"], best["actual"], metric, **asked)
         progress("Refitting on all development rows", None)
         fitted = core.fit_pipeline(df, spec)
         if unread := _not_read(split, spec, fitted):
@@ -1265,7 +1290,7 @@ def train(
     if said := target_words(spec, fitted["model"].get("target")):
         notes.append(said)
     notes += _about_copies(spec, fitted)
-    notes += _about_pieces(fitted)
+    notes += _about_pieces(fitted) + _about_many_labels(fitted)
     made_up = _made_up(df, spec) if smote and model != "baseline" else None
     if made_up:
         notes.append(_made_up_words(made_up))
@@ -1464,6 +1489,18 @@ def _about_pieces(fitted: dict) -> list[str]:
     return [
         f"The model holds pieces of the texts in {', '.join(names)}, a few letters long. They can be parts of real "
         "names, so give the model only to people who may see these texts."
+    ]
+
+
+def _about_many_labels(fitted: dict) -> list[str]:
+    """Columns with so many rare labels that the model file does not list them, so a new one goes unnoticed."""
+    entries = [s for part in core.members_of(fitted) or [fitted] for s in part.get("prep") or []]
+    names = dict.fromkeys(s["name"] for s in entries if s.get("other") and "rare" not in s)
+    if not names:
+        return []
+    return [
+        f"More than {core.MOST_RARE:,} labels are rare in {', '.join(names)}, too many to keep with the model. A label "
+        "that is new there is answered like a rare one, and is not counted or named when the model is used."
     ]
 
 
@@ -1787,7 +1824,9 @@ class _Hunt:
         seed: int,
         scales: list[dict],
         said_answer: bool,
+        seeds: int = 1,
     ):
+        self.seeds = seeds
         self.judge, self.plan, self.spec, self.threads_for, self.count = judge, plan, spec, threads_for, count
         self.standards = {m: core.check_model(m, spec["task"], plan.fixed) for m in plan.models}
         if graphs := spec.get("networks"):  # the search starts from the settings in the drawing
@@ -1933,7 +1972,7 @@ class _Hunt:
         together = search.stack(lambda t: self.spec_of(t)["params"])
         if not together:
             return
-        search.aside = self._refit(True)
+        search.aside = self._refit(True) + EXPLAIN_SHARE * (self.plan.minutes or 0) * 60
         together.number = len(specs)  # some numbers may belong to trials that were cut off
         specs.append(self.spec_of(together))
         queue += [(together.number, n) for n in range(k)]
@@ -1956,7 +1995,16 @@ class _Hunt:
             if stack
             else self.entries[self.judge.best["number"] - 1]["seconds"] / self.count
         )
-        return min(1.5 * fits, self.plan.minutes * 30)
+        name = self.judge.best["spec"]["model"]
+        averaged = self.seeds if not stack and name in core.AVERAGED else 1
+        return min(1.5 * fits * averaged, self.plan.minutes * 30)
+
+    def rest(self, seconds: float) -> float | None:
+        """How many seconds there are to explain the best model, when so many are over and the last fit is to come."""
+        if not self.plan.minutes:
+            return None
+        left = self.plan.minutes * 60 - seconds - self._refit(self.judge.best["spec"]["model"] == "stack")
+        return max(left, EXPLAIN_SHARE * self.plan.minutes * 60)
 
     def _reserve(self) -> None:
         """Keep some of the time for the last fit, and for the stack before it."""
@@ -1964,6 +2012,12 @@ class _Hunt:
             aside = self._refit(self.plan.stack)
             if self.plan.stack:  # its folds run side by side
                 aside += 2 * sum(self.entries[t.number]["seconds"] for t in self.search.leading())
+            best = self.judge.best
+            if (
+                self.seeds > 1 and best["spec"]["model"] in core.AVERAGED
+            ):  # the average is scored on the folds too
+                aside += self.seeds * self.entries[best["number"] - 1]["seconds"]
+            aside += EXPLAIN_SHARE * self.plan.minutes * 60
             self.search.aside = min(aside, self.plan.minutes * 30)
 
     def _say(self, progress: Progress, trial: tuning.Trial, share: float) -> None:
@@ -2559,6 +2613,10 @@ def _curves(
     }
 
 
+EXPLAIN_SHARE = 0.1  # of a time limit, kept for what the best model relies on
+EXPLAIN_LEAST = 1000  # rows
+
+
 def explain(
     df: pl.DataFrame,
     fitted: dict,
@@ -2569,12 +2627,25 @@ def explain(
     *,
     threshold: float | None = None,
     own: dict | None = None,
+    seconds: float | None = None,
 ):
-    """What the model relies on, measured on validation rows it was not trained on."""
+    """What the model relies on, measured on validation rows it was not trained on. With `seconds`, a first look at a
+    few rows says how many can be used in that time, but never fewer than `EXPLAIN_LEAST`."""
     spec, model = fitted["spec"], fitted["model"]
     _, valid = core.fold_masks(df[FOLD].to_numpy(), spec["split"])[-1]
     rng = np.random.default_rng(spec["seed"])
     chosen = np.flatnonzero(valid)
+    if seconds is not None and len(chosen) > EXPLAIN_LEAST:
+        few = df[rng.choice(chosen, EXPLAIN_LEAST, replace=False)]
+        look, features = Answers(fitted, few), spec["features"]
+        took = 0.0
+        for name in features[:: max(1, len(features) // 5)]:  # some columns may not be used at all
+            begun = time.perf_counter()
+            look.with_other([few.select(name).reverse()] * repeats)
+            took = max(took, time.perf_counter() - begun)
+        # Linked columns are shuffled once more together, at most half as many times as there are columns.
+        needs = 1.5 * len(features) * took
+        rows = min(rows, max(EXPLAIN_LEAST, int(EXPLAIN_LEAST * seconds / max(needs, 1e-6))))
     if len(chosen) > rows:
         chosen = np.sort(rng.choice(chosen, rows, replace=False))
     sample, truth = df[chosen], actual[chosen]

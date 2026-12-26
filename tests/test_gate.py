@@ -154,6 +154,8 @@ RIGHT = [
     ("model_in_use", {**P, "model": "churn"}),
     ("check_drift", {**P, "model": "churn@1", "table": "staff"}),
     ("add_outcomes", {**P, "model": "churn", "table": "staff", "key": "id", "actual": "left"}),
+    ("outcomes_arrive", {**P, "model": "churn", "arrive": "all", "silence": "no", "after": 30}),
+    ("model_in_use", {**P, "model": "churn"}),
     ("rollback_model", {**P, "name": "churn", "reason": "to try it"}),
     ("draft_contract", T),
     (

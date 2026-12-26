@@ -32,7 +32,7 @@ def sales(rows=1200, seed=0):
 def wrong_way(p, run, column="price", sign=-1):
     """The largest step against the direction, over 100 rows and 200 steps of the column."""
     fitted = json.loads((p.store.path / "runs" / run["id"] / "model.json").read_text())
-    rows = sales(100, 9)
+    rows = sales(100, 9).with_columns(cents=pl.lit(0.0))
     steps = np.tile(np.linspace(-4, 4, 200), 100)
     many = rows[np.repeat(np.arange(100), 200)].with_columns(pl.Series(column, steps))
     said = core.predict_pipeline(fitted, many)[0].reshape(100, 200)
@@ -129,3 +129,43 @@ def test_from_the_command_line_to_the_card(shop, capsys):
     card = next((p.store.path / "models").rglob("*.md")).read_text()
     assert version and "price only down" in card
     assert cli.main(["train", BOOSTED[-1], "--direction", "price", *where]) != 0
+
+
+def test_the_column_with_a_direction_stays_and_its_copy_goes(tmp_path):
+    frame = sales().drop("sold").with_columns(price=pl.col("price").round(2))
+    frame = frame.select((pl.col("price") * 100).alias("cents"), pl.all())  # the copy stands first
+    p = project(tmp_path, frame, "regression", "amount", uses={"w": "ignore"})
+    for prep in ({"copies": "drop"}, {"select": "auto"}):
+        run = p.train(
+            "lightgbm",
+            params={"n_estimators": 40},
+            prep=prep,
+            directions={"price": "down"},
+            features=["cents", "price", "size"],
+        )
+        kinds = {
+            s["name"]: s["kind"]
+            for s in json.loads((p.store.path / "runs" / run["id"] / "model.json").read_text())["prep"]
+        }
+        assert kinds["price"] == "number" and kinds["cents"] == "dropped"
+        assert wrong_way(p, run)[0] <= 1e-9
+
+
+def test_blanks_that_are_estimated_from_a_directed_column_are_said(tmp_path):
+    frame = sales().drop("sold").with_columns(size=pl.col("price") + 0.1 * pl.col("size"))
+    frame = frame.with_columns(size=pl.when(pl.int_range(pl.len()) % 4 > 0).then("size"))
+    p = project(tmp_path, frame, "regression", "amount", uses={"w": "ignore"})
+    for how, there in (("estimate", True), ("median", False)):
+        prep = {"numeric_missing": how}
+        run = p.train("lightgbm", params={"n_estimators": 20}, prep=prep, directions={"price": "down"})
+        assert any("Blanks in size are estimated from price" in n for n in run["notes"]) == there
+
+
+def test_a_true_direction_leaves_a_forest_nearly_as_good(tmp_path):
+    rng = np.random.default_rng(0)
+    a, b = rng.normal(size=(2, 4000))
+    frame = pl.DataFrame({"a": a, "b": b, "y": -a + 2 * b + rng.normal(0, 0.3, 4000)})
+    p = project(tmp_path, frame, "regression", "y")
+    free, held = (p.train("random_forest", directions=d) for d in (None, {"a": "down"}))
+    assert held["summary"]["rmse"]["mean"] < 1.15 * free["summary"]["rmse"]["mean"]
+    assert any("each split of a forest chooses from all columns" in n for n in held["notes"])

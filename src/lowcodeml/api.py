@@ -32,7 +32,9 @@ from starlette.concurrency import run_in_threadpool
 
 from . import (
     __version__,
+    alerts,
     assistants,
+    combine,
     data,
     doors,
     editions,
@@ -44,6 +46,7 @@ from . import (
     renewal,
     report,
     report_page,
+    reshape,
     scores,
     several,
     summary,
@@ -432,6 +435,21 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def models(project: str) -> list[dict]:
         return registry.list_models(workspace.store(project))
 
+    @app.get("/api/projects/{project}/alerts")
+    def model_alerts(project: str) -> list[dict]:
+        return alerts.current(workspace.store(project))
+
+    @app.get("/api/alerts")
+    def all_alerts() -> dict[str, int]:
+        """How many models have an alert, per project. Asked for after the page is there, as it can take a while."""
+        out = {}
+        for name, path in workspace.stores().items():
+            with contextlib.suppress(
+                PipelineError, OSError, ValueError, KeyError
+            ):  # the list says what is wrong
+                out[name] = len(alerts.current(Store(path)))
+        return out
+
     @app.get("/api/projects/{project}/audit")
     def audit(project: str) -> dict:
         store = workspace.store(project)
@@ -710,6 +728,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     return app
 
 
+MAKERS = {"combine": combine, "reshape": reshape}  # their settings, by the names of today
+
+
 def _card(name: str, path: Path) -> dict:
     try:
         manifest = Store(path).manifest()
@@ -726,7 +747,9 @@ def _card(name: str, path: Path) -> dict:
 def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
     return {
-        **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
+        **{k: meta[k] for k in ("id", "source", "imported", "notes")},
+        "options": meta["options"]
+        | {k: made.saved(store, name) for k, made in MAKERS.items() if k in meta["options"]},
         "compared": meta.get("compared"),
         "rows": log[-1]["after"] if log else meta["rows"],
         "counted": log

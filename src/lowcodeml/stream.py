@@ -236,37 +236,23 @@ def score_batch(
         except ValueError as error:
             reject(record, f"not valid JSON: {error}")
 
-    def answer(part: list[tuple[Record, dict]]) -> list[dict]:
-        new: Counter = Counter()
-        keys = [f"{source}:{record.offset}" for record, _ in part]
-        seen = recorder and (lambda frame, result: recorder.add(frame, result, keys))
-        rows, _ = scorer.records([row for _, row in part], unseen_total=new, seen=seen, from_rows=from_rows)
-        if unseen is not None:
-            unseen.update(new)
-        named = [{"prediction_id": k} for k in keys] if recorder and recorder.needs_keys else [{}] * len(part)
-        return [
-            {"source": source, "offset": record.offset, "model": scorer.sha256[:16], **name, **row}
-            for (record, _), name, row in zip(part, named, rows, strict=True)
-        ]
-
-    def score(part: list[tuple[Record, dict]]) -> list[dict]:
-        """One bad row fails its whole batch, so a failed batch is halved until the bad rows stand alone."""
-        try:
-            return answer(part)
-        except MemoryError:
-            raise
-        except Exception as error:  # one strange record must not stop the stream for good
-            if len(part) > 1:
-                half = len(part) // 2
-                return score(part[:half]) + score(part[half:])
-            if isinstance(error, PipelineError):
-                columns = "; ".join(d["column"] for d in error.details if "column" in d)
-                reject(part[0][0], f"{error} {columns}".strip())
-            else:
-                reject(part[0][0], f"{type(error).__name__}: {error}")
-            return []
-
-    return score(good) if good else [], rejected
+    if not good:
+        return [], rejected
+    keys = [f"{source}:{record.offset}" for record, _ in good]
+    seen = recorder and (lambda frame, result, at: recorder.add(frame, result, [keys[i] for i in at]))
+    done = scorer.each_record(
+        [row for _, row in good], unseen_total=unseen, seen=seen, from_rows=from_rows, any_error=True
+    )
+    for error in done.errors:
+        column = error["column"]
+        reject(good[error["row"] - 1][0], f"{column}: {error['message']}" if column else error["message"])
+    rejected.sort(key=lambda one: one["offset"])
+    rows = []
+    for at, answer in zip(done.places, done.answers, strict=True):
+        named = {"prediction_id": keys[at]} if recorder and recorder.needs_keys else {}
+        about = {"source": source, "offset": good[at][0].offset, "model": scorer.sha256[:16]}
+        rows.append({**about, **named, **answer})
+    return rows, rejected
 
 
 def run_stream(
