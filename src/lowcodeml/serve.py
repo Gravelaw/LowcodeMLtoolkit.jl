@@ -154,6 +154,8 @@ def create_app(
                     call = uuid.uuid4().hex
                     ids["prediction_ids"] = [f"{call}-{i}" for i in range(len(rows))]
                 live.recorder.add(*asked, ids.get("prediction_ids"))
+            plan = live.scorer.plan_sha256(live.scorer.frame(asked[0].lazy(), body.fill_from_rows))
+            ids |= {} if plan is None else {"plan_sha256": plan}
         with lock:
             counts["rows_total"] += len(rows)
             for key, count in strange.items():

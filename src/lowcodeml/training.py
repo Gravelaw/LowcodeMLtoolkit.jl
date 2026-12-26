@@ -40,7 +40,7 @@ from .features import describe as features_used
 from .folds import PeakMemory
 from .portable import FOLD, ROW, TEST, PipelineError
 from .profile import suspects
-from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
+from .project import KNOWN_WHEN, Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
 from .survival import check_times, event_of
 from .tuning import MAX_TRIALS
@@ -65,10 +65,13 @@ def make_split(
     every: str | None = None,
     combine: str | None = None,
     gaps: str = "missing",
-    season: int | None = None,
+    season: int | str | list[int] | None = None,
     step: int | None = None,
     delay: int = 0,
     level: float | None = None,
+    events: str | dict | list | None = None,
+    before_events: int = 0,
+    after_events: int = 0,
     move_fills: bool = False,
 ) -> dict:
     """Set test rows aside and assign the others to folds. The two parts are written to separate files.
@@ -76,8 +79,9 @@ def make_split(
     Horizon, every, combine, gaps, season, step, delay and level are for forecasting projects. There the test is the last
     `horizon` periods, unless `test_size` is 0, and each fold is a window of the same length before it, `step` periods
     after the one before. `every` is the length of a period and is found from the dates. `combine` (sum, mean or last)
-    joins several rows of one period. `delay` is how many periods late the data arrives, and `level` the share of values
-    that the range around a forecast should hold.
+    joins several rows of one period. `season` counts its periods, or those of two seasons: [24, 168]. `delay` is how many periods late the data arrives, and `level` the share of values
+    that the range around a forecast should hold. `events` are holidays and other special days, each with a date and a
+    name, and `before_events` and `after_events` count days around them.
     A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
     steps and gives the same way of filling to the preparation, which learns from training rows only.
     """
@@ -101,7 +105,8 @@ def make_split(
             "no_event",
         )
     ahead = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps, "season": season}
-    ahead |= {"step": step, "delay": delay or None, "level": level}
+    ahead |= {"step": step, "delay": delay or None, "level": level, "events": events or None}
+    ahead |= {"before_events": before_events or None, "after_events": after_events or None}
     if task == "forecasting":
         if strategy not in (None, "horizon"):
             raise PipelineError(
@@ -165,7 +170,8 @@ def make_split(
         *filter(None, [event, weight]),
         *(by_role[r] for r in ("group", "time") if r in by_role),
     }
-    df = pl.read_parquet(view, columns=[ROW, *deciding], glob=False)
+    known = {c: r for c, r in roles.items() if r in KNOWN_WHEN} if task == "forecasting" else {}
+    df = pl.read_parquet(view, columns=[ROW, *deciding, *known], glob=False)
     before = df.height
     if event:
         check_times(df, target, event, positive)
@@ -203,7 +209,7 @@ def make_split(
         raise PipelineError(f"The time column '{by_role['time']}' must be a date or a number.")
 
     if strategy == "horizon":
-        wanted = {**ahead, "folds": folds, "test_size": test_size, "seed": seed}
+        wanted = {**ahead, "known": known, "folds": folds, "test_size": test_size, "seed": seed}
         settings, found = forecasting.split_settings(df, by_role, wanted)
         warnings += found
         folds_of_rows = forecasting.pf.assign_windows(df, settings)
@@ -452,6 +458,11 @@ def _missing_classes(column: pl.Series, classes: list[str], folds: np.ndarray, s
     return notes
 
 
+def _known_when(split: dict) -> dict[str, str]:
+    """When the other columns of a forecast are known, as it was said before the split."""
+    return split["settings"].get("known", {})
+
+
 def get_split(store: Store, split_id: str | None = None) -> dict:
     if split_id is None:
         active = store.manifest().get("active_split")
@@ -468,6 +479,7 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
         all(entry[k] == split[k] for k in ("snapshot", "steps"))
         and entry["roles"].get(split["target"]) == "target"
         and (not split.get("event") or entry["roles"].get(split["event"]["column"]) == "event")
+        and {c: r for c, r in entry["roles"].items() if r in KNOWN_WHEN} == _known_when(split)
         and _code_sha(store, split["steps"]) == split["code_sha256"]
         and tables.table_types(store, split["table"]) == split["types"]
     )
@@ -2428,6 +2440,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         found = forecasting.test_forecast(store, split, fitted, own)
         rows, result = split["rows"]["test"], found["scores"]
         entry["in_range"] = found["in_range"]
+        entry |= {"totals": found["totals"]} if found["totals"] else {}
         predicted = None
     else:
         test = pl.read_parquet(tables.split_file(store, run["split"], "test"), glob=False)

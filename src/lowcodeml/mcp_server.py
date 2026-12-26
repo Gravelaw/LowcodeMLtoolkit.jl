@@ -898,11 +898,20 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
         roles: Annotated[
-            dict[str, Literal["target", "event", "id", "group", "time", "weight", "feature", "ignore"] | None]
+            dict[
+                str,
+                Literal[
+                    *("target", "event", "id", "group", "time", "weight", "feature", "ignore"),
+                    *("ahead", "until_now", "fixed"),
+                ]
+                | None,
+            ]
             | None,
             Field(
                 description="Column to role; null takes a role away. group: rows that belong together. weight: how "
-                "many people or cases a row stands for, as in a survey"
+                "many people or cases a row stands for, as in a survey. Forecasts only, when a value is known: ahead "
+                "(in advance, such as a planned promotion), until_now (only afterwards, such as the weather), fixed "
+                "(never changes in a series). Ask the user: a wrong 'ahead' makes scores too good"
             ),
         ] = None,
         accept_blanks: Annotated[
@@ -1755,7 +1764,8 @@ def _models(app: Server) -> None:
             Literal["missing", "zero"] | None, Field(description="Forecasting: periods without rows")
         ] = None,
         season: Annotated[
-            int | None, Field(description="Forecasting: periods in a season; 1 for none")
+            int | list[int] | None,
+            Field(description="Forecasting: periods in a season, or in two, such as [24, 168]; 1 for none"),
         ] = None,
         step: Annotated[
             int | None, Field(description="Forecasting: periods between two starts; found if left out")
@@ -1769,6 +1779,15 @@ def _models(app: Server) -> None:
                 ge=0.5, le=0.95, description="Forecasting: share of values the range holds; 0.8 if left out"
             ),
         ] = None,
+        events: Annotated[
+            dict[str, str] | None,
+            Field(
+                description='Forecasting: holidays and other special days, past and coming: {"2024-12-25": "Christmas"}. '
+                "The same name every year"
+            ),
+        ] = None,
+        before_events: Annotated[int | None, Field(description="Forecasting: days before each event")] = None,
+        after_events: Annotated[int | None, Field(description="Forecasting: days after each event")] = None,
         move_fills: Annotated[
             bool | None,
             Field(
@@ -1783,7 +1802,8 @@ def _models(app: Server) -> None:
         options = {"strategy": strategy, "folds": folds, "test_size": test_size, "positive": positive}
         options["move_fills"] = move_fills
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
-        time_options |= {"step": step, "delay": delay, "level": level}
+        time_options |= {"step": step, "delay": delay, "level": level, "events": events}
+        time_options |= {"before_events": before_events, "after_events": after_events}
         return await app.job(
             ctx, project, "split", table=table, seed=seed, season=season, **options, **time_options
         )
@@ -2158,10 +2178,14 @@ def _models(app: Server) -> None:
         run: Annotated[str | None, Field(description="Forecasting run, such as 0002")] = None,
         model: Annotated[str | None, Field(description="Or a registered model, such as demand@1")] = None,
         series: str | None = None,
+        plan: Annotated[
+            dict[str, str | float | bool] | None,
+            Field(description="Another value for columns known in advance, to compare: {'promo': 1}"),
+        ] = None,
     ) -> dict:
         """The periods after the end of a table, with a range for each value. One series at a time; use
-        score_table for all of them."""
-        return app.act(project, "forecast_view", source=table, run=run, model=model, series=series)
+        score_table for all of them. Columns known in advance need rows for these periods with a blank target."""
+        return app.act(project, "forecast_view", source=table, run=run, model=model, series=series, plan=plan)
 
     def may_evaluate(project: str, run: str, ctx: Context) -> Approval | Elicit[Approval]:
         store = app.store(project)

@@ -27,6 +27,7 @@ from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
 from .project import (
+    KNOWN_WHEN,
     ROLES,
     Progress,
     Store,
@@ -1834,9 +1835,15 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
     """Give columns a role; None takes it away. Only one target, event, id, group, time and weight column; the target is never a feature."""
     columns = {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")}
     _check_columns(roles, columns)
+    forecast = store.manifest()["task"] == "forecasting"
     for role in filter(None, roles.values()):
-        if role not in ROLES:
-            raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(ROLES)}.")
+        if role in KNOWN_WHEN and not forecast:
+            raise PipelineError(
+                f"The use '{role}' says when a value is known, which only a forecast needs. Use 'feature' instead."
+            )
+        if role not in ROLES + KNOWN_WHEN:
+            allowed = ROLES + (KNOWN_WHEN if forecast else ())
+            raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(allowed)}.")
 
     unsure: list[str] = []  # who leaves a column out no longer says that it is known before the outcome
 

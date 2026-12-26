@@ -325,6 +325,7 @@ def score_table_file(
     run_key=None,
     recorder=None,
     with_ids=False,
+    plan=None,
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
     meta = tables.table_meta(store, table)
@@ -337,6 +338,7 @@ def score_table_file(
         "run_key": run_key,
         "recorder": recorder,
         "with_ids": with_ids,
+        "plan": plan,
         "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
     }
     return score_file(scorer, source, out, **chosen, options=options)

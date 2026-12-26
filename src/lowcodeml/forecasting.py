@@ -6,9 +6,11 @@ The calculations of a run are in portable_forecast.py. This file connects them t
 from __future__ import annotations
 
 import math
+import re
 import tempfile
 import time
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +33,11 @@ USUAL_HORIZON = {
 MAX_POINTS = 600  # periods in a chart
 MAX_PATTERN = 20_000  # periods in the charts of a pattern, which draw no more than the screen can show
 GUESSED = 4  # seasons in the average of the last ones
+MAX_EVENTS, MAX_AROUND = 50, 30  # names of special days, and days before and after one
+WEATHER = re.compile(
+    r"temp(erature|_|$)|weather|rain|precip|snow|wind|humid|sunshine|cloud|degree|solar", re.IGNORECASE
+)
+FAVOUR_ZERO = ("mae", "wape", "mase", "smape")  # with many zeros, the lowest of these can be a forecast of 0
 ENOUGH = 0.5  # share of the periods that need a value before a trend or a season is worked out
 LONGER = ("15 minutes", "30 minutes", "hour", "day", "week", "month", "quarter", "year")
 
@@ -59,11 +66,24 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
         "gaps": options["gaps"],
         "seed": options["seed"],
     }
-    season = pf.EVERY[settings["every"]][0] if options["season"] is None else int(options["season"])
-    if not 1 <= season <= 400:
-        raise PipelineError("A season has 1 to 400 periods. Use 1 for no season.")
+    season, longer = read_seasons(options["season"], settings["every"])
     settings["season"] = season
+    if known := options.get("known"):
+        settings["known"] = known
     panel = pf.build_panel(df, settings, target)
+    for column, where in pf.changing(panel):
+        raise PipelineError(
+            f"'{column}' changes over time in {where}, so it is not fixed. Say that it is known in advance or only "
+            "afterwards.",
+            "not_fixed",
+        )
+    if events := read_events(options.get("events")):
+        if settings["every"] == "number":
+            raise PipelineError("Holidays and events need dates, and this table counts its periods.")
+        sides = {k: int(options.get(f"{k}_events") or 0) for k in ("before", "after")}
+        if not all(0 <= n <= MAX_AROUND for n in sides.values()):
+            raise PipelineError(f"Count 0 to {MAX_AROUND} days before and after an event.")
+        settings["events"] = {"days": events, **sides}
     y, every = panel["y"], settings["every"]
     periods = y.shape[1]
     if horizon is None:
@@ -91,11 +111,25 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
             + (", or use fewer windows." if folds > 2 and room > 2 else "."),
             "too_few",
         )
+    a_week = (_seasons(settings) or {}).get("week", 0)
+    if options["season"] is None and a_week > season and history >= 2 * a_week:
+        longer = a_week  # hours follow the day and also the week
+    if longer:
+        if history < 2 * longer:
+            raise PipelineError(
+                f"A second season of {longer} needs two full ones, {2 * longer} periods, before the first window. Here "
+                f"are {history}. Leave it out, or use fewer windows.",
+                "too_few",
+            )
+        settings["second_season"] = longer
     settings |= {"horizon": horizon, "folds": folds, "step": step, "delay": delay}
     settings |= {"test_size": horizon / periods if locked else 0, "last": pf.last_period(panel)}
     settings["level"] = _range_level(options.get("level"), len(y) * _separate(settings))
 
+    if few := _rare(panel, settings["last"] - horizon * locked):
+        settings["rare"] = [few, len(y)]
     notes = pf.partial_period(df, settings) + pf.blank_values(panel, settings)
+    notes += _known_warnings(df, panel, settings)
     if season > 1 and history < 2 * season:
         notes.append(
             f"The first window has {history} periods before it, less than two seasons of {season}. Models cannot "
@@ -120,6 +154,141 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     if ended:
         notes.append(f"{ended:,} of {len(first):,} series have no recent values and get no forecast.")
     return settings, notes
+
+
+def read_seasons(given: int | str | list | None, every: str) -> tuple[int, int]:
+    """The periods in a season, and in a second and longer one: 24, "24, 168" or [24, 168]. 0: no second one."""
+    if given is None:
+        return pf.EVERY[every][0], 0
+    parts = re.split(r"[\s,;]+", given.strip()) if isinstance(given, str) else given
+    try:
+        found = [int(p) for p in (parts if isinstance(parts, list | tuple) else [parts])]
+    except ValueError:
+        raise PipelineError(
+            f"Write a season as a number of periods, such as 24, or 24, 168. Not '{given}'."
+        ) from None
+    if not 1 <= len(found) <= 2 or not 1 <= found[0] <= 400:
+        raise PipelineError(
+            "A season has 1 to 400 periods, and there can be a second, longer one. Use 1 for no season."
+        )
+    if len(found) == 1:
+        return found[0], 0
+    short, longer = found
+    if short < 2 or longer <= short or longer % short or longer > pf.MAX_SEASON:
+        raise PipelineError(
+            f"The second season must hold the first one a whole number of times, such as 24 and 168. Not {short} and "
+            f"{longer}."
+        )
+    return short, longer
+
+
+def read_events(given: str | dict | list | None) -> list[list[str]]:
+    """Dates with a name, from pasted lines such as "2024-12-25 Christmas", or from pairs. Sorted, each once."""
+    if not given:
+        return []
+    if isinstance(given, str):
+        pairs = [
+            [*re.split(r"[\s,;]+", line.strip(), maxsplit=1), ""][:2]
+            for line in given.splitlines()
+            if line.strip()
+        ]
+    else:
+        pairs = list(given.items()) if isinstance(given, dict) else [tuple(p) for p in given]
+    found = set()
+    for number, (day, name) in enumerate(pairs, 1):
+        text, name = str(day).strip(), " ".join(str(name).strip(' \t,;"').split())
+        if turned := re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", text):
+            text = "{2}-{1:0>2}-{0:0>2}".format(*turned.groups())
+        try:
+            text = date.fromisoformat(text[:10]).isoformat()
+        except ValueError:
+            if number == 1 and isinstance(given, str) and not any(c.isdigit() for c in text):
+                continue  # the names of the columns, copied along
+            raise PipelineError(
+                f"Line {number} of the events starts with '{text}', which is not a date. Write the date first, "
+                "such as 2024-12-25 Christmas.",
+                "events",
+            ) from None
+        if not name:
+            raise PipelineError(f"Line {number} of the events has a date without a name, {text}.", "events")
+        found.add((text, name))
+    if len({name for _, name in found}) > MAX_EVENTS:
+        raise PipelineError(
+            f"The events have more than {MAX_EVENTS} different names. Give the same day the same name every year, "
+            "without the year in it.",
+            "events",
+        )
+    return [list(pair) for pair in sorted(found)]
+
+
+def _weather(settings: dict) -> str:
+    """Said when a column that is known in advance looks like weather."""
+    found = [f"'{c}'" for c, use in settings.get("known", {}).items() if use == "ahead" and WEATHER.search(c)]
+    if not found:
+        return ""
+    return (
+        f"{' and '.join(found)} looks like weather. The table holds the weather that came, but for the days to forecast "
+        "you only have a weather forecast, so the score is too good. Use old weather forecasts here, or say that it is "
+        "known only afterwards."
+    )
+
+
+def _known_warnings(df: pl.DataFrame, panel: dict, settings: dict) -> list[str]:
+    """What to think about before columns and special days are trusted."""
+    notes = []
+    if said := _weather(settings):
+        notes.append(said)
+    for column, use in settings.get("known", {}).items():
+        gone = df[column].null_count() if df[column].dtype != pl.String else 0
+        if use == "ahead" and gone:
+            notes.append(
+                f"'{column}' is blank in {gone:,} rows. A forecast needs its value for every coming period."
+            )
+    if events := settings.get("events"):
+        end = pf.window_origins(settings)[0]
+        met = pf.event_periods({**settings, "events": {**events, "before": 0, "after": 0}})
+        rare = [name for name, at in met.items() if ((at >= panel["first"]) & (at <= end)).sum() == 0]
+        if rare:
+            some = ", ".join(rare[:5]) + (f" and {len(rare) - 5} others" if len(rare) > 5 else "")
+            notes.append(
+                f"No model can know what these days do, because they do not occur before the first window: {some}."
+            )
+    return notes
+
+
+def _rare(panel: dict, until: int) -> int:
+    """How many series are 0 in more than half of the periods known up to `until`, such as items that seldom sell."""
+    y = panel["y"][:, : until - panel["first"] + 1]
+    known = (~np.isnan(y)).sum(axis=1)
+    return int(((y == 0).sum(axis=1) > known / 2).sum())
+
+
+def mostly_rare(settings: dict) -> bool:
+    """Whether a forecast of 0 would win by the usual scores."""
+    few, of = settings.get("rare") or (0, 1)
+    return few > of / 2
+
+
+def _totals(actual: np.ndarray, predicted: np.ndarray, settings: dict) -> dict | None:
+    """What was forecast in all and what really came, over the periods where both are known. Only for amounts: prices
+    and rates do not add up."""
+    both = np.isfinite(actual) & np.isfinite(predicted)
+    if settings["combine"] == "mean" or not both.any() or (actual[both] < 0).any():
+        return None
+    return {"forecast": float(predicted[both].sum()), "real": float(actual[both].sum())}
+
+
+def off_in_total(totals: dict | None) -> bool:
+    """Whether the forecast adds up to under half or over twice of what really came."""
+    if not totals:
+        return False
+    made, real = totals["forecast"], totals["real"]
+    return made < real / 2 or made > 2 * real
+
+
+def total_words(totals: dict) -> str:
+    made, real = totals["forecast"], totals["real"]
+    return f"Forecast {made:,.6g} in all, and {real:,.6g} came" + (f": {made / real:.0%}." if real else ".")
 
 
 def _starts(latest: int, horizon: int, season: int, folds: int | None, step: int | None) -> tuple[int, int]:
@@ -222,6 +391,8 @@ def _seasons(settings: dict) -> dict[str, int]:
         return {}
     usual, name, _ = pf.EVERY[settings["every"]]
     found = {name if season == usual else "season": season}
+    if (longer := settings.get("second_season")) and longer != 7 * 86400 // (seconds or 1):
+        found["longer season"] = longer
     if seconds and seconds < 86400:
         found.setdefault("day", 86400 // seconds)
         found.setdefault("week", 7 * 86400 // seconds)
@@ -358,6 +529,15 @@ def tried(run_like: dict, tested: dict, base: dict, settings: dict) -> dict:
     return {"starts": starts, "decides": _deciding(tested, settings)}
 
 
+def zero_words(settings: dict) -> str:
+    few, of = settings["rare"]
+    return (
+        f"{few:,} of {of:,} series are 0 in more than half of their periods."
+        if of > 1
+        else ("More than half of the values are 0.")
+    )
+
+
 def verdict_words(run: dict) -> str:
     """How sure it is that a run beats the simple guess, in a sentence or two. Nothing for runs from before."""
     found = run.get("tried")
@@ -378,10 +558,17 @@ def verdict_words(run: dict) -> str:
 # ---- training
 
 
+def _columns(split: dict) -> list[str]:
+    """What a forecast reads from its table."""
+    settings = split["settings"]
+    named = [settings["time"], split["target"], *filter(None, [settings["group"]])]
+    return [*named, *settings.get("known", {})]
+
+
 def _panel(store: Store, split: dict) -> dict:
     """The development periods. Periods without any row at their end still count as time that passed."""
     settings = split["settings"]
-    columns = [settings["time"], split["target"], *filter(None, [settings["group"]])]
+    columns = _columns(split)
     df = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=columns, glob=False)
     end = settings["last"] - (settings["horizon"] if settings["test_size"] else 0)
     return pf.reach(pf.build_panel(df, settings, split["target"]), end, settings)
@@ -410,7 +597,7 @@ def train(
     mine, notes = scores.for_training(store, metric, "forecasting", None)
     scores.check_metric(metric, "forecasting", None, mine)
     settings, target = split["settings"], split["target"]
-    needed = {target, settings["time"], *filter(None, [settings["group"]])}
+    needed = {target, settings["time"], *filter(None, [settings["group"]]), *settings.get("known", {})}
     inputs, steps = history_plan(split["steps"], needed, split["types"])
     spec = {
         "task": "forecasting",
@@ -559,13 +746,17 @@ def train(
             f"The level became {growth:.1f} times as high over this history. If it grows by a percentage, swings "
             "grow too and the range is too narrow: compare with a run on the logarithm (log_target)."
         )
+    totals = _totals(tested["actual"], tested["predicted"], settings)
+    if off_in_total(totals):
+        notes.append(
+            f"{total_words(totals)} Do not plan stock or staff with it. Choose by RMSE, or with your own costs, and aim for "
+            "the average."
+        )
+    if mostly_rare(settings) and metric in FAVOUR_ZERO:
+        notes.append(f"{zero_words(settings)} By {score_words(metric, spec)}, a forecast of 0 would do well.")
     if fitted["range"] is None:
         notes.append("There are too few errors to give a range around the forecast. Use more windows.")
-    unused = [c for c, r in store.table_entry(split["table"])["roles"].items() if r == "feature"]
-    if unused:
-        notes.append(
-            f"Forecasts use past values and the calendar only. Not used: {', '.join(sorted(unused))}."
-        )
+    notes += _not_read(store, split, model)
 
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
@@ -598,6 +789,7 @@ def train(
                 "baseline": baseline,
                 "guess": guess,
                 "tried": verdict,
+                **({"totals": totals} if totals else {}),
                 "trials": log,
                 "best_trial": best["number"],
                 "tuning": against(search, best["number"], tests, spec, "horizon") if plan else None,
@@ -621,6 +813,29 @@ def train(
     return trained(store, "model trained")
 
 
+def _not_read(store: Store, split: dict, model: str) -> list[str]:
+    """Which columns a forecast leaves out: those nobody said when they are known, and those this model cannot use."""
+    settings, notes = split["settings"], []
+    roles = store.table_entry(split["table"])["roles"]
+    if unused := sorted(c for c, r in roles.items() if r == "feature" and c not in settings.get("known", {})):
+        notes.append(
+            f"Not used: {', '.join(unused)}. To use {'it' if len(unused) == 1 else 'them'}, say when "
+            f"{'its value is' if len(unused) == 1 else 'their values are'} known: in advance, or only afterwards."
+        )
+    can = pf.READS.get(model, ())
+    left = [c for c, use in settings.get("known", {}).items() if use not in can]
+    left += ["the holidays and events"] if settings.get("events") and not can else []
+    if model == "ets" and (longer := settings.get("second_season")):
+        notes.append(
+            f"Exponential smoothing keeps one season, of {settings['season']} periods. It does not know the one of {longer}."
+        )
+    if left:
+        notes.append(f"This model does not use {', '.join(left)}. Ridge and boosted trees do.")
+    if "ahead" in can and (said := _weather(settings)):
+        notes.append(said)
+    return notes
+
+
 def _check_history(store: Store, split: dict, spec: dict, panel: dict, code: bytes | None) -> None:
     """Prove that raw rows lead to the history the model learned from, as they must when it is used."""
     from .training import raw_inputs
@@ -636,13 +851,25 @@ def _check_history(store: Store, split: dict, spec: dict, panel: dict, code: byt
             again = pf.reach(
                 pf.build_panel(df, spec["split"], spec["target"]), pf.last_period(panel), spec["split"]
             )
-            if again["names"] == panel["names"] and np.allclose(again["y"], panel["y"], equal_nan=True):
+            if _same(again, panel):
                 return
         except Exception as error:  # a python step is the user's own code
             problem = str(error)
     raise PipelineError(
         f"This model could not read new rows: {problem.rstrip('.')}. A table step must work on each row alone.",
         "not_scorable",
+    )
+
+
+def _same(one: dict, other: dict) -> bool:
+    """Whether two panels hold the same history."""
+    if one["names"] != other["names"] or not np.allclose(one["y"], other["y"], equal_nan=True):
+        return False
+    return all(
+        e["labels"] == other["known"][c]["labels"]
+        and e["x"].shape == other["known"][c]["x"].shape
+        and np.allclose(e["x"], other["known"][c]["x"], equal_nan=True)
+        for c, e in one.get("known", {}).items()
     )
 
 
@@ -756,6 +983,7 @@ def _number(value) -> float | None:
 _GROUPS = {
     "value ": "recent values",
     "same season": "the same season earlier",
+    "same longer": "the same season earlier",
     "average": "recent average and change",
     "change": "recent average and change",
     "steps": "how far ahead",
@@ -780,8 +1008,9 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
         chosen = np.sort(rng.choice(len(series), limit, replace=False))
         series, at = series[chosen], at[chosen]
     x, names, level, unit = pf.past_features(
-        work, settings, model["lags"], series, at, model.get("calm", False)
+        work, settings, model["lags"], series, at, model.get("calm", False), model.get("known")
     )
+    named = pf.sources(model.get("known") or {}, pf.event_periods(settings))
     ahead = np.pad(y, ((0, 0), (0, pf.reach_of(settings))), constant_values=np.nan)
     real = ahead[series[:, None], at[:, None] + delay + np.arange(1, horizon + 1)]
     usual = pf.usual_change(y[:, : start + 1], settings["season"])[series][:, None]
@@ -795,7 +1024,8 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
     if known >= 20:
         reference, groups = error(x), {}
         for j, name in enumerate(names):
-            group = next((g for start, g in _GROUPS.items() if name.startswith(start)), "the calendar")
+            kind = next((g for start, g in _GROUPS.items() if name.startswith(start)), "the calendar")
+            group = named.get(name, kind)
             groups.setdefault(group, []).append(j)
         for group, columns in groups.items():
             worse = []
@@ -824,16 +1054,16 @@ def _explain(panel: dict, fitted: dict, repeats: int = 5) -> dict:
 def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = None) -> dict:
     """Forecast the locked periods from the development periods, then compare. Opens the test rows."""
     settings = split["settings"]
-    history = _panel(store, split)
-    history = pf.cut(history, pf.last_period(history) - pf.delay_of(settings))  # what was known at the start
-    columns = [settings["time"], split["target"], *filter(None, [settings["group"]])]
+    history, columns = _panel(store, split), _columns(split)
     parts = [
         pl.read_parquet(tables.split_file(store, split["id"], p), columns=columns, glob=False)
         for p in ("dev", "test")
     ]
     whole = pf.reach(pf.build_panel(pl.concat(parts), settings, split["target"]), settings["last"], settings)
-    places = [whole["names"].index(n) for n in history["names"]]
-    actual = whole["y"][places][:, -settings["horizon"] :]
+    mine = pf.some(whole, np.array([whole["names"].index(n) for n in history["names"]]))
+    actual = mine["y"][:, -settings["horizon"] :]
+    # What was known at the start. Columns known ahead keep their values for the test: that was the plan.
+    history = pf.cut(mine, pf.last_period(history) - pf.delay_of(settings))
     predicted, _ = pf.forecast(fitted, history)
     low, high = pf.with_range(fitted, history, predicted)
     known = np.isfinite(actual) & np.isfinite(low)
@@ -847,6 +1077,7 @@ def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = No
             actual, predicted, pf.usual_change(history["y"], settings["season"]), own
         ),
         "in_range": float(((actual >= low) & (actual <= high))[known].mean()) if known.any() else None,
+        "totals": _totals(actual, predicted, settings),
         "new_series": len(whole["names"]) - len(history["names"]),
     }
 
@@ -936,8 +1167,12 @@ def forecast_view(
     run: str | int | None = None,
     model: str | None = None,
     series: str | None = None,
+    plan: dict | None = None,
 ) -> dict:
-    """The next periods after the end of a table, with the recent past of one series, for a chart."""
+    """The next periods after the end of a table, with the recent past of one series, for a chart.
+
+    `plan` gives columns known in advance another value for the coming periods. The answer then holds the forecast for
+    both plans."""
     from . import registry
     from .scoring import Scorer
     from .training import get_split
@@ -952,7 +1187,14 @@ def forecast_view(
     if not scorer.forecasts:
         raise PipelineError("This model does not forecast.", "usage")
     settings = scorer.spec["split"]
-    out, panel, notes = pf.forecast_rows(scorer.fitted, scorer.frame(tables.source_scan(store, source)))
+    frame = scorer.frame(tables.source_scan(store, source))
+    out, panel, notes = pf.forecast_rows(scorer.fitted, frame)
+    other = pf.forecast_rows(scorer.fitted, frame, plan)[0] if plan else None
+    if plan:
+        notes.append(
+            "The two plans differ by what usually went together in the past. That does not prove that the plan is the "
+            "cause: a promotion may have been held on days that sell well anyway."
+        )
     if not panel["names"]:
         raise PipelineError("No series has recent values, so there is nothing to forecast.", "empty")
     place, names = _pick(panel["names"], panel["y"], series)
@@ -980,7 +1222,8 @@ def forecast_view(
     # Periods that are not shown keep their place, so that the chart has a gap there and does not close up.
     hidden = panel["first"] + np.arange(len(y), panel["y"].shape[1] + pf.delay_of(settings))
     horizon, target = settings["horizon"], scorer.spec["target"]
-    part = out[place * horizon : (place + 1) * horizon]
+    at = slice(place * horizon, (place + 1) * horizon)
+    part = out[at]
     names_of = {
         settings["time"]: pf.TIME,
         target: "predicted",
@@ -998,8 +1241,20 @@ def forecast_view(
         "not_shown": _rows(pf.period_dates(hidden, settings)),
         "forecast": tables.json_rows(part),
         "level": settings.get("level", pf.LEVEL),
+        "ahead": _coming(panel, scorer.spec, place),
+        "plan_sha256": pf.plan_checksum(panel, scorer.spec),
+        **({"plan": plan, "other": other[target][at].to_list()} if plan else {}),
         "notes": notes,
     }
+
+
+def _coming(panel: dict, spec: dict, place: int) -> dict[str, list]:
+    """The plan of one series: the values of the columns known ahead, one per period to forecast."""
+    out = {}
+    for name, values in pf._plan(panel, spec).items():
+        labels = panel["known"][name]["labels"]
+        out[name] = [labels[int(v)] if labels is not None else float(v) for v in values[place]]
+    return out
 
 
 def _periods_of(every: str) -> str:
@@ -1127,6 +1382,7 @@ def time_pattern(
         "combine": combine,
         "season": season,
         "season_name": pf.EVERY[settings["every"]][1],
+        "second": None,
         "series": series,
         "names": names,
         "series_total": series_total,
@@ -1162,8 +1418,15 @@ def time_pattern(
             "line. The charts leave them open."
         )
         y = np.interp(np.arange(n), np.flatnonzero(known), raw[known])
-    seasonal = season > 1 and n >= 2 * season + 1
-    if seasonal:
+    seasonal, seconds = season > 1 and n >= 2 * season + 1, pf.EVERY[settings["every"]][2] or 86400
+    a_week, week = 7 * 86400 // seconds, np.zeros(n)
+    weekly = seasonal and a_week > season and n >= 2 * a_week + 1
+    if weekly:
+        from statsmodels.tsa.seasonal import MSTL
+
+        parts = MSTL(y, periods=(season, a_week), stl_kwargs={"robust": True}).fit()
+        trend, (cycle, week), rest = parts.trend, parts.seasonal.T, parts.resid
+    elif seasonal:
         parts = STL(y, period=season, robust=True).fit()
         trend, cycle, rest = parts.trend, parts.seasonal, parts.resid
     else:
@@ -1178,11 +1441,22 @@ def time_pattern(
         whole = float(np.var((part + rest)[known]))
         return max(0.0, 1 - float(np.var(rest[known])) / whole) if whole > 0 else 0.0
 
-    places = _places(times, settings["every"], season)
-    effects = [
-        {"place": p, "effect": float(cycle[[i for i, q in enumerate(places) if q == p]].mean())}
-        for p in sorted({p for p, there in zip(places, known, strict=True) if there}, key=_place_order)
-    ]
+    def averages(part: np.ndarray, places: list[str]) -> list[dict]:
+        return [
+            {"place": p, "effect": float(part[[i for i, q in enumerate(places) if q == p]].mean())}
+            for p in sorted({p for p, there in zip(places, known, strict=True) if there}, key=_place_order)
+        ]
+
+    if (
+        weekly and float(np.ptp(y)) > 0
+    ):  # the day repeats every week too, so it is taken out before the week is judged
+        power, sure = strength(week), _season_p(y - cycle, a_week)
+        if _season_shown({"season": power}, sure):
+            named = averages(week, _places(times, "day", 7))
+            out["second"] = {"name": "week", "season": a_week, "strength": power, "p": sure, "effects": named}
+    if not out["second"]:
+        week, rest = np.zeros(n), rest + week
+    effects = averages(cycle, _places(times, settings["every"], season))
     varies = float(np.ptp(y)) > 0
     lags = min(max(2 * season + 1, 12), n // 2, 200)
     # Only pairs of periods that both have a value count, so filled gaps cannot look like a memory.
@@ -1194,7 +1468,9 @@ def time_pattern(
         cycle, rest = np.zeros(n), rest + cycle
     left = np.where(known, rest, np.nan)
     return out | {
-        "points": _rows(times[show], value=raw[show], trend=trend[show], season=cycle[show], rest=left[show]),
+        "points": _rows(
+            times[show], value=raw[show], trend=trend[show], season=(cycle + week)[show], rest=left[show]
+        ),
         "effects": effects if seasonal else [],
         "autocorrelation": [
             {"lag": i, "value": float(v)} for i, v in enumerate(related, 1) if np.isfinite(v)
@@ -1203,8 +1479,19 @@ def time_pattern(
         "strength": found,
         "season_p": chance,
         "season_shown": shown,
-        "sentence": _sentence(measure, settings["every"], trend, found, effects if seasonal else [], chance),
+        "sentence": _sentence(measure, settings["every"], trend, found, effects if seasonal else [], chance)
+        + _week_words(out["second"]),
     }
+
+
+def _week_words(second: dict | None) -> str:
+    if not second:
+        return ""
+    top, bottom = (f(second["effects"], key=lambda e: e["effect"]) for f in (max, min))
+    return (
+        f" It also repeats with the week: highest on {top['place']} ({top['effect']:+,.4g}), lowest on {bottom['place']} "
+        f"({bottom['effect']:+,.4g})."
+    )
 
 
 _MEASURE = {"mean": "average", "sum": "total", "last": "last"}
@@ -1338,7 +1625,7 @@ def _sentence(
 
 
 def known_rows(raw: pl.DataFrame, dev: pl.DataFrame, settings: dict) -> pl.DataFrame:
-    """Input rows of the longest series, to prove that a bundle forecasts the same on another machine."""
+    """Input rows of the longest series, in order, to prove that a bundle forecasts the same on another machine."""
     if group := settings["group"]:
         counts = dev[group].cast(pl.String).value_counts().sort(["count", group], descending=[True, False])
         dev = dev.filter(pl.col(group).cast(pl.String) == counts[group][0])
@@ -1384,7 +1671,7 @@ def accuracy_check(scorer, baseline: dict, lf: pl.LazyFrame) -> dict:
     ]
     per_series.sort(key=lambda r: -r["mase"])
     dates = pf.period_dates(np.array([last - horizon + 1, last]), settings).cast(pl.String).to_list()
-    notes = pf.partial_period(df, settings)
+    notes = pf.partial_period(df, settings, spec["target"])
     if last - horizon < baseline["trained_until"]:
         notes.append("Some of these periods were already known when the model was made. Use newer rows.")
     return {

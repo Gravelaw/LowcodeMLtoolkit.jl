@@ -289,7 +289,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("roles", "Show or change column roles")
     p.add_argument("table")
-    p.add_argument("roles", nargs="*", type=_pair, metavar="column=role")
+    p.add_argument(
+        "roles",
+        nargs="*",
+        type=_pair,
+        metavar="column=role",
+        help="forecasts also know ahead, until_now and fixed: when the value of a column is known",
+    )
     p.add_argument(
         "--known-before",
         action="append",
@@ -409,13 +415,19 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--combine", choices=COMBINE, help="how to join several rows of one period")
     group.add_argument("--gaps", choices=["missing", "zero"], default="missing", help="periods without rows")
     group.add_argument(
-        "--season", type=int, help="periods in a season; 1 for none (default: from the period)"
+        "--season",
+        help="periods in a season, or in two, such as 24,168; 1 for none (default: from the period)",
     )
     group.add_argument("--step", type=int, help="periods between two starts (default: found)")
     group.add_argument("--delay", type=int, default=0, help="how many periods late the data arrives")
     group.add_argument(
         "--level", type=float, help="share of values the range should hold, 0.5 to 0.95 (default: 0.8)"
     )
+    group.add_argument(
+        "--events", metavar="FILE", help="holidays and other days, one per line: 2024-12-25 Christmas"
+    )
+    group.add_argument("--before-events", type=int, default=0, help="count this many days before each")
+    group.add_argument("--after-events", type=int, default=0, help="count this many days after each")
 
     p = command("prepare", "Show what preparation settings would do to each column, without training")
     p.add_argument("model", choices=[m for m in MODELS if m != "baseline"])
@@ -690,6 +702,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--with-ids",
         action="store_true",
         help="put columns that name the rows, such as customer_id, in front",
+    )
+    p.add_argument(
+        "--plan",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="column=value",
+        help="forecasts: another value for a column known in advance",
     )
     p.add_argument("--data-contract", help="TOML contract the input must pass first")
     p.add_argument("--run-key", help="repeat the same key safely: finished work is not redone")
@@ -1036,8 +1056,10 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.profile(args.table, scoring_table=args.scoring_table), 0
     if name == "split":
         names = ("folds", "test_size", "seed", "positive", "horizon", "every", "combine", "gaps", "season")
-        names += ("step", "delay", "level", "move_fills")
+        names += ("step", "delay", "level", "before_events", "after_events", "move_fills")
         options = {k: getattr(args, k) for k in names}
+        if args.events:
+            options["events"] = Path(args.events).read_text(encoding="utf-8-sig")
         return project.split(args.table, args.strategy, **options), 0
     if name == "prepare":
         return project.preview_prep(args.model, _prep(args), features=args.features), 0
@@ -1432,6 +1454,7 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
             options=_file_options(args),
             recorder=recorder,
             with_ids=args.with_ids,
+            plan=dict(args.plan) or None,
             known_rows=lambda sha: _rows_known(args.project, scorer, sha),
         )
     if (Path(args.project) / "project.toml").is_file():  # a model can also be used away from its project

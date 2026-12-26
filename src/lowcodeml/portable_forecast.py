@@ -10,7 +10,8 @@ a function here returns for a period can depend on values after the end of the h
 
 from __future__ import annotations
 
-from datetime import timedelta
+import hashlib
+from datetime import date, timedelta
 from typing import Any
 
 import numpy as np
@@ -28,6 +29,7 @@ MAX_CELLS = 50_000_000
 MAX_TRAINING_ROWS = 300_000
 FARTHEST = 10  # an answer further from the recent level than this many units is not learned
 MAX_SEASON = 10_080  # periods, a week of minutes
+MOST_LABELS = 20  # labels of a known column that count on their own; the others count as one
 CHANGES = 6  # a learned model needs starts by which the series has changed this often
 
 # name: (periods in a season, name of the season, seconds for periods shorter than a day)
@@ -75,6 +77,13 @@ FORECASTERS: dict[str, dict] = {
     },
 }
 LEARNERS = {"ridge", "lightgbm", "xgboost"}  # one model for all series; the others treat each on its own
+# When the value of another column is known, and which models can use such a column.
+KNOWN = {
+    "ahead": "in advance, for the periods to forecast",
+    "until_now": "only afterwards",
+    "fixed": "it never changes for a series",
+}
+READS: dict[str, tuple[str, ...]] = dict.fromkeys(LEARNERS, tuple(KNOWN))
 
 
 def check_forecaster(name: str, params: dict) -> dict:
@@ -217,6 +226,7 @@ def build_panel(df: pl.DataFrame, settings: dict, target: str) -> dict:
     wanted = [pl.col(time).alias(TIME), pl.col(target).cast(pl.Float64).alias("value")]
     wanted.append(pl.col(group).cast(pl.String).alias(SERIES) if group else pl.lit(target).alias(SERIES))
     rows = df.select(wanted)
+    others = df.select(*wanted[::2], *(pl.col(c) for c in settings.get("known", {})))
     blank = rows.filter(pl.col("value").is_null()).drop_nulls([TIME, SERIES])
     rows = rows.filter(pl.col("value").is_not_null())
     for name, column in ((TIME, time), (SERIES, group)):
@@ -252,14 +262,78 @@ def build_panel(df: pl.DataFrame, settings: dict, target: str) -> dict:
             raise PipelineError("Every period has a blank value, so there is nothing to learn from.", "empty")
     names = sorted(rows[SERIES].unique().to_list())
     first, last = int(rows["at"].min()), int(rows["at"].max())
-    if len(names) * (last - first + 1) > MAX_CELLS:
+    if len(names) * (last - first + 1) * (1 + len(settings.get("known", {}))) > MAX_CELLS:
         raise PipelineError(
             f"{len(names):,} series over {last - first + 1:,} periods are too many. Use longer periods."
         )
     y = np.full((len(names), last - first + 1), np.nan)
     codes = rows[SERIES].replace_strict(names, list(range(len(names))), return_dtype=pl.Int64)
     y[codes.to_numpy(), rows["at"].to_numpy() - first] = rows["value"].to_numpy()
-    return fill_gaps({"names": names, "first": first, "y": y, "blank": unknown}, settings)
+    panel = {"names": names, "first": first, "y": y, "blank": unknown}
+    if settings.get("known"):
+        panel["known"] = _known_values(others, panel, settings)
+    return fill_gaps(panel, settings)
+
+
+def _known_values(rows: pl.DataFrame, panel: dict, settings: dict) -> dict[str, dict]:
+    """The other columns as matrices like that of the target, by name.
+
+    `x` starts at the same period. Columns known ahead can go on after the last known target: that is the plan.
+    Numbers of one period are averaged, and of labels the latest counts. A label is stored as its place in `labels`,
+    where a blank is a label too, because it often means "nothing". -1 or NaN: there is no such row."""
+    rows = rows.drop_nulls([TIME, SERIES]).filter(pl.col(SERIES).is_in(panel["names"]))
+    rows = rows.with_columns(
+        pl.Series("at", period_numbers(rows[TIME], settings) - panel["first"], dtype=pl.Int64)
+    )
+    rows = rows.filter(pl.col("at") >= 0).sort(TIME, maintain_order=True)
+    periods, count = panel["y"].shape[1], len(panel["names"])
+    codes = pl.col(SERIES).replace_strict(panel["names"], list(range(count)), return_dtype=pl.Int64)
+    out = {}
+    for name, use in settings["known"].items():
+        column = rows[name]
+        if column.dtype.is_temporal() or column.dtype.is_nested():
+            raise PipelineError(f"'{name}' must hold numbers, yes and no, or labels to help a forecast.")
+        number = column.dtype.is_numeric() or column.dtype == pl.Boolean
+        found = rows.select(codes.alias("i"), "at", pl.col(name).alias("v"))
+        if number:
+            found = found.with_columns(pl.col("v").cast(pl.Float64).fill_nan(None)).drop_nulls("v")
+            value, labels = pl.col("v").mean(), None
+        else:
+            found = found.with_columns(pl.col("v").cast(pl.String).fill_null(""))
+            labels = found["v"].unique().sort().to_list()
+            found = found.with_columns(
+                pl.col("v").replace_strict(labels, list(range(len(labels))), return_dtype=pl.Int64)
+            )
+            value = pl.col("v").last()
+        width = periods if use != "ahead" else max(periods, int(rows["at"].max() or 0) + 1)
+        if count * width > MAX_CELLS:
+            raise PipelineError(f"The rows go on for {width - periods:,} periods after the last known value.")
+        x = np.full((count, width), np.nan if number else -1.0)
+        found = found.filter(pl.col("at") < width).group_by("i", "at", maintain_order=True).agg(value)
+        x[found["i"].to_numpy(), found["at"].to_numpy()] = found["v"].to_numpy()
+        out[name] = {"use": use, "labels": labels, "x": x}
+    return out
+
+
+def changing(panel: dict) -> list[tuple[str, str]]:
+    """Columns that should never change within a series but do, each with the first such series."""
+    out = []
+    for name, entry in panel.get("known", {}).items():
+        x = entry["x"] if entry["labels"] is None else np.where(entry["x"] < 0, np.nan, entry["x"])
+        seen = ~np.isnan(x)
+        low = np.where(seen, x, np.inf).min(axis=1, initial=np.inf)
+        high = np.where(seen, x, -np.inf).max(axis=1, initial=-np.inf)
+        if entry["use"] == "fixed" and (high > low).any():
+            out.append((name, panel["names"][int((high > low).argmax())]))
+    return out
+
+
+def some(panel: dict, series: np.ndarray) -> dict:
+    """The panel with only these series, by place."""
+    out = {**panel, "names": [panel["names"][i] for i in series], "y": panel["y"][series]}
+    if "known" in panel:
+        out["known"] = {c: {**e, "x": e["x"][series]} for c, e in panel["known"].items()}
+    return out
 
 
 def fill_gaps(panel: dict, settings: dict) -> dict:
@@ -278,8 +352,14 @@ def fill_gaps(panel: dict, settings: dict) -> dict:
 
 
 def cut(panel: dict, last: int) -> dict:
-    """The panel as it was known at the end of period `last`."""
-    return {**panel, "y": panel["y"][:, : max(last - panel["first"] + 1, 0)]}
+    """The panel as it was known at the end of period `last`. What is known ahead stays."""
+    until = max(last - panel["first"] + 1, 0)
+    out = {**panel, "y": panel["y"][:, :until]}
+    if "known" in panel:
+        out["known"] = {
+            c: e if e["use"] == "ahead" else {**e, "x": e["x"][:, :until]} for c, e in panel["known"].items()
+        }
+    return out
 
 
 def last_period(panel: dict) -> int:
@@ -538,8 +618,150 @@ def _changes(y: np.ndarray) -> np.ndarray:
     return np.cumsum(out, axis=1)
 
 
+def read_known(panel: dict) -> dict[str, dict]:
+    """What a model has to remember about the other columns: the middle and spread of numbers, the usual labels.
+    Learned from the periods up to the end of the panel, never from the plan after it."""
+    out, until = {}, panel["y"].shape[1]
+    for name, entry in panel.get("known", {}).items():
+        x = entry["x"][:, :until]
+        if entry["labels"] is None:
+            seen = x[~np.isnan(x)]
+            middle, spread = (float(seen.mean()), float(seen.std())) if len(seen) else (0.0, 0.0)
+            learned = {"middle": middle, "spread": spread if spread > 1e-12 * abs(middle) else 1.0}
+        else:
+            places, counts = np.unique(x[x >= 0].astype(int), return_counts=True)
+            usual = places[np.argsort(-counts, kind="stable")]
+            learned = {
+                "labels": [entry["labels"][i] for i in usual[:MOST_LABELS]],
+                "more": len(usual) > MOST_LABELS,
+            }
+        out[name] = {"use": entry["use"], **learned}
+    return out
+
+
+def _words(label: str) -> str:
+    return label or "blank"
+
+
+def _known_columns(
+    panel: dict, learned: dict, season: int, series: np.ndarray, origins: np.ndarray, step: int
+) -> dict[str, dict[str, np.ndarray]]:
+    """What the other columns say about the period `step` after each origin, by column."""
+    out: dict[str, dict[str, np.ndarray]] = {}
+
+    def look(x: np.ndarray, at: np.ndarray) -> np.ndarray:
+        inside = (at >= 0) & (at < x.shape[1])
+        found = np.full(len(at), np.nan)
+        found[inside] = x[series[inside], at[inside]]
+        return found
+
+    for name, known in learned.items():
+        entry, mine = panel["known"][name], {}
+        x, labels = entry["x"], entry["labels"]
+        if (labels is None) != ("middle" in known):
+            raise PipelineError(
+                f"'{name}' holds {'numbers' if labels is None else 'labels'}, unlike in training."
+            )
+        if labels is not None:
+            x = np.where(x < 0, np.nan, x)
+
+        def add(values: np.ndarray, where: str, name=name, known=known, labels=labels, mine=mine) -> None:
+            if labels is None:
+                mine[f"{name}{where}"] = (values - known["middle"]) / known["spread"]
+                return
+            place = {label: i for i, label in enumerate(labels)}
+            blank = np.isnan(values)
+            for label in known["labels"]:
+                mine[f"{name} = {_words(label)}{where}"] = np.where(
+                    blank, np.nan, values == place.get(label, -1)
+                )
+
+        if known["use"] == "ahead":
+            add(look(x, origins + step), " in the forecast period")
+            add(look(x, origins), " at the start")
+            if season > 1:
+                back = season * int(np.ceil(step / season)) - step
+                add(look(x, origins - back), " one season before")
+        else:
+            seen = ~np.isnan(x)
+            latest = np.where(seen, np.arange(x.shape[1]), -1)
+            if known["use"] == "fixed":
+                add(look(x, latest.max(axis=1, initial=-1)[series]), "")
+            else:
+                latest = np.maximum.accumulate(latest, axis=1) if x.shape[1] else latest
+                at = look(latest.astype(float), origins)
+                at = np.where(np.isnan(at), -1, at).astype(int)
+                add(look(x, at), ", last known")
+                mine[f"{name}, periods since then"] = np.where(at < 0, np.nan, (origins - at).astype(float))
+                if labels is None:
+                    average = _rolling(x, max(season, 4))[0]
+                    add(look(average, origins), ", average of the last season")
+        out[name] = mine
+    return out
+
+
+# ---------------------------------------------------------------- holidays and other days with a name
+
+
+def event_periods(settings: dict) -> dict[str, np.ndarray]:
+    """For each name of a special day the periods it falls in, as whole numbers. Days before and after it are apart,
+    because the days before Christmas are not like Christmas."""
+    if not (events := settings.get("events")):
+        return {}
+    days: dict[str, list[np.ndarray]] = {}
+    for day, name in events["days"]:
+        at = np.datetime64(day, "D").astype(np.int64)
+        days.setdefault(name, []).append(np.array([at]))
+        for side, count, way in (("before", events["before"], -1), ("after", events["after"], 1)):
+            if count:
+                days.setdefault(f"days {side} {name}", []).append(at + way * np.arange(1, count + 1))
+    return {
+        name: _periods_of_days(np.unique(np.concatenate(found)), settings) for name, found in days.items()
+    }
+
+
+def _periods_of_days(days: np.ndarray, settings: dict) -> np.ndarray:
+    every = settings["every"]
+    if every == "weekday":
+        days = days[(days + 3) % 7 < 5]
+    if (seconds := EVERY[every][2]) and seconds < 86400:
+        a_day = 86400 // seconds
+        return (days[:, None] * a_day + np.arange(a_day)).ravel()
+    dates = pl.Series(TIME, days, dtype=pl.Int64).cast(pl.Int32).cast(pl.Date)
+    return np.unique(period_numbers(dates, settings))
+
+
+def _event_columns(
+    events: dict[str, np.ndarray], season: int, numbers: np.ndarray, step: int
+) -> dict[str, np.ndarray]:
+    """Whether the period `step` after each origin is a special day, and whether the periods it is compared with are."""
+    if not events:
+        return {}
+    every = np.unique(np.concatenate(list(events.values())))
+    out = {
+        f"{name} in the forecast period": np.isin(numbers + step, at).astype(float)
+        for name, at in events.items()
+    }
+    if len(events) > 1:
+        out["any listed day in the forecast period"] = np.isin(numbers + step, every).astype(float)
+    out["any listed day at the start"] = np.isin(numbers, every).astype(float)
+    if season > 1:
+        back = season * int(np.ceil(step / season)) - step
+        out["any listed day one season before"] = np.isin(numbers - back, every).astype(float)
+    return out
+
+
+# ---------------------------------------------------------------- the table a model learns from
+
+
 def past_features(
-    panel: dict, settings: dict, lags: int, series: np.ndarray, origins: np.ndarray, calm: bool = True
+    panel: dict,
+    settings: dict,
+    lags: int,
+    series: np.ndarray,
+    origins: np.ndarray,
+    calm: bool = True,
+    known: dict | None = None,
 ):
     """One row per (series, origin, step): what was known at the end of the origin, plus the calendar.
 
@@ -549,9 +771,10 @@ def past_features(
 
     With `calm` the unit is at least half of the spread of all values up to and including the origin. After some
     quiet periods the recent spread is almost 0, and one sale would then count as a million units. Models from
-    before this rule have no `calm` and must be asked without it.
+    before this rule have no `calm` and must be asked without it. `known` is what `read_known` gave in training.
     """
     y, season, delay, reach = panel["y"], settings["season"], delay_of(settings), reach_of(settings)
+    longer = settings.get("second_season", 0)
     width = max(season, 4)
     level, _, _ = _rolling(y, width)
     _, spread, _ = _rolling(y, 2 * width)
@@ -561,7 +784,7 @@ def past_features(
     if calm:
         unit = np.fmax(unit, 0.5 * _spread_so_far(y)[series, origins])
     unit = np.where(unit > 1e-6 * (np.abs(at) + 1e-6), unit, np.maximum(np.abs(at), 1.0))
-    pad = max(lags, 2 * width, 2 * season + reach)
+    pad = max(lags, 2 * width, 2 * max(season, longer) + reach)
     padded = np.pad(y, ((0, 0), (pad, 0)), constant_values=np.nan)
 
     def value(back: np.ndarray | int) -> np.ndarray:
@@ -571,19 +794,59 @@ def past_features(
     fixed["average of the last 3"] = (short[series, origins] - at) / unit
     earlier = np.pad(level, ((0, 0), (width, 0)), constant_values=np.nan)[series, origins]
     fixed["change of the average"] = (at - earlier) / unit
-    blocks, names = [], []
+    blocks, names, events = [], [], event_periods(settings)
     for step in range(delay + 1, reach + 1):
         columns = {**fixed, "steps ahead": np.full(len(series), float(step))}
         if season > 1:
             back = season * int(np.ceil(step / season)) - step
             columns["same season, last time"] = value(back)
             columns["same season, time before"] = value(back + season)
+        if longer:
+            back = longer * int(np.ceil(step / longer)) - step
+            columns["same longer season, last time"] = value(back)
+            columns["same longer season, time before"] = value(back + longer)
         columns |= _calendar(panel["first"] + origins + step, settings)
+        columns |= _event_columns(events, season, panel["first"] + origins, step)
+        for mine in _known_columns(panel, known or {}, season, series, origins, step).values():
+            columns |= mine
         names = list(columns)
         blocks.append(np.column_stack(list(columns.values())))
     # rows are ordered by step within each (series, origin)
     x = np.stack(blocks, axis=1).reshape(len(series) * (reach - delay), len(names))
     return x, names, at, unit
+
+
+def sources(known: dict, events: dict | None) -> dict[str, str]:
+    """Which column of the table each name made by `past_features` comes from, for the names that are not from the
+    past of the target or the calendar."""
+    out = {}
+    empty = {
+        name: {"use": k["use"], "labels": None if "middle" in k else [], "x": np.zeros((1, 1))}
+        for name, k in known.items()
+    }
+    nobody = np.zeros(0, int)
+    for name, mine in _known_columns({"known": empty}, known, 2, nobody, nobody, 1).items():
+        out |= dict.fromkeys(mine, name)
+    for name in events or {}:
+        out[f"{name} in the forecast period"] = "holidays and events"
+    return out | {
+        f"any listed day {w}": "holidays and events"
+        for w in ("in the forecast period", "at the start", "one season before")
+        if events
+    }
+
+
+def _planned(x: np.ndarray, names: list[str], known: dict, events: dict) -> np.ndarray:
+    """Which rows are about a listed day, or about a period with another plan than at the start."""
+    out, place = np.zeros(len(x), bool), {name: j for j, name in enumerate(names)}
+    then = " in the forecast period"
+    for name in events:
+        out |= x[:, place[name + then]] == 1
+    for name, column in sources(known, None).items():
+        if known[column]["use"] == "ahead" and name.endswith(then):
+            now, later = x[:, place[name.removesuffix(then) + " at the start"]], x[:, place[name]]
+            out |= np.isfinite(now) & np.isfinite(later) & (now != later)
+    return out
 
 
 def _learn(panel: dict, spec: dict) -> dict:
@@ -603,19 +866,22 @@ def _learn(panel: dict, spec: dict) -> dict:
         series, origins = np.nonzero(ready[:, :-1])
         if len(series) * horizon >= 30:
             break
+    known = read_known(panel)
     limit = max(MAX_TRAINING_ROWS // horizon, 1)
     if len(series) > limit:
         chosen = np.sort(np.random.default_rng(spec["seed"]).choice(len(series), limit, replace=False))
         series, origins = series[chosen], origins[chosen]
     if len(series):
-        x, names, at, unit = past_features(panel, settings, lags, series, origins)
+        x, names, at, unit = past_features(panel, settings, lags, series, origins, known=known)
         ahead = np.pad(y, ((0, 0), (0, reach_of(settings))), constant_values=np.nan)
         steps = delay_of(settings) + np.arange(1, horizon + 1)
         answer = ((ahead[series[:, None], origins[:, None] + steps] - at[:, None]) / unit[:, None]).ravel()
         # A quiet first day, then a machine starts: seen from that day the jump is 80 units, and learned as such it
         # would later make forecasts of ten times the largest value ever.
-        use = np.abs(answer) <= FARTHEST
-        far, known = int((np.abs(answer) > FARTHEST).sum()), int(np.isfinite(answer).sum())
+        # A jump on a listed day, or when a plan changes, has a reason that the model can see, so more of it is kept.
+        most = np.where(_planned(x, names, known, event_periods(settings)), 3 * FARTHEST, FARTHEST)
+        use = np.abs(answer) <= most
+        far, answers = int((np.abs(answer) > most).sum()), int(np.isfinite(answer).sum())
         x, answer = x[use], answer[use]
     if changes[:, :-1].max(initial=0) < CHANGES:
         raise PipelineError(
@@ -635,10 +901,11 @@ def _learn(panel: dict, spec: dict) -> dict:
     if far:
         model["notes"] = [
             *model["notes"],
-            f"{far:,} of {known:,} values to learn from lay more than {FARTHEST} times the usual spread away from the "
+            f"{far:,} of {answers:,} values to learn from lay more than {FARTHEST} times the usual spread away from the "
             "level before them, and were not learned. If such jumps are real, this model does not know them.",
         ]
-    return {**model, "lags": lags, "columns": names, "rows": len(answer), "calm": True}
+    model |= {"lags": lags, "columns": names, "rows": len(answer), "calm": True}
+    return {**model, **({"known": known} if known else {})}
 
 
 def _answer(fitted: dict, x: np.ndarray) -> np.ndarray:
@@ -694,10 +961,15 @@ def forecast(fitted: dict, panel: dict) -> tuple[np.ndarray, list[dict] | None]:
             found = found[:, delay:]
             forms = [{"series": panel["names"][i], **f} for i, f in zip(alive, forms, strict=True)]
         else:
-            here = {**panel, "y": part}
+            here = some({**panel, "y": y}, alive)
             where = np.arange(len(part)), np.full(len(part), part.shape[1] - 1)
             x, _, at, unit = past_features(
-                here, settings, fitted["model"]["lags"], *where, fitted["model"].get("calm", False)
+                here,
+                settings,
+                fitted["model"]["lags"],
+                *where,
+                fitted["model"].get("calm", False),
+                fitted["model"].get("known"),
             )
             found = _answer(fitted, x).reshape(len(part), horizon) * unit[:, None] + at[:, None]
             found = np.where(np.isfinite(found), found, simple)
@@ -832,12 +1104,128 @@ def prepare_history(lf: pl.LazyFrame, spec: dict, code: Any = None) -> pl.DataFr
     return core.apply_steps(plain, spec["steps"], code=code)[0]
 
 
-def forecast_rows(fitted: dict, df: pl.DataFrame) -> tuple[pl.DataFrame, dict, list[str]]:
-    """The forecast for prepared rows: one row per series and period. Also the panel, and notes."""
+def used_ahead(spec: dict) -> list[str]:
+    """The columns whose values this model needs for the periods to forecast."""
+    can = "ahead" in READS.get(spec["model"], ())
+    return [c for c, use in spec["split"].get("known", {}).items() if use == "ahead" and can]
+
+
+def _plan(panel: dict, spec: dict) -> dict[str, np.ndarray]:
+    """The values of the columns known ahead in the periods to forecast: one line per series."""
+    settings, start = spec["split"], panel["y"].shape[1] + delay_of(spec["split"])
+    out = {}
+    for name in used_ahead(spec):
+        entry = panel["known"][name]
+        x = entry["x"] if entry["labels"] is None else np.where(entry["x"] < 0, np.nan, entry["x"])
+        part = x[:, start : start + int(settings["horizon"])]
+        out[name] = np.pad(part, ((0, 0), (0, settings["horizon"] - part.shape[1])), constant_values=np.nan)
+    return out
+
+
+def check_plan(panel: dict, spec: dict) -> None:
+    """Refuse a forecast when a column known ahead has no value in a period to forecast. A guess for it would hide
+    that the plan is missing."""
+    settings = spec["split"]
+    for name, values in _plan(panel, spec).items():
+        absent = np.isnan(values)
+        if not absent.any():
+            continue
+        line = int(absent.any(axis=1).argmax())
+        steps = np.flatnonzero(absent[line])
+        ends = last_period(panel) + delay_of(settings) + 1 + steps[[0, -1]]
+        said = [str(d).removesuffix(" 00:00:00") for d in period_dates(ends, settings)]
+        when = said[0] if said[0] == said[1] else f"{said[0]} to {said[1]}"
+        who = f" for {panel['names'][line]}" if settings.get("group") else ""
+        others = int(absent.any(axis=1).sum()) - 1
+        raise PipelineError(
+            f"Plan missing{who}, {when}: '{name}' has no value there"
+            + (f", and neither for {others:,} other series" if others else "")
+            + f". Add rows for the periods to forecast, with '{name}' filled in and '{spec['target']}' left blank.",
+            "plan_missing",
+        )
+
+
+def change_plan(panel: dict, spec: dict, plan: dict) -> dict:
+    """The panel with other values for the periods to forecast: one value per column, for all of them."""
+    settings, known = spec["split"], dict(panel.get("known", {}))
+    start, horizon = panel["y"].shape[1] + delay_of(settings), int(settings["horizon"])
+    for name, value in plan.items():
+        if name not in used_ahead(spec):
+            can = ", ".join(used_ahead(spec)) or "none"
+            raise PipelineError(
+                f"'{name}' is not a column that this model knows in advance. Those are: {can}."
+            )
+        entry = known[name]
+        if entry["labels"] is None:
+            try:
+                number = float({"yes": 1, "true": 1, "no": 0, "false": 0}.get(str(value).lower(), value))
+            except (TypeError, ValueError):
+                number = np.nan
+            if not np.isfinite(number):
+                raise PipelineError(f"'{name}' holds numbers, so '{value}' does not fit.")
+            labels = None
+        else:
+            text = "" if value is None else str(value)
+            labels = entry["labels"] if text in entry["labels"] else [*entry["labels"], text]
+            number = labels.index(text)
+        more = max(start + horizon - entry["x"].shape[1], 0)
+        x = np.pad(entry["x"], ((0, 0), (0, more)), constant_values=np.nan if labels is None else -1.0)
+        x[:, start : start + horizon] = number
+        known[name] = {**entry, "labels": labels, "x": x}
+    return {**panel, "known": known}
+
+
+def plan_checksum(panel: dict, spec: dict) -> str | None:
+    """A checksum of the plan behind a forecast, so that later nobody has to guess which one it was."""
+    plan = _plan(panel, spec)
+    if not plan:
+        return None
+    lines = [f"{last_period(panel)}|{delay_of(spec['split'])}|{spec['split']['horizon']}", *panel["names"]]
+    for name in sorted(plan):
+        labels = panel["known"][name]["labels"]
+        values = plan[name].ravel().tolist()
+        lines += [name, *(labels[int(v)] if labels else repr(v) for v in values)]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def _known_notes(panel: dict, fitted: dict) -> list[str]:
+    """What the model can't know about the plan: labels it never met, and a list of holidays that has ended."""
+    spec, notes = fitted["spec"], []
+    learned = fitted["model"].get("known") or {}
+    for name, values in _plan(panel, spec).items():
+        if (labels := panel["known"][name]["labels"]) is None or learned.get(name, {}).get("more", True):
+            continue
+        met = set(learned[name]["labels"])
+        new = sorted({labels[int(v)] for v in np.unique(values[~np.isnan(values)])} - met)
+        if new:
+            listed = ", ".join(f"'{_words(n)}'" for n in new[:5])
+            notes.append(
+                f"The plan has values of '{name}' that the model never met: {listed}. It treats them as nothing."
+            )
+    events = spec["split"].get("events")
+    if events and spec["model"] in READS and spec["split"]["every"] != "number":
+        ends = last_period(panel) + reach_of(spec["split"])
+        end = period_dates(np.array([ends]), spec["split"]).cast(pl.Date)[0]
+        latest = max(day for day, _ in events["days"])
+        if (end - date.fromisoformat(latest)).days > 200:
+            notes.append(
+                f"The list of holidays and events ends on {latest}. Later ones are not known to the model. Train "
+                "again with a longer list."
+            )
+    return notes
+
+
+def forecast_rows(
+    fitted: dict, df: pl.DataFrame, plan: dict | None = None, whole: bool = True
+) -> tuple[pl.DataFrame, dict, list[str]]:
+    """The forecast for prepared rows: one row per series and period. Also the panel, and notes.
+
+    Columns known ahead need rows for the periods to forecast, with a blank target. `plan` gives them another value,
+    the same for all periods and series. Without `whole` a plan with holes is no reason to refuse."""
     spec = fitted["spec"]
     settings, target = spec["split"], spec["target"]
     panel, horizon = build_panel(df, settings, target), int(settings["horizon"])
-    y, notes = panel["y"], partial_period(df, settings)
+    y, notes = panel["y"], partial_period(df, settings, target)
     recent = y[:, -max(horizon, settings["season"]) :]
     ended = np.isnan(recent).all(axis=1)
     if ended.any():
@@ -846,7 +1234,12 @@ def forecast_rows(fitted: dict, df: pl.DataFrame) -> tuple[pl.DataFrame, dict, l
             f"{len(names):,} series have no recent values and get no forecast: {', '.join(names[:5])}"
             + (" and others." if len(names) > 5 else ".")
         )
-        panel = {**panel, "names": [n for n in panel["names"] if n not in set(names)], "y": y[~ended]}
+        panel = some(panel, np.flatnonzero(~ended))
+    if plan:
+        panel = change_plan(panel, spec, plan)
+    if whole:
+        check_plan(panel, spec)
+    notes += _known_notes(panel, fitted)
     notes += _history_notes(panel, settings)
     values, _ = forecast(fitted, panel)
     notes += far_values(panel, values)
@@ -922,11 +1315,14 @@ def _history_notes(panel: dict, settings: dict) -> list[str]:
     return notes
 
 
-def partial_period(df: pl.DataFrame, settings: dict) -> list[str]:
-    """Notes about sums: periods with a blank value, and a last period that looks unfinished and so too low."""
+def partial_period(df: pl.DataFrame, settings: dict, target: str | None = None) -> list[str]:
+    """Notes about sums: periods with a blank value, and a last period that looks unfinished and so too low. Rows of a
+    plan come after the last known `target` and do not count."""
     if settings["combine"] != "sum" or settings["every"] in ("number", "15 minutes", "30 minutes", "hour"):
         return []
     moments = df[settings["time"]].drop_nulls()
+    if target:
+        moments = moments.filter(moments <= df.filter(pl.col(target).is_not_null())[settings["time"]].max())
     days = moments.cast(pl.Date).unique().sort()
     if days.len() < 3:
         return []

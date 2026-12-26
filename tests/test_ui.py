@@ -20,6 +20,7 @@ from playwright.sync_api import Error, expect, sync_playwright
 from test_fill import filled_study
 from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
+from test_known_ahead import promotions
 from test_multiclass import medals, start
 from test_patterns import shoppers
 from test_prep import shop
@@ -443,6 +444,47 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     expect(page.locator(".lead")).to_contain_text("accurate")
     go("Report")
     expect(page.get_by_text("Forecast of sales, Rome").first).to_be_visible()
+
+
+def test_columns_known_in_advance_and_another_plan(page, workbench, tmp_path):
+    """Say when columns are known, list a holiday, train, forecast with the plan and compare it with another."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    uses = {"sales": "target", "day": "time", "shop": "group"}
+    p = start_forecast(tmp_path / "projects", promotions(2, 150, 7), **uses)
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("link", name="Say which columns you know in advance").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("When you know promo").select_option("In advance")
+    dialog.get_by_label("When you know visitors").select_option("Only afterwards")
+    dialog.get_by_label("When you know kind").select_option("It never changes in a series")
+    dialog.get_by_role("button", name="Next").click()
+    expect(dialog.get_by_text("Known in advance: promo. Known only afterwards: visitors.")).to_be_visible()
+    dialog.get_by_text("Holidays and events", exact=True).click()
+    dialog.locator("textarea").fill("2023-02-09 Fair\n2023-05-09 Fair")
+    dialog.get_by_label("Periods to forecast").fill("7")
+    dialog.get_by_role("button", name="Set aside").click()
+    expect(page.get_by_text("The test rows are set aside")).to_be_visible()
+
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(
+        page.get_by_text("This model does not use promo, visitors, kind, holidays and events.")
+    ).to_be_visible()
+    run = p.train("ridge")
+    page.reload()
+    page.get_by_role("link", name=run["id"]).first.click()
+    expect(page.get_by_text("What it relies on").first).to_be_visible()
+    page.get_by_role("link", name="Forecast", exact=True).click()
+    page.get_by_role("button", name="Forecast", exact=True).click()
+    page.get_by_text("Try another plan", exact=True).click()
+    page.get_by_label("promo", exact=False).last.fill("1")
+    page.get_by_role("button", name="Compare", exact=True).click()
+    expect(page.get_by_text("With promo = 1 the forecast adds up to")).to_be_visible()
+    expect(page.get_by_text("That does not prove that the plan is the cause")).to_be_visible()
+    assert not problems
 
 
 def test_a_pattern_in_bursts_offers_a_longer_period(page, workbench, tmp_path):

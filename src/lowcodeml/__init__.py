@@ -452,7 +452,8 @@ class Project:
 
     def split(self, table: str, strategy: str | None = None, **options: Any) -> dict:
         """Set test rows aside. Forecasting projects: horizon, every, combine, gaps, season,
-        step, delay and level."""
+        step, delay, level, and events with before_events and after_events. `events` are holidays and other special days:
+        {"2024-12-25": "Christmas"}, pairs, or lines of text."""
         from .training import make_split
 
         return make_split(self.store, table, strategy, **options)
@@ -651,15 +652,20 @@ class Project:
 
         return backtest_view(self.store, _run_id(run), series)
 
-    def forecast(self, run: dict | str | int, source: str | Path) -> pl.DataFrame:
-        """The next periods after the end of a table or file, with a range around each value."""
+    def forecast(
+        self, run: dict | str | int, source: str | Path, plan: dict[str, Any] | None = None
+    ) -> pl.DataFrame:
+        """The next periods after the end of a table or file, with a range around each value.
+
+        Columns known in advance need rows for these periods, with a blank target. `plan` tries another value for all of
+        them, such as {"promo": 1}."""
         import tempfile
 
         import polars as pl
 
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
             out = Path(folder) / "forecast.parquet"
-            self.predict(run, source, out)
+            self.predict(run, source, out, plan=plan)
             return pl.read_parquet(out)
 
     def explain_rows(self, run: dict | str | int, **options: Any) -> dict:
@@ -717,7 +723,7 @@ class Project:
         return final_evaluation(self.store, _run_id(run), by)
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key."""
+        """Score a file or an imported table. Options: output, contract, reasons, run_key, plan."""
         from .export import note_scoring, score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run

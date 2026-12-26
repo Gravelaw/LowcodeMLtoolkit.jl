@@ -1,5 +1,5 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { busy, button, chain, dialog, field, h, madeDates, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
+import { busy, button, chain, dialog, field, h, madeDates, notice, num, plural, problem, progress, select, table as list, tell, toast, typeWords } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { rareWords } from "./limit.js";
 import { likelyEvent } from "./pages-survival.js";
@@ -9,6 +9,7 @@ import { cleanFirst, formulaName, foundWords, lookThrough } from "./pages-clean.
 
 const PURPOSE = { classification: "an outcome or a category", regression: "a number", forecasting: "the next days, weeks or months", survival: "how long until something happens" };
 /** Uses that are not inputs, because the column has another job. */
+const WHEN = [["", "Do not use it"], ["ahead", "In advance"], ["until_now", "Only afterwards"], ["fixed", "It never changes in a series"]];
 const OTHER_JOBS = { event: "says if it happened", id: "tells rows apart", group: "keeps rows together", time: "gives the order in time", weight: "says how much a row counts" };
 /** Findings that make a column a bad input, worst first: [what is wrong, what to think about]. */
 const DOUBTS = {
@@ -289,9 +290,13 @@ export function targetDialog(app, name, at = "target") {
     const usual = made.length ? made : dated; // a date that somebody made was made for this
     const time = select([["", "Choose a column"], ...dated, ...all.filter((c) => !dated.includes(c))], by.time ?? (usual.length === 1 ? usual[0] : ""), () => show());
     const series = chain("Column that names the series", all, by.group ? [by.group] : [], { none: "The table is one series", then: "Together with", hint: "Such as the shop, when every shop gets its own forecast. Choose the product as well when every product of a shop gets one." });
+    const whenKnown = (c) => (WHEN.some(([k]) => k && k === info.roles[c]) ? info.roles[c] : "");
+    const others = all.filter((c) => !OTHER_JOBS[info.roles[c]] || info.roles[c] === "group" || info.roles[c] === "time").filter((c) => info.roles[c] !== "ignore" && !info.types[c]?.startsWith("date") && !info.left_out[c]);
+    const when = new Map(others.map((c) => [c, select(WHEN, whenKnown(c), undefined, { "aria-label": `When you know ${c}` })])), known = h("div", { class: "form" });
     /** Several columns name a series together through a new column, which a model also makes in new rows. */
     const named = () => series.chosen.join(", "), together = () => series.chosen.length > 1 && !all.includes(named());
     const change = () => ({
+      ...Object.fromEntries([...when].filter(([c, box]) => box.value !== whenKnown(c) && c !== time.value && !series.chosen.includes(c)).map(([c, box]) => [c, box.value || null])),
       ...(time.value && time.value !== by.time ? { [time.value]: "time" } : {}),
       ...(named() !== (by.group ?? "") ? { [named() || by.group]: named() ? "group" : null } : {}),
     });
@@ -307,8 +312,14 @@ export function targetDialog(app, name, at = "target") {
       await store();
       go("rows");
     });
-    const show = () => (next.disabled = !time.value);
-    body.replaceChildren(h("p", null, "A forecast of ", h("b", null, goal), " learns from its own past and the calendar."), field("Column with the date", time), series.node, node(), outdates());
+    const show = () => {
+      next.disabled = !time.value;
+      const rest = others.filter((c) => c !== time.value && !series.chosen.includes(c));
+      known.hidden = !rest.length;
+      known.replaceChildren(h("h3", null, "When do you know these columns?"), list([{ key: "column", label: "Column", head: true }, { key: "when", label: "You know it", render: (r) => when.get(r.column) }], rest.map((column) => ({ column })), { label: "When the other columns are known" }),
+        h("small", null, "In advance: a planned promotion or a price, also for the days to forecast. Only afterwards: the weather, or the prices of others. Smoothing uses none of them, ridge and boosted trees use all."));
+    };
+    body.replaceChildren(h("p", null, "A forecast of ", h("b", null, goal), " learns from its own past, the calendar, and the columns you know."), field("Column with the date", time), series.node, known, node(), outdates());
     show();
   }
 

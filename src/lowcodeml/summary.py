@@ -32,7 +32,7 @@ _KNOW = re.compile(
     r"left out: |was left out\b|^Used the preparation saved|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
-    r"^Forecasts use past values|values to learn from lay more than|rows are flagged, more than asked"
+    r"^Forecasts use past values|^Not used: |^This model does not use |values to learn from lay more than|rows are flagged, more than asked"
 )
 
 
@@ -225,7 +225,7 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
         "scores": _scores(run, tested),
         "runs": _other_runs(store, run) if "runs" in wanted else None,
         "columns": _relied_on(run),
-        "needs": {"text": f"{', '.join(run['spec']['inputs'])}."},
+        "needs": {"text": _needs(run)},
     }
     more = [{"key": p, "title": PARTS[p], **made[p]} for p in wanted if made[p]]
     checksum = sha256_file(store.path / "runs" / run["id"] / "model.json")
@@ -242,6 +242,13 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
         "saved": {"split": run["split"], "model_sha256": checksum, "compared": compared},
         "request": {"action": "summary", "params": {"run": run["id"], "parts": wanted}},
     }
+
+
+def _needs(run: dict) -> str:
+    text = f"{', '.join(run['spec']['inputs'])}."
+    if run["task"] == "forecasting" and (plan := forecasting.pf.used_ahead(run["spec"])):
+        text += f" For the periods to forecast, rows with {', '.join(plan)} filled in and {run['spec']['target']} blank."
+    return text
 
 
 def _tested(run: dict, split: dict | None) -> dict | None:

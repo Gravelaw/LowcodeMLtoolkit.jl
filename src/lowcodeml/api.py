@@ -55,7 +55,7 @@ from .portable import (
     TYPES,
     PipelineError,
 )
-from .portable_forecast import COMBINE, EVERY, FORECASTERS
+from .portable_forecast import COMBINE, EVERY, FORECASTERS, READS
 from .portable_network import BLOCKS
 from .project import (
     ROLES,
@@ -270,7 +270,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 }
                 for name, m in MODELS.items()
             },
-            "forecasters": FORECASTERS,
+            "forecasters": {k: {**v, "reads": READS.get(k, ())} for k, v in FORECASTERS.items()},
             "search": {
                 "spaces": {t: tuning.spaces_shown(t) for t in tuning.AUTO},
                 "auto": tuning.AUTO,

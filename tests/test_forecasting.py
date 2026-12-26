@@ -745,3 +745,45 @@ def test_a_start_that_decides_is_named(tmp_path):
     run = p.train("season_average")
     assert run["tried"]["decides"]["share"] > 0.25
     assert "makes up" in " ".join(run["notes"]) and "2024-03-" in run["tried"]["decides"]["from"]
+
+
+# ---- a day and a week at once
+
+
+def test_hours_repeat_with_the_day_and_the_week(tmp_path):
+    p, found = start(tmp_path, hours(), "meter", power="target", at="time"), {}
+    for season, wanted in ((24, None), (None, 168), ("24, 168", 168)):
+        settings = p.split("meter", horizon=24, folds=5, season=season)["settings"]
+        assert (settings["season"], settings.get("second_season")) == (24, wanted)
+        run = p.train("ridge")
+        found[season] = run["summary"]["mase"]["mean"]
+    assert found[None] == found["24, 168"] < 0.95 * found[24]
+    assert "It does not know the one of 168" in " ".join(p.train("ets")["notes"])
+
+    seen = p.time_pattern("meter", "power", "at")
+    days = {e["place"]: e["effect"] for e in seen["second"]["effects"]}
+    assert min(days["Saturday"], days["Sunday"]) < max(days["Saturday"], days["Sunday"]) < -1
+    assert "It also repeats with the week" in seen["sentence"]
+    parts = pl.DataFrame(seen["points"])
+    assert (parts["value"] - parts["trend"] - parts["season"] - parts["rest"]).abs().max() < 1e-6
+
+
+def test_every_day_alike_shows_no_week(tmp_path):
+    rng, t = np.random.default_rng(1), np.arange(24 * 60)
+    power = 20 + 5 * np.sin(2 * np.pi * t / 24) + rng.normal(0, 1, len(t))
+    p = start(tmp_path, hours(60).with_columns(power=pl.Series(power)), "meter", power="target", at="time")
+    seen = p.time_pattern("meter", "power", "at")
+    assert seen["season_shown"] and seen["second"] is None and "week" not in seen["sentence"]
+
+
+def test_a_second_season_must_fit(tmp_path):
+    p = start(tmp_path, hours(30), "meter", power="target", at="time")
+    for season, said in (
+        ("24, 100", "whole number of times"),
+        ("a day", "Write a season"),
+        ("24, 720", "two full ones"),
+    ):
+        with pytest.raises(PipelineError, match=said):
+            p.split("meter", horizon=24, folds=3, season=season)
+    # Too short for two weeks before the first window, so only the day counts, as before.
+    assert "second_season" not in p.split("meter", horizon=24, folds=16)["settings"]

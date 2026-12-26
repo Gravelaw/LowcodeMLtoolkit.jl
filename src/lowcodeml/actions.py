@@ -140,8 +140,10 @@ def score(
     name: str = "predictions.csv",
     reasons: int = 0,
     live: bool = False,
+    plan: dict | None = None,
 ) -> dict:
-    """Score a table of the project into its exports folder. `live` counts its rows as use of the model."""
+    """Score a table of the project into its exports folder. `live` counts its rows as use of the model, and `plan` gives
+    columns that a forecast knows in advance another value."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -174,6 +176,7 @@ def score(
             reasons=reasons,
             recorder=recorder,
             with_ids=True,
+            plan=plan,
         )
         export.note_scoring(store, scorer, source, result)
         return result

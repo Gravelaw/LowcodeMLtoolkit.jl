@@ -105,9 +105,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
             "threshold": scorer.spec["threshold"],
-            "forecast": {k: scorer.spec["split"][k] for k in ("horizon", "every", "time", "group")}
-            if scorer.forecasts
-            else None,
+            "forecast": _forecast_facts(scorer.spec) if scorer.forecasts else None,
             **({"weights": _weights(run, evaluation)} if "weights" in run else {}),
             "metric": run["metric"],
             "validation": {m: v["mean"] for m, v in run["summary"].items()},
@@ -179,6 +177,21 @@ def _names(answers: pl.Series, task: str) -> pl.Series:
     return answers.cast(pl.String) if task == "clustering" else answers
 
 
+def _forecast_facts(spec: dict) -> dict:
+    """What somebody has to know to ask for a forecast: how far it goes, and which columns need a plan."""
+    settings = spec["split"]
+    facts = {k: settings[k] for k in ("horizon", "every", "time", "group")}
+    if settings.get("delay"):
+        facts["delay"] = settings["delay"]
+    if known := {
+        c: use
+        for c, use in settings.get("known", {}).items()
+        if use in forecasting.pf.READS.get(spec["model"], ())
+    }:
+        facts["known"] = known
+    return facts
+
+
 def _golden(scorer: Scorer, raw: pl.DataFrame, dev: pl.DataFrame | None) -> dict:
     """Input rows with known answers, to prove that a bundle predicts the same on another machine.
 
@@ -194,6 +207,17 @@ def _golden(scorer: Scorer, raw: pl.DataFrame, dev: pl.DataFrame | None) -> dict
             for c in raw.columns
             if c != ROW
         ]
+        # The last periods become the plan, so that the columns known in advance are proven too.
+        if forecasting.pf.used_ahead(scorer.spec) and (target := scorer.spec["target"]) in raw.columns:
+            when = raw.select(ROW).join(
+                dev.select(ROW, settings["time"]), on=ROW, how="left", maintain_order="left"
+            )
+            at = forecasting.pf.period_numbers(when[settings["time"]], settings)
+            plan = pl.Series(at > at.max() - forecasting.pf.reach_of(settings))
+            mixed = [
+                pl.select(pl.when(~plan).then(m)).to_series().alias(target) if m.name == target else m
+                for m in mixed
+            ]
     else:
         mixed = [raw[c][rng.integers(0, raw.height, GOLDEN_ROWS)].alias(c) for c in raw.columns if c != ROW]
     rows = tables.json_rows(pl.DataFrame(mixed))
@@ -265,6 +289,11 @@ def _card(
             facts.append(
                 f"- Forecasts {ahead['horizon']} periods ({ahead['every']}) from the rows it is given"
             )
+            if plan := [c for c, use in ahead.get("known", {}).items() if use == "ahead"]:
+                facts.append(
+                    f"- Needs a plan: rows for the periods to forecast, with {', '.join(plan)} filled in and "
+                    f"{manifest['target']} blank"
+                )
         warnings = split["warnings"]
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
     said = verdict(run)
@@ -551,6 +580,9 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     if run["task"] == "forecasting" and (said := forecasting.verdict_words(run)):
         detail += f". {said}"
     check(f"better than {simple}", better, detail)
+    if totals := ((mine or {}).get("totals") or run.get("totals")):
+        fits = not forecasting.off_in_total(totals)
+        check("adds up to about what came", fits, forecasting.total_words(totals))
     if found := rare.all_the_same(run):
         check("the answers are not nearly all the same", not found[0], found[1])
     if mine is not None:
