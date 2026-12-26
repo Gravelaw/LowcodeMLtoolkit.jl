@@ -188,6 +188,22 @@ def build_parser() -> argparse.ArgumentParser:
         group.add_argument("--encoding")
         group.add_argument("--sql", help="query to read from a SQLite or DuckDB file")
 
+    p = command(
+        "again", "Do everything again that was made from a table, with a new file such as next month's"
+    )
+    p.add_argument("table", help="the table that the file belongs to")
+    p.add_argument("file", nargs="?", help="the new file; without it, what is out of date is made again")
+    p.add_argument("--look", action="store_true", help="only say what differs and what would be made again")
+    p.add_argument("--runs", action="store_true", help="also train its models again, on new test rows")
+    p.add_argument("--run", dest="only", action="append", metavar="ID", help="train only this run again")
+    p.add_argument("--no-results", action="store_true", help="leave the results of the report as they are")
+    p.add_argument(
+        "--same-report", action="store_true", help="replace the old results; default: a new report"
+    )
+    p.add_argument("--title", help="title of the new report")
+    fit_options(p)
+    file_options(p)
+
     p = command("ui", "Open the workbench in your browser", project=False)
     p.add_argument("workspace", nargs="?", default=".", help="folder that holds your projects")
     p.add_argument("--root", action="append", default=[], help="another folder whose files the app may open")
@@ -1227,6 +1243,17 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     store = project.store
     if name == "add":
         return _add_files(project, args), 0
+    if name == "again":
+        from . import again
+
+        asked = {"options": _file_options(args), **_fits(args)}
+        if args.look:
+            return again.look(store, args.table, args.file, **asked), 0
+        asked |= {"runs": args.only or args.runs, "results_too": not args.no_results}
+        done = again.again(
+            store, args.table, args.file, **asked, same_report=args.same_report, title=args.title
+        )
+        return done, 4 if done["runs_failed"] else 0
     if name == "query":
         from . import sql
 
@@ -2108,6 +2135,10 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "imported" in result and "types" in result:
         return show_line(result)
+    if "hangs" in result:
+        return show_look(result)
+    if "same_report" in result and "tables" in result:
+        return show_again(result)
     if "by_hand" in result and "names" in result:
         return show_names(result)
     if "made_from" in result and "suggested" in result:
@@ -2420,6 +2451,52 @@ def show_side_by_side(result: dict) -> str:
         ]
     if same := result["agreement"]:
         lines += ["", same["sentence"], same["rule"]]
+    return "\n".join(lines)
+
+
+def show_look(result: dict) -> str:
+    """What a new file changes and what was made from the table."""
+    hangs, lines = result["hangs"], []
+    if result["file"]:
+        before = result["before"]
+        lines += [
+            f"{result['file']}: {result['rows']:,} rows. {result['table']} has {before['rows']:,} now, "
+            f"from {before['file']}."
+        ]
+        lines += ["  the same file, so no number would change"] if result["same_file"] else []
+        lines += [f"  {s}" for s in result["says"]]
+    lines.append(f"Made from {result['table']}:")
+    lines += [f"  {t['table']}, a {t['kind']}" for t in hangs["tables"]]
+    lines += [f"  saved chart {c}" for c in hangs["charts"]] + [
+        f"  dashboard {d}" for d in hangs["dashboards"]
+    ]
+    for r in hangs["results"]:
+        why = "only with its run" if r["run"] else f"stays: {r['stays']}" if r["stays"] else None
+        lines.append(f"  result {r['place']}, {r['title']}" + (f" ({why})" if why else ""))
+    lines += [f"  run {r['run']}, {r['model']}, with --runs" for r in hangs["runs"]]
+    lines += [f"  test rows of {t} are set aside again" for t in hangs["test_rows"]]
+    return (
+        "\n".join(lines) if len(lines) > 1 or result["file"] else f"Nothing was made from {result['table']}."
+    )
+
+
+def show_again(result: dict) -> str:
+    """What was made again, with the numbers from before."""
+    lines = [result["words"]]
+    for t in result["tables"]:
+        lines.append(f"  {t['table']}: {t['rows']:,} rows, before {t['rows_before']:,}")
+        lines += [f"    {s}" for s in t["says"]]
+    for r in result["results"]:
+        lines.append(f"  {r['title']}")
+        lines += [f"    {line}" for line in r["lines"] or ["no number changed"]]
+    lines += [f"  filter moved: {m['was']} is now {m['now']} ({m['what']})" for m in result["moved"]]
+    lines += [f"  run {r['run']} is run {r['like']} trained again" for r in result["runs"]]
+    lines += [f"warning: {f}" for f in result["fixed"]]
+    lines += [f"warning: {k['table']} stayed as it was. {k['why']}" for k in result["kept"]]
+    lines += [f"warning: {r['title']} stayed as it was. {r['why']}" for r in result["left"]]
+    lines += [
+        f"warning: run {f['run']} could not be trained again. {f['why']}" for f in result["runs_failed"]
+    ]
     return "\n".join(lines)
 
 

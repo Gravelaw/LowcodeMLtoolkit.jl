@@ -106,7 +106,12 @@ STATUS = {
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
-NOT_FROM_BROWSER = {"import": {"path"}, "export": {"out", "contract"}}
+NOT_FROM_BROWSER = {
+    "import": {"path"},
+    "look_again": {"path"},
+    "again": {"path"},
+    "export": {"out", "contract"},
+}
 
 
 def _there(what: str, names: Iterable[str]) -> str:
@@ -523,7 +528,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
         if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
             raise PipelineError("Choose a table of this project.")
-        if kind == "import":
+        if kind == "import" or (
+            kind in ("look_again", "again") and params.keys() & {"upload", "root", "file"}
+        ):
             params = _import_source(workspace, store, dict(params))
         return runner.submit(store, kind, params, title)
 

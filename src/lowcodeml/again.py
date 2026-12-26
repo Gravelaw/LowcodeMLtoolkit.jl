@@ -381,14 +381,19 @@ def _read(draft: Draft, table: str, file: str | Path, options: dict, fits: dict,
 def look(
     store: Store,
     table: str,
-    file: str | Path,
+    file: str | Path | None = None,
     options: dict | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
     progress: Progress = silent,
 ) -> dict:
-    """What is different in a new file for a table, and what hangs on the table. Nothing is changed."""
+    """What is different in a new file for a table, and what hangs on the table. Without a file, only what hangs on
+    it. Nothing is changed."""
     store.table_entry(table)
+    if file is None:
+        if options:
+            raise PipelineError("Settings for reading a file need a file.", "usage")
+        return {"table": table, "file": None, "hangs": hanging(store, table)}
     fits = {"accept_blanks": accept_blanks, "own_types": own_types}
     was = data.table_meta(store, table)
     with _beside(store) as draft:
@@ -402,6 +407,7 @@ def look(
         "says": new["compared"]["says"],
         "missing": new["compared"]["missing"],
         "new": new["compared"]["new"],
+        "fits": {k: v for k, v in fits.items() if v},
         "hangs": hanging(store, table),
     }
 
@@ -623,7 +629,7 @@ def again(
     options: dict | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
-    runs: bool | list[int] = False,
+    runs: bool | list[str] = False,
     results_too: bool = True,
     same_report: bool = False,
     title: str | None = None,
@@ -659,7 +665,7 @@ def _again(
     file: str | Path | None,
     options: dict,
     fits: dict,
-    runs: bool | list[int],
+    runs: bool | list[str],
     results_too: bool,
     same_report: bool,
     title: str | None,
@@ -702,6 +708,8 @@ def _again(
                     {"table": name, "why": f"It was made from {listed(gone)}, which is no longer there."}
                 )
                 continue
+            if kind_of(draft, name) == "SQL table" and not data.outdated(draft, name):
+                continue  # the same query may give its rows in another order, which would look like a change
             try:
                 _renew(draft, name, wide, progress)
             except PipelineError as error:
@@ -797,17 +805,18 @@ def _free(store: Store, title: str) -> None:
         raise PipelineError(f"There is a report “{title}” already. Choose another title.", "exists")
 
 
-def _wanted_runs(store: Store, names: set[str], runs: bool | list[int]) -> list[dict]:
+def _wanted_runs(store: Store, names: set[str], runs: bool | list[str]) -> list[dict]:
     if not runs:
         return []
     known, _ = _runs_on(store, names)
     if runs is True:
         return known
     by_id = {r["id"]: r for r in known}
+    runs = [str(r).zfill(4) for r in runs]
     if missing := [r for r in runs if r not in by_id]:
         raise PipelineError(
             f"Run {missing[0]} does not rest on the present test rows of these tables. There are: "
-            f"{listed(str(k) for k in by_id) or 'none'}.",
+            f"{listed(by_id) or 'none'}.",
             "not_found",
         )
     return [by_id[r] for r in dict.fromkeys(runs)]
@@ -826,7 +835,9 @@ def in_words(out: dict) -> str:
     said = []
     if out["file"]:
         said.append(f"{out['table']} has {num(first['rows'])} rows now, before {num(first['rows_before'])}.")
-    more = [t["table"] for t in out["tables"] if t["table"] != out["table"] or not out["file"]]
+    more = [
+        t["table"] for t in out["tables"] if t["changed"] and (t["table"] != out["table"] or not out["file"])
+    ]
     if more:
         said.append(f"Made again: {listed(more)}.")
     if out["results"]:

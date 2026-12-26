@@ -1014,6 +1014,30 @@ class Project:
 
         return train_again(self.store, model, str(source), key, actual, options, save, by)
 
+    def again(self, table: str, file: str | Path | None = None, **asked: Any) -> dict:
+        """Put a new file in the place of the one of a table, and make everything again that was made from it: tables,
+        charts and results of the report, which go into a new report beside the old one. Without a file, only what is
+        out of date is made again.
+
+        Options: runs=True trains the models again too, or runs=[3, 5] only these; same_report=True replaces the old
+        results; title names the new report; results_too=False leaves the report alone; options says how to read the
+        file; accept_blanks and own_types are those of `add`."""
+        from .again import again
+
+        return again(self.store, table, file, **asked)
+
+    def look_again(self, table: str, file: str | Path | None = None, **asked: Any) -> dict:
+        """What differs in a new file for a table, and what `again` would make again. Nothing is changed."""
+        from .again import look
+
+        return look(self.store, table, file, **asked)
+
+    def renewals(self, table: str | None = None) -> list[dict]:
+        """What was made again so far with which file, the latest first."""
+        from .again import renewals
+
+        return renewals(self.store, table)
+
     def compare_versions(
         self,
         first: str,

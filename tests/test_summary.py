@@ -77,7 +77,7 @@ def test_the_whole_result_is_what_was_stored(kind, tmp_path, capsys):
     assert {k: v for k, v in said.items() if k != "added"} == json.loads(json.dumps(found))
     assert report.findings(p.store)[0]["text"] == found["text"]
     assert p.summary(run, add=True)["added"] == {"count": 1, "again": True}
-    page = report_page.write_page(p.store)
+    page = report_page.write_page(p.store).split('<section id="how"')[0]
     assert page.count('class="part"') == len(found["more"])
     assert main(["summary", run["id"], "-p", str(p.store.path)]) == 0
     assert found["text"] in capsys.readouterr().out
@@ -161,7 +161,7 @@ def test_twelve_notes_show_three(split):
     assert levels[:3] == ["stop", "care", "care"] and levels.count("know") == 9
     said = report.shown(split.store)[0]["said"]
     assert len(said["shown"]) == 3 and len(said["folded"]) == len(levels) - 3
-    page = report_page.write_page(split.store)
+    page = report_page.write_page(split.store).split('<section id="how"')[0]
     assert page.count('class="care"') == 3 and f"{len(levels) - 3} more notes" in page
     # A chart of the run that was kept follows the same rule.
     report.keep_finding(split.store, "chart", {"title": "A", "run": run["id"], "notes": stored["notes"]})

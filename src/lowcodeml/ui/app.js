@@ -111,7 +111,7 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
     if (stays) return result;
   } catch (error) {
     if (always || mine === turn) {
-      const fits = error.code === "misfits" && (await askToFit(error, params.name));
+      const fits = error.code === "misfits" && (await askToFit(error, params.name ?? params.table));
       if (fits) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
       throw error;
     }
@@ -410,7 +410,7 @@ function recentJobs() {
 const JOBS = {
   import: "Import a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", profile: "Measure columns",
   suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
-  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again",
+  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
 /** Where the form of the Model page opens with the best settings that a tuning found before it was stopped. */

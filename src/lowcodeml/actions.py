@@ -16,6 +16,7 @@ from typing import Any
 import polars as pl
 
 from . import (
+    again,
     against,
     beside,
     chartmaker,
@@ -77,9 +78,26 @@ Progress = Callable[[str, float | None], None]
 def import_table(store: Store, path: str | Path, *args: Any, **options: Any) -> dict:
     """Import a file. An upload from the browser is removed once its rows are in the project."""
     result = data.import_table(store, path, *args, **options)
+    _forget_upload(store, path)
+    return result
+
+
+def _forget_upload(store: Store, path: str | Path) -> None:
     folder = Path(path).parent
     if folder.parent == store.path / ".tmp" and folder.name.startswith("upload-"):
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def look_again(store: Store, table: str, path: str | Path | None = None, **asked: Any) -> dict:
+    """See `again.look`. An upload stays, because it is needed again when the person goes on."""
+    return again.look(store, table, path, **asked)
+
+
+def do_again(store: Store, table: str, path: str | Path | None = None, **asked: Any) -> dict:
+    """See `again.again`. An upload from the browser is removed once its rows are in the project."""
+    result = again.again(store, table, path, **asked)
+    if path is not None:
+        _forget_upload(store, path)
     return result
 
 
@@ -349,6 +367,8 @@ BACKGROUND: dict[str, Callable] = {
     "weak_spots": weak.weak_spots,
     "compare_versions": against.compare_versions,
     "train_again": collected.train_again,
+    "look_again": look_again,
+    "again": do_again,
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
@@ -463,6 +483,7 @@ IMMEDIATE: dict[str, Callable] = {
     "suggest_prep": features.suggest,
     "compare": training.compare,
     "side_by_side": side_by_side.side_by_side,
+    "renewals": again.renewals,
     "beside": beside.show,
     "slices": training.slices,
     "kept_weak_spots": weak.kept,

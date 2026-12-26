@@ -46,6 +46,7 @@ from pydantic import BaseModel, Field, ValidationError
 from . import (
     __version__,
     advice,
+    again,
     assistants,
     check,
     combine,
@@ -2892,6 +2893,82 @@ def _operations(app: Server) -> None:
         return await app.job(
             ctx, project, "train_again", model=model, source=table, key=key, actual=actual, by="an assistant"
         )
+
+    def may_renew(
+        project: str,
+        table: str,
+        file: str | None,
+        runs: bool,
+        same_report: bool,
+        ctx: Context,
+    ) -> Approval | Elicit[Approval]:
+        """New rows in the place of the old ones, and all that hangs on them. A person says yes once for the whole."""
+        store = app.store(project)
+        hangs = again.hanging(store, table)
+        parts = [f"make {listed(t['table'] for t in hangs['tables'])} again"] if hangs["tables"] else []
+        if hangs["results"]:
+            where = "in the place of the old ones" if same_report else "into a new report"
+            parts.append(f"work the results of the report out again, {where}")
+        if hangs["test_rows"]:
+            parts.append("set new test rows aside")
+        if runs and hangs["runs"]:
+            parts.append(f"train {plural(len(hangs['runs']), 'model')} again")
+        first = (
+            f"Put '{file}' in the place of the rows of '{table}'"
+            if file
+            else f"Bring what was made from '{table}' up to date"
+        )
+        question = f"{first} in the project '{project}'{', and ' + listed(parts) if parts else ''}? Earlier runs keep their results."
+        command = f'run: ithax-ml again {table}{" FILE" if file else ""} -p "{store.path}"'
+        return ask(ctx, question, command)
+
+    @app.tool("Look at a new file for a table", reads=True)
+    async def look_at_new_file(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        folder: Annotated[str | None, Field(description="Name of a folder from list_projects")] = None,
+        file: Annotated[
+            str | None,
+            Field(description="The new file, relative to that folder. None: only what hangs on it"),
+        ] = None,
+    ) -> dict:
+        """What differs in the new file for a table, such as next month's, and which tables, charts, results and runs
+        were made from the table. Changes nothing. Tell the user both before do_again."""
+        path = str(app.file(project, folder or "", file)) if file else None
+        return await app.job(ctx, project, "look_again", table=table, path=path)
+
+    @app.tool("Do everything again with a new file", risky=True)
+    async def do_again(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_renew)],
+        folder: Annotated[str | None, Field(description="Name of a folder from list_projects")] = None,
+        file: Annotated[
+            str | None,
+            Field(description="The new file, relative to that folder. None: bring up to date what is behind"),
+        ] = None,
+        runs: Annotated[bool, Field(description="Also train the models again, on new test rows")] = False,
+        same_report: Annotated[
+            bool, Field(description="Replace the old results; otherwise they go into a new report")
+        ] = False,
+        title: Annotated[str | None, Field(description="Title of the new report")] = None,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
+    ) -> dict:
+        """Puts the new file in the place of the old one and makes all again that was made from the table: tables,
+        charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `fixed` and `left`."""
+        approved(answer)
+        path = str(app.file(project, folder or "", file)) if file else None
+        fits = {"accept_blanks": accept_blanks, "own_types": own_types}
+        asked = {
+            "runs": runs,
+            "same_report": same_report,
+            "title": title,
+            **{k: v for k, v in fits.items() if v},
+        }
+        return await app.job(ctx, project, "again", table=table, path=path, **asked)
 
     @app.tool("Compare two versions", risky=True)
     async def compare_versions(
