@@ -22,7 +22,7 @@ export function nameOf(node, graph, parts) {
 export function brief(node, graph, parts) {
   const all = Object.fromEntries(Object.entries(parts[node.kind].settings).map(([k, rule]) => [k, node.settings?.[k] ?? rule.standard]));
   const columns = Array.isArray(all.columns) ? (all.columns.length === 1 ? all.columns[0] : `${all.columns.length} columns`) : OF[all.columns];
-  const units = all.units === 0 ? "as many units as come in" : `${num(all.units)} units`;
+  const units = all.units === 0 ? "same size" : `${num(all.units)} units`;
   return {
     input: () => columns, embedding: () => columns, tokens: () => `${columns}, ${all.size} each`,
     dense: () => `${units}, ${bendName(all.activation)}`, attention: () => `${all.heads} heads`, activation: () => bendName(all.kind),
@@ -103,7 +103,16 @@ function way(from, to, others) {
       const bend = Math.min(60, (y2 - y1) / 2);
       return { d: `M${x1},${y1}C${x1},${y1 + bend} ${x2},${y2 - bend} ${x2},${y2}`, x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
     }
-    const right = Math.max(...hit.map((o) => o.x + WIDTH)) + 18, left = Math.min(...hit.map((o) => o.x)) - 18;
+    // Past the blocks in the way, and past those that this way would meet in turn.
+    const past = (side, next) => {
+      for (;;) {
+        const met = others.filter((o) => o.y + HEIGHT > y1 && o.y < y2 && o.x - 10 < side && o.x + WIDTH + 10 > side);
+        if (!met.length) return side;
+        side = next(met);
+      }
+    };
+    const beyond = (all) => Math.max(...all.map((o) => o.x + WIDTH)) + 18, ahead = (all) => Math.min(...all.map((o) => o.x)) - 18;
+    const right = past(beyond(hit), beyond), left = past(ahead(hit), ahead);
     const side = Math.abs(right - x1) + Math.abs(right - x2) <= Math.abs(left - x1) + Math.abs(left - x2) ? right : left;
     const top = Math.min(y1 + 44, (y1 + y2) / 2), low = Math.max(y2 - 44, (y1 + y2) / 2);
     return { d: `M${x1},${y1}C${x1},${y1 + 26} ${side},${y1 + 14} ${side},${top}L${side},${low}C${side},${y2 - 14} ${x2},${y2 - 26} ${x2},${y2}`, x: side, y: (y1 + y2) / 2 };
@@ -130,14 +139,16 @@ const words = (node, graph, parts) => [h("b", null, nameOf(node, graph, parts)),
 
 /** A picture of a network that cannot be changed, small enough for `height`. */
 export function picture(graph, parts, { height = 220, label = "", sizes = {} } = {}) {
-  const { arrow, lines, svg } = sheet(), spots = places(graph), all = extent(spots), pad = 34;
+  const { arrow, lines, svg } = sheet(), spots = places(graph), tight = Object.keys(sizes).length ? 1 : 0.76, pad = 34; // without words between the rows they can stand closer
+  for (const spot of spots.values()) spot.y *= tight;
+  const all = extent(spots);
   const stage = h("div", { class: "net-stage" }, svg), wide = all.width + 2 * pad, high = all.height + 2 * 10;
   const at = (id) => ({ x: spots.get(id).x - all.x + pad, y: spots.get(id).y - all.y + 10 });
   for (const [a, b] of graph.edges) lines.append(s("path", { d: way(at(a), at(b), graph.nodes.filter((n) => n.id !== a && n.id !== b).map((n) => at(n.id))).d, "marker-end": `url(#${arrow})` }));
   for (const node of graph.nodes) {
     const spot = at(node.id);
-    stage.append(h("div", { class: `net-node ${parts[node.kind].group}`, style: { left: `${spot.x}px`, top: `${spot.y}px` } }, h("div", { class: "net-box" }, words(node, graph, parts))));
-    if (sizes[node.id]) stage.append(h("span", { class: "net-size", style: { left: `${spot.x + WIDTH / 2 + 8}px`, top: `${spot.y + HEIGHT + 3}px` } }, sizes[node.id]));
+    stage.append(h("div", { class: `net-node of-${parts[node.kind].group}`, style: { left: `${spot.x}px`, top: `${spot.y}px` } }, h("div", { class: "net-box" }, words(node, graph, parts))));
+    if (sizes[node.id] && after(graph, node.id).length) stage.append(h("span", { class: "net-size", style: { left: `${spot.x + WIDTH / 2 + 8}px`, top: `${spot.y + HEIGHT + 3}px` } }, sizes[node.id]));
   }
   const said = `${label ? `${label}: ` : ""}${graph.nodes.map((n) => `${nameOf(n, graph, parts)}${before(graph, n.id).length ? ` after ${before(graph, n.id).map((a) => nameOf(graph.nodes.find((o) => o.id === a), graph, parts)).join(" and ")}` : ""}`).join("; ")}`;
   const room = h("div", { class: "net-room" }, stage), box = h("div", { class: "net-picture", role: "img", "aria-label": said }, room);
@@ -227,7 +238,7 @@ export function canvas(on) {
       const element = shown.get(one.id) ?? make(one.id), box = element.firstChild, name = (id) => nameOf(graph.nodes.find((n) => n.id === id), graph, parts);
       shown.set(one.id, element);
       const from = before(graph, one.id), to = after(graph, one.id), mark = now.marks[one.id], own = one.kind === "custom" && one.settings?.repeat > 1;
-      element.className = `net-node ${parts[one.kind].group} ${selected.has(one.id) ? "picked" : ""} ${mark ? mark.level : ""} ${own ? "again" : ""} ${linking === one.id ? "source" : ""}`;
+      element.className = `net-node of-${parts[one.kind].group} ${selected.has(one.id) ? "picked" : ""} ${mark ? mark.level : ""} ${own ? "again" : ""} ${linking === one.id ? "source" : ""}`;
       box.replaceChildren(...words(one, graph, parts), ...(mark ? [h("span", { class: "net-mark", "aria-hidden": "true" }, "!")] : []));
       box.setAttribute("aria-pressed", String(selected.has(one.id)));
       box.setAttribute("aria-label", [`${nameOf(one, graph, parts)}, ${brief(one, graph, parts)}`, from.length && `reads ${from.map(name).join(" and ")}`, to.length ? `leads to ${to.map(name).join(" and ")}` : one.kind !== "output" && "leads nowhere yet", mark?.text].filter(Boolean).join(". "));
@@ -448,7 +459,7 @@ export function canvas(on) {
   function scale(next, at = null) {
     const area = node.getBoundingClientRect(), x = at ? at.clientX - area.left : node.clientWidth / 2, y = at ? at.clientY - area.top : node.clientHeight / 2;
     const [px, py] = [(node.scrollLeft + x) / zoom + corner.x, (node.scrollTop + y) / zoom + corner.y];
-    zoom = Math.max(0.3, Math.min(1.6, next));
+    zoom = Math.max(0.2, Math.min(1.6, next));
     resize();
     put();
     connect();
@@ -457,12 +468,12 @@ export function canvas(on) {
   }
   const share = h("span", { class: "net-share" }, "100%");
   /** Show all of it, but not smaller than can be read when `least` is given. */
-  function fit(least = 0.3) {
+  function fit(least = 0.2) {
     const all = extent(spots);
     if (!node.clientWidth) return;
     scale(Math.max(least, Math.min(1, node.clientWidth / (all.width + 2 * EDGE), node.clientHeight / (all.height + 2 * EDGE))));
     node.scrollLeft = (node.scrollWidth - node.clientWidth) / 2;
-    if (least > 0.3) node.scrollTop = 0;
+    if (least > 0.2) node.scrollTop = 0;
   }
   let seen = false;
   new ResizeObserver(() => {

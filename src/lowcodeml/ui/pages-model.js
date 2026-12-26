@@ -57,6 +57,7 @@ export async function modelPage(app) {
   const open = waiting(app, name);
   if (open) left.unshift(notice("warn", `${plural(open, "change")} in ${name} ${open === 1 ? "is" : "are"} not saved, so models do not use ${open === 1 ? "it" : "them"} yet. `, h("a", { href: app.address("data", { table: name }) }, "Go to the columns")));
   const about = `${view.task === "forecasting" ? "Forecasting" : "Predicting"} ${now?.target ?? target(name)} in ${name}`;
+  if (["classification", "regression"].includes(view.task)) page.actions = [h("a", { href: app.address("model", { view: "network" }) }, "Build a neural network")];
   return { ...page, about, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : empty(now ? "Train your first model" : "First, set test rows aside", h("p", null, now ? `No runs yet. Start with the simplest model; ${view.task === "forecasting" ? "repeating the last season" : "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`))) };
 }
 
@@ -199,7 +200,7 @@ function trainForm(app, now, info, old, calmer, done) {
     if (key === "custom_network") {
       setter = own.boxes;
       metric.say();
-      const part = networkPart(app, { own, tip, stops, old, wanted: app.query.network, task, changed: () => recount(), now: () => ({ features: features.chosen, prep: prep.read(), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }) });
+      const part = networkPart(app, { own, tip, stops, old, wanted: app.query.network, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }) });
       read = part.read;
       ask = part.again;
       return holder.replaceChildren(part.node);
@@ -443,7 +444,7 @@ function detail(app, run) {
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
   const fair = names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups);
-  const found = searchFound(app, run, keep);
+  const found = searchFound(app, run, keep), net = run.network && networkSection(app, run);
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), button("Export…", () => exportRun(app, run)),
@@ -454,8 +455,8 @@ function detail(app, run) {
     mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     allScores(run, "Always the average"),
-    jumps([["What the search found", found], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
-    found, run.network && networkSection(app, run), figures, fair,
+    jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
+    found, net, figures, fair,
     run.model !== "baseline" && h("div", { class: "pair" }, many, measures(app, run)),
     run.model !== "baseline" && h("div", { class: "pair" }, one, column),
     run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from", run.id)))),

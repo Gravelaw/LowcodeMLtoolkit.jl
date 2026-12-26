@@ -11,10 +11,10 @@ import { searchForm } from "./tuning.js";
 
 /** What the list at the left says about a block, in very few words. */
 const HINTS = {
-  input: "what the table holds", embedding: "for columns with many labels", tokens: "what Attention reads", dense: "the usual layer", attention: "compares the columns", activation: "bends the numbers",
-  normalize: "keeps one scale", dropout: "against learning by heart", join: "brings paths together", pool: "after Attention", output: "the prediction",
+  input: "what the table holds", embedding: "for many labels", tokens: "what Attention reads", dense: "the usual layer", attention: "compares the columns", activation: "bends the numbers",
+  normalize: "keeps one scale", dropout: "less learning by heart", join: "brings paths together", pool: "after Attention", output: "the prediction",
 };
-const GROUPS = [["start", "Beginnings"], ["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["end", "End"]];
+const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
   columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
 };
@@ -378,7 +378,7 @@ function builder(app, state) {
         board.focus(p.node);
       }, "text", { "aria-label": `Show ${name(p.node)}` })));
     return status.replaceChildren(...[
-      h("p", { class: "net-state" }, errors.length ? h("b", { class: "bad" }, "Not ready yet") : h("b", null, "Ready to train"), !errors.length && ` ${plural(total, "weight")} learn from ${plural(t.rows, "row")} to predict ${t.target}.`),
+      h("p", { class: "net-state" }, errors.length ? h("b", { class: "bad" }, "Not ready yet.") : h("b", null, "Ready to train."), !errors.length && ` ${plural(total, "weight")} learn from ${plural(t.rows, "row")} to predict ${t.target}.`),
       errors.length + more.length > 0 && h("ul", { class: "net-problems" }, [...errors, ...more.slice(0, 2)].map(line)),
       more.length > 2 && fold(`${more.length - 2} more to think about`, h("ul", { class: "net-problems" }, more.slice(2).map(line))),
     ].filter(Boolean));
@@ -546,8 +546,7 @@ function builder(app, state) {
     tools.undo.disabled = !past.length;
     tools.redo.disabled = !future.length;
     tools.make.disabled = !several.length;
-    tools.remove.disabled = !several.length && !edge;
-    tools.arrange.hidden = !state.graph.nodes.some((n) => n.x != null);
+    tools.arrange.disabled = !state.graph.nodes.some((n) => n.x != null);
     title_();
   }
   function redraw() {
@@ -567,14 +566,14 @@ function builder(app, state) {
       edit("The blocks are arranged", (g) => g.nodes.forEach((n) => ["x", "y"].forEach((k) => delete n[k])));
       board.fit(0.7);
     }, "", { title: "Put all blocks in rows again" }),
-    make: button("Save as one block…", makeBlock, "", { title: "Ctrl+G" }), remove: button("Remove", remove, "", { title: "Delete" }),
+    make: button("Save as one block…", makeBlock, "", { title: "Ctrl+G" }),
   };
   function fillPalette() {
     const one = (label, hint, act, carry) => h("li", null, h("button", { type: "button", class: "net-part", onclick: act, onpointerdown: (e) => carry(e) }, h("b", null, label), h("small", null, hint)));
     const put = (kind, own, label) => (where = {}) => add(kind, own, where), has = state.graph.nodes.some((n) => n.kind === "output");
-    const groups = GROUPS.map(([group, words]) => [words, Object.entries(parts).filter(([key, p]) => p.group === group && !(key === "output" && has)).map(([key, p]) => one(p.label, HINTS[key], () => add(key), (e) => board.carry(e, p.label, put(key))))]);
     const own = (known?.blocks ?? []).map((b) => one(b.name, b.built_in ? `${b.parts} blocks in one` : `your own, ${plural(b.parts, "block")}`, () => add("custom", b), (e) => board.carry(e, b.name, put("custom", b))));
-    palette.replaceChildren(h("h2", null, "Blocks"), h("p", null, h("small", null, "Click to add one after the chosen block, or drag it onto an arrow.")), ...[...groups, ["Several in one", own]].filter(([, items]) => items.length).map(([words, items]) => [h("h3", null, words), h("ul", { "aria-label": words }, items)]).flat());
+    const groups = GROUPS.map(([group, words]) => [words, group === "own" ? own : Object.entries(parts).filter(([key, p]) => p.group === group && !(key === "output" && has)).map(([key, p]) => one(p.label, HINTS[key], () => add(key), (e) => board.carry(e, p.label, put(key))))]);
+    palette.replaceChildren(h("h2", null, "Blocks"), h("p", null, h("small", null, "Click to add one after the chosen block, or drag it onto an arrow.")), ...groups.filter(([, items]) => items.length).map(([words, items]) => [h("h3", null, words), h("ul", { "aria-label": words }, items)]).flat());
   }
   async function save(ask = false) {
     if (state.name && !ask) return keep(state.name, "");
@@ -634,7 +633,7 @@ function builder(app, state) {
     e.preventDefault();
     Promise.resolve(act()).catch((error) => toast(error.message, true));
   } }, h("div", { class: "net-builder" }, palette,
-    h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.remove, tools.arrange), board.tools), board.hint, board.node, status), side), below);
+    h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.arrange), board.tools), board.hint, board.node, status), side), below);
 
   const me = {
     state, node: root, heading, actions, changed, version,
@@ -670,7 +669,7 @@ export function networkSection(app, run) {
     if (!networks.some((n) => n.name === plain)) await app.act("save_network", { name: plain, graph, note: `From run ${run.id}` });
     app.go("model", { view: "network", name: plain, ...(networks.some((n) => n.name === plain && n.versions.includes(Number(version)) && n.version !== Number(version)) ? { version } : {}) });
   }, "text")), h("p", null, `${num(weights)} weights. The drawing is kept with the run, so it stays as it was when the network learned.`),
-  h("div", { class: "pair" }, picture(graph, parts, { height: 460, label: plain, sizes: Object.fromEntries(layers.map((l) => [l.node, l.out])) }), layerTable(layers, graph, parts)));
+  picture(graph, parts, { height: 420, label: plain, sizes: Object.fromEntries(layers.map((l) => [l.node, l.out])) }), fold(`Step by step, ${plural(layers.length, "step")}`, layerTable(layers, graph, parts)));
 }
 
 /** A setting of a network in words, such as "dense_1.units". */
@@ -689,7 +688,7 @@ export function networkSetting(app, graph, key) {
  * The part of a new run for a network of one's own: which drawing, whether it is ready, its settings, and what to search.
  * `own` are the fields of the training settings, `now()` gives {features, prep, log_target} as the form has them.
  */
-export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed }) {
+export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve }) {
   const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? old.spec.params : {};
   let read = () => { throw new Error("Draw a network first."); }, ask = () => {};
   const link = (query, words) => h("a", { href: app.address("model", { view: "network", ...query }) }, words);
@@ -727,7 +726,10 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       state.replaceChildren(...[
         fold(`Show ${which.value}`, picture(graph, parts, { height: 300, label: which.value, sizes: sizesOf(answer) })),
         h("small", null, answer.ready ? `${plural(answer.weights, "weight")} learn from ${plural(answer.table.rows, "row")}.` : "This network is not ready yet."),
-        problems.length > 0 && h("ul", { class: "net-problems" }, problems.map((p) => h("li", { class: p.level }, h("span", null, p.text)))),
+        problems.length > 0 && h("ul", { class: "net-problems" }, problems.map((p) => h("li", { class: p.level }, h("span", null, p.text), p.fix?.do === "prep" && button(p.fix.words, () => {
+          solve(p.fix.prep);
+          toast(`Set under Preparation: ${p.fix.words.toLowerCase()}.`);
+        })))),
         tail && h("small", null, `${answer.table.target} has a long tail. Learning its logarithm often helps. You find that under More.`),
         !answer.ready && link({ name: which.value }, "Open it in the builder"),
       ].filter(Boolean));
@@ -782,7 +784,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       for (const one of Object.values(own.fields)) one.hidden = false;
       tip.hidden = false;
       const changedOnes = boxes.some((b) => b.box.value !== b.standard);
-      const inner = fold("Settings of its blocks", h("small", null, "They change the network for this run only. The drawing stays as it is."), h("div", { class: "two" }, boxes.map((b) => b.node)));
+      const inner = fold("Settings of its blocks", h("small", null, "They change the network for this run only. The drawing stays as it is."), boxes.map((b) => b.node));
       inner.open = changedOnes;
       settings.replaceChildren(own.goals, field("Settings", way), searching, fold("Settings of the training", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip), boxes.length ? inner : "");
     }

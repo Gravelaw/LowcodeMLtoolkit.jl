@@ -39,7 +39,7 @@
   justify-content: stretch;
   width: 100%;
   min-height: 0;
-  padding: 5px 9px;
+  padding: 3px 9px;
   border-color: var(--line);
   line-height: 1.3;
   text-align: left;
@@ -190,20 +190,20 @@
   border-radius: 3px;
   content: "";
 }
-.start > .net-box::before {
+.of-start > .net-box::before {
   background: var(--c1);
 }
-.layer > .net-box::before {
+.of-layer > .net-box::before {
   background: var(--accent);
 }
-.own > .net-box::before {
+.of-own > .net-box::before {
   background: var(--c3);
 }
-.end > .net-box {
+.of-end > .net-box {
   background: var(--gold-bg);
   border-color: var(--gold);
 }
-.end > .net-box::before {
+.of-end > .net-box::before {
   background: var(--gold);
 }
 .again > .net-box {
@@ -276,6 +276,8 @@
 }
 .net-size {
   position: absolute;
+  padding: 0 2px;
+  background: var(--bg);
   color: var(--soft);
   font-size: 12px;
   line-height: 1.3;
@@ -344,7 +346,7 @@
 .net-picture .net-box:hover {
   background: var(--bg);
 }
-.net-picture .end > .net-box:hover {
+.net-picture .of-end > .net-box:hover {
   background: var(--gold-bg);
 }
 .net-code {

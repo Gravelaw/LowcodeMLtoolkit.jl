@@ -727,7 +727,7 @@ def train(
             work / "run.json",
             {
                 "created": started,
-                "label": label or core.MODELS[model]["label"],
+                "label": label or _usual_label(model, spec),
                 "task": task,
                 "model": model,
                 "metric": metric,
@@ -813,6 +813,14 @@ def _with_ends(plan: tuning.Plan | None, trials: list[dict]) -> list[dict]:
     base = [{**plan.fixed, "network": ref} for ref in several]
     ends = ((k, v) for k, p in places.items() for v in (p if isinstance(p, list) else p[:2]))
     return base + [{**one, k: v} for k, v in ends for one in base]
+
+
+def _usual_label(model: str, spec: dict) -> str:
+    """What a run is called when the user gives it no name."""
+    if model != "custom_network":
+        return core.MODELS[model]["label"]
+    name, _, version = spec["params"]["network"].rpartition("@")
+    return f"Network {name}, version {version}"
 
 
 def _network_of(fitted: dict) -> dict | None:
