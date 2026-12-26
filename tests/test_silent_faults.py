@@ -603,7 +603,7 @@ def test_a_file_that_is_written_over_while_it_is_followed_loses_no_row(tmp_path,
 @pytest.mark.parametrize(
     ("model", "prep"), [("ridge", {}), ("lightgbm", {}), ("ridge", {"max_categories": 1})]
 )
-def test_a_new_label_is_counted_where_rare_ones_share_a_place(tmp_path, model, prep):
+def test_a_new_label_is_counted_where_rare_ones_share_a_place(tmp_path, monkeypatch, model, prep):
     rng = np.random.default_rng(0)
     label = [f"L{i}" for i in np.repeat(np.arange(70), np.r_[[30] * 50, [2] * 20])]
     p = lc.create(tmp_path / "p", task="regression")
@@ -619,6 +619,10 @@ def test_a_new_label_is_counted_where_rare_ones_share_a_place(tmp_path, model, p
     rows = [{"kind": k} for k in ("L0", "L69", "brandnew", "brandnew", None)]
     _, notes = fitted.records(rows, unseen_total=unseen)
     assert unseen["kind"] == 2 and any("kind: 2 value(s) never seen" in n for n in notes)
+    assert not any("labels are rare" in n for n in run["notes"])
+    # Too many to keep: then new ones cannot be told apart, and the run says so.
+    monkeypatch.setattr(core, "MOST_RARE", 5)
+    assert any("More than 5 labels are rare in kind" in n for n in p.train(model, prep=prep)["notes"])
 
 
 def test_a_column_without_values_is_no_input(tmp_path):
@@ -632,7 +636,7 @@ def test_a_column_without_values_is_no_input(tmp_path):
     p.split("t")
     run = p.train("ridge")
     assert set(run["spec"]["features"]) == {"x", "late"}
-    assert any("'note' was left out: it has no value in any row" in n for n in run["notes"])
+    assert "'note' was left out: it has no value in any row." in run["notes"]  # and no advice to use it
     p.register(run, "m")
     assert Scorer(p.store.path / "models" / "m" / "0001").records([{"x": 1.0, "late": 5}])[0]
     p.steps(
