@@ -216,12 +216,14 @@ def save(
     parts = [n for tables in _added_tables(recipe) for n in tables]
     label = f"{recipe['base']} with {_and(parts)}" if recipe["base"] else f"{_and(parts)}, under each other"
     summary = any(s["repeats"] == "summary" for s in recipe.get("links", [recipe]))
-    return sql.keep_result(
+    # What the time left out would otherwise not be seen again: a blank does not say why it is one.
+    timed = {"in_time": found["sentence"]} if any(x.get("time") for x in found.get("links", [])) else {}
+    saved = sql.keep_result(
         store,
         found["sql"],
         name,
         label=label,
-        options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)},
+        options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)} | timed,
         warnings=[sql.TOTALS] if summary else [],
         later=found.get("later", []),
         defaults=_defaults(store, found),
@@ -229,6 +231,7 @@ def save(
         made=found["made"],
         fits={"accept_blanks": accept_blanks, "own_types": own_types},
     )
+    return saved | ({"sentence": found["sentence"]} if timed else {})
 
 
 def again(store: Store, like: str, base: str, tables: list[str]) -> dict:
@@ -382,16 +385,13 @@ def saved(store: Store, name: str) -> dict | None:
     recipe = data.table_meta(store, name)["options"].get("combine")
     if not recipe or not {*_names(recipe)} <= store.manifest()["tables"].keys():
         return recipe
-    # Older recipes do not say what their names stood for. There were no new names then.
-    return _by_new_names(store, {k: v for k, v in recipe.items() if k != "named"}, recipe.get("named", {}))
+    return _by_new_names(store, {k: v for k, v in recipe.items() if k != "named"}, renames.kept_by(recipe))
 
 
 def _by_new_names(store: Store, recipe: dict, named: dict | None = None) -> dict:
     """A combination that was saved before a column of its tables was renamed uses the new name. `named` is what
     `renames.names_kept` said about its tables then."""
-    new = {
-        t: renames.since(store, t, (named or {}).get(t, {} if named == {} else None)) for t in _names(recipe)
-    }
+    new = {t: renames.since(store, t, (named or {}).get(t)) for t in _names(recipe)}
 
     def of_link(link: dict) -> dict:
         ours = new.get(link.get("to") or recipe["base"], {}) if recipe["base"] else {}
@@ -1455,9 +1455,12 @@ class _Link:
         for name, column, _ in self.added:
             if column in limits:
                 out[name] += f"; {name} at most {in_time.in_words(limits[column], self.time.dates)}"
-        return out | {
-            c: f"blanks filled with {self.fills[c]}, from {rows}" for c in self.recipe["fill"] or []
-        }
+        out |= {c: f"blanks filled with {self.fills[c]}, from {rows}" for c in self.recipe["fill"] or []}
+        apart = self.time.apart() if self.time else set()
+        for name, column in [*((n, c) for n, c, _ in self.added), *self.fills.items()]:
+            if column in apart and name in out:
+                out[name] += f"; {name} never from the same {'day' if self.time.by_day else 'moment'}"
+        return out
 
     def about(self) -> dict:
         """What the page needs to draw this link and its settings."""

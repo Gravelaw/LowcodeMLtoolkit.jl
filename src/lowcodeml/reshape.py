@@ -116,7 +116,9 @@ def saved(store: Store, name: str) -> dict | None:
     if not recipe or recipe["table"] not in store.manifest()["tables"]:
         return recipe
     chosen = {k: recipe.get(k) for k in ("families", "row", "names", "values")}
-    now = _by_new_names(store, recipe["table"], recipe.get("named", {}), **chosen)
+    now = _by_new_names(
+        store, recipe["table"], (renames.kept_by(recipe) or {}).get(recipe["table"]), **chosen
+    )
     return {k: now.get(k, v) for k, v in recipe.items() if k != "named"}
 
 
@@ -164,7 +166,7 @@ def save(
         found["sql"],
         name,
         label=f"{table}, {'one row' if found['way'] == 'rows' else 'one column'} per {found['per']}",
-        options={"reshape": found["recipe"] | {"named": renames.names_kept(store, table)}},
+        options={"reshape": found["recipe"] | {"named": {table: renames.names_kept(store, table)}}},
         warnings=[sql.TOTALS] if found["recipe"].get("summary") else [],
         defaults={"types": types, "roles": roles},
         came_from={c: (table, o) for c, o in found["came_from"].items()},
@@ -374,6 +376,15 @@ def _to_columns(
             f"{'It becomes a row of its own' if one else 'They become one row together'}, as if "
             f"{'it' if one else 'they'} belonged to nobody. Leave {'it' if one else 'them'} out first if you know no better."
         )
+    for column in row if row[1:] else ():
+        others = _and([c for c in row if c != column])
+        if blank := connection.sql(
+            f"SELECT count(*) FROM {source} WHERE {quoted(column)} IS NULL AND NOT ({unknown})"
+        ).fetchall()[0][0]:
+            warnings.append(
+                f"{blank:,} {'row has' if blank == 1 else 'rows have'} no {column}. Those with the same {others} become one "
+                f"row, as if they belonged together. Leave them out first if you know no better."
+            )
     others = [c for c in kinds if c not in {*row, names, *values}]
     same = _same_within(connection, source, by, others)
     if lost := [c for c in others if c not in same]:

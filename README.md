@@ -29,6 +29,8 @@ To train neural networks that you draw yourself, install the extra `networks`, w
 
 ## Five-minute start: command line
 
+Without a file at hand, `ithax-ml practice` makes a project of made-up customers. In the browser, press "Try it with practice data". With a file, here the passengers of the Titanic:
+
 ```
 curl -LO https://raw.githubusercontent.com/datasciencedojo/datasets/master/titanic.csv
 ithax-ml create titanic --task classification
