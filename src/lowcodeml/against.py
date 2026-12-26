@@ -286,7 +286,7 @@ def _answers(
             if raw is not None
             else registry.rows_for(store, scorer, source, options) as lf
         ):
-            frame = scorer.frame(lf)
+            frame = scorer.frame(_with_id(lf, scorer.spec))
         place = rows.select("row").join(
             pl.DataFrame({"row": frame[ROW], "at": np.arange(frame.height)}),
             on="row",
@@ -298,6 +298,14 @@ def _answers(
         answers = scorer.values(frame)[place.to_numpy()]
         said.append(_in_order(answers, scorer.spec, new.spec))
     return said[0], said[1]
+
+
+def _with_id(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
+    """A file can call the id something else. No answer reads it, so it may as well be blank."""
+    name = spec.get("id")
+    if not name or name in spec["features"] or name in lf.collect_schema():
+        return lf
+    return lf.with_columns(pl.lit(None, dtype=pl.String).alias(name))
 
 
 def _in_order(said: np.ndarray, own: dict, wanted: dict) -> np.ndarray:
@@ -322,7 +330,7 @@ def difference(
     at = at[core.some_rows(len(at), ROWS, 0)]
     real, mine, theirs = rows["real"].to_numpy()[at], new_said[at], old_said[at]
     weight = _weights(rows, spec, at)
-    kind, block = core.test_blocks(rows[at], how, weight)
+    kind, block = core.test_blocks(_apart(rows[at], how), how, weight)
     own = core.own_scores(
         {**spec, "metrics": {n: m for n, m in (spec.get("metrics") or {}).items() if n == metric}}
     )
@@ -374,6 +382,14 @@ def difference(
     }
 
 
+def _apart(rows: pl.DataFrame, how: dict) -> pl.DataFrame:
+    """Rows without an id do not belong together."""
+    if how.get("blank") != "apart" or not rows[how["group"]].null_count():
+        return rows
+    own = pl.format("row {}", pl.int_range(pl.len()))
+    return rows.with_columns(pl.col(how["group"]).cast(pl.String).fill_null(own))
+
+
 def _weights(rows: pl.DataFrame, spec: dict, at: np.ndarray) -> np.ndarray | None:
     name = spec.get("weight")
     if not name or f"in {name}" not in rows.columns:
@@ -390,8 +406,12 @@ def _blocks_by(store: Store, new: Scorer, rows: pl.DataFrame) -> dict:
         return {"strategy": "group", "group": groups}
     if how.get("strategy") == "time" and f"in {how['time']}" in rows.columns:
         return {"strategy": "time", "time": f"in {how['time']}"}
-    if "key" in rows.columns and 0 < rows["key"].n_unique() < rows.height and not rows["key"].null_count():
-        return {"strategy": "group", "group": "key"}
+    for name in ("key", f"in {new.spec.get('id')}"):
+        if (
+            name in rows.columns
+            and 0 < rows[name].drop_nulls().n_unique() < rows.height - rows[name].null_count()
+        ):
+            return {"strategy": "group", "group": name, "blank": "apart"}
     return {"strategy": "random"}
 
 
@@ -498,10 +518,12 @@ def on_validation(store: Store, new: Scorer, old: Scorer) -> dict | None:
     real, said = scores.from_oof(ours, new.spec)
     there = _in_order(scores.from_oof(theirs, old.spec)[1], old.spec, new.spec)
     how = training.get_split(store, new.manifest["lineage"]["split"])["settings"]
-    more = [c for c in (*core.as_names(how.get("group")), how.get("time")) if c]
-    dev = pl.read_parquet(
-        data.split_file(store, new.manifest["lineage"]["split"], "dev"), columns=[ROW, *more], glob=False
+    path = data.split_file(store, new.manifest["lineage"]["split"], "dev")
+    more = dict.fromkeys(
+        c for c in (*core.as_names(how.get("group")), how.get("time"), new.spec.get("id")) if c
     )
+    more = [c for c in more if c in pl.read_parquet_schema(path)]
+    dev = pl.read_parquet(path, columns=[ROW, *more], glob=False)
     rows = rows.join(
         dev.rename({ROW: "row", **{c: f"in {c}" for c in more}}), on="row", how="left", maintain_order="left"
     )

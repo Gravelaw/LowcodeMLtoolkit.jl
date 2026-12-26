@@ -16,9 +16,11 @@ import datetime
 import json
 import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+
+import polars as pl
 
 from . import (
     chartmaker,
@@ -34,9 +36,10 @@ from . import (
     stats,
     training,
 )
+from . import portable as core
 from .draft import Draft
 from .holds import facts
-from .portable import PipelineError
+from .portable import ROW, PipelineError
 from .project import ACTOR, Store, append_line, file_lock, held, now, read_json, read_lines
 from .training import Progress, silent
 from .words import listed, num, plural
@@ -49,6 +52,15 @@ _PERIOD = re.compile(
     r"""^(?P<column>.+?) >= (?P<q>["'])(?P<start>[\d-]{10})(?P=q) and (?P=column) < (?P=q)(?P<end>[\d-]{10})(?P=q)$"""
 )
 _DAY = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+# A date or a part of one that a formula or a query names: '2026-02-01', '2026-02', month(day) = 2, 2 = month(day).
+_PARTS, _SIGN = r"(?:month|year|quarter|week)", r"(?:==?|!=|<>|<=?|>=?|\bin\b|\bbetween\b)"
+_OF = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+_PART = rf"(?:\b{_PARTS}\s*{_OF}|\bextract\s*\(\s*{_PARTS}\b(?:[^()]|{_OF})*\)|\bdate_part\s*\(\s*'{_PARTS}'(?:[^()]|{_OF})*\))"
+_VALUE = r"(?:\([^()]*\)|\d+(?:\s+and\s+\d+)?)"
+_FIXED = re.compile(
+    rf"{_PART}\s*{_SIGN}\s*{_VALUE}|\b\d+\s*{_SIGN}\s*{_PART}|\b\d{{4}}-\d{{2}}(?:-\d{{2}})?\b", re.IGNORECASE
+)
+NEW_COLUMNS = ("fold", "leave")
 
 
 # ---- what hangs on a table
@@ -100,8 +112,22 @@ def _older(store: Store, table: str, behind: dict[str, set[str]]) -> set[str]:
     return found
 
 
-def _with_date(formula: Any) -> bool:
-    return isinstance(formula, str) and bool(_DAY.search(formula))
+def _dates(text: Any) -> list[str]:
+    """The dates and parts of dates that a formula or a query names, each once."""
+    return list(dict.fromkeys(m[0] for m in _FIXED.finditer(text))) if isinstance(text, str) else []
+
+
+def _dates_of(store: Store, table: str) -> list[str]:
+    """What a table itself fixes to a date: in the filters and formulas of its steps, and in its SQL."""
+    out = [
+        f"{'keeps the rows where' if step['op'] == 'filter' else 'has a fixed date in'} {step['formula']}"
+        for step in store.table_entry(table)["steps"]
+        if _dates(step.get("formula"))
+    ]
+    if kind_of(store, table) == "SQL table":
+        found = _dates(data.table_meta(store, table)["options"]["sql"])
+        out += [f"has a fixed date in its SQL: {listed(found)}"] if found else []
+    return out
 
 
 def _formulas(params: dict) -> dict[str, str]:
@@ -151,7 +177,14 @@ def _runs_on(store: Store, names: set[str]) -> tuple[list[dict], int]:
     """The runs on the test rows that are set aside now, and how many others there are on these tables."""
     locked = {t: s for t, s in data.locks(store.manifest()).items() if t in names}
     every = [r for r in training.list_runs(store) if r["table"] in names]
-    now_ = [r for r in every if "spec" in r and r["split"] == locked.get(r["table"])]
+
+    def present(run: dict) -> bool:
+        if "spec" not in run or run["split"] != locked.get(run["table"]):
+            return False
+        # Groups and unusual rows need no test rows. Theirs are those that they were found in.
+        return bool(run["split"]) or run["snapshot"] == store.table_entry(run["table"])["snapshot"]
+
+    now_ = [r for r in every if present(r)]
     return now_, len(every) - len(now_)
 
 
@@ -162,6 +195,7 @@ def hanging(store: Store, table: str) -> dict:
     runs, others = _runs_on(store, names)
     shown = []
     for f in _results_of(store, names):
+        params = (f.get("request") or {}).get("params") or {}
         why = None if _about_a_run(f) else renewal.why_not(store, f)
         shown.append(
             {
@@ -170,18 +204,21 @@ def hanging(store: Store, table: str) -> dict:
                 "title": f.get("title") or "Result",
                 "run": _about_a_run(f),
                 "stays": why,
-                "fixed": [
-                    x
-                    for x in _formulas((f.get("request") or {}).get("params") or {}).values()
-                    if _with_date(x)
-                ],
+                "fixed": [x for x in _formulas(params).values() if _dates(x)] + _dates(params.get("sql")),
             }
         )
     charts = _charts_on(store, names)
     return {
         "tables": [
-            {"table": t, "kind": kind_of(store, t), "from": sorted(_comes_from(store, t))} for t in tables
+            {
+                "table": t,
+                "kind": kind_of(store, t),
+                "from": sorted(_comes_from(store, t)),
+                "fixed": _dates_of(store, t),
+            }
+            for t in tables
         ],
+        "fixed": _dates_of(store, table),
         "charts": [c["name"] for c in charts if not c["dashboard"]],
         "dashboards": list(dict.fromkeys(c["name"] for c in charts if c["dashboard"])),
         "results": shown,
@@ -220,6 +257,7 @@ def _period(formula: str) -> tuple[str, str, datetime.date] | None:
         return None
     kinds = ("month", "quarter", "year")
     kind = next((k for k in kinds if start.day == 1 and explore._next(start, k) == end), None)
+    kind = kind or ("week" if explore._next(start, "week") == end else None)
     return (_bare(found["column"]), kind, start) if kind else None
 
 
@@ -228,23 +266,28 @@ def _bare(column: str) -> str:
     return re.sub(r'^\[(.*)\]$|^col\("(.*)"\)$', lambda m: m[1] or m[2], column)
 
 
-def _shifted(formula: str, months: int) -> str:
-    """The same formula for a period that begins so many months later."""
+def _shifted(formula: str, was: datetime.date, now_: datetime.date) -> str:
+    """The same formula for a period that begins as much later as `now_` is after `was`."""
     _, kind, start = _period(formula)  # type: ignore[misc]
-    at = start.year * 12 + start.month - 1 + months
-    first = datetime.date(at // 12, at % 12 + 1, 1)
+    if kind == "week":
+        first = start + (now_ - was)
+    else:
+        at = start.year * 12 + start.month - 1 + (now_.year - was.year) * 12 + now_.month - was.month
+        first = datetime.date(at // 12, at % 12 + 1, 1)
     days = {str(start): str(first), str(explore._next(start, kind)): str(explore._next(first, kind))}
     return _DAY.sub(lambda m: days.get(m[0], m[0]), formula)
 
 
 def _name(formula: str) -> str:
     _, kind, start = _period(formula)  # type: ignore[misc]
-    return explore.period_name(start, kind)
+    return f"the week from {start}" if kind == "week" else explore.period_name(start, kind)
 
 
 def _last(store: Store, table: str, formula: str) -> dict[str, datetime.date]:
     """The last period of this kind in the table, and the last one that is complete."""
-    column, kind, _ = _period(formula)  # type: ignore[misc]
+    column, kind, asked = _period(formula)  # type: ignore[misc]
+    if kind == "week":
+        return _last_week(store, table, column, asked)
     with contextlib.suppress(PipelineError):
         every = explore.last_periods(store, table, column)[f"{kind}s"]
         starts = {p["formula"]: _period(p["formula"])[2] for p in every}  # type: ignore[index]
@@ -253,6 +296,31 @@ def _last(store: Store, table: str, formula: str) -> dict[str, datetime.date]:
             last = starts[every[-1]["formula"]]
             return {"last": last, "last_full": whole[-1] if whole else last}
     return {}
+
+
+def _last_week(store: Store, table: str, column: str, start: datetime.date) -> dict[str, datetime.date]:
+    """The same for weeks that begin on the weekday of `start`. A week without its last two days is a whole one."""
+    with contextlib.suppress(PipelineError):
+        lf, _ = explore.filtered(store, table)
+        if not (kind := lf.collect_schema().get(column)) or not kind.is_temporal():
+            return {}
+        until = lf.select(pl.col(column).cast(pl.Date).max()).collect().item()
+        if until:
+            last = until - datetime.timedelta(days=(until - start).days % 7)
+            whole = last if (until - last).days >= 4 else last - datetime.timedelta(days=7)
+            return {"last": last, "last_full": whole}
+    return {}
+
+
+def _is_last(store: Store, table: str | None, formula: str) -> bool:
+    """Whether a filter asks for the last period of the table, so that nothing is left to say about it."""
+    asked = _period(formula)
+    return bool(table and asked and asked[2] in _last(store, table, formula).values())
+
+
+def _moved(olds: list[Store], new: Store, table: str, formulas: dict[str, str]) -> dict[str, str]:
+    """`moved_on` from the first of the old states in which a filter kept the last period."""
+    return next((found for old in olds if (found := moved_on(old, new, table, formulas))), {})
 
 
 def moved_on(old: Store, new: Store, table: str, formulas: dict[str, str]) -> dict[str, str]:
@@ -266,48 +334,125 @@ def moved_on(old: Store, new: Store, table: str, formulas: dict[str, str]) -> di
     if not which or which not in after or after[which] == asked[2]:
         return {}
     start = after[which]
-    months = (start.year - asked[2].year) * 12 + start.month - asked[2].month
     return {
-        k: _shifted(f, months) for k, f in formulas.items() if (own := _period(f)) and own[:2] == asked[:2]
+        k: _shifted(f, asked[2], start)
+        for k, f in formulas.items()
+        if (own := _period(f)) and own[:2] == asked[:2]
     }
+
+
+# ---- what came before
+
+
+def _behind(store: Store, names: set[str]) -> set[str]:
+    """Tables that got new rows while the results and filters made from them were left behind: by "Add data", or by a
+    stop right after the new tables were put in place."""
+    entries = store.manifest()["tables"]
+    done = {t: s["after"]["snapshot"] for line in renewals(store)[::-1] for t, s in line["tables"].items()}
+    return {
+        t
+        for t in names
+        if entries[t].get("earlier")
+        and done.get(t) != entries[t]["snapshot"]
+        and (store.path / "data" / entries[t]["earlier"] / "meta.json").is_file()
+        and not data.outdated(store, t)
+    }
+
+
+def _as_before(store: Store, behind: set[str]) -> Draft:
+    """The project with the rows that these tables had before."""
+    old = Draft(store)
+    for table in behind:
+        entry = old.now["tables"][table]
+        entry["snapshot"] = entry["earlier"]
+        data.unlock(old.now, table)  # only dates and columns are read
+    return old
 
 
 # ---- making the tables ready
 
 
-def _renew(draft: Draft, table: str, fits: dict, progress: Progress) -> None:
-    """Make a table again under its own name, from the tables as they are in the draft."""
-    meta = data.table_meta(draft, table)
+def _plain(warning: str) -> str:
+    """A warning without its numbers, which differ every month."""
+    return re.sub(r"\d[\d,.]*", "0", warning)
+
+
+def _news(found: dict, before: Callable[[], dict]) -> list[str]:
+    """The warnings about a table that it did not have with the rows from before."""
+    if not found["warnings"]:
+        return []
+    known: set[str] = set()
+    with contextlib.suppress(PipelineError):
+        known = {_plain(w) for w in before()["warnings"]}
+    return [w for w in found["warnings"] if _plain(w) not in known]
+
+
+def _renew(draft: Draft, old: Store, table: str, fits: dict, answers: dict, progress: Progress) -> list[str]:
+    """Make a table again under its own name, from the tables as they are in the draft. Returns the warnings that are
+    new. Stops with a question where the new rows change what one row of the table is."""
+    meta, seen = data.table_meta(draft, table), []
     kind = kind_of(draft, table)
     if kind == "combination":
         recipe = {k: v for k, v in (combine.saved(draft, table) or {}).items() if k != "named"}
-        combine.save(draft, table, progress, **fits, **recipe)
+        combine.save(draft, table, progress, **fits, tell=seen.append, **recipe)
+        was = {k: v for k, v in (combine.saved(old, table) or {}).items() if k != "named"}
+        news = _news(seen[0], lambda: combine.check(old, **was))
+        repeats = [w for w in news if w.startswith("Rows of ") and " are repeated: " in w]
+        if repeats and not answers["accept_repeats"]:
+            raise PipelineError(
+                f"{' '.join(repeats)} With the rows from before, none was repeated. If this is right, say so with "
+                "accept_repeats. Otherwise take the repeated rows out of the file.",
+                "repeats",
+            )
+        return news
     elif kind == "reshaped table":
-        reshape.save(draft, table, progress=progress, **fits, **(reshape.saved(draft, table) or {}))
+        recipe = reshape.saved(draft, table) or {}
+        if isinstance(recipe.get("families"), dict):
+            before = {*data.table_types(old, recipe["table"])}
+            now_ = list(data.table_types(draft, recipe["table"]))
+            if new := reshape.new_in_families(recipe["families"], before, now_):
+                recipe["families"] = _with_new(recipe["families"], new, answers["new_columns"])
+        reshape.save(draft, table, progress=progress, **fits, tell=seen.append, **recipe)
+        return _news(seen[0], lambda: reshape.check(old, **(reshape.saved(old, table) or {})))
     elif kind == "SQL table":
         sql.save_query(draft, meta["options"]["sql"], table, **fits)
     else:
         data.copy_again(draft, table, progress, **fits)
+    return []
 
 
-def _move_filters(draft: Draft, old: Store, table: str) -> tuple[list[dict], list[str]]:
+def _with_new(families: dict, new: dict[str, list[str]], answer: str | None) -> dict:
+    names = listed([c for columns in new.values() for c in columns])
+    if answer is None:
+        raise PipelineError(
+            f"The file has {names}, which was not there before and has a name like the columns that became rows: "
+            f"{listed(new)}. Should it become rows too, or stay a column? Say it with new_columns: fold or leave.",
+            "new_columns",
+        )
+    return families if answer == "leave" else {n: [*c, *new.get(n, [])] for n, c in families.items()}
+
+
+def _move_filters(draft: Draft, olds: list[Store], table: str) -> tuple[list[dict], list[str]]:
     """Let a filter among the fixes of a table move on, when it kept the last period."""
     steps, moved, fixed = draft.table_entry(table)["steps"], [], []
     new = list(steps)
     for i, step in enumerate(steps):
-        if step["op"] != "filter" or not _with_date(step["formula"]):
+        if not _dates(step.get("formula")):
             continue
-        then, today = Draft(old), Draft(draft)
-        for one in (then, today):
+        if step["op"] != "filter":
+            fixed.append(f"The fix of {table} has a fixed date in its formula: {step['formula']}")
+            continue
+        *then, today = [Draft(one) for one in (*olds, draft)]
+        for one in (*then, today):
             one.now["tables"][table]["steps"] = new[:i] if one is today else steps[:i]
             data.unlock(one.now, table)  # only the dates are read, to find the last one
-        formula = moved_on(then, today, table, {"where": step["formula"]}).get("where")
+        formula = _moved(then, today, table, {"where": step["formula"]}).get("where")
         if formula:
             new[i] = {**step, "formula": formula}
             moved.append(
                 {"what": f"The fix of {table}", "was": _name(step["formula"]), "now": _name(formula)}
             )
-        else:
+        elif not _is_last(today, table, step["formula"]):
             fixed.append(f"The fix of {table} keeps the rows where {step['formula']}")
     if moved:
         data.set_steps(draft, table, new)
@@ -398,6 +543,7 @@ def look(
     was = data.table_meta(store, table)
     with _beside(store) as draft:
         new = _read(draft, table, file, options or {}, fits, progress)
+        units = _other_units(store, draft, table)
     return {
         "table": table,
         "file": Path(file).name,
@@ -405,6 +551,7 @@ def look(
         "before": {"file": was["source"]["name"], "rows": was["rows"]},
         "rows": new["rows"],
         "says": new["compared"]["says"],
+        "units": units,
         "missing": new["compared"]["missing"],
         "new": new["compared"]["new"],
         "fits": {k: v for k, v in fits.items() if v},
@@ -412,27 +559,50 @@ def look(
     }
 
 
+def _other_units(old: Store, new: Store, table: str) -> list[str]:
+    """Columns whose usual number is ten times as large or small as before, such as cents in place of euros."""
+    middles = []
+    for store in (old, new):
+        lf = data.scoped_scan(store, table)[0]
+        numbers_ = [c for c, kind in lf.collect_schema().items() if kind.is_numeric() and c != ROW]
+        found = lf.select(pl.col(numbers_).cast(pl.Float64).abs().median()).collect(engine="streaming")
+        middles.append(found.row(0, named=True) if numbers_ else {})
+    roles, said = old.table_entry(table)["roles"], []
+    for column, was in middles[0].items():
+        now_ = middles[1].get(column)
+        if not was or not now_ or roles.get(column) == "id" or 0.1 < now_ / was < 10:
+            continue
+        often = now_ / was if now_ > was else was / now_
+        said.append(
+            f"The usual {column} is {num(now_)}, before {num(was)}: about {num(float(f'{often:.2g}'))} times as "
+            f"{'large' if now_ > was else 'small'}. Is it in the same unit?"
+        )
+    return said
+
+
 # ---- results
 
 
 def _renew_result(
-    draft: Draft, old: Store, finding: dict, progress: Progress
+    draft: Draft, olds: list[Store], finding: dict, progress: Progress
 ) -> tuple[dict, list[dict], list[str]]:
     """The result for its question on the new rows, with the filters that moved and those that stayed."""
     asked = finding["request"]
     params, title = dict(asked["params"]), finding.get("title") or "Result"
     formulas = _formulas(params)
-    new = moved_on(old, draft, params["table"], formulas) if params.get("table") else {}
+    new = _moved(olds, draft, params["table"], formulas) if params.get("table") else {}
     moved = [
         {"what": title, "was": _name(formulas[k]), "now": _name(f)}
         for k, f in new.items()
         if formulas[k] != f
     ]
     fixed = [
-        f"{title} keeps the rows where {f}" for k, f in formulas.items() if k not in new and _with_date(f)
+        f"{title} keeps the rows where {f}"
+        for k, f in formulas.items()
+        if k not in new and _dates(f) and not _is_last(draft, params.get("table"), f)
     ]
-    if finding.get("query") and (days := _DAY.findall(asked["params"].get("sql") or "")):
-        fixed.append(f"{title} has a fixed date in its SQL: {listed(dict.fromkeys(days))}")
+    if finding.get("query") and (days := _dates(asked["params"].get("sql"))):
+        fixed.append(f"{title} has a fixed date in its SQL: {listed(days)}")
     now_title = title
     for k, f in new.items():
         now_title = now_title.replace(formulas[k], f).replace(_name(formulas[k]), f"\0{k}\0")
@@ -448,7 +618,9 @@ def _renew_result(
     return made, moved, fixed
 
 
-def _results(draft: Draft, store: Store, names: set[str], runs: bool, progress: Progress) -> dict:
+def _results(
+    draft: Draft, store: Store, olds: list[Store], names: set[str], runs: bool, progress: Progress
+) -> dict:
     """Every result of the report about these tables that can be asked again, worked out on the draft."""
     fresh, lines, left, moved, fixed, of_runs = {}, [], [], [], [], []
     known = _results_of(store, names)
@@ -468,7 +640,7 @@ def _results(draft: Draft, store: Store, names: set[str], runs: bool, progress: 
             continue
         progress(f"Result {i + 1} of {len(known)}: {title}", i / len(known))
         try:
-            new, went, stayed = _renew_result(draft, store, finding, progress)
+            new, went, stayed = _renew_result(draft, olds, finding, progress)
         except PipelineError as error:
             left.append({"title": title, "place": place, "why": str(error)})
             continue
@@ -491,18 +663,22 @@ def _results(draft: Draft, store: Store, names: set[str], runs: bool, progress: 
     }
 
 
-def _chart_filters(draft: Draft, store: Store, names: set[str]) -> tuple[list[dict], list[dict], list[str]]:
+def _chart_filters(
+    draft: Draft, store: Store, olds: list[Store], names: set[str]
+) -> tuple[list[dict], list[dict], list[str]]:
     """Saved charts whose filter was the last period."""
     changes, moved, fixed = [], [], []
     for chart in _charts_on(store, names):
         formulas = _formulas(chart["settings"])
-        new = moved_on(store, draft, chart["table"], formulas)
+        new = _moved(olds, draft, chart["table"], formulas)
         what = f"The dashboard {chart['name']}" if chart["dashboard"] else f"The chart {chart['name']}"
         if new:
             changes.append({**chart, "new": new})
             moved.append({"what": what, "was": _name(formulas["where"]), "now": _name(new["where"])})
         fixed += [
-            f"{what} keeps the rows where {f}" for k, f in formulas.items() if k not in new and _with_date(f)
+            f"{what} keeps the rows where {f}"
+            for k, f in formulas.items()
+            if k not in new and _dates(f) and not _is_last(draft, chart["table"], f)
         ]
     return changes, moved, fixed
 
@@ -575,12 +751,29 @@ def _train(store: Store, wanted: list[dict], progress: Progress) -> tuple[list[d
             )
 
         try:
-            split = training.get_split(store, data.locks(store.manifest()).get(run["table"]))
+            lock = data.locks(store.manifest()).get(run["table"])
+            split = None if run["task"] in core.PATTERN_TASKS else training.get_split(store, lock)
             new = renewal.training_again(store, run, say, split)
-            made.append({"run": new, "like": run["id"], "model": run["model"], "table": run["table"]})
+            made.append(
+                {"run": new, "like": run["id"], "model": run["model"], "table": run["table"]}
+                | {"note": _other_time(run, training.get_run(store, new))}
+            )
         except PipelineError as error:
             failed.append({"run": run["id"], "why": str(error)})
     return made, failed
+
+
+def _other_time(old: dict, new: dict) -> str | None:
+    """Nobody chose the time that the chances of a survival model are about, and with other rows it is another one."""
+    if not core.is_survival(old["spec"]):
+        return None
+    was, now_ = (r["spec"]["times"][0] for r in (old, new))
+    if was == now_:
+        return None
+    return (
+        f"Run {new['id']} says how likely it is within {num(now_)}, and run {old['id']} within {num(was)}. The time "
+        "was found from the rows, because nobody chose one."
+    )
 
 
 def _renew_of_runs(store: Store, found: dict, where: dict | None, progress: Progress) -> None:
@@ -633,6 +826,8 @@ def again(
     results_too: bool = True,
     same_report: bool = False,
     title: str | None = None,
+    accept_repeats: bool = False,
+    new_columns: str | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Put a new file in the place of the one of a table, and make everything again that was made from it. Without a
@@ -640,7 +835,13 @@ def again(
 
     `options` are those of an import, and what is not said stays as it was the last time. `runs` also trains the models
     again, all on the present test rows or those named. Results go into a new report with this `title`, or replace the
-    old ones with `same_report`."""
+    old ones with `same_report`.
+
+    Two things are asked, by a refusal that changes nothing: whether a combination may repeat rows that it did not
+    repeat before (`accept_repeats`), and whether a new numbered column, such as visit_4, becomes rows like the others
+    (`new_columns`: "fold" or "leave")."""
+    if new_columns not in (None, *NEW_COLUMNS):
+        raise PipelineError(f"new_columns must be one of: {', '.join(NEW_COLUMNS)}.", "usage")
     store.table_entry(table)
     if file is None and options:
         raise PipelineError("Settings for reading a file need a file.", "usage")
@@ -651,6 +852,7 @@ def again(
             file,
             options or {},
             {"accept_blanks": accept_blanks, "own_types": own_types},
+            {"accept_repeats": accept_repeats, "new_columns": new_columns},
             runs,
             results_too,
             same_report,
@@ -665,6 +867,7 @@ def _again(
     file: str | Path | None,
     options: dict,
     fits: dict,
+    answers: dict,
     runs: bool | list[str],
     results_too: bool,
     same_report: bool,
@@ -675,6 +878,9 @@ def _again(
     names = {table, *order}
     wanted = _wanted_runs(store, names, runs)
     before = {t: _state(store, t) for t in names}
+    behind = _behind(store, names)
+    past = _as_before(store, behind) if behind else store
+    olds = [store, past] if behind else [store]
     said: dict[str, list[str]] = {}
     kept, moved, fixed = [], [], []
     if title is not None and not same_report:
@@ -683,11 +889,15 @@ def _again(
         locked = data.locks(draft.start)
         active = draft.start.get("active_split", {}).get("table")
 
-        def finish(name: str) -> None:
-            went, stayed = _move_filters(draft, store, name)
+        def finish(name: str, news: list[str] | None = None) -> None:
+            went, stayed = _move_filters(draft, olds, name)
             moved.extend(went)
             fixed.extend(stayed)
-            said[name] = data.table_meta(draft, name).get("compared", {}).get("says", [])
+            if kind_of(draft, name) == "SQL table" and (
+                dates := _dates(data.table_meta(draft, name)["options"]["sql"])
+            ):
+                fixed.append(f"{name} has a fixed date in its SQL: {listed(dates)}")
+            said[name] = [*data.table_meta(draft, name).get("compared", {}).get("says", []), *(news or [])]
             if name in locked and data.locks(draft.now).get(name) != locked[name]:
                 progress(f"Setting test rows of {name} aside", None)
                 _set_aside_again(draft, name, locked[name])
@@ -695,6 +905,8 @@ def _again(
 
         if file is not None:
             _read(draft, table, file, options, fits, progress)
+            finish(table, _other_units(store, draft, table))
+        elif table in behind and table not in order:
             finish(table)
         # Which columns the person accepts was said for the file. A table made from it has names of its own.
         wide = {k: bool(v) for k, v in fits.items()}
@@ -711,19 +923,19 @@ def _again(
             if kind_of(draft, name) == "SQL table" and not data.outdated(draft, name):
                 continue  # the same query may give its rows in another order, which would look like a change
             try:
-                _renew(draft, name, wide, progress)
+                news = _renew(draft, past, name, wide, answers, progress)
             except PipelineError as error:
                 raise _why_it_failed(name, error) from error
-            finish(name)
+            finish(name, news)
         if active and data.locks(draft.now).get(active):
             draft.now["active_split"] = {"id": data.locks(draft.now)[active], "table": active}
         changed = [t for t in (table, *order) if draft.now["tables"][t] != draft.start["tables"][t]]
         found = {"fresh": {}, "results": [], "left": [], "moved": [], "fixed": [], "of_runs": []}
         charts: list[dict] = []
         if results_too:
-            found = _results(draft, store, names, bool(wanted) and bool(changed), progress)
-        if changed:
-            charts, went, stayed = _chart_filters(draft, store, names)
+            found = _results(draft, store, olds, names, bool(wanted) and bool(changed), progress)
+        if changed or behind:
+            charts, went, stayed = _chart_filters(draft, store, olds, names)
             moved += went
             fixed += stayed
         after = {t: _state(draft, t) for t in names}
@@ -825,7 +1037,7 @@ def _wanted_runs(store: Store, names: set[str], runs: bool | list[str]) -> list[
 def in_words(out: dict) -> str:
     """What was done, in two or three sentences."""
     first = out["tables"][0]
-    if out["same"]:
+    if out["same"] and not out["results"] and not out["moved"]:
         what = (
             "This is the file from before, so no number changed."
             if out["file"]
@@ -833,7 +1045,9 @@ def in_words(out: dict) -> str:
         )
         return what
     said = []
-    if out["file"]:
+    if out["same"]:
+        said.append("The tables had these rows already.")
+    elif out["file"]:
         said.append(f"{out['table']} has {num(first['rows'])} rows now, before {num(first['rows_before'])}.")
     more = [
         t["table"] for t in out["tables"] if t["changed"] and (t["table"] != out["table"] or not out["file"])

@@ -517,6 +517,9 @@ def _name_table(
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
     manifest["tables"][name] = entry
+    if before:  # the rows before these say which period was the last one then, see again.py
+        earlier = before["snapshot"] if before["snapshot"] != snapshot else before.get("earlier")
+        entry |= {"earlier": earlier} if earlier else {}
     if before and before["snapshot"] != snapshot:
         unlock(manifest, name)  # a split belongs to the exact data it was made from
 

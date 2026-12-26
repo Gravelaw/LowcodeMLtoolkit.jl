@@ -125,14 +125,18 @@ p.profile("passengers")
 **Do it again with a new file.** The step "File" of a table has "Do it again with a new file…". First you see what differs in the file, and what was made from the table: tables, saved charts, dashboards, results of the report, test rows and models. Nothing is changed before you say so. Then the file takes the place of the old one, and everything is made again in the right order.
 
 - The results go into a new report beside the old one, or in the place of the old ones, and each shows the number from before. Models are trained again only when you ask, with the same settings.
-- A filter on the last month, week, quarter or year of a table moves along with the new rows. Any other date stays, and you are told where.
+- A filter on the last month, week, quarter or year of a table moves along with the new rows. Any other date stays, also every date in SQL and `month(day) == 2`, and you are told where.
+- Two things stop it with a question, and nothing is changed until you answer. A combination begins to repeat rows, for example because the new file has two rows per person: totals would double. Or the file has a new numbered column, such as `visit_4` after `visit_1` to `visit_3`, and those were made into rows.
+- When the usual value of a column is ten times as large or small as before, you are asked to check its unit.
+- A survival model keeps the time that you chose. Where the program found the time, it finds it again, and you are told when it is another one. Forecasts, groups and searches for unusual rows are made again too.
 - The new rows need new test rows, set aside in the same way. So scores from before and after come from different rows, and the runs are not ranked together.
 - If something cannot be made again, for example because a column is missing, no table is changed, and the message says which one stopped it. A result that cannot be asked again stays as it was, with the reason.
-- After "Add data…" replaced a table, "Update everything…" does the same for all that still holds the old rows.
+- After "Add data…" replaced a table, "Update everything…" does the same for all that still holds the old rows. It also finishes what was left when the program stopped right after the new tables were in place.
 
 ```
 ithax-ml again sales march.xlsx --look
 ithax-ml again sales march.xlsx --runs --title "March"
+ithax-ml again visits april.csv --new-columns fold --accept-repeats
 ```
 
 In Python: `p.look_again("sales", "march.xlsx")`, `p.again("sales", "march.xlsx", runs=True)` and `p.renewals("sales")` for what was made again so far. Without a file, `again` updates what is out of date. The command ends with code 4 when a model could not be trained again. An assistant asks you before it does this.

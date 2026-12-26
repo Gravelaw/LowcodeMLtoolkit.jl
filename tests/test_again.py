@@ -14,6 +14,7 @@ from lowcodeml import (
     data,
     figures,
     report,
+    reshape,
     several,
     space,
     sql,
@@ -296,3 +297,202 @@ def test_from_the_command_line_and_python(files, capsys):
     assert p.renewals("sales")[0]["file"] == "march.csv"
     assert main(["again", "sales", *folder]) == 0
     assert "up to date" in capsys.readouterr().out
+
+
+# ---- what must not happen without a word
+
+
+def people(rows=60, each=1, last=2):
+    """`each` rows per person, on days until the end of the month `last`."""
+    days = [datetime.date(2026, 1, 1) + datetime.timedelta(days=i) for i in range(28 * last)]
+    rng = np.random.default_rng(last)
+    return pl.DataFrame(
+        {
+            "person": [i for i in range(rows) for _ in range(each)],
+            "day": [days[i % len(days)] for i in range(rows * each)],
+            "cents": rng.integers(100, 200, rows * each),
+        }
+    )
+
+
+def test_a_join_that_begins_to_repeat_rows_asks_first(tmp_path):
+    p = lc.create(tmp_path / "p", task="analysis")
+    people().write_csv(tmp_path / "t.csv")
+    pl.DataFrame({"person": range(60), "budget": [100] * 60}).write_csv(tmp_path / "budget.csv")
+    p.add(tmp_path / "t.csv")
+    p.add(tmp_path / "budget.csv")
+    p.combine("budget", "t", save="joined", on="person")
+    sql.save_query(p.store, "SELECT sum(budget) AS total FROM joined", "money")
+    people(each=2).write_csv(tmp_path / "twice.csv")
+    manifest = p.store.manifest()
+    with pytest.raises(
+        PipelineError, match=r"none was repeated.*accept_repeats.*Nothing was changed"
+    ) as error:
+        p.again("t", tmp_path / "twice.csv")
+    assert error.value.code == "repeats" and p.store.manifest() == manifest
+
+    # The same after the file came in by "Add data": the rows from before still say what was so.
+    p.add(tmp_path / "twice.csv", "t")
+    with pytest.raises(PipelineError, match="none was repeated"):
+        p.again("t")
+    out = p.again("t", accept_repeats=True)
+    [joined] = [t for t in out["tables"] if t["table"] == "joined"]
+    assert joined["rows"] == 120 and any("are repeated" in s for s in joined["says"])
+    people(each=2, last=3).write_csv(tmp_path / "next.csv")
+    out = p.again("t", tmp_path / "next.csv")  # known by now, so nothing is asked
+    assert not any("are repeated" in s for t in out["tables"] for s in t["says"])
+
+
+def test_a_new_visit_is_asked_about(tmp_path):
+    def visits(count):
+        return pl.DataFrame({"person": range(80), **{f"visit_{i}": [i] * 80 for i in range(1, count + 1)}})
+
+    for answer, size in (("fold", 320), ("leave", 240)):
+        p = lc.create(tmp_path / answer, task="analysis")
+        visits(3).write_csv(tmp_path / "wide.csv")
+        p.add(tmp_path / "wide.csv")
+        reshape.save(p.store, "long", "wide", way="rows", families=["visit"])
+        visits(4).write_csv(tmp_path / "wider.csv")
+        with pytest.raises(
+            PipelineError, match=r"visit_4.*was not there before.*Nothing was changed"
+        ) as error:
+            p.again("wide", tmp_path / "wider.csv")
+        assert error.value.code == "new_columns"
+        out = p.again("wide", tmp_path / "wider.csv", new_columns=answer)
+        assert out["tables"][-1]["rows"] == size
+        assert ("visit_4" in rows(p, "long").columns) == (answer == "leave")
+        visits(4).with_columns(pl.col("visit_1") + 1).write_csv(tmp_path / "wider.csv")
+        assert p.again("wide", tmp_path / "wider.csv")["tables"][-1]["rows"] == size  # settled
+
+
+@pytest.mark.parametrize(
+    "text, found",
+    [
+        ("day >= '2026-02-01' AND day < '2026-03-01'", ["2026-02-01", "2026-03-01"]),
+        ("month(day) == 2", ["month(day) == 2"]),
+        ("month(CAST(day AS DATE)) = 2", ["month(CAST(day AS DATE)) = 2"]),
+        ("extract(month FROM day) IN (1, 2)", ["extract(month FROM day) IN (1, 2)"]),
+        ("date_part('year', day) = 2026", ["date_part('year', day) = 2026"]),
+        ("2 = month(day)", ["2 = month(day)"]),
+        ("strftime(day, '%Y-%m') = '2026-02'", ["2026-02"]),
+        ("month(day) == month(other)", []),
+        ("SELECT month(day) AS month, sum(x) FROM t GROUP BY month", []),
+        ("phone = '555-1234'", []),
+    ],
+)
+def test_dates_that_stay_are_found(text, found):
+    assert again._dates(text) == found
+
+
+def test_fixed_dates_in_tables_are_named(files):
+    p = project(files, "one")
+    text = "SELECT * FROM sales WHERE day >= '2026-02-01' AND day < '2026-03-01'"
+    sql.save_query(p.store, text, "february")
+    p.save_copy("sales", "second")
+    p.steps("second", [{"op": "filter", "formula": "month(day) == 2"}])
+    looked = p.look_again("sales", files / "march.csv")
+    fixed = {t["table"]: t["fixed"] for t in looked["hangs"]["tables"]}
+    assert "2026-02-01" in fixed["february"][0] and "month(day) == 2" in fixed["second"][0]
+    out = p.again("sales", files / "march.csv")
+    said = " ".join(out["fixed"])
+    assert "february has a fixed date in its SQL: 2026-02-01 and 2026-03-01" in said
+    assert "The fix of second keeps the rows where month(day) == 2" in said
+
+
+def test_the_last_week_moves(files):
+    week = 'day >= "2026-02-23" and day < "2026-03-02"'  # until Sunday, and the file ends on Saturday
+    early = 'day >= "2026-02-09" and day < "2026-02-16"'
+    p = project(files, "one", last=week, before=early)
+    out = p.again("sales", files / "march.csv", same_report=True)
+    # 30 and 31 March are the begin of a week, so the last whole one begins on the 23rd.
+    assert {(m["was"], m["now"]) for m in out["moved"]} == {
+        ("the week from 2026-02-23", "the week from 2026-03-23"),
+        ("the week from 2026-02-09", "the week from 2026-03-09"),
+    }
+    assert rows(p, "kept")["day"].min() == datetime.date(2026, 3, 23)
+
+
+def test_filters_move_when_the_rows_came_first(files, monkeypatch):
+    """By "Add data", or by a stop between the new tables and the report."""
+    want = numbers(project(files, "hand", "march.csv", MAR, FEB))
+    p = project(files, "added")
+    p.add(files / "march.csv", "sales")
+    out = p.again("sales", same_report=True)
+    assert out["moved"] and numbers(p) == want
+    assert not p.again("sales", same_report=True)["moved"]  # once is enough
+
+    p = project(files, "stopped")
+
+    def stop(*a, **k):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(again.stats, "log_waiting", stop)
+        with pytest.raises(KeyboardInterrupt):
+            p.again("sales", files / "march.csv", same_report=True)
+    assert rows(p, "kept")["day"].min() == datetime.date(2026, 3, 1)
+    out = p.again("sales", files / "march.csv", same_report=True)
+    assert out["same"] and "no number changed" not in out["words"] and out["results"]
+    assert numbers(p) == want and not any("2026-03-01" in f for f in out["fixed"])
+
+
+def test_another_unit_is_named(tmp_path):
+    p = lc.create(tmp_path / "p", task="analysis")
+    people().write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    people(last=3).write_csv(tmp_path / "same.csv")
+    people(last=3).with_columns(pl.col("cents") * 100).write_csv(tmp_path / "other.csv")
+    assert p.look_again("t", tmp_path / "same.csv")["units"] == []
+    [said] = p.look_again("t", tmp_path / "other.csv")["units"]
+    assert "usual cents" in said and "times as large" in said
+    assert said in p.again("t", tmp_path / "other.csv")["tables"][0]["says"]
+
+
+def test_survival_keeps_the_time_it_was_asked_about(tmp_path):
+    def rows_of(seed):
+        rng = np.random.default_rng(seed)
+        x = rng.normal(size=300)
+        time = np.ceil(rng.exponential(100 * seed * np.exp(-0.5 * x))) + 1
+        return pl.DataFrame({"id": range(300), "x": x, "time": time, "died": rng.random(300) < 0.7})
+
+    p = lc.create(tmp_path / "p", task="survival")
+    rows_of(1).write_csv(tmp_path / "one.csv")
+    rows_of(3).write_csv(tmp_path / "two.csv")
+    p.add(tmp_path / "one.csv", "t")
+    p.roles("t", id="id", time="target", died="event")
+    p.split("t")
+    chosen, found = p.train("cox", at=30), p.train("cox")
+    out = p.again("t", tmp_path / "two.csv", runs=True)
+    new = {r["like"]: training.get_run(p.store, r["run"]) for r in out["runs"]}
+    notes = {r["like"]: r["note"] for r in out["runs"]}
+    assert new[chosen["id"]]["spec"]["times"][0] == 30 and new[chosen["id"]]["at"] == 30
+    assert notes[chosen["id"]] is None and "nobody chose one" in notes[found["id"]]
+    assert new[found["id"]]["spec"]["times"][0] != found["spec"]["times"][0]
+
+
+def test_forecasts_and_groups_are_made_again(files, tmp_path):
+    days = [datetime.date(2025, 1, 1) + datetime.timedelta(days=i) for i in range(260)]
+    level = 50 + 10 * np.sin(np.arange(260) * 2 * np.pi / 7) + np.random.default_rng(0).normal(size=260)
+    table = pl.DataFrame({"day": days, "sold": level})
+    p = lc.create(tmp_path / "ahead", task="forecasting")
+    table.head(200).write_csv(tmp_path / "a.csv")
+    table.write_csv(tmp_path / "b.csv")
+    p.add(tmp_path / "a.csv", "t")
+    p.roles("t", day="time", sold="target")
+    p.split("t", horizon=7)
+    run = p.train("ridge")
+    out = p.again("t", tmp_path / "b.csv", runs=True)
+    assert not out["runs_failed"]
+    new = training.get_run(p.store, out["runs"][0]["run"])
+    assert new["spec"]["params"] == run["spec"]["params"] and new["rows"] > run["rows"]
+
+    p = project(files, "groups")
+    p.find_groups("sales", 3, features=["amount"])
+    p.find_groups("sales", features=["amount"])
+    p.find_unusual("sales", 0.02, features=["amount"])
+    out = p.again("sales", files / "march.csv", runs=True)
+    assert not out["runs_failed"] and len(out["runs"]) == 3
+    made = [training.get_run(p.store, r["run"]) for r in out["runs"]]
+    assert all(r["rows"] == rows(p, "sales").height for r in made)
+    assert sorted(bool(r.get("chosen_by")) for r in made) == [False, False, True]
+    assert len(p.look_again("sales")["hangs"]["runs"]) == 3  # those of the old rows are not offered again

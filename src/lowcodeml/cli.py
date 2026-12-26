@@ -201,6 +201,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--same-report", action="store_true", help="replace the old results; default: a new report"
     )
     p.add_argument("--title", help="title of the new report")
+    p.add_argument(
+        "--accept-repeats",
+        action="store_true",
+        help="go on when a combination repeats rows that it did not repeat with the file before",
+    )
+    p.add_argument(
+        "--new-columns",
+        choices=["fold", "leave"],
+        help="a new numbered column such as visit_4: make rows of it like of the others, or leave it a column",
+    )
     fit_options(p)
     file_options(p)
 
@@ -1250,6 +1260,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.look:
             return again.look(store, args.table, args.file, **asked), 0
         asked |= {"runs": args.only or args.runs, "results_too": not args.no_results}
+        asked |= {"accept_repeats": args.accept_repeats, "new_columns": args.new_columns}
         done = again.again(
             store, args.table, args.file, **asked, same_report=args.same_report, title=args.title
         )
@@ -2465,9 +2476,10 @@ def show_look(result: dict) -> str:
             f"from {before['file']}."
         ]
         lines += ["  the same file, so no number would change"] if result["same_file"] else []
-        lines += [f"  {s}" for s in result["says"]]
+        lines += [f"  {s}" for s in [*result["says"], *result["units"]]]
     lines.append(f"Made from {result['table']}:")
-    lines += [f"  {t['table']}, a {t['kind']}" for t in hangs["tables"]]
+    for t in hangs["tables"]:
+        lines += [f"  {t['table']}, a {t['kind']}", *(f"    {f}" for f in t["fixed"])]
     lines += [f"  saved chart {c}" for c in hangs["charts"]] + [
         f"  dashboard {d}" for d in hangs["dashboards"]
     ]
@@ -2492,6 +2504,7 @@ def show_again(result: dict) -> str:
         lines += [f"    {line}" for line in r["lines"] or ["no number changed"]]
     lines += [f"  filter moved: {m['was']} is now {m['now']} ({m['what']})" for m in result["moved"]]
     lines += [f"  run {r['run']} is run {r['like']} trained again" for r in result["runs"]]
+    lines += [f"note: {r['note']}" for r in result["runs"] if r["note"]]
     lines += [f"warning: {f}" for f in result["fixed"]]
     lines += [f"warning: {k['table']} stayed as it was. {k['why']}" for k in result["kept"]]
     lines += [f"warning: {r['title']} stayed as it was. {r['why']}" for r in result["left"]]
@@ -3008,6 +3021,9 @@ def main(argv: list[str] | None = None) -> int:
             words = str(error)
             if error.code == "misfits":  # the names of Python's settings, as this command calls them
                 words = words.replace("own_types", "--own-type").replace("accept_blanks", "--accept-blanks")
+            if error.code in ("repeats", "new_columns"):
+                words = words.replace("accept_repeats", "--accept-repeats")
+                words = words.replace("with new_columns: fold or leave", "with --new-columns fold or leave")
             print(f"error: {words}", file=sys.stderr)
             for detail in error.details[:10]:
                 said = {k: " | ".join(v) if k == "cells" else v for k, v in detail.items()}

@@ -184,10 +184,11 @@ def save(
     progress: Progress | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
+    tell: Callable[[dict], None] | None = None,
     **recipe,
 ) -> dict:
     """Keep a combination as a table. Saving again under the same name uses the tables as they are today. Values that
-    no longer fit the types from before are refused, see `data.import_table`."""
+    no longer fit the types from before are refused, see `data.import_table`. `tell` gets what `check` found."""
     if "sample" in recipe:
         raise PipelineError("A saved table always has all rows. Leave out the sample.")
     before = (
@@ -198,6 +199,8 @@ def save(
     found = check(store, **recipe, progress=progress)
     if not found["ready"]:
         raise PipelineError(found["sentence"], "no_match")
+    if tell:
+        tell(found)
     if found["rows"] > TOO_MANY and found["rows"] > 2 * found["largest"]:
         raise PipelineError(
             f"The result would have {found['rows']:,} rows, because rows are repeated for every match. "

@@ -1349,6 +1349,7 @@ def train(
                 else None,
                 "suggested_threshold": suggestion,
                 "threshold_rule": rule,
+                **({"at": at} if event else {}),  # None: nobody chose the time that chances are about
                 "handled": rare.counts(*held, spec["threshold"], much) if two else None,
                 "explanation": explanation,
                 "members": best["members"].report(best["actual"], used, pick, parts, own),

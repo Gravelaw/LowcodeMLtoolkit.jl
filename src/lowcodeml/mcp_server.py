@@ -2956,9 +2956,22 @@ def _operations(app: Server) -> None:
         title: Annotated[str | None, Field(description="Title of the new report")] = None,
         accept_blanks: Accept = None,
         own_types: OwnTypes = None,
+        accept_repeats: Annotated[
+            bool,
+            Field(
+                description="After a refusal: a combination may repeat rows now. Totals can double, so ask the user"
+            ),
+        ] = False,
+        new_columns: Annotated[
+            Literal["fold", "leave"] | None,
+            Field(
+                description="After a refusal: make rows of a new column such as visit_4, or leave it. Ask the user"
+            ),
+        ] = None,
     ) -> dict:
         """Puts the new file in the place of the old one and makes all again that was made from the table: tables,
-        charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `fixed` and `left`."""
+        charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `says` of each table,
+        `fixed` and `left`."""
         approved(answer)
         path = str(app.file(project, folder or "", file)) if file else None
         fits = {"accept_blanks": accept_blanks, "own_types": own_types}
@@ -2966,6 +2979,8 @@ def _operations(app: Server) -> None:
             "runs": runs,
             "same_report": same_report,
             "title": title,
+            "accept_repeats": accept_repeats,
+            "new_columns": new_columns,
             **{k: v for k, v in fits.items() if v},
         }
         return await app.job(ctx, project, "again", table=table, path=path, **asked)

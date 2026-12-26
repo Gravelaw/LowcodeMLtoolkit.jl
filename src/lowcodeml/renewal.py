@@ -13,6 +13,7 @@ import contextlib
 from typing import Any
 
 from . import data, figures, holds, report, training
+from . import portable as core
 from .portable import PipelineError
 from .portable_network import installed
 from .project import Store, now
@@ -74,7 +75,7 @@ def _runs(store: Store, action: str, params: dict) -> list[dict]:
 
 
 def _why_not_again(store: Store, run: dict) -> str | None:
-    if "spec" not in run or run["task"] == "clustering":
+    if "spec" not in run or run["task"] in core.PATTERN_TASKS:
         return f"Run {run['id']} looked for a pattern. Look again on the Model page, then add the new run."
     try:
         split = training.get_split(store)
@@ -229,10 +230,18 @@ def _how(run: dict) -> dict:
         **{"metric": run["metric"], "threshold": limit, "threads": None},
         **{
             "handle": run["spec"].get("handle"),
-            "at": run["spec"].get("at"),
+            "at": _time_of(run),
             "within": run["spec"].get("within"),
         },
     }
+
+
+def _time_of(run: dict) -> float | None:
+    """The time that the chances of a survival model are about, unless the program found it. Older runs do not say who
+    chose it, so it stays."""
+    if not core.is_survival(run["spec"]):
+        return None
+    return run["at"] if "at" in run else run["spec"]["times"][0]
 
 
 def _again_there(store: Store, run: dict, split: dict) -> str | None:
@@ -259,16 +268,50 @@ def training_again(store: Store, run: dict, progress: Progress = silent, split: 
     is trained if there is none yet. The old run stays."""
     from . import beside as others
 
+    if run["task"] in core.PATTERN_TASKS:
+        return _patterns_again(store, run, progress)
     split = split or training.get_split(store)
     if known := _again_there(store, run, split):
         return known
     if run["model"] == "custom_network" and installed():
         raise PipelineError("This network needs PyTorch. The old result stays.", "no_update")
+    if run["task"] == "forecasting":
+        return _forecast_again(store, run, split, progress)
     before = {r["id"] for r in training.list_runs(store)}
     [made] = others.train(store, run["model"], [run["id"]], split, {}, _how(run), progress)
     if made["run"] not in before:
         store.audit("run trained again", run=made["run"], like=run["id"])
     return made["run"]
+
+
+def _forecast_again(store: Store, run: dict, split: dict, progress: Progress) -> str:
+    spec = run["spec"]
+    how = {"metric": run["metric"], "log_target": spec["log_target"], "seed": spec["seed"]}
+    made = training.train(
+        store, run["model"], params=spec["params"], split_id=split["id"], progress=progress, **how
+    )
+    store.audit("run trained again", run=made["id"], like=run["id"])
+    return made["id"]
+
+
+def _patterns_again(store: Store, run: dict, progress: Progress) -> str:
+    """Groups, or unusual rows, looked for in the rows of today. A number of groups that was found is found again."""
+    from . import patterns
+
+    spec, table = run["spec"], run["table"]
+    how = {k: spec[k] for k in ("features", "prep", "seed")} | {"method": run["model"], "progress": progress}
+    if run["task"] == "clustering":
+        found = run.get("chosen_by")
+        number = None if found else spec["params"]["groups"]
+        made = patterns.find_groups(store, table, number, metric=found, **how)
+    else:
+        case = run.get("known") or {}
+        known = {k: case[k] for k in ("column", "value")} if case else None
+        size = {"handle": run["handle"]} if run.get("handle") else {"share": spec["share"]}
+        more = {"known": known, "rest_checked": bool(case.get("rest_checked"))}
+        made = patterns.find_unusual(store, table, params=spec["params"], **size, **more, **how)
+    store.audit("run trained again", run=made["id"], like=run["id"])
+    return made["id"]
 
 
 # ---- the new one beside the old

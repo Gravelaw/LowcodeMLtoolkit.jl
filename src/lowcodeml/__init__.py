@@ -1021,7 +1021,8 @@ class Project:
 
         Options: runs=True trains the models again too, or runs=[3, 5] only these; same_report=True replaces the old
         results; title names the new report; results_too=False leaves the report alone; options says how to read the
-        file; accept_blanks and own_types are those of `add`."""
+        file; accept_blanks and own_types are those of `add`. After a refusal, accept_repeats=True lets a combination
+        repeat rows, and new_columns="fold" or "leave" says what becomes of a new visit_4."""
         from .again import again
 
         return again(self.store, table, file, **asked)

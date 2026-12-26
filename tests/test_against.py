@@ -148,3 +148,53 @@ def test_every_door_compares(shop, capsys):
     difference = kept["rows"][2]
     assert difference["low"] < difference["score"] < difference["high"] < 0  # log loss is lower
     assert shop.models()[0]["versions"][1]["beside_live"]["verdict"] == "better"
+
+
+def test_rows_of_one_person_stay_together_without_a_split_by_group(shop, tmp_path):
+    """The id says who a row is about, also when nobody asked for a split by person."""
+    p = lc.create(tmp_path / "many", task="classification")
+    rng = np.random.default_rng(0)
+    who = np.repeat(np.arange(200), 5)
+    lean = rng.normal(size=200)[who]
+    y = np.where(rng.random(1000) < 1 / (1 + np.exp(-lean)), "yes", "no")
+    people = pl.DataFrame(
+        {"person": who, "x": lean + rng.normal(size=1000), "z": rng.normal(size=1000), "y": y}
+    )
+    people.write_csv(tmp_path / "many.csv")
+    p.add(tmp_path / "many.csv")
+    p.roles("many", person="id", y="target")
+    p.split("many", "stratified")
+    p.register(p.train("logistic", features=["x"]), "m")
+    p.promote("m", 1, by="Ada", reason="first", waive=True)
+    p.register(p.train("logistic"), "m")
+    new = against._version(p.store, "m@2")
+    by = {"strategy": "group", "group": "in person", "blank": "apart"}
+    assert against._blocks_by(p.store, new, against._test_rows(p.store, new)) == by
+    seen, difference = [], against.difference
+    against.difference = lambda *a: seen.append(a[-1]) or difference(*a)
+    try:
+        assert p.compare_versions("m@2")["verdict"] in against.VERDICTS
+        against.on_validation(p.store, new, against._version(p.store, "m@1"))
+    finally:
+        against.difference = difference
+    assert seen == [by, by]
+
+
+def test_the_id_can_have_another_name_in_the_file(shop, tmp_path):
+    people(500, 5000, 4).rename({"id": "customer"}).write_csv(tmp_path / "march.csv")
+    found = shop.compare_versions("churn@2", source=str(tmp_path / "march.csv"), key="customer")
+    assert found["rows"] == 500 and found["verdict"] in ("better", "same")
+
+
+def test_equal_models_with_several_rows_per_person_are_seldom_called_better():
+    spec = {"task": "regression", "threshold": 0.5, "metrics": {}}
+    who, called = np.repeat(np.arange(60), 10), 0
+    for seed in range(300):
+        rng = np.random.default_rng(seed)
+        real = rng.normal(size=60)[who]
+        rows = pl.DataFrame({"row": np.arange(600), "real": real, "in person": who})
+        said = [real * 0.5 + rng.normal(size=60)[who] + rng.normal(size=600) for _ in range(2)]
+        how = {"strategy": "group", "group": "in person", "blank": "apart"}
+        found = against.difference(spec, "rmse", 0.5, rows, np.ones(600, dtype=bool), *said, how)
+        called += found["verdict"] == "better"
+    assert called <= 15

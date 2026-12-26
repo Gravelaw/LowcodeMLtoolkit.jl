@@ -6,6 +6,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import data, reshape
 
 pytest.importorskip("playwright")
 from playwright.sync_api import expect
@@ -115,3 +116,50 @@ def test_values_that_do_not_fit_are_asked_about(page, opened, files):  # noqa: F
     box.get_by_role("button", name="Do it again").click()
     expect(box.get_by_role("heading", name="Done again")).to_be_visible(timeout=WAIT)
     assert p.renewals()[0]["file"] == "odd.csv"
+
+
+def test_a_new_visit_and_repeated_rows_are_asked_about(page, opened, files):  # noqa: F811
+    p = lc.create(files / "visits", task="analysis")
+    wide = pl.DataFrame({"person": range(50), "visit_1": [1] * 50, "visit_2": [2] * 50})
+    wide.write_csv(files / "wide.csv")
+    p.add(files / "wide.csv")
+    reshape.save(p.store, "long", "wide", way="rows", families=["visit"])
+    pl.DataFrame({"person": range(50), "budget": [100] * 50}).write_csv(files / "budget.csv")
+    p.add(files / "budget.csv")
+    p.combine("budget", "wide", save="joined", on="person")
+    p = moved(files, "visits")
+    wider = wide.with_columns(visit_3=pl.lit(3))
+    pl.concat([wider, wider]).write_csv(files / "wider.csv")
+    main = opened("visits", "data?table=wide")
+    main.get_by_role("button", name="File").click()
+    main.get_by_role("button", name="Do it again with a new file…").click()
+    box = page.get_by_role("dialog")
+    box.locator("input[type=file]").set_input_files(files / "wider.csv")
+    box.get_by_role("button", name="Look at the file").click()
+    go = box.get_by_role("button", name="Do it again")
+    expect(go).to_be_visible(timeout=WAIT)
+    repeats = box.get_by_label("Repeat these rows")
+    becomes = box.get_by_role("combobox", name="What the new column becomes")
+    expect(repeats).to_be_hidden()
+    expect(becomes).to_be_hidden()
+    for _ in range(2):  # one question after the other, in the order of the tables
+        go.click()
+        alert = box.get_by_role("alert")
+        expect(alert).to_contain_text("Nothing was changed", timeout=WAIT)
+        expect(alert).not_to_contain_text("accept_repeats")
+        expect(alert).not_to_contain_text("new_columns")
+        if becomes.is_visible() and not becomes.input_value():
+            expect(alert).to_contain_text("visit_3")
+            becomes.select_option("fold")
+        else:
+            expect(alert).to_contain_text("none was repeated")
+            repeats.check()
+    page.set_viewport_size({"width": 360, "height": 780})
+    no_wider(box)
+    picture(page, "again-asks")
+    go.click()
+    expect(box.get_by_role("heading", name="Done again")).to_be_visible(timeout=WAIT)
+    expect(box).to_contain_text("Rows of budget are repeated")
+    no_wider(box)
+    assert data.table_meta(p.store, "long")["rows"] == 300
+    assert data.table_meta(p.store, "joined")["rows"] == 100
