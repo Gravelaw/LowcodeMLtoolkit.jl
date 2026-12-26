@@ -141,3 +141,38 @@ def test_an_overview_that_did_not_look_is_not_compared(shop):
     assert [k["rows"] for k in p.overview_since("t")["choice"]] == [
         1200
     ]  # only the first one can be compared with
+
+
+def holes(seed, blank=0.31, far=0.004, region=0.0, rows=1500):
+    rng = np.random.default_rng(seed)
+    city = np.array(["a", "b"])[rng.integers(2, size=rows)]
+    gone = rng.random(rows) < np.where(city == "a", blank + region, blank - region)
+    amount = np.where(rng.random(rows) < far, 90.0, 0.0) + rng.normal(size=rows).round(3)
+    day = np.datetime64("2026-01-01") + rng.integers(90, size=rows).astype("timedelta64[D]")
+    rare = np.where(rng.random(rows) < 0.03, "yes", "no")
+    table = pl.DataFrame({"city": city, "amount": amount, "day": day, "rare": rare, "gone": gone})
+    part = pl.when("gone").then(None).otherwise(pl.col("amount").round(1)).alias("part")
+    return table.with_columns(part, pl.col("day").cast(pl.Date)).drop("gone")
+
+
+def test_counts_only_change_beyond_chance(shop):
+    """Blanks, values far away and a rare yes are other numbers in every file."""
+    p, called = shop(holes(0)), 0
+    for seed in range(1, 25):
+        p.overview("t", "rare")
+        shop(holes(seed))
+        found = p.overview_since("t", "rare")
+        assert {"blanks", "far values", "rare"} <= {x["kind"] for x in found["since"]}
+        assert "period" not in {x["kind"] for x in found["since"]}  # other months each time
+        called += any(x["status"] != "same" for x in found["since"])
+
+    assert called <= 3
+    p.overview("t", "rare")
+    shop(holes(50, blank=0.42, far=0.03))
+    status = {x["kind"]: x for x in p.overview_since("t", "rare")["since"]}
+    assert status["blanks"]["status"] == status["far values"]["status"] == "changed"
+    assert "of 1,500 rows, before" in status["blanks"]["why"] and status["rare"]["status"] == "same"
+    # As many blanks as before, but now they go with the city.
+    shop(holes(51, blank=0.42, far=0.03, region=0.25))
+    [blanks] = [x for x in p.overview_since("t", "rare")["since"] if x["kind"] == "blanks"]
+    assert blanks["status"] == "changed"

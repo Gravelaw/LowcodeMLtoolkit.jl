@@ -17,6 +17,9 @@ from .project import Progress, Store, read_json, silent
 ALPHA = 0.05
 WIDTH = 2 * 1.96  # standard errors from the lower to the upper end of a range
 WORDS = {"changed": "Changed", "new": "New", "gone": "Gone", "same": "The same within chance"}
+_MONTHS = ("period", "period average")  # they compare two months of one table, and are other months each time
+_SHAPES = ("many labels", "long tail")
+_OWN_LIMIT = 1.2
 _WEAK = "too weak to be listed"
 _FEWER = "Findings about {target} are left out, because other rows are locked as test rows now."
 _NOT_LOOKED = (
@@ -77,6 +80,8 @@ def _chance(was: dict, now_: dict) -> float:
     too careful, never too bold."""
     error = math.hypot(was["high"] - was["low"], now_["high"] - now_["low"]) / WIDTH
     apart = abs(now_["strength"] - was["strength"])
+    if apart < 0.005:
+        return 1.0  # both read the same, however sure the rows are
     return float(2 * norm.sf(apart / error)) if error else float(apart == 0)
 
 
@@ -84,6 +89,58 @@ def _too_weak(link: dict, rows: int) -> dict:
     """The strongest that a link may have been which was looked at and not listed: its range began below the limit."""
     half = (link["high"] - link["low"]) / 2 * math.sqrt(link["rows"] / max(rows, 1))
     return {"strength": LIMIT + half, "low": LIMIT, "high": LIMIT + 2 * half, "listed": False}
+
+
+def _fact(kept: dict, column: str) -> dict | None:
+    return next((c for c in kept["columns"] if c["name"] == column), None)
+
+
+def _counted(kept: dict, kind: str, columns: list[str], finding: dict | None) -> tuple[int, int] | None:
+    """The rows that a finding is about, and out of how many. Without the finding the facts of the column may tell."""
+    total = kept["scope"]["total"]
+    if kind != "rare" and finding:
+        return (finding["rows"], total) if "rows" in finding else None
+    if kind == "repeated rows":
+        return 0, total  # one is enough for a finding
+    if not columns or not (fact := _fact(kept, columns[0])):
+        return None
+    if kind == "rare":
+        if finding:
+            return round((1 - finding["weight"]) * fact["count"]), fact["count"]
+        return (min(t["count"] for t in fact["top"]), fact["count"]) if fact.get("top") else None
+    if kind == "blanks":
+        return fact["missing"], total
+    return (0, total) if kind == "far values" and fact["kind"] == "number" else None
+
+
+def _chance_of_counts(was: tuple[int, int], now_: tuple[int, int], kind: str) -> float:
+    """The chance (p-value) of two shares this far apart when nothing changed, with the correction for small counts."""
+    (a, m), (b, n) = was, now_
+    share = (a + b) / (m + n)
+    if not 0 < share < 1:
+        return 1.0
+    apart = max(abs(a / m - b / n) - (1 / m + 1 / n) / 2, 0)
+    # The limit of a far value comes from the rows themselves, so its count moves more than a plain one.
+    wider = _OWN_LIMIT if kind == "far values" else 1.0
+    return float(2 * norm.sf(apart / (wider * math.sqrt(share * (1 - share) * (1 / m + 1 / n)))))
+
+
+def _chance_of_clues(was: dict | None, now_: dict | None, before: int, after: int) -> float:
+    """The same for what blanks go with. One that was not strong enough for a sentence can have been so weak at most."""
+    a, b = (f and f.get("link") for f in (was, now_))
+    if not a and not b:
+        return 1.0
+    a = a and {**a, "rows": before}
+    b = b and {**b, "rows": after}
+    return _chance(a or _too_weak(b, before), b or _too_weak(a, after))
+
+
+def _lasting(kept: dict, kind: str, column: str) -> bool:
+    """Whether a column is at least halfway to a finding about its shape, which no test is made for."""
+    fact = _fact(kept, column) or {}
+    if kind == "many labels":
+        return (fact.get("unique") or 0) > overview.MANY_LABELS / 2
+    return abs(fact.get("skew") or 0) > overview.LONG_TAIL / 2
 
 
 def _changed(chances: dict[str, float]) -> set[str]:
@@ -173,10 +230,12 @@ def _compared(store: Store, before: dict, after: dict) -> dict:
             notes.append(_FEWER.format(target=" and ".join(sorted(hidden))))
     old_links, new_links = _links(before), _links(after)
 
-    lines, chances, pairs = [], {}, {}
+    lines, chances, pairs, counts_ = [], {}, {}, {}
     for key in dict.fromkeys([*now_, *was]):
         new, old = now_.get(key), was.get(key)
         one = new or old
+        if one["kind"] in _MONTHS:
+            continue
         if hidden & {*one["columns"], one.get("target")} or (
             new and overview._still_aside(aside.get(key), new, after["made_of"])
         ):
@@ -205,6 +264,16 @@ def _compared(store: Store, before: dict, after: dict) -> dict:
                 )
             if a and b:  # both are known, also where one side was too weak for a finding
                 chances[key], pairs[key] = _chance(a, b), (a, b)
+        else:
+            a, b = (
+                _counted(before, one["kind"], one["columns"], old),
+                _counted(after, one["kind"], one["columns"], new),
+            )
+            if a and b:
+                chances[key], counts_[key] = _chance_of_counts(a, b, one["kind"]), (a, b)
+                if one["kind"] == "blanks":  # two looks at one finding, so either must be twice as sure
+                    clue = _chance_of_clues(old, new, a[1], b[1])
+                    chances[key] = min(1.0, 2 * min(chances[key], clue))
         lines.append(line)
     real = _changed(chances)
 
@@ -213,12 +282,21 @@ def _compared(store: Store, before: dict, after: dict) -> dict:
             line["id"],
             [c for c in line["columns"] if c not in (here if line["was"] and not line["now"] else there)],
         )
-        if key in chances:
+        if key in counts_:
+            (a, m), (b, n) = counts_[key]
+            unlisted = "changed" if line["now"] and line["was"] else "new" if line["now"] else "gone"
+            line["status"] = unlisted if key in real else "same"
+            line["why"] = f"{b:,} of {n:,} rows, before {a:,} of {m:,}."
+        elif key in pairs:
             a, b = pairs[key]
             unlisted = "new" if "listed" in a else "gone" if "listed" in b else "changed"
             line["status"] = unlisted if key in real else "same"
             line["strength"] = {"was": _known(a), "now": _known(b), "p": chances[key]}
             line["why"] = f"Strength {_strength(b)}, was {_strength(a)}."
+        elif line["kind"] in _SHAPES and all(
+            _lasting(k, line["kind"], line["columns"][0]) for k in (before, after)
+        ):
+            line["status"] = "same"
         elif line["now"] and line["was"]:
             line["status"] = "same" if line["now"] == line["was"] else "changed"
         elif line["now"]:
@@ -227,8 +305,10 @@ def _compared(store: Store, before: dict, after: dict) -> dict:
         else:
             line["status"] = "gone"
             line["why"] = f"The column {missing[0]} is no longer there." if missing else None
-    if any(line["kind"] != "link" and line["status"] == "changed" for line in lines):
-        notes.append("Counts and shares are compared as they are, without a test.")
+    if any(
+        line["kind"] != "link" and line["id"] not in counts_ and line["status"] == "changed" for line in lines
+    ):
+        notes.append("Some findings are compared by their words, without a test.")
     order = [*WORDS]
     lines.sort(key=lambda line: order.index(line["status"]))
     counts = {s: sum(line["status"] == s for line in lines) for s in order}
