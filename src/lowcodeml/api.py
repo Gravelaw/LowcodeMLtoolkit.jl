@@ -512,6 +512,8 @@ def _table(store: Store, name: str) -> dict:
         "types": data.table_types(store, name),
         "roles": entry["roles"],
         "steps": entry["steps"],
+        "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"]),
+        "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
         "derived": data.derived_columns(store, name),
         "left_out": data.left_out(store, name),

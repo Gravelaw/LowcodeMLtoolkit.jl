@@ -2,6 +2,7 @@
 import { aged, button, checkbox, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { countFits, exportRun, notesOf, searchFound, SETTINGS, register, scoreTest, trained, worth } from "./pages-model.js";
+import { fillsNote } from "./pages-target.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, withAuto } from "./tuning.js";
 import { GOAL, allScores, chooseBy, metricName } from "./scores.js";
@@ -24,9 +25,9 @@ export function forecastSplitForm(app, name, info, done) {
   const horizon = input(old.horizon ?? "", { type: "number", min: 1 }), every = select(periodChoices(app), old.every ?? ""), combine = select(COMBINE, old.combine ?? ""), gaps = select(GAPS, old.gaps ?? "missing");
   const folds = input("", { type: "number", min: 2, max: 50 }), season = input("", { type: "number", min: 1, max: 400 }), test = checkbox(true);
   return form("Set aside", async (say) => {
-    const made = await app.run("split", { table: name, horizon: wholeOrNull(horizon), every: every.value || null, combine: combine.value || null, gaps: gaps.value, folds: wholeOrNull(folds), season: wholeOrNull(season), test_size: test.checked ? 0.2 : 0 }, "Set the last periods aside", { say });
+    const made = await app.run("split", { table: name, horizon: wholeOrNull(horizon), every: every.value || null, combine: combine.value || null, gaps: gaps.value, folds: wholeOrNull(folds), season: wholeOrNull(season), test_size: test.checked ? 0.2 : 0, move_fills: info.fills_ahead.length > 0 }, "Set the last periods aside", { say });
     if (made) done();
-  }, field("Periods to forecast", horizon, "How far ahead you need to know. Empty: a usual length for these dates."), field("One period is", every), field("Several rows in one period", combine, by.group ? `Per "${by.group}".` : "To forecast several series, give the column that names them the use Group."), field("Periods without rows are", gaps),
+  }, fillsNote(name, info, true), field("Periods to forecast", horizon, "How far ahead you need to know. Empty: a usual length for these dates."), field("One period is", every), field("Several rows in one period", combine, by.group ? `Per "${by.group}".` : "To forecast several series, give the column that names them the use Group."), field("Periods without rows are", gaps),
   fold("More", field("Windows to check on", folds, "Each is as long as the forecast and comes before the test. Empty: up to 5."), field("Periods in a season", season, "Empty: 12 for months, 7 for days, 24 for hours. 1 for none."), tick("Lock the last periods as a test", test)),
   h("small", null, "The test is the last periods. Every window is forecast only from what came before it."));
 }
