@@ -96,7 +96,7 @@ def set_types(
 
 def set_roles(store: Store, table: str, roles: dict, revision: int | None = None) -> dict:
     data.set_roles(store, table, roles, revision)
-    return {"roles": store.table_entry(table)["roles"]}
+    return {"roles": store.table_entry(table)["roles"], "once": data.counts_once(store, table)}
 
 
 def set_steps(store: Store, table: str, steps: list, revision: int | None = None) -> dict:
@@ -258,6 +258,8 @@ IMMEDIATE: dict[str, Callable] = {
     "types": set_types,
     "roles": set_roles,
     "known_before": data.set_known_before,
+    "count_once": data.set_counts_once,
+    "rows_per_id": data.rows_per_id,
     "look_at_outcomes": outcomes.look,
     "rename_outcomes": outcomes.rename,
     "steps": set_steps,

@@ -193,6 +193,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--not-known-before", action="append", metavar="COLUMN", help="take that answer back, so ask again"
     )
+    p.add_argument(
+        "--each-id-once",
+        action=argparse.BooleanOptionalAction,
+        help="each ID of the group column counts once in models and scores, however many rows it has",
+    )
 
     p = command("outcomes", "Show the outcomes of the target, and rename or join them before the split")
     p.add_argument("table")
@@ -794,6 +799,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             data.set_known_before(store, args.table, args.known_before)
         if args.not_known_before:
             data.set_known_before(store, args.table, args.not_known_before, known=False)
+        if args.each_id_once is not None:
+            data.set_counts_once(store, args.table, args.each_id_once)
         return store.table_entry(args.table)["roles"], 0
     if name == "outcomes":
         given = {**dict(args.name), **dict.fromkeys(args.unknown)}

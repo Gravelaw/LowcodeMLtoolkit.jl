@@ -626,6 +626,14 @@ p.train("logistic", learn_weight=False)  # learn without, to compare: the scores
 
 The model then answers for the population and not for the sample, and the run says what the weights change: "Log loss 0.12 with the weights in 'survey_weight'; 1.08 if every row counts the same. 2,009 rows, about as precise as 1,259 equal ones." Only proportions matter, so 1 and 20 are the same as 0.1 and 2. New rows need no weight; if a file has the column, drift and live use count by it. Weights are for how many cases a row stands for, not for how important it is. Trees and above all random forests hold on to uneven weights less well than a logistic regression, so compare the average chance with what you know. An own score in Python gets the weights as an argument `weight`; without one it cannot decide. Weights do not say how a survey chose its areas: give rows of one household or area the role `group`. Forecasts and time until something happens refuse weights, and tests on Explore ignore them and say so. On the command line: `ithax-ml roles people survey_weight=weight` and `ithax-ml train logistic --no-weight`.
 
+**Each ID counts once.** One patient with 500 rows would count as much as 100 patients with 5. When the table has a column with the use Group, a ready choice stands beside the weight columns: each ID counts once, so a row weighs 1 divided by the rows of its ID. The app offers it when a few IDs have most of the rows. The model and its scores then tell about patients, and not about rows. The share set aside for the test is then a share of the patients too. A row without an ID counts as one of its own.
+
+```python
+p.roles("visits", sick="target", patient="group", each_id_once=True)
+```
+
+On the command line: `ithax-ml roles visits patient=group --each-id-once`, and `--no-each-id-once` to take it back. Rows to be predicted need no ID; if a file has one, drift counts each ID once too.
+
 **Make your own score.** There are three ways, and you pick one. In the browser: "Make your own score…" on the Model page. It shows what your latest run would get before you keep it.
 
 ```python

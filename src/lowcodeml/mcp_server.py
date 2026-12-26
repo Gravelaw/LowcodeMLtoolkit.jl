@@ -762,6 +762,13 @@ def _projects_and_data(app: Server) -> None:
         not_known_before: Annotated[
             list[str] | None, Field(description="Take that answer back, so that it is asked again")
         ] = None,
+        each_id_once: Annotated[
+            bool | None,
+            Field(
+                description="true: each ID of the group column counts once in models and scores, however many rows "
+                "it has. Instead of a weight column. `rows_per_id` says how uneven they are"
+            ),
+        ] = None,
     ) -> dict:
         """Say what columns hold and what they are for. The result lists all types and roles."""
         store = app.store(project)
@@ -774,7 +781,18 @@ def _projects_and_data(app: Server) -> None:
             out |= app.act(project, "known_before", table=table, columns=known_before)
         if not_known_before:
             out |= app.act(project, "known_before", table=table, columns=not_known_before, known=False)
-        return out | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
+        if each_id_once is not None:
+            run_action(store, "count_once", {"table": table, "on": each_id_once})
+        spread = data.rows_per_id(store, table) if roles or each_id_once is not None else None
+        return (
+            out
+            | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
+            | (
+                {"rows_per_id": spread, "each_id_once": bool(data.counts_once(store, table))}
+                if spread
+                else {}
+            )
+        )
 
     @app.tool("Name the outcomes")
     def name_outcomes(

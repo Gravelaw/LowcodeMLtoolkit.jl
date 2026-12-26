@@ -3443,6 +3443,47 @@ def test_weights_of_the_rows_from_the_dialog_to_the_run(page, workbench, tmp_pat
     assert not problems, problems
 
 
+def test_each_id_counts_once_from_the_dialog(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng = np.random.default_rng(0)
+    who = np.append(np.arange(60), np.zeros(400, int))
+    a = rng.normal(size=460)
+    frame = pl.DataFrame(
+        {"patient": [f"p{i}" for i in who], "a": a, "b": rng.normal(size=460), "y": a * 2 + who}
+    )
+    frame.write_csv(tmp_path / "visits.csv")
+    p = lc.create(tmp_path / "projects" / "clinic", task="regression")
+    p.add(tmp_path / "visits.csv")
+    p.roles("visits", y="target", patient="group")
+    page.goto(workbench)
+    page.get_by_role("link", name="clinic").first.click()
+    page.get_by_role("button", name="Change target or columns…").first.click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_text("A few values of patient have most of the rows")).to_be_visible()
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/each-id-once.png")
+    box.get_by_role("button", name="Count each once").click()
+    asked = box.get_by_label("Does each row stand for a different number of people or cases?")
+    expect(asked.locator("option:checked")).to_have_text("Each patient counts once")
+    expect(box.get_by_text("A few values of patient")).to_be_hidden()
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_role("button", name="Next")).to_be_hidden()
+    assert p.store.table_entry("visits")["once"] is True
+
+    p.split("visits", folds=3)
+    page.evaluate("location.hash = '#/clinic/model'")
+    page.reload()
+    form = page.locator("#main form").first
+    form.get_by_text("More", exact=True).click()
+    expect(form.get_by_text("Each patient counts once, however many rows it has")).to_be_visible()
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_text("with each patient counted once").first).to_be_visible(timeout=60_000)
+    assert not problems, problems
+
+
 def test_compare_several_groups_by_rank(page, workbench, tmp_path):
     rng = np.random.default_rng(3)
     arm = np.repeat(["low", "high", "placebo"], 9)

@@ -64,6 +64,7 @@ SETUPS = {
         {"smote": {"neighbours": 3, "share": 0.8}, "calibrate": "yes"},
         "random",
     ),
+    "each client counts once": ("numbers", {}, "once"),
     "weights of the rows": ("two", {"params": {"class_weight": "balanced"}}, "weight"),
     "several answers in a cell, parts of dates": (
         "two",
@@ -122,11 +123,16 @@ def project(folder, kind, strategy):
     fresh.drop(target).write_csv(folder / "new.csv")
     shop = lc.create(folder / "shop", task=task)
     shop.add(folder / "orders.csv")
-    role = {"group": {"client": "group"}, "time": {"when": "time"}, "weight": {"income": "weight"}}.get(
-        strategy, {}
-    )
+    role = {
+        "group": {"client": "group"},
+        "once": {"client": "group"},
+        "time": {"when": "time"},
+        "weight": {"income": "weight"},
+    }.get(strategy, {})
     shop.roles("orders", **{target: "target", "id": "id"}, **role)
-    shop.split("orders", None if strategy in ("random", "weight") else strategy, folds=3)
+    if strategy == "once":
+        shop.roles("orders", each_id_once=True)
+    shop.split("orders", None if strategy in ("random", "weight", "once") else strategy, folds=3)
     if "custom_network" in SWAPS:
         shop.save_network("own", networks.template("simple"))
     return shop

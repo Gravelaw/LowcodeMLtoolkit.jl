@@ -88,11 +88,14 @@ class Project:
         set_types(self.store, table, types, accept_blanks=accept_blanks)
         return table_types(self.store, table)
 
-    def roles(self, table: str, **roles: str | None) -> dict:
-        """Say what columns are for. None takes a role away."""
-        from .data import set_roles
+    def roles(self, table: str, *, each_id_once: bool | None = None, **roles: str | None) -> dict:
+        """Say what columns are for. None takes a role away. With `each_id_once`, every ID of the group column
+        counts once in models and scores, however many rows it has."""
+        from .data import set_counts_once, set_roles
 
         set_roles(self.store, table, roles)
+        if each_id_once is not None:
+            set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
 
     def steps(self, table: str, steps: list[dict]) -> list[dict]:

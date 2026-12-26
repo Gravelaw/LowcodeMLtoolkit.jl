@@ -811,13 +811,15 @@ def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
         names, codes = np.unique(groups.cast(pl.String).to_numpy(), return_inverse=True)
         if len(names) < k + (1 if share else 0):
             raise PipelineError(f"{len(names)} groups are too few for {k} folds and a test set.")
-        sizes = np.bincount(codes)
+        # Where each ID counts once, the shares are shares of the IDs and not of their rows.
+        sizes = np.ones(len(names), dtype=int) if split.get("once") else np.bincount(codes)
+        whole = int(sizes.sum())
         order = rng.permutation(len(names))
         place, taken = np.empty(len(names), dtype=np.int16), 0
-        rest = []
+        rest, held = [], 0  # at least one group has to stay for each fold
         for g in order:
-            if share and taken + sizes[g] / 2 <= n * share and len(order) - len(rest) > k:
-                place[g], taken = TEST, taken + sizes[g]
+            if share and taken + sizes[g] / 2 <= whole * share and len(order) - held > k:
+                place[g], taken, held = TEST, taken + sizes[g], held + 1
             else:
                 rest.append(g)
         if share and taken == 0:  # every group is larger than the requested share: hold out the smallest
@@ -2667,6 +2669,13 @@ def _check_goal(goal: str, y: np.ndarray) -> None:
         )
 
 
+def once_each(group: str) -> pl.Expr:
+    """A weight of 1 divided by the rows of the same ID, so that every ID counts once. A row without one stands
+    alone."""
+    alone = pl.col(group).is_null()
+    return pl.when(alone).then(1.0).otherwise(1.0 / pl.len().over(group))
+
+
 def row_weights(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> np.ndarray | None:
     """How many cases each row stands for, as a survey weight says, 1 on average. None: all count the same.
 
@@ -2686,8 +2695,10 @@ def row_weights(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) ->
 def weights_of(lf: pl.LazyFrame, spec: dict) -> pl.Series | None:
     """The weights in a table to be scored, 1 on average, when it has that column. A weight that says nothing counts
     as an average one: here the rows are only counted, for drift and accuracy."""
-    name = spec.get("weight")
+    name, once = spec.get("weight"), spec.get("once")
     schema = lf.collect_schema()
+    if once and once in schema:
+        lf, schema = lf.select(once_each(once).alias(name)), {name: pl.Float64()}
     if not name or name not in schema:
         return None
     found = lf.select(cast_expr(name, "number", schema[name])).collect().to_series().cast(pl.Float64)

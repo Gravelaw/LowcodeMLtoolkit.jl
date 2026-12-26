@@ -192,6 +192,12 @@ def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]
     return scorer.frame(frame.lazy()), notes
 
 
+def _counts(weights: dict) -> str:
+    if weights.get("once"):
+        return f"Each {weights['once']} counts once, however many rows it has"
+    return f"Each row counts by its weight in {weights['column']}"
+
+
 def _unweighted_lines(manifest: dict, line: Callable) -> list[str]:
     if not (weights := manifest.get("weights")):
         return []
@@ -232,7 +238,7 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
         facts = [f"- Split: {split['settings']}"]
         if weights := manifest.get("weights"):
             facts.append(
-                f"- Each row counts by its weight in {weights['column']}: {weights['rows']:,} rows, about as precise as "
+                f"- {_counts(weights)}: {weights['rows']:,} rows, about as precise as "
                 f"{weights['effective']:,.0f} equal ones"
                 + ("" if weights["learned"] else ". Only the scores use it; the model learned without")
             )

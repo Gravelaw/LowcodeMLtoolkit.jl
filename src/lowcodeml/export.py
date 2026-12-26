@@ -59,6 +59,8 @@ if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), folds) != expected["s
 table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
     pipeline.pl.col(pipeline.FOLD) != pipeline.TEST
 )
+if once := spec.get("once"):
+    table = table.with_columns(pipeline.once_each(once).alias(spec["weight"]))
 
 """
 SCORE_AGAIN = """\

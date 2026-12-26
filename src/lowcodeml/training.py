@@ -125,16 +125,21 @@ def make_split(
     warnings += [n for n in tables.table_meta(store, table)["notes"] if tables.NOT_KNOWN_YET in n]
     if strategy != "horizon":
         warnings += _repeated_ids(store, table, by_role, strategy)
-    weight = by_role.get("weight")
-    if weight and (event or strategy == "horizon"):
+    weight, once = by_role.get("weight"), tables.counts_once(store, table)
+    if (weight or once) and (event or strategy == "horizon"):
         kind = "Models of the time until something happens" if event else "Forecasts"
-        raise PipelineError(
-            f"{kind} cannot use weights yet. Take the use 'weight' away from '{weight}' to go on without them."
+        way = (
+            f"Take the use 'weight' away from '{weight}'"
+            if weight
+            else f"Take back that each {once} counts once"
         )
+        raise PipelineError(f"{kind} cannot use weights yet. {way} to go on without them.")
     settings = {"strategy": strategy, "folds": 5 if folds is None else folds}
     settings |= {"test_size": test_size, "seed": seed}
     if strategy in ("group", "time"):
         settings[strategy] = by_role[strategy]
+    if once and strategy == "group":
+        settings["once"] = True
     view = tables.view_path(store, table)
     # Only the columns that decide membership are read here; the rows are written out as a stream below.
     deciding = {
@@ -204,6 +209,7 @@ def make_split(
             classes,
             *([event] if event else []),
             *([{"weight": weight}] if weight else []),
+            *([{"once": once}] if once else []),
             *([{"outcomes": names}] if names else []),
         ]
     )
@@ -221,7 +227,7 @@ def make_split(
         "code_sha256": _code_sha(store, entry["steps"]),
         "target": target,
         "event": event,
-        **({"weight": weight} if weight else {}),
+        **({"weight": weight} if weight else {"weight": f"1 / rows of {once}", "once": once} if once else {}),
         **({"outcomes": names} if names else {}),
         "classes": classes,
         "labels": [labels[c] for c in classes] if classes and labels else None,
@@ -246,8 +252,13 @@ def make_split(
             order = labelled.collect_schema().names()
             renamed = pl.concat([labelled.drop(target), whole.to_frame().lazy()], how="horizontal")
             labelled = renamed.select(order)
-        labelled.filter(pl.col(FOLD) != TEST).sink_parquet(work / "dev.parquet")
-        labelled.filter(pl.col(FOLD) == TEST).drop(FOLD).sink_parquet(work / "test.parquet")
+        dev, test = labelled.filter(pl.col(FOLD) != TEST), labelled.filter(pl.col(FOLD) == TEST).drop(FOLD)
+        if once:  # each part by itself: how many rows an ID has in the test is not known while learning
+            dev, test = (
+                part.with_columns(core.once_each(once).alias(record["weight"])) for part in (dev, test)
+            )
+        dev.sink_parquet(work / "dev.parquet")
+        test.sink_parquet(work / "test.parquet")
         write_json(work / "split.json", record)
 
     def lock(manifest: dict) -> None:
@@ -395,11 +406,20 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
         all(entry[k] == split[k] for k in ("snapshot", "steps"))
         and entry["roles"].get(split["target"]) == "target"
         and (split.get("outcomes", {}) == outcomes.names_of(store, split["table"]))
+        and _counts_rows_as_before(store, split, entry)
         and (not split.get("event") or entry["roles"].get(split["event"]["column"]) == "event")
         and _code_sha(store, split["steps"]) == split["code_sha256"]
         and tables.table_types(store, split["table"]) == split["types"]
     )
     return split
+
+
+def _counts_rows_as_before(store: Store, split: dict, entry: dict) -> bool:
+    """Whether the rows still weigh what they weighed when the split was made."""
+    once = tables.counts_once(store, split["table"])
+    if once or "once" in split:
+        return split.get("once") == once
+    return split.get("weight") == next((c for c, r in entry["roles"].items() if r == "weight"), None)
 
 
 def _same_rows(look: dict, split: dict) -> bool:
@@ -901,6 +921,7 @@ def train(
         else 0.5,
         **({"handle": handle} if handle is not None else {}),
         **({"weight": split["weight"]} if split.get("weight") else {}),
+        **({"once": split["once"]} if split.get("once") else {}),
         **({"learn_weight": False} if split.get("weight") and not learn_weight else {}),
         **({"smote": smote} if smote else {}),
         **({"directions": directions} if directions else {}),
@@ -1241,6 +1262,7 @@ def _about_weights(spec: dict, weight: np.ndarray | None, rows: int, plain: dict
     as much, and the scores if every row counted the same."""
     return {
         "column": spec["weight"],
+        **({"once": spec["once"]} if spec.get("once") else {}),
         "learned": spec.get("learn_weight", True),
         "rows": rows,
         "effective": rows if weight is None else round(core.effective_rows(weight), 1),
@@ -1249,12 +1271,19 @@ def _about_weights(spec: dict, weight: np.ndarray | None, rows: int, plain: dict
 
 
 def _weight_notes(spec: dict, plain: dict, summary: dict, weight: np.ndarray | None) -> list[str]:
+    if weight is None and spec.get("once"):
+        return [f"Every {spec['once']} has the same number of rows, so counting each once changes nothing."]
     if weight is None:
         return [f"All weights in '{spec['weight']}' are the same, so they change nothing."]
     metric = spec["metric"]
     said = score_words(metric, spec)
+    how = (
+        f"with each {spec['once']} counted once"
+        if spec.get("once")
+        else f"with the weights in '{spec['weight']}'"
+    )
     notes = [
-        f"{said[0].upper()}{said[1:]} {_short(summary[metric]['mean'])} with the weights in '{spec['weight']}'"
+        f"{said[0].upper()}{said[1:]} {_short(summary[metric]['mean'])} {how}"
         + (f"; {_short(plain[metric]['mean'])} if every row counts the same" if metric in plain else "")
         + f". {len(weight):,} rows, about as precise as {core.effective_rows(weight):,.0f} equal ones."
     ]
