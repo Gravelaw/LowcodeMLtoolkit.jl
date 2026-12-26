@@ -16,6 +16,7 @@ import scipy
 
 from . import data as tables
 from . import portable as core
+from . import store_files
 from .explore import filtered
 from .portable import PipelineError
 from .project import Store
@@ -44,7 +45,7 @@ FEW = 10  # events in a group below which its curve and the test are rough
 
 def latest_date(store: Store, table: str) -> dt.date | None:
     """The latest date in a table. One that is still to come, such as 9999-12-31, says nothing about when it was made."""
-    lf = pl.scan_parquet(tables.view_path(store, table), glob=False)
+    lf = store_files.scan(tables.view_path(store, table))
     days = [pl.col(c).cast(pl.Date) for c, kind in lf.collect_schema().items() if kind.is_temporal()]
     if not days:
         return None

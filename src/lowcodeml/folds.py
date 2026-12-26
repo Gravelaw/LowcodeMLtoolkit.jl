@@ -31,6 +31,7 @@ import polars as pl
 import psutil
 
 from . import portable as core
+from . import store_files
 
 START_SECONDS = 5.0 if sys.platform == "win32" else 3.0  # about what it takes until the workers can begin
 MEMORY_LIMIT = "LOWCODEML_MEMORY_LIMIT"  # bytes that a background job may use, all its processes together
@@ -538,7 +539,7 @@ def _work() -> None:
             path, columns, folds, forgive = given
             if rows is None:
                 try:
-                    rows = pl.read_parquet(path, columns=columns, glob=False)
+                    rows = store_files.read(Path(path), columns)
                 finally:  # with or without rows: whoever asked reads this first, and then the answer
                     pickle.dump(None, out)
                     out.flush()

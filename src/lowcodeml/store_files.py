@@ -31,6 +31,7 @@ import polars as pl
 import psutil
 from polars.io.plugins import register_io_source
 
+from . import portable as core
 from .portable import PipelineError
 from .project import Store, file_lock, patiently
 
@@ -58,9 +59,22 @@ def find(place: Path) -> Path | None:
     return next((f for f in files if f.is_file()), None)
 
 
+def _there(path: Path) -> Path:
+    """The file of a place, also when it was moved to the other form since somebody looked."""
+    return path if path.is_file() else find(path) or path
+
+
 def _is_duckdb(path: Path) -> bool:
     with open(path, "rb") as handle:
         return handle.read(12)[8:] == b"DUCK"
+
+
+def ours(path: Path) -> bool:
+    """Whether a DuckDB file holds the rows of one table, written here."""
+    try:
+        return bool(_about(*_state(path)))
+    except (duckdb.Error, pl.exceptions.PolarsError):
+        return False
 
 
 # ---- reading
@@ -68,13 +82,13 @@ def _is_duckdb(path: Path) -> bool:
 
 def scan(path: Path) -> pl.LazyFrame:
     """The rows of a stored file, read when they are needed."""
-    if not _is_duckdb(path):
+    if not _is_duckdb(path := _there(path)):
         return pl.scan_parquet(path, glob=False)
 
     def some(
         columns: list[str] | None, predicate: pl.Expr | None, most: int | None, _size: int | None
     ) -> Iterator[pl.DataFrame]:
-        with _opened(path) as rows:
+        with _opened(_there(path)) as rows:
             wanted = rows.height if most is None else min(most, rows.height)
             for start in range(0, max(wanted, 1), STEP):
                 part = rows.read(columns, start, min(start + STEP, wanted))
@@ -83,9 +97,16 @@ def scan(path: Path) -> pl.LazyFrame:
     return register_io_source(some, schema=schema(path), is_pure=True)
 
 
+def scan_source(path: Path, dialect: dict | None = None) -> pl.LazyFrame:
+    """The rows of an imported file, numbered from 0. It is a text file or a stored file."""
+    if path.suffix != FORMS["duckdb"]:
+        return core.scan(path, dialect)
+    return scan(path).with_row_index(core.ROW).with_columns(pl.col(core.ROW).cast(pl.Int64))
+
+
 def read(path: Path, columns: list[str] | None = None) -> pl.DataFrame:
     """The rows of a stored file at once."""
-    if not _is_duckdb(path):
+    if not _is_duckdb(path := _there(path)):
         return pl.read_parquet(path, columns=columns, glob=False)
     with _opened(path) as rows:
         return rows.read(columns).rechunk()  # in one piece, so that sums agree to the last digit
@@ -93,14 +114,14 @@ def read(path: Path, columns: list[str] | None = None) -> pl.DataFrame:
 
 def schema(path: Path) -> pl.Schema:
     """Names and types of the columns."""
-    if not _is_duckdb(path):
+    if not _is_duckdb(path := _there(path)):
         return pl.Schema(pl.read_parquet_schema(path))
     return pl.Schema(_about(*_state(path))[0])
 
 
 def count(path: Path) -> int:
     """The number of rows."""
-    if not _is_duckdb(path):
+    if not _is_duckdb(path := _there(path)):
         return pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
     return _about(*_state(path))[2]
 
@@ -184,6 +205,27 @@ def _attached(path: Path) -> Iterator[tuple[duckdb.DuckDBPyConnection, str]]:
             connection.execute(f"DETACH {name}")  # Windows deletes no file that is open
     finally:
         connection.close()
+
+
+def save_as(rows: pl.LazyFrame, out: Path) -> None:
+    """Write rows to a file that somebody takes away: .csv, .parquet or .duckdb."""
+    if out.suffix == ".csv":
+        rows.sink_csv(out, include_bom=True)  # without the mark, Excel misreads letters such as ø
+    elif out.suffix == ".parquet":
+        rows.sink_parquet(out)
+    else:
+        work = out.with_name(f"{out.name}-{uuid.uuid4().hex}")
+        work.mkdir()
+        try:
+            rows.sink_parquet(work / "rows.parquet")
+            made = _to_duckdb(work / "rows.parquet", work)
+            if made is None:
+                raise PipelineError(
+                    "A DuckDB file cannot hold this table exactly. Save it as Parquet.", "unsupported"
+                )
+            made.replace(out)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 # ---- SQL

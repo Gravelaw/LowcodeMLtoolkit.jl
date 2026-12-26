@@ -9,6 +9,7 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import store_files
 from .portable import FOLD, ROW, PipelineError
 from .project import Store
 
@@ -55,10 +56,8 @@ def preview(
         "log_target": log_target,
         "prep": core.check_prep(training.prep_settings(prep), chosen),
     }
-    df = pl.read_parquet(
-        tables.split_file(store, split["id"], "dev"),
-        columns=[ROW, FOLD, *core.answer_columns(spec), *chosen],
-        glob=False,
+    df = store_files.read(
+        tables.split_file(store, split["id"], "dev"), [ROW, FOLD, *core.answer_columns(spec), *chosen]
     )
     core.check_pieces(df, chosen, spec["prep"])
     y, learned = core.real_values(df, spec), None
@@ -178,7 +177,7 @@ def suggest(store: Store, known: list[str] | None = None, split_id: str | None =
         raise PipelineError("The table changed after this split was made. Create a new split.", "stale_split")
     chosen, _ = training.feature_choice(store, split)
     path = tables.split_file(store, split["id"], "dev")
-    types, roles = pl.read_parquet_schema(path), store.table_entry(split["table"])["roles"]
+    types, roles = store_files.schema(path), store.table_entry(split["table"])["roles"]
     kinds = tables.types_after(split["steps"], split["types"])
     texts = [c for c, t in kinds.items() if t == "text" and c in types and c not in roles]
     times = [c for c, r in roles.items() if r == "time" and c in types]
@@ -188,7 +187,7 @@ def suggest(store: Store, known: list[str] | None = None, split_id: str | None =
     asked = [c for c in asked if types[c] in (pl.String, pl.Date) or isinstance(types[c], pl.Datetime)]
     if split["settings"]["strategy"] == "horizon" or not asked:
         return {"suggested": []}
-    return {"suggested": suggestions(pl.read_parquet(path, columns=asked, glob=False), core.check_prep({}))}
+    return {"suggested": suggestions(store_files.read(path, asked), core.check_prep({}))}
 
 
 def suggestions(df: pl.DataFrame, prep: dict) -> list[dict]:

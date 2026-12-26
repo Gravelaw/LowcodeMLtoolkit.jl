@@ -27,7 +27,7 @@ import polars as pl
 import psutil
 
 from . import data as tables
-from . import portable as core
+from . import store_files
 from .portable import PipelineError
 from .project import Store, check_name
 from .sql_words import explained, unreadable
@@ -70,7 +70,7 @@ def query(store: Store, sql: str, limit: int = 200) -> dict:
     limit = min(max(limit, 1), MAX_ROWS)
     with workspace(store) as folder:
         result, notes, scope, names = _run(store, sql, Path(folder), limit + 1)
-        df = pl.read_parquet(result, glob=False)
+        df = store_files.read(result)
     return {
         "columns": df.columns,
         "rows": tables.json_rows(df.head(limit)),
@@ -219,8 +219,12 @@ def keep_result(
             raise PipelineError(f"The query reads '{name}' itself. Choose another name.", "exists")
         inputs = {n: tables.fingerprint(store, n) for n in names}
         if name in known and (same := _same_rows(store, name, inputs, result)):
+            result.unlink()
+            result, before = work / same.name, tables.table_meta(store, name)["source"]
             shutil.copyfile(same, result)
-        sha, size = core.sha256_file(result), result.stat().st_size
+            sha, size = before["sha256"], before["bytes"]
+        else:
+            sha, size = store_files.rows_sha256(result), result.stat().st_size
         meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = inputs
         meta["source"]["origins"] = _origins(store, names)
@@ -228,7 +232,7 @@ def keep_result(
             meta["source"]["made"] = made
         if without := _without(store, names):
             meta["source"]["without"] = without
-        kept = pl.scan_parquet(result, glob=False).collect_schema().names()
+        kept = store_files.scan(result).collect_schema().names()
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
@@ -249,10 +253,10 @@ def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) ->
     Threads add decimals in another order each time, so an average differs after about 15 digits. That is the same
     table: a new one would throw away the test rows that were set aside, and show them."""
     meta = tables.table_meta(store, name)
-    old = store.path / "data" / meta["id"] / meta["file"]
-    if meta["source"]["inputs"] != inputs or not old.is_file():
+    old = store_files.find(store.path / "data" / meta["id"] / "source")
+    if meta["source"]["inputs"] != inputs or not old:
         return None
-    before, after = (pl.scan_parquet(p, glob=False) for p in (old, result))
+    before, after = (store_files.scan(p) for p in (old, result))
     schema = after.collect_schema()
     if before.collect_schema() != schema:
         return None
@@ -296,7 +300,7 @@ def _percent_notes(
 
 
 def _no_new_values(before: Path, after: Path, column: str) -> bool:
-    was, now = (pl.scan_parquet(p, glob=False) for p in (before, after))
+    was, now = (store_files.scan(p) for p in (before, after))
     if column not in was.collect_schema() or not now.collect_schema()[column].is_numeric():
         return False
     was, now = (f.select(pl.col(column).cast(pl.Float64)).drop_nulls().unique() for f in (was, now))
@@ -351,7 +355,7 @@ def _run(
     `watched` is around the work, with the connection that does it.
     """
     known = store.manifest()["tables"]
-    wanted = _check(sql)
+    wanted = _check(sql, inside=True)
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
     with session(store, names, folder, sql) as (connection, notes, scope), watched(connection):
@@ -375,7 +379,7 @@ def session(
         path, hidden, scope = tables.scoped_file(store, name)
         views[name] = (path, hidden)
         scopes.append(f"{name}: {scope['note']}")
-        columns = [c.lower() for c in pl.scan_parquet(path, glob=False).collect_schema()]
+        columns = [c.lower() for c in store_files.scan(path).collect_schema()]
         if len(set(columns)) < len(columns):
             notes.append(
                 f"'{name}' has column names that differ only in capitals. SQL adds _1 to the second one."
@@ -383,10 +387,8 @@ def session(
     notes += _test_row_notes(store, names)
     with _connect(folder, [path for path, _ in views.values()]) as connection:
         for name, (path, hidden) in views.items():
-            columns = ", ".join(map(quoted, hidden))
-            connection.execute(
-                f"CREATE VIEW {quoted(name)} AS SELECT * EXCLUDE ({columns}) FROM read_parquet({_text(path)})"
-            )
+            rows = store_files.query_of(connection, path, hidden)
+            connection.execute(f"CREATE VIEW {quoted(name)} AS {rows}")
         _lock(connection)
         try:
             yield connection, notes, "; ".join(scopes)
@@ -495,8 +497,11 @@ def _lock(connection: duckdb.DuckDBPyConnection) -> None:
     connection.execute("SET lock_configuration = true")
 
 
-def _check(sql: str) -> set[str]:
-    """Refuse everything but one reading query. Returns the table names in it, also names it defines itself."""
+def _check(sql: str, inside: bool = False) -> set[str]:
+    """Refuse everything but one reading query. Returns the table names in it, also names it defines itself.
+
+    `inside` a project, tables have one name. With a database in front, a query could reach the file behind a table and
+    see its hidden columns."""
     if not sql.strip():
         raise PipelineError("Write a query first, such as SELECT * FROM my_table.")
     with duckdb.connect(":memory:") as parser:
@@ -528,6 +533,13 @@ def _check(sql: str) -> set[str]:
                         "forbidden",
                     )
             if kind == "BASE_TABLE":
+                place = [node.get("catalog_name") or "memory", node.get("schema_name") or "main"]
+                if inside and [p.lower() for p in place] != ["memory", "main"]:
+                    raise PipelineError(
+                        f"Write the name of a table alone, without '{node.get('catalog_name') or node['schema_name']}.' "
+                        "in front. SQL reads the tables of this project.",
+                        "forbidden",
+                    )
                 names.add(node["table_name"])
             for item in node.values():
                 walk(item)

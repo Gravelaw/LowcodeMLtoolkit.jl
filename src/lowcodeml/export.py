@@ -9,7 +9,7 @@ from pathlib import Path
 from . import data as tables
 from . import portable as core
 from . import portable_network as pn
-from . import renames
+from . import renames, store_files
 from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
@@ -267,8 +267,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
 
     snapshot = store.path / "data" / split["snapshot"]
     meta = read_json(snapshot / "meta.json")
-    train_name = "train" + Path(meta["file"]).suffix
-    shutil.copyfile(tables.source_file(store, split["snapshot"]), out / "data" / train_name)
+    train_name = _copy_rows(tables.source_file(store, split["snapshot"]), out / "data" / "train")
     plan = {
         "spec": spec,
         "types": split["types"],
@@ -292,10 +291,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
     }
     if score_table:
         score_meta = tables.table_meta(store, score_table)
-        score_name = "score" + Path(score_meta["file"]).suffix
-        shutil.copyfile(
-            store.path / "data" / score_meta["id"] / score_meta["file"], out / "data" / score_name
-        )
+        score_name = _copy_rows(tables.source_file(store, score_meta["id"]), out / "data" / "score")
         scorer = Scorer(source, f"run {run['id']}")
         result = score_table_file(
             store, scorer, score_table, out / "predictions.csv", output=output, contract=contract
@@ -304,10 +300,10 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
         dialect = score_meta["dialect"]
         if names := result.get("read_as"):  # this folder knows the names of the model only
             rows = core.scan(out / "data" / score_name, dialect).drop(core.ROW).rename(names)
-            rows.sink_parquet(out / "data" / "score.new")
+            store_files.save_as(rows, out / "data" / "renamed.parquet")
             (out / "data" / score_name).unlink()
             score_name, dialect = "score.parquet", {}
-            (out / "data" / "score.new").rename(out / "data" / score_name)
+            (out / "data" / "renamed.parquet").rename(out / "data" / score_name)
         plan["score"] = {
             "file": score_name,
             "dialect": dialect,
@@ -339,6 +335,17 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
     return [p.relative_to(out).as_posix() for p in files]
 
 
+def _copy_rows(file: Path, to: Path) -> str:
+    """Copy imported rows to a place without an ending, for scripts that read CSV and Parquet. Returns the name."""
+    if file.suffix == store_files.FORMS["duckdb"]:
+        out = to.with_name(f"{to.name}.parquet")
+        store_files.save_as(store_files.scan(file), out)
+    else:
+        out = to.with_name(to.name + file.suffix)
+        shutil.copyfile(file, out)
+    return out.name
+
+
 def score_table_file(
     store: Store,
     scorer: Scorer,
@@ -355,8 +362,10 @@ def score_table_file(
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
     meta = tables.table_meta(store, table)
-    source = store.path / "data" / meta["id"] / meta["file"]
+    source = tables.source_file(store, meta["id"])
     options = {"dialect": meta["dialect"]}
+    if source.suffix in store_files.FORMS.values():
+        options["sha256"] = meta["source"]["sha256"]
     chosen = {
         "output": output,
         "contract": contract,

@@ -15,6 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import store_files
 from .portable import PipelineError
 from .project import Store
 
@@ -806,13 +807,9 @@ class Project:
 
     def out_of_fold(self, run: dict | str | int) -> pl.DataFrame:
         """Row number, fold, actual value and out-of-fold prediction, for your own diagnostics."""
-        import polars as pl
-
         from .training import get_run
 
-        return pl.read_parquet(
-            self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof.parquet", glob=False
-        )
+        return store_files.read(self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof")
 
     def final_evaluation(self, run: dict | str | int, by: str = "") -> dict:
         from .training import final_evaluation

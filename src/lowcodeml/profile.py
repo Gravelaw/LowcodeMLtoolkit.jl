@@ -12,6 +12,7 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import store_files
 from .data import MAX_CLASSES
 from .folds import at_once, free_memory
 from .portable import ROW, PipelineError
@@ -35,7 +36,7 @@ def profile(
     progress("Reading the table")
     # One look for the file and its rows: a fix that is saved meanwhile leads to another file, and facts are kept by file.
     rows, hidden, scope = tables.scoped_file(store, table)
-    lf = pl.scan_parquet(rows, glob=False).drop(set(hidden) - {ROW})
+    lf = store_files.scan(rows).drop(set(hidden) - {ROW})
     schema = lf.collect_schema()
     names = columns or [c for c in schema if c != ROW]
     unknown = [c for c in names if c not in schema]

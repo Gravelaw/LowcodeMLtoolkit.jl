@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code, sql
+from . import own_code, sql, store_files
 from . import portable as core
 from . import rules as table_rules
 from .folds import usable_cores
@@ -368,7 +368,7 @@ def _find(
         write_json(work / "model.json", fitted)
         if usual:
             write_json(work / insight.CENTER, {"usual": usual})
-        pl.DataFrame({ROW: df[ROW], "answer": answers}).write_parquet(work / "rows.parquet")
+        store_files.write(store, pl.DataFrame({ROW: df[ROW], "answer": answers}), work / "rows")
         run = {
             "created": started,
             "label": label or core.PATTERNS[method]["label"],
@@ -631,7 +631,7 @@ def _offer_names(
             continue
         if not any(g.get("name") for g in run["result"]["groups"]):
             continue
-        earlier = pl.read_parquet(store.path / "runs" / run["id"] / "rows.parquet", glob=False)
+        earlier = store_files.read(store.path / "runs" / run["id"] / "rows")
         both = pl.DataFrame({ROW: rows, "now": answers}).join(earlier, on=ROW, how="full", coalesce=True)
         now_, before = both["now"].fill_null(0).to_numpy(), both["answer"].fill_null(0).to_numpy()
         for group in groups:
@@ -1229,7 +1229,7 @@ def explain_unusual(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[dict]
 
 def learned_rows(store: Store, run: dict) -> pl.DataFrame:
     """Number and answer of every row the run learned from."""
-    return pl.read_parquet(store.path / "runs" / run["id"] / "rows.parquet", glob=False)
+    return store_files.read(store.path / "runs" / run["id"] / "rows")
 
 
 def save_result(store: Store, run_id: str | int, name: str) -> dict:
@@ -1256,10 +1256,9 @@ def save_result(store: Store, run_id: str | int, name: str) -> dict:
     kept = df.drop(ROW).with_columns(added)
 
     def fetch(work: Path) -> tuple[Path, dict]:
-        file = work / "source.parquet"
-        kept.write_parquet(file)
+        file = store_files.write(store, kept, work / "source")
         title = f"run {run['id']} on {run['table']}"
-        meta = tables.new_meta(title, core.sha256_file(file), file.stat().st_size, {}, [])
+        meta = tables.new_meta(title, store_files.rows_sha256(file), file.stat().st_size, {}, [])
         meta["source"]["origins"] = run["origins"]
         meta["source"]["found"] = {c.name: run["spec"]["features"] for c in added}
         meta["source"]["of_run"] = {"run": run["id"], "table": run["table"], "steps": run["steps"]}

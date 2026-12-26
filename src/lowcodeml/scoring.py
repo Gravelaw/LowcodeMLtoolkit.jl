@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code, portable_network
+from . import own_code, portable_network, store_files
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
@@ -557,10 +557,8 @@ def open_source(source: Path, folder: Path, options: dict) -> tuple[pl.LazyFrame
     With `dialect` in the options the file is a copy Ithax-ML made at import, so nothing is detected again.
     """
     if "dialect" in options:
-        return core.scan(source, options["dialect"]), {
-            "name": source.name,
-            "sha256": core.sha256_file(source),
-        }
+        sha = options.get("sha256") or core.sha256_file(source)
+        return store_files.scan_source(source, options["dialect"]), {"name": source.name, "sha256": sha}
     if source.suffix.lower() == ".parquet" and source.is_file() and not options.get("sql"):
         return core.scan(source), {"name": source.name, "sha256": core.sha256_file(source)}
     defaults = {"sheet": None, "header_row": 1, "separator": None, "encoding": None, "sql": None}

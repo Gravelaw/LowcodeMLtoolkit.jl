@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import cluster, patterns, renames
+from . import cluster, patterns, renames, store_files
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -351,7 +351,7 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
     run = _table_run(store, run_id)
     spec = run["spec"]
     folder = store.path / "runs" / run["id"]
-    oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
+    oof = store_files.scan(folder / "oof")
     many = core.is_multiclass(spec)
     if core.is_survival(
         spec
@@ -515,7 +515,7 @@ def _check_explainable(scorer: Scorer) -> None:
 
 
 def _dev(store: Store, run: dict) -> pl.LazyFrame:
-    return pl.scan_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
+    return store_files.scan(tables.split_file(store, run["split"], "dev"))
 
 
 def _weights(frame: pl.DataFrame, spec: dict) -> np.ndarray | None:
@@ -951,7 +951,7 @@ def _actual(rows: pl.DataFrame, spec: dict) -> str | float:
 
 def _held_out(store: Store, run: dict, row: int, outcome: str | None) -> float | None:
     """What the model said about this row while the row was not used for training."""
-    oof = pl.scan_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
+    oof = store_files.scan(store.path / "runs" / run["id"] / "oof")
     spec = run["spec"]
     many = core.is_multiclass(spec)
     column = core.probability_columns(spec)[spec["classes"].index(outcome)] if many else "predicted"

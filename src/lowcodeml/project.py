@@ -6,7 +6,7 @@ steps.py          optional: the user's own table steps
 metrics.py        optional: the user's own scores in Python; runs only after the user allowed it
 scores/<run>.json scores that were added to a run after its training
 data/<id>/        imported data, never changed after import; space.py may delete the rows, not meta.json
-splits/<id>/      dev.parquet and test.parquet, so training can never open the test rows by accident
+splits/<id>/      dev and test in two files, so training can never open the test rows by accident
 runs/<id>/        one folder per training run, never changed
 networks/<name>/  drawn neural networks, one file per version, never changed
 models/<name>/    registered versions and which one is in production
@@ -279,12 +279,12 @@ def _move_folder(source: Path, target: Path) -> bool:
 def fill_folder(source: Path, target: Path, key: str) -> None:
     """Put a finished folder in place, or give one back the files that were deleted to free disk space.
 
-    `key` is the file whose presence says that the folder is complete. It goes last."""
-    if (target / key).exists():
+    `key` is the file whose presence says that the folder is complete, without its ending. It goes last."""
+    if target.is_dir() and any(p.stem == key for p in target.iterdir()):
         return
     if not target.exists() and _move_folder(source, target):
         return
-    for file in sorted(source.iterdir(), key=lambda p: p.name == key):
+    for file in sorted(source.iterdir(), key=lambda p: p.stem == key):
         replace(file, target / file.name)
 
 

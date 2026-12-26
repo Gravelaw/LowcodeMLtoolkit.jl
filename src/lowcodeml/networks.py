@@ -24,6 +24,7 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from . import portable_network as pn
+from . import store_files
 from .own_code import home_folder
 from .portable import PipelineError
 from .project import Store, check_name, digest, file_lock, now, read_json, write_json
@@ -658,7 +659,7 @@ def _look(
     store = Store(path)
     split, settings = training.get_split(store, split_id), json.loads(prep)
     names, target = list(features), split["target"]
-    lf = pl.scan_parquet(tables.split_file(store, split_id, "dev"), glob=False)
+    lf = store_files.scan(tables.split_file(store, split_id, "dev"))
     height = split["rows"]["dev"]
     if height > LOOK_ROWS:
         lf = lf.gather_every(math.ceil(height / LOOK_ROWS))
@@ -679,7 +680,7 @@ def _look(
     labels = [s["name"] for s in state if s["kind"] in ("codes", "target")]
     counts = {}
     if labels:
-        whole = pl.scan_parquet(tables.split_file(store, split_id, "dev"), glob=False)
+        whole = store_files.scan(tables.split_file(store, split_id, "dev"))
         counts = whole.select(pl.col(c).n_unique() for c in labels).collect().row(0, named=True)
     tails, bent = [], []
     x = core.apply_prep(df, state)[0]

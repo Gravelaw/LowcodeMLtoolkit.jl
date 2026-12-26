@@ -33,6 +33,7 @@ from . import (
     rare,
     related,
     scores,
+    store_files,
     tuning,
 )
 from . import data as tables
@@ -180,7 +181,7 @@ def make_split(
         *filter(None, [event, weight]),
         *(by_role[r] for r in ("group", "time") if r in by_role),
     }
-    df = pl.read_parquet(view, columns=[ROW, *deciding], glob=False)
+    df = store_files.read(view, [ROW, *deciding])
     before = df.height
     names = outcomes.names_of(store, table)
     if names:
@@ -301,12 +302,12 @@ def make_split(
         "excluded": before - df.height,
         "warnings": warnings,
     }
-    with store.new_folder("splits", split_id, key="dev.parquet") as work:
+    with store.new_folder("splits", split_id, key="dev") as work:
         every = pl.Series(FOLD, folds_of_rows)
         if len(used) > df.height:  # rows without a target have no fold
             every = every.gather(pl.select(pl.when(used).then(used.cum_sum() - 1)).to_series())
         # Side by side, not matched by row number: these are the rows of the same file, in the same order.
-        labelled = pl.concat([pl.scan_parquet(view, glob=False), every.to_frame().lazy()], how="horizontal")
+        labelled = pl.concat([store_files.scan(view), every.to_frame().lazy()], how="horizontal")
         if names:
             order = labelled.collect_schema().names()
             renamed = pl.concat([labelled.drop(target), whole.to_frame().lazy()], how="horizontal")
@@ -316,8 +317,8 @@ def make_split(
             dev, test = (
                 part.with_columns(core.once_each(once).alias(record["weight"])) for part in (dev, test)
             )
-        dev.sink_parquet(work / "dev.parquet")
-        test.sink_parquet(work / "test.parquet")
+        store_files.write(store, dev, work / "dev")
+        store_files.write(store, test, work / "test")
         write_json(work / "split.json", record)
     kept_as = store.path / "splits" / split_id / "split.json"
     if "related" not in (old := read_json(kept_as)):  # the same rows were set aside before anybody looked
@@ -376,7 +377,7 @@ def _check_weights(column: pl.Series) -> list[str]:
 def _copied_values(store: Store, table: str, by_role: dict[str, str], strategy: str) -> list[str]:
     """One lab result that "Combine tables" wrote to every second of its product is still one result."""
     links = tables.table_meta(store, table)["options"].get("copied", [])
-    said, view = [], pl.scan_parquet(tables.view_path(store, table), glob=False)
+    said, view = [], store_files.scan(tables.view_path(store, table))
     there, target = view.collect_schema().names(), by_role["target"]
     for link in links:
         by, other = [c for c in link["by"] if c in there], link["table"]
@@ -592,7 +593,7 @@ def feature_choice(
 ) -> tuple[list[str], list[str]]:
     """Columns to model with, and notes on columns that were left out. Free text is left out, unless `prep`, or what
     is kept with the table, says how to read it."""
-    frame = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False)
+    frame = store_files.scan(tables.split_file(store, split["id"], "dev"))
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
     unusual = tables.left_out(store, split["table"], split["target"])
@@ -675,7 +676,7 @@ def feature_choice(
 
 def features_of_cells(store: Store, split: dict, column: str) -> bool:
     """Whether the cells of a text column clearly hold several answers each. Automatic never goes by a comma."""
-    rows = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False).select(column)
+    rows = store_files.scan(tables.split_file(store, split["id"], "dev")).select(column)
     return core.find_separator(rows.head(20_000).collect()[column]) not in (None, ",")
 
 
@@ -731,7 +732,9 @@ def _weight_column(spec: dict) -> list[str]:
 def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
     """Typed input columns of the chosen rows as they were imported, before table steps."""
     meta = read_json(store.path / "data" / split["snapshot"] / "meta.json")
-    lf = core.cast_table(core.scan(tables.source_file(store, split["snapshot"]), meta["dialect"]), inputs)
+    lf = core.cast_table(
+        store_files.scan_source(tables.source_file(store, split["snapshot"]), meta["dialect"]), inputs
+    )
     return lf.join(rows.to_frame().lazy(), on=ROW, how="semi").sort(ROW).collect(engine="streaming")
 
 
@@ -1115,7 +1118,7 @@ def train(
     moment = [split["settings"]["time"]] if "time" in split["settings"] and again else []
     wanted = dict.fromkeys([ROW, FOLD, *core.answer_columns(spec), *_weight_column(spec)])
     wanted |= dict.fromkeys([*_group_column(split), *moment, *chosen])
-    df = pl.read_parquet(rows, columns=list(wanted), glob=False)
+    df = store_files.read(rows, list(wanted))
     for one, _ in preps:
         core.check_pieces(df, chosen, one)
     if task == "regression":
@@ -1291,7 +1294,7 @@ def train(
             (work / "metrics.py").write_bytes(score_code)
         write_json(work / "model.json", fitted)
         write_json(work / insight.CENTER, insight.background(store, split["id"], fitted))
-        _oof_table(df, spec, best["actual"], best["oof"], used).write_parquet(work / "oof.parquet")
+        store_files.write(store, _oof_table(df, spec, best["actual"], best["oof"], used), work / "oof")
         write_json(
             work / "run.json",
             {
@@ -1548,12 +1551,12 @@ def _moments(rows: Path, spec: dict, at: float | None) -> list[float]:
     """The time that chances are about, then twenty moments spread over the time that was watched."""
     columns = core.answer_columns(spec)
     if within := core.as_names(spec["within"]):
-        schema = pl.read_parquet_schema(rows)
+        schema = store_files.schema(rows)
         if absent := [c for c in within if c not in schema or c in (ROW, FOLD)]:
             raise PipelineError(f"No column named '{', '.join(absent)}'.", "column_missing")
         if {*within} & {spec["target"], spec["event"]["column"]}:
             raise PipelineError("The groups cannot be the time or the event itself. Choose another column.")
-    df = pl.read_parquet(rows, columns=columns, glob=False)
+    df = store_files.read(rows, columns)
     if within and (count := core.alike(df, within).n_unique()) > min(MAX_CLASSES, df.height // 4):
         raise PipelineError(
             f"'{', '.join(within)}' has {count:,} different values, which leaves too few rows in each group to compare."
@@ -2785,8 +2788,8 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     run = get_model_run(store, run_id)
     if run["task"] == "forecasting":
         raise PipelineError("A forecast has scores per series and per step instead: see its curves.", "usage")
-    oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
-    dev = pl.scan_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
+    oof = store_files.read(store.path / "runs" / run["id"] / "oof")
+    dev = store_files.scan(tables.split_file(store, run["split"], "dev"))
     if column not in dev.collect_schema():
         raise PipelineError(f"No column named '{column}'.", "column_missing")
     asked = dev.select(ROW, pl.col(column).alias("__value")).collect()  # it may be called "predicted"
@@ -2846,7 +2849,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         entry["in_range"] = found["in_range"]
         predicted = None
     else:
-        test = pl.read_parquet(tables.split_file(store, run["split"], "test"), glob=False)
+        test = store_files.read(tables.split_file(store, run["split"], "test"))
         predicted, _ = core.predict_pipeline(fitted, test)
         actual = core.real_values(test, {**spec, "log_target": False})
         rows, asked = test.height, {"own": own, "times": spec.get("times")}
@@ -2903,8 +2906,8 @@ def _simple_answers(store: Store, run: dict, split: dict, own: dict | None) -> t
     if spec["task"] == "forecasting":
         return forecasting.test_simple(store, split, spec, own), None
     wanted = [FOLD, *core.answer_columns(spec), *_weight_column(spec)]
-    dev = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=wanted, glob=False)
-    test = pl.read_parquet(tables.split_file(store, split["id"], "test"), columns=wanted[1:], glob=False)
+    dev = store_files.read(tables.split_file(store, split["id"], "dev"), wanted)
+    test = store_files.read(tables.split_file(store, split["id"], "test"), wanted[1:])
     fitted = core.fit_pipeline(dev, spec)
     if pick := chooser(run.get("threshold_rule"), run["metric"], spec, own):
         spec["threshold"] = pick(
