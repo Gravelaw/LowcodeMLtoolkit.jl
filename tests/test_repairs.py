@@ -272,7 +272,7 @@ def test_range_and_p_value_of_the_rank_test_agree():
     rng = np.random.default_rng(0)
     for _ in range(300):
         a, b = rng.normal(size=rng.integers(4, 9)), rng.normal(1.2, 1, size=rng.integers(4, 9))
-        found = stats._two_groups({"a": a, "b": b}, "rank")
+        found = stats._by_rank({"a": a, "b": b}, shuffle=False)
         if found["p"] is None:
             continue
         assert found["p"] == pytest.approx(scipy.stats.brunnermunzel(a, b).pvalue)
