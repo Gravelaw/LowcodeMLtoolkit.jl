@@ -1,5 +1,7 @@
 # Design rules of the workbench
 
+These are the reasons. What follows for colours, sizes, words and parts is in the [design system](design-system/README.md), which can also be [looked at in Claude](https://claude.ai/artifact/AQKSErgM32CB7xFBmpJij4).
+
 The owner asked on 2026-12-25 to look at the design from the collection on [principles.adactio.com](https://principles.adactio.com/). It holds dozens of lists that contradict each other, written for posters, streets and web standards too. We use five of them in full, because they are about what this app is: a tool for people who are not programmers, with their own data, in which a wrong conclusion is easy to reach.
 
 | List | Why it fits here |
@@ -33,7 +35,9 @@ Left out on purpose: lists that ask for surprise and delight (Android, Mapbox). 
 | One primary action | One filled button per part. It is not used for a step that should wait | `class: "main"` |
 | Progressive disclosure | Settings with good usual values are folded. They open by themselves when they were changed | `fold` |
 | Require no prior knowledge | Plain words lead, the technical name is below for those who look it up. An empty value is a "blank" everywhere | `SETTINGS` in `pages-model.js` |
-| Highlight, don't determine, with colour | Gold is for the target, blanks and test rows. Better and worse are words too | `style.css` |
+| Highlight, don't determine, with colour | Gold is for the target, blanks and test rows. Better and worse are words too | `tokens.css` |
+| Fewer things to choose from | At the head of a page or panel are three buttons at most. What is seldom needed goes under More | `more` in `core.js` |
+| Consistency | The same thing looks and works the same everywhere, because it is the same part with the same tokens | `docs/design-system/`, checked by `tests/test_design.py` |
 | Visibility | The panel at the left stays in sight while the answer moves. Its button is always on the screen, also with every setting open. What concerns the whole page, such as the table, is at the top right | `split` in `core.js`, `--below` in `style.css` |
 | Users set their own workspace | The menu and the left panel are as wide as somebody drags them, also with the arrow keys, and stay so. Every pane folds and stays folded: the menu, the left panel, its steps and the parts of an answer. Folding is never needed to reach the main button | `edge` in `core.js` is the edge to drag. `split`, `step` and `section` bring both along; a folded step says what was chosen (third argument of `step`) |
 | Conserve attention | Buttons of a chart are quiet until the reader turns to it | `charts.css` |

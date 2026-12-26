@@ -1,6 +1,6 @@
 // Two questions on Explore that need no target: which rows are alike, and which are unusual. Each answer is a
 // stored run, so it can answer for new rows, be registered and be exported like a model.
-import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, namesRows, notice, num, pct, plural, rowsGone, section, select, table, tell, tick, toast, when } from "./core.js";
+import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, more, namesRows, notice, num, pct, plural, rowsGone, section, select, table, tell, tick, toast, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
 import { exportRun, register } from "./pages-model.js";
@@ -70,10 +70,10 @@ function earlierRuns(app, runs, current) {
 const quality = ({ task, summary, result, known }) => (task === "clustering" ? `Silhouette ${num(summary.silhouette.mean, 2)}, shuffled data ${num(result.shuffled_silhouette, 2)}, stability ${num(summary.stability.mean, 2)}${result.groups.some((g) => g.comes_back != null) ? `, weakest group comes back ${pct(Math.min(...result.groups.map((g) => g.comes_back ?? 1)), 0)}` : ""}` : `Stability ${num(summary.stability.mean, 2)}${known ? `, ${num(known.found)} of ${num(known.known)} known cases found` : ""}`);
 const keeper = (app, run, title, words) => (extra) => app.keep({ title: `${title}, run ${run.id}`, table: run.table, run: run.id, text: words, scope: run.scope, method: `${run.label}. ${quality(run)}`, notes: run.notes, ...extra });
 const part = (title, ...body) => h("div", { class: "form" }, h("h3", null, title), body);
-const heading = (app, run, title, lead, words, ...more) => section(title, [
+const heading = (app, run, title, lead, words, ...parts) => section(title, [
   button("Keep as a table…", () => keepTable(app, run)), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Answer for new rows"),
-  button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run)),
-], rowsGone(run), h("p", { class: "lead" }, lead), h("p", null, words), run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)), more);
+  more(button("Register…", () => register(app, run)), button("Export…", () => exportRun(app, run))),
+], rowsGone(run), h("p", { class: "lead" }, lead), h("p", null, words), run.notes.length > 0 && notice("warn", run.notes.length === 1 ? run.notes[0] : "Good to know:", run.notes.length > 1 && list(run.notes)), parts);
 
 function keepTable(app, run) {
   const name = input(`${run.table} ${run.task === "clustering" ? "groups" : "scores"}`.slice(0, 64), { required: true });
