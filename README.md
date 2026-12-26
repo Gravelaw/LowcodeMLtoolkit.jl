@@ -104,6 +104,8 @@ ithax-ml combine players tracking_2023 tracking_2024 --save season
 ithax-ml combine tracking_2023 tracking_2024 --stack --save tracking
 ```
 
+Tables that were recorded at different moments, such as a log per second and laboratory results now and then, are [matched by ID and time](docs/guide.md#match-by-time): each row gets the last result of its own product or patient that was known by then.
+
 If several rows belong to one player, they are summarized first, so no player is repeated. In Python, use `p.combine(...)` and `p.stack(...)`.
 
 ## SQL
@@ -171,7 +173,7 @@ The second command prints what to paste into Claude Code, Claude Desktop or anot
 
 - A target is a number or a label with 2 to 100 classes. A row belongs to exactly one class.
 - Data must fit in memory. The design size is 10 million rows by 50 columns.
-- In "Combine tables", rows matched by nearest time and other special cases need SQL.
+- In "Combine tables", values between two results are not estimated. A row gets a value that was measured, or stays blank.
 - There are no user accounts. One person uses one project at a time.
 
 ## More
