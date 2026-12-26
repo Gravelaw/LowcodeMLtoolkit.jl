@@ -1,6 +1,7 @@
 // Time until something happens: the two questions on Explore, and what a survival model says and is worth on Model.
 import { chain, field, fold, form, h, input, num, pct, pText, range, section, select, table } from "./core.js";
 import { columnPicker } from "./columns.js";
+import { datesLink, madeOf } from "./pages-watched.js";
 import { bars, chart, curve, intervals, legendOf, lines, padded, steps } from "./charts.js";
 
 const TONES = ["--c1", "--c2", "--c3"], REST = "--c-rest";
@@ -25,18 +26,20 @@ export const likelyEvent = (columns, few) => columns.find((c) => EVENT_NAMES.tes
 
 /** Fields for the time, the event and the value that means it happened, shared by both questions. */
 function timeFields({ app, name, columns }) {
-  const roles = app.view.tables[name].roles, by = (role) => Object.keys(roles).find((c) => roles[c] === role);
+  const info = app.view.tables[name], { roles } = info, by = (role) => Object.keys(roles).find((c) => roles[c] === role);
   const known = app.view.task === "survival" ? by("target") : null;
-  const time = select(columns.numbers, known ?? columns.numbers.find((c) => /time|days|months|weeks|duration|tenure|survival/i.test(c)) ?? columns.numbers[0]);
+  const time = select(columns.numbers, known ?? madeOf(info, "time") ?? columns.numbers.find((c) => /time|days|months|weeks|duration|tenure|survival/i.test(c)) ?? columns.numbers[0]);
   const likely = columns.labels.filter((c) => c !== time.value);
-  const event = select(columns.all, by("event") ?? likelyEvent(likely, () => true) ?? likely[0]), happened = select([], null);
+  const event = select(columns.all, by("event") ?? madeOf(info, "event") ?? likelyEvent(likely, () => true) ?? likely[0]), happened = select([], null);
   const again = () => eventValues(app, name, event.value, happened).catch(() => happened.replaceChildren(h("option", { value: "" }, "None: every row has the same value")));
   event.addEventListener("change", again);
   again();
+  const came = madeOf(info, "entry"), entry = select([["", "Every row was there from the start"], ...columns.numbers], came ?? "");
   return {
     time, event,
-    read: () => ({ table: name, time: time.value, event: event.value, happened: happened.value || null }),
-    nodes: [field("How long each row was watched", time, "Until it happened, or until nobody looked any more."), field("Column that says if it had happened", event), field("The value that means it happened", happened)],
+    read: () => ({ table: name, time: time.value, event: event.value, happened: happened.value || null, entry: entry.value || (came ? "" : null) }),
+    late: field("Rows count only from", entry, "The time at which a row came into view, when some were there before the records begin."),
+    nodes: [field("How long each row was watched", time, "Until it happened, or until nobody looked any more."), field("Column that says if it had happened", event), field("The value that means it happened", happened), datesLink(app, name, () => app.reload())],
   };
 }
 const whereField = () => {
@@ -47,15 +50,15 @@ const inside = (options, start, hint) => chain("Compare", options, start, { none
 
 /** How long until it happens? Curves, by group if asked. `answer` is the shared layout of Explore. */
 export function curvesForm(context, answer) {
-  const { app, columns } = context, asked = timeFields(context), group = select([["", "All rows together"], ...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], ""), within = inside(columns.labels, [], "When groups are mixed differently over places or studies, compare inside each one."), at = input("", { type: "number", min: 0, step: "any", placeholder: "Halfway" });
+  const { app, columns } = context, asked = timeFields(context), group = select([["", "All rows together"], ...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], ""), within = inside(columns.labels, [], "When groups are mixed differently over places or studies, compare inside each one."), at = input("", { type: "number", min: 0, step: "any", placeholder: "Halfway" }), after = input("", { type: "number", min: 0, step: "any", placeholder: "The start" });
   const [where, whereBox] = whereField();
   const show = () => (within.node.hidden = !group.value);
   group.addEventListener("change", show);
   show();
   return form("Show curves", async () => {
-    const r = await app.act("survival_curves", { ...asked.read(), group: group.value || null, within: group.value && within.chosen.length ? within.chosen : null, at: at.value ? Number(at.value) : null, where: where() });
+    const r = await app.act("survival_curves", { ...asked.read(), group: group.value || null, within: group.value && within.chosen.length ? within.chosen : null, at: at.value ? Number(at.value) : null, after: after.value ? Number(after.value) : null, where: where() });
     const unit = asked.time.value, moment = r.curves.find((c) => c.at)?.at.time, title = `How long until ${asked.event.value} is ${r.happened}`;
-    const list = toned(r.curves.map((c) => ({ name: c.group ?? "All rows", until: c.until, points: [{ x: 0, y: 1, low: 1, high: 1 }, ...c.times.map((x, i) => ({ x, y: c.share[i], low: c.low[i], high: c.high[i] }))] })));
+    const begins = Number(after.value) || 0, list = toned(r.curves.map((c) => ({ name: c.group ?? "All rows", until: c.until, points: [{ x: begins, y: 1, low: 1, high: 1 }, ...c.times.map((x, i) => ({ x, y: c.share[i], low: c.low[i], high: c.high[i] }))] })));
     // Ranges of many lines would cover each other.
     if (list.length > 3) for (const one of list) for (const p of one.points) delete p.low;
     const half = (c) => (c.median == null ? "not by the end" : `${num(c.median)}${c.median_interval[0] != null ? ` (${num(c.median_interval[0])} to ${c.median_interval[1] == null ? "?" : num(c.median_interval[1])})` : ""}`);
@@ -63,10 +66,10 @@ export function curvesForm(context, answer) {
       rows: r.curves.map((c) => ({ group: c.group ?? "All rows", rows: c.rows, events: c.events, half: half(c), by: c.at ? `${pct(1 - c.at.share)} (${pct(1 - c.at.high, 0)} to ${pct(1 - c.at.low, 0)})` : "not watched so long" })) };
     const watched = table([{ key: "group", label: group.value || "Rows", head: true }, ...r.moments.map((m, i) => ({ key: `m${i}`, label: num(m), num: true }))], r.curves.map((c) => ({ group: c.group ?? "All rows", ...Object.fromEntries(c.watched.map((n, i) => [`m${i}`, n])) })), { label: "Rows still watched" });
     answer(context, r, [{ title, data, legend: group.value ? legend(list) : null, svg: steps(title, list, { x: unit, y: NOT_YET }, { at: moment != null ? { x: moment, text: num(moment) } : null, named: list.length > 4 }),
-      note: `Each line starts at 100% and drops when it happens. Rows that were only watched for a while count until then.${list.length <= 3 ? " The shade is the 95% range." : ""}` }], data,
-    section("Rows still watched", null, watched, h("small", null, `From left to right: after so many ${unit}. Where few rows are left, a curve says little.`)),
+      note: `Each line starts at 100% and drops when it happens. Rows that were only watched for a while count until then.${r.entry ? " Rows count only from the moment they came into view." : ""}${list.length <= 3 ? " The shade is the 95% range." : ""}` }], data,
+    section("Rows still watched", null, r.usual_watch != null && h("p", null, `Watched for ${num(r.usual_watch)} (${unit}) in the middle case.`), watched, h("small", null, `From left to right: after so many ${unit}. Where few rows are left, a curve says little.`)),
     section("In numbers", null, table(data.columns, data.rows, { label: "In numbers" })));
-  }, asked.nodes, field("Compare groups of", group), within.node, fold("Options", field("Read the curve at", at, `In the unit of the time column.`), whereBox));
+  }, asked.nodes, field("Compare groups of", group), within.node, fold("Options", field("Read the curve at", at, `In the unit of the time column.`), field("Begin the curves at", after, "Later when few rows were watched at the beginning. The curves are then about rows that got that far."), asked.late, whereBox));
 }
 
 /** What makes it happen sooner, all else equal? Hazard ratios from a Cox model. */
@@ -81,7 +84,7 @@ export function soonerForm(context, answer) {
     const data = { columns: [{ key: "term", label: "Factor", head: true }, { key: "ratio", label: "Hazard ratio (95% range)" }, { key: "p", num: true, render: (t) => pText(t.p) }, { key: "estimate", label: "logarithm", num: true }, { key: "se", label: "std. error", num: true }], rows: r.terms.map((t) => ({ ...t, ratio: `${ratio(t.hazard_ratio)} (${t.hazard_interval.map(ratio).join(" to ")})` })) };
     answer(context, r, [{ title, tableFirst: true, data, svg: intervals(title, r.terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${ratio(t.hazard_ratio)} times as often\n${t.hazard_interval.map(ratio).join(" to ")}\np ${pText(t.p)}` })), { label: "Logarithm of the hazard ratio: right of 0 it happens sooner" }),
       note: "A hazard ratio of 2 means twice as often at any moment, 0.5 half as often. For a number column it is about one unit more." }]);
-  }, asked.nodes, factors, fold("Options", within.node, whereBox));
+  }, asked.nodes, factors, fold("Options", within.node, asked.late, whereBox));
 }
 
 // ---- Model page

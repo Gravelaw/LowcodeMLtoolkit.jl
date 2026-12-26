@@ -23,9 +23,16 @@ RETRY_SECONDS = 60.0  # how long a version that could not be opened is left alon
 class InUse:
     """One version, open and checked, with the record of its use."""
 
-    def __init__(self, path: Path, allow_code: bool, watch: str | Path | bool, follows: bool):
+    def __init__(
+        self,
+        path: Path,
+        allow_code: bool,
+        watch: str | Path | bool,
+        follows: bool,
+        asked: tuple = (None, None),
+    ):
         self.path, self.bundle = path, OpenBundle(path, allow_code=allow_code)
-        self.manifest, self.scorer = self.bundle.manifest, self.bundle.scorer
+        self.manifest, self.scorer = self.bundle.manifest, self.bundle.scorer.ask(*asked)
         self.version = self.scorer.version
         self.names = {"name": self.manifest["name"], "version": self.version}
         self.names |= {"run": self.manifest["run"], "sha256": self.scorer.sha256}
@@ -56,9 +63,11 @@ class Follower:
         follow: bool = False,
         allow_code: bool = False,
         watch: str | Path | bool = False,
+        since: str | None = None,
+        ahead: float | None = None,
     ):
         self.path, self.follows = Path(path), follow
-        self._options = (allow_code, watch, follow)
+        self._options = (allow_code, watch, follow, (since, ahead))
         self._now = InUse(self.path, *self._options)
         self.waiting: int | None = None
         self._pointer = self.path.parent / "production.json"

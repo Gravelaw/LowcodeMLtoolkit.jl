@@ -4,6 +4,7 @@ import { ApiError, asStored, button, chain, closer, dialog, field, fold, form, h
 import { bars, chart, histogram } from "./charts.js";
 import { brief, families, familyOf } from "./columns.js";
 import { prepForm, prepResult } from "./prep.js";
+import { datesLink } from "./pages-watched.js";
 
 export const refuse = (text) => { throw new ApiError({ title: text }); };
 
@@ -250,7 +251,7 @@ export const FIXES = {
       const days = `days_between(${formulaName(app, from.value)}, ${to.value ? formulaName(app, to.value) : `date(${typed("date", fixed.value, "the fixed date")})`})`;
       return { op: "derive", name: name.read(), formula: unit.value === "days" ? days : `${days} / 365.25` };
     };
-    return [read, field("From", from), field("To", to), day, field("In", unit, "From a birth date to a fixed date in years gives an age."), field("Name of the new column", name.box)];
+    return [read, field("From", from), field("To", to), day, field("In", unit, "From a birth date to a fixed date in years gives an age."), field("Name of the new column", name.box), datesLink(app, context.name, () => app.reload(), "How long until something happened, also where it has not yet…")];
   } },
   groups: { group: "New column", title: "Put numbers into groups", needs: ["number"], make(context, start) {
     const { app } = context, name = newName(context, ""), propose = () => name.propose(`${column.value} group`);
@@ -288,7 +289,7 @@ export const rowCost = (gone, rows) => (gone ? `${num(gone)} of ${plural(rows, "
 export const describeStep = (step, full = false) => {
   const listed = full ? (step.columns ?? []).join(", ") : brief(step.columns ?? []);
   return {
-    derive: () => `new column ${step.name} = ${full || step.formula.length <= 200 ? step.formula : `${step.formula.slice(0, 180)}…`}`,
+    derive: () => step.watched?.start && !full ? `new column ${step.name}: ${step.watched.unit} from ${step.watched.start} to ${step.watched.end}, or until ${step.watched.until}` : `new column ${step.name} = ${full || step.formula.length <= 200 ? step.formula : `${step.formula.slice(0, 180)}…`}`,
     filter: () => `keep rows where ${step.formula}`,
     replace: () => {
       const pairs = Object.entries(step.values ?? {});

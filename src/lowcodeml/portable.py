@@ -477,6 +477,9 @@ FUNCTIONS = {
     "weekday": lambda a: a.dt.weekday(),
     "hour": lambda a: a.dt.hour(),
     "days_between": lambda a, b: (b.cast(pl.Date) - a.cast(pl.Date)).dt.total_days(),
+    "hours_between": lambda a, b: (
+        (b.cast(pl.Datetime("us")) - a.cast(pl.Datetime("us"))).dt.total_microseconds() / 3.6e9
+    ),
     "is_missing": lambda a: a.is_null(),
     "if_missing": lambda a, b: pl.coalesce(a, b),
     "if_else": lambda test, yes, no: pl.when(test).then(yes).otherwise(no),
@@ -4132,15 +4135,78 @@ def usual_time(fitted: dict, df: pl.DataFrame) -> np.ndarray:
     return np.concatenate(out)
 
 
+def ask_under_way(fitted: dict, since: str, ahead: float | None = None) -> dict:
+    """The same model, asked about rows that have been there for a while: `since` is the column with the time so far, and
+    the answer is the chance that it happens within the next `ahead`. Usually that is the time of the model."""
+    spec = fitted["spec"]
+    if not is_survival(spec):
+        raise PipelineError(
+            "Only a model of the time until something happens can be asked about rows already under way.",
+            "usage",
+        )
+    ahead = float(spec["times"][0] if ahead is None else ahead)
+    if not np.isfinite(ahead) or ahead <= 0:
+        raise PipelineError("How far ahead must be a time above 0.", "usage")
+    if since in (spec["target"], spec["event"]["column"]):
+        raise PipelineError(
+            f"'{since}' is what the model learned from. Choose the column with the time each new row has been there."
+        )
+    if (kind := spec["inputs"].get(since)) and kind not in ("number", "integer"):
+        raise PipelineError(f"'{since}' is not a number, so it cannot say how long a row has been there.")
+    if ahead > longest_watched(fitted):
+        raise PipelineError(
+            f"Nothing is known about {ahead:g}: no training row was watched longer than {longest_watched(fitted):g}.",
+            "usage",
+        )
+    inputs = {**spec["inputs"], since: kind or "number"}
+    return {**fitted, "spec": {**spec, "inputs": inputs, "under_way": {"since": since, "ahead": ahead}}}
+
+
+def longest_watched(fitted: dict) -> float:
+    """The longest time that a training row was watched. Models from before this was kept know the last event."""
+    kept = fitted["spec"].get("longest")
+    return kept or max(p["model"]["curve"]["times"][-1] for p in members_of(fitted) or [fitted])
+
+
+def _chance_from_here(fitted: dict, df: pl.DataFrame) -> np.ndarray:
+    """The chance that it happens within the next while, for rows that have got this far without it. No number where the
+    time so far is unknown, or where nobody was watched that long."""
+    asked = fitted["spec"]["under_way"]
+    since = df[asked["since"]].cast(pl.Float64).fill_null(np.nan).to_numpy()
+    until, known = since + asked["ahead"], np.zeros(df.height, bool)
+    np.logical_and(since >= 0, until <= longest_watched(fitted), out=known)
+    parts = members_of(fitted) or [fitted]  # between these moments the curves are flat
+    moments = np.unique(np.concatenate([p["model"]["curve"]["times"] for p in parts]))
+    out = np.full(df.height, np.nan)
+    for i in range(0, df.height, 5_000):
+        rows = np.flatnonzero(known[i : i + 5_000])
+        if not len(rows):
+            continue
+        still = np.column_stack(
+            [np.ones(len(rows)), chances_at(fitted, df[i : i + 5_000][rows], moments.tolist())]
+        )
+        each = np.arange(len(rows))
+        now = still[each, np.searchsorted(moments, since[i + rows], side="right") * (since[i + rows] > 0)]
+        then = still[each, np.searchsorted(moments, until[i + rows], side="right")]
+        out[i + rows] = np.where(now > 0, 1 - then / np.where(now > 0, now, 1.0), np.nan)
+    return out
+
+
 def survival_columns(spec: dict) -> dict[str, str]:
     """Names of the columns with predictions: the risk, the chance by the chosen time and the usual time."""
     target = spec["target"]
+    if asked := spec.get("under_way"):  # the usual time is counted from the start, so it says nothing here
+        return {"risk": f"{target}_risk", "chance": f"{spec['event']['column']}_within_{asked['ahead']:.12g}"}
     by = f"{spec['event']['column']}_by_{spec['times'][0]:.12g}"
     return {"risk": f"{target}_risk", "chance": by, "median": f"{target}_median"}
 
 
 def _survival_table(fitted: dict, df: pl.DataFrame, values: np.ndarray, output: str) -> list[pl.Series]:
     names, out = survival_columns(fitted["spec"]), []
+    if fitted["spec"].get("under_way"):
+        chance = pl.Series(names["chance"], _chance_from_here(fitted, df)).fill_nan(None)
+        risk = pl.Series(names["risk"], np.exp(np.minimum(values[:, 0], 700)))
+        return [chance, risk] if output == "both" else [chance]
     if output in ("label", "both"):
         out.append(pl.Series(names["risk"], np.exp(np.minimum(values[:, 0], 700))))
     if output in ("probability", "both"):

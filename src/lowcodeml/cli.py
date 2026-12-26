@@ -23,6 +23,7 @@ from .data import table_name
 from .portable import AUTO_PREP, CALIBRATE, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
+from .watched import UNITS
 
 EXIT = {
     "usage": 2,
@@ -123,6 +124,12 @@ def build_parser() -> argparse.ArgumentParser:
     def watch_option(p: argparse.ArgumentParser) -> None:
         text = "keep a record of live use for `ithax-ml live`: in the project, or in FOLDER"
         p.add_argument("--watch", nargs="?", const=True, default=False, metavar="FOLDER", help=text)
+
+    def under_way_options(p: argparse.ArgumentParser) -> None:
+        text = "time until something happens: column with how long each row has been there already"
+        p.add_argument("--since", metavar="COLUMN", help=text)
+        text = "with --since: the chance that it happens within this time from now (default: the time of the model)"
+        p.add_argument("--ahead", type=float, metavar="TIME", help=text)
 
     def fit_options(p: argparse.ArgumentParser, when: str = "") -> None:
         text = f"{when}when values of COLUMN do not fit the table before: "
@@ -377,6 +384,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
     p.add_argument("--family", default="", help="name for tests that belong together")
 
+    p = command("watched", "Work out how long each row was watched, and whether it had happened, from dates")
+    p.add_argument("table")
+    p.add_argument("--start", required=True, metavar="COLUMN", help="the date on which it began")
+    p.add_argument(
+        "--end", required=True, metavar="COLUMN", help="the date on which it happened, blank when not yet"
+    )
+    p.add_argument(
+        "--until",
+        metavar="DATE",
+        help="until when you know about the others: a date such as 2025-01-01, or the column with the day each was last seen",
+    )
+    p.add_argument("--unit", choices=UNITS, default="days", help="what to count in (default: days)")
+    p.add_argument(
+        "--entry",
+        metavar="DATE",
+        help="for rows that were there before the records begin: the first day of the records, or a column",
+    )
+    p.add_argument("--visits", type=float, metavar="DAYS", help="rows are only seen at visits this far apart")
+    p.add_argument("--dry-run", action="store_true", help="only say what would come out")
+
     p = command("survival", "How long until something happens: curves by group, or hazard ratios of factors")
     p.add_argument("table")
     p.add_argument("time", help="column with how long each row was watched")
@@ -390,6 +417,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--within", type=_names, metavar="a,b", help="compare only rows that share a value of these columns"
     )
     p.add_argument("--at", type=float, help="a moment to read the curves at")
+    p.add_argument(
+        "--entry",
+        metavar="COLUMN",
+        help="the time at which each row came into view, for rows that were there before the records begin",
+    )
+    p.add_argument("--after", type=float, help="begin the curves at this moment, for rows that got that far")
     p.add_argument("--where", help="only rows where this formula holds")
 
     p = command("split", "Set test rows aside and make validation folds")
@@ -681,6 +714,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run")
     p.add_argument("--out")
     p.add_argument("--score-table")
+    under_way_options(p)
     p.add_argument("--contract")
     p.add_argument("--output", choices=["label", "probability", "both"], default="label")
 
@@ -698,6 +732,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", choices=["label", "probability", "both"], default="label")
     p.add_argument("--contract", help="example of the expected output file")
     p.add_argument("--reasons", type=int, default=0, help="add this many columns with the largest pushes")
+    under_way_options(p)
     p.add_argument(
         "--with-ids",
         action="store_true",
@@ -728,6 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
         "fill blanks from the other rows of a batch, for a history in order; answers then depend on the batch"
     )
     p.add_argument("--fill-from-batch", action="store_true", help=text)
+    under_way_options(p)
     watch_option(p)
     p.add_argument("--allow-code", action="store_true")
 
@@ -820,6 +856,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--allow-code", action="store_true")
+    under_way_options(p)
     watch_option(p)
     command("gpu", "Test whether XGBoost and PyTorch can really train on this machine's GPU", project=False)
     return parser
@@ -917,6 +954,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         key = key or os.environ.get("LOWCODEML_API_KEY")  # the name before the app was renamed
         print(f"Serving on http://{args.host}:{args.port}: {_served(path, args.model)}", file=sys.stderr)
         options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
+        options |= {"since": args.since, "ahead": args.ahead}
         serve(path, args.host, args.port, api_key=key, **options)
         return None, 0
     if name == "stream":
@@ -1167,14 +1205,28 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         options |= {"factors": args.factor, "where": args.where, "family": args.family}
         columns = (args.outcome, args.patient, args.arm, args.visit)
         return project.compare_visits(args.table, *columns, **options), 0
+    if name == "watched":
+        dates = (args.table, args.start, args.end, args.until)
+        options = {"unit": args.unit, "entry": args.entry, "visits": args.visits, "save": not args.dry_run}
+        found = project.watched(*dates, **options)
+        lines = [found["says"], *(f"note: {p['rows']:,} rows have {p['what']}" for p in found["problems"])]
+        if records := found["records"]:
+            lines.append(
+                f"question: {records['rows']:,} rows started before {records['begin']}, the earliest end. Were they "
+                f"there before the records begin? Then add --entry {records['begin']}"
+            )
+        if found["asks_visits"]:
+            lines.append(f"question: {found['asks_visits']}")
+        made = ", ".join(found[k] for k in ("time", "event", "entry") if k in found)
+        return "\n".join([*lines, f"New columns: {made}" if args.dry_run is False else ""]).strip(), 0
     if name == "survival":
-        shared = {k: getattr(args, k) for k in ("happened", "within", "where")}
+        shared = {k: getattr(args, k) for k in ("happened", "within", "where", "entry")}
         asked = (args.table, args.time, args.event)
         if args.factors:
-            if args.by or args.at is not None:
-                raise PipelineError("With --factors, leave --by and --at out.", "usage")
+            if args.by or args.at is not None or args.after is not None:
+                raise PipelineError("With --factors, leave --by, --at and --after out.", "usage")
             return project.survival_factors(*asked, args.factors, **shared), 0
-        return project.survival_curves(*asked, group=args.by, at=args.at, **shared), 0
+        return project.survival_curves(*asked, group=args.by, at=args.at, after=args.after, **shared), 0
     if name == "importance":
         return project.importance(args.run), 0
     if name == "explain" and args.out:
@@ -1201,7 +1253,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.partial_dependence(args.run, args.column, outcome=args.outcome), 0
     if name == "export":
         return project.export(
-            args.run, args.out, score_table=args.score_table, output=args.output, contract=args.contract
+            args.run,
+            args.out,
+            score_table=args.score_table,
+            output=args.output,
+            contract=args.contract,
+            since=args.since,
+            ahead=args.ahead,
         ), 0
     if name == "contract":
         from .check import draft_contract
@@ -1455,6 +1513,8 @@ def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
             recorder=recorder,
             with_ids=args.with_ids,
             plan=dict(args.plan) or None,
+            since=args.since,
+            ahead=args.ahead,
             known_rows=lambda sha: _rows_known(args.project, scorer, sha),
         )
     if (Path(args.project) / "project.toml").is_file():  # a model can also be used away from its project
@@ -1481,6 +1541,7 @@ def _run_stream(args: argparse.Namespace) -> dict:
         refuse_same_file(written, args.source)
     path = _model_path(args.project, args.model)
     options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
+    options |= {"since": args.since, "ahead": args.ahead}
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     busy = f"Another stream writes to {args.out} at the moment. Stop it first, or choose another --out."
     with held(Path(f"{args.out}.lock"), busy), _stop_signals() as stop:
@@ -1733,13 +1794,15 @@ def show(result: Any) -> str:
             lines.append(
                 f"  {c['group'] or 'all rows':24} {c['rows']:>7,} rows {c['events']:>7,} events   half by {by}{at}"
             )
+        if result.get("usual_watch") is not None:
+            lines.append(f"  watched for {result['usual_watch']:.4g} in the middle case")
         for t in result.get("terms", []):
             low, high = t["hazard_interval"]
             lines.append(
                 f"  {t['term']:28} {t['hazard_ratio']:7.3g} times as often ({low:.3g} to {high:.3g})  p {t['p']:.2g}"
             )
         checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
-        return "\n".join([*lines, *checks])
+        return "\n".join([*lines, *checks, result["scope"]["note"]])
     if "careful" in result:
         return show_tried(result)
     if "contributions" in result:

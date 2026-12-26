@@ -3,6 +3,7 @@ import { busy, button, chain, dialog, field, h, madeDates, notice, num, plural, 
 import { brief, columnPicker } from "./columns.js";
 import { rareWords } from "./limit.js";
 import { likelyEvent } from "./pages-survival.js";
+import { datesLink } from "./pages-watched.js";
 import { splitForm } from "./pages-model.js";
 import { factsOf, QUICK } from "./pages-data.js";
 import { cleanFirst, formulaName, foundWords, lookThrough } from "./pages-clean.js";
@@ -163,7 +164,10 @@ export function targetDialog(app, name, at = "target") {
     };
     const picker = picking(survival ? "Column with the time" : "Column to predict", columns, before ? [before] : [], about, show, { one: true });
     body.replaceChildren(guessedNote(app, name, close), h("p", null, survival ? "Which column says how long each row was watched, until it happened or until nobody looked any more? And which one says if it had happened?" : ahead ? "Which number do you want to know in advance?" : "Which column holds the answer you want to know in advance, for rows where you do not have it yet?"),
-      stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", picker.node,
+      stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", survival ? datesLink(app, name, async () => {
+        await app.reload();
+        go("target");
+      }) : "", picker.node,
       h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), scarce, outdates());
     show();
     const seen = await factsOf(app, name, say);

@@ -31,6 +31,8 @@ _CLIP = re.compile(r"clip-\w+-\d+")  # a drawing gets new names for its parts ev
 def step_words(step: dict) -> str:
     """A table step in words, with its values. Like `describeStep` in ui/pages-clean.js."""
     listed, op = ", ".join(step.get("columns", [])), step["op"]
+    if op == "derive" and (said := step.get("watched", {})).get("start"):
+        return f"new column {step['name']}: {said['unit']} from {said['start']} to {said['end']}, or until {said['until']}"
     if op == "derive":
         return f"new column {step['name']} = {step['formula']}"
     if op == "filter":

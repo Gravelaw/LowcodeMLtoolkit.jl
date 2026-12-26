@@ -61,6 +61,9 @@ table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
 """
 SCORE_AGAIN = """\
 if plan["score"]:
+    if asked := plan["score"].get("under_way"):  # rows that have been there for a while
+        fitted = pipeline.ask_under_way(fitted, asked["since"], asked["ahead"])
+        spec = fitted["spec"]
     new_rows = pipeline.load_for_scoring(HERE / "data" / plan["score"]["file"], plan["score"]["dialect"], spec, code)
     predictions, _ = pipeline.predictions_table(fitted, new_rows, plan["score"]["output"])
     names = plan["score"]["columns"]
@@ -209,8 +212,11 @@ def export_run(
     score_table: str | None = None,
     output="label",
     contract: str | Path | None = None,
+    since: str | None = None,
+    ahead: float | None = None,
 ) -> dict:
-    """Write the project folder. With `score_table`, it also reproduces the predictions for that table.
+    """Write the project folder. With `score_table`, it also reproduces the predictions for that table, with
+    `since` and `ahead` for rows already under way.
 
     Without `out` the folder is exports/run-0001, then run-0001-2 and so on. It appears only when complete.
     """
@@ -224,7 +230,7 @@ def export_run(
         final = store.path / "exports" / f"run-{run['id']}"
     work = (final.parent if out else store.path / ".tmp") / f".export-{uuid.uuid4().hex}"
     try:
-        result = _build(store, run, work, score_table, output, contract)
+        result = _build(store, run, work, score_table, output, contract, since, ahead)
         if out and final.exists():
             final.rmdir()  # empty, checked above
         copy, base = 1, final.name
@@ -239,7 +245,9 @@ def export_run(
     return {"run": run["id"], "path": str(final), "files": result}
 
 
-def _build(store: Store, run: dict, out: Path, score_table: str | None, output: str, contract) -> list[str]:
+def _build(
+    store: Store, run: dict, out: Path, score_table: str | None, output: str, contract, since=None, ahead=None
+) -> list[str]:
     pattern = run["task"] in core.PATTERN_TASKS
     split = run if pattern else get_split(store, run["split"])
     source = store.path / "runs" / run["id"]
@@ -281,13 +289,21 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
         )
         scorer = Scorer(source, f"run {run['id']}")
         result = score_table_file(
-            store, scorer, score_table, out / "predictions.csv", output=output, contract=contract
+            store,
+            scorer,
+            score_table,
+            out / "predictions.csv",
+            output=output,
+            contract=contract,
+            since=since,
+            ahead=ahead,
         )
         (out / "predictions.csv.manifest.json").unlink()
         plan["score"] = {
             "file": score_name,
             "dialect": score_meta["dialect"],
             "output": output,
+            **({"under_way": scorer.under_way} if scorer.under_way else {}),
             "columns": {"rename": result["renamed"], "order": result["columns"]},
         }
         plan["expected"]["predictions_sha256"] = result["output_sha256"]
@@ -326,6 +342,8 @@ def score_table_file(
     recorder=None,
     with_ids=False,
     plan=None,
+    since=None,
+    ahead=None,
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
     meta = tables.table_meta(store, table)
@@ -339,6 +357,8 @@ def score_table_file(
         "recorder": recorder,
         "with_ids": with_ids,
         "plan": plan,
+        "since": since,
+        "ahead": ahead,
         "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
     }
     return score_file(scorer, source, out, **chosen, options=options)

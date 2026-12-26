@@ -5,6 +5,7 @@ import { strip } from "./strip.js";
 import { showWork, tableLinks, tableList } from "./menu-tables.js";
 import { addData } from "./pages-add.js";
 import { dataPage, removeTable, unsaved } from "./pages-data.js";
+import { askDates } from "./pages-watched.js";
 import { toBoard } from "./pages-boards.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
@@ -39,6 +40,14 @@ app.go = (page, query, words = "") => {
   location.hash = next;
 };
 app.reload = () => show(false);
+/** Take in changed tables without drawing the page again. False when another project is open by now. */
+app.refresh = async () => {
+  const id = app.id, { tables, revision } = await get(app.home());
+  if (app.id !== id) return false;
+  Object.assign(app.view, { tables, revision });
+  bar();
+  return true;
+};
 /** Show new tables in the menu and leave the page alone, because somebody may be typing there. */
 app.menu = async () => {
   const id = app.id, { tables, revision } = await get(app.home());
@@ -65,6 +74,7 @@ app.act = async (action, params) => {
     return await act(action, params);
   } catch (error) {
     if (error.code === "open_times" && error.details[0] && (await askUntil(error))) return act(action, params);
+    if (error.code === "watched_again" && error.details[0] && (await askDates(app, error.details[0].table, error.details[0]))) return act(action, params);
     throw error;
   }
 };
@@ -123,17 +133,13 @@ function askToFit(error, name) {
 }
 /** Rows where it has not happened yet have no time. Resolves with true once they count until a day that the person confirmed. */
 function askUntil(error) {
-  const { table: name, column, until, before, after } = error.details[0], id = app.id, day = input(until, { type: "date", required: true });
+  const { table: name, column, until, before, after } = error.details[0], day = input(until, { type: "date", required: true });
   return new Promise((done) => {
     let yes = false;
     const { box, close } = dialog("Until when do the others count?", form("Count them until this day", async () => {
       const steps = app.view.tables[name].steps.map((s) => (s.op === "derive" && s.name === column ? { ...s, formula: `${before}${day.value}${after}` } : s));
       await act("steps", { table: name, steps, revision: app.view.revision });
-      const { tables, revision } = await get(app.home());
-      if ((yes = app.id === id)) { // the page asked for this change, so it goes on from the new table
-        Object.assign(app.view, { tables, revision });
-        bar();
-      }
+      yes = await app.refresh(); // the page asked for this change, so it goes on from the new table
       close();
     }, h("p", null, `Rows where it has not happened yet have no "${column}". Without them, it seems to happen much sooner than it does.`),
     field("Count them until", day, "The latest date in the table. If the data was taken later, choose that day."), h("small", null, `This changes the cleaning step that works out "${column}". You can change it back on the Data page.`)), [closer("Cancel")]);

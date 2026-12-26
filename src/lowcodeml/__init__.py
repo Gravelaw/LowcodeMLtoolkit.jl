@@ -389,16 +389,25 @@ class Project:
 
         return regression(self.store, table, outcome, factors, **options)
 
+    def watched(self, table: str, start: str, end: str, until: str | None = None, **options: Any) -> dict:
+        """How long each row was watched and whether it had happened by then, from dates. `end` is blank where it has
+        not happened yet, and `until` says until when you know about those rows: a date, or the column with the day each
+        was last seen. Options: unit (days, hours, months, years), entry, visits, save."""
+        from .watched import watched
+
+        return watched(self.store, table, start, end, until, **options)
+
     def survival_curves(self, table: str, time: str, event: str, **options: Any) -> dict:
         """How long until it happens: curves with ranges, and a test with `group`. `time` is how long each row was
-        watched, `event` whether it had happened. Options: happened, group, groups, within, at, where."""
+        watched, `event` whether it had happened. Options: happened, group, groups, within, at, entry, after,
+        where."""
         from .survival import survival_curves
 
         return survival_curves(self.store, table, time, event, **options)
 
     def survival_factors(self, table: str, time: str, event: str, factors: list[str], **options: Any) -> dict:
         """Hazard ratios from a Cox model: how much sooner it happens with each factor, the others held equal.
-        Options: happened, within, references, where."""
+        Options: happened, within, references, entry, where."""
         from .survival import survival_factors
 
         return survival_factors(self.store, table, time, event, factors, **options)
@@ -723,7 +732,8 @@ class Project:
         return final_evaluation(self.store, _run_id(run), by)
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key, plan."""
+        """Score a file or an imported table. Options: output, contract, reasons, run_key, plan. For a model of
+        the time until something happens also since, the column with how long each row has been there, and ahead."""
         from .export import note_scoring, score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run
@@ -738,7 +748,7 @@ class Project:
         return result
 
     def export(self, run: dict | str | int, out: str | Path | None = None, **options: Any) -> dict:
-        """Write a standalone Python project. Options: score_table, output, contract."""
+        """Write a standalone Python project. Options: score_table, output, contract, since, ahead."""
         from .export import export_run
 
         return export_run(self.store, _run_id(run), out, **options)

@@ -367,6 +367,13 @@ Table = Annotated[str, Field(description="Table name, from describe_project")]
 Run = Annotated[str, Field(description="Run id such as 0003, or a registered model such as churn@2")]
 RunId = Annotated[str, Field(description="Run id, such as 0003")]
 Where = Annotated[str | None, Field(description="Only rows where this formula is true")]
+Entry = Annotated[
+    str | None,
+    Field(
+        description="Column with the time at which each row came into view, for rows that were there before the records "
+        "begin. Left out: the one that time_from_dates made; an empty text: none"
+    ),
+]
 Family = Annotated[str, Field(description="Name for tests that belong together; their p-values are adjusted")]
 Outcome = Annotated[str | None, Field(description="With three or more classes: the class to explain")]
 Replace = Annotated[
@@ -1463,6 +1470,37 @@ def _questions(app: Server) -> None:
         options = {"cluster": cluster, "references": references, "where": where, "family": family}
         return app.act(project, "regression", table=table, outcome=outcome, factors=factors, **options)
 
+    @app.tool("Work out a time from dates")
+    def time_from_dates(
+        project: Project,
+        table: Table,
+        start: Annotated[str, Field(description="Date column: when it began")],
+        end: Annotated[str, Field(description="Date column: when it happened, blank where it has not yet")],
+        until: Annotated[
+            str | None,
+            Field(
+                description="Until when the others are known: one date for all, or the column with the day each row was "
+                "last seen. Ask the user; the latest date in the table is a guess"
+            ),
+        ] = None,
+        unit: Literal["days", "hours", "months", "years"] = "days",
+        entry: Annotated[
+            str | None,
+            Field(
+                description="For rows that were there before the records begin: the first day of the records, or a column"
+            ),
+        ] = None,
+        visits: Annotated[
+            float | None, Field(description="Days between two visits, if rows are only seen then")
+        ] = None,
+        save: Annotated[bool, Field(description="False: only tell what would come out")] = True,
+    ) -> dict:
+        """How long each row was watched and whether it had happened by then, as two new columns, for survival questions
+        and models. Use this in place of a formula. Tell the user the answer under 'says', the rows under 'problems',
+        and ask what 'records' and 'asks_visits' ask."""
+        options = {"start": start, "end": end, "until": until, "unit": unit, "entry": entry, "visits": visits}
+        return app.act(project, "watched", table=table, save=save, **options)
+
     @app.tool("Show how long until something happens")
     def survival_curves(
         project: Project,
@@ -1479,13 +1517,17 @@ def _questions(app: Server) -> None:
             Field(description="Compare only rows that share a value of this column, or of all these"),
         ] = None,
         at: Annotated[float | None, Field(description="A moment to read the curves at")] = None,
+        entry: Entry = None,
+        after: Annotated[
+            float | None, Field(description="Begin the curves at this moment, for rows that got that far")
+        ] = None,
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """Kaplan-Meier curves for a table where it has not happened yet for some rows: the time by which half had it,
         and with groups a log-rank test and hazard ratio. It is logged."""
         options = {"happened": happened, "group": group, "groups": groups, "within": within, "at": at}
-        options |= {"where": where, "family": family}
+        options |= {"entry": entry, "after": after, "where": where, "family": family}
         return app.act(project, "survival_curves", table=table, time=time, event=event, **options)
 
     @app.tool("Find what makes it happen sooner")
@@ -1505,12 +1547,13 @@ def _questions(app: Server) -> None:
         references: Annotated[
             dict[str, str] | None, Field(description="{factor: label} the other labels are compared with")
         ] = None,
+        entry: Entry = None,
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """Hazard ratios from a Cox model: how many times as often it happens with each factor, the others held equal.
         It is logged. To predict new rows use a survival project and train_model."""
-        options = {"happened": happened, "within": within, "references": references}
+        options = {"happened": happened, "within": within, "references": references, "entry": entry}
         options |= {"factors": factors, "where": where, "family": family}
         return app.act(project, "survival_factors", table=table, time=time, event=event, **options)
 
@@ -2229,11 +2272,20 @@ def _operations(app: Server) -> None:
         live: Annotated[
             bool, Field(description="Count these rows as real use of the model, for model_in_use")
         ] = False,
+        since: Annotated[
+            str | None,
+            Field(
+                description="Survival models, for rows already under way: the column with how long each row has been "
+                "there. The answer is then the chance that it happens within the next `ahead`"
+            ),
+        ] = None,
+        ahead: Annotated[float | None, Field(description="How far ahead, in the unit of the target")] = None,
     ) -> dict:
         """Write predictions for every row of a table to a file in the project's exports folder."""
         if (app.store(project).path / "exports" / Path(out).name).exists():
             raise PipelineError(f"{out} already exists in the exports folder. Choose another name.", "exists")
         options = {"run": run, "model": model, "output": output, "reasons": reasons, "live": live}
+        options |= {"since": since, "ahead": ahead}
         return await app.job(ctx, project, "score", source=table, name=out, **options)
 
     @app.tool("Export a run")
@@ -2242,9 +2294,15 @@ def _operations(app: Server) -> None:
         run: RunId,
         ctx: Context,
         score_table: Annotated[str | None, Field(description="Also repeat the predictions for it")] = None,
+        since: Annotated[
+            str | None, Field(description="With score_table, as in the tool that scores a table")
+        ] = None,
+        ahead: Annotated[float | None, Field(description="As in the tool that scores a table")] = None,
     ) -> dict:
         """Write a run as a small Python project that repeats its scores without Ithax-ML."""
-        return await app.job(ctx, project, "export", run_id=run, score_table=score_table)
+        return await app.job(
+            ctx, project, "export", run_id=run, score_table=score_table, since=since, ahead=ahead
+        )
 
     @app.tool("Register a model version")
     async def register_model(

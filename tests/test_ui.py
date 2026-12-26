@@ -3752,6 +3752,91 @@ def test_who_is_still_there_counts_until_a_day(page, workbench, tmp_path):
     expect(page.get_by_text("Not used (empty)").first).to_be_attached()
 
 
+def test_the_time_is_worked_out_from_dates(page, workbench, tmp_path):
+    """The target dialog asks for the dates, tells what comes out and asks about rows older than the records. Explore
+    then counts them only from there."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng = np.random.default_rng(1)
+    built, last = dt.date(2000, 1, 1), 9132  # 2025-01-01
+    start = rng.integers(0, last - 1, 3000)
+    end = start + 11.6 * 365 * rng.weibull(2.0, 3000)
+    rows = [(a, b if b <= last else None) for a, b in zip(start, end, strict=True) if b > 7305]
+    day = [tuple(d and str(built + dt.timedelta(int(d))) for d in r) for r in rows]
+    frame = pl.DataFrame(day, schema=["built", "failed"], orient="row")
+    frame.with_columns(site=pl.int_range(pl.len()) % 2 + 1).write_csv(tmp_path / "machines.csv")
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = lc.create(tmp_path / "projects" / "plant", task="survival")
+    p.add(tmp_path / "machines.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="plant", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="machines").click()
+    page.get_by_role("link", name="Choose what to predict").first.click()
+    page.get_by_role("button", name="My table has dates instead").click()
+    box = page.get_by_role("dialog", name="Work out the time from dates")
+    expect(box.get_by_label("When did it start?")).to_have_value("built")
+    expect(box.get_by_label("When did it happen?")).to_have_value("failed")
+    box.get_by_label("Until this day").fill("2025-01-01")
+    box.get_by_label("Count in").select_option("years")
+    expect(box.get_by_text("rows were still there on 1 January 2025.")).to_be_visible()
+    expect(box.get_by_text("Were some there before your records begin?")).to_be_visible()
+    box.get_by_label("First day of the records").fill("2020-01-01")
+    box.get_by_role("button", name="Make the columns").click()
+    expect(box).to_be_hidden()
+    box = page.get_by_role("dialog")
+    expect(box.get_by_role("radio", name="years_watched")).to_be_checked()
+    expect(box.get_by_label("Column that says if it had happened")).to_have_value("has_failed")
+    box.get_by_role("button", name="Close").click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="How long until it happens?").click()
+    expect(page.get_by_label("How long each row was watched")).to_have_value("years_watched")
+    page.get_by_text("Options", exact=True).click()
+    expect(page.get_by_label("Rows count only from")).to_have_value("years_at_entry")
+    page.get_by_role("button", name="Show curves").click()
+    expect(page.get_by_role("figure", name="How long until has_failed is yes")).to_be_visible()
+    expect(page.get_by_text("in the middle case")).to_be_visible()
+    expect(page.get_by_text("from the moment they came into view").first).to_be_visible()
+
+    # A newer file asks for the day again, and then the answer comes.
+    frame.with_columns(site=pl.lit(1)).write_csv(tmp_path / "machines.csv")
+    lc.open(p.store.path).add(tmp_path / "machines.csv")
+    page.reload()
+    page.get_by_role("button", name="Show curves").click()
+    box = page.get_by_role("dialog", name="Until when do you know about them now?")
+    box.get_by_role("button", name="Make the columns").click()
+    expect(page.get_by_role("figure", name="How long until has_failed is yes")).to_be_visible()
+    assert [m for m in problems if "409" not in m and "422" not in m and "400" not in m] == []
+
+
+def test_who_is_next_among_rows_already_under_way(page, workbench, tmp_path):
+    """The form asks for how long the new rows have been there, and the answer has the highest chance on top."""
+    rng = np.random.default_rng(0)
+    life, seen = 10 * rng.weibull(3, 600), rng.uniform(4, 14, 600)
+    failed = np.where(life <= seen, "yes", "no")
+    rows = {"size": rng.normal(size=600).round(2), "years": np.minimum(life, seen).round(2), "failed": failed}
+    pl.DataFrame(rows).write_csv(tmp_path / "parts.csv")
+    pl.DataFrame({"part_id": [1, 2, 3], "size": [0.1] * 3, "age": [1, 8, 5]}).write_csv(tmp_path / "now.csv")
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = lc.create(tmp_path / "projects" / "wear", task="survival")
+    p.add(tmp_path / "parts.csv")
+    p.add(tmp_path / "now.csv")
+    p.roles("parts", years="target", failed="event")
+    p.split("parts")
+    run = p.train("cox", at=2)
+    page.goto(workbench)
+    page.get_by_role("link", name="wear", exact=True).first.click()
+    page.evaluate(f"location.hash = '#/wear/deploy?model=run:{run['id']}'")
+    page.get_by_label("Have the new rows already been running for a while?").select_option("age")
+    page.get_by_label("How far ahead (years)").fill("1")
+    page.get_by_role("button", name="Predict", exact=True).click()
+    table = page.get_by_role("table").filter(has_text="failed_within_1")
+    expect(table.get_by_role("columnheader", name="failed_within_1")).to_be_visible()
+    first = table.locator("tbody tr").first
+    expect(first.locator("td, th").first).to_have_text("2")
+    expect(page.get_by_text("The chance is about the next 1").first).to_be_visible()
+
+
 def test_how_long_until_something_happens(page, workbench, tmp_path):
     """Curves without a model, then the two columns, a model within studies, its charts, one row and new rows."""
     problems = []

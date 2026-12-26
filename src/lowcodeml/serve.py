@@ -72,10 +72,13 @@ def create_app(
     allow_code: bool = False,
     watch: str | Path | bool = False,
     follow: bool = False,
+    since: str | None = None,
+    ahead: float | None = None,
 ) -> FastAPI:
     """`watch` keeps a record of live use: True in the project of the model, or a folder. With `follow` the service
-    changes to another version by itself when that one goes to production."""
-    follower = Follower(path, follow=follow, allow_code=allow_code, watch=watch)
+    changes to another version by itself when that one goes to production. `since` and `ahead` are for a model of the
+    time until something happens, asked about rows already under way."""
+    follower = Follower(path, follow=follow, allow_code=allow_code, watch=watch, since=since, ahead=ahead)
     name, first, lock = follower.now.names["name"], follower.now.scorer, threading.Lock()
     counts: Counter = Counter()
 
@@ -211,7 +214,10 @@ def create_app(
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
         keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
-        return {"model": live.names, **{k: live.manifest[k] for k in keys}}
+        said = {"model": live.names, **{k: live.manifest[k] for k in keys}}
+        if asked := live.scorer.under_way:
+            said |= {"inputs": live.scorer.spec["inputs"], "under_way": asked}
+        return said
 
     @app.get("/health")
     def health() -> dict:
@@ -246,6 +252,8 @@ def serve(
     allow_code=False,
     watch: str | Path | bool = False,
     follow: bool = False,
+    since: str | None = None,
+    ahead: float | None = None,
 ) -> None:
     import uvicorn
 
@@ -253,5 +261,6 @@ def serve(
         raise PipelineError(
             "Other computers can reach this address, so an API key is required (ITHAX_ML_API_KEY).", "usage"
         )
-    app = create_app(path, api_key=api_key, allow_code=allow_code, watch=watch, follow=follow)
+    options = {"allow_code": allow_code, "watch": watch, "follow": follow, "since": since, "ahead": ahead}
+    app = create_app(path, api_key=api_key, **options)
     uvicorn.run(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=STOP_SECONDS)

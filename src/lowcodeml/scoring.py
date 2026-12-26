@@ -54,6 +54,21 @@ class Scorer:
         self.run = self.manifest.get("run", numbered)
         self.version = int(numbered) if self.manifest and numbered else None
 
+    def ask(self, since: str | None, ahead: float | None = None) -> Scorer:
+        """The same model, asked about rows that have been there for a while. `since` is the column with that time."""
+        if since:
+            self.fitted = core.ask_under_way(self.fitted, since, ahead)
+            self.spec = self.fitted["spec"]
+        elif ahead is not None:
+            raise PipelineError(
+                "Say in `since` which column holds how long each row has been there.", "usage"
+            )
+        return self
+
+    @property
+    def under_way(self) -> dict | None:
+        return self.spec.get("under_way")
+
     @property
     def code(self) -> Path | None:
         """The steps.py of this model, when its steps need one and it may run here."""
@@ -123,9 +138,29 @@ class Scorer:
             unseen_total.update({f"{c}, blank": n for c, n in (left | blanks).items()})
             unseen_total.update({f"{target}, {k}": n for k, n in ((NO_ANSWER, endless), (FAR, far)) if n})
         notes += left_notes(left) + blank_notes(blanks, frame.height)
+        if self.under_way:
+            notes = [*self._from_here(frame, result), *notes]
         return result, notes + self._beyond(frame) + reach_notes(
             target, endless, far, self.fitted.get("largest")
         )
+
+    def _from_here(self, frame: pl.DataFrame, result: pl.DataFrame) -> list[str]:
+        """What the chance of rows already under way is about, and which rows have none."""
+        since, ahead = self.under_way["since"], self.under_way["ahead"]
+        so_far, longest = frame[since].cast(pl.Float64).fill_nan(None), core.longest_watched(self.fitted)
+        notes = [
+            f"The chance is about the next {ahead:g}, counted from the {since} that each row has reached. The other columns "
+            "must say how the row was at its start."
+        ]
+        unknown, far = int((so_far.is_null() | (so_far < 0)).sum()), so_far.filter(so_far + ahead > longest)
+        if unknown:
+            notes.append(f"{unknown:,} row(s) have no usable '{since}', so their chance is blank.")
+        if len(far):
+            notes.append(
+                f"{len(far):,} row(s) have no chance: nothing is known about {far.min() + ahead:g} or later, because no "
+                f"training row was watched longer than {longest:g}."
+            )
+        return notes
 
     def plan_sha256(self, frame: pl.DataFrame, plan: dict | None = None) -> str | None:
         """A checksum of the plan that a forecast was made for. None for models that use no plan."""
@@ -392,6 +427,8 @@ def score_file(
     with_ids: bool = False,
     known_rows: Callable[[str], list[str]] | None = None,
     plan: dict | None = None,
+    since: str | None = None,
+    ahead: float | None = None,
 ) -> dict:
     """Score a file and write predictions in one step: either the complete file appears or nothing does.
 
@@ -400,8 +437,10 @@ def score_file(
     columns with what pushed each prediction most. A `recorder` counts the rows as live use of the model.
     `with_ids` puts the columns that name the rows in front, for a model without an id column. `known_rows` gets the
     checksum of the input and returns notes when the model has learned from these rows. `plan` gives columns that a
-    forecast knows in advance another value.
+    forecast knows in advance another value. `since` is for a model of the time until something happens: the column with
+    how long each row has been there already. The answer is then the chance that it happens within the next `ahead`.
     """
+    scorer.ask(since, ahead)
     source, out = Path(source), Path(out)
     if out.suffix.lower() not in (".csv", ".parquet"):
         raise PipelineError("Write predictions to a .csv or .parquet file.")
@@ -421,6 +460,8 @@ def score_file(
             request["names_sha256"] = scorer.names_sha256
         if plan:
             request["plan"] = plan
+        if scorer.under_way:
+            request["under_way"] = scorer.under_way
         if run_key and out.is_file() and manifest_path.is_file():
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
@@ -430,6 +471,10 @@ def score_file(
                 return {**earlier, "unchanged": True}
         frame = scorer.frame(lf)
         result, notes = scorer.table(frame, output, plan=plan)
+        highest = None
+        if scorer.under_way:
+            chance = result[core.survival_columns(scorer.spec)["chance"]]
+            highest = chance.arg_sort(descending=True, nulls_last=True)
         if (sha := scorer.plan_sha256(frame, plan)) is not None:
             request["plan_sha256"] = sha
         if scorer.spec["task"] == "anomaly" and result.height:
@@ -494,7 +539,8 @@ def score_file(
     write_json(manifest_path, manifest)
     if recorder:  # only now, so a file that was not written does not count
         recorder.add(*live)
-    first = tables.json_rows(result.head(FIRST_ROWS)) if with_ids else None
+    shown = result if highest is None else result[highest.head(FIRST_ROWS)]  # who is most likely to be next
+    first = tables.json_rows(shown.head(FIRST_ROWS)) if with_ids else None
     return {**manifest, "path": str(out), "unchanged": False, "replaced": replaced, "first": first}
 
 

@@ -42,8 +42,9 @@ from .portable import FOLD, ROW, TEST, PipelineError
 from .profile import suspects
 from .project import KNOWN_WHEN, Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
-from .survival import check_times, event_of
+from .survival import check_times, entry_of, event_of, still_true, usual_watch
 from .tuning import MAX_TRIALS
+from .watched import FEW_WATCHED, input_checks
 
 RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
 SMALL_TABLE = 10_000  # rows
@@ -192,6 +193,14 @@ def make_split(
         positive = next(k for k, v in labels.items() if v == positive)
     classes = _classes(df[target], positive) if task == "classification" else None
     if event:
+        still_true(store, table, target)
+        if came := entry_of(store, table, target, None):
+            raise PipelineError(
+                f"Rows count only from '{came}', because some were there before the records begin. Models cannot learn "
+                "from such rows yet: they would take the long lives of old rows for the usual ones. Use the questions "
+                "on Explore, or keep only the rows that started after the records begin.",
+                "late_entry",
+            )
         event, found = event_of(df, target, event, positive)
         warnings += found
         if chosen is None and strategy == "stratified":  # too few of one kind to spread them over the folds
@@ -233,6 +242,10 @@ def make_split(
         )
     ):
         warnings.append(said)
+    seen = None
+    if event:
+        seen = _how_watched(store, table, view, df.filter(pl.Series(folds_of_rows != TEST)), target, event)
+        warnings += seen.pop("notes")
     checksum = core.folds_checksum(df[ROW].to_numpy(), folds_of_rows)
     entry = store.table_entry(table)
     split_id = digest(
@@ -262,6 +275,7 @@ def make_split(
         "target": target,
         "event": event,
         **({"weight": weight} if weight else {}),
+        **({"watched": seen} if seen else {}),
         "classes": classes,
         "labels": [labels[c] for c in classes] if classes and labels else None,
         "settings": settings,
@@ -294,6 +308,23 @@ def make_split(
         "split created", split=split_id, table=table, checksum=checksum, test_rows=record["rows"]["test"]
     )
     return get_split(store, split_id)
+
+
+def _how_watched(store: Store, table: str, view: Path, dev: pl.DataFrame, target: str, event: dict) -> dict:
+    """How long rows were watched, and whether the inputs go with who was lost early. Test rows stay unseen."""
+    roles, unusual = store.table_entry(table)["roles"], tables.left_out(store, table, target)
+    file = pl.scan_parquet(view, glob=False).join(dev.lazy().select(ROW), on=ROW, how="semi")
+    texts = {c for c, kind in tables.table_types(store, table).items() if kind == "text"}
+    inputs = [
+        c
+        for c in file.collect_schema()
+        if c != ROW
+        and (roles.get(c) == "feature" or (c not in roles and c not in unusual and c not in texts))
+    ]
+    usual = usual_watch(
+        dev[target].cast(pl.Float64).to_numpy(), core.happened(dev[event["column"]], event), None
+    )
+    return {"usual": usual, **input_checks(store, table, target, event["column"], file, inputs)}
 
 
 def _few(columns: list[str]) -> str:
@@ -939,7 +970,8 @@ def train(
     rows = tables.split_file(store, split["id"], "dev")
     if event:
         spec |= {"event": event, "within": within}
-        spec["times"] = _moments(rows, spec, at)
+        spec["times"], spec["longest"], thin = _moments(rows, spec, at)
+        notes = [*notes, *thin]
     rule = threshold if threshold in RULES else None
     if rule == "best" and not core.uses_threshold(metric, spec):
         raise PipelineError(
@@ -1211,8 +1243,9 @@ def never_answered(spec: dict, actual: np.ndarray, predicted: np.ndarray) -> str
     return f"On the validation rows the model never answers {said}, though it occurs there. {way}"
 
 
-def _moments(rows: Path, spec: dict, at: float | None) -> list[float]:
-    """The time that chances are about, then twenty moments spread over the time that was watched."""
+def _moments(rows: Path, spec: dict, at: float | None) -> tuple[list[float], float, list[str]]:
+    """The time that chances are about, then twenty moments spread over the time that was watched; the longest time; and
+    what to know."""
     columns = core.answer_columns(spec)
     if within := core.as_names(spec["within"]):
         schema = pl.read_parquet_schema(rows)
@@ -1240,7 +1273,10 @@ def _moments(rows: Path, spec: dict, at: float | None) -> list[float]:
             f"longest that any row was watched. Nothing is known about later times.",
             "usage",
         )
-    return [float(at), *np.linspace(first, last, 20).tolist()]
+    still = int((real[:, 0] >= at).sum())
+    note = f"Only {still} rows were still watched at {at:g}, so the chances by then are rough. Choose an earlier time."
+    longest = float(real[:, 0].max())
+    return [float(at), *np.linspace(first, last, 20).tolist()], longest, [note] if still < FEW_WATCHED else []
 
 
 def trained(store: Store, event: str) -> dict:

@@ -379,6 +379,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "inputs": list(run["spec"].get("inputs", {})),
                 }
                 | ({"guess": forecasting.guess_of(run)} if run["task"] == "forecasting" else {})
+                | ({"target": run["spec"]["target"]} if run["task"] == "survival" else {})
                 | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )

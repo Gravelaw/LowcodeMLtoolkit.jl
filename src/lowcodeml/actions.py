@@ -50,6 +50,7 @@ from . import (
     tryrow,
     visits,
     watch,
+    watched,
 )
 from .portable import PipelineError
 from .profile import profile
@@ -141,9 +142,12 @@ def score(
     reasons: int = 0,
     live: bool = False,
     plan: dict | None = None,
+    since: str | None = None,
+    ahead: float | None = None,
 ) -> dict:
     """Score a table of the project into its exports folder. `live` counts its rows as use of the model, and `plan` gives
-    columns that a forecast knows in advance another value."""
+    columns that a forecast knows in advance another value. `since` and `ahead` are for rows already under way, see
+    `scoring.score_file`."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -177,6 +181,8 @@ def score(
             recorder=recorder,
             with_ids=True,
             plan=plan,
+            since=since,
+            ahead=ahead,
         )
         export.note_scoring(store, scorer, source, result)
         return result
@@ -336,6 +342,7 @@ IMMEDIATE: dict[str, Callable] = {
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
+    "watched": watched.watched,
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
     "test_log": stats.test_log,

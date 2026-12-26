@@ -848,7 +848,18 @@ On the command line: `ithax-ml pattern sales units day --group shop`, `ithax-ml 
 
 Use this when the question is "how long until?": until a customer leaves, a machine fails or a disease gets worse. For some rows it has not happened yet. They still count, until the end of the time they were watched. Two columns say this: the **time** each row was watched, and the **event**, whether it had happened by then.
 
-**Two dates instead of a time.** Make the column as a cleaning step: `days_between(start, if_missing(end, date("2025-01-01")))`, with the day on which the data was taken, and save the result as a new table. When the day is missing from the step, Explore offers a button that puts in the latest date of the table, and you can choose another. Without `if_missing`, everybody who is still there has no time, and the curve would only show those who left. The app stops and says so.
+**Dates instead of a time.** Give the day it started and the day it happened, which is blank where it has not happened yet. Also say until when you know about the others: one day for all, such as the day the data was taken, or a column with the day each was last seen. The app then makes both columns:
+
+```python
+p.watched("customers", "joined", "left", "2025-01-01")             # days_watched and has_left
+p.watched("visits", "first", "relapse", "last_visit", unit="months")
+```
+
+Without the last answer it only tells you what it would make, and proposes the latest date in the table. The two columns are cleaning steps, so you can undo them, and the days themselves are then no inputs, because they give the answer away. When you add a newer file, the app asks for the new day first. In the app, choose "My table has dates instead" in "Choose what to predict".
+
+**Rows that are older than your records.** Your records begin in 2020, but some machines were built in 2005. Those that failed before 2020 are in no file, so the old ones that you see are the strong ones, and a plain curve looks too good. Say when the records begin, with `entry="2020-01-01"` in `watched`. Each row then counts only from the age it had on that day. With a column of your own, use `survival_curves(..., entry="age_at_start")`. When very few rows are watched at the beginning, the app says so, and `after=2` begins the curves later. This works for curves and for the factors, not yet for training a model.
+
+**Who left before the end?** A curve is only right when those who were lost are like those who stayed. The app compares the groups and tells you when one lost more rows than the others. It cannot see whether the ones at high risk leave. If rows are only seen at visits, say how many days lie between two of them, such as `visits=90`. A row then counts as lost only when a whole visit is missing.
 
 ```python
 import lowcodeml as lc
@@ -882,12 +893,20 @@ In the app, choose "Predict how long until something happens" as the purpose, th
 
 **Predictions** are a risk (2 is twice as often as for the average row), the chance that it has happened by `at`, and the time by which it is more likely than not. That time is blank when the chance stays below one half.
 
+**Rows that are already under way.** For machines that have been running for some years, ask for the chance from now on. Name the column with how long each one has been there, and how far to look ahead:
+
+```python
+p.predict(a, "machines_now.csv", "next.csv", since="age", ahead=2)  # the chance to fail within the next 2 years
+```
+
+The answer is in the unit of the time column. Give the other columns as they were at the start of each row, not as they are today. The answer is blank for a row where that goes beyond the longest time in the training rows. In the app, answer "Have the new rows already been running for a while?" on the Deploy page. An exported model, the HTTP service and a stream take `--since age --ahead 2`.
+
 - A column that is only known later, such as the number of visits, gives the answer away. The app asks about columns that go with the outcome too well.
 - When something else can make the event impossible, such as death before a relapse, the chances come out too high.
 - A hazard ratio is an average over time. When the check says that an effect changes, look at the curves.
 - Not here: several kinds of events, columns that change over time, random survival forests and parametric models.
 
-On the command line: `ithax-ml survival patients days worse --by arm`, `ithax-ml survival patients days worse --factors age,arm`, `ithax-ml split patients --positive yes` and `ithax-ml train cox --at 365 --within study`.
+On the command line: `ithax-ml survival patients days worse --by arm`, `ithax-ml survival patients days worse --factors age,arm`, `ithax-ml watched customers --start joined --end left --until 2025-01-01`, `ithax-ml score --run 1 --in now.csv --out next.csv --since age --ahead 2`, `ithax-ml split patients --positive yes` and `ithax-ml train cox --at 365 --within study`.
 
 ## MLOps engineer
 

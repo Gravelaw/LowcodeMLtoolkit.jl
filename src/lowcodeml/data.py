@@ -2108,6 +2108,8 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
         if step in (kept or ()) and fills_ahead([step], "regression"):
             continue  # it goes before a model is made, so the filled column can still be chosen as the target
         for target in (c for c in targets if c in (reads or ()) or changes == c):
+            if step.get("watched") and target not in reads:
+                continue  # it makes the time or the event from dates, and new rows never need it
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",
