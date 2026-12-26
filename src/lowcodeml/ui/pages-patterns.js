@@ -148,6 +148,9 @@ function groupsShown(app, run) {
     "Silhouette: how much closer rows are to their own group than to the next, from -1 to 1. It should be clearly above shuffled data and above one cloud, which have no groups.",
     "Stability: how alike the groups are when learned from other rows. 1 is identical, 0 is chance.",
     known && "Comes back: how much of one group is found again when learned from other rows. A high share is no proof that the group is real.",
+    groups[0].sure == null
+      ? "Answers for new rows can also hold the column group_distance: how far a row is from the middle of its group. Low is typical."
+      : "Answers for new rows can also hold the column group_probability: how sure the group is, from 0 to 1. With k-means this column is group_distance, where low is typical.",
     run.summary.davies_bouldin && `Davies-Bouldin ${num(run.summary.davies_bouldin.mean, 2)}: lower is clearer. Calinski-Harabasz ${num(run.summary.calinski_harabasz.mean, 3)}: higher is clearer.`,
   ].filter(Boolean)));
   const sizes = "Rows per group", many = groups.length > TONES.length;
