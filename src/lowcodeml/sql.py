@@ -239,7 +239,10 @@ def keep_result(
         return result, meta
 
     options = {"sql": sql.strip(), **(options or {})}
-    return tables.add_table(store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {}))
+    with tables.made_again(name):
+        return tables.add_table(
+            store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
+        )
 
 
 def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) -> Path | None:
@@ -437,7 +440,9 @@ def _without(store: Store, names: list[str]) -> list[str]:
     found = []
     for name in names:
         found += tables.table_meta(store, name)["source"].get("without", [])
-        if (lock := tables.lock_of(store, name)) and (test := get_split(store, lock)["rows"]["test"]):
+        if (lock := tables.lock_of(store, name)) and (
+            test := tables.test_count(store, name, get_split(store, lock))
+        ):
             found.append(f"{test:,} test rows of {name}")
     return list(dict.fromkeys(found))
 

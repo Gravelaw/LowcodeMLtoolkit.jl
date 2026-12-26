@@ -1628,7 +1628,7 @@ def test_what_was_saved_is_shown_and_can_be_undone(page, workbench, tmp_path):
     dialog.get_by_label("Also undo the 1 change in players").check()
     click("Save", dialog)
     expect(page.get_by_role("heading", name="players cleaned")).to_be_visible()
-    assert p.frame("players cleaned").height == 75
+    assert p.frame("players cleaned").height == 60  # the 15 test rows among the 75 are locked here too
     assert p.store.table_entry("players")["steps"] == []
 
     step(page, "Copy")
@@ -4426,6 +4426,31 @@ def test_several_measures_in_one_column(page, workbench, tmp_path):
     page.goto(f"{page.url.split('#')[0]}#/labs/data?table=lab&view=clean&show=found")
     page.get_by_role("button", name="Use the limit and mark it: crp").click()
     expect(page.get_by_text("New columns: crp_number and crp_below_limit.").first).to_be_visible()
+    assert not problems
+
+
+def test_a_table_whose_target_is_hidden_can_still_be_explored(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    frame = pl.DataFrame({"n": range(600), "size": rng.normal(70, 9, 600), "pay": rng.normal(7, 2, 600)})
+    frame.write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "projects" / "hid", task="regression")
+    p.add(tmp_path / "t.parquet")
+    p.save_query("SELECT n, size * 2 AS size, pay FROM t", "double")
+    p.roles("t", pay="target")
+    p.split("t")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    base = page.url.split("#")[0]
+    page.goto(f"{base}#/hid/explore?table=double")
+    expect(page.get_by_role("heading", name="Columns", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="size", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="pay", exact=True)).to_have_count(0)
+    page.goto(f"{base}#/hid/data?table=double&view=rows")
+    expect(page.get_by_text("pay is hidden").first).to_be_visible()
+    page.goto(f"{base}#/hid/explore?table=double&q=chart&across=size")
+    expect(page.locator(".stage-plot svg").first).to_be_visible()
+    expect(page.get_by_label("Up", exact=True).locator("option").filter(has_text="pay")).to_have_count(0)
     assert not problems
 
 

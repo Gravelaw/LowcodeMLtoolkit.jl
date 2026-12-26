@@ -91,6 +91,9 @@ def set_task(store: Store, task: str) -> dict:
                 released = {*manifest.get("released", []), *locked.values()}
                 manifest["released"] = sorted(released)
                 manifest.pop("locks", None)
+            if task == "analysis":
+                for entry in manifest["tables"].values():
+                    entry.pop("locked", None)
 
     store.update(change)
     if before != task:

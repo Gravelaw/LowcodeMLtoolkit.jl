@@ -188,7 +188,8 @@ def save(
     )
     if before and not {"alike", "links"} & before.keys() and before["tables"] == recipe.get("tables"):
         recipe["alike"] = True  # made when tables of different kinds could still be added at once
-    found = check(store, **recipe, progress=progress)
+    with data.made_again(name):
+        found = check(store, **recipe, progress=progress)
     if not found["ready"]:
         raise PipelineError(found["sentence"], "no_match")
     if found["rows"] > TOO_MANY and found["rows"] > 2 * found["largest"]:

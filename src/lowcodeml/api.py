@@ -545,6 +545,7 @@ def _card(name: str, path: Path) -> dict:
 
 def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
+    hidden, _ = data.hidden_columns(store, name)
     return {
         **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
         "compared": meta.get("compared"),
@@ -553,13 +554,14 @@ def _table(store: Store, name: str) -> dict:
         is not None,  # otherwise the steps still have to run, and `rows` is the count before them
         "log": log or [],
         "original": {"rows": meta["rows"], "types": meta["types"]},
-        "types": data.table_types(store, name),
+        "types": {c: t for c, t in data.table_types(store, name).items() if c not in hidden},
+        "hidden": hidden,
         "roles": entry["roles"],
         "steps": entry["steps"],
         "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"]),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
-        "derived": data.derived_columns(store, name),
+        "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
     }

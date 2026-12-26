@@ -6,7 +6,7 @@ Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
-- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table the rows cannot be told apart, so there the result says that locked rows can be among them.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are not recognised." If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. Totals and averages that were made before the split can still include test rows, and the result says so.
 
 | Page | What you do there |
 | --- | --- |

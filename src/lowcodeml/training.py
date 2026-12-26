@@ -25,6 +25,7 @@ from . import (
     folds,
     forecasting,
     kept,
+    locked,
     measures,
     networks,
     notes,
@@ -275,7 +276,15 @@ def make_split(
         labelled.filter(pl.col(FOLD) == TEST).drop(FOLD).sink_parquet(work / "test.parquet")
         write_json(work / "split.json", record)
 
+    held = locked.for_others(store, table, split_id)
+
     def lock(manifest: dict) -> None:
+        manifest["tables"][table].pop("locked", None)  # these are its own test rows now
+        for name, found in held.items():
+            if name in manifest["tables"]:
+                manifest["tables"][name].pop("locked", None)
+                if found:
+                    manifest["tables"][name]["locked"] = found
         manifest["locks"] = {**tables.locks(manifest), table: split_id}  # other tables keep theirs
         manifest["active_split"] = {"id": split_id, "table": table}
 
