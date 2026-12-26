@@ -468,7 +468,12 @@ class InTime(BaseModel):
         Field(description="In time: when a row of the other table was known, or its period starts"),
     ] = None
     until: Annotated[str | None, Field(description="With period: the column with its end")] = None
-    same_day: Annotated[bool, Field(description="Days without a time count on the day itself")] = False
+    same_day: Annotated[
+        bool,
+        Field(
+            description="A value of the same day counts too, and in a summary one of the same moment. Never the target"
+        ),
+    ] = False
     back: Annotated[
         str | float | None,
         Field(description="How old a value may be, or how much time a summary covers, such as '8 hours'"),
@@ -2244,7 +2249,7 @@ def _models(app: Server) -> None:
             ),
         ] = None,
         smote: Annotated[
-            bool | dict[str, float] | None,
+            bool | dict[str, int | float] | None,
             Field(
                 description="Add made-up rows of a rare outcome while learning: true, or {neighbours: 5, share: 1.0}. "
                 "Seldom better than class_weight or handle, so only when the user asks. Not together with class_weight"

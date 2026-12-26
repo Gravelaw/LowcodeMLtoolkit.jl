@@ -291,7 +291,7 @@ def test_the_other_ways_equal_a_plain_loop(tmp_path, how, on, keep):
             and (on == [] or (None not in (own, lab["id"][j]) and own == lab["id"][j]))
         ]
         if "before" in how:
-            rows = [j for t, j in there if t <= now and (how == "all before" or now - t < 8 * HOUR)]
+            rows = [j for t, j in there if t < now and (how == "all before" or now - t <= 8 * HOUR)]
             values = sorted(lab["a"][j] for j in rows if lab["a"][j] is not None)
             half = len(values) // 2
             middle = values and (values[half] if len(values) % 2 else (values[half - 1] + values[half]) / 2)
@@ -337,11 +337,11 @@ def test_a_log_beside_results_is_summarized_up_to_each_result(tmp_path):
     assert "in the 8 hours before" in found["sentence"]
     p.combine("lab", "log", save="t")
     rows = p.query("SELECT number_of_log, average_speed FROM t").rows()
-    assert rows == [(32, 16.5), (32, 48.5), (32, 80.5), (32, 148.5)]
+    assert rows == [(32, 15.5), (32, 47.5), (32, 79.5), (32, 147.5)]
     p.combine(
         "lab", "log", known_by="sampled", dated="time", repeats="summary", save="all"
     )  # everything before
-    assert p.query('SELECT number_of_log FROM "all"').rows() == [(33,), (65,), (97,), (165,)]
+    assert p.query('SELECT number_of_log FROM "all"').rows() == [(32,), (64,), (96,), (164,)]
 
 
 def test_a_limit_is_suggested_from_the_gaps_and_can_differ_by_column(tmp_path):

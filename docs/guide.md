@@ -158,7 +158,7 @@ p.add("february.csv", like="january", own_types=["day"], accept_blanks=["weight"
 
 `own_types` takes the type of the new file. `accept_blanks` keeps the type and makes these values blank; the report repeats how many. On the command line these are `--own-type day` and `--accept-blanks weight`, with `all` for every column. The same holds when a saved query or a combination is made again.
 
-A column with several currencies, such as $5 and €5, stays text; choose `amount` if the signs do not matter.
+A column with several currencies, such as $5 and €5, stays text; choose `amount` if the signs do not matter. A model remembers the signs it learned from. If a later file, a request or a drift check has another one, such as € after $, the answer says so; nothing is converted.
 
 "Clean this table" finds such dates and offers the step. A file with a few letters cut in half is still read: those places show as � and are counted in a note. In JSON, a field inside a field becomes a column such as `snippet.title`.
 
@@ -845,7 +845,7 @@ This helps most with a rare outcome, and takes ten times as long. The models are
 p.train("lightgbm", directions={"price": "down", "stock": "up"})
 ```
 
-While all other inputs stay the same, the answer then never moves the other way as the column grows. A blank is not part of that promise. It works with LightGBM, XGBoost and the random forest, for numbers and for two outcomes. With LightGBM it does not work when the model aims for the middle, for errors in percent or for a level; XGBoost can do that. A column with a direction cannot be put in groups or become part of a product, a component or a group of rows. In the browser it is "One direction per column" on the Model page, and on the command line `--direction price=down`.
+While all other inputs stay the same, the answer then never moves the other way as the column grows. A blank is not part of that promise, and when blanks of another column are estimated from this one, rows with such a blank are not either; the run then says so. A column with a direction is never left out as a copy of another. In a random forest each split then chooses from all columns. It works with LightGBM, XGBoost and the random forest, for numbers and for two outcomes. Boosted trees usually lose less by a direction than a forest. With LightGBM it does not work when the model aims for the middle, for errors in percent or for a level; XGBoost can do that. A column with a direction cannot be put in groups or become part of a product, a component or a group of rows. In the browser it is "One direction per column" on the Model page, and on the command line `--direction price=down`.
 
 A column cannot be given a weight: trees only ask "above or below", so it would change almost nothing. Leave a column out, give it a direction, or weigh rows.
 
@@ -1169,7 +1169,7 @@ A machine logs its speed every second, and the laboratory measures one sample of
 | the other table has a start and an end: batches, shifts, treatments | The period around the row | if the values were only known at the end |
 The app suggests one of the first two if both tables have dates and several rows for an ID. If each product has one result that came in the middle of its log, the app suggests the first, so the time before it stays blank. If you keep the result on all rows, the app says how many got it too early. It does not matter if the records are seconds, weeks or uneven times apart.
 - **Values never come from another ID.** A product without a sample stays blank, and so does the time before its first result. The page counts both, and draws them. It also says how many rows of the other table are not used because they came too late, and the saved table keeps that sentence.
-- **When.** Choose the date on which the result was there, not the one on which the sample was taken. If only the time of the sample is known, type how much later the result came under "More about the time". Days without a time count from the next day, unless you tick "A day counts on the day itself".
+- **When.** Choose the date on which the result was there, not the one on which the sample was taken. If only the time of the sample is known, type how much later the result came under "More about the time". For days without a time, the same day is the same moment: they count from the next day, unless you tick "The same day counts too".
 - **How old a value may be.** Without a limit, a result from last year still counts. The page says how far apart results usually are and suggests a limit. Columns that change at different speeds can have limits of their own. "Add a column with its age" shows a model, and you, how old each value is.
 - **Only the time in common.** Tick "They only share the time" if the other table has no ID, such as the weather or one sensor for the whole hall.
 p.combine("log", "lab", repeats="latest", back="8 hours", save="log_with_lab")
@@ -1177,7 +1177,7 @@ p.combine("log", "lab", dated="sampled_at", delay="2 hours", back_of={"ph": "1 h
 p.combine("lab", "log", repeats="summary", known_by="sampled_at", back="1 hour")
 p.combine("log", "weather", on=[], repeats="latest")
 On the command line: `ithax-ml combine log lab --in-time latest --back "8 hours"`. The other choices are `nearest`, `period --until ended_at` and `before`, and `--time-only` leaves the ID out.
-**Summaries of the time before.** Each row gets a figure over the rows of the other table that were known by then: number of rows, average, total, lowest, highest, median, spread, how many different, most common, and `last`, the most recent value. A row with a date and nothing before it gets the number 0 and a blank average. A row without a date gets blanks, because nobody can say what was known then. The page says how many rows of the other table count for no row at all.
+**Summaries of the time before.** Each row gets a figure over the rows of the other table that came before it, not at the same moment: number of rows, average, total, lowest, highest, median, spread, how many different, most common, and `last`, the most recent value. A row with a date and nothing before it gets the number 0 and a blank average. A row without a date gets blanks, because nobody can say what was known then. The page says how many rows of the other table count for no row at all.
 
 ```
 p.combine("patients", "visits", repeats="summary", known_by="admitted", dated="visited", back="90 days",
