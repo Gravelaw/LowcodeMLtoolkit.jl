@@ -55,6 +55,7 @@ SPACES: dict[str, dict[str, Any]] = {
         "alpha": (1e-6, 0.1, "log"),
         "learning_rate": (0.0001, 0.01, "log"),
     },
+    "cox": {"alpha": (0.01, 10_000.0, "log")},
     # The ranges for its blocks follow from the drawing, see `networks.ranges`.
     "custom_network": {"learning_rate": (0.0001, 0.01, "log"), "weight_decay": (1e-6, 0.3, "log")},
     "lightgbm": {
@@ -68,6 +69,7 @@ SPACES: dict[str, dict[str, Any]] = {
 AUTO = {
     "regression": ["ridge", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "classification": ["logistic", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
+    "survival": ["cox", "lightgbm", "xgboost"],
     "forecasting": ["last_value", "ets", "ridge", "lightgbm", "xgboost"],
 }
 AUTO_ROWS = {

@@ -60,7 +60,14 @@ from .project import (
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = data.TEXT_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
-NO_DATA = {"node_modules", "__pycache__", "site-packages", "venv", "$recycle.bin", "system volume information"}
+NO_DATA = {
+    "node_modules",
+    "__pycache__",
+    "site-packages",
+    "venv",
+    "$recycle.bin",
+    "system volume information",
+}
 MAX_UPLOAD = 4 << 30
 CONTENT_POLICY = "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 STATUS = {

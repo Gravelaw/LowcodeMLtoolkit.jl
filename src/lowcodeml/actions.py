@@ -32,6 +32,7 @@ from . import (
     space,
     sql,
     stats,
+    survival,
     training,
     watch,
 )
@@ -251,6 +252,7 @@ IMMEDIATE: dict[str, Callable] = {
     "try_query": queries.try_query,
     "suggest_link": queries.suggest_link,
     "column_values": queries.column_values,
+    "event_values": lambda store, table, column: {"values": data.event_choices(store, table, column)},
     "queries": queries.queries,
     "keep_query": queries.keep_query,
     "drop_query": queries.drop_query,
@@ -269,6 +271,8 @@ IMMEDIATE: dict[str, Callable] = {
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
+    "survival_curves": survival.survival_curves,
+    "survival_factors": survival.survival_factors,
     "test_log": stats.test_log,
     "missing_columns": missing_columns,
     "metrics": scores.list_metrics,
@@ -314,6 +318,8 @@ _STATISTICS = {
     "relate_categories",
     "relate_numbers",
     "regression",
+    "survival_curves",
+    "survival_factors",
     "test_log",
     "time_pattern",
 }

@@ -53,6 +53,7 @@ The rules for the screens, and where they come from, are in [docs/design.md](doc
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
+| `survival.py` | time until something happens without a model: curves, tests, hazard ratios. The models are in `portable.py` |
 | `report.py` | what a kept result was made from, and whether its table has changed since |
 | `training.py` | splits, training, comparison, final evaluation |
 | `scores.py` | which scores exist, the user's own scores, and whether `metrics.py` may run |
@@ -70,6 +71,7 @@ The rules for the screens, and where they come from, are in [docs/design.md](doc
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
+| `ui/pages-survival.js` | time until something happens, on Explore and on Model |
 | `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
 | `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |
 | `ui/network-canvas.js` | the canvas for networks: boxes, arrows, moving, zoom, keys, and its picture |

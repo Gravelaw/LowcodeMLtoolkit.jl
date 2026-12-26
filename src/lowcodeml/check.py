@@ -41,7 +41,7 @@ def draft_contract(store: Store, table: str) -> str:
             for c, t in types.items()
         },
     }
-    for column in (c for c, r in roles.items() if r == "target" and c in types):
+    for column in (c for c, r in roles.items() if r in ("target", "event") and c in types):
         contract["columns"][column]["optional"] = True  # rows waiting to be scored have no target yet
     if not key:
         del contract["table"]["key"]

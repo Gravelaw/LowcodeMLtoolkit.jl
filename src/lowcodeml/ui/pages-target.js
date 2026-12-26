@@ -1,13 +1,14 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
 import { busy, button, dialog, field, h, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
+import { likelyEvent } from "./pages-survival.js";
 import { splitForm } from "./pages-model.js";
 import { factsOf, QUICK } from "./pages-data.js";
 import { cleanFirst, foundWords, lookThrough } from "./pages-clean.js";
 
-const PURPOSE = { classification: "an outcome or a category", regression: "a number", forecasting: "the next days, weeks or months" };
+const PURPOSE = { classification: "an outcome or a category", regression: "a number", forecasting: "the next days, weeks or months", survival: "how long until something happens" };
 /** Uses that are not inputs, because the column has another job. */
-const OTHER_JOBS = { id: "tells rows apart", group: "keeps rows together", time: "gives the order in time" };
+const OTHER_JOBS = { event: "says if it happened", id: "tells rows apart", group: "keeps rows together", time: "gives the order in time" };
 /** Findings that make a column a bad input, worst first: [what is wrong, what to think about]. */
 const DOUBTS = {
   answer: ["may give away the answer", ""],
@@ -42,7 +43,7 @@ const knownFor = (app, name, goal) => (app.view.known_before[name]?.target === g
 
 /** `at`: "target", "inputs" or "rows", the step to begin with. */
 export function targetDialog(app, name, at = "target") {
-  const ahead = app.view.task === "forecasting", box = h("div", { class: "form" });
+  const ahead = app.view.task === "forecasting", survival = app.view.task === "survival", box = h("div", { class: "form" });
   const leaving = h("div", { class: "row leaving" });
   const { box: frame, close } = dialog(`Choose what to predict from ${name}`, box, []);
   /** Say once what is not saved, for the button, for Escape and for a step back. Nothing is asked when nothing is lost. */
@@ -108,14 +109,17 @@ export function targetDialog(app, name, at = "target") {
   async function target(body, here) {
     const info = table(), before = targetOf(info), columns = [...Object.keys(info.types), ...info.derived];
     const guess = h("div", { class: "form" }), picked = h("b"), { node: stage, say } = progress();
+    const happened = Object.keys(info.roles).find((c) => info.roles[c] === "event"), event = select([["", "Choose a column"], ...columns], happened ?? "", () => show());
     let facts = new Map();
     const store = async () => {
       const [chosen] = picker.chosen, unfit = facts.get(chosen)?.unfit_target;
       if (unfit) throw new Error(`${chosen} cannot be predicted here. ${unfit}`);
-      if (chosen && chosen !== before) await roles({ [chosen]: "target" });
+      if (survival && chosen && !event.value) throw new Error("Choose the column that says if it happened.");
+      if (survival && chosen === event.value) throw new Error("Choose two different columns: one for the time and one for whether it happened.");
+      await roles({ ...(chosen && chosen !== before ? { [chosen]: "target" } : {}), ...(survival && event.value !== (happened ?? "") ? { [event.value]: "event" } : {}) });
     };
     keep = store;
-    pending = () => (picker.chosen[0] && picker.chosen[0] !== before ? `${picker.chosen[0]} as the column to predict is` : "");
+    pending = () => (picker.chosen[0] && picker.chosen[0] !== before ? `${picker.chosen[0]} as the column to predict is` : survival && event.value !== (happened ?? "") ? "Your choice of the event is" : "");
     const { next, node } = onward("Next", async () => {
       await store();
       go("inputs");
@@ -127,12 +131,12 @@ export function targetDialog(app, name, at = "target") {
     };
     const show = () => {
       const [chosen] = picker.chosen;
-      picked.textContent = chosen ? `Predict ${chosen}` : "Nothing chosen yet";
-      next.disabled = !chosen;
+      picked.textContent = !chosen ? "Nothing chosen yet" : survival ? `Predict how long until ${event.value || "…"}, from ${chosen}` : `Predict ${chosen}`;
+      next.disabled = !chosen || (survival && !event.value);
     };
-    const picker = picking("Column to predict", columns, before ? [before] : [], about, show, { one: true });
-    body.replaceChildren(h("p", null, ahead ? "Which number do you want to know in advance?" : "Which column holds the answer you want to know in advance, for rows where you do not have it yet?"),
-      stage, guess, picker.node,
+    const picker = picking(survival ? "Column with the time" : "Column to predict", columns, before ? [before] : [], about, show, { one: true });
+    body.replaceChildren(h("p", null, survival ? "Which column says how long each row was watched, until it happened or until nobody looked any more? And which one says if it had happened?" : ahead ? "Which number do you want to know in advance?" : "Which column holds the answer you want to know in advance, for rows where you do not have it yet?"),
+      stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", picker.node,
       h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), outdates());
     show();
     const seen = await factsOf(app, name, say);
@@ -140,6 +144,10 @@ export function targetDialog(app, name, at = "target") {
     if (!seen || !here()) return;
     facts = new Map(seen.columns.map((f) => [f.name, f]));
     picker.set(picker.chosen); // the same choice, now with what was found beside each name
+    if (survival && !event.value) {
+      event.value = likelyEvent(columns.filter((c) => c !== picker.chosen[0]), (c) => facts.get(c)?.unique >= 2 && facts.get(c).unique <= 5) ?? "";
+      show();
+    }
     const likely = seen.likely_targets.filter((l) => l.column !== before);
     if (!before && likely.length) guess.replaceChildren(h("ul", { class: "found" }, likely.map((l) => h("li", null, h("div", null, h("b", null, `Perhaps ${l.column}?`), h("small", null, `${l.why} Only a guess: ${about(l.column)}.`)), h("div", { class: "tools" }, button("Choose it", () => picker.set([l.column]), "", { "aria-label": `Predict ${l.column}` }))))));
   }
@@ -202,7 +210,7 @@ export function targetDialog(app, name, at = "target") {
         ...(codes.length ? [line(`${plural(codes.length, "column")} may hold codes: ${brief(codes)}`, "Whole numbers with few different values. A model reads them as amounts, so 3 is more than 2. That is wrong when 1, 2 and 3 stand for names.", button("Choose which are codes…", () => labels(body, codes, facts, async () => roles(change()))))] : []));
       found.hidden = !found.children.length;
     }
-    body.replaceChildren(h("p", null, "A model learns ", h("b", null, goal), " from the columns you tick. Keep those you will also have for new rows."), found, picker.node,
+    body.replaceChildren(h("p", null, "A model learns ", h("b", null, survival ? `how long until ${jobs.find((c) => info.roles[c] === "event") ?? "it happens"}` : goal), " from the columns you tick. Keep those you will also have for new rows."), found, picker.node,
       ...(jobs.length ? [h("small", null, `Not in the list: ${jobs.map((c) => `${c} (${OTHER_JOBS[info.roles[c]]})`).join(", ")}.`)] : []), node(count), outdates());
     show();
     tell(count.textContent); // it took a moment

@@ -206,6 +206,36 @@ export const lines = (title, series, labels, at) => plot(title, (view) => {
   };
 });
 
+/**
+ * Shares that fall in steps, such as the share of rows for which something has not happened yet. The vertical axis is
+ * always 0 to 1. series: [{name, tone, points: [{x, y, low, high}], until, said: [{x, y}]}]: each point is a step,
+ * `until` where the line ends, `smooth` for one that is only known at these places, `said` a dashed line of what was expected. `at` = {x, text} marks one place. With
+ * `named`, the name stands at the end of each line, for more lines than there are colours.
+ */
+export const steps = (title, series, labels, { at, named = false } = {}) => plot(title, (view) => {
+  const shown = series.filter((one) => seen(view, one.tone)), end = Math.max(...series.map((one) => one.until));
+  const { x, y, box, height, parts, most, within, t } = frame(view, [0, end], [0, 1], 340, labels), size = view.size ?? 1, back = at && x(at.x) > (box[0] + box[2]) / 2;
+  const stairs = (points, until, key) => points.map((p, i) => (i ? `H${x(p.x)}V${y(p[key])}` : `M${x(p.x)},${y(p[key])}`)).join("") + `H${x(until)}`;
+  const straight = (points) => points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join("");
+  const targets = shown.flatMap((one, row) => {
+    const inView = one.points.filter((p) => within(x(p.x), y(p.y))), every = Math.max(1, Math.ceil(inView.length / 60));
+    return inView.filter((_, i) => i % every === 0 || i === inView.length - 1).map((p, col) => ({ x: x(p.x), y: y(p.y), tone: one.tone, row, col, tip: `${one.name}\nat ${num(p.x)}: ${pct(p.y)}${p.low == null || p.x === 0 ? "" : ` (${pct(p.low, 0)} to ${pct(p.high, 0)})`}` }));
+  });
+  const lane = []; // names at the end of the lines, each at least one line below the one above
+  const ends = !named ? [] : shown.map((one) => ({ one, y: y(one.points.at(-1).y) })).sort((a, b) => a.y - b.y).map(({ one, y: wanted }) => {
+    lane.push(Math.max(wanted - 5, (lane.at(-1) ?? -Infinity) + 13 * t));
+    return s("text", { class: "value halo", x: Math.min(x(one.until), box[2]) - 2, y: lane.at(-1), "text-anchor": "end" }, clip(one.name, 24));
+  });
+  return {
+    height, box, axes: { x, y }, targets, can: { size: true, tall: true },
+    marks: [parts, at && at.x >= x.low && at.x <= x.high && [s("path", { class: "ref", d: `M${x(at.x)},${box[1]}V${box[3]}` }), s("text", { x: x(at.x) + (back ? -6 : 6), y: box[1] + 10 * t, "text-anchor": back ? "end" : "start" }, at.text)],
+      inside(box, shown.map((one) => one.points[1]?.low != null && s("path", { d: `${stairs(one.points, one.until, "high")}V${y(one.points.at(-1).low)}${one.points.toReversed().map((p, i, all) => (i ? `V${y(p.low)}H${x(p.x)}` : `H${x(p.x)}`)).join("")}z`, style: color(one.tone), "fill-opacity": 0.14 }))),
+      inside([box[0], box[1] - 2, box[2], box[3] + 2], shown.map((one) => [
+        s("path", { d: one.smooth ? straight(one.points) : stairs(one.points, one.until, "y"), fill: "none", style: { stroke: ink(one.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round" }),
+        one.said && s("path", { d: straight(one.said), fill: "none", style: { stroke: ink(one.tone) }, "stroke-width": 1.6 * size, "stroke-dasharray": "5 4" })])), ends, most],
+  };
+});
+
 /** The ends of a bar in words. Bars of whole numbers reach from -0.5 to 1.5, which holds 0 and 1. */
 export function binEnds(edges) {
   const whole = edges.every((v) => Math.abs(v % 1) === 0.5);
