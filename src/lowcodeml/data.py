@@ -10,6 +10,7 @@ import hashlib
 import io
 import itertools
 import json
+import math
 import os
 import re
 import sqlite3
@@ -19,6 +20,7 @@ import zipfile
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -1127,6 +1129,13 @@ def _copy_excel(
         c for c in frame.columns if frame[c].str.contains(r"^1899-12-3[01] ").all() and frame[c].count()
     ]
     frame = frame.with_columns(pl.col(clocks).str.slice(11)) if clocks else frame
+    # Excel has no day without a time: a column of days comes as midnight each time.
+    days = [
+        c
+        for c in frame.columns
+        if frame[c].count() and frame[c].str.contains(r"^\d{4}-\d\d-\d\d 00:00:00$").all()
+    ]
+    frame = frame.with_columns(pl.col(days).str.slice(0, 10)) if days else frame
     frame.write_csv(work / "source.csv")
     meta = new_meta(original.name, sha, size, dialect, notes)
     first = _first_rows(cells.head(50).rows(), likely, max(options["header_row"], 1))
@@ -2170,15 +2179,127 @@ def _restore(entry: dict, columns: list[str]) -> None:
         entry["prep"]["columns"] = left
 
 
+EXCEL_ROWS, EXCEL_COLUMNS, EXCEL_TEXT = 1_048_576, 16_384, 32_767  # what one sheet and one cell can hold
+EXCEL_DIGITS = 999_999_999_999_999  # Excel keeps 15 digits of a number and makes the others 0
+
+
+def _excel_text(lf: pl.LazyFrame, schema: pl.Schema) -> dict[str, str]:
+    """Columns that a sheet can only hold as text, and why."""
+    whole = [c for c, t in schema.items() if t.is_integer()]
+    dates = [c for c, t in schema.items() if t == pl.Date or isinstance(t, pl.Datetime)]
+    checks = [pl.col(c).cast(pl.Int128).abs().max().gt(EXCEL_DIGITS).alias(c) for c in whole]
+    checks += [pl.col(c).dt.year().min().lt(1900).alias(c) for c in dates]
+    if not checks:
+        return {}
+    long = lf.select(checks).collect().row(0, named=True)
+    why = {
+        **dict.fromkeys(whole, "numbers of more than 15 digits"),
+        **dict.fromkeys(dates, "dates before 1900"),
+    }
+    return {c: why[c] for c, found in long.items() if found}
+
+
+def write_excel(
+    lf: pl.LazyFrame, path: Path, about: list[tuple[str, Any]], sheet: str = "Table"
+) -> list[str]:
+    """Write rows to an Excel file, cell by cell as they are: text stays text, also 007 and =1+1. The last sheet says
+    where they come from: pairs of a name and what it says. Returns notes about columns that had to become text."""
+    import xlsxwriter
+
+    schema = lf.collect_schema()
+    rows = lf.select(pl.len()).collect().item()
+    if rows >= EXCEL_ROWS or len(schema) > EXCEL_COLUMNS:
+        raise PipelineError(
+            f"A sheet of Excel holds {EXCEL_ROWS - 1:,} rows below the names and {EXCEL_COLUMNS:,} columns. This has "
+            f"{rows:,} rows and {len(schema):,} columns. Save it as CSV or Parquet.",
+            "too_large",
+        )
+    texts = [c for c, t in schema.items() if t in (pl.String, pl.Categorical, pl.Enum)]
+    if texts and rows:
+        longest = lf.select(pl.col(texts).cast(pl.String).str.len_chars().max()).collect().row(0, named=True)
+        if over := [c for c, n in longest.items() if n and n > EXCEL_TEXT]:
+            raise PipelineError(
+                f"A cell of Excel holds {EXCEL_TEXT:,} letters, and {over[0]} has a longer text. Save it as CSV or "
+                "Parquet.",
+                "too_large",
+            )
+    as_text = _excel_text(lf, schema)
+    notes = [f"{c} is written as text: Excel cannot hold {why}." for c, why in as_text.items()]
+    name = re.sub(r"[\[\]:*?/\\]", " ", sheet).strip(" '")[:31] or "Table"
+    name = (
+        f"{name[:29]} 1" if name.lower() in ("about", "history") else name
+    )  # one is ours, the other Excel's own
+    with xlsxwriter.Workbook(path, {"constant_memory": True}) as book:
+        head = book.add_format({"bold": True})
+        looks = {"date": "yyyy-mm-dd", "time": "yyyy-mm-dd hh:mm:ss", "clock": "hh:mm:ss"}
+        looks = {k: book.add_format({"num_format": v}) for k, v in looks.items()}
+        page = book.add_worksheet(name)
+        page.freeze_panes(1, 0)
+        writers = []
+        for at, (column, kind) in enumerate(schema.items()):
+            page.write_string(0, at, column, head)
+            look = "date" if kind == pl.Date else "clock" if kind == pl.Time else "time"
+            if column in as_text or not (kind.is_numeric() or kind.is_temporal() or kind == pl.Boolean):
+                writers.append((page.write_string, ()))
+            elif kind == pl.Boolean:
+                writers.append((page.write_boolean, ()))
+            elif kind.is_numeric():
+                writers.append((page.write_number, ()))
+            else:
+                writers.append((page.write_datetime, (looks[look],)))
+            page.set_column(at, at, 20 if kind.is_temporal() else min(max(len(column) + 2, 10), 40))
+        plain = [
+            pl.col(c).cast(pl.Float64).pipe(lambda x: x.replace([math.inf, -math.inf, math.nan], None))
+            if t.is_float() or t.is_decimal()
+            else pl.col(c).dt.replace_time_zone(None)
+            if isinstance(t, pl.Datetime) and t.time_zone and c not in as_text
+            else pl.col(c).cast(pl.String)
+            if c in as_text or not (t.is_numeric() or t.is_temporal() or t == pl.Boolean) or t == pl.Duration
+            else pl.col(c)
+            for c, t in schema.items()
+        ]
+        line = 0
+        for part in lf.select(plain).collect(engine="streaming").iter_slices(20_000):
+            for row in part.iter_rows():
+                line += 1
+                for at, value in enumerate(row):
+                    if value is not None:
+                        write, more = writers[at]
+                        write(line, at, value, *more)
+        page = book.add_worksheet("About")
+        page.set_column(0, 0, 22)
+        page.set_column(1, 1, 90)
+        for at, (what, says) in enumerate([*about, *(("Note", n) for n in notes)]):
+            page.write_string(at, 0, what, head)
+            page.write_string(at, 1, str(says)[:EXCEL_TEXT])
+    return notes
+
+
+def _about_table(store: Store, table: str, rows: int) -> list[tuple[str, Any]]:
+    from .report import step_said
+
+    entry, source = store.table_entry(table), table_meta(store, table)["source"]
+    steps = [(f"Fix {n}", step_said(s)) for n, s in enumerate(entry["steps"], 1)]
+    return [
+        ("Table", table),
+        ("Project", store.path.name),
+        ("Rows", f"{rows:,}, with every row, also those set aside for the test"),
+        ("Made from", source["name"]),
+        ("Written", now()),
+        *(steps or [("Fixes", "none, as imported")]),
+        ("Written by", "Ithax-ML"),
+    ]
+
+
 def save_file(store: Store, table: str, name: str, progress: Progress = silent) -> dict:
-    """Write a table as it is now, with every row, to a CSV or Parquet file in the exports folder."""
+    """Write a table as it is now, with every row, to a CSV, Excel or Parquet file in the exports folder."""
     store.table_entry(table)
     kind = Path(name).suffix.lower()
     if Path(name.replace("\\", "/")).name != name or name.startswith("."):
         raise PipelineError("The file needs a plain name, without a folder.", "usage")
     check_name(Path(name).stem, "file name")
-    if kind not in (".csv", ".parquet"):
-        raise PipelineError("The name must end in .csv or .parquet.", "usage")
+    if kind not in (".csv", ".xlsx", ".parquet"):
+        raise PipelineError("The name must end in .csv, .xlsx or .parquet.", "usage")
     out = store.path / "exports" / name
     if out.exists():
         raise PipelineError(f"There is already a file {out}. Choose another name.", "exists")
@@ -2188,17 +2309,48 @@ def save_file(store: Store, table: str, name: str, progress: Progress = silent) 
         folder.mkdir(exist_ok=True)
     temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{kind}"
     progress("Writing the file")
+    rows, notes = lf.select(pl.len()).collect().item(), []
     try:
         if kind == ".csv":
             lf.sink_csv(temporary, include_bom=True)  # without the mark, Excel misreads letters such as ø
+        elif kind == ".xlsx":
+            notes = write_excel(lf, temporary, _about_table(store, table, rows), table)
         else:
             lf.sink_parquet(temporary)
         replace(temporary, out)
     finally:
         temporary.unlink(missing_ok=True)
-    rows = lf.select(pl.len()).collect().item()
     store.audit("table written to a file", table=table, file=name, rows=rows)
-    return {"file": name, "path": str(out), "rows": rows, "bytes": out.stat().st_size}
+    done = {"file": name, "path": str(out), "rows": rows, "bytes": out.stat().st_size}
+    return {**done, **({"notes": notes} if notes else {})}
+
+
+def numbers_excel(title: str, columns: list[dict], rows: list[dict], about: list[list[str]]) -> bytes:
+    """The numbers behind a chart, a test or a list, as an Excel file. `columns`: [{key, label}]."""
+    names: list[str] = []
+    for one in columns:  # two columns of a chart may carry the same words
+        label, number = str(one.get("label") or one["key"]), 2
+        while label in names:
+            label, number = f"{one.get('label') or one['key']} {number}", number + 1
+        names.append(label)
+    cells = []
+    for name, one in zip(names, columns, strict=True):
+        values = [row.get(one["key"]) for row in rows]
+        kinds = {type(v) for v in values if v is not None}
+        if not kinds <= {int, float} and kinds != {bool}:  # a column of numbers and words is text
+            values = [
+                None if v is None else "yes" if v is True else "no" if v is False else str(v) for v in values
+            ]
+            cells.append(pl.Series(name, values, dtype=pl.String))
+        else:
+            cells.append(pl.Series(name, values, strict=False))
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "numbers.xlsx"
+        said = [(str(a), str(b)) for a, b in about]
+        write_excel(
+            pl.DataFrame(cells).lazy(), path, [("Title", title), *said, ("Written", now())], "Numbers"
+        )
+        return path.read_bytes()
 
 
 def fills_ahead(steps: list[dict], task: str, *, now: bool = False) -> list[dict]:

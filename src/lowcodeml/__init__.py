@@ -199,7 +199,7 @@ class Project:
         return save_copy(self.store, table, name, restore)
 
     def save_file(self, table: str, name: str) -> dict:
-        """Write a table as it is now to a .csv or .parquet file in the exports folder of the project."""
+        """Write a table as it is now to a .xlsx, .csv or .parquet file in the exports folder of the project."""
         from .data import save_file
 
         return save_file(self.store, table, name)
@@ -574,6 +574,19 @@ class Project:
         from .features import preview
 
         return preview(self.store, model, prep, **options)
+
+    def prepared(self, run: dict | str | int, member: str | None = None) -> pl.DataFrame:
+        """The rows as the model got them, after the preparation: row number, fold, target and all columns. Never test
+        rows. `member` names one model of a stack. Own folds from this table give scores that are too good."""
+        from .prepared import prepared_table
+
+        return prepared_table(self.store, _run_id(run), member)[0]
+
+    def save_prepared(self, run: dict | str | int, out: str | Path, member: str | None = None) -> dict:
+        """The same as a .csv or .parquet file."""
+        from .prepared import save_prepared
+
+        return save_prepared(self.store, _run_id(run), out, member)
 
     def suggest_prep(self) -> list[dict]:
         """What the usual preparation would miss: cells with several answers, and the parts of dates. Each one says

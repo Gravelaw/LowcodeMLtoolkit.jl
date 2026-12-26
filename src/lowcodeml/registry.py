@@ -22,7 +22,7 @@ from .notes import in_words
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
-from .summary import LEVELS, cautions, verdict
+from .summary import LEVELS, cautions, relies, verdict
 from .target import words as target_words
 from .training import (
     GROUP_NAMES,
@@ -574,7 +574,9 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     metric, run = manifest["metric"], get_run(store, manifest["run"])
     if "suspects" in run:  # forecasts and runs from before the search for them have none
         doubt = suspect_words(store, run)
-        check("does not know the answer beforehand", not doubt, doubt or "No input is in doubt.")
+        asked = relies(store, run)
+        fine = f"Not answered: {', '.join(asked)}." if asked else "No input is in doubt."
+        check("does not know the answer beforehand", not doubt, doubt or fine)
     if manifest["task"] != "forecasting":
         apart = related.still_open(store, get_split(store, manifest["lineage"]["split"]))
         unknown = "Not known: the test rows were set aside before this was looked at."

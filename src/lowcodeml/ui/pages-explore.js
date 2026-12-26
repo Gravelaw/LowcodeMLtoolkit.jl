@@ -4,7 +4,7 @@ import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
 import { trendForm } from "./pages-forecast.js";
-import { csv } from "./chart-file.js";
+import { csv, excel } from "./chart-file.js";
 import { bars, boxPlot, chart, intervals, legendOf, picture, scatterPlot, timeline } from "./charts.js";
 import { sentence, whereField } from "./pages-charts.js";
 import { makerForm } from "./pages-maker.js";
@@ -143,7 +143,7 @@ function glanceForm({ app, name, columns, holder, log }) {
     const keep = () => app.keep({ from: r, table: name, title: r.question, text: r.sentence, scope: r.scope.note, method: r.method, notes: look.map((c) => c.detail), code: r.code, columns: r.columns, rows: r.rows });
     aged(holder);
     holder.replaceChildren(
-      section(r.question, [button("Copy", () => copyTable(r.columns, r.rows), "text"), button("Download", () => save(new Blob([csv(r)], { type: "text/csv" }), `${name} by group.csv`), "text", { title: "The table as a CSV file" }), button("Add to report", keep)], h("p", { class: "lead" }, r.sentence),
+      section(r.question, [button("Copy", () => copyTable(r.columns, r.rows), "text"), button("Download", () => save(new Blob([csv(r)], { type: "text/csv" }), `${name} by group.csv`), "text", { title: "The table as a CSV file" }), button("Excel", () => excel(r.question, r, `${name} by group`, [["Table", name], ["Rows", r.scope.note], ["Method", r.method]]).catch((error) => toast(error.message, true)), "text", { title: "The table as an Excel file" }), button("Add to report", keep)], h("p", { class: "lead" }, r.sentence),
         look.length > 0 && notice("warn", "Check before you rely on it:", list(look.map((c) => `${sentence(c.check)}: ${c.detail}`))),
         table(data, r.rows, { label: r.question }), h("p", null, h("small", null, r.method))),
       fold("Rows and code", h("p", null, `${r.scope.note}.`), list(r.checks.filter((c) => c.ok).map((c) => c.detail)), h("pre", null, r.code), h("p", null, button("Copy code", () => copyText(r.code), "text"))));

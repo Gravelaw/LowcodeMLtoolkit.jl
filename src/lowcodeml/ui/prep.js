@@ -1,5 +1,5 @@
 // Preparation on the Model page: the settings, and pictures of what they did to each column.
-import { button, checkbox, checks, field, fold, h, input, notice, num, pct, plural, select, table, tick } from "./core.js";
+import { blob, button, checkbox, checks, field, fold, h, input, list, notice, num, pct, plural, problem, save, select, table, tick, toast, url } from "./core.js";
 import { bars, chart, heatmap, histogram } from "./charts.js";
 import { newerNote, savedDialog, stampOf, stampWords } from "./saved.js";
 
@@ -168,7 +168,32 @@ export function prepTries(standard, tried = {}, saved = null) {
 }
 
 /** Pictures of a fitted preparation, one at a time. `keep(title, text)` adds the shown one to the report. */
-export function prepResult(prep, target, keep) {
+/** The first rows as the model got them, with a file of all of them. `from`: {app, run, member}. */
+function received({ app, run, member }) {
+  const place = h("div", { class: "form" }, h("p", { role: "status" }, "Preparing the rows again…")), what = "The table the model gets";
+  const write = (kind) => async () => {
+    const file = `prepared-${run.id}${member ? `-${member}` : ""}-${Date.now().toString(36)}.${kind}`, made = await app.run("save_prepared", { run_id: run.id, name: file, member }, `Write ${file}`, { always: true });
+    if (!made) return;
+    save(await blob(`${app.home()}/exports/${url(made.file)}`), made.file);
+    toast(`Saved ${plural(made.rows, "row")} to your downloads, and as ${made.file} in the exports folder.`);
+  };
+  app.run("prepared", { run_id: run.id, member }, what, { always: true }).then((seen) => {
+    if (!seen) return place.replaceChildren(h("p", null, h("small", null, "Stopped.")));
+    const number = new Set([...seen.front.slice(0, 2), ...seen.columns.map((c) => c.name)]);
+    place.replaceChildren(...[
+      h("p", null, `${plural(seen.rows, "learning row")} and ${plural(seen.columns.length, "column")}. No test rows.`),
+      notice("warn", seen.notes[0]), seen.notes.length > 1 && list(seen.notes.slice(1)),
+      h("div", { class: "row" }, button("Save as CSV", write("csv")), button("Save as Parquet", write("parquet"))),
+      h("h4", null, `The first ${plural(seen.first.length, "row")}`),
+      table(seen.shown.map((key) => ({ key, label: key, num: number.has(key) })), seen.first, { label: what }),
+      seen.columns.length + seen.front.length > seen.shown.length && h("p", null, h("small", null, `${plural(seen.columns.length + seen.front.length - seen.shown.length, "more column")} in the file.`)),
+      fold("What each column is", table([{ key: "name", label: "Column", head: true }, { key: "input", label: "Made from", wrap: true }, { key: "did", label: "What was done", wrap: true }], seen.columns, { label: "What each column is" }))].filter(Boolean));
+  }).catch((error) => place.replaceChildren(problem(error)));
+  return place;
+}
+
+/** `from` names the run behind it: then the prepared rows themselves can be seen too. */
+export function prepResult(prep, target, keep, from) {
   const place = h("div", { class: "form", "aria-live": "polite" }), views = [];
   const typical = prep.outcome != null ? `share of "${prep.outcome}"` : `average ${target}`, value = (v) => (prep.outcome != null ? pct(v) : num(v));
   const steady = prep.columns.some((c) => c.folds), scored = prep.columns.some((c) => c.gain != null);
@@ -243,6 +268,7 @@ export function prepResult(prep, target, keep) {
     return [h("h3", null, title), chart({ title, keep: keep(title, "Distance from the average row."), svg: histogram(title, u.histogram, "distance from the average row"), data: { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }], rows: u.histogram.counts.map((rows, i) => ({ from: u.histogram.edges[i], to: u.histogram.edges[i + 1], rows })) }, note: "The distance takes into account how the columns usually go together." }),
       known && h("h3", null, along), known && chart({ title: along, keep: keep(along, "Ten parts with the same number of rows."), svg: bars(along, u.tenths.map((t, i) => ({ label: part(t, i), value: t.average, tip: `score ${num(t.from)} to ${num(t.to)}\n${typical} ${value(t.average)}` })), { format: value }), data: { columns: [{ key: "part", label: "Rows" }, { key: "from", num: true }, { key: "to", num: true }, { key: "average", label: typical, num: true }], rows: u.tenths.map((t, i) => ({ part: part(t, i), ...t })) }, note: "If the bars are about the same, the score tells the model little on its own." })];
   }]);
+  if (from) views.push(["The table the model gets", () => received(from)]);
   const show = (at) => place.replaceChildren(...[views[Number(at)][1]()].flat().filter(Boolean));
   show(0);
   return h("div", { class: "form" }, prep.notes?.length > 0 && notice("warn", prep.notes.join(" ")), views.length > 1 && field("Show", select(views.map(([label], i) => [String(i), label]), "0", show, { "aria-label": "Show" })), place);

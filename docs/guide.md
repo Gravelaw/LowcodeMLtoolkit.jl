@@ -77,7 +77,7 @@ On a touch screen, tap to read a value, tap it again to keep it, and use two fin
 
 **Adjust** opens the settings: the range and name of each axis, logarithmic axes, colours, names in the legend, the order and number of bars, the size of dots and text, a line at a value of your own, and a title for images. "Use these colours and text for all charts" keeps your look in this browser.
 
-**Download** saves an image (PNG), a drawing (SVG) or the numbers (CSV). **Copy** copies the picture, or the numbers while the table is shown.
+**Download** saves an image (PNG), a drawing (SVG) or the numbers (Excel or CSV). **Copy** copies the picture, or the numbers while the table is shown.
 
 A chart of a large table draws 2,000 of its points. Zoom in, and the workbench loads the rows of that area. Charts in the saved report also show their values and zoom.
 
@@ -376,10 +376,12 @@ p.steps(
 
 ```python
 p.save_copy("passengers", "passengers cleaned")  # restore=True also undoes the steps on the first table
-p.save_file("passengers", "cleaned.csv")  # into the exports folder; .parquet works too
+p.save_file("passengers", "cleaned.xlsx")  # into the exports folder; .csv and .parquet work too
 ```
 
-On the command line: `ithax-ml save passengers --as "passengers cleaned"` or `--file cleaned.csv`. To predict new files, train on the first table: its models repeat the steps on every new file, and models of a copy do not.
+On the command line: `ithax-ml save passengers --as "passengers cleaned"` or `--file cleaned.xlsx`. To predict new files, train on the first table: its models repeat the steps on every new file, and models of a copy do not.
+
+**Excel files.** They hold the values as they are: text stays text, also `007` and `=1+1`, dates are dates, and blanks stay blank. The last sheet, "About", says which file and fixes the table comes from. Excel holds 1,048,575 rows and 15 digits per number: a longer table is refused, and columns with longer numbers are written as text, with a note. The numbers behind a chart, a test between groups and the list of runs can be saved as Excel files too.
 
 **Blanks.** The part "Blanks" of the same page draws which rows are blank in which columns, and sorts the columns into mostly, partly and hardly blank. Columns that are blank in the same rows are one line, and so are numbered columns such as `visit_1` to `visit_40`. "What to do…" offers, per line, to leave the blanks, to choose how models fill them, to add one yes/no column that marks them, not to use the columns, to remove the rows, or as a last resort to type a value. It says how many rows would go before you choose.
 
@@ -598,9 +600,11 @@ Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the ot
 
 Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
 
+**The table the model gets.** On a run, open "How the columns were prepared" and choose "The table the model gets" under "Show". You see the first 100 learning rows as the model got them, and for each column which input it was made from and what was done. "Save as CSV" and "Save as Parquet" write all learning rows with their row number, fold and target, to the last digit. Test rows are never in it. The preparation was learned from all of these rows together, so own folds made from the file give scores that are too good. Also `ithax-ml prepared 3 --out table.csv`, or `p.prepared(run)` in Python.
+
 **Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, single values that always go with one outcome (every row that says "Withdrawn" is a non-responder), numbers that alone tell a yes from a no, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
-**Is it known before the outcome?** Only you can say. The workbench asks where you choose the inputs and again on a run, with "Yes, I know it before" and "No, leave it out", and does not suggest opening the test rows until you have answered. On the command line a run prints the question. Answer with `ithax-ml roles trial --known-before CLOSED_REASON` or `ithax-ml roles trial CLOSED_REASON=ignore`. The answer is remembered and written in the log. "Change" beside it, or `--not-known-before CLOSED_REASON`, takes it back, and so does leaving the column out.
+**Is it known before the outcome?** Only you can say. The workbench asks where you choose the inputs and again on a run, with "Yes, I know it before" and "No, leave it out", and does not suggest opening the test rows until you have answered. On the command line a run prints the question. Answer with `ithax-ml roles trial --known-before CLOSED_REASON` or `ithax-ml roles trial CLOSED_REASON=ignore`. The answer is remembered and written in the log. "Change" beside it, or `--not-known-before CLOSED_REASON`, takes it back, and so does leaving the column out. After training, the run names up to three inputs that its predictions rely on most and that you have not answered for, and asks about each once.
 
 **Left out unless you say so.** Columns that name the rows, such as `customer_id`, and columns that were summarised from the same rows as the target are no inputs by default. Tick them, or give them the role `feature`, to use them.
 

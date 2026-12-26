@@ -188,6 +188,7 @@ _RUN_PARTS = [
     "notes",
     "left_out",
     "suspects",
+    "relies",
 ]
 _RUN_CUT = ("result.map", "result.scores", "explanation.rows")
 _CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level")
@@ -998,7 +999,7 @@ def _projects_and_data(app: Server) -> None:
         known_before: Annotated[
             list[str] | None,
             Field(
-                description="Columns under 'suspects' of a run that the user says are known before the outcome. "
+                description="Columns under 'suspects' or 'relies' of a run that the user says are known before the outcome. "
                 "Ask the user. For one that is not, set the role ignore"
             ),
         ] = None,
@@ -1182,6 +1183,17 @@ def _projects_and_data(app: Server) -> None:
         """Give columns new names. Uses, types, rules and later steps follow, models keep the names they learned, and
         the next file may have the old names. Tell the user what `by_hand` lists: it still uses the old names."""
         return app.act(project, "rename", table=table, names=names, tidy=tidy, save=save)
+
+    @app.tool("Write a table to a file")
+    async def write_table(
+        project: Project,
+        table: Table,
+        file: Annotated[str, Field(description="Name that ends in .xlsx, .csv or .parquet")],
+        ctx: Context,
+    ) -> dict:
+        """Write a table with its fixes and all rows to the exports folder of the project. You get the place, not the
+        rows. An Excel file has a last sheet that says where the table comes from."""
+        return await app.job(ctx, project, "save_file", table=table, name=file)
 
     @app.tool("See what is saved for all projects", reads=True)
     def saved_things(
@@ -2426,6 +2438,26 @@ def _models(app: Server) -> None:
     def score_by_group(project: Project, run: RunId, column: str) -> dict:
         """Validation scores for each value of a column: where does the model do worse?"""
         return app.act(project, "slices", run_id=run, column=column)
+
+    @app.tool("See the table a model gets")
+    async def prepared_table(
+        project: Project,
+        run: Run,
+        ctx: Context,
+        member: Annotated[str | None, Field(description="For a stack: which of its models")] = None,
+        rows: Annotated[int, Field(description="First rows to see, up to 100. 0: only the columns")] = 0,
+        file: Annotated[
+            str | None, Field(description="Also write all learning rows to this .csv or .parquet in exports")
+        ] = None,
+    ) -> dict:
+        """What the preparation made of the inputs: each column with its input and what was done. Never test rows.
+        Give `rows` only when the user asks to see rows: they are then sent to you."""
+        out = await app.job(ctx, project, "prepared", run_id=run, member=member, rows=min(rows, 100))
+        if not rows:
+            out = {k: v for k, v in out.items() if k not in ("first", "shown")}
+        if file:
+            out["file"] = await app.job(ctx, project, "save_prepared", run_id=run, name=file, member=member)
+        return out
 
     @app.tool("Explain a model", reads=True)
     def explain_model(project: Project, run: Run, outcome: Outcome = None) -> dict:

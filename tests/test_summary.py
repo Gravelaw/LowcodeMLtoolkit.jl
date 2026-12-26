@@ -147,6 +147,9 @@ def test_what_is_wrong_comes_first(tmp_path):
 
 def test_twelve_notes_show_three(split):
     run = split.train("logistic")
+    data.set_known_before(
+        split.store, "people", run["relies"]
+    )  # that question is answered, so only notes are left
     path = split.store.path / "runs" / run["id"] / "run.json"
     stored = read_json(path)
     stored["notes"] = [f"'c{i}' was left out: it only names the rows." for i in range(9)]
@@ -202,3 +205,38 @@ def test_a_run_whose_rows_were_deleted_still_has_its_result(split):
         file.unlink()
     shutil.rmtree(split.store.path / "runs" / run["id"] / "nothing", ignore_errors=True)
     assert split.summary(run) == before
+
+
+def test_the_inputs_it_relies_on_are_asked_about_once(tmp_path):
+    """Likes come with the views. No limit on strength finds that, so the run asks (DP-10)."""
+    rng = np.random.default_rng(1)
+    fame = rng.normal(size=400)
+    frame = {
+        "views": np.exp(fame + rng.normal(0, 0.4, 400)).round(3),
+        "likes": (fame + rng.normal(0, 0.5, 400)).round(3),
+        "comments": (fame + rng.normal(0, 0.7, 400)).round(3),
+        "length": rng.normal(size=400).round(3),
+    }
+    pl.DataFrame(frame).write_csv(tmp_path / "videos.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "videos.csv")
+    p.roles("videos", views="target")
+    p.split("videos")
+    run = p.train("ridge")
+    assert run["relies"][:2] == ["likes", "comments"]
+    assert any("It relies most on likes" in c["text"] for c in p.summary(run)["cautions"])
+    p.final_evaluation(run)
+    p.register(run, "views")
+
+    def answer():
+        checks = {c["gate"]: c for c in registry.gates(p.store, "views", 1)}
+        return checks["does not know the answer beforehand"]
+
+    assert answer()["passed"] and answer()["detail"].startswith("Not answered: likes, comments")
+    data.set_known_before(p.store, "videos", [c for c in run["relies"] if c != "likes"])
+    assert summary.relies(p.store, training.get_run(p.store, run["id"])) == ["likes"]
+    p.roles("videos", likes="ignore")
+    p.split("videos")
+    again = p.train("ridge")
+    assert "comments" not in again.get("relies", []) and "likes" not in again.get("relies", [])
+    assert "relies" not in p.train("baseline")

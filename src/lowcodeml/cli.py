@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import json
 import os
+import shlex
 import signal
 import sys
 import tempfile
@@ -398,7 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("table")
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--as", dest="new_name", metavar="NAME", help="name of the new table")
-    group.add_argument("--file", metavar="NAME", help="a .csv or .parquet file in the exports folder")
+    group.add_argument("--file", metavar="NAME", help="a .xlsx, .csv or .parquet file in the exports folder")
     p.add_argument("--restore", action="store_true", help="with --as: undo the steps on the first table")
 
     p = command("clean", "Show what may need cleaning, with a ready step for each finding")
@@ -836,6 +837,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("evaluate", "Score a run on the test rows. This is recorded")
     p.add_argument("run")
     p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
+    p = command("prepared", "Show or save the table that a model gets, after the preparation")
+    p.add_argument("run")
+    p.add_argument("--out", help="write all learning rows to this .csv or .parquet file")
+    p.add_argument("--rows", type=int, default=10, help="rows to show (default 10)")
+    p.add_argument("--member", help="for a stack: which of its models, such as lightgbm")
     p = command("explain", "Show why a run gives its predictions, over many rows or for one")
     p.add_argument("run", help="run number, or a registered model such as churn@2")
     which = p.add_mutually_exclusive_group()
@@ -1426,6 +1432,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.survival_curves(*asked, group=args.by, at=args.at, **shared), 0
     if name == "importance":
         return project.importance(args.run), 0
+    if name == "prepared":
+        from . import prepared
+
+        if args.out:
+            return prepared.save_prepared(store, args.run, args.out, args.member), 0
+        return prepared.prepared(store, args.run, args.member, args.rows), 0
     if name == "explain" and args.out:
         return _write_shap(project, args), 0
     if name == "explain" and args.id is None and args.row is None:
@@ -2054,6 +2066,13 @@ def show(result: Any) -> str:
             f"question: is {s['column']} known before {result['spec']['target']}? {s['evidence']}"
             for s in result.get("suspects") or []
         ]
+        if asked := result.get("relies"):
+            goal = result["spec"]["target"]
+            notes.append(
+                f"question: it relies most on {', '.join(asked)}. Do you know {'it' if len(asked) == 1 else 'these'} "
+                f"before {goal}? Say so with: ithax-ml roles {result['table']} "
+                + " ".join(f"--known-before {shlex.quote(c)}" for c in asked)
+            )
         for other in result.get("compared", {}).get("beside", []):
             margin = (
                 f" ({other['interval'][0]:.4g} to {other['interval'][1]:.4g})" if "interval" in other else ""

@@ -25,7 +25,7 @@ from typing import Any
 import psutil
 import scipy.stats  # noqa: F401  (jobs load it when they need it, but here nobody should wait for it)
 from fastapi import Body, FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -403,6 +403,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "calmer": training.calmer(found["spec"], found.get("trees")),
             "verdict": summary.verdict(found),
             "cautions": summary.cautions(store, found),
+            "relies": summary.relies(store, found),
             "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
             if found["table"] in store.manifest()["tables"]
             else [],
@@ -480,6 +481,17 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.post("/api/projects/{project}/jobs/{job}/cancel")
     def cancel(project: str, job: str) -> dict:
         return runner.cancel(workspace.store(project), job)
+
+    @app.post("/api/numbers.xlsx")
+    def numbers(
+        title: str = Body(),
+        columns: list[dict] = Body(),
+        rows: list[dict] = Body(),
+        about: list[list[str]] = Body(default=[]),
+    ) -> Response:
+        """The numbers behind a chart, a test or a list, as an Excel file."""
+        made = data.numbers_excel(title, columns, rows, about)
+        return Response(made, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
     @app.get("/api/projects/{project}/exports/{name}")
     def download(project: str, name: str) -> FileResponse:

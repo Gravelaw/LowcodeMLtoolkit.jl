@@ -87,7 +87,7 @@ export function saveAsDialog(app, name) {
     while (taken(next)) next = `${start} ${n++}`;
     return next;
   };
-  const called = input(free(`${name} cleaned`.slice(0, 60), (n) => n in tables), { maxlength: 64, required: true }), kind = select([["csv", "CSV, opens in Excel"], ["parquet", "Parquet, for other data tools"]], "csv", null);
+  const called = input(free(`${name} cleaned`.slice(0, 60), (n) => n in tables), { maxlength: 64, required: true }), kind = select([["xlsx", "Excel"], ["csv", "CSV, for any program"], ["parquet", "Parquet, for other data tools"]], "xlsx", null);
   const back = checkbox(false), backLine = tick(`Also undo the ${plural(count, "change")} in ${name}, so that it is as imported again`, back), models = ["classification", "regression", "survival"].includes(task);
   const kindField = field("Kind of file", kind), note = h("div", { class: "form" });
   const show = (what) => {
@@ -111,8 +111,8 @@ export function saveAsDialog(app, name) {
     }
     const file = `${wanted}.${kind.value}`, made = await app.run("save_file", { table: name, name: file }, `Write ${file}`, { say, always: true });
     if (!made) return;
-    body.replaceChildren(h("p", { class: "lead" }, `Saved ${plural(made.rows, "row")} as ${made.file}`), facts([["On this computer", h("code", null, made.path)], ["Size", size(made.bytes)]]),
-      h("div", { class: "row" }, button("Download", async () => save(await blob(`${app.home()}/exports/${url(made.file)}`), made.file), "main"), button("Copy the path", () => copyText(made.path)), button("Close", () => close())));
+    body.replaceChildren(...[h("p", { class: "lead" }, `Saved ${plural(made.rows, "row")} as ${made.file}`), facts([["On this computer", h("code", null, made.path)], ["Size", size(made.bytes)]]), made.notes?.length > 0 && notice("warn", "Good to know:", list(made.notes)),
+      h("div", { class: "row" }, button("Download", async () => save(await blob(`${app.home()}/exports/${url(made.file)}`), made.file), "main"), button("Copy the path", () => copyText(made.path)), button("Close", () => close()))].filter(Boolean));
   }, choice.node, field("Name", called), kindField, backLine, note);
   const { close } = dialog(`Save ${name} as…`, body, [closer("Cancel")]);
   show("table");

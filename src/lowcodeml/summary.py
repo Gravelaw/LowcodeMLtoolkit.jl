@@ -156,6 +156,8 @@ def verdict(run: dict) -> dict:
 
 # ---- cautions
 
+ASKED = 3  # inputs of a run that are asked about at once
+
 
 def _weight(note: str) -> str:
     if any(words in note for words in _STOP):
@@ -182,9 +184,15 @@ def cautions(store: Store, run: dict) -> list[dict]:
             names = listed([s["column"] for s in out])
             text = f"It still learned from {names}, which you left out since. Do not trust its scores. Train again."
             found.append({"level": "stop", "about": "leak", "text": text})
-        if not suspects and (column := _leans(store, run)):
-            text = f"It leans mostly on {column}. Would you know {column} before {target}?"
-            found.append({"level": "care", "about": "leans", "text": text})
+        if columns := relies(store, run):
+            these = "it" if len(columns) == 1 else "these"
+            text = f"It relies most on {listed(columns)}. Do you know {these} before {target}?"
+            level = (
+                "care"
+                if _leans(run) and columns[0] == run["explanation"]["permutation"][0]["feature"]
+                else "know"
+            )
+            found.append({"level": level, "about": "relies", "text": text})
     for note in notes:
         about = "worse" if _ON_ITS_OWN.match(note) else None
         found.append({"level": _weight(note), "about": about, "text": note})
@@ -192,18 +200,25 @@ def cautions(store: Store, run: dict) -> list[dict]:
     return sorted(found, key=lambda c: order.index(c["level"]))
 
 
-def _leans(store: Store, run: dict) -> str | None:
-    """The one column that a run cannot do without, when nobody has vouched for it."""
+def relies(store: Store, run: dict) -> list[str]:
+    """The inputs a run relies on most, up to three, of which nobody has said yet whether they are known before the
+    outcome. No measure can tell: likes and comments explain views well, and only come with them."""
+    top = [p for p in (run.get("explanation") or {}).get("permutation") or [] if p["importance"] > 0][:ASKED]
+    tables = store.manifest()["tables"]
+    if run["model"] == "baseline" or run["task"] in ("forecasting", *PATTERN_TASKS):
+        return []
+    if not top or run["table"] not in tables or not beats_simple(run):
+        return []
+    done = {s["column"] for s in run.get("suspects") or []}  # these have a question of their own
+    done |= {c for c, role in tables[run["table"]]["roles"].items() if role == "ignore"}
+    done |= {*data.known_before(store, run["table"], run["spec"]["target"])}
+    return [p["feature"] for p in top if p["feature"] not in done]
+
+
+def _leans(run: dict) -> bool:
+    """Whether a run can hardly do without its first input."""
     top = run["explanation"]["permutation"]
-    if run["model"] == "baseline" or run["task"] == "forecasting" or len(top) < 2 or not beats_simple(run):
-        return None
-    first, second = top[0], top[1]
-    if first["importance"] <= 0 or first["importance"] < 5 * second["importance"]:
-        return None
-    if run["table"] not in store.manifest()["tables"]:
-        return first["feature"]
-    known = data.known_before(store, run["table"], run["spec"]["target"])
-    return None if first["feature"] in known else first["feature"]
+    return len(top) > 1 and top[0]["importance"] >= 5 * top[1]["importance"]
 
 
 def of_notes(notes: list[str]) -> list[dict]:

@@ -319,6 +319,10 @@ def walk(shop, run, folder, model, options):
     shop.explain_rows(run, **about)
     shop.shap_values(run, **about)
     shop.importance(run)
+    assert (
+        shop.prepared(run).height
+        == pl.read_parquet(shop.store.path / "splits" / run["split"] / "dev.parquet").height
+    )
     for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)
     if "columns" in options.get("prep", {}) and not options["prep"].get("text"):

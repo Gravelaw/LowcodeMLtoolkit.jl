@@ -2,7 +2,7 @@
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
 import { beneath, button, copyTable, field, fold, h, heightOf, highest, input, lowerEdge, num, s, save, select, table, tick, toast } from "./core.js";
 import { centre, idOf, ink, short } from "./chart-plot.js";
-import { copyPicture, csv, picture, png } from "./chart-file.js";
+import { copyPicture, csv, excel, picture, png } from "./chart-file.js";
 
 // The sets of colours. Their values are tokens (tokens.css), other ones in light and in dark: --safe-1, --print-rest …
 const PALETTES = { "": "Standard", safe: "Easy to tell apart when colour blind", print: "Greys, for printing" };
@@ -420,7 +420,8 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const image = () => picture(svg, legend);
   const menu = h("div", { class: "menu of-actions", popover: "auto" },
     button("Image (PNG)", () => png(image(), `${file}.png`)), button("Drawing (SVG)", () => { save(new Blob([image()], { type: "image/svg+xml" }), `${file}.svg`); toast("Drawing saved to your downloads."); }),
-    button("Numbers (CSV)", () => { save(new Blob([csv(data)], { type: "text/csv" }), `${file}.csv`); toast("Numbers saved to your downloads."); }));
+    button("Numbers (CSV)", () => { save(new Blob([csv(data)], { type: "text/csv" }), `${file}.csv`); toast("Numbers saved to your downloads."); }),
+    button("Numbers (Excel)", () => excel(title, data, file, [["Note", note]]).catch((error) => toast(error.message, true))));
   menu.addEventListener("click", () => menu.hidePopover());
   const saving = button("Download", () => {
     menu.togglePopover();

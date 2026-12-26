@@ -1,0 +1,118 @@
+"""Tables and results as Excel files: the same cells come back, and text never becomes a formula (CL-29)."""
+
+import asyncio
+import datetime as dt
+import zipfile
+
+import fastexcel
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import data
+from lowcodeml.cli import main
+from lowcodeml.portable import PipelineError
+
+FRAME = pl.DataFrame(
+    {
+        "code": ["007", "=1+1", "Tromsø", None],
+        "price": [1.25, -3.0, None, 0.1 + 0.2],
+        "count": [1, None, 3, 999_999_999_999_999],
+        "card": [1234567890123456789, 2, 3, None],
+        "day": [dt.date(2026, 1, 31), None, dt.date(1999, 12, 31), dt.date(2024, 2, 29)],
+        "seen": [dt.datetime(2026, 1, 31, 23, 59, 58), dt.datetime(2020, 1, 1), None, dt.datetime(2021, 6, 1, 12)],
+        "yes": [True, False, None, True],
+    }
+)  # fmt: skip
+
+
+@pytest.fixture
+def kept(tmp_path):
+    p = lc.create(tmp_path / "work" / "demo")
+    FRAME.write_parquet(tmp_path / "t.parquet")
+    p.add(tmp_path / "t.parquet", "t")
+    return p
+
+
+def cells(path):
+    book = fastexcel.read_excel(path)
+    return book.sheet_names, book.load_sheet(0, header_row=None, dtypes="string").to_polars().rows()
+
+
+def test_the_same_cells_come_back(kept, tmp_path):
+    made = kept.save_file("t", "t.xlsx")
+    assert made["rows"] == 4 and made["notes"] == [
+        "card is written as text: Excel cannot hold numbers of more than 15 digits."
+    ]
+    again = lc.create(tmp_path / "again")
+    again.add(made["path"], "t")
+    before, after = kept.frame("t"), again.frame("t")
+    assert after.columns == before.columns
+    for name in ("code", "count", "day", "seen", "yes"):
+        assert after[name].to_list() == before[name].to_list(), name
+    assert after["card"].cast(pl.String).to_list() == before["card"].cast(pl.String).to_list()
+    assert after["price"].to_list() == pytest.approx(before["price"].to_list(), abs=1e-15)
+    with zipfile.ZipFile(made["path"]) as book:
+        assert not any(b"<f>" in book.read(n) for n in book.namelist() if "/sheet" in n)
+    about = dict(
+        fastexcel.read_excel(made["path"])
+        .load_sheet("About", header_row=None)
+        .to_polars()
+        .select(pl.all())
+        .rows()
+    )
+    assert about["Table"] == "t" and about["Made from"] == "t.parquet" and "15 digits" in about["Note"]
+
+
+def test_every_door_writes_the_same_cells(kept, tmp_path):
+    from test_mcp import Assistant, connect
+
+    from lowcodeml.api import Workspace
+    from lowcodeml.mcp_server import Server
+
+    python = cells(kept.save_file("t", "one.xlsx")["path"])
+    assert main(["save", "t", "--file", "two.xlsx", "-p", str(kept.store.path)]) == 0
+
+    async def ask():
+        client, answers = connect(Server(Workspace(tmp_path / "work", [])).mcp)
+        async with client:
+            await Assistant(client, answers)("write_table", project="demo", table="t", file="three.xlsx")
+
+    asyncio.run(ask())
+    for name in ("two.xlsx", "three.xlsx"):
+        assert cells(kept.store.path / "exports" / name) == python
+
+
+def test_what_a_sheet_cannot_hold_is_refused_in_words(tmp_path, monkeypatch):
+    long = pl.DataFrame({"a": ["x" * 40_000]}).lazy()
+    with pytest.raises(PipelineError, match="a has a longer text"):
+        data.write_excel(long, tmp_path / "a.xlsx", [])
+    monkeypatch.setattr(data, "EXCEL_ROWS", 3)
+    with pytest.raises(PipelineError, match="holds 2 rows below the names"):
+        data.write_excel(pl.DataFrame({"a": [1, 2, 3]}).lazy(), tmp_path / "b.xlsx", [])
+
+
+def test_odd_values_and_names(tmp_path):
+    odd = pl.DataFrame(
+        {
+            "old": [dt.date(1850, 1, 1), dt.date(2000, 1, 1)],
+            "end": [float("inf"), float("nan")],
+            "zone": pl.Series([dt.datetime(2026, 1, 1, 12), None]).dt.replace_time_zone("Europe/Oslo"),
+        }
+    )
+    notes = data.write_excel(odd.lazy(), tmp_path / "odd.xlsx", [("Table", "x")], "History")
+    assert notes == ["old is written as text: Excel cannot hold dates before 1900."]
+    names, rows = cells(tmp_path / "odd.xlsx")
+    assert names == ["History 1", "About"]
+    assert rows[1][0] == "1850-01-01" and rows[1][1] is None and "12:00" in rows[1][2]
+
+
+def test_the_numbers_of_a_chart(tmp_path):
+    columns = [{"key": "a", "label": "Group"}, {"key": "b", "label": "Rows"}, {"key": "c", "label": "Rows"}]
+    rows = [{"a": "=1+1", "b": 3, "c": 0.5}, {"a": 7, "b": None, "c": 2}, {"a": True, "b": 1}]
+    made = data.numbers_excel("Rows by group", columns, rows, [["Note", "Only a sample."]])
+    (tmp_path / "n.xlsx").write_bytes(made)
+    _, seen = cells(tmp_path / "n.xlsx")
+    assert seen[0] == ("Group", "Rows", "Rows 2")
+    assert [r[0] for r in seen[1:]] == ["=1+1", "7", "yes"] and float(seen[1][2]) == 0.5
+    assert data.numbers_excel("Empty", columns, [], [])

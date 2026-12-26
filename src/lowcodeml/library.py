@@ -85,6 +85,7 @@ def read(home: Path, ref: str, what: str, others: list[str]) -> dict:
     found = versions(home / name)
     if not found:
         known = f" Saved: {', '.join(others)}." if others else " None is saved yet."
+        known += ' "auto" picks one for the table.' if what == "preparation" else ""
         raise PipelineError(f"There is no {what} called '{name}'.{known}", "not_found")
     if version is not None and version not in found:
         raise PipelineError(

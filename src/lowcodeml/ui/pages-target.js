@@ -37,6 +37,10 @@ export function leakQuestions(goal, found, yes, no) {
   return [ask(found.map((f) => f.column), `Such as ${found[0].column}: ${found[0].evidence}`)];
 }
 
+/** Asks about the inputs that a run relies on most. `some()` opens the list of what to leave out. */
+export const reliesQuestion = (goal, columns, yes, some) => h("li", null, h("div", null, h("b", null, `This model relies most on ${brief(columns)}. Do you know ${columns.length > 1 ? "these" : "it"} before ${goal}?`), h("small", null, `Something that only comes together with ${goal}, or after it, makes scores look great now and fails later. Nobody can see that in the numbers.`)),
+  h("div", { class: "tools" }, button(columns.length > 1 ? "Yes, all of them" : "Yes, I know it before", yes), button(columns.length > 1 ? "Not all…" : "No, leave it out…", some)));
+
 /** What was answered with "Yes, I know it before", with the way back, or null. `change` gets the columns. */
 export const vouched = (goal, columns, change) => (columns.length ? h("p", null, `You said that you know ${brief(columns)} before ${goal}. `, button("Change", () => change(columns), "text", { "aria-label": `Change the answer about ${brief(columns)}` })) : null);
 /** The columns of a table of which somebody said that they are known before `goal`. */

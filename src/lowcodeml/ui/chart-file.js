@@ -1,5 +1,5 @@
 // Charts as files: an image to paste or save, the numbers as CSV, and the drawings inside a saved report.
-import { copyTable, h, s, save, toast } from "./core.js";
+import { blob, copyTable, h, s, save, toast } from "./core.js";
 import { ink } from "./chart-plot.js";
 import { dress } from "./chart-view.js";
 
@@ -98,6 +98,13 @@ export async function copyPicture(markup, data) {
   } catch {
     await copyTable(data.columns, data.rows);
   }
+}
+/** The numbers as an Excel file, made by the app. The last sheet says where they come from: `about` holds pairs of words. */
+export async function excel(title, { columns, rows }, name, about = []) {
+  const kept = columns.filter(Boolean).map((c) => ({ key: c.key, label: typeof c.label === "string" ? c.label : c.key }));
+  const plain = rows.map((r) => Object.fromEntries(kept.map(({ key }) => [key, r[key] ?? null])));
+  save(await blob("numbers.xlsx", { title, columns: kept, rows: plain, about: about.filter(([, says]) => says) }), `${name}.xlsx`);
+  toast("Numbers saved to your downloads.");
 }
 /** Text that a spreadsheet would run as a formula gets an apostrophe in front. */
 export function csv({ columns, rows }) {

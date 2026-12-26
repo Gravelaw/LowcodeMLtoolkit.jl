@@ -1644,7 +1644,9 @@ def trained(store: Store, event: str) -> dict:
     """The run that was just finished, noted in the project's log."""
     run = get_run(store, store.last_folder)
     store.audit(event, run=run["id"], table=run["table"], model=run["model"])
-    return run
+    from .summary import relies  # it reads runs, so it imports this module
+
+    return {**run, **({"relies": asked} if (asked := relies(store, run)) else {})}
 
 
 class _Rounds:

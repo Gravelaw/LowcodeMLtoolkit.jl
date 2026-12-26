@@ -71,7 +71,7 @@ function inShort(app, name) {
 const DOING = {
   import: "Importing", profile: "Measuring", suggest_cleaning: "Checking", preview_step: "Checking", blank_map: "Checking", suggest_fills: "Checking", fill_effect: "Checking", split: "Splitting", preview_prep: "Preparing", train: "Training",
   score_runs: "Scoring", final_evaluation: "Testing", register: "Registering", export: "Exporting", score: "Predicting", drift: "Comparing", add_outcomes: "Comparing", find_groups: "Grouping", find_unusual: "Searching",
-  save_copy: "Copying", save_file: "Writing", save_result: "Saving", combine: "Combining", combine_sample: "Combining", save_combine: "Combining", query: "Querying", save_query: "Querying",
+  save_copy: "Copying", save_file: "Writing", prepared: "Preparing", save_prepared: "Writing", save_result: "Saving", combine: "Combining", combine_sample: "Combining", save_combine: "Combining", query: "Querying", save_query: "Querying",
 };
 const MAKES = ["import", "save_copy", "save_result", "save_combine", "save_query"]; // `name` is the table that comes out
 const OF_THE_SPLIT = ["train", "preview_prep", "score_runs"];
