@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import numpy as np
 import polars as pl
@@ -848,12 +849,12 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
 
     # Full screen: turning a page draws the part again and stays there.
     page.get_by_role("button", name="Full screen").click()
-    page.wait_for_function("document.fullscreenElement")
+    expect(page.locator(":fullscreen")).to_have_count(1)
     page.get_by_role("button", name="Next").click()
     expect(page.get_by_role("heading", name="Rows 101 to 200")).to_be_visible()
     assert page.evaluate("Boolean(document.fullscreenElement)") and height(rows) > usual - 184
     page.get_by_role("button", name="Leave full screen").click()
-    page.wait_for_function("!document.fullscreenElement")
+    expect(page.locator(":fullscreen")).to_have_count(0)
     assert height(rows) == usual - 184
     edge(name).dblclick()
     assert height(rows) == usual
@@ -868,15 +869,22 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
     page.goto(f"{base}#/tall/explore?table=people")
     chart = page.locator(".lower-edge:visible").first
     expect(chart).to_be_visible()
+
     # First drawn at a usual width and then once more at the width it has on the page.
-    drawn = "() => { const plot = document.querySelector('.chart-box .plot'); return plot && Math.abs(plot.viewBox.baseVal.width - plot.clientWidth) < 16; }"
-    page.wait_for_function(drawn)
+    def drawn():
+        wide = "(n) => Math.abs(n.viewBox.baseVal.width - n.clientWidth)"
+        end = time.monotonic() + 20
+        while page.locator(".chart-box .plot").first.evaluate(wide) >= 16:
+            assert time.monotonic() < end
+            page.wait_for_timeout(50)
+
+    drawn()
     before = height(".chart-box .plot")
     drag(chart.get_attribute("aria-label"), 150)
     assert abs(height(".chart-box .plot") - before - 150) <= 3
     page.reload()
     expect(chart).to_be_visible()
-    page.wait_for_function(drawn)
+    drawn()
     assert abs(height(".chart-box .plot") - before - 150) <= 3
 
     page.goto(f"{base}#/tall/data?view=combine")
@@ -895,10 +903,10 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
     edge("Height of the drawing").press("Home")
     assert height(".net-canvas") == 260
     page.locator(".net-tools").get_by_role("button", name="Full screen").click()
-    page.wait_for_function("document.fullscreenElement")
+    expect(page.locator(":fullscreen")).to_have_count(1)
     assert height(".net-canvas") > 500
     page.locator(".net-tools").get_by_role("button", name="Leave full screen").click()
-    page.wait_for_function("!document.fullscreenElement")
+    expect(page.locator(":fullscreen")).to_have_count(0)
     page.set_viewport_size({"width": 360, "height": 760})
     for view in (
         "data?table=people&view=rows",
