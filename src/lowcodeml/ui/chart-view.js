@@ -1,15 +1,11 @@
 // How the charts are used: read a value, zoom, move, change axes and colours, with mouse, touch or keys.
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
-import { button, copyTable, field, fold, h, input, num, s, save, select, table, tick, toast } from "./core.js";
+import { beneath, button, copyTable, field, fold, h, input, num, s, save, select, table, tick, toast } from "./core.js";
 import { centre, idOf, ink, short } from "./chart-plot.js";
 import { copyPicture, csv, picture, png } from "./chart-file.js";
 
-const PALETTES = {
-  "": ["Standard", {}],
-  bright: ["Blue, orange, purple", { "--c1": "#2f7fd6", "--c2": "#d9730d", "--c3": "#8a4fd1", "--c-rest": "#84919a" }],
-  safe: ["Easy to tell apart when colour blind", { "--c1": "#0072b2", "--c2": "#d55e00", "--c3": "#cc79a7", "--c-rest": "#8a8a8a" }],
-  print: ["Greys, for printing", { "--c1": "#4d4d4d", "--c2": "#9a9a9a", "--c3": "#737373", "--c-rest": "#b5b5b5" }],
-};
+// The sets of colours. Their values are tokens (tokens.css), other ones in light and in dark: --safe-1, --print-rest …
+const PALETTES = { "": "Standard", safe: "Easy to tell apart when colour blind", print: "Greys, for printing" };
 const remembered = () => {
   try {
     return JSON.parse(localStorage.getItem("chart-look")) ?? {};
@@ -18,9 +14,10 @@ const remembered = () => {
   }
 };
 /** Puts the reader's own colours and text size on a chart, or on the copy that becomes an image. */
-export function dress(node, { colors = {}, text = 1 }) {
+export function dress(node, { colors = {}, palette, text = 1 }) {
   for (const tone of ["--c1", "--c2", "--c3", "--c-rest", "--ink"]) {
-    colors[tone] ? node.style.setProperty(`--mine${tone.slice(1)}`, colors[tone]) : node.style.removeProperty(`--mine${tone.slice(1)}`);
+    const chosen = colors[tone] ?? (palette && tone !== "--ink" ? `var(${tone.replace("--c-", `--${palette}-`).replace("--c", `--${palette}-`)})` : null);
+    chosen ? node.style.setProperty(`--mine${tone.slice(1)}`, chosen) : node.style.removeProperty(`--mine${tone.slice(1)}`);
   }
   node.style.setProperty("--chart-text", text);
 }
@@ -37,7 +34,8 @@ function contrast(a, b) {
 /** A colour variable as #rrggbb, for the colour field of the browser. */
 function hex(node, tone) {
   const pen = h("canvas", { width: 1, height: 1 }).getContext("2d");
-  pen.fillStyle = getComputedStyle(node).getPropertyValue(tone).trim() || "#000000";
+  const look = getComputedStyle(node);
+  pen.fillStyle = look.getPropertyValue(`--mine${tone.slice(1)}`).trim() || look.getPropertyValue(tone).trim() || "#000000";
   return pen.fillStyle;
 }
 
@@ -53,6 +51,7 @@ const uses = (pairs) => h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt
 export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail }) {
   const { plot } = svg, look = remembered(), view = plot.view;
   view.colors = { ...look.colors };
+  view.palette = look.palette in PALETTES ? look.palette : "";
   view.text = look.text ?? 1;
   view.grid = look.grid ?? true;
   view.pins = [];
@@ -378,14 +377,13 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const zooms = Boolean(made.axes.x || made.axes.y);
   const file = title.replace(/[^\w -]+/g, "").trim() || "chart";
   const image = () => picture(svg, legend);
-  const menu = h("div", { class: "menu saves", popover: "auto" },
+  const menu = h("div", { class: "menu of-actions", popover: "auto" },
     button("Image (PNG)", () => png(image(), `${file}.png`)), button("Drawing (SVG)", () => { save(new Blob([image()], { type: "image/svg+xml" }), `${file}.svg`); toast("Drawing saved to your downloads."); }),
     button("Numbers (CSV)", () => { save(new Blob([csv(data)], { type: "text/csv" }), `${file}.csv`); toast("Numbers saved to your downloads."); }));
   menu.addEventListener("click", () => menu.hidePopover());
   const saving = button("Download", () => {
     menu.togglePopover();
-    const box = saving.getBoundingClientRect();
-    Object.assign(menu.style, { left: `${Math.max(8, Math.min(box.left, innerWidth - menu.offsetWidth - 8))}px`, top: `${Math.max(8, box.bottom + 4 + menu.offsetHeight > innerHeight ? box.top - menu.offsetHeight - 4 : box.bottom + 4)}px`, right: "auto", bottom: "auto" });
+    beneath(menu, saving);
   }, "text", { "aria-haspopup": "true" });
   const panel = h("div", { class: "adjust", hidden: true, role: "group", "aria-label": `Adjust ${title}` });
   const adjusting = button("Adjust", () => {
@@ -476,12 +474,12 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
       } }),
       key ? input(name, { "aria-label": `Name of ${name}`, onchange: (e) => (key.lastChild.textContent = e.target.value || name) }) : h("span", null, name)));
     const recolor = (chosen) => {
-      view.colors = { ...chosen };
+      Object.assign(view, { colors: {}, palette: chosen });
       dress(figure, view);
       fillPanel();
     };
-    const picked = Object.entries(PALETTES).find(([, [, c]]) => JSON.stringify(c) === JSON.stringify(view.colors))?.[0];
-    const palette = select([...(picked === undefined ? [["own", "Own colours"]] : []), ...Object.entries(PALETTES).map(([k, [label]]) => [k, label])], picked ?? "own", (k) => PALETTES[k] && recolor(PALETTES[k][1]));
+    const own = Object.keys(view.colors).length > 0;
+    const palette = select([...(own ? [["own", "Own colours"]] : []), ...Object.entries(PALETTES)], own ? "own" : view.palette, (k) => k !== "own" && recolor(k));
     const check = (words, on, act) => tick(words, h("input", { type: "checkbox", checked: on, onchange: (e) => act(e.target.checked) }));
     const refAxis = select([made.axes.y?.kind === "number" && ["y", "Across, at a height"], made.axes.x?.kind === "number" && ["x", made.axes.y ? "Upright" : "At a value"]].filter(Boolean), made.axes.y?.kind === "number" ? "y" : "x"), refValue = input("", { type: "number", step: "any" }), refWords = input("", { placeholder: "Goal" });
     panel.replaceChildren(...[
@@ -508,13 +506,13 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
           fillPanel();
         }), view.refs.length > 0 && button("Remove the lines", () => { view.refs = []; draw(); fillPanel(); }, "text"))),
       h("div", { class: "row wide-row" },
-        button("Use these colours and text for all charts", () => { localStorage.setItem("chart-look", JSON.stringify({ colors: view.colors, text: view.text, grid: view.grid })); toast("Saved. New charts will look like this one."); }, "text"),
+        button("Use these colours and text for all charts", () => { localStorage.setItem("chart-look", JSON.stringify({ colors: view.colors, palette: view.palette, text: view.text, grid: view.grid })); toast("Saved. New charts will look like this one."); }, "text"),
         button("Back to the standard look", () => {
           localStorage.removeItem("chart-look");
           for (const key of ["x", "y", "logX", "logY", "xLabel", "yLabel", "order", "first", "form", "join", "limit", "size", "dots", "values", "title", "points", "said"]) view[key] = plot.start[key];
           clearTimeout(waiting);
           asked++;
-          Object.assign(view, { colors: {}, text: 1, grid: true, pins: [], refs: [], hidden: new Set() });
+          Object.assign(view, { colors: {}, palette: "", text: 1, grid: true, pins: [], refs: [], hidden: new Set() });
           keys.forEach((k, i) => (k.lastChild.textContent = first[i]));
           if (legend) legend.hidden = false;
           showKeys();
