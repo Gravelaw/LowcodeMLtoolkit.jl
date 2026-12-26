@@ -13,7 +13,7 @@ import lowcodeml as lc
 from lowcodeml import actions, blocks, editions, figures, methods, pack, renewal, report, report_page, several
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
-from lowcodeml.stats import test_log as tests_of
+from lowcodeml.testlog import test_log as tests_of
 from lowcodeml.training import get_run
 
 
@@ -449,3 +449,11 @@ def test_the_methods_name_weights_made_up_rows_and_corrected_chances(split):
     assert "(SMOTE)" in model and "Rarer outcomes counted more" in model
     assert model.count("Its chances were corrected afterwards") == 2
     assert f"For runs {one['id']} and {two['id']}, blanks" in lines(found, "blanks")
+
+
+def test_the_methods_say_how_a_named_question_was_adjusted(project):
+    for value in ("income", "age"):
+        project.compare_groups("people", value, "left", family="money")
+    project.set_question("money", closed=True, adjustment="fdr")
+    said = lines(project.report().methods(), "tests")
+    assert "by the false discovery rate." in said and "each named question" in said

@@ -407,7 +407,7 @@ def _tests(store: Store, findings: list[dict], paper: bool) -> tuple[list[dict],
             if f.get("notes") and (f.get("answer") or {}).get("n")
         ]
         lines += [_line(f"Checked assumptions of result {c}", "tests") for c in checked]
-        lines.append(_line(_sides(list(ways)), "test log"))
+        lines.append(_line(_sides(list(kinds)), "test log"))
     return lines, ["planned", "level", "matters"]
 
 
