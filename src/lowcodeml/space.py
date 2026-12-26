@@ -99,7 +99,7 @@ def free_space(store: Store, items: list[str], accept_losses: bool = False) -> d
 def _unused(store: Store) -> list[dict]:
     manifest = store.manifest()
     live = {entry["snapshot"] for entry in manifest["tables"].values()}
-    active = manifest.get("active_split", {}).get("id")
+    active = set(data.locks(manifest).values())
     runs = training.list_runs(store)
     splits = [read_json(p) for p in sorted((store.path / "splits").glob("*/split.json"))]
     names = _names(store)
@@ -126,7 +126,7 @@ def _unused(store: Store) -> list[dict]:
             }
         )
     for split in splits:
-        if split["snapshot"] in live and split["id"] != active:
+        if split["snapshot"] in live and split["id"] not in active:
             found.append(
                 {
                     "id": f"split:{split['id']}",
@@ -229,15 +229,14 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
     """Typed copies that no table uses. The list of steps next to a copy goes first: without it, a copy
     counts as not made yet."""
     current: dict[str, set[str]] = {}
-    active = manifest.get("active_split", {})
     for table, entry in manifest["tables"].items():
         view, stems = (
             data.view_file(store, table, entry["steps"]),
             current.setdefault(entry["snapshot"], set()),
         )
         stems.add(view.stem)
-        if active.get("table") == table:
-            stems.add(data.learn_file(view, active["id"]).stem)
+        if lock := data.lock_of(store, table):
+            stems.add(data.learn_file(view, lock).stem)
     old = [
         path
         for snapshot, stems in current.items()

@@ -25,11 +25,12 @@ from typing import Any
 import psutil
 import scipy.stats  # noqa: F401  (jobs load it when they need it, but here nobody should wait for it)
 from fastapi import Body, FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, patterns, registry, report, scores, training, tuning
+from . import __version__, data, patterns, registry, report, report_page, scores, summary, training, tuning
+from . import portable as core
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
@@ -38,6 +39,7 @@ from .portable import (
     FUNCTIONS,
     LABEL_SCORES,
     MODELS,
+    MORE_PREP,
     PATTERNS,
     SCORE_FUNCTIONS,
     TYPES,
@@ -51,12 +53,9 @@ from .project import (
     Store,
     check_name,
     digest,
-    file_lock,
-    now,
-    read_json,
     slow_drive,
-    write_json,
 )
+from .serve import STOP_SECONDS
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
@@ -251,9 +250,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "suits": scores.SUITS,
             "label_scores": sorted(LABEL_SCORES),
             "score_functions": sorted(SCORE_FUNCTIONS),
+            "score_names": scores.NAMES,
             "models": {
                 name: {"choices": {}}
-                | {k: m[k] for k in ("label", "tasks", "params", "choices", "also", "usual") if k in m}
+                | {
+                    k: m[k]
+                    for k in ("label", "tasks", "params", "choices", "also", "not_for", "usual")
+                    if k in m
+                }
                 for name, m in MODELS.items()
             },
             "forecasters": FORECASTERS,
@@ -271,7 +275,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "networks": {"parts": BLOCKS},
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
-            "prep": {"standard": DEFAULT_PREP, "automatic": AUTO_PREP},
+            "prep": {"standard": {**DEFAULT_PREP, **MORE_PREP}, "automatic": AUTO_PREP},
             "patterns": {
                 name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()
             },
@@ -311,6 +315,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
+            "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
@@ -342,7 +347,17 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "rows",
             "seconds",
         )
-        keep += ("task", "test_exposed", "table", "strategy", "device", "notes", "best_trial")
+        keep += (
+            "task",
+            "test_exposed",
+            "table",
+            "strategy",
+            "device",
+            "notes",
+            "best_trial",
+            "about",
+            "trained_as",
+        )
         out = []
         store = workspace.store(project)
         for run in training.list_runs(store):
@@ -352,9 +367,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 | {"settings": _settings(run), "left_out": run.get("left_out", [])}
                 | {
                     "suspects": training.open_suspects(store, run),
-                    "inputs": list(run["spec"].get("inputs", {})),
+                    "inputs": list(core.read_inputs(run["spec"])) if "inputs" in run["spec"] else [],
                 }
-                | {"calmer": training.calmer(run["spec"])}
+                | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
         return out
@@ -369,7 +384,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "split_info": training.get_split(store, found["split"]) if found["split"] else None,
             "rows_deleted": data.rows_deleted(store, found),
             "suspects": training.open_suspects(store, found),
-            "calmer": training.calmer(found["spec"]),
+            "calmer": training.calmer(found["spec"], found.get("trees")),
+            "verdict": summary.verdict(found),
+            "cautions": summary.cautions(store, found),
             "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
             if found["table"] in store.manifest()["tables"]
             else [],
@@ -460,28 +477,55 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
 
     @app.get("/api/projects/{project}/findings")
     def findings(project: str) -> list[dict]:
-        store = workspace.store(project)
-        return [{**f, "changed": report.changed(store, f)} for f in _findings(store)]
+        return report.shown(workspace.store(project))
+
+    @app.put("/api/projects/{project}/findings")
+    def order(project: str, order: list[str] = Body(), seen: list[str] | None = Body(None)) -> dict:
+        """The order of the report. `seen` is the order that was shown; refused when it is another one by now."""
+        return report.put_in_order(workspace.store(project), order, seen)
 
     @app.put("/api/projects/{project}/findings/{key}")
     def keep(project: str, key: str, finding: dict = Body(), at: int | None = None) -> dict:
-        """Keep a new result, or save the comment on a kept one. `at` is its place, for one that was removed."""
-        return keep_finding(workspace.store(project), key, finding, at)
+        """Keep a new result, or replace one. `at` is its place, for one that was removed."""
+        return report.keep_finding(workspace.store(project), key, finding, at)
+
+    @app.put("/api/projects/{project}/findings/{key}/comment")
+    def comment(project: str, key: str, comment: str = Body(), before: str | None = Body(None)) -> dict:
+        return report.comment_on(workspace.store(project), key, comment, before)
+
+    @app.put("/api/projects/{project}/findings/{key}/image")
+    def picture(project: str, key: str, image: str = Body(), part: int | None = Body(None)) -> dict:
+        """The drawing of a result that was added outside the browser."""
+        return report.add_picture(workspace.store(project), key, image, part)
 
     @app.delete("/api/projects/{project}/findings/{key}")
     def drop(project: str, key: str) -> dict:
-        return _change_findings(workspace.store(project), lambda items: [f for f in items if f["id"] != key])
+        return report.drop(workspace.store(project), key)
 
     @app.get("/api/projects/{project}/report")
     def report_words(project: str) -> dict:
-        path = workspace.store(project).path / "report.json"
-        return read_json(path) if path.is_file() else {}
+        return report.words(workspace.store(project))
 
     @app.put("/api/projects/{project}/report")
-    def save_report_words(project: str, title: str = Body(""), summary: str = Body("")) -> dict:
-        words = {"title": title, "summary": summary}
-        write_json(workspace.store(project).path / "report.json", words)
-        return words
+    def save_report_words(
+        project: str,
+        title: str | None = Body(None),
+        summary: str | None = Body(None),
+        before: dict | None = Body(None),
+    ) -> dict:
+        return report.save_words(workspace.store(project), title, summary, before)
+
+    @app.get("/api/projects/{project}/report.html")
+    def report_file(project: str) -> HTMLResponse:
+        return HTMLResponse(report_page.write_page(workspace.store(project)))
+
+    @app.post("/api/projects/{project}/report.html")
+    def page_of_results(
+        project: str, title: str = Body(), summary: str = Body(""), findings: list[dict] = Body()
+    ) -> HTMLResponse:
+        """The same kind of file from results that are not in the report, such as the charts of a dashboard."""
+        store = workspace.store(project)
+        return HTMLResponse(report_page.write_page(store, (title, summary, findings)))
 
     app.mount("/", StaticFiles(directory=UI, html=True))
     return app
@@ -504,6 +548,7 @@ def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
     return {
         **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
+        "compared": meta.get("compared"),
         "rows": log[-1]["after"] if log else meta["rows"],
         "counted": log
         is not None,  # otherwise the steps still have to run, and `rows` is the count before them
@@ -524,8 +569,18 @@ def _table(store: Store, name: str) -> dict:
 def _settings(run: dict) -> dict:
     """What can differ between two runs on the same rows."""
     spec = run["spec"]
-    names = ("features", "params", "prep", "threshold", "log_target", "seed")
-    return {k: spec.get(k) for k in names}
+    names = ("features", "params", "prep", "threshold", "handle", "log_target", "calibrate", "seed")
+    prep = spec.get("prep")
+    if prep and "scale" in prep:  # true and false are from before there was a choice
+        spec = {**spec, "prep": {**prep, "scale": core.scale_of(prep)}}
+    return {
+        **{k: spec.get(k) for k in names},
+        "learn_weight": spec.get("learn_weight", True),
+        "smote": spec.get("smote"),
+        "directions": spec.get("directions") or {},
+        "seeds": spec.get("seeds", 1),
+        "target_scale": spec.get("target_scale"),
+    }
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
@@ -543,40 +598,6 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     if any(c in file for c in "*?[") or not path.is_file():
         raise PipelineError("Choose one file.", "not_found")
     return {**params, "path": str(path)}
-
-
-def _findings(store: Store) -> list[dict]:
-    path = store.path / "findings.json"
-    return read_json(path) if path.is_file() else []
-
-
-def _change_findings(store: Store, change) -> dict:
-    with file_lock(store.path / ".findings.lock"):
-        items = change(_findings(store))
-        write_json(store.path / "findings.json", items)
-    return {"count": len(items)}
-
-
-def keep_finding(store: Store, key: str, finding: dict, at: int | None = None) -> dict:
-    """Put a result in the report, with the state of its tables. One that is there already is not added again."""
-    finding.pop("changed", None)  # said anew each time, never stored
-    # One that comes back with its date was kept before: what it was made from is not how the tables are now.
-    if "created" not in finding:
-        finding = {**finding, "created": now(), "made": report.made_from(store, finding)}
-    again = False
-
-    def change(items: list[dict]) -> list[dict]:
-        nonlocal again
-        new = {**finding, "id": key}
-        if old := next((f for f in items if f["id"] == key), None):
-            new |= {"created": old["created"], "made": old.get("made")}
-            return [new if f is old else f for f in items]
-        if at is not None:
-            return [*items[:at], new, *items[at:]]
-        again = any(report.same(f, new) and new.get("comment") in (None, "", f.get("comment")) for f in items)
-        return items if again else [*items, new]
-
-    return {**_change_findings(store, change), "again": again}
 
 
 def _tidy(project: Path) -> None:
@@ -631,4 +652,6 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
 
     app = create_app(workspace, token, port, runner=runner)
     with contextlib.suppress(KeyboardInterrupt):
-        Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).run()
+        # A page that connects just while the app stops keeps asking, and uvicorn would wait for it without end.
+        settings = {"log_level": "warning", "timeout_graceful_shutdown": STOP_SECONDS}
+        Server(uvicorn.Config(app, host="127.0.0.1", port=port, **settings)).run()

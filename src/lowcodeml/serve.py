@@ -20,23 +20,33 @@ from pydantic import BaseModel, Field
 from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError
-from .watch import NO_OUTCOMES, outcomes_of, write_outcomes
+from .scoring import FAR, NO_ANSWER
+from .watch import NO_OUTCOMES, outcomes_of, strange_words, write_outcomes
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
 MAX_BYTES = 10 << 20
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+STOP_SECONDS = (
+    5  # after Ctrl+C or a stop signal, requests that run may take this long; then the program ends anyway
+)
 SECONDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
 
 
 class PredictRequest(BaseModel):
     rows: list[dict] = Field(min_length=1, description="One object per row, with column names as keys.")
     strict: bool = Field(False, description="Refuse rows with columns the model does not use.")
+    fill_from_rows: bool = Field(
+        False,
+        description="Fill blanks from the other rows of this request, where the model's table did so. Only for rows "
+        "that are a history in order: the answers then depend on which rows are sent together.",
+    )
 
 
 class ExplainRequest(BaseModel):
     rows: list[dict] = Field(min_length=1, description="One object per row, with column names as keys.")
     outcome: str | None = Field(None, description="Class to explain. Default: the predicted one.")
+    fill_from_rows: bool = Field(False, description="As for a prediction.")
 
 
 def problem(status: int, error: PipelineError) -> JSONResponse:
@@ -128,8 +138,14 @@ def create_app(
                 413, PipelineError(f"Send at most {MAX_ROWS:,} rows, or use batch scoring.", "too_large")
             )
         asked: list = []
+        strange: Counter = Counter()
         with follower.use() as live:
-            rows, notes = live.scorer.records(body.rows, seen=lambda *found: asked.extend(found))
+            rows, notes = live.scorer.records(
+                body.rows,
+                unseen_total=strange,
+                seen=lambda *found: asked.extend(found),
+                from_rows=body.fill_from_rows,
+            )
             if body.strict and any(n.startswith("Ignored") for n in notes):
                 raise PipelineError(notes[0], "extra_columns")
             ids = {}
@@ -140,7 +156,10 @@ def create_app(
                 live.recorder.add(*asked, ids.get("prediction_ids"))
         with lock:
             counts["rows_total"] += len(rows)
-            counts["unknown_value_warnings_total"] += sum("never seen" in n for n in notes)
+            for key, count in strange.items():
+                answer = key in (f"{live.scorer.spec['target']}, {k}" for k in (NO_ANSWER, FAR))
+                counts["answers_out_of_reach_total" if answer else "unknown_values_total"] += count
+                counts["unknown_value_warnings_total"] += not answer
         return {"model": live.names, "predictions": rows, "warnings": notes, **ids}
 
     @app.post("/v1/outcomes")
@@ -165,12 +184,12 @@ def create_app(
             }
         )
         with follower.use() as live:
-            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual")
+            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {})
             write_outcomes(live.recorder.folder, lines)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
-                write_outcomes(folder, outcomes_of(scorer, sent.lazy(), "id", "actual"))
-        return {"received": lines.height}
+                write_outcomes(folder, outcomes_of(scorer, sent.lazy(), "id", "actual", {}))
+        return {"received": lines.height, **({"warnings": [strange_words(strange)]} if strange else {})}
 
     @app.post("/v1/explain")
     def explain(body: ExplainRequest) -> dict:
@@ -179,7 +198,7 @@ def create_app(
                 413, PipelineError(f"Send at most {MAX_EXPLAINED:,} rows to explain.", "too_large")
             )
         with follower.use() as live:
-            rows, notes = explain_records(live.scorer, body.rows, body.outcome)
+            rows, notes = explain_records(live.scorer, body.rows, body.outcome, body.fill_from_rows)
         return {"model": live.names, "explanations": rows, "warnings": notes}
 
     @app.get("/v1/schema")
@@ -233,4 +252,4 @@ def serve(
             "Other computers can reach this address, so an API key is required (ITHAX_ML_API_KEY).", "usage"
         )
     app = create_app(path, api_key=api_key, allow_code=allow_code, watch=watch, follow=follow)
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    uvicorn.run(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=STOP_SECONDS)

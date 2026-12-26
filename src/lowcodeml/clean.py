@@ -15,7 +15,7 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
-from .profile import describe
+from .profile import describe, known_facts
 from .project import Store
 
 # Words and numbers that people type when they do not know a value. The import already blanks "NA" and "null".
@@ -39,12 +39,37 @@ MOST_SPELLINGS = 200
 MOST_ANSWERS = 12  # a column with more different values than this does not hold a few answers
 EXAMPLES = 6
 LONGEST_LABEL = 60  # letters of a usual value; longer ones are texts, which nobody counts by their spelling
-# Ways to write a date that no column type covers. Each is tried on every value; the columns that a type can read
-# have been dates since the import.
+# What the last row of a printed or exported table says beside its sums. The whole value has to be one of these.
+TOTAL_WORDS = {
+    *(
+        "total",
+        "totals",
+        "grand total",
+        "total sum",
+        "overall total",
+        "sum",
+        "gesamt",
+        "gesamtsumme",
+        "summe",
+    ),
+    *("totaal", "somme", "total général", "totale", "total general", "suma", "razem", "sum total", "totalt"),
+}
+# Ways to write a date. Each is tried on every value. A type reads most columns in the usual forms already at the
+# import; they stay text when a word such as "Total" stood among them.
 DATE_FORMS = [
     *(f"yy{s}{rest[0]}{s}{rest[1]}" for s in ".-/" for rest in (("dd", "mm"), ("mm", "dd"))),
     *("yyyymmdd", "yyyy.mm.dd", "yyyy.dd.mm", "yyyy-dd-mm", "yyyy/dd/mm", "yyyy-mm", "yyyy/mm", "mm/yyyy"),
     *("mmm yyyy", "mmmm yyyy", "mmm-yyyy"),
+    *(
+        "dd/mm/yyyy",
+        "mm/dd/yyyy",
+        "dd.mm.yyyy",
+        "mm.dd.yyyy",
+        "dd-mm-yyyy",
+        "mm-dd-yyyy",
+        "yyyy-mm-dd",
+        "yyyy-mm-dd hh:mi:ss",
+    ),
     *(
         f"{day} {clock}"
         for clock in ("hh:mi:ss", "hh:mi")
@@ -55,6 +80,7 @@ CLOCK = r"^\s*\d{1,2}:\d{2}(:\d{2})?(\s*[AaPp][Mm])?\s*$"
 UNIX_NAMES = re.compile(
     r"(^|[^a-z])(at|on|ts|time|date|stamp|timestamp|epoch|unix|created|updated)([^a-z]|$)"
 )
+TELL_APART = 8  # columns that are tried first when looking for copies of rows
 SLICES = 100  # how many pieces the picture of the blanks cuts the rows into
 MOST_LINES = 12  # and how many groups of columns it shows
 
@@ -84,8 +110,8 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
 
     progress("Looking for repeated rows", 0.0)
     # A checksum per row keeps memory low, because the whole table is never held at once.
-    checksums = lf.select(pl.struct(names).hash().alias("h")).collect(engine="streaming")["h"]
-    if repeated := total - checksums.n_unique():
+    facts = known_facts(tables.scoped_file(store, table)[0])
+    if repeated := _copies(lf, names, facts, total):
         found.append(
             {
                 "kind": "repeated rows",
@@ -96,9 +122,22 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
                 "steps": [{"op": "dedupe"}],
             }
         )
-    del checksums
+    totals = _total_row(lf, schema, fixed)
+    found += totals
     for number, name in enumerate(names):
         progress(f"Looking at {name}", (number + 1) / (len(names) + 1))
+        if (fact := facts.get(name)) and not fact["missing"] and fact["count"]:
+            # The facts of the column are known, and most columns hold nothing odd: no need to read it again.
+            if fact["unique"] == 1 and task != "analysis" and not roles.get(name):
+                useless["constant"].append(name)
+                continue
+            if name in fixed or not _worth_reading(name, fact):
+                continue
+            if schema[name] == pl.String and fact["unique"] == len(fact["top"]):
+                counts = [(t["value"], t["count"]) for t in fact["top"]]
+                known = pl.DataFrame(counts, {"value": pl.String, "rows": pl.UInt32}, orient="row")
+                found += _in_labels(name, known, imported.get(name))
+                continue
         column = lf.select(name, ROW).collect()
         missing = column[name].is_null()
         count = int(missing.sum())
@@ -128,6 +167,8 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         if name in fixed:
             continue
         if values.dtype == pl.String:
+            if any(name in t["columns"] for t in totals):
+                values = values.filter(~_says_total(values))
             found += _in_text(name, values, imported.get(name))
         elif values.dtype.is_numeric():
             found += _in_numbers(name, values)
@@ -147,6 +188,77 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         "found": found,
         "limits": LIMITS,
     }
+
+
+def _copies(lf: pl.LazyFrame, names: list[str], facts: dict[str, dict], total: int) -> int:
+    """Rows that are exact copies of another one. In a wide table the columns with the most different values nearly
+    always show that there are none, and then the others are not read."""
+
+    def repeated(columns: list[str]) -> int:
+        sums = lf.select(pl.struct(columns).hash().alias("h")).collect(engine="streaming")["h"]
+        return total - sums.n_unique()
+
+    if len(names) > 2 * TELL_APART and all(n in facts for n in names):
+        most = sorted(names, key=lambda n: -facts[n]["unique"])[:TELL_APART]
+        if not repeated(most):
+            return 0
+    return repeated(names)
+
+
+def _worth_reading(name: str, fact: dict) -> bool:
+    """Whether a column without blanks can hold something odd, seen from its lowest and highest value."""
+    if fact["kind"] == "number":
+        ends = {fact["min"], fact["max"]}
+        return bool(ends & set(UNKNOWN_NUMBERS)) or (bool(_family(name)) and fact["min"] in SCALE_CODES)
+    return fact["kind"] == "category" and fact["unique"] <= MANY_VALUES
+
+
+def _says_total(values: pl.Series) -> pl.Series:
+    plain = values.str.strip_chars().str.strip_chars_end(":").str.strip_chars().str.to_lowercase()
+    return plain.is_in(list(TOTAL_WORDS)).fill_null(False)
+
+
+def _total_row(lf: pl.LazyFrame, schema: pl.Schema, fixed: list[str]) -> list[dict]:
+    """The last row, when it says "Total" and one of its numbers is the sum of all rows above. Both are needed: a
+    customer can be called Total, and a last value can be as large as all others by chance."""
+    last = lf.filter(pl.col(ROW) == pl.col(ROW).max()).collect(engine="streaming")
+    labels = [c for c in schema if schema[c] == pl.String and c not in fixed]
+    label = next((c for c in labels if last.height and _says_total(last[c])[0]), None)
+    if label is None:
+        return []
+    word = last[label][0].strip()
+    numbers = [c for c in schema if c != ROW and schema[c].is_numeric() and last[c][0]]
+    here = f"lower(strip({_in_formula(label)}))"
+    formula = f'is_missing({_in_formula(label)}) or {here} != "{word.lower()}"'
+    if not numbers:
+        return []
+    above = [pl.col(c).cast(pl.Float64).sum().alias(c) for c in numbers]
+    several = [pl.col(c).count().alias(f"{i} filled") for i, c in enumerate(numbers)]
+    sums = core.filter_rows(lf, formula).select(*above, *several).collect(engine="streaming")
+    summed = [
+        c
+        for i, c in enumerate(numbers)
+        # Sums in files are often rounded to cents.
+        if sums[f"{i} filled"][0] > 1 and abs(sums[c][0] - last[c][0]) <= max(0.0051, 1e-9 * abs(last[c][0]))
+    ]
+    if not summed:
+        return []
+    rows = (
+        lf.select((pl.col(label).str.strip_chars().str.to_lowercase() == word.lower()).sum()).collect().item()
+    )
+    more = f" {rows:,} rows say so, and all of them go." if rows > 1 else ""
+    others = f" and {len(summed) - 1:,} more" if len(summed) > 1 else ""
+    return [
+        {
+            "kind": "total row",
+            "columns": [label],
+            "rows": rows,
+            "text": f'The last row looks like a total: {label} says "{word}"',
+            "why": f"Its {summed[0]}{others} is the sum of the rows above, so every sum is twice too high.{more} "
+            "The fix also removes such a row from the next file.",
+            "steps": [{"op": "filter", "formula": formula}],
+        }
+    ]
 
 
 def _kind(dtype: pl.DataType) -> str:
@@ -202,7 +314,15 @@ def suggest_fills(store: Store, table: str) -> dict:
         else:
             row |= {"method": "own", "reason": "label", "miss": {}, "from": []}
         out.append(row)
-    return {"table": table, "rows": counted["rows"], "note": note, "columns": out}
+    # What names the patient or product that several rows are about: their blanks can have a better answer.
+    roles = store.table_entry(table)["roles"]
+    ids = [c for c in schema if c != ROW and (roles.get(c) in ("id", "group") or tables.names_rows(c))]
+    repeats = (
+        [c for c in ids if lf.select(pl.col(c).drop_nulls().is_duplicated().any()).collect().item()]
+        if out
+        else []
+    )
+    return {"table": table, "rows": counted["rows"], "note": note, "columns": out, "repeats": repeats}
 
 
 def fill_effect(store: Store, table: str, column: str, method: str) -> dict:
@@ -429,8 +549,11 @@ def blank_map(store: Store, table: str, groups: list[list[str]]) -> dict:
 def _in_text(name: str, values: pl.Series, kind: str | None) -> list[dict]:
     each = values.alias("value").to_frame().lazy().group_by("value").agg(pl.len().alias("rows"))
     counts = each.collect(engine="streaming")
-    if counts.height > MANY_VALUES:
-        return []
+    return _in_labels(name, counts, kind) if counts.height <= MANY_VALUES else []
+
+
+def _in_labels(name: str, counts: pl.DataFrame, kind: str | None) -> list[dict]:
+    """The same from the different values and how many rows have each."""
     counts = counts.sort(["rows", "value"], descending=[True, False]).with_columns(
         pl.col("value").str.strip_chars().str.replace_all(r"\s+", " ").str.to_lowercase().alias("same")
     )
@@ -840,6 +963,16 @@ def preview_step(store: Store, table: str, step: dict) -> dict:
             main, most, places = name, rows, differs
     if step["op"] == "fill":
         out["still_blank"] = sum(after[c].null_count() for c in step["columns"])
+        if step.get("how") == "same":
+            keys = step["within"]
+            named = pl.all_horizontal(pl.col(k).is_not_null() for k in keys)
+            unsure = [
+                (pl.col(c).is_null() & named & (pl.col(c).drop_nulls().n_unique().over(keys) > 1))
+                .sum()
+                .alias(c)
+                for c in step["columns"]
+            ]
+            out["disagree"] = sum(before.select(unsure).row(0))
     here = after.filter(places).select(*[c for c in used if c != main][:5], pl.col(main).alias("after"))
     if main in before.columns:
         here = here.with_columns(before.filter(places)[main].alias("before"))

@@ -27,7 +27,7 @@ def test_the_original_file_and_a_file_without_the_target_pass(csv, contract):
 
 def test_all_problems_are_reported_together(csv, contract):
     limits = "min = 200\nexpected = 400\nmax_drop_pct = 20"
-    contract.write_text(contract.read_text().replace("min = 1", limits))
+    contract.write_text(contract.read_text().replace("min = 1\nexpected = 400\nmax_drop_pct = 50", limits))
     bad = people(100).with_columns(
         pl.col("income").cast(pl.String), pl.lit(1).alias("id"), pl.lit("x").alias("new")
     )

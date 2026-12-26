@@ -1,6 +1,6 @@
 // How models fill the blanks of a table: a suggestion per column with its reason, other ways, and the effect.
 // The table keeps its blanks. What is chosen here are settings of the preparation, learned from training rows.
-import { button, closer, dialog, field, form, h, list, num, pct, picks, plural, problem, select, table, toast } from "./core.js";
+import { button, closer, dialog, field, form, h, list, notice, num, pct, picks, plural, problem, select, table, toast } from "./core.js";
 import { bars, chart, histogram, legendOf } from "./charts.js";
 import { brief, columnPicker } from "./columns.js";
 
@@ -81,6 +81,7 @@ export function fillDialog(app, name, start = []) {
       toast(`Saved for new models of ${name}, under "Prepare for models". The table keeps its blanks.`);
       app.reload();
     }, h("p", null, "Your table keeps its blanks. Each time a model learns, it works out these values from its training rows only, and gets a mark beside every number that was blank."),
+    found.repeats.length > 0 && notice("warn", `Several rows have the same ${found.repeats[0]}. These values are worked out from every ${found.repeats[0]} together. When one of its own rows knows the value, fill that in first: "Fill from the row before or after…" on the page for cleaning.`),
     h("div", { class: "blanks" }, parts),
     h("h3", null, "Before and after"), field("Column", which), drawn,
     h("small", null, `Tree models (LightGBM, XGBoost, random forest) can read a blank as it is, so with the suggestions they get the numbers unfilled. Tried on ${note}${rows > 20000 ? ", with a sample of 20,000" : ""}. "Misses by" is the typical error (root mean square) in the unit of the column.`)));
@@ -109,7 +110,7 @@ export function fillDialog(app, name, start = []) {
     try {
       const r = await app.run("fill_effect", { table: name, column: c.column, method }, `Blanks in ${c.column}`, { always: true });
       if (!r || mine !== asked) return undefined;
-      const keep = (title) => (extra) => app.keep({ title, table: name, text: `Blanks: ${WAYS[method][0].toLowerCase()}.`, scope: r.note, ...extra });
+      const keep = (title) => (extra) => app.keep({ from: r, title, table: name, text: `Blanks: ${WAYS[method][0].toLowerCase()}.`, scope: r.note, ...extra });
       if (r.labels) {
         const title = `${c.column} with its blanks`, rows = r.labels.map((l) => ({ label: l.label, value: l.rows + (l.label === r.filled ? r.blank : 0), tone: l.label === r.filled ? "--gold" : "--c1" }));
         if (r.others) rows.push({ label: "All other labels", value: r.others, tone: "--c-rest" });

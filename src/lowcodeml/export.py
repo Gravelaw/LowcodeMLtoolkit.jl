@@ -13,7 +13,7 @@ from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
 from .scoring import Scorer, score_file
-from .training import get_run, get_split, rows_known_to
+from .training import GROUP_NAMES, get_run, get_split, rows_known_to
 
 # Both scripts are templates: names in single braces are filled in, double braces stay.
 SCRIPT_START = '''\
@@ -46,7 +46,9 @@ if pipeline.sha256_file(train_file) != plan["train"]["sha256"]:
 
 # 2. Read every row, apply the chosen types and the table steps.
 rows = pipeline.scan(train_file, plan["train"]["dialect"])
-table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["target"], code, plan["event"])
+table, _ = pipeline.training_table(rows, plan["types"], plan["steps"], plan["target"], code, plan["event"],
+    spec.get("outcomes"),
+)
 
 '''
 SPLIT_AGAIN = """\
@@ -57,6 +59,8 @@ if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), folds) != expected["s
 table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
     pipeline.pl.col(pipeline.FOLD) != pipeline.TEST
 )
+if once := spec.get("once"):
+    table = table.with_columns(pipeline.once_each(once).alias(spec["weight"]))
 
 """
 SCORE_AGAIN = """\
@@ -245,6 +249,8 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
     source = store.path / "runs" / run["id"]
     (out / "data").mkdir(parents=True)
     spec = read_json(source / "model.json")["spec"]
+    if (source / GROUP_NAMES).is_file():
+        spec["group_names"] = Scorer(source).spec["group_names"]
 
     snapshot = store.path / "data" / split["snapshot"]
     meta = read_json(snapshot / "meta.json")

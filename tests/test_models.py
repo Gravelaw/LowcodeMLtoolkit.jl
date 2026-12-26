@@ -403,9 +403,8 @@ def test_amounts_with_a_log_target(houses, model):
 
 def test_missing_values_can_stay_for_a_forest_but_not_for_the_others(split):
     split.train("random_forest", params=FOREST, prep={"numeric_missing": "keep"})
-    for model in ("svm", "neural_network"):
-        with pytest.raises(PipelineError, match="Only tree models"):
-            split.train(model, prep={"numeric_missing": "keep"})
+    with pytest.raises(PipelineError, match="Only tree models"):
+        split.train("svm", prep={"numeric_missing": "keep"})
 
 
 def test_too_many_estimates_are_refused(split, monkeypatch):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -12,6 +13,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import polars as pl
+
 from . import (
     beside,
     chartmaker,
@@ -20,23 +23,34 @@ from . import (
     clean,
     cluster,
     combine,
+    dashboards,
     data,
+    describe,
     explore,
     export,
     features,
     forecasting,
     insight,
     networks,
+    notes,
+    outcomes,
+    overview,
     own_code,
     patterns,
     queries,
+    rare,
     registry,
+    samples,
     scores,
     space,
     sql,
     stats,
+    summary,
     survival,
+    target,
     training,
+    tryrow,
+    visits,
     watch,
 )
 from .portable import PipelineError
@@ -61,18 +75,28 @@ def set_task(store: Store, task: str) -> dict:
     if task not in TASKS:
         raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
 
-    before = store.manifest()["task"]
+    before, locked = store.manifest()["task"], data.locks(store.manifest())
 
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
             for entry in manifest["tables"].values():
                 data.check_steps(entry["steps"], entry["roles"], task, kept=entry["steps"])
             manifest["task"] = task
-            manifest.pop("active_split", None)
+            active = manifest.pop("active_split", None)
+            if active:  # another question, but the rows stay locked
+                manifest.setdefault("locks", {})[active["table"]] = active["id"]
+            if task == "analysis" and (
+                locked := data.locks(manifest)
+            ):  # it needs every row; this is remembered
+                released = {*manifest.get("released", []), *locked.values()}
+                manifest["released"] = sorted(released)
+                manifest.pop("locks", None)
 
     store.update(change)
     if before != task:
         store.audit("purpose changed", before=before, after=task)
+        if locked and task == "analysis":
+            store.audit("test rows released", splits=sorted(locked.values()))
     return {"task": task}
 
 
@@ -84,7 +108,7 @@ def set_types(
 
 def set_roles(store: Store, table: str, roles: dict, revision: int | None = None) -> dict:
     data.set_roles(store, table, roles, revision)
-    return {"roles": store.table_entry(table)["roles"]}
+    return {"roles": store.table_entry(table)["roles"], "once": data.counts_once(store, table)}
 
 
 def set_steps(store: Store, table: str, steps: list, revision: int | None = None) -> dict:
@@ -101,8 +125,7 @@ def remove_table(store: Store, table: str) -> dict:
 
     def change(manifest: dict) -> None:
         del manifest["tables"][table]
-        if manifest.get("active_split", {}).get("table") == table:
-            del manifest["active_split"]
+        data.unlock(manifest, table)
 
     store.update(change)
     store.audit("table removed", table=table)
@@ -191,6 +214,13 @@ def delete_block(store: Store, name: str) -> dict:
     return networks.delete_block(name)
 
 
+def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
+    """A row that was tried by hand, for the report."""
+    from .report import finding_of
+
+    return finding_of(store, "try_row", {"run": model, **asked})
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> dict:
     return {"code": networks.network_code(store, network, graph)}
 
@@ -220,6 +250,7 @@ BACKGROUND: dict[str, Callable] = {
     "save_combine": combine.save,
     "profile": profile,
     "suggest_cleaning": clean.suggest,
+    "overview": overview.overview,
     "preview_step": clean.preview_step,
     "blank_map": clean.blank_map,
     "suggest_fills": clean.suggest_fills,
@@ -246,7 +277,13 @@ IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
+    "name_groups": patterns.name_groups,
+    "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
+    "count_once": data.set_counts_once,
+    "rows_per_id": data.rows_per_id,
+    "look_at_outcomes": outcomes.look,
+    "rename_outcomes": outcomes.rename,
     "steps": set_steps,
     "prep": set_prep,
     "query_words": queries.query_words,
@@ -255,7 +292,10 @@ IMMEDIATE: dict[str, Callable] = {
     "try_query": queries.try_query,
     "suggest_link": queries.suggest_link,
     "column_values": queries.column_values,
-    "event_values": lambda store, table, column: {"values": data.event_choices(store, table, column)},
+    "event_values": lambda store, table, column: {
+        "values": (values := data.event_choices(store, table, column)),
+        "likely": data.likely_event(values),
+    },
     "queries": queries.queries,
     "keep_query": queries.keep_query,
     "drop_query": queries.drop_query,
@@ -271,6 +311,15 @@ IMMEDIATE: dict[str, Callable] = {
     "boxes": charts.boxes,
     "averages": charts.averages,
     "chart": chartmaker.chart,
+    "dashboards": dashboards.dashboards,
+    "dashboard": dashboards.dashboard,
+    "saved_dashboard": dashboards.saved_dashboard,
+    "save_dashboard": dashboards.save_dashboard,
+    "add_to_dashboard": dashboards.add_to_dashboard,
+    "rename_dashboard": dashboards.rename_dashboard,
+    "copy_dashboard": dashboards.copy_dashboard,
+    "filter_values": dashboards.filter_values,
+    "delete_dashboard": dashboards.delete_dashboard,
     "find_kind": lambda store, text: chartmaker.find_kind(text),
     "saved_charts": chartmaker.saved_charts,
     "save_chart": chartmaker.save_chart,
@@ -280,14 +329,21 @@ IMMEDIATE: dict[str, Callable] = {
     "density": charts.density,
     "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
+    "kept_overview": overview.kept_overview,
+    "first_look": overview.first_look,
+    "set_aside": overview.set_aside,
     "explain_change": explore.explain_change,
+    "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
+    "compare_visits": visits.compare_visits,
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
     "test_log": stats.test_log,
+    "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
+    "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
     "missing_columns": missing_columns,
     "metrics": scores.list_metrics,
     "try_metric": scores.try_metric,
@@ -306,11 +362,17 @@ IMMEDIATE: dict[str, Callable] = {
     "open_block": open_block,
     "renew_block": renew_block,
     "delete_block": delete_block,
+    "look_at_target": target.look,
+    "suggest_prep": features.suggest,
     "compare": training.compare,
     "beside": beside.show,
     "slices": training.slices,
+    "limit": rare.limit,
     "explain_row": insight.explain_row,
     "explain_rows": insight.explain_rows,
+    "row_form": tryrow.row_form,
+    "try_row": tryrow.try_row,
+    "tried_row": lambda store, model, **asked: tried_row(store, model, **asked),
     "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,
@@ -329,6 +391,8 @@ IMMEDIATE: dict[str, Callable] = {
 # other, so two threads that load it for the first time together can lock each other out.
 _FIRST_USE = threading.Lock()
 _STATISTICS = {
+    "compare_visits",
+    "describe_groups",
     "compare_groups",
     "relate_categories",
     "relate_numbers",
@@ -368,6 +432,19 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
         return answer[0]
 
 
+_NEW_ROWS = {"import", "save_query", "save_combine", "save_copy", "split"}
+
+
+def _quick_look(store: Store, done: Any, progress: Progress) -> None:
+    """Pick the sample of a large new table now, so that Explore answers within seconds. It is only a shortcut: without
+    it the overview picks the rows itself."""
+    table = done.get("table") if isinstance(done, dict) else None
+    if table in store.manifest()["tables"]:
+        progress("Picking some rows for a quick look")
+        with contextlib.suppress(OSError, PipelineError, pl.exceptions.PolarsError):
+            samples.prepare(store, table)
+
+
 def run_action(store: Store, name: str, params: dict, progress: Progress | None = None) -> Any:
     function = BACKGROUND.get(name) or IMMEDIATE.get(name)
     if function is None:
@@ -381,7 +458,10 @@ def run_action(store: Store, name: str, params: dict, progress: Progress | None 
     if name in _KEPT and not params.get("table"):
         return _kept(store, name, params, lambda: function(store, **params))
     if "progress" in inspect.signature(function).parameters:
-        return function(store, progress=progress or training.silent, **params)
+        done = function(store, progress=progress or training.silent, **params)
+        if name in _NEW_ROWS:
+            _quick_look(store, done, progress or training.silent)
+        return done
     if progress:
         progress("Working", None)
     return function(store, **params)

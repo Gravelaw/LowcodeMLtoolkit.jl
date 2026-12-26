@@ -267,6 +267,26 @@ button.main {
 button.main:hover {
   filter: brightness(1.12);
 }
+/* The last step before something is gone, only in the dialog that says what will be lost. */
+button.delete {
+  background: var(--bad);
+  border-color: var(--bad);
+  color: var(--bg);
+}
+button.delete:hover {
+  filter: brightness(1.12);
+}
+:where(button)[aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+/* Always with a name: aria-label and title. */
+button.icon-only {
+  width: 38px;
+  padding: 0;
+  font-size: var(--text-heading);
+  line-height: 1;
+}
 form > .go > .main {
   flex: 1;
   max-width: 280px;
@@ -779,6 +799,18 @@ details[open] > summary::before {
   border: 0;
   font-weight: 500;
   text-align: left;
+}
+/* The pointer is one mark, what is chosen another: two lines that look alike leave the choice in doubt. */
+.files button:hover:not([aria-current]) {
+  background: var(--panel);
+}
+.files button[aria-current] {
+  font-weight: 700;
+}
+.files button[aria-current]::after {
+  content: "✓" / "";
+  margin-left: auto;
+  color: var(--accent);
 }
 .match {
   display: grid;
@@ -1800,6 +1832,166 @@ form > [role="alert"]:empty,
 .says > :empty:not([role]) {
   display: none;
 }
+/* A dashboard: two charts beside each other where there is room, and what filters all of them above. */
+/* The first view of Explore: all questions beside what stands out. */
+.overview {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: var(--space-20);
+  align-items: start;
+}
+.stations {
+  padding: var(--space-16) var(--space-20);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-12);
+}
+.stations h2 {
+  margin-top: var(--space-8);
+  color: var(--soft);
+  font-size: var(--text-small);
+}
+.stations ul {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+.stations li small {
+  flex: none;
+}
+.stations a {
+  flex: 1;
+  margin: 0 calc(-1 * var(--space-8));
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-6);
+  color: var(--ink);
+  text-decoration: none;
+}
+.stations a:hover,
+.stations a[aria-current] {
+  background: var(--tint);
+}
+.stations a[aria-current] {
+  font-weight: 600;
+}
+.stations li {
+  display: flex;
+  gap: var(--space-8);
+  align-items: baseline;
+  justify-content: space-between;
+}
+.understand {
+  justify-self: start;
+}
+@media (width < 1000px) {
+  .overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* FindingCard: what stands out in a table, one card each. */
+.findings {
+  display: grid;
+  gap: var(--space-12);
+  max-width: none;
+  padding: 0;
+  list-style: none;
+}
+.finding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 176px;
+  gap: var(--space-6) var(--space-20);
+  max-width: none;
+  padding: var(--space-14) var(--space-16);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+}
+.finding > * {
+  grid-column: 1;
+}
+.finding > .plot {
+  grid-row: 1 / span 3;
+  grid-column: 2;
+  align-self: center;
+  width: 100%;
+}
+.finding h3 {
+  font-weight: 600;
+  line-height: 1.4;
+}
+.finding h3 > a {
+  color: var(--ink);
+  text-decoration-color: var(--control);
+}
+.finding h3 > a:hover {
+  color: var(--accent);
+}
+.finding > .row {
+  margin-top: var(--space-4);
+}
+@media (width < 640px) {
+  .finding {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .finding > .plot {
+    grid-row: 2;
+    grid-column: 1;
+    max-width: 176px;
+  }
+  /* The button keeps its name "More" for a screen reader, and all three stay on one line. */
+  .finding button .word {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .finding > .row {
+    gap: var(--space-8);
+  }
+  .finding button:has(.word) {
+    padding: var(--space-8);
+  }
+}
+
+.tabs.of-page {
+  justify-self: start;
+  width: fit-content;
+}
+.dashboard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-20);
+}
+.dashboard > .part {
+  display: grid;
+  min-width: 0;
+}
+.dashboard > .part.full,
+.dashboard > .empty {
+  grid-column: 1 / -1;
+}
+/* The number of a tile is its largest word, so the sentence below it is plain text. */
+.dashboard .big {
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+/* The other tools of a chart are there in full screen, and its keys work in the tile too. */
+.dashboard .chart-box:not(:fullscreen) .chart-tools > :not(.larger) {
+  display: none;
+}
+.dashboard.aged {
+  opacity: 0.55;
+}
+.filter-sheet {
+  width: 280px;
+  max-height: min(420px, 70vh);
+  overflow: auto;
+}
+.filters,
+.filters > .row {
+  align-items: center;
+}
+.filters select {
+  width: auto;
+}
 /* The answer below belongs to earlier choices. */
 .stale > :not(.older) {
   opacity: 0.5;
@@ -1917,7 +2109,7 @@ dialog section,
 }
 .facts {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(60%) minmax(0, 1fr);
   gap: var(--space-6) var(--space-20);
 }
 .facts dt {
@@ -1935,6 +2127,17 @@ dialog section,
   background: var(--warn-bg);
   border-radius: var(--radius-8);
   color: var(--warn);
+}
+.notice.ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-16);
+  align-items: center;
+  background: var(--tint);
+  color: var(--ink);
+}
+.notice.ask > div:first-child {
+  flex: 1 1 320px;
 }
 .notice.bad {
   background: var(--bad-bg);
@@ -2456,6 +2659,39 @@ dialog.large {
   color: var(--soft);
   font-size: var(--text-small);
 }
+.star {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--soft);
+}
+.star[aria-pressed="true"] {
+  color: var(--accent);
+}
+.star[aria-pressed="true"] .icon {
+  fill: currentcolor;
+}
+.row-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  gap: var(--space-14);
+  align-items: start;
+}
+.to-answer {
+  display: none;
+}
+@media (width < 1000px) {
+  .to-answer {
+    display: block;
+  }
+}
+.written > p {
+  white-space: pre-wrap;
+}
 .tag.gold {
   background: var(--gold-bg);
   color: var(--gold-ink);
@@ -2589,6 +2825,9 @@ dialog.large {
 }
 /* The menu becomes a bar at the top. Its tables show on the Data page only, as one line that moves sideways. */
 @media (width < 1000px) {
+  .dashboard {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .jumps {
     position: static;
   }
@@ -2885,4 +3124,96 @@ dialog.large {
       opacity: 0;
     }
   }
+}
+/* ColumnList: on a phone the words stand under the picture, and nothing moves sideways. */
+@media (width < 640px) {
+  .quality .values {
+    flex-direction: column;
+    gap: var(--space-4);
+    align-items: flex-start;
+    white-space: normal;
+  }
+  .quality td .row,
+  .quality .column {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  .quality .kind,
+  .quality .blank > span {
+    display: none;
+  }
+  .overview .quality .kind {
+    display: grid; /* two columns leave room for it */
+  }
+}
+
+/* BeforeAfter: a wide line becomes a small block on a phone. */
+.changes {
+  width: 100%;
+}
+.changes td:last-child {
+  width: 100%;
+}
+.changes td {
+  white-space: normal;
+}
+.changes td:nth-child(-n + 3) {
+  white-space: nowrap;
+}
+.changes td .row {
+  flex-wrap: wrap;
+  margin: var(--space-6) 0 var(--space-4);
+}
+.changes td:nth-child(2) {
+  color: var(--soft);
+}
+.changes td:nth-child(3) {
+  font-weight: 600;
+}
+@media (width < 640px) {
+  .changes thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .changes :is(tr, th, td) {
+    display: block;
+    height: auto;
+    max-width: none;
+  }
+  .changes :is(th, td) {
+    padding: var(--space-2) 0;
+    border: 0;
+  }
+  .changes tr {
+    padding: var(--space-10) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .changes td[data-label]::before {
+    content: attr(data-label) ": ";
+    color: var(--soft);
+    font-weight: 400;
+  }
+}
+
+/* StateLine: one word and a time. */
+.state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-8);
+  align-items: baseline;
+  white-space: normal;
+}
+.state > b.warn {
+  color: var(--warn);
+}
+.state > b.bad {
+  color: var(--bad);
+}
+
+/* ConnectionForm: a field with a button at its end. */
+.with-button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-8);
+  align-items: center;
 }
