@@ -295,7 +295,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
 
     forecasts = run["task"] == "forecasting"
     engine = ["portable.py", *([Path(pf.__file__).name] if forecasts else [])]
-    if run["model"] == "custom_network":
+    if run["model"] in ("custom_network", "autoencoder"):
         engine.append(Path(pn.__file__).name)
     for name in (*engine, "steps.py", "metrics.py"):
         if name in engine or (source / name).is_file():
@@ -354,7 +354,7 @@ def _pyproject(run: dict) -> str:
     needed = set(core.packages(run["spec"])) | (
         {"lightgbm"} if chooses else set()
     )  # it also ranks the columns
-    if run["model"] == "custom_network":  # the export trains it again
+    if run["model"] in ("custom_network", "autoencoder"):  # the export trains it again
         needed.add("torch")
     wanted += sorted(needed)
     packages = run["environment"]["packages"]

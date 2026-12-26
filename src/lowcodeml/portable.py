@@ -2246,6 +2246,9 @@ MODELS: dict[str, dict] = {
             "schedule": "careful",
             "refit": "auto",
             "device": "cpu",
+            "rebuild_first": 0,  # rounds of learning to give the rows back, before the target is looked at
+            "noise": 0.2,  # share of the values hidden meanwhile
+            "noise_kind": "swap",
         },
         # "drawn": the loss in the Answer block of the drawing. Another one stands above it, for this run alone.
         "also": {
@@ -2259,6 +2262,7 @@ MODELS: dict[str, dict] = {
             "schedule": ["careful", "steady", "falling"],
             "refit": ["auto", "yes", "no"],
             "device": ["cpu", "auto", "cuda"],
+            "noise_kind": ["swap", "blank"],
             "objective": ["drawn", "squared", "huber", *OBJECTIVES[1:]],
             "class_weight": CLASS_WEIGHTS,
         },
@@ -2377,6 +2381,8 @@ _LIMITS = {  # lowest and highest value for each setting
         "patience": (1, 10_000),
         "momentum": (0, 0.99),
         "gradient_limit": (0, 100),
+        "rebuild_first": (0, 10_000),
+        "noise": (0, 0.9),
         "extreme_from": (0.1, 10),
         "quantile": (0.001, 0.999),
     },
@@ -5410,9 +5416,28 @@ PATTERNS: dict[str, dict] = {
         "params": {"neighbours": 50},
         "measure": "score",
     },
+    "autoencoder": {
+        "label": "Hard to rebuild from a few numbers (autoencoder)",
+        "task": "anomaly",
+        "params": {
+            "network": "",  # a drawing of one's own, in place of the two settings below
+            "middle": 8,
+            "layers": "64, 32",
+            "noise": 0.2,
+            "noise_kind": "swap",
+            "learning_rate": 0.001,
+            "weight_decay": 0.0,
+            "batch_size": 0,  # 0: from the number of rows
+            "max_epochs": 100,
+            "patience": 10,
+        },
+        "choices": {"noise_kind": ["swap", "blank"]},
+        "measure": "score",
+    },
 }
 MAX_GROUPS = 50
 FIT_ROWS = 200_000  # groups and distances are learned from at most this many rows; every row gets an answer
+REBUILD_ROWS = 50_000  # and an autoencoder from at most these
 CHECK_ROWS = 5_000  # the silhouette compares every pair of rows
 CHECK_ROWS_ANOMALY = 50_000
 SMALL = 20_000  # up to this many rows, groups are learned again 20 times instead of 5
@@ -5438,14 +5463,40 @@ def check_pattern(name: str, task: str, params: dict) -> dict:
         )
     params = {**defaults, **params}
     limits = {"groups": (2, MAX_GROUPS), "trees": (10, 2000), "rows_per_tree": (16, 65_536)}
-    limits["neighbours"] = (10, 200)
+    limits |= {"neighbours": (10, 200), "middle": (1, 512), "batch_size": (0, 1_000_000)}
+    limits |= {"max_epochs": (1, 10_000), "patience": (1, 10_000)}
+    shares = {"noise": (0, 0.9), "learning_rate": (1e-7, 1), "weight_decay": (0, 100)}
     for key, value in params.items():
+        if key == "layers":
+            params[key] = ", ".join(str(n) for n in layer_sizes(value))
+            continue
+        if key == "network":
+            if not isinstance(value, str):
+                raise PipelineError("network must be the name of a drawn network, or empty.")
+            continue
+        if allowed := PATTERNS[name].get("choices", {}).get(key):
+            if value not in allowed:
+                raise PipelineError(f"{key} must be one of: {', '.join(allowed)}.")
+            continue
+        if key in shares:
+            low, high = shares[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or not low <= value <= high:
+                raise PipelineError(f"{key} must be a number from {low} to {high}.")
+            continue
         low, high = limits[key]
         if key == "groups" and value is None:  # chosen from the data before the fit
             continue
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise PipelineError(f"{key} must be a whole number from {low:,} to {high:,}.")
     return params
+
+
+def layer_sizes(value: Any) -> list[int]:
+    """The layers before the narrow middle: "64, 32" or 64 becomes [64, 32] or [64]."""
+    parts = str(value).replace(",", " ").split()
+    if not 1 <= len(parts) <= 6 or not all(p.isdecimal() and 1 <= int(p) <= 4096 for p in parts):
+        raise PipelineError("layers must be one to six whole numbers from 1 to 4,096, such as 64, 32.")
+    return [int(p) for p in parts]
 
 
 def some_rows(n: int, limit: int, seed: int) -> np.ndarray:
@@ -5472,7 +5523,10 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
             f"These inputs become {x.shape[1]:,} columns after encoding; this method takes at most {WIDE}. "
             "Leave out columns with many labels, or use k-means or an isolation forest."
         )
-    model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"])
+    if spec["model"] == "autoencoder":
+        model = _fit_rebuilder({**spec, "params": params}, x, state)
+    else:
+        model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"])
     if spec["task"] == "clustering":
         return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
     if spec["share"] is None:  # only the order of the rows is asked for
@@ -5537,6 +5591,41 @@ def _fit_pattern(name: str, params: dict, x: np.ndarray, seed: int, threads: int
             "bic": float(found.bic(rows)),
             "notes": ["The groups did not fully settle. Try fewer groups."] if late else [],
         }
+
+
+def _fit_rebuilder(spec: dict, x: np.ndarray, state: list[dict]) -> dict:
+    """A network that squeezes each row through a few numbers and gives it back. What usual rows have in common gets
+    through; a row that does not follow it comes back wrong."""
+    engine, params, notes = network_engine(), spec["params"], []
+    rows = x[some_rows(len(x), REBUILD_ROWS, spec["seed"])]
+    if graph := (spec.get("networks") or {}).get(params["network"]):
+        narrow = engine.narrowest(graph, state)
+        if narrow is not None and narrow >= x.shape[1]:
+            notes.append(
+                f"The narrowest place of this network lets {narrow} numbers through, and a row has {x.shape[1]}. It "
+                "can copy rows and may miss unusual ones. Add a smaller layer in the middle."
+            )
+    else:
+        middle = min(params["middle"], max(1, x.shape[1] // 2))
+        if middle < params["middle"]:
+            notes.append(
+                f"The middle lets {middle} numbers through instead of {params['middle']}, because a row has only "
+                f"{x.shape[1]} after the preparation. A wider one could copy each row."
+            )
+        series = engine.series_in(prep_names([s for s in state if s["kind"] == "number"]))
+        graph = engine.squeezed(middle, layer_sizes(params["layers"]), bool(series))
+    learned = engine.rebuild(spec, rows, state, graph)
+    wrong = np.square(engine.predict(learned, rows) - rows)
+    usual, spread = wrong.mean(axis=0, dtype=np.float64), rows.var(axis=0, dtype=np.float64)
+    told = np.where(spread > 0, 1 - usual / np.where(spread > 0, spread, 1.0), 1.0)
+    usual = np.where(spread > 0, np.maximum(usual, 1e-4 * spread), 1.0)
+    return {
+        "kind": "rebuilt",
+        "network": learned,
+        "usual": usual.tolist(),
+        "told": told.tolist(),  # share of the differences between rows that comes back, for each column
+        "notes": notes,
+    }
 
 
 def _path_length(rows: np.ndarray) -> np.ndarray:
@@ -5647,6 +5736,12 @@ def predict_patterns(model: dict, x: np.ndarray) -> np.ndarray:
 def _predict_block(model: dict, x: np.ndarray) -> np.ndarray:
     if model["kind"] == "forest":
         return _forest_scores(model, x)
+    if model["kind"] == "rebuilt":  # each column counts by how well it is usually rebuilt
+        wrong = np.square(network_engine().predict(model["network"], x) - x) / np.array(model["usual"])
+        total = np.zeros(len(x))
+        for column in wrong.T:
+            total += column
+        return np.sqrt(total / x.shape[1])
     x = x.astype(np.float64)
     if model["kind"] == "neighbours":
         return _neighbour_scores(model, x)

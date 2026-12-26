@@ -1039,6 +1039,8 @@ def loss_of(spec: dict) -> dict:
 
     It is in the Answer block. The goal of a run (`objective`) stands above it, unless that is "drawn"."""
     params, task = spec["params"], spec["task"]
+    if task == "itself":
+        return {"loss": "squared"}
     if params.get("objective", "drawn") != "drawn":
         said = {
             "loss": params["objective"],
@@ -1126,6 +1128,90 @@ def fit(
             "name": torch.cuda.get_device_name(0) if device == "cuda" else None,
         },
         "notes": notes,
+    }
+
+
+def squeezed(middle: int, layers: list[int], series: bool = False) -> dict:
+    """The ready-made network that rebuilds a row: smaller and smaller layers, the narrow middle, and back out again.
+    With `series`, a memory reads the readings over time beside the other columns."""
+    nodes: list[dict] = [{"id": "row", "kind": "input"}]
+    edges = []
+    if series:
+        nodes += [
+            {"id": "readings", "kind": "readings"},
+            {"id": "memory", "kind": "recurrent", "settings": {"units": layers[0]}},
+            {"id": "beside", "kind": "join", "settings": {"how": "beside"}},
+        ]
+        edges += [["readings", "memory"], ["memory", "beside"], ["row", "beside"]]
+    behind = nodes[-1]["id"]
+    sizes = [*(("in", n, "relu") for n in layers), ("middle", middle, "none")]
+    sizes += [("out", n, "relu") for n in reversed(layers)]
+    for i, (part, units, bend) in enumerate(sizes):
+        key = "middle" if part == "middle" else f"{part}_{i + 1}"
+        nodes.append({"id": key, "kind": "dense", "settings": {"units": units, "activation": bend}})
+        edges.append([behind, key])
+        behind = key
+    nodes.append({"id": "output", "kind": "output"})
+    return {"nodes": nodes, "edges": [*edges, [behind, "output"]]}
+
+
+def narrowest(graph: dict, state: list[dict]) -> int | None:
+    """How many numbers get through the narrowest place that every path to the answer passes."""
+    inputs = matrix_inputs(state)
+    with plainly():
+        steps = measure(take_apart(graph), inputs, len(inputs))
+    sizes = []
+    for step in steps[:-1]:
+        reached: set[str] = set()  # from a start block without going through this one
+        for other in steps:
+            if other["id"] != step["id"] and (not other["from"] or reached & set(other["from"])):
+                reached.add(other["id"])
+        if steps[-1]["id"] not in reached:
+            sizes.append(math.prod(step["out"]))
+    return min(sizes, default=None)
+
+
+def rebuild(spec: dict, x: np.ndarray, state: list[dict], graph: dict) -> dict:
+    """Train a network that gives each row back, from prepared rows. No target is involved.
+
+    One row in five is left out to say when to stop. Its answers have one number for each prepared column."""
+    if why := installed():
+        raise PipelineError(why, "missing_package")
+    import torch
+
+    params = {
+        "optimizer": "adamw",
+        "gradient_limit": 1.0,
+        "schedule": "careful",
+        "refit": "no",
+        **spec["params"],
+    }
+    own = {"task": "itself", "seed": spec["seed"], "params": params}
+    x = np.ascontiguousarray(x, dtype=np.float32)
+    left = np.random.default_rng(spec["seed"]).permutation(len(x)) % 5 == 0
+    with plainly():
+        steps = measure(take_apart(graph), matrix_inputs(state), x.shape[1])
+    batch = int(params["batch_size"]) or max(32, min(1024, len(x) // 50))
+    before = torch.get_num_threads()
+    torch.set_num_threads(max(1, int(spec["threads"] or 1)))
+    try:
+        weights, curve = _learn(
+            torch, own, steps, x, x, 1, lambda _: [(~left, left)], None, batch, "cpu", WATCHER.get()
+        )
+    finally:
+        torch.set_num_threads(before)
+    kept = [
+        {k: s[k] for k in ("id", "kind", "settings", "from", "node", "out", "reads") if k in s} for s in steps
+    ]
+    for step, values in zip(kept, weights, strict=True):
+        step["weights"] = {name: _pack(value) for name, value in values.items()}
+    return {
+        "kind": "graph",
+        "link": "itself",
+        "width": x.shape[1],
+        "steps": kept,
+        "count": sum(s["count"] for s in steps),
+        "learning": curve,
     }
 
 
@@ -1487,6 +1573,69 @@ def _together(torch: Any, said: Any, members: int, link: str) -> Any:
     return torch.logsumexp(each, 1) - math.log(members) if link == "log" else each.mean(1)
 
 
+def _noisy(torch: Any, rows: Any, at: Any, params: dict, dice: Any) -> Any:
+    """These rows with some values hidden, so that a network has to work them out from the others: taken from another
+    row, or left at the average."""
+    shown, share = rows[at], float(params["noise"])
+    if not share:
+        return shown
+    hide = (torch.rand(shown.shape, generator=dice) < share).to(shown.device)
+    if params["noise_kind"] == "blank":
+        return shown.masked_fill(hide, 0.0)
+    other = torch.randint(len(rows), shown.shape, generator=dice).to(shown.device)
+    return torch.where(hide, rows.gather(0, other), shown)
+
+
+def _rebuild_first(
+    torch: Any, spec: dict, steps: list[dict], weights: list[dict], parts: dict, rows: Any, batch: int, rounds: int,
+    on_round: Any,
+) -> None:  # fmt: skip
+    """Let everything before the answer learn to give the rows back, some of their values hidden. The target is not
+    looked at. The weights then begin the real training from there, and the last step from its usual start."""
+    params, seed, answer = spec["params"], spec["seed"], steps[-1]
+    learned = [p for own in parts.values() for p in own if all(p is not v for v in weights[-1].values())]
+    if not learned:
+        return
+    reads = [s["reads"] for s in steps if s.get("reads")]
+    labels = {one["at"]: one["levels"] for r in reads for one in r.get("labels", [])}
+    numbers = {at for r in reads for at in r.get("numbers", [])}
+    numbers |= {at for r in reads for line in r.get("lines", []) for at in line if at is not None}
+    truth = [rows[:, sorted(numbers)]]
+    truth += [torch.nn.functional.one_hot(rows[:, at].long(), n).float() for at, n in sorted(labels.items())]
+    wanted = torch.cat(truth, dim=1)
+    wanted = (wanted - wanted.mean(0)) / torch.where((spread := wanted.std(0)) > 0, spread, 1.0)
+    dice = torch.Generator().manual_seed((seed + 3) % 2**63)
+    drops = torch.Generator(device=rows.device).manual_seed((seed + 4) % 2**63)
+    size = math.prod(answer["in"][0])
+    head = {
+        "weights": (torch.randn(size, wanted.shape[1], generator=dice) * 0.1 / math.sqrt(size)).to(
+            rows.device
+        ),
+        "shift": torch.zeros(wanted.shape[1], device=rows.device),
+    }
+    learned += [v.requires_grad_(True) for v in head.values()]
+    rate = float(params["learning_rate"]) if params["optimizer"] == "adamw" else core.STEP_SIZES["adamw"]
+    mover = torch.optim.AdamW(learned, lr=rate, weight_decay=0.0)
+    for done in range(1, rounds + 1):
+        wrong = 0.0
+        for at in torch.randperm(len(rows), generator=dice).split(batch):
+            if len(at) < min(len(rows), max(2, batch // 4)):
+                continue
+            at = at.to(rows.device).repeat_interleave(members_of(steps))
+            shown = _noisy(torch, rows, at, {"noise": 0.2, "noise_kind": "swap", **params}, dice)
+            said = _forward(torch, steps, [*weights[:-1], head], shown, True, drops)
+            error = (said - wanted[at]).square().mean()
+            mover.zero_grad(set_to_none=True)
+            error.backward()
+            torch.nn.utils.clip_grad_norm_(learned, 1.0)
+            mover.step()
+            wrong = float(error.detach())
+        if on_round:
+            on_round("rebuilding", done, rounds, wrong)
+    for value in learned:
+        value.grad = None
+
+
 def _enough_rows(steps: list[dict], rows: int) -> None:
     """Normalize compares the rows of a step with each other. With a single one it would give nothing but zeros."""
     for step in steps:
@@ -1528,7 +1677,11 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
     aim, f = loss_of(spec), torch.nn.functional
     goal = aim["loss"]
     logs = goal in core.LOG_OBJECTIVES
+    itself = spec["task"] == "itself"  # the row is its own target
     center, spread = (0.0, 1.0) if classify else _begins(goal, y)
+    if itself:
+        center, spread = y.mean(axis=0, dtype=np.float64), y.std(axis=0, dtype=np.float64)
+        spread = np.where(spread > 0, spread, 1.0)
     if goal == "percentage":
         parts = 1 / np.abs(y)
         weight = parts / parts.mean() * (1.0 if weight is None else weight)
@@ -1560,7 +1713,7 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
                 else ((2 - power) * log).exp() / (2 - power) - truth * ((1 - power) * log).exp() / (1 - power)
             )
         else:
-            gap = truth - said[:, 0]
+            gap = truth - (said if itself else said[:, 0])
             if goal == "quantile":
                 each = torch.maximum(level * gap, (level - 1) * gap)
             elif goal == "huber":  # squared up to `extreme`, and from there a straight line
@@ -1568,6 +1721,8 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
                 each = torch.where(size <= extreme, gap * gap, extreme * (2 * size - extreme))
             else:
                 each = gap.abs() if goal in ("absolute", "percentage") else gap * gap
+        if itself:
+            each = each.mean(1)
         if goal == "focal":  # the surer the network is of the right class, the less a row counts
             each = (1 - torch.exp(-each)).clamp(min=1e-6) ** focus * each
         return (each if counts is None else each * counts[at]).mean()
@@ -1592,6 +1747,8 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             {"params": own, "weight_decay": float(params["weight_decay"]) * penalty, "speed": speed}
             for (penalty, speed), own in sorted(parts.items(), key=lambda p: p[0], reverse=True)
         ]
+        if first := int(params.get("rebuild_first", 0)):
+            _rebuild_first(torch, spec, steps, weights, parts, rows[places], batch, first, on_round)
         rate = float(params["learning_rate"])
         if params["optimizer"] == "sgd":
             mover = torch.optim.SGD(
@@ -1617,7 +1774,8 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             ends.pop()  # a very small last part would pull the network around, and says nothing to Normalize
         for a, b in itertools.zip_longest(ends, ends[1:]):
             at = mixed[a:b].flatten()
-            wrong = loss(_forward(torch, steps, weights, rows[at], True, dice), at)
+            shown = _noisy(torch, rows, at, params, order) if itself else rows[at]
+            wrong = loss(_forward(torch, steps, weights, shown, True, dice), at)
             mover.zero_grad(set_to_none=True)
             wrong.backward()
             learned = [p for g in mover.param_groups for p in g["params"]]
@@ -2012,4 +2170,4 @@ def predict(model: dict, x: np.ndarray, quick: bool = False) -> np.ndarray:
         else:
             said = [_say(steps, weights, part, quick) for part in parts]
     out = _averaged(np.concatenate(said), model["link"])
-    return out if model["link"] == "softmax" else out[:, 0]
+    return out if model["link"] in ("softmax", "itself") else out[:, 0]

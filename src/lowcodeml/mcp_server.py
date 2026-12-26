@@ -1609,13 +1609,26 @@ def _questions(app: Server) -> None:
         rest_checked: Annotated[
             bool, Field(description="True only if the user says that all other rows were checked too")
         ] = False,
-        method: Literal["distance", "isolation_forest", "neighbours"] = "distance",
+        method: Annotated[
+            Literal["distance", "isolation_forest", "neighbours", "autoencoder"],
+            Field(
+                description="distance first. autoencoder also finds rows that break curved relations or run another "
+                "way over time; it needs PyTorch and always says what the two simpler ones flag"
+            ),
+        ] = "distance",
+        settings: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description="Of the method, such as neighbours; for the autoencoder middle, layers as '64, 32', noise, "
+                "noise_kind (swap, blank), max_epochs, or network: the name of a drawn one"
+            ),
+        ] = None,
         features: list[str] | None = None,
         prep: Prep = None,
     ) -> dict:
         """Flag the most unusual rows, with the columns that make each one stand out. The result is a run."""
         options = {"share": share, "method": method, "features": features, "prep": prep}
-        options |= {"handle": handle, "known": known, "rest_checked": rest_checked}
+        options |= {"handle": handle, "known": known, "rest_checked": rest_checked, "params": settings}
         return await app.job(ctx, project, "find_unusual", table=table, **options)
 
     def may_save(project: str, table: str, replace: bool, ctx: Context) -> Approval | Elicit[Approval]:

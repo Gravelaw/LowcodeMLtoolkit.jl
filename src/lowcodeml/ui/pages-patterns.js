@@ -3,7 +3,8 @@
 import { button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, more, namesRows, notice, num, pct, plural, rowsGone, section, select, table, tell, tick, toast, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { bars, chart, curve, heatmap, histogram, legendOf, padded, scatterPlot } from "./charts.js";
-import { addResult, exportRun, notesOf, register } from "./pages-model.js";
+import { TRAINING, TRAINING_CHOICE } from "./pages-network.js";
+import { addResult, exportRun, learningPart, notesOf, register } from "./pages-model.js";
 import { noteButton, tagsOf, written } from "./run-notes.js";
 import { aboutMetric, higher, metricName } from "./scores.js";
 
@@ -35,10 +36,13 @@ export function patternForm({ app, name, holder }, task) {
     by.replaceChildren(...(mixture ? ["bic", ...app.info.group_metrics] : app.info.group_metrics).map((m) => h("option", { value: m }, metricName(m))));
   };
   const near = input(50, { type: "number", min: 10, max: 200, required: true }), nearby = h("div", { hidden: true }, field("Neighbours", near, "More neighbours look at a wider surrounding."));
-  const METHODS = { distance: "Finds extreme values and values that do not fit together. The usual choice.", isolation_forest: "Makes no assumption about the shape of the data. Finds some rows between groups.", neighbours: "Finds rows that are odd for their surroundings. For tables from 2,000 rows, best from 20,000." }, about_method = h("small");
+  const METHODS = { distance: "Finds extreme values and values that do not fit together. The usual choice.", isolation_forest: "Makes no assumption about the shape of the data. Finds some rows between groups.", neighbours: "Finds rows that are odd for their surroundings. For tables from 2,000 rows, best from 20,000.",
+    autoencoder: "A network learns what usual rows have in common, also in curves and in readings over time. Rows that do not fit stand out. It takes longer and needs PyTorch. No method is best on every table, so the result also says what the two simpler ones find." }, about_method = h("small");
+  const rebuilding = rebuilder(app);
   const told = () => {
     about_method.textContent = METHODS[method.value] ?? "";
     nearby.hidden = method.value !== "neighbours";
+    rebuilding.node.hidden = method.value !== "autoencoder";
   };
   method.addEventListener("change", told);
   told();
@@ -58,12 +62,38 @@ export function patternForm({ app, name, holder }, task) {
     const shared = { table: name, method: method.value, features: features.chosen, prep: { numeric_missing: missing.value, ...(groups && { transform: tails.value, outliers: far.value }) }, seed: Number(seed.value), label: label.value.trim() };
     const made = groups
       ? await app.run("find_groups", { ...shared, groups: number.value ? Number(number.value) : null, metric: number.value ? null : by.value }, "Find groups", { say, at: app.address("explore", { table: name, q }) })
-      : await app.run("find_unusual", { ...shared, params: method.value === "neighbours" ? { neighbours: Number(near.value) } : null, handle: [Number(few.value), Number(many.value)], known: known.value ? { column: known.value, value: value.value } : null, rest_checked: Boolean(known.value) && restChecked.checked }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
+      : await app.run("find_unusual", { ...shared, params: method.value === "neighbours" ? { neighbours: Number(near.value) } : method.value === "autoencoder" ? rebuilding.params() : null, handle: [Number(few.value), Number(many.value)], known: known.value ? { column: known.value, value: value.value } : null, rest_checked: Boolean(known.value) && restChecked.checked }, "Find unusual rows", { say, at: app.address("explore", { table: name, q }) });
     if (made) app.go("explore", { table: name, q, run: made.id }, groups ? "The groups are found." : "The unusual rows are found.");
   }, groups ? field("Number of groups", number, "Empty tries 2 to 10 and takes the clearest.") : h("fieldset", null, h("legend", null, "How many rows can you check?"), h("div", { class: "row" }, few, "out of every", many), h("small", null, "Your choice. The data cannot say how many rows are wrong.")),
   !groups && field("Column with known cases", known, "Such as fraud that was found before. It never changes the answer; it only shows how many are found."), !groups && cases,
-  groups && field("Clearest by", by), field("Method", method), !groups && about_method, !groups && nearby, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
+  groups && field("Clearest by", by), field("Method", method), !groups && about_method, !groups && nearby, !groups && rebuilding.node, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)),
   fold("Options", groups && field("Pull in long tails", tails, "Otherwise a few very large values can decide the groups."), groups && field("Far values", far, "Limiting them can hide a small group that lies far away. A note says when that may have happened."), field("Fill blank numbers with", missing), field("Name of this result", label), field("Seed", seed, "The same seed gives the same answer.")));
+}
+
+/** The settings of the network that rebuilds rows. A drawn one takes the place of the two sizes. */
+function rebuilder(app) {
+  const { params: usual, choices } = app.info.patterns.autoencoder, WORDS = { ...TRAINING, noise: "Share of values hidden while it learns" };
+  const network = select([["", "Ready-made, by the sizes below"]], ""), middle = input(usual.middle, { type: "number", min: 1, max: 512, required: true }), layers = input(usual.layers, { required: true }), sizes = h("div", { class: "form" },
+    field("Numbers in the middle", middle, "Each row has to pass through so few. Fewer lets only the main pattern through."), field("Layers before the middle", layers, "Their sizes, from the row inwards. Behind the middle they come again, the other way round."));
+  network.addEventListener("change", () => (sizes.hidden = network.value !== ""));
+  app.act("networks", {}).then(({ networks }) => network.append(...networks.filter((n) => !n.damaged).map((n) => h("option", { value: n.name }, n.name))), () => {}); // without the list, the ready-made one is there
+  const others = Object.entries(usual).filter(([key]) => !["network", "middle", "layers"].includes(key)).map(([key, value]) => [key, choices[key] ? select(choices[key].map((c) => [c, TRAINING_CHOICE[c]]), value) : input(value, { type: "number", min: 0, step: "any", required: true })]);
+  const node = h("div", { class: "form", hidden: true }, field("Network", network), sizes, fold("How it learns", h("div", { class: "two" }, others.map(([key, box]) => field(WORDS[key], box)))));
+  return { node, params: () => ({ network: network.value, middle: Number(middle.value), layers: layers.value, ...Object.fromEntries(others.map(([key, box]) => [key, choices[key] ? box.value : Number(box.value)])) }) };
+}
+
+/** What the simpler methods say about the same rows, how the network learned, and which columns it can rebuild. */
+function rebuiltShown(app, run) {
+  const { beside, learning, rebuilt } = run.result, found = beside.some((b) => b.found != null), title = "Beside two simpler methods", back = "How well each column comes back";
+  const [rounds, what] = learningPart(learning, (name, words) => keeper(app, run, name, words));
+  const rows = [{ label: run.label, flagged: run.result.flagged, both: run.result.flagged, found: run.known?.found }, ...beside];
+  return [section(title, [button("Add to report", () => keeper(app, run, title, `${rows.map((b) => `${b.label}: ${b.why ?? `${plural(b.flagged, "flagged row")}${b.found == null ? "" : `, ${plural(b.found, "known case")} found`}`}`).join(". ")}.`)(), "text", { "aria-label": "Add the simpler methods to the report" })], table([
+    { key: "label", label: "Method", wrap: true }, { key: "flagged", label: "Flagged rows", num: true, render: (b) => b.why ?? num(b.flagged) }, { key: "both", label: "Also flagged by the network", num: true, render: (b) => (b.both == null ? "" : num(b.both)) },
+    found && { key: "found", label: "Known cases found", num: true, render: (b) => (b.found == null ? "" : num(b.found)) },
+  ].filter(Boolean), rows, { label: title }), h("p", null, h("small", null, "The simpler ones take a moment and are easier to explain. The network is worth it where it finds more cases that somebody can confirm."))),
+  h("div", { class: "pair" },
+    part(rounds, chart({ title: rounds, ...what })),
+    part(back, chart({ title: back, svg: bars(back, rebuilt.slice(0, 15).map((c) => ({ label: c.column, value: c.share })), { format: (v) => pct(v, 0) }), data: { columns: [{ key: "column", label: "Column" }, { key: "share", label: "Share that comes back", num: true }], rows: rebuilt }, keep: keeper(app, run, back, ""), note: "Near 0%, a column hangs on no other one. The network then cannot tell if its value fits, only if it is extreme." })))];
 }
 
 function earlierRuns(app, all, current) {
@@ -270,6 +300,7 @@ function unusualShown(app, run) {
       { key: "row", label: id ?? "Row", render: (t) => button(String(t.id ?? t.row), () => explain(t.row), "text", { "aria-label": `Why is ${id ?? "row"} ${t.id ?? t.row} unusual?` }) }, { key: "score", label: "Score", num: true, render: (t) => num(t.score, 3) },
       { key: "reasons", label: "What stands out", wrap: true, render: (t) => t.reasons.map((c) => `${c.column} = ${text(c.value)} (usual: ${text(c.usual)})`).join("; ") || "Only the combination" },
     ], r.top, { label: "Most unusual rows" }), h("p", null, h("small", null, "Choose a row to see why.")), why),
+    ...(r.beside ? rebuiltShown(app, run) : []),
     h("div", { class: "pair" },
       part(spread, chart({ title: spread, legend: legendOf([[`Flagged, from ${num(r.threshold, 3)}`, "--c2"], ["Other rows", "--c1"]]), svg: histogram(spread, r.scores, "Score, higher is more unusual", false, r.threshold), data: { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }], rows: r.scores.counts.map((rows, i) => ({ from: r.scores.edges[i], to: r.scores.edges[i + 1], rows })) }, keep: keeper(app, run, spread, `${num(r.flagged)} rows are flagged.`), note: "Rows far to the right, apart from the others, are the ones to look at first." })),
       part(which, chart({ title: which, svg: bars(which, r.columns.slice(0, 15).map((c) => ({ label: c.column, value: c.contribution })), { format: (v) => num(v, 2) }), data: { columns: [{ key: "column", label: "Column" }, { key: "contribution", label: "Average fall in score", num: true }], rows: r.columns }, keep: keeper(app, run, which, ""), note: `The average fall in score of ${r.flagged > 200 ? "the 200 most unusual" : "the flagged"} rows when the column gets its usual value.` })),

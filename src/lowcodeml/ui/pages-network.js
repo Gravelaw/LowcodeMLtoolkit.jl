@@ -57,8 +57,9 @@ const VALUES_OF = {
 /** The settings of the training, in the words of the Model page. */
 export const TRAINING = {
   learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", momentum: "Share of the last step to keep", gradient_limit: "Longest gradient allowed, 0 for any", refit: "Learn from the left-out rows at the end", device: "Runs on",
+  rebuild_first: "Rounds of learning the rows first, 0 for none", noise: "Share of values hidden meanwhile", noise_kind: "Hide a value by",
 };
-export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No" };
+export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No", swap: "Taking it from another row", blank: "Leaving it at the average" };
 
 const said = (text) => `${text[0].toUpperCase()}${text.slice(1)}`;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);

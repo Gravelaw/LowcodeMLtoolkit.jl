@@ -1250,6 +1250,8 @@ class _Rounds:
             words = (
                 f"round {done} of {of}, now from all rows"
                 if what == "again"
+                else f"round {done} of {of}, giving the rows back"
+                if what == "rebuilding"
                 else f"round {done} of at most {of}"
             )
             self.progress(f"{stage}: {words}", share)

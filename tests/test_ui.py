@@ -32,6 +32,7 @@ from test_whole_rows import islands
 
 import lowcodeml as lc
 from lowcodeml import dashboards
+from lowcodeml.training import get_run
 
 expect.set_options(timeout=PATIENCE * 1000)
 
@@ -574,6 +575,44 @@ def test_a_page_is_not_drawn_again_when_its_own_measuring_ends(page, workbench, 
     expect(page.get_by_text("Measuring the columns")).to_have_count(0)
     page.wait_for_timeout(500)
     expect(page.locator("#first")).to_have_count(1)
+
+
+def test_a_network_that_rebuilds_rows_stands_beside_simpler_methods(torch, page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    shoppers()[0].write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "shop")
+    project.add(tmp_path / "shoppers.csv")
+    project.roles("shoppers", id="id")
+    project.save_network("own", project.network("simple"))
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Which rows are unusual?").click()
+    middle = page.get_by_role("spinbutton", name="Numbers in the middle")
+    expect(middle).to_be_hidden()
+    page.get_by_role("combobox", name="Method").select_option("autoencoder")
+    expect(middle).to_have_value("8")
+    page.get_by_role("combobox", name="Network").select_option("own")
+    expect(middle).to_be_hidden()
+    page.get_by_role("combobox", name="Network").select_option("")
+    middle.fill("2")
+    page.get_by_label("Layers before the middle").fill("16")
+    page.get_by_text("How it learns").click()
+    page.get_by_label("Hide a value by").select_option("blank")
+    page.get_by_label("Rounds, at most").fill("10")
+    page.get_by_role("button", name="Find unusual rows").click()
+    beside = page.get_by_role("region", name="Beside two simpler methods")
+    expect(beside.last).to_contain_text("isolation forest")
+    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()
+    expect(page.get_by_role("figure", name="How well each column comes back")).to_contain_text("spend")
+    page.get_by_role("button", name="Add the simpler methods to the report").click()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+    run = get_run(project.store, 1)
+    asked = {"middle": 2, "layers": "16", "noise_kind": "blank", "max_epochs": 10, "noise": 0.2}
+    assert asked.items() <= run["spec"]["params"].items()
+    assert not problems
 
 
 def test_groups_and_unusual_rows(page, workbench, tmp_path):

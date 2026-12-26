@@ -275,7 +275,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "combine": COMBINE,
             "prep": {"standard": DEFAULT_PREP, "automatic": AUTO_PREP},
             "patterns": {
-                name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()
+                name: {k: m.get(k, {}) for k in ("label", "task", "params", "choices")}
+                for name, m in PATTERNS.items()
             },
         }
 

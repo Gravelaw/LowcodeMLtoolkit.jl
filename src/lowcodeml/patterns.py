@@ -8,6 +8,7 @@ test stay out, as everywhere else.
 from __future__ import annotations
 
 import math
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code, sql
+from . import networks, own_code, portable_network, sql
 from . import portable as core
 from .folds import usable_cores
 from .portable import ROW, PipelineError
@@ -255,7 +256,13 @@ def _find(
     from . import insight  # it explains unusual rows, so it imports this module
 
     started, clock = now(), time.perf_counter()
-    params = core.check_pattern(method, task, params)
+    params, drawn = core.check_pattern(method, task, params), None
+    if method == "autoencoder":
+        if why := portable_network.installed():
+            raise PipelineError(why, "missing_package")
+        if params["network"]:
+            drawn = networks.get_network(store, params["network"])
+            params["network"] = f"{drawn['name']}@{drawn['version']}"
     prep = _check_prep(prep, task)
     if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
         raise PipelineError(
@@ -303,6 +310,7 @@ def _find(
         "split": source["settings"],
         "seed": seed,
         "threads": threads,
+        **({"networks": {params["network"]: drawn["graph"]}} if drawn else {}),
     }
     code = own_code.require(store.path / "steps.py").read_bytes() if source["code_sha256"] else None
     with PeakMemory() as memory:
@@ -354,11 +362,18 @@ def _find(
             if case:  # only now, when nothing can change any more
                 case = _check_known(store, table, lf, df, fitted, values, case, asked["rest_checked"])
                 notes += _known_notes(case)
+            if method == "autoencoder":
+                progress("Asking two simpler methods", None)
+                view["beside"] = _simpler(df, spec, values >= fitted["spec"]["threshold"], lf, case)
+                notes += _beside_notes(view, case)
+                view["learning"], view["rebuilt"] = fitted["model"]["network"]["learning"], _rebuilt(fitted)
     notes += fitted["model"]["notes"]
 
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
         (work / "portable.py").write_bytes(engine)
+        if method == "autoencoder":
+            shutil.copyfile(portable_network.__file__, work / "portable_network.py")
         if code is not None:
             (work / "steps.py").write_bytes(code)
         write_json(work / "model.json", fitted)
@@ -1059,6 +1074,64 @@ def _without_known(
     if made:
         notes.append(f"{listed(made)} {'is' if len(made) == 1 else 'are'} made from '{column}' and left out.")
     return [c for c in chosen if c not in out]
+
+
+def _simpler(
+    df: pl.DataFrame, spec: dict, flagged: np.ndarray, lf: pl.LazyFrame, case: dict | None
+) -> list[dict]:
+    """What the distance and the isolation forest flag among the same rows, with the same preparation and share."""
+    known, out = None, []
+    if case:
+        column = df.select(ROW).join(
+            lf.select(ROW, case["column"]).collect(), on=ROW, how="left", maintain_order="left"
+        )
+        known = _is_known(column[case["column"]], case["value"])
+    for method in ("distance", "isolation_forest"):
+        one = {"method": method, "label": core.PATTERNS[method]["label"]}
+        try:
+            fitted = core.fit_patterns(df, {**spec, "model": method, "params": {}})
+        except PipelineError as error:  # such as too many columns for the distance
+            out.append({**one, "why": str(error)})
+            continue
+        own = core.predict_pipeline(fitted, df)[0] >= fitted["spec"]["threshold"]
+        one |= {"flagged": int(own.sum()), "both": int((own & flagged).sum())}
+        out.append({**one, **({} if known is None else {"found": int((own & known).sum())})})
+    return out
+
+
+def _rebuilt(fitted: dict) -> list[dict]:
+    """How much of the differences between rows comes back, for each input. A column that hangs on no other comes back
+    badly in every row, so it says little about a single one."""
+    told, out, place = fitted["model"]["told"], [], 0
+    for state in fitted["prep"]:
+        if width := len(core.prep_names([state])):
+            share = float(np.mean(told[place : place + width]))
+            out.append({"column": state["name"], "share": min(1.0, max(0.0, share))})
+        place += width
+    return sorted(out, key=lambda c: -c["share"])
+
+
+def _beside_notes(view: dict, case: dict | None) -> list[str]:
+    """A network has to be worth it: no method that learns without a target is best everywhere."""
+    asked = [b for b in view["beside"] if "flagged" in b]
+    if not asked:
+        return []
+    said = [f"{b['both']:,} are also flagged by: {b['label']}" for b in asked]
+    notes = [
+        f"Of the {view['flagged']:,} flagged rows, "
+        + "; ".join(said)
+        + ". No method is best on every table, and simple "
+        "ones often do as well."
+    ]
+    if case:
+        best = max(asked, key=lambda b: b["found"])
+        if best["found"] >= case["found"]:
+            more = "more" if best["found"] > case["found"] else "as many"
+            notes.append(
+                f"{best['label']} finds {more} of your known cases ({best['found']:,} against {case['found']:,}), is "
+                "quicker and easier to explain. Prefer it here."
+            )
+    return notes
 
 
 def _is_known(column: pl.Series, value: str) -> np.ndarray:

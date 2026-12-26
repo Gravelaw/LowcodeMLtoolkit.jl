@@ -215,7 +215,10 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       return [p, choices[p] ? select(choices[p].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
     const fields = Object.fromEntries(boxes.filter(([p]) => !SETTING[p]).map(([p, box, standard]) => [p, field(SETTINGS[p] ?? p, box, [h("span", { class: "mono" }, p), p === "n_estimators" && standard === "auto" && ": auto stops in time"])]));
-    const of = Object.fromEntries(boxes), tidy = () => { if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd"; };
+    const of = Object.fromEntries(boxes), tidy = () => {
+      if (fields.momentum) fields.momentum.hidden = of.optimizer.value !== "sgd";
+      for (const p of ["noise", "noise_kind"]) if (fields[p]) fields[p].hidden = of.rebuild_first.value.trim() === "0"; // only then is anything hidden
+    };
     // A usual value that follows another setting changes with it, unless somebody chose a value.
     for (const [p, follows] of Object.entries(app.info.models[key].usual ?? {})) for (const [other, values] of Object.entries(follows)) {
       let before = of[other].value;
@@ -225,6 +228,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
       });
     }
     of.optimizer?.addEventListener("change", tidy);
+    of.rebuild_first?.addEventListener("input", tidy);
     tidy();
     return {
       fields,
@@ -764,7 +768,7 @@ function treesPart({ training, validation, best, ended }, keep) {
 }
 
 /** The error of a neural network, round by round. */
-function learningPart(learning, keep) {
+export function learningPart(learning, keep) {
   if (learning.unit === "trees") return treesPart(learning, keep);
   const { training, validation, best, error, refitted } = learning;
   const title = "How the network learned", y = { log_loss: "Log loss", focal_loss: "Focal loss", percentage_error: "Error in percent", poisson_error: "Poisson loss", tweedie_error: "Tweedie loss", absolute_error: "Absolute error (scaled target)", huber_error: "Error, extreme ones count less (scaled target)", quantile_error: "Error of the level (scaled target)" }[error] ?? "Squared error (scaled target)";

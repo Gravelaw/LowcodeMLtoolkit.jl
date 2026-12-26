@@ -261,6 +261,9 @@ def _check_model(model: dict, width: int | None) -> None:
     elif kind in ("lightgbm", "xgboost"):
         if not isinstance(model["text"], str):
             raise ValueError("the trees are missing")
+    elif kind == "rebuilt":
+        portable_network.check(model["network"], width, width)
+        _finite(model["usual"], (width,))
     elif kind == "distance":
         _finite(model["center"], (width,))
         _finite(model["whiten"], (width, width))
