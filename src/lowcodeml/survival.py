@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 import scipy
 
+from . import codes
 from . import data as tables
 from . import portable as core
 from .explore import filtered
@@ -136,6 +137,8 @@ def event_of(df: pl.DataFrame, time: str, column: str, happened: str | None) -> 
 def _load_rows(store, table, time, event, happened, more, where):
     if time == event:
         raise PipelineError("Choose two different columns: one for the time and one for whether it happened.")
+    if happened is not None:
+        happened = codes.codes_for(codes.codes_of(store, table).get(event), [happened])[0]
     lf, _ = filtered(store, table, where)
     if time in (schema := lf.collect_schema()) and event in schema:
         check_times(lf.select(time, event).collect(), time, event, happened)
@@ -148,7 +151,9 @@ def _load_rows(store, table, time, event, happened, more, where):
     return df, n, checks, scope, found, length, status
 
 
-def _shown(df: pl.DataFrame, event: str, found: dict) -> str:
+def _shown(df: pl.DataFrame, event: str, found: dict, known: dict[str, dict]) -> str:
+    if event in known:
+        return codes.name_of(known[event], found["value"])
     return {"true": "yes", "false": "no"}[found["value"]] if df[event].dtype == pl.Boolean else found["value"]
 
 
@@ -236,8 +241,9 @@ def survival_curves(
         raise PipelineError("Choose a different column for the time, the event and the groups.")
     if apart and not group:
         raise PipelineError("Comparing within another column needs groups to compare.")
+    known = codes.codes_of(store, table)
     df, n, checks, scope, found, length, status = _load_rows(store, table, time, event, happened, more, where)
-    ticks, shown = _ticks(float(length.max())), _shown(df, event, found)
+    ticks, shown = _ticks(float(length.max())), _shown(df, event, found, known)
     if at is None:
         at = float(f"{np.median(length[status == 1]):.2g}")
     elif not 0 < at <= length.max():
@@ -274,7 +280,11 @@ def survival_curves(
         return _record(store, table, result, variables, family)
 
     side, cut = _by_group(df[group])
-    names = [str(g) for g in groups] if groups else sorted(side.unique().to_list())
+    names = (
+        [str(g) for g in codes.codes_for(known.get(group), groups)]
+        if groups
+        else sorted(side.unique().to_list())
+    )
     counts = dict(side.value_counts().iter_rows())
     if absent := [g for g in names if g not in counts]:
         raise PipelineError(f"'{group}' has no value {', '.join(absent)} in these rows.")
@@ -292,7 +302,10 @@ def survival_curves(
         names = [first, *(g for g in names if g != first)]
     else:
         names.sort(key=_in_order)
-    curves = [_curve(g, length[side == g], status[side == g], ticks, at) for g in names]
+    said = names if cut else codes.say(known, group, names)
+    curves = [
+        _curve(s, length[side == g], status[side == g], ticks, at) for g, s in zip(names, said, strict=True)
+    ]
     if few := [f"{c['group']} ({c['events']})" for c in curves if c["events"] < FEW]:
         text = f"It happened to few rows in {', '.join(few)}, so this is rough."
         checks.append(_check("events per group", False, text))
@@ -314,10 +327,10 @@ def survival_curves(
         "curves": curves,
         "code": _curve_code(store, table, time, event, found["value"], group, names, apart, where, cut),
     }
-    called = [g if cut or not _bare(g) else f"{group} {g}" for g in names]
+    called = [g if cut or not _bare(g) else f"{group} {g}" for g in said]
     halves = [_half(c) for c in curves]
     if len(names) == 2:
-        fit = _cox(length, status, (side == names[1]).astype(float)[:, None], strata, [names[1]])
+        fit = _cox(length, status, (side == names[1]).astype(float)[:, None], strata, [said[1]])
         term = fit["terms"][0]
         ratio, (low, high) = term["hazard_ratio"], term["hazard_interval"]
         result |= {"estimate": ratio, "interval": [low, high]}
@@ -489,12 +502,13 @@ def survival_factors(
         raise PipelineError(
             "Choose at least one factor, and a different column for each part of the question."
         )
+    known = codes.codes_of(store, table)
     df, n, checks, scope, found, length, status = _load_rows(
         store, table, time, event, happened, [*factors, *apart], where
     )
-    shown = _shown(df, event, found)
+    shown = _shown(df, event, found, known)
     checks += _code_checks(df, factors)
-    terms, x, compared = factor_matrix(df, factors, references)
+    terms, x, compared = factor_matrix(df, factors, references, known)
     if np.linalg.matrix_rank(np.column_stack([np.ones(len(x)), x])) <= x.shape[1]:
         raise PipelineError(
             "Some factors repeat each other exactly or have one value, so their effects cannot be separated. Remove one.",
@@ -515,11 +529,11 @@ def survival_factors(
         "interval": None,
         "p": None,
         "terms": fit["terms"],
-        "references": compared,
+        "references": codes.say_labels(known, compared),
         "n": n,
         "scope": scope,
         "checks": [*checks, *fit["checks"]],
-        "sentence": _factor_words(fit["terms"], compared),
+        "sentence": _factor_words(fit["terms"], codes.say_labels(known, compared)),
         "code": _factor_code(
             store, table, df.schema, time, event, found["value"], factors, apart, where, compared
         ),

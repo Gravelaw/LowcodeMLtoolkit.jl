@@ -10,8 +10,8 @@ import math
 import numpy as np
 import polars as pl
 
+from . import codes, stats
 from . import data as tables
-from . import stats
 from .explore import doubts, filtered
 from .portable import PipelineError
 from .project import Store
@@ -53,7 +53,11 @@ def describe_groups(
         raise PipelineError("Name the column of the visits and the visit, together with one_row = visit.")
     if p_values and not group:
         raise PipelineError("P-values compare groups. Choose a group column first.")
-    lf, scope = filtered(store, table, where)
+    known = codes.codes_of(store, table)
+    wanted = [c for c in known if columns is None or c in (*columns, group, visit_column)]
+    lf, scope = filtered(store, table, where, names=wanted, in_order=True)
+    if visit is not None and visit_column in known:
+        visit = codes.name_of(known[visit_column], visit)
     schema = lf.collect_schema()
     named = [*(columns or []), *([group] if group else []), *([visit_column] if visit_column else [])]
     if unknown := [c for c in named if c not in schema]:
@@ -101,7 +105,7 @@ def describe_groups(
     if difference and len(groups) != 2:
         raise PipelineError("The standardized difference is between exactly two groups.")
     difference = len(groups) == 2 if difference is None else difference
-    parts = [_part(found, i, c, kinds[c]) for i, c in enumerate(chosen)]
+    parts = [_part(found, i, c, kinds[c], schema[c]) for i, c in enumerate(chosen)]
     if difference:
         for part in parts:
             _differences(part)
@@ -255,7 +259,7 @@ def _measures(i: int, column: str, kind: str, dtype: pl.DataType) -> list[pl.Exp
     return out
 
 
-def _part(found: pl.DataFrame, i: int, column: str, kind: str) -> dict:
+def _part(found: pl.DataFrame, i: int, column: str, kind: str, dtype: pl.DataType) -> dict:
     """What one column has in each group."""
     prefix = f"{i} "
     cells = [
@@ -281,7 +285,8 @@ def _part(found: pl.DataFrame, i: int, column: str, kind: str) -> dict:
             ]
     elif kind == "label":
         counted = [{v[column]: v["count"] for v in cell.pop("labels")} for cell in cells]
-        names = sorted({name for c in counted for name in c})
+        places = {name: i for i, name in enumerate(dtype.categories)} if isinstance(dtype, pl.Enum) else {}
+        names = sorted({name for c in counted for name in c}, key=lambda n: (places.get(n, 0), n))
         if max(cell["different"] for cell in cells) > MOST_LABELS or len(names) > MOST_LABELS:
             part["kind"] = "many"
         else:

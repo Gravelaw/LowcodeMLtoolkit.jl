@@ -84,6 +84,22 @@ def codes_for(entry: dict | None, values: list) -> list:
     return [back.get(str(v), v) for v in values]
 
 
+def say(known: dict[str, dict], column: str, values: list[str]) -> list[str]:
+    """Labels of a column as they are said in an answer. The work before it is done with the codes."""
+    entry = known.get(column)
+    return [name_of(entry, v) for v in values] if entry else list(values)
+
+
+def say_labels(known: dict[str, dict], labels: dict[str, str]) -> dict[str, str]:
+    """`{column: label}` with names for the codes."""
+    return {c: say(known, c, [v])[0] for c, v in labels.items()}
+
+
+def ask_labels(known: dict[str, dict], labels: dict[str, str] | None) -> dict[str, str] | None:
+    """`{column: label}` as a person gives it, by name or by code, with the codes."""
+    return {c: codes_for(known.get(c), [v])[0] for c, v in labels.items()} if labels else labels
+
+
 def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
     """What the dialog shows: every code with its rows and its name, and the other columns with the same codes."""
     lf, _ = tables.scoped_scan(store, table)

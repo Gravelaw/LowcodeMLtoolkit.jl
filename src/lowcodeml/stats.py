@@ -16,9 +16,9 @@ import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
+from . import codes, ranks
 from . import data as tables
 from . import portable as core
-from . import ranks
 from .explore import doubts, filtered
 from .portable import PipelineError
 from .project import Store, file_lock, now
@@ -436,7 +436,8 @@ def compare_groups(
             "No column of this table has the role group, so there is nothing to take one row of."
         )
     columns = [value, group, *pair, *([person] if person else [])]
-    chosen = [str(g) for g in groups] if groups else None
+    known = codes.codes_of(store, table)
+    chosen = [str(g) for g in codes.codes_for(known.get(group), groups)] if groups else None
     only = (group, chosen) if chosen else None
     df, n, checks, scope = _rows(store, table, columns, where, independent=not pair, only=only)
     stored = df[group].dtype
@@ -457,15 +458,16 @@ def compare_groups(
         checks.append(_check("separate groups", False, text))
     data = _groups(df, value, group, chosen)
     names = list(data)
+    said = codes.say(known, group, names)
     if pair:
         if len(names) != 2:
             raise PipelineError("A paired test compares exactly two groups.")
         a, b, lost = _matched(df, value, group, pair, names)
-        data = dict(zip(names, (a, b), strict=True))
+        data = dict(zip(said, (a, b), strict=True))
         n |= {"pairs": len(a), "used": 2 * len(a), "without_partner": n["used"] - 2 * len(a)}
         detail = f"{len(a):,} complete pairs; {lost:,} without a partner are left out."
         checks.append(_check("pairs", lost == 0, detail))
-        result = _paired(a, b, names, method)
+        result = _paired(a, b, said, method)
         # The method works on the differences, so their shape is what matters.
         shape = _shape_checks({"differences within pairs": a - b}, method)
         if result.get("unchanged"):
@@ -475,6 +477,7 @@ def compare_groups(
             text = f"With more than {ranks.MOST_PAIRS:,} pairs only the middle difference is given, without a range."
             shape.append(_check("range", True, text))
     else:
+        data = dict(zip(said, data.values(), strict=True))
         shape = _shape_checks(data, method)
         if method == "rank":
             result = _by_rank(data, permutation)
@@ -522,9 +525,9 @@ def compare_groups(
         "verdict": verdict,
         "scope": scope,
     }
-    if all(name in ("yes", "no") or not any(c.isalpha() for c in name) for name in names):
+    if all(name in ("yes", "no") or not any(c.isalpha() for c in name) for name in said):
         # 'yes' or '1' says nothing on its own: "Survived = 1" does.
-        for name in names:
+        for name in said:
             result["sentence"] = result["sentence"].replace(f"'{name}'", f"{group} = {name}")
     if method == "rank":
         from .charts import boxes_of
@@ -874,6 +877,8 @@ def relate_categories(
         )
     counts = dict(((r, c), k) for r, c, k in text.group_by("r", "c").len().iter_rows())
     observed = np.array([[counts.get((r, c), 0) for c in columns] for r in rows])
+    known = codes.codes_of(store, table)
+    rows, columns = codes.say(known, first, rows), codes.say(known, second, columns)
     chi2, _, _, expected = scipy.stats.chi2_contingency(observed, correction=False)
     total = observed.sum()
     effect = {
@@ -1040,11 +1045,14 @@ def relate_numbers(
 
 
 def factor_matrix(
-    df: pl.DataFrame, factors: list[str], references: dict[str, str] | None = None
+    df: pl.DataFrame,
+    factors: list[str],
+    references: dict[str, str] | None = None,
+    known: dict[str, dict] | None = None,
 ) -> tuple[list[str], np.ndarray, dict[str, str]]:
     """The factors as columns of numbers: one for a number, and one for each label except the one that the others are
-    compared with. Also the names of the columns, and those labels."""
-    given = dict(references or {})
+    compared with. Also the names of the columns, and those labels. `known` are the names for codes, which the terms say."""
+    given = dict(codes.ask_labels(known or {}, references) or {})
     if unknown := [f for f in given if f not in factors]:
         raise PipelineError(
             f"'{unknown[0]}' is not a factor here, so nothing can be compared with its labels."
@@ -1075,7 +1083,7 @@ def factor_matrix(
             raise PipelineError(f"'{f}' has no label '{base}' in these rows.")
         compared[f] = base
         for level in [v for v in levels if v != base]:
-            terms.append(f"{f} = {level}")
+            terms.append(f"{f} = {codes.say(known or {}, f, [level])[0]}")
             matrix.append((column.cast(pl.String) == level).cast(pl.Float64).to_numpy())
     return terms, np.column_stack(matrix), compared
 
@@ -1103,6 +1111,7 @@ def regression(
         raise PipelineError("Choose at least one factor, different from the outcome.")
     cluster = core.as_names(cluster)
     names = [outcome, *factors, *cluster]
+    known = codes.codes_of(store, table)
     df, n, checks, scope = _rows(store, table, names, where, independent=not cluster)
     checks += _code_checks(df, factors)
     if not cluster:
@@ -1117,7 +1126,7 @@ def regression(
         if yes_no
         else _numeric(df, outcome)
     )
-    terms, x, compared = factor_matrix(df, factors, references)
+    terms, x, compared = factor_matrix(df, factors, references, known)
     terms, x = ["(intercept)", *terms], np.column_stack([np.ones(df.height), x])
     rank = np.linalg.matrix_rank(x)
     if rank < x.shape[1]:
@@ -1162,19 +1171,23 @@ def regression(
     result = {
         "question": f"How does each factor go with {outcome}, holding the others equal?",
         "method": f"{'Logistic' if yes_no else 'Linear'} regression, {spread} standard errors",
-        "estimand": f"Change in the log-odds of '{values[1]}'"
+        "estimand": f"Change in the log-odds of '{codes.say(known, outcome, values)[1]}'"
         if yes_no
         else f"Change in the mean of {outcome} per unit of each factor",
         "estimate": None,
         "interval": None,
         "p": None,
         "terms": table_rows,
-        "references": compared,
+        "references": codes.say_labels(known, compared),
         "n": n,
         "scope": scope,
         "checks": checks,
         "sentence": "Each row shows one factor with the others held equal."
-        + (f" Compared with: {', '.join(f'{f} = {v}' for f, v in compared.items())}." if compared else "")
+        + (
+            f" Compared with: {', '.join(f'{f} = {v}' for f, v in codes.say_labels(known, compared).items())}."
+            if compared
+            else ""
+        )
         + " These are associations, not proof of cause.",
         "code": _regression_code(store, table, stored, outcome, factors, cluster, where, compared, answer),
         **extra,

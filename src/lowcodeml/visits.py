@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import stats
+from . import codes, stats
 from .explore import doubts, filtered
 from .portable import PipelineError
 from .project import Store
@@ -185,6 +185,11 @@ def compare_visits(
     `main_visit` (the last one if left out) is the visit whose p-value counts and is logged. `reference` is the arm
     that the other is compared with, `baseline` the outcome before the treatment, `factors` what else to hold equal.
     """
+    known = codes.codes_of(store, table)
+    if main_visit is not None:
+        main_visit = codes.codes_for(known.get(visit), [main_visit])[0]
+    if reference is not None:
+        reference = codes.codes_for(known.get(arm), [reference])[0]
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
     named = [outcome, patient, arm, visit]
@@ -236,7 +241,7 @@ def compare_visits(
     x[np.arange(used.height), size + when] = active
     held = {}
     if others:
-        _, more, held = stats.factor_matrix(used, others)
+        _, more, held = stats.factor_matrix(used, others, None, known)
         x = np.column_stack([x, more - more.mean(0)])  # so that the averages are those of an average patient
     if np.linalg.matrix_rank(x) < x.shape[1]:
         raise PipelineError(
@@ -270,16 +275,22 @@ def compare_visits(
         }
 
     unit = np.eye(x.shape[1])
+    arm_said = dict(zip((treated, base), codes.say(known, arm, [treated, base]), strict=True))
+    visit_said = dict(zip(visits, codes.say(known, visit, visits), strict=True))
     seen = {(a, v): k for a, v, k in used.group_by(arm, VISIT).agg(pl.len()).iter_rows()}
     rows, averages = [], []
     for i, name in enumerate(visits):
         rows.append(
-            {"visit": name, **read(unit[size + i]), "patients": [seen[a, name] for a in (treated, base)]}
+            {
+                "visit": visit_said[name],
+                **read(unit[size + i]),
+                "patients": [seen[a, name] for a in (treated, base)],
+            }
         )
         for a, contrast in ((treated, unit[i] + unit[size + i]), (base, unit[i])):
             one = read(contrast)
             averages.append(
-                {"visit": name, "arm": a, "patients": seen[a, name]}
+                {"visit": visit_said[name], "arm": arm_said[a], "patients": seen[a, name]}
                 | {k: one[k] for k in ("estimate", "se", "interval")}
             )
     at = rows[visits.index(main)]
@@ -290,10 +301,10 @@ def compare_visits(
         checks.append(stats._check("missing data", n["excluded"] <= 0.05 * scope["total"], text))
     more_or_less = "more" if at["estimate"] >= 0 else "less"
     result = {
-        "question": f"Do '{treated}' and '{base}' differ in {outcome} over the visits?",
+        "question": f"Do '{arm_said[treated]}' and '{arm_said[base]}' differ in {outcome} over the visits?",
         "method": "Mixed model for repeated measures: each visit with its own spread, each pair of visits with its own "
         "correlation (REML, Satterthwaite's degrees of freedom)",
-        "estimand": f"Mean {outcome} of '{treated}' minus '{base}' at {visit} = {main}, also for patients who missed it"
+        "estimand": f"Mean {outcome} of '{arm_said[treated]}' minus '{arm_said[base]}' at {visit} = {visit_said[main]}, also for patients who missed it"
         + (f", with {', '.join(others)} held equal" if others else ""),
         **{k: at[k] for k in ("estimate", "interval", "statistic", "df", "p")},
         "null_value": 0.0,
@@ -302,15 +313,15 @@ def compare_visits(
             "value": at["estimate"] / deviation,
             "interval": None,
         },
-        "sentence": f"At {visit} = {main}, {outcome} averages {stats.show(abs(at['estimate']))} {more_or_less} with "
-        f"'{treated}' than with '{base}' ({stats.ranged(*at['interval'], at['estimate'], 'less', 'more')}, "
+        "sentence": f"At {visit} = {visit_said[main]}, {outcome} averages {stats.show(abs(at['estimate']))} {more_or_less} with "
+        f"'{arm_said[treated]}' than with '{arm_said[base]}' ({stats.ranged(*at['interval'], at['estimate'], 'less', 'more')}, "
         f"{stats._p_text(at['p'])}). {count:,} patients, {used.height:,} measurements."
         + stats._doubt(at["interval"], at["p"]),
         "visits": rows,
         "averages": averages,
-        "arms": [treated, base],
-        "main_visit": main,
-        "references": held,
+        "arms": list(arm_said.values()),
+        "main_visit": visit_said[main],
+        "references": codes.say_labels(known, held),
         "visit_covariance": found.visits.tolist(),
         "log_likelihood": found.log_likelihood,
         "n": n,
