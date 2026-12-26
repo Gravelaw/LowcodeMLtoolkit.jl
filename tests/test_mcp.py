@@ -181,6 +181,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         told = await call("outcomes_arrive", project="demo", model="churn", silence="no", after=14)
         assert told == {"arrive": "all", "silence": "no", "after": 14}
         assert "no news means that it did not happen" in asked.pop()
+        until = {"project": "demo", "model": "churn", "complete": "2025-01-31"}
+        assert "until something happens" in await call.refused("outcomes_arrive", **until)
+        assert "everything that happened until 2025-01-31 is in the outcomes" in asked.pop()
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 3

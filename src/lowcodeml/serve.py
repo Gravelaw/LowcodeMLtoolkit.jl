@@ -24,7 +24,7 @@ from .follow import Follower
 from .insight import explain_records
 from .portable import ROW, PipelineError, read_inputs
 from .scoring import FAR, NO_ANSWER, NOT_KNOWN, OUTSIDE
-from .watch import NO_OUTCOMES, Answered, outcomes_of, strange_words, write_outcomes
+from .watch import Answered, no_outcomes, outcomes_of, strange_words, write_outcomes
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
@@ -71,6 +71,11 @@ class Outcome(BaseModel):
         description="The id of the row, or its prediction id if the model has no id column."
     )
     actual: str | int | float | bool = Field(description="What really happened.")
+    after: float | None = Field(
+        None,
+        ge=0,
+        description="For a model of the time until something happens: how long it took, in the unit of its time.",
+    )
 
 
 class OutcomesRequest(BaseModel):
@@ -213,11 +218,11 @@ def create_app(
             raise PipelineError(
                 "This service keeps no record of its answers. Start it with --watch.", "usage"
             )
-        if first.forecasts or first.spec["task"] in NO_OUTCOMES:  # the same for every version of a model
+        if first.forecasts or no_outcomes(first.spec):  # the same for every version of a model
             raise PipelineError(
                 "Outcomes of a forecast are the later rows of its history. Add them as a table or file."
                 if first.forecasts
-                else NO_OUTCOMES[first.spec["task"]],
+                else no_outcomes(first.spec),
                 "usage",
             )
         sent = pl.DataFrame(
@@ -225,10 +230,11 @@ def create_app(
                 ROW: pl.Series(range(len(body.outcomes)), dtype=pl.Int64),
                 "id": pl.Series([str(o.id) for o in body.outcomes], dtype=pl.String),
                 "actual": pl.Series([str(o.actual) for o in body.outcomes], dtype=pl.String),
+                "after": pl.Series([o.after for o in body.outcomes], dtype=pl.Float64),
             }
         )
         with follower.use() as live:
-            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {})
+            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {}, "after")
             write_outcomes(live.recorder.folder, lines)
             live.recorder.flush()  # an outcome can follow its answer at once
             keys = set(lines["k"])
@@ -236,7 +242,7 @@ def create_app(
                 found = answered.among(live.recorder.folder, keys)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
-                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {})
+                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {}, "after")
                 write_outcomes(folder, earlier)
                 with reading:
                     found |= answered.among(folder, earlier["k"])
@@ -244,7 +250,7 @@ def create_app(
             "received": len(keys),
             "matched": len(found),
             "unknown": len(keys - found),
-            **({"warnings": [strange_words(strange)]} if strange else {}),
+            **({"warnings": [strange_words(strange, first.spec)]} if strange else {}),
         }
 
     @app.post("/v1/explain")

@@ -1069,6 +1069,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--outcomes", help="first add what really happened, from this table or file")
     p.add_argument("--key", help="column with the ids in the outcomes (default: the id column of the model)")
     p.add_argument("--actual", help="column with the real outcome (default: the target)")
+    p.add_argument("--time", help="for the time until something happens: column with how long it took")
+    p.add_argument(
+        "--complete-until",
+        dest="complete",
+        metavar="DAY",
+        help="for the time until something happens: the day up to which the outcomes are complete, such as 2025-01-31",
+    )
+    p.add_argument(
+        "--unit", choices=["hours", "days", "weeks", "months", "years"], help="what that time is counted in"
+    )
     p.add_argument(
         "--arrive",
         choices=["all", "random", "some"],
@@ -1675,7 +1685,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.collect:
             project.collect_live_use(args.model, args.collect)
         if args.outcomes:
-            told = {"key": args.key, "actual": args.actual, "options": _file_options(args)}
+            told = {"key": args.key, "actual": args.actual, "time": args.time, "options": _file_options(args)}
             added = project.add_outcomes(args.model, args.outcomes, **told)
             print(
                 f"{added['added']:,} outcomes matched, {added['not_answered']:,} belong to no answer.",
@@ -1683,7 +1693,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             )
             if "note" in added:
                 print(f"warning: {added['note']}", file=sys.stderr)
-        told = {k: getattr(args, k) for k in ("arrive", "silence", "after") if getattr(args, k) is not None}
+        ways = ("arrive", "silence", "after", "complete", "unit")
+        told = {k: getattr(args, k) for k in ways if getattr(args, k) is not None}
         if told:
             project.outcomes_arrive(args.model, **told)
         if args.quiet_days is not None and args.quiet_days < 1:
@@ -2913,7 +2924,18 @@ def show_live(result: dict) -> str:
         lines.append(f"No verdict on drift yet: no {result['every']} has {limits['rows']:,} rows.")
     if result.get("unit"):
         lines.append(f"warning: {result['unit']}")
-    if accuracy := result["accuracy"]:
+    if chances := result["chances"]:
+        verdict = f"Chances {chances['verdict'].upper()}: " if chances["verdict"] else ""
+        lines += [verdict + chances["words"]] if chances["words"] else []
+        lines += [
+            f"  {name:13} said {g['said']:4.0%}, happened {g['happened']:4.0%} ({g['low']:.0%} to {g['high']:.0%})"
+            for name, g in zip(("lowest risk", "middle", "highest risk"), chances["groups"], strict=False)
+        ]
+        if result["waiting"] and result["waiting"]["why"] == "day":
+            result["waiting"]["words"] += " Say it with --complete-until 2025-01-31."
+        elif result["waiting"] and result["waiting"]["why"] == "unit":
+            result["waiting"]["words"] += " Say it with --unit."
+    elif accuracy := result["accuracy"]:
         lines.append(
             f"Accuracy {accuracy['status'].upper()}: {metric} {accuracy['score']:.4g} "
             f"({accuracy['low']:.4g} to {accuracy['high']:.4g}) from {accuracy['known']:,} outcomes"
@@ -2927,13 +2949,15 @@ def show_live(result: dict) -> str:
     if handled := result.get("handled"):
         lines.append(handled["words"])
     lines.append(
-        f"{result['every']:10} {'rows':>10} {'shift':>8}" + (f" {'known':>8} {metric:>10}" if metric else "")
+        f"{result['every']:10} {'rows':>10} {'shift':>8}"
+        + (f" {'known':>8} {metric:>10}" if metric else f" {'known':>8} {'happened':>10}" if chances else "")
     )
     for p in result["periods"]:
         shift = (p.get("shift") or {}).get("(prediction)")
         line = f"{p['from']:10} {p['rows']:>10,} {'-' if shift is None else short(shift):>8}"
         score = "-" if p.get("score") is None else short(p["score"])
-        lines.append(line + (f" {p['known']:>8,} {score:>10}" if metric else ""))
+        known = f" {p['known']:>8,} {p['events']:>10,}" if chances else ""
+        lines.append(line + (f" {p['known']:>8,} {score:>10}" if metric else known))
     return "\n".join(lines)
 
 

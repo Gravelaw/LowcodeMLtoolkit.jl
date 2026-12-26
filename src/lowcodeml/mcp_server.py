@@ -2932,11 +2932,18 @@ def _operations(app: Server) -> None:
         """Rows, drift and accuracy over time of a model whose use is recorded. Drift needs 1,000 rows in a
         period, accuracy 30 rows with a known outcome (add_outcomes). While outcomes are still arriving there is no
         verdict; `waiting` says why. `question` is something only the user can answer: ask them, then call
-        outcomes_arrive."""
+        outcomes_arrive. `chances` is for survival: what was said beside what happened."""
         return app.act(project, "live_use", model=model, every=every)
 
     def may_change_arrival(
-        project: str, model: str, arrive: str | None, silence: str | None, after: int | None, ctx: Context
+        project: str,
+        model: str,
+        arrive: str | None,
+        silence: str | None,
+        after: int | None,
+        complete: str | None,
+        unit: str | None,
+        ctx: Context,
     ) -> Elicit[Approval]:
         words = {
             "arrive": {
@@ -2952,8 +2959,11 @@ def _operations(app: Server) -> None:
         }
         said = [words[k][v] for k, v in (("arrive", arrive), ("silence", silence)) if v]
         said += [f"it counts as no news after {after} days"] if after else []
+        said += [f"everything that happened until {complete} is in the outcomes"] if complete else []
+        said += [f"its time is counted in {unit}"] if unit else []
         question = f"For the model '{model}' in '{project}': is it true that {', and '.join(said) or 'nothing changes'}?"
         options = [("--arrive", arrive), ("--silence", silence), ("--after", after)]
+        options += [("--complete-until", complete), ("--unit", unit)]
         command = f'run: ithax-ml live -p "{app.store(project).path}" --model "{model}"'
         return ask(ctx, question, command + "".join(f" {k} {v}" for k, v in options if v))
 
@@ -2973,11 +2983,23 @@ def _operations(app: Server) -> None:
             Field(description="What it means when nothing is heard: no is that it did not happen"),
         ] = None,
         after: Annotated[int | None, Field(ge=1, le=730, description="Days without news")] = None,
+        complete: Annotated[
+            str | None,
+            Field(
+                description="Only for the time until something happens: the day until which the outcomes are complete, "
+                "such as 2025-01-31. Rows without news count as still going until then"
+            ),
+        ] = None,
+        unit: Annotated[
+            Literal["hours", "days", "weeks", "months", "years"] | None,
+            Field(description="What that time is counted in, where the app asks"),
+        ] = None,
     ) -> dict:
         """How the outcomes of a watched model arrive and what silence means, for its accuracy in use. Only the user
         can know this, so they are asked."""
         approved(answer)
-        return app.act(project, "outcomes_arrive", model=model, arrive=arrive, silence=silence, after=after)
+        told = {"arrive": arrive, "silence": silence, "after": after, "complete": complete, "unit": unit}
+        return app.act(project, "outcomes_arrive", model=model, **told)
 
     @app.tool("Add real outcomes")
     async def add_outcomes(
@@ -2987,11 +3009,19 @@ def _operations(app: Server) -> None:
         ctx: Context,
         key: Annotated[str | None, Field(description="Id column; the one of the model if left out")] = None,
         actual: Annotated[
-            str | None, Field(description="Column with the outcome; the target if left out")
+            str | None,
+            Field(
+                description="Column with the outcome; the target if left out, or the event column for survival"
+            ),
+        ] = None,
+        time: Annotated[
+            str | None,
+            Field(description="Only for survival: column with how long it took; the target if left out"),
         ] = None,
     ) -> dict:
         """Tell what really happened to rows that a watched model answered, to see its accuracy in use."""
-        return await app.job(ctx, project, "add_outcomes", model=model, source=table, key=key, actual=actual)
+        about = {"model": model, "source": table, "key": key, "actual": actual, "time": time}
+        return await app.job(ctx, project, "add_outcomes", **about)
 
     @app.tool("Say where a column comes from", reads=True)
     def column_origin(

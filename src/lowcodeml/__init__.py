@@ -1025,7 +1025,8 @@ class Project:
         return live_use(self.store, model, **options)
 
     def add_outcomes(self, model: str, source: str | Path, **options: Any) -> dict:
-        """What really happened to rows a watched model answered. Options: key, actual, options."""
+        """What really happened to rows a watched model answered. Options: key, actual, time, options. For
+        the time until something happens, `actual` is the event column and `time` the one with how long it took."""
         from .watch import add_outcomes
 
         return add_outcomes(self.store, model, str(source), **options)
@@ -1033,7 +1034,9 @@ class Project:
     def outcomes_arrive(self, model: str, **options: Any) -> dict:
         """Say how outcomes of a model arrive, which decides when its accuracy gets a verdict. `arrive` is "all" (for
         every row, sooner or later), "random" (rows picked at random) or "some". `silence` is what it means when nothing
-        was heard `after` so many days: "ask", "no" (it did not happen) or "unknown"."""
+        was heard `after` so many days: "ask", "no" (it did not happen) or "unknown". For the time until something
+        happens, say instead until which day the outcomes are `complete`, such as "2025-01-31", and, where the app asks,
+        the `unit` of the time."""
         from .watch import set_arrival
 
         return set_arrival(self.store, model, **options)

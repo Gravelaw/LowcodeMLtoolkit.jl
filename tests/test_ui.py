@@ -23,6 +23,7 @@ from test_fill import filled_study
 from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
 from test_known_ahead import promotions
+from test_late import customers, in_use
 from test_multiclass import medals, start
 from test_outcomes import cities
 from test_parts import flights
@@ -2244,6 +2245,36 @@ def test_a_model_in_use(page, tmp_path, workbench, csv):
     expect(page.get_by_text("400 matched.")).to_be_visible(timeout=60_000)
     expect(page.get_by_text("Where outcomes are known")).to_be_visible()
     expect(page.get_by_role("figure", name="Expected and real share")).to_be_visible()
+
+
+def test_whether_the_chances_of_a_model_of_time_were_right(page, tmp_path, workbench, monkeypatch):
+    """Rows without news count as still going until a day that somebody has to say. Then there is a verdict."""
+    p = lc.create(tmp_path / "projects" / "left", task="survival")
+    customers(4000, 0).drop("truth").write_csv(tmp_path / "old.csv")
+    p.add(tmp_path / "old.csv", "old")
+    p.roles("old", customer="id", days="target", gone="event")
+    p.split("old")
+    run = p.train("cox", at=180)
+    p.final_evaluation(run)
+    p.register(run, "leavers")
+    p.promote("leavers", 1, by="Test", reason="first")
+    p.add(in_use(p, tmp_path, monkeypatch, "a"), "gone_by_now")
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/left/deploy?tab=watch")
+    page.get_by_text("Add what really happened").click()
+    page.get_by_role("combobox", name="Table with the outcomes").select_option("gone_by_now")
+    expect(page.get_by_role("combobox", name="Column with how long it took")).to_have_value("days")
+    expect(page.get_by_role("combobox", name="Column with what happened")).to_have_value("gone")
+    page.get_by_role("button", name="Add outcomes").click()
+    expect(page.get_by_text("Until which day are the outcomes complete?")).to_be_visible(timeout=60_000)
+    page.get_by_text("How do outcomes arrive? For all rows").click()
+    page.locator("details[open]").get_by_label("Complete until").fill("2025-07-01")
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text(re.compile(r"Said \d+%, happened \d+% .* by 180 days"))).to_be_visible()
+    expect(page.get_by_role("figure", name="What was said, and what happened")).to_be_visible()
+    expect(page.get_by_text("Rows without news count as still going until 2025-07-01.")).to_be_visible()
+    if folder := os.environ.get("LOWCODEML_SCREENSHOTS"):
+        page.screenshot(path=f"{folder}/chances-in-use.png", full_page=True)
 
 
 def test_weak_settings_stop_early(page, workbench, tmp_path):

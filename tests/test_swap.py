@@ -529,7 +529,20 @@ def test_every_model_of_time_keeps_the_steps_around_it_working(tmp_path):
         shop.register(run, model)
         shop.drift(f"{model}@1", tmp_path / "now.csv", min_rows=1)
         shop.export(run, folder / "exported", score_table="parts")
+        with TestClient(
+            create_app(registry.resolve(shop.store, f"{model}@1"), watch=folder / "use")
+        ) as client:
+            rows = [{"built": "2020-01-01", "size": s} for s in (0.1, -1)]
+            said = client.post("/v1/predict", json={"rows": rows})
+            ids = said.json()["prediction_ids"]
+            told = [{"id": i, "actual": True, "after": 1.5} for i in ids]
+            seen["matched"] = client.post("/v1/outcomes", json={"outcomes": told}).json()["matched"]
+        shop.collect_live_use(f"{model}@1", folder / "use")
+        shop.outcomes_arrive(model, complete=str(dt.date.today() - dt.timedelta(days=1)))
+        live = shop.live_use(f"{model}@1")
+        seen["in use"] = [live["known"], live["chances"]["unit"], live["waiting"]["why"]]
         walked[model] = seen
+    assert walked["cox"]["matched"] == 2 and walked["cox"]["in use"] == [2, "years", "still"]
     assert shop.report(tmp_path / "report.html")["results"]
     assert walked["cox"]["under way"] == ["has_failed_within_2"]
     assert all(seen == walked["cox"] for seen in walked.values())
