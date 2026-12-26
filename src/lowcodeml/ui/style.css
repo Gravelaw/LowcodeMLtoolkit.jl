@@ -276,7 +276,7 @@ button.delete {
 button.delete:hover {
   filter: brightness(1.12);
 }
-button[aria-pressed="true"] {
+:where(button)[aria-pressed="true"] {
   background: var(--tint);
   border-color: var(--accent);
 }
