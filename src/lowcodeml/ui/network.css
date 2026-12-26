@@ -1,0 +1,388 @@
+/* The network builder: a list of blocks, the drawing, and the settings of what is chosen. */
+.net-builder {
+  --tall: max(440px, calc(100vh - 250px));
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr) 286px;
+  gap: 16px;
+  align-items: start;
+}
+.net-list,
+.net-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-content: start;
+  max-height: calc(var(--tall) + 54px);
+  padding: 16px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.net-side {
+  gap: 14px;
+}
+.net-list h3 {
+  margin-top: 4px;
+  color: var(--soft);
+  font-size: 13px;
+}
+.net-list ul {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  list-style: none;
+}
+.net-part {
+  display: grid;
+  gap: 0;
+  justify-content: stretch;
+  width: 100%;
+  min-height: 0;
+  padding: 5px 9px;
+  border-color: var(--line);
+  line-height: 1.3;
+  text-align: left;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.net-part small {
+  font-weight: 400;
+}
+.net-middle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.net-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+.net-tools .row {
+  gap: 6px;
+}
+.net-tools button {
+  min-height: 34px;
+  padding: 4px 11px;
+}
+.net-zoom {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.net-share {
+  min-width: 4.5ch;
+  color: var(--soft);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.net-hint:empty {
+  display: none;
+}
+.net-hint {
+  color: var(--accent);
+  font-weight: 600;
+}
+.net-canvas {
+  position: relative;
+  height: var(--tall);
+  overflow: auto;
+  background: radial-gradient(var(--line) 1px, transparent 1.2px) 0 0 / 16px 16px var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: grab;
+}
+.net-canvas.moving {
+  cursor: grabbing;
+}
+.net-canvas.over {
+  border-color: var(--accent);
+}
+.net-room {
+  position: relative;
+  overflow: hidden;
+}
+.net-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+.net-stage > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.net-stage path {
+  fill: none;
+  stroke: var(--control);
+  stroke-width: 1.8;
+}
+.net-stage marker path {
+  fill: var(--control);
+  stroke: none;
+}
+.net-stage path.near {
+  stroke: var(--accent);
+}
+.net-stage path.on,
+.net-stage path.drop,
+.net-stage path.going {
+  stroke: var(--accent);
+  stroke-width: 3.5;
+}
+.net-stage path.going {
+  stroke-dasharray: 6 5;
+  pointer-events: none;
+}
+.net-stage path.hit {
+  stroke: transparent;
+  stroke-width: 20;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.net-node {
+  position: absolute;
+  width: 184px;
+  height: 54px;
+}
+.net-box {
+  position: relative;
+  display: grid;
+  gap: 0;
+  align-content: center;
+  justify-content: stretch;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 4px 12px 4px 15px;
+  background: var(--bg);
+  border: 1px solid var(--control);
+  border-radius: 9px;
+  color: var(--ink);
+  font-weight: 400;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.net-box > b,
+.net-box > small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The stripe tells the kinds apart for people who see it; the words say the same. */
+.net-box::before {
+  position: absolute;
+  inset: 7px auto 7px 6px;
+  width: 3px;
+  background: var(--control);
+  border-radius: 3px;
+  content: "";
+}
+.start > .net-box::before {
+  background: var(--c1);
+}
+.layer > .net-box::before {
+  background: var(--accent);
+}
+.own > .net-box::before {
+  background: var(--c3);
+}
+.end > .net-box {
+  background: var(--gold-bg);
+  border-color: var(--gold);
+}
+.end > .net-box::before {
+  background: var(--gold);
+}
+.again > .net-box {
+  box-shadow: 4px 4px 0 -1px var(--bg), 4px 4px 0 0 var(--control);
+}
+.net-box:hover {
+  background: var(--tint);
+}
+.picked > .net-box,
+.net-node.over > .net-box,
+.source > .net-box {
+  background: var(--tint);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.net-node.error > .net-box {
+  border-color: var(--bad);
+}
+.net-mark {
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  width: 20px;
+  height: 20px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn);
+  border-radius: 50%;
+  color: var(--warn);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+.error .net-mark {
+  background: var(--bad-bg);
+  border-color: var(--bad);
+  color: var(--bad);
+}
+.net-out {
+  position: absolute;
+  bottom: -12px;
+  left: calc(50% - 12px);
+  width: 24px;
+  min-height: 24px;
+  height: 24px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: crosshair;
+}
+.net-out::after {
+  width: 11px;
+  height: 11px;
+  background: var(--bg);
+  border: 2px solid var(--control);
+  border-radius: 50%;
+  content: "";
+}
+.net-out:hover {
+  background: none;
+}
+.net-out:hover::after,
+.source > .net-out::after {
+  background: var(--accent);
+  border-color: var(--accent);
+  scale: 1.3;
+}
+.net-canvas.linking .net-box {
+  cursor: crosshair;
+}
+.net-size {
+  position: absolute;
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.net-frame {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid var(--accent);
+}
+.net-ghost {
+  position: fixed;
+  z-index: 9;
+  padding: 6px 12px;
+  background: var(--tint);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.net-said {
+  display: grid;
+  gap: 8px;
+}
+.net-problems {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+}
+.net-problems > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  justify-content: space-between;
+  max-width: none;
+  padding: 7px 12px;
+  background: var(--warn-bg);
+  border-radius: 8px;
+}
+.net-problems > li > span:first-child {
+  flex: 1 1 240px;
+}
+.net-problems > .error {
+  background: var(--bad-bg);
+}
+.net-problems > .note {
+  background: var(--panel);
+}
+.net-unsaved {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.net-picture {
+  display: grid;
+  justify-items: center;
+  width: 100%;
+  overflow: hidden;
+}
+.net-picture .net-box {
+  cursor: inherit;
+}
+.net-picture .net-box:hover {
+  background: var(--bg);
+}
+.net-picture .end > .net-box:hover {
+  background: var(--gold-bg);
+}
+.net-code {
+  max-height: 420px;
+  overflow: auto;
+  white-space: pre;
+}
+.cards .above {
+  position: relative; /* over the link that covers the card */
+  z-index: 1;
+}
+.cards .above a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.cards .above a::after {
+  content: none;
+}
+@media (width < 1240px) {
+  .net-builder {
+    grid-template-columns: 180px minmax(0, 1fr);
+  }
+  .net-side {
+    grid-column: 1 / -1;
+    max-height: none;
+  }
+}
+@media (width < 700px) {
+  .net-builder {
+    --tall: 420px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .net-list {
+    max-height: 260px;
+  }
+}
+@media (forced-colors: active) {
+  .picked > .net-box {
+    outline: 3px solid Highlight;
+  }
+}

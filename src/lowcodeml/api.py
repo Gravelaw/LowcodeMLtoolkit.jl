@@ -42,6 +42,7 @@ from .portable import (
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
+from .portable_network import BLOCKS
 from .project import (
     ROLES,
     TASKS,
@@ -213,6 +214,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "most": tuning.MAX_TRIALS,
                 },
             },
+            "networks": {"parts": BLOCKS},
             "periods": {name: {"season": n, "of": of} for name, (n, of, _) in EVERY.items()},
             "combine": COMBINE,
             "prep": {"standard": DEFAULT_PREP, "automatic": AUTO_PREP},

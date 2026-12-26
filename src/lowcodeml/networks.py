@@ -773,6 +773,8 @@ def check_network(
 ) -> dict:
     """What there is to say about a network before it is trained: the size of every step, the number of weights, problems
     with a change that solves them, and what the preparation of the table should do for it."""
+    from . import tuning
+
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
     table = look(store, features, prep, log_target)
     said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"])
@@ -795,7 +797,8 @@ def check_network(
     ]
     said["table"] = {k: table[k] for k in ("rows", "outputs", "table", "target")}
     said["table"]["log_target"] = any(p.get("log_target") for p in table["advice"])
-    said["ranges"] = ranges(graph, table["inputs"], table["outputs"]) if said["ready"] else {}
+    found = ranges(graph, table["inputs"], table["outputs"]) if said["ready"] else {}
+    said["ranges"] = {name: tuning.shown(place) for name, place in found.items()}
     said["settings"] = pn.tunable(graph) if said["ready"] else {}
     said["pytorch"] = pn.installed()
     return said

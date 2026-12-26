@@ -84,13 +84,13 @@ def usual_space(model: str, params: dict | None = None) -> dict[str, Any]:
     return {f"{n}.{k}": v for n in names for k, v in SPACES.get(n, {}).items()}
 
 
-def spaces_shown(task: str) -> dict[str, dict]:
+def spacesshown(task: str) -> dict[str, dict]:
     """The usual ranges for the pages and for assistants: {model: {setting: {from, to} or a list}}."""
     known = pf.FORECASTERS if task == "forecasting" else core.MODELS
-    return {m: {k: _shown(v) for k, v in s.items()} for m, s in SPACES.items() if m in known}
+    return {m: {k: shown(v) for k, v in s.items()} for m, s in SPACES.items() if m in known}
 
 
-def _shown(place: Any) -> Any:
+def shown(place: Any) -> Any:
     return list(place) if isinstance(place, list) else {"from": place[0], "to": place[1]}
 
 
@@ -491,7 +491,7 @@ class Search:
             "auto": self.plan.auto,
             "asked": {"trials": self.plan.trials, "minutes": self.plan.minutes, "stack": self.plan.stack},
             "ended": self.ended,
-            "space": {m: {k: _shown(v) for k, v in s.items()} for m, s in self.plan.space.items()},
+            "space": {m: {k: shown(v) for k, v in s.items()} for m, s in self.plan.space.items()},
             "kinds": kinds,
             "weights": self.weights(winner) if winner in self.plan.models else [],
         }
