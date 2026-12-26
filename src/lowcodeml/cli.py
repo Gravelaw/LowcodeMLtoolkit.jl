@@ -20,7 +20,7 @@ from typing import Any
 
 from . import Project, __version__, kept, notes, summary, training
 from .data import table_name
-from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
+from .portable import AUTO_PREP, CALIBRATE, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
 
@@ -426,7 +426,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--metric", help="the score to choose by; `metric list` shows them all")
     p.add_argument("--log-target", action="store_true")
     p.add_argument(
-        "--threshold", type=_value, default=0.5, help="a number, or best: the best one for the chosen score"
+        "--threshold",
+        type=_value,
+        help="from which chance the answer is yes: a number, or best: the best one for the chosen score "
+        "(default: 0.5, or where the weights of the outcomes balance)",
+    )
+    p.add_argument(
+        "--handle",
+        metavar="SHARE",
+        help="how many rows you can look at, such as 20/1000: the answer is yes for about as many",
+    )
+    p.add_argument(
+        "--calibrate",
+        choices=CALIBRATE,
+        default="auto",
+        help="make chances real shares again; auto: when outcomes were weighted",
+    )
+    p.add_argument(
+        "--no-weight",
+        action="store_true",
+        help="learn as if every row counted the same; the scores still use the column with the role weight",
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
@@ -586,6 +605,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--combine", choices=COMBINE, default="mean")
     p.add_argument("--gaps", choices=["missing", "zero"], default="missing")
     p.add_argument("--where")
+    p = command("limit", "Show what a model would find if you can handle so many rows")
+    p.add_argument("run")
+    p.add_argument("--handle", metavar="SHARE", help="such as 10/1000 or 1%% (default: as trained, or 1%%)")
+    p.add_argument("--threshold", type=float, help="or the chance from which the answer is yes")
     p = command("importance", "Show what a run relies on, measured in several ways")
     p.add_argument("run")
     p = command("effect", "Show how the average prediction changes with one column")
@@ -978,6 +1001,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             metric=args.metric,
             log_target=args.log_target,
             threshold=args.threshold,
+            handle=args.handle,
+            calibrate=args.calibrate,
+            learn_weight=not args.no_weight,
             seed=args.seed,
             threads=args.threads,
             label=args.label,
@@ -1041,6 +1067,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return {k: run[k] for k in ("id", "label", "trained_as", "about")}, 0
     if name == "compare":
         return project.compare(*args.runs, metric=args.metric), 0
+    if name == "limit":
+        return project.limit(args.run, args.handle, args.threshold), 0
     if name == "evaluate":
         return project.final_evaluation(args.run, args.by), 0
     if name == "clustermap":
@@ -1514,6 +1542,13 @@ def show(result: Any) -> str:
         return show_dashboard(result)
     if "own" in result and "metrics" in result:
         return show_metrics(result)
+    if "called" in result and "asked" in result:
+        said = [f"Yes from a chance of {result['threshold']:.2%}. {result['words']}"]
+        return "\n".join([*said, *(f"note: {n}" for n in result["notes"])])
+    if "range" in result and "validation" in result:
+        scores = ", ".join(f"{k} {v:.4g}" for k, v in result["scores"].items())
+        said = [result["range"]["words"], f"{result['rows']:,} test rows: {scores}"]
+        return "\n".join([*said, *([f"warning: {result['warning']}"] if "warning" in result else [])])
     if "about" in result and "summary" not in result:
         return show_note(result)
     if "saved" in result and "cautions" in result:
@@ -1911,6 +1946,8 @@ def show_live(result: dict) -> str:
         lines.append(
             f"No verdict on accuracy yet: no {result['every']} has {limits['known']} known outcomes."
         )
+    if handled := result.get("handled"):
+        lines.append(handled["words"])
     lines.append(
         f"{result['every']:10} {'rows':>10} {'shift':>8}" + (f" {'known':>8} {metric:>10}" if metric else "")
     )

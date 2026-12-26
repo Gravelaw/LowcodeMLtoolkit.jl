@@ -314,7 +314,7 @@ def leakage_warnings(
 ) -> list[dict]:
     """Columns that may contain the answer, with the evidence. Nothing is removed automatically."""
     both = [target, event] if event in schema else [target]
-    names = [c for c in schema if c not in (ROW, *both) and roles.get(c) != "ignore"]
+    names = [c for c in schema if c not in (ROW, *both) and roles.get(c) not in ("ignore", "weight")]
     df = _sampled(lf, [*both, *names], total).drop_nulls(both)
     if df.height < 30:
         return []

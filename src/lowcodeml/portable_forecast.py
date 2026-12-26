@@ -47,6 +47,15 @@ COMBINE = {"sum": "added up", "mean": "averaged", "last": "the last one is used"
 
 # Past values are measured from a recent level, so they can be below 0: counts and percentages do not apply.
 _TREES = {"objective": ["squared", "absolute", "quantile"]}
+
+
+def _boosted(name: str) -> dict:
+    """The settings of a boosted model. Here it always grows a fixed number of trees."""
+    usual = core.model_settings(name, "regression")
+    kept = {k: v for k, v in usual.items() if k not in ("max_trees", "patience")}
+    return {"lags": 0, **kept, "n_estimators": core.USUAL_TREES}
+
+
 FORECASTERS: dict[str, dict] = {
     "baseline": {"label": "Repeat the last season", "params": {}},
     "last_value": {"label": "Repeat the last value", "params": {}},
@@ -54,12 +63,12 @@ FORECASTERS: dict[str, dict] = {
     "ridge": {"label": "Ridge regression on past values", "params": {"lags": 0, "alpha": 1.0}},
     "lightgbm": {
         "label": "Boosted trees on past values (LightGBM)",
-        "params": {"lags": 0, **core.model_settings("lightgbm", "regression")},
+        "params": _boosted("lightgbm"),
         "choices": _TREES,
     },
     "xgboost": {
         "label": "Boosted trees on past values (XGBoost, can use an NVIDIA GPU)",
-        "params": {"lags": 0, **core.model_settings("xgboost", "regression")},
+        "params": _boosted("xgboost"),
         "choices": {**_TREES, "device": core.MODELS["xgboost"]["choices"]["device"]},
     },
 }

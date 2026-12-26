@@ -192,7 +192,21 @@ def _best_mean(run: dict) -> float:
 def run_view(run: dict) -> dict:
     """A run without checksums and points that only a chart needs."""
     spec, curves = run["spec"], run.get("curves") or {}
-    settings = {k: spec[k] for k in ("features", "params", "threshold", "log_target", "seed") if k in spec}
+    settings = {
+        k: spec[k]
+        for k in (
+            "features",
+            "params",
+            "threshold",
+            "handle",
+            "log_target",
+            "calibrate",
+            "weight",
+            "learn_weight",
+            "seed",
+        )
+        if k in spec
+    }
     changed = {k: v for k, v in (spec.get("prep") or {}).items() if v != DEFAULT_PREP.get(k)}
     done = [f"{c['column']}: {c['did']}" for c in (run.get("preparation") or {}).get("columns", [])]
     out = {k: run[k] for k in _RUN_PARTS if run.get(k) not in (None, [], "")}
@@ -872,8 +886,12 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
         roles: Annotated[
-            dict[str, Literal["target", "event", "id", "group", "time", "feature", "ignore"] | None] | None,
-            Field(description="Column to role; null takes a role away. group: rows that belong together"),
+            dict[str, Literal["target", "event", "id", "group", "time", "weight", "feature", "ignore"] | None]
+            | None,
+            Field(
+                description="Column to role; null takes a role away. group: rows that belong together. weight: how "
+                "many people or cases a row stands for, as in a survey"
+            ),
         ] = None,
         accept_blanks: Annotated[
             bool, Field(description="Turn values that do not fit the new type into blanks. Ask the user")
@@ -1605,9 +1623,10 @@ def _questions(app: Server) -> None:
 
 def _model(entry: dict, task: str) -> dict:
     """A model with the settings it has for this task."""
-    also = entry.get("also", {}).get(task, {})
-    choices = {k: v for k, v in entry.get("choices", {}).items() if k in entry["params"] or k in also}
-    out = {"label": entry["label"], "params": {**entry["params"], **also}}
+    settings = {**entry["params"], **entry.get("also", {}).get(task, {})}
+    settings = {k: v for k, v in settings.items() if k not in entry.get("not_for", {}).get(task, ())}
+    choices = {k: v for k, v in entry.get("choices", {}).items() if k in settings}
+    out = {"label": entry["label"], "params": settings}
     return out | ({"choices": choices} if choices else {}) | {k: entry[k] for k in ("usual",) if k in entry}
 
 
@@ -1872,6 +1891,27 @@ def _models(app: Server) -> None:
                 "on validation rows, for scores of yes and no such as f1, mcc or costs"
             ),
         ] = None,
+        handle: Annotated[
+            str | None,
+            Field(
+                description='Two classes, instead of threshold: how many rows the user can look at, such as "20/1000". '
+                "Best for a rare outcome"
+            ),
+        ] = None,
+        calibrate: Annotated[
+            Literal["auto", "yes", "no"] | None,
+            Field(
+                description="Make chances real shares (30% happens in 30 of 100 cases). auto: for two outcomes, "
+                "when class_weight was used"
+            ),
+        ] = None,
+        learn_weight: Annotated[
+            bool | None,
+            Field(
+                description="False: learn as if every row counted the same, to compare. The scores still use the "
+                "column with the role weight"
+            ),
+        ] = None,
         at: Annotated[
             float | None, Field(description="Survival: the time that chances are about, such as 365")
         ] = None,
@@ -1895,7 +1935,15 @@ def _models(app: Server) -> None:
         """Train on the folds and score on validation rows. Compare with `baseline` in the result. Start with
         a simple model. Test rows are not touched."""
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
-        more = {"log_target": log_target, "threshold": threshold, "seed": seed, "label": label}
+        more = {
+            "log_target": log_target,
+            "threshold": threshold,
+            "handle": handle,
+            "calibrate": calibrate,
+            "learn_weight": learn_weight,
+            "seed": seed,
+        }
+        more["label"] = label
         more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within, "beside": beside}
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
@@ -1984,6 +2032,21 @@ def _models(app: Server) -> None:
     def column_effect(project: Project, run: Run, column: str, outcome: Outcome = None) -> dict:
         """The average prediction as one column changes and the others stay the same (partial dependence)."""
         return app.act(project, "partial_dependence", run_id=run, column=column, outcome=outcome)
+
+    @app.tool("Show what a limit would find", reads=True)
+    def rows_to_handle(
+        project: Project,
+        run: RunId,
+        handle: Annotated[
+            str | None, Field(description='Rows the user can look at, such as "20/1000"')
+        ] = None,
+        threshold: Annotated[
+            float | None, Field(description="Or the chance from which the answer is yes")
+        ] = None,
+    ) -> dict:
+        """For a model that answers yes or no: how many rows would get yes, and how many of them rightly, on
+        validation rows. Train with `handle` to use the limit."""
+        return app.act(project, "limit", run_id=run, handle=handle, threshold=threshold)
 
     @app.tool("Show the largest errors", reads=True)
     def largest_errors(project: Project, run: RunId, limit: Annotated[int, Field(ge=1, le=50)] = 10) -> list:
