@@ -3,6 +3,7 @@
 import { button, empty, fold, h, input, more, notice, num, plural, problem, progress, s, section, select, table, tell, toast } from "./core.js";
 import { blankBar, valuesOf } from "./column-list.js";
 import { short } from "./chart-plot.js";
+import { mayName, namesOf, openNames } from "./pages-codes.js";
 import { kindOf } from "./pages-data.js";
 import { openClean } from "./pages-quality.js";
 
@@ -135,7 +136,7 @@ function findingsPart(app, name, r, redraw, show) {
  * box stays where it is, so nobody loses a letter while typing. */
 function columnsPart(app, name, find) {
   const order = {}, from = h("p", { hidden: true });
-  let r = null, all = [], link = new Map();
+  let r = null, codes = new Set(), all = [], link = new Map();
   const { types, roles, derived } = app.view.tables[name], holder = h("div", { class: "wide quality" }), said = h("small", { role: "status" }), narrow = innerWidth < 640;
   const known = (render) => (f) => (r ? render(f) : h("i", null, "…")), goes = (f) => (link.has(f.name) ? `${link.get(f.name).word}, ${Math.abs(link.get(f.name).strength).toFixed(2)}` : "–");
   const draw = () => {
@@ -144,7 +145,7 @@ function columnsPart(app, name, find) {
     holder.replaceChildren(table([
       { key: "name", label: "Column", sort: true, head: true, render: (f) => h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(types[f.name])), h("a", { href: app.address("explore", { table: name, q: "chart", across: f.name }) }, f.name), roles[f.name] === "target" && h("span", { class: "tag gold" }, "target")) },
       // On a phone the other columns would push the table out of the screen, so blanks and a link stand below the values.
-      { key: "values", label: "Values", render: known((f) => [roles[f.name] === "id" ? h("i", null, "names the row") : valuesOf(f), narrow && f.missing > 0 && h("small", null, `${f.missing_pct.toFixed(1)}% blank`), narrow && link.has(f.name) && h("small", null, `Goes with ${r.understand}: ${goes(f)}`)].filter(Boolean)) },
+      { key: "values", label: "Values", render: known((f) => [roles[f.name] === "id" ? h("i", null, "names the row") : [namesOf(app, name, f.name) ? h("span", null, Object.values(namesOf(app, name, f.name)).slice(0, 4).join(", ")) : valuesOf(f), codes.has(f.name) && mayName(app, name, f) && !namesOf(app, name, f.name) && button("Name the codes", () => openNames(app, name, f.name), "text", { "aria-label": `Name the codes of ${f.name}` })], narrow && f.missing > 0 && h("small", null, `${f.missing_pct.toFixed(1)}% blank`), narrow && link.has(f.name) && h("small", null, `Goes with ${r.understand}: ${goes(f)}`)].filter(Boolean)) },
       !narrow && { key: "missing_pct", label: "Blank", num: true, sort: true, render: known((f) => blankBar(f.missing_pct, f.missing ? `${f.missing_pct.toFixed(1)}%` : "0")) },
       !narrow && { key: "unique", label: "Different", num: true, sort: true, render: known((f) => num(f.unique)) },
       !narrow && r?.understand && { key: "link", label: `Goes with ${r.understand}`, sort: (f) => link.get(f.name)?.low ?? null, render: goes },
@@ -152,6 +153,7 @@ function columnsPart(app, name, find) {
   };
   const update = (now) => {
     r = now;
+    codes = new Set(r?.maybe_codes ?? []);
     all = r?.columns ?? [...Object.keys(types), ...derived].map((c) => ({ name: c }));
     link = new Map((r?.with ?? []).map((k) => [k.columns.find((c) => c !== r.understand) ?? r.understand, k]));
     from.hidden = !r?.first;
@@ -178,6 +180,25 @@ function linksPart(app, name, r) {
   r.looked.found > best.length && h("p", null, h("small", null, `The ${best.length} strongest of ${num(r.looked.found)}.`)));
 }
 
+/** Several measures in one column: each by itself, because together their numbers say nothing. */
+function measuresPart(app, name, r, make) {
+  return (r.measures ?? []).map((m) => section(`${m.column}, one measure per ${m.by}`, null, table([
+    { key: "label", label: m.by, head: true },
+    { key: "rows", label: "Rows", num: true, render: (p) => num(p.rows) },
+    { key: "min", label: "Smallest", num: true, render: (p) => (p.min == null ? "–" : short(p.min)) },
+    { key: "low", label: "Middle half", num: true, render: (p) => (p.low == null ? "–" : `${short(p.low)} to ${short(p.high)}`) },
+    { key: "median", label: "Median", num: true, render: (p) => (p.median == null ? "–" : short(p.median)) },
+    { key: "max", label: "Largest", num: true, render: (p) => (p.max == null ? "–" : short(p.max)) },
+    m.unit && { key: "units", label: "Unit", render: (p) => p.units.join(", ") },
+    m.parts.some((p) => p.beyond) && { key: "beyond", label: "Beyond the limit", num: true, render: (p) => num(p.beyond ?? 0) },
+  ].filter(Boolean), m.parts, { label: `${m.column} for each ${m.by}` }),
+  m.repeats.length > 0 && fold(`Entered twice (${num(m.repeated)})`, h("ul", null, m.repeats.map((one) => h("li", null, one.text))), m.repeated > m.repeats.length && h("small", null, `The first ${m.repeats.length}.`)),
+  h("div", { class: "row" }, h("a", { href: app.address("explore", { table: name, q: "chart", across: m.column, panels: m.by }) }, `A chart for each ${m.by}`), button("It is one measure", async () => {
+    await app.act("measures", { table: name, columns: { [m.column]: false } });
+    make();
+  }, "text"))));
+}
+
 /** The page: the questions at the left, what the table holds at the right. */
 export function overviewPart(app, name, dates) {
   const key = JSON.stringify([app.id, name]), find = findBox(key), wanted = app.query.understand || null, holder = h("div", { class: "says" }), { node: stage, say } = progress(), id = JSON.stringify([key, wanted]);
@@ -198,7 +219,7 @@ export function overviewPart(app, name, dates) {
   const show = (r, ...above) => {
     const at = document.activeElement, card_ = at?.closest?.(".finding"), place = card_ ? [...card_.querySelectorAll("a, button")].indexOf(at) : -1;
     columns.update(r);
-    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show)], [linksPart(app, name, r)]);
+    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show)], [...measuresPart(app, name, r, make), linksPart(app, name, r)]);
     // The keyboard stays where it was when the exact numbers replace the first ones.
     if (card_) holder.querySelector(`[data-id="${card_.dataset.id}"]`)?.querySelectorAll("a, button")[place]?.focus();
   };

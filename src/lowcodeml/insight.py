@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import cluster, patterns, renames
+from . import cluster, codes, patterns, renames
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -65,6 +65,9 @@ def explain_row(
 
     why = _explain(scorer, found, _center(store, run, scorer))
     story = _story(scorer, found, why, 0, outcome)
+    for part in story["contributions"]:
+        if (names := run.get("codes", {}).get(part["feature"])) and part["value"] is not None:
+            part["label"] = codes.name_of(names, part["value"])
     return {
         "run": run["id"],
         "table": table or run["table"],
@@ -445,6 +448,9 @@ def partial_dependence(
         for i, (s, v) in enumerate(zip(shown, chosen, strict=True))
     ]
     usual = predict(sample)
+    names = run.get("codes", {}).get(column)
+    if names and names["kind"] != "amounts" and set(chosen.to_list()) >= set(present.unique().to_list()):
+        line = [{**p, "label": codes.name_of(names, p["value"])} for p in line]
     return {
         "run": run["id"],
         "column": column,

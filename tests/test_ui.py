@@ -1808,7 +1808,7 @@ def test_what_was_saved_is_shown_and_can_be_undone(page, workbench, tmp_path):
     dialog.get_by_label("Also undo the 1 change in players").check()
     click("Save", dialog)
     expect(page.get_by_role("heading", name="players cleaned")).to_be_visible()
-    assert p.frame("players cleaned").height == 75
+    assert p.frame("players cleaned").height == 60  # the 15 test rows among the 75 are locked here too
     assert p.store.table_entry("players")["steps"] == []
 
     step(page, "Copy")
@@ -4691,7 +4691,7 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     expect(tip).to_contain_text("of its rows up to here")
     choose("Colour", "city")
     choose("Kind of chart", "cumulative")
-    expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ and \d+% for \w+"))
+    expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ = \w+ and \d+% for \w+ = \w+"))
 
     choose("Colour", "")
     choose("Across", "city")
@@ -4834,6 +4834,104 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     saved.value.save_as(tmp_path / "trial.html")
     text = (tmp_path / "trial.html").read_text(encoding="utf-8")
     assert "Filters do not work in this file" in text and "Rows in Jun 2024" in text
+    assert not problems
+
+
+def test_several_measures_in_one_column(page, workbench, tmp_path):
+    rng, rows = np.random.default_rng(4), []
+    for patient in range(1, 61):
+        for visit in (1, 2, 3):
+            for test, middle in (("glucose", 5.5), ("sodium", 140), ("platelets", 250)):
+                rows.append((patient, visit, test, round(float(rng.normal(middle, middle / 20)), 2)))
+    rows.append((8, 2, "glucose", 9.99))
+    lab = pl.DataFrame(rows, ["patient_id", "visit", "test", "value"], orient="row")
+    crp = [f"{v:.1f}" for v in rng.uniform(12, 60, 500)] + ["<12"] * 41
+    lab.with_columns(crp=pl.Series(crp)).write_csv(tmp_path / "lab.csv")
+    lc.create(tmp_path / "projects" / "labs", task="analysis").add(tmp_path / "lab.csv")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/labs/explore?table=lab")
+    expect(page.get_by_text("Is value something else for each test?")).to_be_visible()
+    page.get_by_role("button", name="Yes, one measure per test").click()
+    facts = page.locator("section").filter(
+        has=page.get_by_role("heading", name="value, one measure per test")
+    )
+    expect(facts.get_by_role("row")).to_have_count(4)
+    expect(page.get_by_text("Is value something else for each test?")).to_have_count(0)
+    facts.get_by_text("Entered twice (1)").click()
+    expect(facts.get_by_text("patient_id 8, visit 2, glucose: 2 different results.")).to_be_visible()
+    facts.get_by_role("link", name="A chart for each test").click()
+    expect(page.locator(".stage-plot svg").first).to_be_visible()
+    page.go_back()
+    facts.get_by_role("button", name="It is one measure").click()
+    expect(facts).to_have_count(0)
+
+    page.goto(f"{page.url.split('#')[0]}#/labs/data?table=lab&view=clean&show=found")
+    page.get_by_role("button", name="Use the limit and mark it: crp").click()
+    expect(page.get_by_text("New columns: crp_number and crp_below_limit.").first).to_be_visible()
+    assert not problems
+
+
+def test_a_table_whose_target_is_hidden_can_still_be_explored(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    frame = pl.DataFrame({"n": range(600), "size": rng.normal(70, 9, 600), "pay": rng.normal(7, 2, 600)})
+    frame.write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "projects" / "hid", task="regression")
+    p.add(tmp_path / "t.parquet")
+    p.save_query("SELECT n, size * 2 AS size, pay FROM t", "double")
+    p.roles("t", pay="target")
+    p.split("t")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    base = page.url.split("#")[0]
+    page.goto(f"{base}#/hid/explore?table=double")
+    expect(page.get_by_role("heading", name="Columns", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="size", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="pay", exact=True)).to_have_count(0)
+    page.goto(f"{base}#/hid/data?table=double&view=rows")
+    expect(page.get_by_text("pay is hidden").first).to_be_visible()
+    page.goto(f"{base}#/hid/explore?table=double&q=chart&across=size")
+    expect(page.locator(".stage-plot svg").first).to_be_visible()
+    expect(page.get_by_label("Up", exact=True).locator("option").filter(has_text="pay")).to_have_count(0)
+    assert not problems
+
+
+def test_codes_get_names(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    pl.DataFrame(
+        {"phase": rng.integers(1, 4, 900), "earlier": rng.integers(1, 4, 900), "size": rng.normal(70, 9, 900)}
+    ).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "named").add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/named/explore?table=t&q=chart&across=phase")
+    expect(page.get_by_text("The numbers of phase have no names.")).to_be_visible()
+    page.get_by_role("button", name="Name them").click()
+    box = page.get_by_role("dialog")
+    box.get_by_text("Paste a list").click()
+    box.get_by_label("One code with its name in each line").fill("1, First\n2 = Second look\n9 Nothing")
+    box.get_by_role("button", name="Fill in the names").click()
+    expect(box.get_by_text("2 names filled in. Not understood: 9 Nothing.")).to_be_visible()
+    box.get_by_label("Name of 3").fill("Phase III")
+    box.get_by_label("earlier").check()
+    box.get_by_role("button", name="Save", exact=True).click()
+    expect(page.locator(".stage-plot svg").get_by_text("Phase III").first).to_be_visible()
+    expect(page.get_by_text("have no names")).to_have_count(0)
+
+    page.goto(f"{page.url.split('#')[0]}#/named/data?table=t&view=rows")
+    expect(page.get_by_text("Phase III (3)").first).to_be_visible()
+    page.goto(f"{page.url.split('#')[0]}#/named/data?table=t")
+    page.get_by_role("button", name="Names from a file").click()
+    (tmp_path / "codes.csv").write_text("column,code,name\nphase,1,Start\nsize,1,One\nnowhere,1,One\n")
+    page.get_by_role("dialog").locator("input[type=file]").set_input_files(tmp_path / "codes.csv")
+    page.get_by_role("button", name="Read the file").click()
+    expect(page.get_by_text("2 columns of the file do not fit")).to_be_visible()
+    expect(page.get_by_text("1 column will get names: phase.")).to_be_visible()
+    page.get_by_role("button", name="Save the names").click()
+    expect(page.get_by_text("1 column now has names.")).to_be_visible()
     assert not problems
 
 

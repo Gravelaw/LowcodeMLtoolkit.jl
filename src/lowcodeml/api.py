@@ -332,6 +332,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
+            "codes": {n: t["codes"] for n, t in manifest["tables"].items() if "codes" in t},
+            "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
@@ -583,6 +585,7 @@ def _card(name: str, path: Path) -> dict:
 
 def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
+    hidden, _ = data.hidden_columns(store, name)
     return {
         **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
         "compared": meta.get("compared"),
@@ -593,14 +596,15 @@ def _table(store: Store, name: str) -> dict:
         # What fixes call otherwise than the file does: {name in the file: name now}.
         "renamed": {c: n for c, n in data.names_now(store, name).items() if c != n},
         "original": {"rows": meta["rows"], "types": meta["types"]},
-        "types": data.table_types(store, name),
+        "types": {c: t for c, t in data.table_types(store, name).items() if c not in hidden},
+        "hidden": hidden,
         "roles": entry["roles"],
         "steps": entry["steps"],
         "rules": entry.get("rules", []),
         "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
-        "derived": data.derived_columns(store, name),
+        "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
     }

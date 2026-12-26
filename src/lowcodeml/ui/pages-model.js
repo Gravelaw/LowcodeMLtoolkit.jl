@@ -587,7 +587,7 @@ function detail(app, run) {
   for (const one of [run, ...(run.members ?? [])]) if (one.learning && !run.network) parts.push(learningPart(one.learning, keep));
   if (run.task === "survival") parts.push(...survivalParts(run, keep), hazardPart(run, keep));
   else if (curves.calibration) {
-    const c = curves.calibration, yes = (run.spec.labels ?? run.spec.classes)[1], x = curves.confusion;
+    const c = curves.calibration, yes = nameOf(run, run.spec.target, (run.spec.labels ?? run.spec.classes)[1]), x = curves.confusion;
     const points = c.predicted.map((p, i) => ({ x: p, y: c.observed[i], tip: `Said ${pct(p)}\nhappened ${pct(c.observed[i])}\n${num(c.rows[i])} rows` }));
     const roc = curves.roc.false_positive_rate.map((f, i) => ({ x: f, y: curves.roc.true_positive_rate[i], tip: `False alarms ${pct(f)}\nfound ${pct(curves.roc.true_positive_rate[i])}` }));
     const rocCurve = { keep: keep("ROC curve", `AUC ${num(run.summary.roc_auc?.mean)}`), svg: curve("ROC curve", roc, { x: "False alarms", y: `Share of "${yes}" found` }), data: { columns: [{ key: "false_alarms", num: true }, { key: "found", num: true }], rows: roc.map((p) => ({ false_alarms: p.x, found: p.y })) }, note: `ROC curve, area ${num(run.summary.roc_auc?.mean, 3)}. The dashed line is guessing.` };
@@ -830,11 +830,13 @@ function learningPart(learning, keep) {
 const said = (run, v) => (run.task === "classification" ? pct(v) : run.task === "survival" ? `${num(v, 3)} times the usual risk` : num(v));
 /** The same for one column followed over its values, and for the largest errors: for survival these are chances by the chosen time. */
 const saidBy = (run, v) => (run.task === "survival" ? pct(v) : said(run, v));
-const answerName = (run, outcome = (run.spec.labels ?? run.spec.classes)?.[1]) => (run.task === "classification" ? `Chance of "${outcome}"` : run.task === "survival" ? "Risk" : `Predicted ${run.spec.target}`);
+const answerName = (run, outcome = (run.spec.labels ?? run.spec.classes)?.[1]) => (run.task === "classification" ? `Chance of "${nameOf(run, run.spec.target, outcome)}"` : run.task === "survival" ? "Risk" : `Predicted ${run.spec.target}`);
 const answerBy = (run, outcome) => (run.task === "survival" ? `Chance that it has happened by ${num(run.spec.times[0])}` : answerName(run, outcome));
 const several = (run) => run.spec.classes?.length > 2;
 
 const unitOf = (run, scale) => ({ "log-odds": "log-odds", chance: "chance", score: "score", log: "logarithm", both_sides: `${run.spec.target} on a scale for both sides of 0`, share: `log-odds of ${run.spec.target}`, risk: "logarithm of the risk", target: run.spec.target })[scale];
+/** The name that a run kept for a code, or the value itself. */
+export const nameOf = (run, column, v) => run.codes?.[column]?.names[v] ?? v;
 const wordOf = (v) => (v == null ? "blank" : typeof v === "boolean" ? (v ? "yes" : "no") : num(v));
 
 /** SHAP values of many rows: as dots, as a clustermap, or against the values of one column. */
@@ -851,7 +853,7 @@ function manyRows(app, run, keep) {
       const title = "How each column pushes predictions", shown = r.features.filter((f) => f.pushes && f.average_push > 0).slice(0, 12);
       if (!shown.length) return [h("p", null, "No column changes the prediction.")];
       const tone = (level) => (level == null ? "--c-rest" : level < 1 / 3 ? "--c1" : level > 2 / 3 ? "--c2" : "--c-rest");
-      const lanes = shown.map((f) => ({ label: f.feature, points: f.pushes.map((push, i) => ({ x: push, tone: tone(f.levels?.[i]), tip: `${f.feature} = ${wordOf(f.values[i])}\npush ${num(push, 3)}\n${name(r, i)}` })) }));
+      const lanes = shown.map((f) => ({ label: f.feature, points: f.pushes.map((push, i) => ({ x: push, tone: tone(f.levels?.[i]), tip: `${f.feature} = ${wordOf(nameOf(run, f.feature, f.values[i]))}\npush ${num(push, 3)}\n${name(r, i)}` })) }));
       const text = `Every dot is a row. Right of the line, the column raises ${about}; left of it, the column lowers it.`;
       return [chart({ title, keep: keep(title, text, scope(r), r.notes), svg: swarm(title, lanes, `Push (${unit})`), legend: legendOf([["Low value", "--c1"], ["Middle value, or a label: point at a dot", "--c-rest"], ["High value", "--c2"]]),
         data: { columns: [{ key: "feature", label: "Column" }, { key: "average_push", label: `Average size (${unit})`, num: true, sort: true }, { key: "direction", label: "Value against push (−1 to 1)", num: true }], rows: r.features }, note: `${text} ${from(r)}` }),
@@ -874,7 +876,7 @@ function manyRows(app, run, keep) {
       const text = grouped ? `How far ${f.feature} moves ${about}, on average over the rows with each value.` : `How far ${f.feature} moves ${about}, row by row. Dots at the same value that lie apart mean that other columns change its effect.`;
       let svg;
       if (grouped) {
-        const groups = Map.groupBy(f.pushes.map((push, i) => ({ push, value: wordOf(f.values[i]) })), (p) => p.value);
+        const groups = Map.groupBy(f.pushes.map((push, i) => ({ push, value: wordOf(nameOf(run, f.feature, f.values[i])) })), (p) => p.value);
         svg = bars(title, [...groups].sort((a, b) => b[1].length - a[1].length).slice(0, 15).map(([label, all]) => ({ label, value: all.reduce((sum, p) => sum + p.push, 0) / all.length, tip: `average push over ${plural(all.length, "row")}` })), { format: (v) => num(v, 3) });
       } else {
         const at = f.kind === "date" ? (v) => moments([v])?.[0] ?? Date.parse(v) : (v) => v, points = f.values.map((v, i) => ({ x: at(v), y: f.pushes[i], tip: `${f.feature} ${wordOf(v)}\npush ${num(f.pushes[i], 3)}\n${name(r, i)}` })).filter((_, i) => f.values[i] != null);
@@ -902,7 +904,7 @@ function manyRows(app, run, keep) {
     if (mine > 1) tell(`Shown: ${view.selectedOptions[0].text}.`); // the first one comes with the page
   };
   const view = select([["dots", "Every row as a dot"], ["map", "Rows with the same reasons (clustermap)"], ["column", "One column in detail"]], "dots", draw);
-  const outcome = select(several(run) ? run.spec.classes : [], run.spec.classes?.[0], draw), column = select([], null, draw), columnBox = field("Column to show", column);
+  const outcome = select(several(run) ? run.spec.classes.map((c) => [c, nameOf(run, run.spec.target, c)]) : [], run.spec.classes?.[0], draw), column = select([], null, draw), columnBox = field("Column to show", column);
   columnBox.hidden = true;
   load(several(run) ? outcome.value : null).then((r) => column.append(...r.features.filter((f) => f.pushes).map((f) => h("option", { value: f.feature }, f.feature)))).catch(() => {});
   draw();
@@ -933,18 +935,18 @@ function oneRow(app, run, keep) {
   const others = Object.keys(app.view.tables).filter((t) => t !== run.table);
   const from = select([["", `${run.table}, without the test rows`], ...others.map((t) => [t, t])], "");
   const which = input("", { required: true, ...(id ? {} : { type: "number", min: 1 }) });
-  const outcome = select([["", "The predicted one"], ...(several(run) ? run.spec.classes : [])], "");
+  const outcome = select([["", "The predicted one"], ...(several(run) ? run.spec.classes.map((c) => [c, nameOf(run, run.spec.target, c)]) : [])], "");
   const show = async (query) => {
     const r = await app.act("explain_row", { run_id: run.id, ...query, outcome: outcome.value || null }), name = r.id == null ? `row ${r.row}` : `${id} ${r.id}`;
     const unit = unitOf(run, r.scale);
     const signed = (v) => `${v > 0 ? "+" : ""}${num(v, 3)}`;
     const top = r.contributions.slice(0, 12), rest = r.contributions.slice(12);
-    const rows = top.map((c) => ({ label: `${c.feature} = ${wordOf(c.value)}`, value: c.contribution }));
+    const rows = top.map((c) => ({ label: `${c.feature} = ${wordOf(c.label ?? c.value)}`, value: c.contribution }));
     if (rest.length) rows.push({ label: plural(rest.length, "other input"), value: rest.reduce((sum, c) => sum + c.contribution, 0) });
     const lead = `${answerName(run, r.outcome ?? undefined)} for ${name}: ${said(run, r.prediction)}`;
     result.replaceChildren(h("p", { class: "lead" }, lead),
-      h("p", null, `Every row starts at ${r.scale === "risk" ? "the usual risk" : said(run, r.start_prediction)}. ${several(run) ? `The columns push "${r.outcome}" up or down against the other classes.` : "The columns push it up or down from there."}`,
-        r.actual != null && ` What really happened: ${wordOf(r.actual)}.`, r.held_out != null && ` While this row was held out from training, the model said ${said(run, r.held_out)}.`),
+      h("p", null, `Every row starts at ${r.scale === "risk" ? "the usual risk" : said(run, r.start_prediction)}. ${several(run) ? `The columns push "${nameOf(run, run.spec.target, r.outcome)}" up or down against the other classes.` : "The columns push it up or down from there."}`,
+        r.actual != null && ` What really happened: ${wordOf(nameOf(run, run.spec.target, r.actual))}.`, r.held_out != null && ` While this row was held out from training, the model said ${said(run, r.held_out)}.`),
       ...(r.notes.length ? [notice("warn", r.notes.join(" "))] : []),
       chart({ title: `Why ${name} got this prediction`, keep: keep(`Why ${name} got its prediction`, lead, `${name} of ${r.table}`, r.notes), svg: bars(`Why ${name} got this prediction`, rows.map((b) => ({ ...b, tip: signed(b.value) })), { format: signed }),
         data: { columns: [{ key: "feature", label: "Column" }, { key: "value", label: "Value" }, { key: "contribution", label: `Push (${unit})`, num: true }], rows: r.contributions },
@@ -983,19 +985,20 @@ function oneColumn(app, run, keep) {
     if (name === "-") return result.replaceChildren();
     const r = await app.act("partial_dependence", { run_id: run.id, column: name, outcome: several(run) ? outcome.value : null }), title = `How ${name} changes the prediction`;
     if (mine !== latest) return undefined; // another column or class was chosen while this one was worked out
-    const points = r.points.map((p) => ({ ...p, tip: `${name} ${num(p.value)}\naverage prediction ${saidBy(run, p.prediction)}` }));
+    const named = r.points[0]?.label !== undefined;
+    const points = r.points.map((p) => ({ ...p, tip: `${name} ${p.label ?? num(p.value)}\naverage prediction ${saidBy(run, p.prediction)}` }));
     // The axis always covers the usual spread of predictions, so a weak column looks weak.
     const ys = padded([...r.usual_range, ...points.map((p) => p.prediction)]), labels = { x: name, y: answer };
     const missing = r.missing == null ? [] : [{ value: "(missing)", prediction: r.missing }];
-    const svg = r.kind === "label" ? bars(title, [...points, ...missing].map((p) => ({ label: typeof p.value === "boolean" ? (p.value ? "yes" : "no") : p.value, value: p.prediction, tip: p.tip })), { format: (v) => saidBy(run, v) })
+    const svg = r.kind === "label" || named ? bars(title, [...points, ...missing].map((p) => ({ label: typeof p.value === "boolean" ? (p.value ? "yes" : "no") : p.label ?? p.value, value: p.prediction, tip: p.tip })), { format: (v) => saidBy(run, v) })
       : r.kind === "date" ? line(title, points.map((p) => ({ label: p.value, value: p.prediction, tip: saidBy(run, p.prediction) })), labels, ys)
       : curve(title, points.map((p) => ({ x: p.value, y: p.prediction, tip: p.tip })), labels, { xs: padded(points.map((p) => p.value)), ys });
     result.replaceChildren(chart({ title, svg, keep: keep(title, "The average prediction when every row gets the same value in this column.", `${num(r.rows)} of the rows the model learned from`),
-      data: { columns: [{ key: "value", label: name }, { key: "prediction", label: answer, num: true }], rows: [...r.points, ...missing] },
-      note: `The average prediction when all ${num(r.rows)} rows get the same value in this column and keep the others (partial dependence).${r.missing != null && r.kind !== "label" ? ` When it is missing: ${saidBy(run, r.missing)}.` : ""}${r.labels_left_out ? ` ${plural(r.labels_left_out, "rarer label")} left out.` : ""} Columns that move together can make this misleading.` }));
+      data: { columns: [{ key: "value", label: name }, named && { key: "label", label: "Name" }, { key: "prediction", label: answer, num: true }].filter(Boolean), rows: [...r.points, ...missing] },
+      note: `The average prediction when all ${num(r.rows)} rows get the same value in this column and keep the others (partial dependence).${r.missing != null && r.kind !== "label" && !named ? ` When it is missing: ${saidBy(run, r.missing)}.` : ""}${r.labels_left_out ? ` ${plural(r.labels_left_out, "rarer label")} left out.` : ""} Columns that move together can make this misleading.` }));
     return tell(`Shown: ${title}.`);
   };
-  const column = select([["-", "Choose a column"], ...usual], "-", draw), outcome = select(several(run) ? run.spec.classes : [], run.spec.classes?.[0], draw);
+  const column = select([["-", "Choose a column"], ...usual], "-", draw), outcome = select(several(run) ? run.spec.classes.map((c) => [c, nameOf(run, run.spec.target, c)]) : [], run.spec.classes?.[0], draw);
   return h("div", { class: "form" }, h("h3", null, "How does one column change the prediction?"), field("Column", column), several(run) && field("Class to follow", outcome), result);
 }
 

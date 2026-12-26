@@ -27,7 +27,7 @@ const pointsOf = (line, at) => line.called.map((c, i) => (line.handled ? { handl
 
 /** The part of a run that follows the rows somebody can handle. `use` gets the share, to train with this limit. */
 export function limitPart(app, run, keep, use) {
-  const line = run.curves.handle, start = run.handled, yes = (run.spec.labels ?? run.spec.classes)[1];
+  const line = run.curves.handle, start = run.handled, code = (run.spec.labels ?? run.spec.classes)[1], yes = run.codes?.[run.spec.target]?.names[code] ?? code;
   const rare = run.curves.prevalence < RARE, chosen = run.spec.handle != null;
   const said = h("b", { "aria-live": "polite" }), wrong = h("div", { role: "alert" }), right = h("div"), pictures = h("div", { class: "form" });
   const box = input("", { type: "number", min: 0.1, max: 999, step: "any" }), from = input("", { type: "number", min: 0.01, max: 99.99, step: "any" }), next = button("Use this limit…", () => use(box.value), "text");

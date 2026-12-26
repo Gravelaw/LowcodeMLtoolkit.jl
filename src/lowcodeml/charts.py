@@ -165,7 +165,7 @@ def _series(sizes: pl.DataFrame, column: str) -> tuple[pl.Series, list[str], lis
     group and a column `n`. Numbers and yes/no keep their own order."""
     ranked = sizes.sort(["n", column], descending=[True, False], nulls_last=True)
     top, others = ranked.head(SERIES), ranked[SERIES:]
-    if top.schema[column].is_numeric():
+    if has_order(top.schema[column]):
         top = top.sort(column, nulls_last=True)
     return top[column], _names(top[column]), _names(others[column])
 
@@ -201,7 +201,7 @@ def histogram(
     With `by` the three largest groups are counted apart, in the same classes. `within` = {"x": [low, high]} looks
     at a part of the axis with finer classes. `like` is a histogram of more rows, whose classes are used again.
     """
-    lf, scope = filtered(store, table, where)
+    lf, scope = filtered(store, table, where, names=[by])
     lf = with_parts(lf, [by])
     schema = lf.collect_schema()
     _number(schema, column)
@@ -261,7 +261,7 @@ def _by_group(df: pl.DataFrame, column: str, by: str, values: np.ndarray, edges:
         own = values[mask.to_numpy()]
         counts = np.histogram(own, edges)[0].tolist()
         groups.append({"name": name, "rows": len(own), "median": float(np.median(own)), "counts": counts})
-    said = [f"{show(g['median'])} for {g['name']}" for g in groups]
+    said = [f"{show(g['median'])} for {by} = {g['name']}" for g in groups]
     listed = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
     rest = df.height - sum(g["rows"] for g in groups)
     return {
@@ -299,7 +299,7 @@ def boxes(
     With `steps`, groups from 200 rows on have further boxes around the first one, each with half of the rows that are
     left on either side, and no lines. Their number is log2(n) - 3, so the last one still rests on several rows.
     """
-    lf, scope = filtered(store, table, where)
+    lf, scope = filtered(store, table, where, names=[by])
     plain = lf.collect_schema()
     lf = with_parts(lf, [by])
     schema = lf.collect_schema()
@@ -510,7 +510,7 @@ def grouped_bars(
             "Only numbers of rows and totals can be stacked: the parts must add up to the whole. "
             "Put the bars beside each other, or choose the number of rows or the total."
         )
-    lf, scope = filtered(store, table, where)
+    lf, scope = filtered(store, table, where, names=[by, split])
     dates = lf.collect_schema()
     lf = with_parts(lf, [by, split])
     schema = lf.collect_schema()
@@ -663,7 +663,7 @@ def crossing(
 ) -> dict:
     """One figure for each pair of two labels as a table of cells: the 40 largest values of each label."""
     r = grouped_bars(store, table, by, split, how=how, value=value, where=where)
-    lf, scope = filtered(store, table, where)
+    lf, scope = filtered(store, table, where, names=[by, split])
     dates = lf.collect_schema()
     lf = with_parts(lf, [by, split])
     column = {"rows": pl.len(), **({how: AGGREGATES[how](pl.col(value))} if how != "rows" else {})}
@@ -727,7 +727,7 @@ def averages(
     """
     if shows not in ("range", "spread"):
         raise PipelineError("shows must be range or spread.")
-    lf, scope = filtered(store, table, where)
+    lf, scope = filtered(store, table, where, names=[by])
     dates = lf.collect_schema()
     lf = with_parts(lf, [by])
     schema = lf.collect_schema()

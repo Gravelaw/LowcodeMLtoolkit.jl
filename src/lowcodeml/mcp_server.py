@@ -1115,6 +1115,13 @@ def _projects_and_data(app: Server) -> None:
         not_known_before: Annotated[
             list[str] | None, Field(description="Take that answer back, so that it is asked again")
         ] = None,
+        measures: Annotated[
+            dict[str, str | bool | None] | None,
+            Field(
+                description='A column that holds something else for each label of another: {"value": "test"}. false: it '
+                "is one measure. null takes the answer back. Ask the user"
+            ),
+        ] = None,
         independent: Annotated[
             list[str] | None,
             Field(
@@ -1146,6 +1153,8 @@ def _projects_and_data(app: Server) -> None:
             out |= lost
         if roles:
             run_action(store, "roles", {"table": table, "roles": roles})
+        if measures:
+            out |= app.act(project, "measures", table=table, columns=measures)
         if known_before:
             out |= app.act(project, "known_before", table=table, columns=known_before, by=by)
         if not_known_before:
@@ -1184,6 +1193,47 @@ def _projects_and_data(app: Server) -> None:
         if names is None:
             return app.act(project, "look_at_outcomes", table=table)
         return app.act(project, "rename_outcomes", table=table, names=names)
+
+    @app.tool("Name codes")
+    def name_codes(
+        project: Project,
+        table: Table,
+        names: Annotated[
+            dict[str, dict[str, str] | None] | None,
+            Field(
+                description='Column to names by code: {"phase": {"2": "Phase II"}}. null takes the names of a column '
+                "away. Use only names that the user or a data dictionary gives, never guesses"
+            ),
+        ] = None,
+        kind: Annotated[
+            Literal["steps", "labels", "amounts"] | None,
+            Field(
+                description="steps on a scale (usual), labels without an order, or amounts that stay numbers"
+            ),
+        ] = None,
+        folder: Annotated[
+            str | None, Field(description="Folder of a file with names, from list_projects")
+        ] = None,
+        file: Annotated[
+            str | None,
+            Field(
+                description="A file with the columns column, code and name, or a data dictionary of REDCap"
+            ),
+        ] = None,
+    ) -> dict:
+        """Give codes a name, so that charts and tables say "Phase III" instead of 3. No number changes, and filters
+        and SQL still use the code. Without names or a file it lists the names there are."""
+        from . import codes
+
+        store = app.store(project)
+        out: dict = {}
+        if file:
+            path = app.file(project, folder or "", file)
+            out = codes.from_file(store, table, path, by="an assistant")
+        if names:
+            ready = {c: n and {"names": n, **({"kind": kind} if kind else {})} for c, n in names.items()}
+            codes.set_names(store, table, ready, by="an assistant")
+        return out | {"codes": codes.codes_of(store, table)}
 
     @app.tool("Suggest cleaning", reads=True)
     async def suggest_cleaning(project: Project, table: Table, ctx: Context) -> dict:
@@ -1468,7 +1518,9 @@ def _questions(app: Server) -> None:
             raise PipelineError("Name a table, or a saved chart.", "usage")
         asked = {"across": across, "up": up, "colour": colour, "summary": summary, "kind": kind}
         asked |= {"also": also, "panels": panels, "options": options}
-        return app.act(project, "chart", table=table, **asked, where=where)
+        from .chartmaker import with_unused
+
+        return with_unused(app.act(project, "chart", table=table, **asked, where=where))
 
     @app.tool("List the saved charts", reads=True)
     def saved_charts(project: Project) -> dict:

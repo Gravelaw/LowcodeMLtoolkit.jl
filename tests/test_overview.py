@@ -218,3 +218,22 @@ def test_a_column_that_may_know_the_answer_is_a_question(tmp_path):
     actions.run_action(p.store, "known_before", {"table": "t", "columns": ["refund"], "known": False})
     actions.run_action(p.store, out["action"], {"table": "t", **out["params"]})
     assert p.overview("t")["questions"] == []
+
+
+def test_rows_with_a_date_each_and_no_use_time_get_a_hint(tmp_path):
+    rng = np.random.default_rng(3)
+    days = pl.date_range(pl.date(2023, 1, 1), pl.date(2024, 12, 31), eager=True)
+    walks = pl.DataFrame({"day": days, **{c: rng.normal(size=len(days)).cumsum() for c in "abc"}})
+    p = project(tmp_path, walks)
+    hint = "The rows may be in time order. Set the use Time for day"
+    assert any(n.startswith(hint) for n in made.overview(p.store, "t")["notes"])
+    p.roles("t", day="time")
+    assert not any(n.startswith(hint) for n in made.overview(p.store, "t")["notes"])
+
+
+def test_a_rare_yes_is_said_as_yes(tmp_path):
+    rng = np.random.default_rng(3)
+    frame = pl.DataFrame({"y": np.where(rng.random(900) < 0.04, "yes", "no"), "a": rng.normal(size=900)})
+    result = made.overview(project(tmp_path, frame).store, "t", "y")
+    rare = next(f for f in result["findings"] if f["kind"] == "rare")
+    assert rare["sentence"].endswith("have y = yes.")

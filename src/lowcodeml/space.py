@@ -99,9 +99,14 @@ def free_space(store: Store, items: list[str], accept_losses: bool = False) -> d
 def _unused(store: Store) -> list[dict]:
     manifest = store.manifest()
     live = {entry["snapshot"] for entry in manifest["tables"].values()}
-    active = set(data.locks(manifest).values())
+    # Splits whose test rows were found in another table: the next version of the file is compared with them again.
+    held = {
+        f["split"] for e in manifest["tables"].values() for f in e.get("locked", {}).get("from", {}).values()
+    }
+    active = set(data.locks(manifest).values()) | held
     runs = training.list_runs(store)
     splits = [read_json(p) for p in sorted((store.path / "splits").glob("*/split.json"))]
+    live |= {s["snapshot"] for s in splits if s["id"] in held}
     names = _names(store)
     found = []
     for record in sorted((store.path / "data").glob("*/meta.json")):
@@ -236,7 +241,7 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
         )
         stems.add(view.stem)
         if lock := data.lock_of(store, table):
-            stems.add(data.learn_file(view, lock).stem)
+            stems.add(data.learn_file(view, (data.held_rows(store, table) or {}).get("id", lock)).stem)
     old = [
         path
         for snapshot, stems in current.items()

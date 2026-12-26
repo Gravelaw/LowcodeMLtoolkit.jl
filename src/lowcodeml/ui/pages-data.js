@@ -5,6 +5,7 @@ import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
+import { mayName, namesOf, openNames, openNamesFile } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
 import { reshapePage } from "./pages-reshape.js";
 import { cleanPage, openClean } from "./pages-quality.js";
@@ -246,6 +247,8 @@ async function rowsView(app, name) {
       const wanted = find.value.trim().toLowerCase(), hits = page.columns.filter((c) => c.toLowerCase().includes(wanted)), few = all ? hits : hits.slice(0, WIDE);
       grid.replaceChildren(few.length ? table(few.map((key) => {
         const number = page.rows.some((r) => typeof r[key] === "number");
+        const names = namesOf(app, name, key);
+        if (names) return { key, render: (r) => (r[key] == null ? h("i", null, "blank") : names[asStored(r[key])] ? `${names[asStored(r[key])]} (${asStored(r[key])})` : asStored(r[key])) };
         return { key, num: number, render: number ? (r) => (r[key] == null ? h("i", null, "blank") : asStored(r[key])) : null };
       }), page.rows, { label: `Rows of ${name}`, order, sorting: (key) => void sorting(key).catch((error) => toast(error.message, true)) /* a promise would make the heading take no second click */ }) : h("p", null, "No column matches."),
         ...(few.length < hits.length ? [h("p", null, h("small", null, `The first ${WIDE} of ${plural(hits.length, "column")}. `), button("Show all", () => { all = true; draw(); }, "text"))] : []));
@@ -420,7 +423,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     if (document.activeElement !== find) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove();
     top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => ["feature", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
-      : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
+      : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), button("Names from a file", () => openNamesFile(app, name), "text", { title: "Say what codes such as 1, 2 and 3 stand for" }), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
   }
   function drawBar() {
     const count = waiting(app, name), before = told;
@@ -514,7 +517,7 @@ function detail(app, p, f, warnings = [], c, edit, draw, info) {
   const unused = info.roles[c.column] === "ignore";
   return h("div", { class: "form" },
     warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
-    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name]))),
+    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(namesOf(app, p.table, f.name) ? `Change the names of ${f.name}` : `Name the codes of ${f.name}`, () => openNames(app, p.table, f.name))),
     columnPicture(app, p, f), whereFrom(app, p.table, c.column));
 }
 

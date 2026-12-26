@@ -21,6 +21,7 @@ from . import (
     check,
     clean,
     cluster,
+    codes,
     combine,
     dashboards,
     data,
@@ -32,6 +33,7 @@ from . import (
     formulas,
     insight,
     look,
+    measures,
     networks,
     notes,
     origin,
@@ -161,6 +163,9 @@ def set_task(store: Store, task: str) -> dict:
                 released = {*manifest.get("released", []), *locked.values()}
                 manifest["released"] = sorted(released)
                 manifest.pop("locks", None)
+            if task == "analysis":
+                for entry in manifest["tables"].values():
+                    entry.pop("locked", None)
 
     store.update(change)
     if before != task:
@@ -397,6 +402,10 @@ IMMEDIATE: dict[str, Callable] = {
     "name_groups": patterns.name_groups,
     "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
+    "codes": codes.to_name,
+    "name_codes": codes.set_names,
+    "names_from_file": codes.from_upload,
+    "measures": measures.set_measures,
     "independent": related.set_independent,
     "count_once": data.set_counts_once,
     "rows_per_id": data.rows_per_id,

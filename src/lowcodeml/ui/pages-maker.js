@@ -1,5 +1,6 @@
 // The chart builder of Explore: choose columns and the chart that fits them stands beside, drawn anew at each change.
 // Which kind fits, and what else the same columns can be, comes from the server (chartmaker.py).
+import { askNames } from "./pages-codes.js";
 import { aged, button, closer, dialog, field, fold, form, h, input, problem, select, tell, toast } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { byWords, drawChart, HOW, whereField } from "./pages-charts.js";
@@ -105,7 +106,7 @@ export function makerForm({ app, name, columns, holder }) {
     try {
       if (isMap()) offer();
       answer = await app.act("chart", { table: name, ...wanted() });
-      if (mine === latest) shown = drawChart(app, name, answer);
+      if (mine === latest) shown = [...drawChart(app, name, answer), askNames(app, name, answer.unnamed, async () => { await app.reload(); redraw(); })].filter(Boolean);
     } catch (error) {
       shown = [problem(error)];
     }

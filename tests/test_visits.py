@@ -160,3 +160,13 @@ def test_what_the_model_cannot_take_is_refused(tmp_path, change, said):
     with pytest.raises(PipelineError, match=said):
         p.compare_visits("t", "score", "patient", "arm", "week")
     assert p.test_log() == []
+
+
+def test_the_likelihood_does_not_depend_on_the_scaling_inside(tmp_path):
+    """The columns are scaled to a like size for the search. The answer has the likelihood of the columns as they are:
+    published values, such as those of mmrm in R, could not be compared otherwise."""
+    frame = trial(patients=70, visits=4, missed=0.15, effect=0.3)
+    p = table(tmp_path, frame)
+    r = p.compare_visits("t", "score", "patient", "arm", "week", reference="placebo")
+    x, y, who, when = matrices(frame)
+    assert r["log_likelihood"] == pytest.approx(fit(x, y, who, when, 4).log_likelihood)

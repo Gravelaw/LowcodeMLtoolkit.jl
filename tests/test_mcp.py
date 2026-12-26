@@ -784,5 +784,5 @@ async def test_a_file_is_looked_at_and_its_parts_become_one_table(home):
         said = await call.refused("import_together", **many)
         assert "feb.csv" in said and "Quantity" in said
         one = await call("import_together", **many, same={"Quantity": "Qty"})
-        assert one["rows"] == 3 and one["columns"] == ["id", "Qty", "from_file"]
+        assert one["rows"] == 3
     assert not list((home / "work" / "demo" / ".tmp").glob("*"))

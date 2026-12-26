@@ -182,6 +182,27 @@ class Project:
             set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
 
+    def names(self, table: str, file: str | Path | None = None, **columns: dict | None) -> dict:
+        """Names for the codes of columns: `names("trial", phase={2: "Phase II", 3: "Phase III"})`, or from a `file`
+        with column, code and name, or a data dictionary of REDCap. None takes the names of a column away. Charts and
+        tables say the names, and every number stays as it is. Without anything it answers the names that there are."""
+        from . import codes
+
+        out = codes.from_file(self.store, table, file) if file else {}
+        if columns:
+            codes.set_names(self.store, table, columns)
+        return out | {"codes": codes.codes_of(self.store, table)}
+
+    def measures(self, table: str, **columns: str | bool | None) -> dict:
+        """Say that a column holds something else for each label of another: `measures("lab", value="test")`. Then each
+        test is described by itself. False says that it is one measure, None takes the answer back. Without columns it
+        answers what was said, and the facts of each measure with the results that were entered twice."""
+        from . import measures
+
+        if columns:
+            measures.set_measures(self.store, table, columns)
+        return measures.facts(self.store, table)
+
     def related_rows(self, table: str) -> dict:
         """Rows that may belong together, such as several of one customer, as questions to answer before `split`.
         "Yes" is a role, such as `p.roles("visits", customer_id="group")`; "no" is `independent`."""
@@ -379,9 +400,9 @@ class Project:
         **more: Any,
     ) -> dict:
         """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options (see the guide)."""
-        from .chartmaker import chart
+        from .chartmaker import chart, with_unused
 
-        return chart(self.store, table, across, up, colour, **more)
+        return with_unused(chart(self.store, table, across, up, colour, **more))
 
     def find_kind(self, text: str) -> list[dict]:
         """Kinds of chart by their name here, in Plotly, in Seaborn or in Altair."""

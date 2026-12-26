@@ -744,9 +744,9 @@ def test_test_rows_stay_locked_in_every_table_with_the_same_rows(locked):
         assert seen(p, table) == set(range(1000)) - test
     p.save_copy("rows", "later")
     assert not seen(p, "later") & test
-    # Rows of a joined table cannot be told apart, so Explore says what is in them.
-    assert "locked in rows" in data.scoped_file(p.store, "joined")[2]["note"]
-    assert "shares a source file with 'rows'" in sql.query(p.store, "FROM joined")["notes"][0]
+    # A table made with a query before the split shows none of them either: they are found by their values.
+    assert seen(p, "joined") == set(range(1000)) - test
+    assert not any("shares a source file" in n for n in sql.query(p.store, "FROM joined")["notes"])
     assert "locked" not in data.scoped_file(p.store, "others")[2]["note"]
 
 

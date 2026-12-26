@@ -420,6 +420,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--reset", action="store_true", help="take earlier names back first")
 
+    p = command("names", "Show or give names for codes, such as 3 = Phase III")
+    p.add_argument("table")
+    p.add_argument("column", nargs="?")
+    p.add_argument("names", nargs="*", type=_pair, metavar="code=name")
+    p.add_argument("--title", help="what the column is called in full")
+    p.add_argument(
+        "--kind", choices=["steps", "labels", "amounts"], help="what the codes are (default: steps)"
+    )
+    p.add_argument(
+        "--from",
+        dest="names_file",
+        metavar="FILE",
+        help="a table with column, code and name, or a data dictionary of REDCap",
+    )
+    p.add_argument("--clear", action="store_true", help="take the names of this column away")
+
+    p = command("measures", "Say that a column holds something else for each label of another")
+    p.add_argument("table")
+    p.add_argument(
+        "columns",
+        nargs="*",
+        type=_pair,
+        metavar="column=by",
+        help="such as value=test; value=no for one measure",
+    )
+
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
     p.add_argument("file", nargs="?")
@@ -1214,6 +1240,30 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.each_id_once is not None:
             data.set_counts_once(store, args.table, args.each_id_once)
         return store.table_entry(args.table)["roles"], 0
+    if name == "names":
+        from . import codes
+
+        if args.names_file:
+            return codes.from_file(store, args.table, args.names_file), 0
+        if (args.names or args.title is not None or args.kind or args.clear) and not args.column:
+            raise PipelineError("Say which column the names are for.", "usage")
+        if args.clear:
+            codes.set_names(store, args.table, {args.column: None})
+        elif args.names or args.title is not None or args.kind:
+            old = codes.codes_of(store, args.table).get(args.column, {"names": {}})
+            given = {"names": old["names"] | dict(args.names)}
+            given |= {k: v for k, v in (("title", args.title), ("kind", args.kind)) if v is not None}
+            codes.set_names(store, args.table, {args.column: given})
+        if args.column:
+            return codes.to_name(store, args.table, args.column), 0
+        return {"codes": codes.codes_of(store, args.table)}, 0
+    if name == "measures":
+        from . import measures
+
+        if args.columns:
+            given = {c: False if by.lower() == "no" else by or None for c, by in args.columns}
+            measures.set_measures(store, args.table, given)
+        return measures.facts(store, args.table), 0
     if name == "outcomes":
         given = {**dict(args.name), **dict.fromkeys(args.unknown)}
         if args.reset or given:
@@ -1854,7 +1904,9 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
         raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
     names = ("across", "up", "also", "colour", "panels", "summary", "kind", "where", "columns")
     chosen = {n: getattr(args, n) for n in ("order", "groups", "smoothing", "parts", "middle", "week")}
-    drawn = chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
+    drawn = chartmaker.with_unused(
+        chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
+    )
     if args.save:
         saved = chartmaker.save_chart(store, args.save, args.table, drawn["settings"])
         drawn |= {"id": saved["id"], "name": saved["name"]}
@@ -2083,6 +2135,23 @@ def show(result: Any) -> str:
         return show_groups(result)
     if "visit_covariance" in result:
         return show_visits(result)
+    if "codes" in result and "alike" in result:
+        lines = [result["title"] or result["column"]]
+        lines += [
+            f"  {c['code']:>8}  {c['name'] or '(no name)':40} {c['rows']:>9,} rows" for c in result["codes"]
+        ]
+        same = result["alike"]
+        return "\n".join([*lines, *([f"The same codes are in {', '.join(same)}."] if same else [])])
+    if "left_out" in result and "named" in result:
+        lines = [f"left out: {i['why']}" for i in result["left_out"]]
+        return "\n".join([*lines, f"Names were given to {len(result['named']):,} columns."])
+    if result.keys() == {"codes"}:
+        names = result["codes"].items()
+        return "\n".join(
+            f"{c}: {', '.join(f'{k} = {n}' for k, n in e['names'].items())}" for c, e in names
+        ) or ("No column has names for its codes.")
+    if result.keys() == {"measures", "facts"}:
+        return show_measures(result)
     if "maybe_codes" in result and "findings" in result:
         return show_overview(result)
     if "column_tree" in result:
@@ -2255,6 +2324,22 @@ def show_overview(result: dict) -> str:
     if result["asleep"]:
         lines.append(f"Set test rows aside, then see what goes with {result['target']}.")
     return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["scope"]["note"]])
+
+
+def show_measures(result: dict) -> str:
+    lines = [f"{c}: one measure" for c, by in result["measures"].items() if not by]
+    for m in result["facts"]:
+        lines.append(f"{m['column']}, by {m['by']}:")
+        lines.append(f"  {'':24} {'rows':>9} {'smallest':>10} {'median':>10} {'largest':>10}")
+        for p in m["parts"]:
+            numbers = " ".join(
+                f"{'' if p[k] is None else f'{p[k]:.4g}':>10}" for k in ("min", "median", "max")
+            )
+            lines.append(f"  {p['label'][:24]:24} {p['rows']:>9,} {numbers}")
+        lines += [f"  {r['text']}" for r in m["repeats"]]
+        if m["repeated"] > len(m["repeats"]):
+            lines.append(f"  {m['repeated'] - len(m['repeats']):,} more were entered twice.")
+    return "\n".join(lines) or "Nobody said yet that a column holds several measures."
 
 
 def show_clustermap(result: dict) -> str:

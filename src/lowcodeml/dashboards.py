@@ -19,7 +19,7 @@ from typing import Any
 
 import polars as pl
 
-from . import chartmaker, charts, explore
+from . import chartmaker, charts, codes, explore
 from . import data as tables
 from .chartkinds import DATE, LABEL, NUMBER
 from .portable import ROW, PipelineError
@@ -370,17 +370,18 @@ def _number(value: Any, column: str) -> int | float:
     return int(number) if number.is_integer() else number
 
 
-def condition(lf: pl.LazyFrame, wanted: dict) -> str | None:
+def condition(lf: pl.LazyFrame, wanted: dict, known: dict[str, dict] | None = None) -> str | None:
     """A filter of a dashboard as a formula for this table, or None when nothing was chosen.
 
-    `values` are names as the charts write them, so `yes`, `3` and `(blank)` work whatever the type is."""
+    `values` are names as the charts write them, so `yes`, `3` and `(blank)` work whatever the type is.
+    `known` are the names for codes of this table: a name chosen in a chart filters by its code."""
     name = wanted["column"]
     dtype, plain = lf.collect_schema()[name], name.isidentifier() and not keyword.iskeyword(name)
     column = name if plain else f"col({json.dumps(name, ensure_ascii=False)})"
-    if values := wanted.get("values"):
-        known = lf.select(pl.col(name).unique()).collect()[name]
-        said = words(known).fill_null(charts.BLANK)
-        found = known.filter(said.is_in([str(v) for v in values]))
+    if values := codes.codes_for((known or {}).get(name), wanted.get("values") or []):
+        there = lf.select(pl.col(name).unique()).collect()[name]
+        said = words(there).fill_null(charts.BLANK)
+        found = there.filter(said.is_in([str(v) for v in values]))
         exact = [repr(v.isoformat() if hasattr(v, "isoformat") else v) for v in found.drop_nulls().sort()]
         one = len(exact) == 1
         parts = [f"{column} == {exact[0]}" if one else f"{column} in [{', '.join(exact)}]"] if exact else []
@@ -406,7 +407,7 @@ def filter_values(store: Store, name: str, column: str, search: str) -> list[dic
     for table in dict.fromkeys(c["table"] for c in _read(store, name)["charts"]):
         if table not in store.manifest()["tables"]:
             continue
-        lf = tables.scoped_scan(store, table)[0]
+        lf = codes.named(tables.scoped_scan(store, table)[0], codes.codes_of(store, table), [column])
         if column in lf.collect_schema():
             sizes = (
                 lf.group_by(column).agg(n=pl.len()).sort(["n", column], descending=[True, False]).collect()
@@ -427,7 +428,7 @@ def _said(wanted: dict) -> str:
     return f"{name} is {low} or more" if high is None else f"{name} is {high} or less"
 
 
-def _offer(lf: pl.LazyFrame, column: str) -> dict:
+def _offer(lf: pl.LazyFrame, column: str, known: dict[str, dict]) -> dict:
     """What can be chosen for a filter: the most common labels, or the lowest and the highest value."""
     dtype = lf.collect_schema()[column]
     kind, value = _kind(dtype), pl.col(column)
@@ -440,10 +441,10 @@ def _offer(lf: pl.LazyFrame, column: str) -> dict:
         )
         found = sizes.collect()
         top = found.head(MOST_TICKS)
-        names = words(top[column]).fill_null(charts.BLANK).to_list()
-        choices = [{"name": n, "rows": r} for n, r in zip(names, top["n"], strict=True)]
         if dtype.is_numeric() or dtype == pl.Boolean:
-            choices.sort(key=lambda c: chartmaker._by_name(c["name"]))
+            top = top.sort(column, nulls_last=True)
+        names = words(codes.named(top.lazy(), known, [column]).collect()[column]).fill_null(charts.BLANK)
+        choices = [{"name": n, "rows": r} for n, r in zip(names, top["n"], strict=True)]
         return {"column": column, "kind": kind, "choices": choices, "more": max(0, found.height - MOST_TICKS)}
     ends = lf.select(value.min().alias("a"), value.max().alias("b")).collect().row(0)
     low, high = (str(v)[:10] if kind == DATE and v is not None else v for v in ends)
@@ -496,7 +497,7 @@ def _draw(
     told = list(parts)
     for wanted in filters:
         if wanted["column"] in schema and _kind(schema[wanted["column"]]) == kinds[wanted["column"]]:
-            parts.append(condition(lf, wanted))
+            parts.append(condition(lf, wanted, codes.codes_of(store, table)))
             told += [_said(wanted)] if parts[-1] else []
         elif len(wanted) > 1:
             out["not_filtered"].append(wanted["column"])
@@ -504,7 +505,7 @@ def _draw(
     where = parts[0] if len(parts) == 1 else " and ".join(f"({p})" for p in parts) or None
     print_, steps = tables.fingerprint(store, table), len(store.table_entry(table)["steps"])
     split = store.manifest().get("active_split")
-    key = digest([str(store.path), table, print_, split, settings, where], 24)
+    key = digest([str(store.path), table, print_, split, settings, where, codes.codes_of(store, table)], 24)
     out["rows_of"] = scope["total"]
     if key in _answers:
         answer, seconds = _answers[key]
@@ -576,6 +577,9 @@ def dashboard(
     used = [t for t in dict.fromkeys(c["table"] for c in held["charts"]) if t in known]
     frames = {t: tables.scoped_scan(store, t)[0] for t in used}
     first = {c: lf for lf in reversed(frames.values()) for c in lf.collect_schema()}
+    names = {
+        c: e for t in reversed(used) for c, e in codes.codes_of(store, t).items() if first.get(c) is frames[t]
+    }
     kinds = {
         c: _kind(lf.collect_schema()[c]) for c, lf in first.items()
     }  # a column of another type is not filtered
@@ -588,7 +592,9 @@ def dashboard(
         )
     for one in wanted:
         lf = first.get(one["column"])
-        offer = _offer(lf, one["column"]) if lf is not None else {"column": one["column"], "kind": None}
+        offer = (
+            _offer(lf, one["column"], names) if lf is not None else {"column": one["column"], "kind": None}
+        )
         offers.append(offer | one)
     columns = dict.fromkeys(c for lf in frames.values() for c in lf.collect_schema() if c != ROW)
     drawn = [c for c in done if "rows" in c]
