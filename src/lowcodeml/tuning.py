@@ -120,6 +120,7 @@ class Plan:
     fixed: dict  # settings of the model that stay
     stack: bool
     auto: bool
+    saved: dict | None = None  # the saved values to try that this came from: name, version, checksum
 
     @property
     def prep(self) -> list[str]:
@@ -127,22 +128,14 @@ class Plan:
         return [k.removeprefix("prep.") for k in self.space[self.models[0]] if k.startswith("prep.")]
 
 
-def plan(
-    model: str, task: str, params: dict | None, search: Any, rows: int, usual: dict[str, Any] | None = None
-) -> Plan:
-    """Check a request such as {"trials": 40, "minutes": 10, "space": {"num_leaves": {"from": 8, "to": 128}}}.
-    `usual` replaces the usual ranges, for a network whose settings follow from its drawing."""
-    search = {} if search in (None, True) else search
-    if not isinstance(search, dict):
-        raise PipelineError(
-            'search must be settings by name, such as {"trials": 40, "minutes": 10}.', "usage"
-        )
+def check_limits(search: dict, task: str, auto: bool) -> tuple[int, float | None, float | None]:
+    """How long a search may go on: trials, minutes, and seconds for one trial. Refuses settings it does not know."""
     known = {"trials", "minutes", "trial_seconds", "space", "models", "stack"}
     if unknown := set(search) - known:
         raise PipelineError(
             f"A search has no setting {', '.join(sorted(unknown))}. Use: {', '.join(sorted(known))}.", "usage"
         )
-    auto, params, minutes = model == "auto", dict(params or {}), search.get("minutes")
+    minutes = search.get("minutes")
     if minutes is not None and (not _number(minutes) or not 0 < minutes <= 7 * 24 * 60):
         raise PipelineError("minutes must be a number above 0, at most one week.", "usage")
     each = search.get("trial_seconds")
@@ -159,6 +152,21 @@ def plan(
         trials = MAX_TRIALS if minutes else USUAL_TRIALS_AUTO if auto else USUAL_TRIALS
     if not _number(trials) or trials != int(trials) or not 2 <= trials <= MAX_TRIALS:
         raise PipelineError(f"trials must be a whole number from 2 to {MAX_TRIALS}.", "usage")
+    return int(trials), minutes, each
+
+
+def plan(
+    model: str, task: str, params: dict | None, search: Any, rows: int, usual: dict[str, Any] | None = None
+) -> Plan:
+    """Check a request such as {"trials": 40, "minutes": 10, "space": {"num_leaves": {"from": 8, "to": 128}}}.
+    `usual` replaces the usual ranges, for a network whose settings follow from its drawing."""
+    search = {} if search in (None, True) else search
+    if not isinstance(search, dict):
+        raise PipelineError(
+            'search must be settings by name, such as {"trials": 40, "minutes": 10}.', "usage"
+        )
+    auto, params = model == "auto", dict(params or {})
+    trials, minutes, each = check_limits(search, task, auto)
     wanted = dict(search.get("space") or {})
     # The scale of the target is tried like a setting of the preparation: every model learns from it.
     wanted = {f"prep.{k}" if k == "target.scale" else k: v for k, v in wanted.items()}
@@ -188,7 +196,7 @@ def plan(
         for name, place in space.items():  # every choice and both ends of every range must be allowed
             for value in place if isinstance(place, list) else place[:2]:
                 _checked(model, task, params | {name: value})
-        return Plan([model], int(trials), minutes, each, {model: space | ways}, params, False, False)
+        return Plan([model], trials, minutes, each, {model: space | ways}, params, False, False)
 
     if params or own:
         raise PipelineError(
@@ -215,7 +223,7 @@ def plan(
             f"Trying {len(names)} kinds of models takes at least {len(names)} trials.", "usage"
         )
     space = {m: usual_space(m, task) | ways for m in names}
-    return Plan(names, int(trials), minutes, each, space, {}, bool(search.get("stack")), True)
+    return Plan(names, trials, minutes, each, space, {}, bool(search.get("stack")), True)
 
 
 def _number(value: Any) -> bool:
@@ -540,6 +548,7 @@ class Search:
         ]
         return {
             "auto": self.plan.auto,
+            **({"saved": self.plan.saved} if self.plan.saved else {}),
             "asked": {
                 "trials": self.plan.trials,
                 "minutes": self.plan.minutes,

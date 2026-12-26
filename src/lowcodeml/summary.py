@@ -37,7 +37,7 @@ _ON_ITS_OWN = re.compile(r"^By .+?, this model is not better than .+?\.(\s+|$)")
 # How much a note of a run weighs. What nobody thought of here is read with care, so a new note cannot go unnoticed.
 _STOP = ("this model is not better than", "no clearer than in shuffled data", data.NOT_KNOWN_YET)
 _KNOW = re.compile(
-    r"left out: |was left out\b|^Used the preparation saved|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
+    r"left out: |was left out\b|^Used the (saved preparation|preparation saved)|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
     r"^Forecasts use past values|rows are flagged, more than asked|^The answer is yes from a chance|counts? the same\b|"

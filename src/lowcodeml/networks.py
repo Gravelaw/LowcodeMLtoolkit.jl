@@ -14,7 +14,6 @@ import functools
 import itertools
 import json
 import math
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -22,11 +21,11 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import library
 from . import portable as core
 from . import portable_network as pn
-from .own_code import home_folder
 from .portable import PipelineError
-from .project import Store, check_name, digest, file_lock, now, read_json, write_json
+from .project import Store, check_name, digest, read_json
 
 LOOK_ROWS = 20_000  # rows that tell which columns a network will see
 FEW_ROWS = 1_000
@@ -105,56 +104,6 @@ def _key(block: dict) -> str:
     return "b" + digest(plain, 10)
 
 
-def _library() -> Path:
-    return home_folder() / "blocks"
-
-
-def _versions(folder: Path) -> list[int]:
-    if not folder.is_dir():
-        return []
-    return sorted(int(p.stem) for p in folder.glob("*.json") if p.stem.isdigit())
-
-
-def _append(home: Path, name: str, entry: dict, same: tuple[str, ...]) -> dict:
-    """Write the next version, unless it is what the last one says already."""
-    home.mkdir(parents=True, exist_ok=True)
-    for other in home.iterdir():  # Windows takes both spellings for one folder
-        if other.is_dir() and other.name != name and other.name.lower() == name.lower():
-            raise PipelineError(f"There is already one called '{other.name}'. Use that name, or another.")
-    with file_lock(home / f".{name}.lock"):
-        found = _versions(home / name)
-        if found:
-            last = read_json(home / name / f"{found[-1]:04d}.json")
-            if all(last.get(k) == entry.get(k) for k in same):
-                return {**last, "unchanged": True}
-        entry = {"name": name, "version": (found[-1] if found else 0) + 1, "created": now(), **entry}
-        (home / name).mkdir(exist_ok=True)
-        write_json(home / name / f"{entry['version']:04d}.json", entry)
-    return entry
-
-
-def _split_name(ref: str) -> tuple[str, int | None]:
-    name, at, version = str(ref).strip().rpartition("@")
-    if not at:
-        return check_name(version, "name"), None
-    if not version.isdigit():
-        raise PipelineError(f"'{ref}' is not a version. Write it like {name}@2.", "usage")
-    return check_name(name, "name"), int(version)
-
-
-def _read(home: Path, ref: str, what: str, others: list[str]) -> dict:
-    name, version = _split_name(ref)
-    found = _versions(home / name)
-    if not found:
-        known = f" Saved: {', '.join(others)}." if others else " None is saved yet."
-        raise PipelineError(f"There is no {what} called '{name}'.{known}", "not_found")
-    if version is not None and version not in found:
-        raise PipelineError(
-            f"{name} has no version {version}. It has: {', '.join(map(str, found))}.", "not_found"
-        )
-    return read_json(home / name / f"{version or found[-1]:04d}.json")
-
-
 def list_blocks() -> list[dict]:
     """The blocks that come with the app and the user's own, newest version of each."""
     out = [
@@ -162,51 +111,39 @@ def list_blocks() -> list[dict]:
         | {"parts": len(b["nodes"]) - 2, "nodes": b["nodes"], "edges": b["edges"], "blocks": {}}
         for n, b in BUILT_IN.items()
     ]
-    home = _library()
-    for folder in sorted(home.iterdir(), key=lambda p: p.name.lower()) if home.is_dir() else ():
-        if not folder.is_dir() or not (found := _versions(folder)):
-            continue
-        try:
-            one = read_json(folder / f"{found[-1]:04d}.json")
-            parts = len(one["nodes"]) - 2
-        except (ValueError, KeyError, OSError):  # one damaged file must not hide the others
-            continue
-        out.append({**one, "built_in": False, "key": _key(one), "parts": parts})
-    return out
+    mine = [b for b in library.saved("block") if not b.get("damaged")]  # it must not hide the others
+    return out + [{**b, "built_in": False, "key": _key(b), "parts": len(b["nodes"]) - 2} for b in mine]
 
 
 def get_block(ref: str) -> dict:
     """One block, as name or name@version."""
-    name, _ = _split_name(ref)
+    name, _ = library.split_name(ref)
     if name in BUILT_IN:
         return next(b for b in list_blocks() if b["name"] == name)
-    mine = [b["name"] for b in list_blocks()]
-    return _read(_library(), ref, "block", mine)
+    return library.get("block", ref)
 
 
 def save_block(block: dict, name: str, about: str = "") -> dict:
     """Keep a block for all projects. A block with this name gets a new version; networks keep the one they have."""
     name = check_name(name, "name for a block")
+    refuse_built_in(name)
+    inner = _used(block, block.get("blocks") or {})
+    saved = library.save(
+        "block", name, {"nodes": block["nodes"], "edges": block["edges"], "blocks": inner}, about
+    )
+    return {**saved, "key": _key(saved)}
+
+
+def refuse_built_in(name: str) -> None:
     if any(name.lower() == n.lower() for n in BUILT_IN):
         raise PipelineError(f"'{name}' comes with the app. Choose another name.")
-    about = str(about).strip()[:300]
-    inner = _used(block, block.get("blocks") or {})
-    one = {"name": name, "nodes": block["nodes"], "edges": [list(e) for e in block["edges"]]}
-    said = inspect_block(one, inner)
-    if not said["ready"]:
-        raise PipelineError(said["problems"][0]["text"], "network", said["problems"])
-    entry = {"about": about, "nodes": one["nodes"], "edges": one["edges"], "blocks": inner}
-    saved = _append(_library(), name, entry, ("nodes", "edges", "about"))
-    return {**saved, "key": _key(saved)}
 
 
 def delete_block(name: str) -> dict:
     """Forget a block. Networks that use it have their own copy and keep working."""
     if name in BUILT_IN:
         raise PipelineError(f"'{name}' comes with the app and cannot be deleted.")
-    get_block(name)
-    shutil.rmtree(_library() / _split_name(name)[0])
-    return {"deleted": name}
+    return library.delete("block", name)
 
 
 def inspect_block(block: dict, blocks: dict) -> dict:
@@ -538,7 +475,7 @@ def list_networks(store: Store) -> list[dict]:
     out = []
     home = _home(store)
     for folder in sorted(home.iterdir(), key=lambda p: p.name.lower()) if home.is_dir() else ():
-        if not folder.is_dir() or not (found := _versions(folder)):
+        if not folder.is_dir() or not (found := library.versions(folder)):
             continue
         try:
             one = read_json(folder / f"{found[-1]:04d}.json")
@@ -553,24 +490,24 @@ def list_networks(store: Store) -> list[dict]:
 
 def get_network(store: Store, network: str) -> dict:
     """One network, as name or name@version: {name, version, created, note, graph, versions}."""
-    found = _read(_home(store), network, "network", [n["name"] for n in list_networks(store)])
-    return {**found, "versions": _versions(_home(store) / found["name"])}
+    found = library.read(_home(store), network, "network", [n["name"] for n in list_networks(store)])
+    return {**found, "versions": library.versions(_home(store) / found["name"])}
 
 
 def save_network(store: Store, name: str, graph: dict, note: str = "") -> dict:
     """Keep a drawing as the next version of a network. An unfinished one can be saved too, but not trained."""
     name = check_name(name, "name for a network")
     graph = plain(graph)
-    saved = _append(_home(store), name, {"note": str(note).strip()[:300], "graph": graph}, ("graph",))
+    saved = library.append(_home(store), name, {"note": str(note).strip()[:300], "graph": graph}, ("graph",))
     if not saved.get("unchanged"):
         store.audit("network saved", network=name, version=saved["version"])
-    return {**saved, "versions": _versions(_home(store) / name)}
+    return {**saved, "versions": library.versions(_home(store) / name)}
 
 
 def delete_network(store: Store, name: str) -> dict:
     """Delete all versions of a network. Runs that learned with it keep their copy of the drawing."""
     name = get_network(store, name)["name"]
-    shutil.rmtree(_home(store) / name)
+    library.forget(_home(store), name)
     store.audit("network deleted", network=name)
     return {"deleted": name}
 
@@ -730,7 +667,7 @@ def look(
     names, _ = training.feature_choice(store, split, features, prep)
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
-    settings = core.check_prep(training.prep_settings(prep), names)
+    settings = core.check_prep(training.prep_settings(prep, names), names)
     numbers = store.manifest()["task"] == "regression"
     log_target = bool(log_target) and numbers
     scale = (core.check_target_scale(target_scale) or {}).get("scale", "none") if numbers else "none"

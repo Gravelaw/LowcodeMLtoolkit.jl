@@ -2149,7 +2149,8 @@ def save_copy(
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
     made = add_table(store, name, fetch, options={}, defaults=defaults, progress=progress)
     if entry.get("prep"):
-        store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))
+        kept = {k: entry[k] for k in ("prep", "prep_from") if k in entry}
+        store.update(lambda m: m["tables"][name].update(kept))
     if restore:
         before = step_log(store, table)
         columns = table_meta(store, table)["columns"]
@@ -2163,7 +2164,10 @@ def _restore(entry: dict, columns: list[str]) -> None:
     entry |= {**renames.follow(entry, [], columns), "types": {}, "steps": []}
     entry["roles"] = {c: r for c, r in entry["roles"].items() if c in columns}
     if "columns" in entry.get("prep", {}):
-        entry["prep"]["columns"] = {c: s for c, s in entry["prep"]["columns"].items() if c in columns}
+        left = {c: s for c, s in entry["prep"]["columns"].items() if c in columns}
+        if len(left) < len(entry["prep"]["columns"]) and "prep_from" in entry:
+            entry["prep_from"] = {**entry["prep_from"], "changed": True}
+        entry["prep"]["columns"] = left
 
 
 def save_file(store: Store, table: str, name: str, progress: Progress = silent) -> dict:
@@ -2253,7 +2257,8 @@ def move_fills(store: Store, table: str) -> list[dict]:
             )
     set_steps(store, table, [s for s in entry["steps"] if s not in undone])
     if task != "forecasting":  # its methods have no such preparation
-        set_prep(store, table, {**entry.get("prep", {}), "columns": own})
+        came = {"saved": {**mark, "changed": True}} if (mark := entry.get("prep_from")) else {}
+        set_prep(store, table, {**entry.get("prep", {}), "columns": own, **came})
     return undone
 
 
@@ -2331,10 +2336,13 @@ def _check_fill(number: int, step: dict, task: str) -> None:
 
 
 def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -> dict:
-    """Keep preparation settings with a table: "auto", settings by name, or None for the standard ones. New
-    runs use them unless they bring their own. Nothing is learned here."""
-    if isinstance(prep, str) and prep != "auto":
-        raise PipelineError('prep must be settings by name, or "auto".')
+    """Keep preparation settings with a table: "auto", settings by name, the name of a saved preparation, or None for
+    the standard ones. New runs use them unless they bring their own. Nothing is learned here."""
+    from . import reuse
+
+    prep, mark = reuse.split_prep(prep)
+    if mark:  # columns that are not here are left out; the page names them before
+        prep, _ = reuse.fitting(prep, [*table_types(store, table), *derived_columns(store, table)])
     settings = core.check_prep(core.AUTO_PREP if prep == "auto" else prep or {})
     _check_columns(
         settings["columns"],
@@ -2345,8 +2353,11 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -
     def change(manifest: dict) -> None:
         entry = manifest["tables"][table]
         entry.pop("prep", None)
+        entry.pop("prep_from", None)
         if changed:
             entry["prep"] = changed
+        if mark:
+            entry["prep_from"] = mark
 
     store.update(change, revision)
     return changed

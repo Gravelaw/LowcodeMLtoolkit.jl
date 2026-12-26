@@ -32,6 +32,7 @@ from . import (
     forecasting,
     formulas,
     insight,
+    library,
     networks,
     notes,
     origin,
@@ -45,6 +46,7 @@ from . import (
     related,
     renames,
     reshape,
+    reuse,
     samples,
     scores,
     similar,
@@ -256,6 +258,27 @@ def renew_block(store: Store, graph: dict, node: str) -> dict:
     return networks.renew_block(networks.plain(graph), node)
 
 
+def saved_one(store: Store, kind: str, name: str, table: str | None = None) -> dict:
+    """One saved thing, and which of its columns the table lacks."""
+    found = reuse.entry(kind, name)
+    return {**found, "missing": reuse.missing(store, table, found) if table and "columns" in found else []}
+
+
+def read_saved_file(
+    store: Store, text: str, name: str | None = None, only: str | None = None, keep: bool = False
+) -> dict:
+    """What a file of a saved thing holds, and with `keep`, that as the next version here."""
+    found = library.from_file(text, name, only, keep)
+    if keep:
+        return found
+    content = found.pop("content")
+    return {
+        **found,
+        **reuse.told(found["kind"], content),
+        "taken": found["name"] in library.names(found["kind"]),
+    }
+
+
 def delete_block(store: Store, name: str) -> dict:
     return networks.delete_block(name)
 
@@ -410,6 +433,15 @@ IMMEDIATE: dict[str, Callable] = {
     "allow_code": scores.allow_code,
     "show_file": own_code.show_file,
     "allow_file": own_code.allow_file,
+    "saved": lambda store, kind=None, table=None: {"saved": reuse.listed(kind, store, table)},
+    "saved_one": saved_one,
+    "look_to_save": reuse.look,
+    "save_for_all": reuse.save,
+    "delete_saved": lambda store, kind, name: library.delete(kind, name),
+    "saved_file": lambda store, kind, name: library.as_file(kind, name),
+    "read_saved_file": read_saved_file,
+    "match_fixes": reuse.matches,
+    "use_fixes": reuse.use_fixes,
     "networks": networks.options,
     "get_network": networks.get_network,
     "save_network": networks.save_network,

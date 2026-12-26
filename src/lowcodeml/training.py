@@ -701,6 +701,11 @@ def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:
     grid = grid or {}
     before = {k: k == TRIED or k.startswith("prep.") for k in grid}
     prep = {k.removeprefix("prep."): v for k, v in grid.items() if before[k]}
+    if WHOLE in prep:
+        raise PipelineError("Whole preparations are tried as prep, not as prep.prep.", "usage")
+    if WHOLE in grid:
+        prep[WHOLE] = grid[WHOLE]
+        before[WHOLE] = True
     if "columns" in prep:
         raise PipelineError("Settings for single columns cannot be tried in a grid.", "usage")
     return {k: v for k, v in grid.items() if not before[k]} or None, prep
@@ -708,15 +713,55 @@ def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:
 
 def _tried(spec: dict) -> dict:
     """The preparation of a trial and the scale of its target, by the names that a grid has for them."""
-    return {**core.MORE_PREP, **spec["prep"], TRIED: scale_of(spec)}
+    return {**core.MORE_PREP, **spec["prep"], TRIED: scale_of(spec)} | (
+        {WHOLE: spec["prep_tried"]} if "prep_tried" in spec else {}
+    )
 
 
-def prep_settings(prep: dict | str | None) -> dict:
+def prep_settings(prep: dict | str | None, chosen: list[str] | None = None) -> dict:
+    """The settings of a preparation: "auto", settings by name, or a saved one. With `chosen`, a saved one goes without
+    its settings for columns that are not inputs here."""
     if prep == "auto":
         return dict(core.AUTO_PREP)
-    if isinstance(prep, str):
-        raise PipelineError('prep must be settings by name, or "auto".')
-    return prep or {}
+    from . import reuse
+
+    settings, mark = reuse.split_prep(prep)
+    if mark and chosen is not None:
+        settings, _ = reuse.fitting(settings, chosen)
+    return settings or {}
+
+
+WHOLE = "prep"  # in a grid: whole preparations to try, each as in `prep`
+
+
+def _whole_preps(
+    prep_grid: dict[str, list], prep: Any, chosen: list[str], table: str
+) -> tuple[list, list[str]]:
+    """The preparations that trials start from, as (settings, stamp, words), and notes about them."""
+    from . import reuse
+
+    out, notes = [], []
+    values = prep_grid.get(WHOLE, [prep])
+    if not isinstance(values, list) or not values:
+        raise PipelineError("Every grid setting needs a list of values.")
+    for number, one in enumerate(values, 1):
+        settings, mark = reuse.split_prep(one)
+        if settings == "auto":
+            settings = dict(core.AUTO_PREP)
+        words = "auto" if one == "auto" else f"settings {number}"
+        if mark:
+            settings, absent = reuse.fitting(settings, chosen)
+            words = f"{mark['name']}@{mark['version']}"
+            notes.append(f"Used the saved preparation {reuse.mark_words(mark)}.")
+            if absent:
+                notes.append(
+                    f"The saved preparation {mark['name']} has settings for {', '.join(absent)}, which "
+                    f"{'is not an input' if len(absent) == 1 else 'are no inputs'} from {table} here. They were left out."
+                )
+        out.append((core.check_prep(settings or {}, chosen), mark, words))
+    if len({w for _, _, w in out}) < len(out):
+        raise PipelineError("The same preparation is in the grid twice.", "usage")
+    return out, notes
 
 
 def _group_column(split: dict) -> list[str]:
@@ -880,7 +925,7 @@ def train(
     first. `beside.show` tells how they compare.
     """
     from . import beside as others
-    from . import insight  # both read runs, so they import this module
+    from . import insight, reuse  # they read runs, so they import this module
 
     started, clock = now(), time.perf_counter()
     if handle is not None:
@@ -898,6 +943,7 @@ def train(
             "stale_split",
         )
     task = store.manifest()["task"]
+    params, search, searched = reuse.split_search(model, task, params, search)
     metric = metric or ("concordance_within" if within else DEFAULT_METRIC[task])
     if task != "survival" and (at is not None or within is not None):
         raise PipelineError("The settings `at` and `within` are for survival projects.", "usage")
@@ -918,6 +964,7 @@ def train(
         search = {} if search is True else search
         space = search.get("space") if isinstance(search, dict) else None
         params, tried, graphs = networks.chosen(store, params or {}, grid or space)
+        reuse.check_drawing(searched, graphs)
         grid = tried if grid else grid
         if isinstance(search, dict) and not grid:
             search = {**search, **({"space": tried} if space else {})}
@@ -932,7 +979,7 @@ def train(
                 "Use a grid or a search, not both. A search takes lists of values too.", "usage"
             )
         plan = tuning.plan(model, task, params, search, split["rows"]["dev"], usual)
-        params = plan.fixed
+        params, plan.saved = plan.fixed, searched and searched["mark"]
     kinds = plan.models if plan else [model]
     wanted_beside = others.check(beside, model)
     if wanted_beside and split["settings"]["strategy"] == "horizon":
@@ -1015,15 +1062,28 @@ def train(
         with contextlib.suppress(PipelineError):  # a table can have only columns that must be chosen by hand
             unticked = [c for c in feature_choice(store, split)[0] if c not in chosen]
     notes += left_out
-    if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
-        notes.append(f"Used the preparation saved for '{split['table']}'.")
-    prep = core.check_prep(prep_settings(prep), chosen)
+    kept_mark = None
+    if (
+        WHOLE not in prep_grid
+        and prep is None
+        and model != "baseline"
+        and (prep := saved_prep(store, split["table"], chosen))
+    ):
+        kept_mark = store.table_entry(split["table"]).get("prep_from")
+        came = f", which came from {reuse.mark_words(kept_mark)}" if kept_mark else ""
+        notes.append(f"Used the preparation saved for '{split['table']}'{came}.")
+    bases, said = _whole_preps(prep_grid, prep, chosen, split["table"])
+    notes += said
+    prep, marks = bases[0][0], [(mark or kept_mark, words) for _, mark, words in bases]
+    parts_tried = {k: v for k, v in prep_grid.items() if k != WHOLE}
     if set(prep_grid) - {TRIED} and model == "baseline":
         raise PipelineError("The average uses no columns, so there is no preparation to try.")
     preps = [
         (core.check_prep({k: v for k, v in one.items() if k != TRIED}, chosen), one.get(TRIED))
-        for one in _combinations(prep, prep_grid)
+        for base, _, _ in bases
+        for one in _combinations(base, parts_tried)
     ]
+    marks = [m for m in marks for _ in range(len(preps) // len(marks))]  # one for each of them
     for name in (n for n in plan.prep if n != TRIED) if plan else ():
         for value in plan.space[kinds[0]][f"prep.{name}"]:
             core.check_prep({**prep, name: value}, chosen)
@@ -1071,6 +1131,7 @@ def train(
         "inputs": inputs,
         "steps": steps,
         "prep": prep,
+        **({"prep_from": marks[0][0]} if marks[0][0] else {}),
         "model": kinds[0],
         **({"networks": graphs} if graphs else {}),
         "log_target": log_target,
@@ -1135,11 +1196,17 @@ def train(
         trials, learned = [], defaultdict(dict)
         specs = [
             on_scale(
-                {**spec, "prep": p, "params": core.check_model(model, task, one)},
+                {
+                    **{k: v for k, v in spec.items() if k != "prep_from"},
+                    "prep": p,
+                    **({"prep_from": mark[0]} if mark[0] else {}),
+                    **({"prep_tried": mark[1]} if WHOLE in prep_grid else {}),
+                    "params": core.check_model(model, task, one),
+                },
                 next((s for s in scales if s["scale"] == scale), scales[0] if scales else None),
                 said_answer,
             )
-            for p, scale in (() if plan else preps)
+            for (p, scale), mark in (() if plan else zip(preps, marks, strict=True))
             for one in trials_params
         ]
         took: list[float] = []
@@ -1206,6 +1273,8 @@ def train(
         best = judge.best
         model, total = best["spec"]["model"], len(trials)
         spec, used = best["spec"], best["used"]
+        if spec.get("prep_from") and spec["prep"] not in [settings for settings, _, _ in bases]:
+            spec = best["spec"] = {**spec, "prep_from": {**spec["prep_from"], "changed": True}}
         if graphs:  # the run keeps the one drawing it learned with
             ref = spec["params"]["network"]
             spec = best["spec"] = {**spec, "networks": {ref: graphs[ref]}}

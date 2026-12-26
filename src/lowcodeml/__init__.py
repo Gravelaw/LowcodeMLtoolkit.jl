@@ -264,10 +264,43 @@ class Project:
 
     def prep(self, table: str, prep: dict | str | None) -> dict:
         """Keep preparation settings with a table, for every new run that brings none of its own: "auto",
-        settings by name, or None for the standard ones."""
+        settings by name, the name of a saved one, or None for the standard ones."""
         from .data import set_prep
 
         return set_prep(self.store, table, prep)
+
+    def saved(self, kind: str | None = None, table: str | None = None) -> list[dict]:
+        """What you keep for all projects on this computer: "fixes" (with new columns), "preparation", "search" (values
+        to try) and "block". With a table, `missing` names the columns it lacks."""
+        from .reuse import listed
+
+        return listed(kind, self.store, table)
+
+    def save_for_all(self, kind: str, name: str, note: str = "", **what: Any) -> dict:
+        """Keep something of this project for all projects. A name that is there gets a new version.
+
+        - `save_for_all("fixes", "bills", table="orders", which=[1, 3])`: all fixes, or those with these numbers
+        - `save_for_all("preparation", "customers", table="orders")`: the one of the table, or `prep=...`
+        - `save_for_all("search", "wide", model="lightgbm", search={...}, params={...})`
+
+        Use them with `use_fixes`, `prep` or `train(prep="customers@3", search="wide")`."""
+        from .reuse import save
+
+        return save(self.store, kind, name, note, **what)
+
+    def match_fixes(self, table: str, name: str) -> dict:
+        """The columns that saved fixes need, each with the ones of this table that it could be."""
+        from .reuse import matches
+
+        return matches(self.store, table, name)
+
+    def use_fixes(self, table: str, name: str, columns: dict[str, str] | None = None, **options: Any) -> dict:
+        """Put a copy of saved fixes behind those of a table. `columns` says what a column is called here:
+        `{"Total due": "amount"}`. Options: `save=False` only shows a few rows; `instead=True` replaces the ones that
+        came from these saved fixes before."""
+        from .reuse import use_fixes
+
+        return use_fixes(self.store, table, name, columns, **options)
 
     def frame(self, table: str, scope: str = "auto") -> pl.DataFrame:
         """The typed table as a polars DataFrame. After a split the test rows are left out."""
