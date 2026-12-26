@@ -1786,7 +1786,7 @@ class _Columns:
         would learn from the future. `moment` is the date that counts, otherwise every date of the first table does."""
         dates, out = [moment] if moment in self.root.dates else [*self.root.dates], []
         for link in self.root.links if dates else ():
-            if link.time:  # it takes only what was there at the moment of each row
+            if in_time.used(link.recipe):  # it names later rows itself, see `_Table.later`
                 continue
             query, found = _latest(link, False)
             known = [d for d in dates if d not in {a for a, _ in link.recipe["on"]}]
