@@ -34,6 +34,7 @@ from . import (
     formulas,
     insight,
     look,
+    matches,
     measures,
     networks,
     notes,
@@ -206,6 +207,7 @@ def remove_table(store: Store, table: str) -> dict:
     def change(manifest: dict) -> None:
         del manifest["tables"][table]
         data.unlock(manifest, table)
+        matches.forget(manifest, table)
 
     store.update(change)
     store.audit("table removed", table=table)

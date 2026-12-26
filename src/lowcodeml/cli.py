@@ -2471,7 +2471,8 @@ def show_combined(result: dict) -> str:
         if several and "sentence" in facts:
             lines += ["", facts["sentence"]]
         if link["on"]:
-            lines.append(f"Matched on: {', '.join(a if a == b else f'{a} = {b}' for a, b in link['on'])}")
+            pairs = ", ".join(a if a == b else f"{a} = {b}" for a, b in link["on"])
+            lines.append(f"Matched on: {pairs}{', as last time' if facts.get('before') else ''}")
         for side in filter(None, (facts.get("left"), facts.get("right"))):
             if side["examples"]:
                 lines.append(f"Only in {side['table']}, for example: {', '.join(side['examples'])}")

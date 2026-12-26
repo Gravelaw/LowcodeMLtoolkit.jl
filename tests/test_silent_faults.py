@@ -342,6 +342,33 @@ def test_an_empty_line_is_no_row(tmp_path, text, rows, said):
     assert "left_out_lines" not in meta
 
 
+def test_numbers_from_excel_keep_all_their_digits(tmp_path):
+    import openpyxl
+
+    small = [6.369616873214543e-08, 1e-12, -3.3e-300, 0.1234567890123456, 1 / 3, 1e22, 5.0000000001, 0.0]
+    book = openpyxl.Workbook()
+    book.active.append(["small", "mixed", "text", "code", "whole"])
+    for i, value in enumerate(small):
+        text = f"0.{i}23456789012340"
+        book.active.append([value, "n/a" if i == 0 else value, text, f"00{i}", 12345678901234 + i])
+    book.active.append([None, None, None, None, None])
+    book.active.append([2.5e-10, 7e-11, "x", "a", 1])
+    book.save(tmp_path / "b.xlsx")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "b.xlsx", "t")
+    rows = p.frame("t")
+    assert rows["small"].drop_nulls().to_list() == [*small, 2.5e-10]
+    kept = p.store.path / "data" / p.store.table_entry("t")["snapshot"] / "source.csv"
+    raw = pl.read_csv(kept, infer_schema=False).drop_nulls()
+    assert [float(v) for v in raw["mixed"][1:]] == [*small[1:], 7e-11]
+    assert raw["text"].to_list() == [f"0.{i}23456789012340" for i in range(len(small))] + ["x"]
+    assert raw["code"].to_list()[:3] == ["000", "001", "002"] and raw["whole"][0] == "12345678901234"
+    # A file that this app writes comes back as it was.
+    saved = data.save_file(p.store, "t", "o.xlsx")
+    p.add(saved["path"], "again")
+    assert p.frame("again")["small"].to_list() == pytest.approx(rows["small"].to_list(), rel=1e-15, abs=0)
+
+
 def test_lengths_of_time_in_excel_are_hours(tmp_path):
     book = openpyxl.Workbook()
     book.active.append(["id", "worked", "at"])

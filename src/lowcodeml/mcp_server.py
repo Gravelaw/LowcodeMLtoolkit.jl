@@ -1417,7 +1417,8 @@ def _projects_and_data(app: Server) -> None:
     ) -> dict:
         """Put tables together without SQL. Shows how many rows match, warnings and a few rows, which `sample`
         can choose; nothing is saved. Leave settings out to have them suggested, and tell the user what was
-        suggested. With tables of different kinds the recipe comes back with `links`, one for each kind."""
+        suggested; `before` says that it is the match of the last combination that was kept. With tables of different
+        kinds the recipe comes back with `links`, one for each kind."""
         rows = sample.model_dump() if sample else None
         return await app.job(ctx, project, "combine", **recipe.model_dump(), sample=rows)
 

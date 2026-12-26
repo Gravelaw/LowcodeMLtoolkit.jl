@@ -7,11 +7,12 @@ import { sqlFrom } from "./pages-sql.js";
 import { openAlone, openNearly, pairedNames } from "./pages-alone.js";
 
 /**
- * What is not chosen yet is suggested. `auto`: the match was suggested, not chosen. `idea`: the last suggestion and the
+ * What is not chosen yet is suggested. `auto`: the match was suggested, not chosen, and `before`: it is that of the last
+ * combination of these tables. `idea`: the last suggestion and the
  * share of rows that it matched on both sides. Neither is part of the recipe.
  */
 const TIME = { known_by: null, dated: null, until: null, same_day: false, back: null, back_of: null, delay: null, age: true };
-const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, same: null, auto: false, ...TIME };
+const LATER = { on: null, repeats: null, measures: null, columns: null, fill: null, loose: false, same: null, auto: false, before: false, ...TIME };
 const LINK = { to: null, keep: "all", ...LATER };
 const WEAK = 0.5; // a chosen match is much weaker when it finds less than half of what the suggested one finds
 const ALIKE = 0.7; // as in combine.py: tables of one kind share this part of their columns
@@ -98,7 +99,7 @@ export function combinePage(app) {
     const rename = Object.fromEntries(Object.entries(state.rename ?? {}).filter(([n, names]) => state.tables.includes(n) && Object.keys(names).length));
     return { ...(Object.keys(rename).length && { rename }), ...(Object.keys(state.read ?? {}).length && { read: state.read }) };
   };
-  const recipe = () => (state.how === "rows" ? { how: "rows", tables: state.tables, ...under_() } : { base: state.base, links: state.links.map(({ auto, idea, ...link }) => link) });
+  const recipe = () => (state.how === "rows" ? { how: "rows", tables: state.tables, ...under_() } : { base: state.base, links: state.links.map(({ auto, before, idea, ...link }) => link) });
   /** The link whose settings are shown, and what is known about it. */
   const chosen = () => state.links[state.picked], facts = () => found?.links?.[state.picked];
   /** What hangs on each table, so that a change can be seen. */
@@ -171,7 +172,7 @@ export function combinePage(app) {
         const guessed = state.links.some((l) => !l.on || (l.on.length && !l.repeats));
         if (state.how === "columns") state.links = linksOf(result.recipe).map((l, i) => {
           const auto = result.links[i].suggested || state.links[i].auto;
-          return { ...l, auto, idea: auto && result.links[i].linked ? { to: l.to, on: l.on, shares: sharesOf(result.links[i]) } : state.links[i].idea };
+          return { ...l, auto, before: result.links[i].before || (auto && state.links[i].before), idea: auto && result.links[i].linked ? { to: l.to, on: l.on, shares: sharesOf(result.links[i]) } : state.links[i].idea };
         });
         if (guessed || anew || !match.querySelector("select")) drawMatch();
         anew = false;
@@ -391,7 +392,7 @@ export function combinePage(app) {
     const pairsBox = h("div", { class: "form" }, rows(pairs));
     const text = pairs.some(([a, b]) => left[a] === "text" && right[b] === "text");
     const [mine, theirs] = info.moments, timed = mine.length > 0 && theirs.length > 0, alone = now.on?.length === 0 && byTime(now);
-    const hint = h("small", null, `Left: ${near}. Right: ${far}. ${info.linked && now.auto ? "Suggested, because the names and values fit. Change it if it is wrong." : ""}`);
+    const hint = h("small", null, `Left: ${near}. Right: ${far}. ${info.linked && now.auto ? (now.before ? "As in the last combination of these tables." : "Suggested, because the names and values fit. Change it if it is wrong.") : ""}`);
     const nears = [state.base, ...state.links.filter((l) => l !== now && tied(l) && !below(l.tables[0], now.tables[0])).map((l) => l.tables[0])];
     const parts = [...[step(3, "Match rows where", now.on?.length ? now.on.map(([a, b]) => (a === b ? a : `${a} = ${b}`)).join(", ") : alone ? "The time" : "Not chosen yet"),
       state.links.length > 1 && field("Table to link", select(state.links.map((l) => [l.tables[0], joined(l.tables)]), now.tables[0], show)),

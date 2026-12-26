@@ -1157,6 +1157,8 @@ p.combine("sales", "customers", on="customer", same={"Acme Ltd.": "Acme Ltd"}, s
 
 `ithax-ml combine sales customers --suggest-names` prints the pairs, `--same "Acme Ltd.=Acme Ltd"` uses one, and `--unmatched first --save left_over` keeps the rows without a match.
 
+**The same match next time.** Saving a combination remembers how its tables were matched: the columns, the settings of time, and which table had one row per match. The next combination of these tables starts with that, and so does "Query with SQL" when you add one of them. When you replace a table that had one row for each value, and the new file has several, the app says so: "lab had one row per sku. Now 3 have more". Look at those rows before you update what is made from the table. Python, the command line and assistants say the same.
+
 **Tables under each other, with other names.** Exports rename their columns. When `jan` has `Qty` and `feb` has `Quantity`, the page asks "Are they the same?", and one click makes them one column. Pairs that it does not see can be chosen under "Columns that are not in every table". When `amount` is a number in one table and text in another, such as `3,5` and `unknown`, choose "Read as numbers" or "Keep as text". A text that is no number becomes a blank, and the page counts them. In Python: `p.stack(["jan", "feb"], rename={"feb": {"Quantity": "Qty"}}, read={"amount": "number"}, save="year")`. On the command line: `ithax-ml combine jan feb --stack --rename feb.Quantity=Qty --read amount=number`.
 
 **Values written differently.** A number and a text are compared as numbers, so 7 and 007 are the same. For names, tick "Ignore capitals and spaces".

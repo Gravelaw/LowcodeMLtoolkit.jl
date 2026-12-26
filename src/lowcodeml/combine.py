@@ -18,7 +18,7 @@ from typing import Any
 import duckdb
 import polars as pl
 
-from . import data, in_time, renames, sql
+from . import data, in_time, matches, renames, sql
 from .explore import doubts
 from .portable import PipelineError
 from .project import Store
@@ -131,7 +131,11 @@ def check(
         with sql.session(store, names, Path(folder)) as (connection, notes, scope):
             if how == "columns" and not links and not alike:
                 recipe = _apart(connection, recipe)
-            plan = (_Rows if how == "rows" else _Columns)(connection, recipe, set(store.manifest()["tables"]))
+            known = set(store.manifest()["tables"])
+            if how == "rows":
+                plan: _Rows | _Columns = _Rows(connection, recipe, known)
+            else:
+                plan = _Columns(connection, recipe, known, matches.kept(store))
             found = plan.look(say)
             found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
             if how == "rows":
@@ -218,6 +222,10 @@ def save(
     if progress:
         progress("Saving the table", None)
     recipe = found["recipe"]
+    if recipe["how"] == "columns":
+        used = [
+            (s, f) for s, f in zip(recipe.get("links", [recipe]), found["links"], strict=True) if f["linked"]
+        ]
     if "links" in recipe:  # what is not linked is no part of the table
         recipe = {
             **recipe,
@@ -226,7 +234,7 @@ def save(
     parts = [n for tables in _added_tables(recipe) for n in tables]
     label = f"{recipe['base']} with {_and(parts)}" if recipe["base"] else f"{_and(parts)}, under each other"
     summary = any(s["repeats"] == "summary" for s in recipe.get("links", [recipe]))
-    return sql.keep_result(
+    made = sql.keep_result(
         store,
         found["sql"],
         name,
@@ -239,6 +247,9 @@ def save(
         made=found["made"],
         fits={"accept_blanks": accept_blanks, "own_types": own_types},
     )
+    if recipe["how"] == "columns":
+        matches.remember(store, recipe["base"], used)
+    return made
 
 
 def again(store: Store, like: str, base: str, tables: list[str]) -> dict:
@@ -1307,7 +1318,7 @@ class _Link:
         self.copies: list[str] = []
         self.added: list[tuple[str, str | None, str | None]] = []
         self.codes: list[str] = []  # numbers that look like names, so their most common value was suggested
-        self.suggested = self.repeated = False
+        self.suggested = self.repeated = self.before = False
         self.disagree: list[str] = []  # rows of the two tables that do not say the same
         self.ahead, self.dates = 0, ("", "")  # rows that get something dated later, and the two dates
         self.fills: dict[str, str] = {}  # columns that both tables have, by their name in the first one
@@ -1396,6 +1407,19 @@ class _Link:
     def _measured(self, a: str, b: str) -> bool:
         """Prices and weights with decimals can be equal by chance. They do not say which rows belong together."""
         return (a in self.table.decimals or b in self.other.decimals) and not (_is_id(a) and _is_id(b))
+
+    def as_before(self, links: list[dict]) -> bool:
+        """Match the rows as in the last combination of these tables, if their columns are still there."""
+        for a, b in ((a, b) for a in self.table.names for b in self.other.names):
+            link = matches.between(links, a, b)
+            if not link or not matches.fits(link, self.left, self.other.kinds):
+                continue
+            self.recipe |= {"on": link["on"], "loose": self.recipe["loose"] or link.get("loose", False)}
+            if self.recipe["repeats"] is None and not any(self.recipe[k] for k in matches.TIME):
+                self.recipe |= {k: link[k] for k in matches.TIME if k in link}
+            self.before = self.suggested = True
+            return True
+        return False
 
     def suggest(self) -> list[list[str]]:
         """One column that names the rows of a table if there is one, otherwise the columns that do so together.
@@ -1744,6 +1768,7 @@ class _Link:
             else None,
             "fills": list(self.fills),
             "suggested": self.suggested,
+            "before": self.before,
             "linked": bool(self.facts),
         }
         return out | self.facts | ({"sentence": self.sentence()} if self.facts else {})
@@ -2033,8 +2058,14 @@ class _Link:
 class _Columns:
     """One table, and others that are linked to it or to each other."""
 
-    def __init__(self, connection: duckdb.DuckDBPyConnection, recipe: dict, known: set[str]):
-        self.db, self.asked, self.known = connection, recipe, known
+    def __init__(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        recipe: dict,
+        known: set[str],
+        before: list[dict] | None = None,
+    ):
+        self.db, self.asked, self.known, self.before = connection, recipe, known, before or []
         self.root = _Table(connection, [recipe["base"]])
         # A short recipe describes its only link itself.
         self.specs = recipe["links"] if "links" in recipe else [{"to": None} | _settings(recipe)]
@@ -2071,7 +2102,9 @@ class _Columns:
                 elif far:
                     for at in self.found:
                         sizes.setdefault(at, self.others[at].count())
-                    targets = [self.others[at] for at in sorted(self.found, key=sizes.get)]
+                    targets = [self.root, *(self.others[at] for at in sorted(self.found, key=sizes.get))]
+                elif nears := self._linked_before(self.others[i]):
+                    targets = [self._target(name) for name in nears]
                 else:
                     targets = [self.root]
                 for table in targets:
@@ -2080,9 +2113,10 @@ class _Columns:
                     tried.add((i, id(table)))
                     link = _Link(spec, table, self.others[i])
                     if spec["on"] is None:
-                        if not (pairs := link.suggest()):
-                            continue
-                        spec["on"], link.suggested = pairs, True
+                        if not link.as_before(self.before):
+                            if not (pairs := link.suggest()):
+                                continue
+                            spec["on"], link.suggested = pairs, True
                         self._renew_up_to(table)
                     spec["to"] = table.names[0]
                     table.links.append(link)
@@ -2091,6 +2125,11 @@ class _Columns:
                     break
             if not more and not far:  # what does not fit the first table may fit one of the others
                 more = far = True
+
+    def _linked_before(self, other: _Table) -> list[str]:
+        """The tables here that this one was linked to in a combination that was kept, the first table first."""
+        here = [t.names for t in (self.root, *self.others) if t is not other]
+        return [a for names in here for a in names for b in other.names if matches.between(self.before, a, b)]
 
     def _renew_up_to(self, table: _Table) -> None:
         """A table got new columns to pass on. Those between it and the first table have to know."""

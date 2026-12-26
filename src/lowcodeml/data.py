@@ -24,7 +24,7 @@ from typing import Any
 
 import polars as pl
 
-from . import locked, own_code, reading, renames, statfiles
+from . import locked, matches, own_code, reading, renames, statfiles
 from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
@@ -323,7 +323,8 @@ def add_table(
                 known = _Before(store, like or name, chosen)
                 own = known.own(own_types, meta["types"])
                 meta["compared"] = known.compare(lf, view, fits, meta, own, accept_blanks) | missing
-                meta["compared"]["says"] = _says(meta["compared"])
+                several = known.several(name) if was else []
+                meta["compared"]["says"] = several + _says(meta["compared"])
                 view_types = known.view_types
             if view.exists():  # keep it under the name that a table with these types looks for
                 kept = work / _view_name(view_types, [], "")
@@ -570,6 +571,7 @@ class _Before:
             if fits:
                 typed.sink_parquet(view)
                 typed, self.view_types = pl.scan_parquet(view, glob=False), types
+        self.typed = typed
         said: dict = {"with": self.table}
         try:
             before = self.rows()
@@ -590,6 +592,21 @@ class _Before:
         said["own"] = {c: {"type": found[c], "before": t} for c, t in now.items()}
         said["idle"] = [] if before is None else self.idle(typed, before)
         return said
+
+    def several(self, name: str) -> list[str]:
+        """Whether a table that had one row for each match in a combination has more in the new rows."""
+        if not (keys := matches.one_row(matches.kept(self.store), name)):
+            return []
+        rows = self.typed
+        if steps := self.entry["steps"]:
+            code = _steps_file(self.store)
+            try:
+                if any(s.get("op") == "python" for s in steps) and code.is_file():
+                    own_code.require(code)
+                rows = core.apply_steps(rows.collect(), steps, code=code)[0].lazy()
+            except PipelineError:  # it is said when the steps run on the table itself
+                return []
+        return matches.several_now(rows, name, keys)
 
     def idle(self, rows: pl.LazyFrame, before: pl.LazyFrame) -> list[str]:
         """Fixes that changed something in the table before and find nothing in the new rows."""
@@ -1495,6 +1512,7 @@ def _copy_excel(
             raise PipelineError(
                 f"Row {options['header_row']} is empty, so there are no column names.", "empty"
             )
+        cells = _all_digits(book, sheet, max(options["header_row"] - 1, 0), cells)
     except fastexcel.FastExcelError as error:
         raise PipelineError(
             f"The Excel file could not be read: {_first_line(error)}", "unreadable"
@@ -1541,6 +1559,22 @@ def _copy_excel(
         _ask_two_rows(cells.head(60).rows(), meta, 1)
     _check_header(header, meta, "header_row" in asks)
     return work / "source.csv", meta
+
+
+def _all_digits(book: object, sheet: str, skip: int, cells: pl.DataFrame) -> pl.DataFrame:
+    """The reader writes numbers as text with 9 decimals, so 6.37e-08 would become 6.4e-08. Where a cell holds another
+    number than its text says, the text gets all its digits."""
+    numbers = book.load_sheet(
+        sheet, header_row=None, skip_rows=skip, dtypes="float", dtype_coercion="coerce"
+    ).to_polars()[: cells.height]
+    if numbers.shape != cells.shape:
+        raise PipelineError("The numbers of this sheet could not be read.", "unreadable")
+    exact = []
+    for name, number in zip(cells.columns, numbers.get_columns(), strict=True):
+        said = pl.col(name).cast(pl.Float64, strict=False)
+        cut = said.is_finite() & number.is_finite() & (said != number)
+        exact.append(pl.when(cut).then(number.cast(pl.String)).otherwise(pl.col(name)).alias(name))
+    return cells.with_columns(exact)
 
 
 def _excel_lengths(book: object, sheet: str, first: int, frame: pl.DataFrame) -> list[pl.Series]:
@@ -2513,11 +2547,15 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
             raise PipelineError(
                 f"Step {number}: No column named {', '.join(done['absent'])}.", "column_missing"
             )
-    # Read again under the lock: a use that was given meanwhile follows too.
-    store.update(
-        lambda m: m["tables"][table].update(renames.follow(m["tables"][table], steps, columns), steps=steps),
-        revision,
-    )
+
+    def change(
+        manifest: dict,
+    ) -> None:  # read again under the lock: a use that was given meanwhile follows too
+        now = manifest["tables"][table]
+        matches.follow(manifest, table, renames.changed(now["steps"], steps, columns))
+        now.update(renames.follow(now, steps, columns), steps=steps)
+
+    store.update(change, revision)
     renames.charts_follow(store, table, entry["steps"], steps, columns)
     _audit_steps(store, table, entry["steps"], steps, before, log)
     return log
@@ -2610,7 +2648,13 @@ def save_copy(
     if restore:
         before = step_log(store, table)
         columns = table_meta(store, table)["columns"]
-        store.update(lambda m: _restore(m["tables"][table], columns))
+
+        def back(manifest: dict) -> None:
+            now = manifest["tables"][table]
+            matches.follow(manifest, table, renames.changed(now["steps"], [], columns))
+            _restore(now, columns)
+
+        store.update(back)
         _audit_steps(store, table, entry["steps"], [], before, [])
     return {"table": name, "rows": made["rows"], "columns": len(made["columns"]), "restored": restore}
 
