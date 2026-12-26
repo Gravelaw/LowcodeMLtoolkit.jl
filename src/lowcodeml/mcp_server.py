@@ -149,6 +149,8 @@ _RUN_PARTS = [
     "baseline",
     "trials",
     "best_trial",
+    "handle",
+    "known",
     "tuning",
     "suggested_threshold",
     "threshold_rule",
@@ -1358,24 +1360,62 @@ def _questions(app: Server) -> None:
         options = {"groups": groups, "method": method, "features": features, "prep": prep, "metric": metric}
         return await app.job(ctx, project, "find_groups", table=table, **options)
 
+    @app.tool("Name the groups of a run")
+    def name_groups(
+        project: Project,
+        run: RunId,
+        names: Annotated[
+            dict[str, str] | None, Field(description='Group number to name, such as {"2": "big spenders"}')
+        ] = None,
+        notes: Annotated[dict[str, str] | None, Field(description="Group number to a short note")] = None,
+        offered: Annotated[
+            bool, Field(description="Take the names from an earlier run that the result offers")
+        ] = False,
+    ) -> dict:
+        """Give groups names people can work with. They go into answers, versions registered afterwards and exports.
+        Suggest names, and use them once the user agrees."""
+        return app.act(project, "name_groups", run_id=run, names=names, notes=notes, offered=offered)
+
     @app.tool("Find unusual rows")
     async def find_unusual(
         project: Project,
         table: Table,
         ctx: Context,
         share: Annotated[
-            float, Field(gt=0, lt=0.5, description="Share of rows to flag. The data cannot tell it")
-        ] = 0.01,
-        method: Literal["distance", "isolation_forest"] = "distance",
+            float | None, Field(gt=0, lt=0.5, description="Share of rows to flag, instead of handle")
+        ] = None,
+        handle: Annotated[
+            str | None,
+            Field(description="Rows the user can check, such as 20/1000. Ask; the data cannot tell it"),
+        ] = None,
+        known: Annotated[
+            str | None,
+            Field(
+                description="Known cases as column=value, such as fraud=1. Only checks the result afterwards"
+            ),
+        ] = None,
+        rest_checked: Annotated[
+            bool, Field(description="True only if the user says that all other rows were checked too")
+        ] = False,
+        method: Literal["distance", "isolation_forest", "neighbours"] = "distance",
         features: list[str] | None = None,
         prep: Prep = None,
     ) -> dict:
         """Flag the most unusual rows, with the columns that make each one stand out. The result is a run."""
         options = {"share": share, "method": method, "features": features, "prep": prep}
+        options |= {"handle": handle, "known": known, "rest_checked": rest_checked}
         return await app.job(ctx, project, "find_unusual", table=table, **options)
 
     def may_save(project: str, table: str, replace: bool, ctx: Context) -> Approval | Elicit[Approval]:
         return app.replacing(project, table, replace, ctx)
+
+    @app.tool("Compare searches for unusual rows")
+    def compare_unusual(
+        project: Project,
+        runs: Annotated[list[RunId], Field(min_length=2, max_length=3, description="Runs of find_unusual")],
+    ) -> dict:
+        """What two or three searches of the same table agree on, and the place of each row in all of them."""
+        return app.act(project, "compare_unusual", run_ids=runs)
 
     @app.tool("Save groups or scores as a table", risky=True)
     async def save_result(

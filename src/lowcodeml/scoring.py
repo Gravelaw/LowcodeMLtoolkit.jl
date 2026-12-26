@@ -38,6 +38,10 @@ class Scorer:
             raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
+        self.names_sha256 = None
+        if (names := self.folder / "names.json").is_file():
+            self.spec["group_names"] = {k: str(v["name"]) for k, v in read_json(names).items()}
+            self.names_sha256 = core.sha256_file(names)
         self.name = name or self.folder.name
         self.sha256 = core.sha256_file(self.folder / "model.json")
         code = self.folder / "steps.py"
@@ -216,6 +220,12 @@ def _check_model(model: dict, width: int | None) -> None:
         groups = len(_finite(model["weights"], (None,)))
         _finite(model["centers"], (groups, width))
         _finite(model["whiten"], (groups, width, width))
+    elif kind == "neighbours":
+        count = len(_finite(model["centers"], (None, width)))
+        for name in ("reach", "density"):
+            _finite(model[name], (count,))
+        if not isinstance(model["neighbours"], int) or not 1 <= model["neighbours"] <= count:
+            raise ValueError("the number of neighbours is wrong")
     elif kind == "forest":
         _finite(model["usual"], ())
         if not model["trees"]:
@@ -310,6 +320,8 @@ def score_file(
         lf, origin = open_source(source, Path(folder), options or {})
         request = {"input_sha256": origin["sha256"], "model_sha256": scorer.sha256, "output": output}
         request["contract_sha256"] = core.sha256_file(contract) if contract else None
+        if scorer.names_sha256:  # other names are another answer
+            request["names_sha256"] = scorer.names_sha256
         if run_key and out.is_file() and manifest_path.is_file():
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
@@ -319,6 +331,8 @@ def score_file(
                 return {**earlier, "unchanged": True}
         frame = scorer.frame(lf)
         result, notes = scorer.table(frame, output)
+        if scorer.spec["task"] == "anomaly" and result.height:
+            notes = [_flagged(scorer.spec, result, output), *notes]
         if recorder:
             both = result if output == "both" else scorer.table(frame, "both")[0]
             live = core.cast_table(lf, scorer.spec["inputs"]).collect(), both
@@ -389,6 +403,16 @@ def _named(lf: pl.LazyFrame, result: pl.DataFrame, target: str | None) -> pl.Dat
         return result
     rows = lf.select(ROW, *names).sort(ROW).drop(ROW).collect()
     return rows.hstack(result) if rows.height == result.height else result
+
+
+def _flagged(spec: dict, result: pl.DataFrame, output: str) -> str:
+    """How many rows to check there are now, beside how many somebody planned for."""
+    if output == "probability":
+        count = int((result[result.columns[-1]] >= spec["threshold"]).sum())
+    else:
+        count = int(result[spec["target"]].sum())
+    planned = max(1, round(result.height * spec["share"]))
+    return f"Flagged {count:,} of {result.height:,} rows; you planned {planned:,}."
 
 
 def refuse_same_file(out: str | Path, *inputs: str | Path) -> None:

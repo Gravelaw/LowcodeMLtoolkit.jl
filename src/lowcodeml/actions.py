@@ -248,6 +248,8 @@ IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
+    "name_groups": patterns.name_groups,
+    "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
     "steps": set_steps,
     "prep": set_prep,

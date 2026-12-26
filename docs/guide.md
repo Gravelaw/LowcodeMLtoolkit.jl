@@ -171,14 +171,16 @@ p.save_result(g, "passenger groups")  # every row with its group, as a new table
 ```
 
 - **Groups always come out, also from noise.** Read two numbers first. *Silhouette* says how clear the groups are; compare it with the one for shuffled data and the one for a single stretched cloud without groups. *Stability* says if the same groups return when other rows are used: 1 is identical, 0 is chance. A note warns when either is poor.
+- **Look at each group too.** *Comes back* says how much of one group is found again when other rows are used. Below 75% the group is doubtful; below 60% do not rely on it, and a registered version with such a group fails a check before production. A high share is no proof that a group is real.
+- **Long tails are pulled in and far values limited first.** Otherwise a few very large amounts decide the groups. This can hide a small group that lies far away; a note then names it. `prep={"transform": "none", "outliers": "keep"}` compares the numbers as they are.
 - `method="gaussian_mixture"` allows stretched and overlapping groups and gives each row a probability. It picks the number of groups by BIC.
-- Group 1 is the largest. Numbers do not keep their meaning when you search again.
+- Group 1 is the largest. Numbers do not keep their meaning when you search again, so **give the groups names**: `p.name_groups(g, {2: "big spenders"}, {2: "Call them in March."})`. Answers then have a column `group_name` beside the number, in files, over HTTP, in streams and in exports. A registered version keeps the names it was registered with. When you search the same table again, a group that shares at least 75% of its rows with a named one is offered that name; `p.name_groups(g, offered=True)` takes them. On the command line: `ithax-ml name-groups 3 2="big spenders"`. In the browser, choose a group in the table.
 - Columns with the role target, id, group, time or ignore are left out, and so are columns whose name ends in "id". Name `features` to choose yourself: the groups depend on it more than on the method.
 
-**Find unusual rows.** You choose the share, because the data cannot say how many rows are wrong.
+**Find unusual rows.** You say how many rows you can check, because the data cannot say how many are wrong.
 
 ```python
-u = p.find_unusual("passengers", share=0.02)
+u = p.find_unusual("passengers", handle="20/1000")  # 20 out of every 1,000
 u["result"]["top"]  # the most unusual rows and the columns that make them stand out
 p.explain_row(
     u, row=259
@@ -186,8 +188,20 @@ p.explain_row(
 ```
 
 - The standard method measures the distance from the average row and knows which columns move together, so it also finds a normal weight with an impossible height. Many extreme rows can hide each other: remove the obvious ones and look again.
-- `method="isolation_forest"` makes no assumption about the shape of the data, but misses more when there are many yes/no and label columns. Neither method finds rows that lie between two groups.
+- `method="isolation_forest"` makes no assumption about the shape of the data, but misses more when there are many yes/no and label columns. Rows that lie between two groups are missed by the distance, and found by the forest about one time in three.
+- `method="neighbours"` (LOF) asks whether a row is odd for its surroundings, so it also finds rows between groups when the table has 20,000 rows or more. It needs 2,000. The model keeps averages of at least 10 rows and no single row. In the published card fraud table it found 398 of 492 cases in the top 1%, the distance 302.
+- No method is best for all tables. `p.compare_unusual(1, 2)` puts two or three results side by side: the rows that all flag, and the place of each row in every one. On the command line: `ithax-ml unusual-side-by-side 1 2`; in the browser, tick them under "Results for this table".
 - Unusual is not the same as wrong.
+- The number becomes a fixed limit on the score, so a row gets the same answer alone or in a file. A later file can therefore have more or fewer flagged rows than planned, and scoring says so.
+- `share=0.02` says the same as a share.
+
+**Check the result with known cases.** `p.find_unusual("payments", handle="20/1000", known="fraud=1")` leaves the column `fraud` out, ranks the rows, and only then counts how many known cases were flagged: "14 of your 20 known cases are among the 570 flagged rows (70%, between 48% and 85%)".
+
+- Known cases never change a score, a flag or a reason. Columns made from the known column are left out too, and test rows that were set aside are not used.
+- Add `rest_checked=True` only if somebody checked all other rows. Then you also see how many flagged rows are right, and the PR AUC.
+- Below 10 known cases you get counts only. From 50 on, a model with a target usually finds more.
+- A note names inputs that almost give the known cases away, such as a column that is filled in only afterwards.
+- On the command line: `ithax-ml unusual payments --handle 20/1000 --known fraud=1`.
 - A saved group or score that was worked out from the column you want to predict is never used as an input: it would give the answer away.
 
 **Ask in SQL.** Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes.
@@ -711,7 +725,7 @@ ithax-ml model promote survival@1 --by you --reason "first release"
 
 A name stands for one question: a run that predicts something else needs a new name.
 
-**Groups and unusual rows as a model.** Register, promote, score, serve, stream, export and check drift with the same commands. There is no test score, so the gates differ: stable when learned from other rows, clearer than in shuffled data and than in one cloud without groups (groups), and a warning that a new version gives the group numbers or scores a new meaning. The output has the group with `group_probability` or `group_distance`, or `unusual` with `unusual_score`. The limit stays the one that was learned, so more flagged rows than before is itself a signal.
+**Groups and unusual rows as a model.** Register, promote, score, serve, stream, export and check drift with the same commands. There is no test score, so the gates differ: stable when learned from other rows, with every group coming back by at least 60%, clearer than in shuffled data and than in one cloud without groups (groups), and a warning that a new version gives the group numbers or scores a new meaning. The output has the group with `group_probability` or `group_distance`, or `unusual` with `unusual_score`. The limit stays the one that was learned, so more flagged rows than before is itself a signal.
 
 **What is running goes along with production.** `serve` and `stream` started with `--model survival` or `--model survival@production` change to the new version within seconds after a promotion or a roll back. No answer is lost: the old version answers until the new one is opened and checked. When it cannot be opened, the old one goes on, the service says so in its window, and `/health` has `could_not_open_version`. Started with `--model survival@3` or a packaged file, they never change. Every answer names its version. Because a promotion reaches everybody who sends rows, `check` also says when the new version needs a column that the live one does not. `ithax-ml model rollback survival --from 3` does nothing when version 3 is not in production any more.
 

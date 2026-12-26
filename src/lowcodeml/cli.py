@@ -421,7 +421,19 @@ def build_parser() -> argparse.ArgumentParser:
                 help="which score chooses how many",
             )
         else:
-            p.add_argument("--share", type=float, default=0.01, help="share of rows to flag (default: 0.01)")
+            many = p.add_mutually_exclusive_group()
+            many.add_argument(
+                "--handle", metavar="ROWS/OF", help="how many rows you can check (default: 10/1000)"
+            )
+            many.add_argument("--share", type=float, help="the same as a share, such as 0.01")
+            p.add_argument(
+                "--known",
+                metavar="COLUMN=VALUE",
+                help="known cases, to see how many are found, such as fraud=1",
+            )
+            p.add_argument(
+                "--rest-checked", action="store_true", help="all other rows were checked too, and are fine"
+            )
             p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
         p.add_argument("--prep", action="append", default=[], type=_pair, metavar="name=value")
         p.add_argument("--feature", action="append", default=None, dest="features")
@@ -429,6 +441,16 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--threads", type=int)
         p.add_argument("--label", default="")
         p.add_argument("--save", metavar="NAME", help="also keep the rows with their answer as a table")
+
+    p = command("unusual-side-by-side", "What two or three searches for unusual rows agree on")
+    p.add_argument("runs", nargs="+")
+    p = command("name-groups", "Give groups a name. It goes along into answers, versions and exports")
+    p.add_argument("run")
+    p.add_argument("names", nargs="*", type=_pair, metavar="NUMBER=NAME", help='such as 2="big spenders"')
+    p.add_argument("--note", action="append", default=[], type=_pair, metavar="NUMBER=TEXT")
+    p.add_argument(
+        "--offered", action="store_true", help="take the names of the earlier groups they resemble"
+    )
 
     metric = sub.add_parser("metric", help="List scores, and make your own: costs, a formula or Python")
     actions = metric.add_subparsers(dest="action", required=True, metavar="action")
@@ -894,10 +916,15 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             result = project.find_groups(args.table, args.groups, metric=args.metric, **options)
         else:
             params = {k: _value(v) for k, v in args.param}
+            options |= {k: getattr(args, k) for k in ("handle", "known", "rest_checked")}
             result = project.find_unusual(args.table, args.share, params=params, **options)
         if args.save:
             result["saved"] = project.save_result(result, args.save)
         return result, 0
+    if name == "unusual-side-by-side":
+        return project.compare_unusual(*args.runs), 0
+    if name == "name-groups":
+        return project.name_groups(args.run, dict(args.names), dict(args.note), offered=args.offered), 0
     if name == "code":
         from .own_code import show_file, visible
 
@@ -1552,15 +1579,25 @@ def short(value: Any) -> str:
 
 def show_pattern(run: dict) -> str:
     """Groups with what sets them apart, or the most unusual rows with their reasons."""
+    from .patterns import called, changed, known_words, returns
+
     found = run["result"]
     scores = ", ".join(f"{k} {v['mean']:.2f}" for k, v in run["summary"].items())
     lines = [f"Run {run['id']} · {run['label']} · {run['rows']:,} rows · {scores}"]
     if run["task"] == "clustering":
         lines += [
-            f"  Group {g['group']}: {g['rows']:,} row{'s' if g['rows'] != 1 else ''} ({g['share']:.0%}). {'; '.join(g['traits']) or 'Close to the average row'}"
+            f"  {called(g)}: {g['rows']:,} row{'s' if g['rows'] != 1 else ''} ({g['share']:.0%}), comes back {returns(g)}. {'; '.join(g['traits']) or 'Close to the average row'}"
             for g in found["groups"]
         ]
+        lines += filter(None, [changed(found)])
+        if offers := [g for g in found["groups"] if g.get("offered")]:
+            said = ", ".join(f"group {g['group']} = {g['offered']['name']}" for g in offers)
+            lines.append(
+                f"These look like groups named before: {said}. To take the names: ithax-ml name-groups {int(run['id'])} --offered"
+            )
     else:
+        if run.get("known"):
+            lines.append(known_words(run["known"]))
         lines.append(f"{found['flagged']:,} rows flagged. The most unusual ones:")
         for r in found["top"][:10]:
             why = "; ".join(
