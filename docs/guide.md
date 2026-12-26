@@ -6,7 +6,7 @@ Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
-- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table the rows cannot be told apart, so there the result says that locked rows can be among them.
 
 | Page | What you do there |
 | --- | --- |
@@ -28,7 +28,7 @@ Add `--json` to any command to get the full result for a script.
 
 **What stays and what is saved.** Changes in the list of columns are saved with "Save" or Ctrl+S. Until then they stay while you visit other pages, and Data has a dot in the menu. A form for a new model, a chart, a query or a combination of tables also stays as you left it until you reload the page. The browser asks before you close or reload the tab if changes, a query you have not run, a combination you have begun or a comment you are typing would be lost. Every query you run is listed under "Saved and recent". Escape closes a dialog, and going back leaves its page; if you filled something in, do it twice.
 
-**The report.** "Add to report" keeps a result with its notes and cautions, and a zoomed chart with its range. Under each result you can read which table it came from, how many rows that table had and which cleaning steps it had been through. If the table has changed since, a line says so. The title, the summary and your comments are saved when you leave the box. "Up" and "Down" change the order, and "Remove" can be undone. If someone changed the same words in another window, you are told and nothing is lost. "Save as HTML" makes one file that opens in any browser without the internet, and prints to PDF.
+**The report.** "Add to report" keeps a result with its notes and cautions, and a zoomed chart with its range. Under each result you can read which table and file it came from, how many rows that table had and which cleaning steps it had been through. When a table gets a new file later, "Data and tests" at the end lists the earlier one too, with the results that came from it. Folded tables and code are printed in full. If the table has changed since, a line says so. The title, the summary and your comments are saved when you leave the box. "Up" and "Down" change the order, and "Remove" can be undone. If someone changed the same words in another window, you are told and nothing is lost. "Save as HTML" makes one file that opens in any browser without the internet, and prints to PDF.
 
 The same file comes from the command line and from Python:
 
@@ -106,9 +106,19 @@ p.profile("passengers")
 | The date in one column, the time in another | a table step with `with_time(day, clock)` |
 | Computer time, such as 1504210000000 | a table step with `from_unix(created_at)` |
 | Several lists in one JSON file | `sheet="items"` |
-| Next month's file with the same layout | `like="passengers"` reuses types, roles and steps |
+| Next month's file with the same layout | `like="passengers"` reuses types, roles and steps, and compares the file with that table |
 
-With `like`, or when a file replaces a table, values that do not fit the types of that table become blanks. The import names them. A column with several currencies, such as $5 and €5, stays text; choose `amount` if the signs do not matter.
+**A report with a title and a total.** When the column names seem to stand further down, "Add data…" shows the first rows and asks, before anything is imported. Elsewhere the first note names the row, and `ask_header=True` stops instead. A last row that says "Total" or "Sum", with a number that is the sum of the rows above, is found on "Clean this table". The fix removes every row with that word, so the total of the next file goes too. When rows are scored, no row is removed, so a total there still gets a prediction.
+
+**Compare a new file with the one before.** With `like`, or under the name of a table there is, the notes say what is different: labels, blanks or a currency that were not there before, missing and new columns, and fixes that found nothing to change. Labels that only locked test rows hold count as new. If values do not fit the types of the table before, nothing is imported until you decide per column:
+
+```python
+p.add("february.csv", like="january", own_types=["day"], accept_blanks=["weight"])
+```
+
+`own_types` takes the type of the new file. `accept_blanks` keeps the type and makes these values blank; the report repeats how many. On the command line these are `--own-type day` and `--accept-blanks weight`, with `all` for every column. The same holds when a saved query or a combination is made again.
+
+A column with several currencies, such as $5 and €5, stays text; choose `amount` if the signs do not matter.
 
 "Clean this table" finds such dates and offers the step. A file with a few letters cut in half is still read: those places show as � and are counted in a note. In JSON, a field inside a field becomes a column such as `snippet.title`.
 
@@ -274,7 +284,7 @@ p.steps(
 
 Write a column name with spaces as `[Total due]`.
 
-**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search can miss. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
+**Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, a total in the last row, blanks, stand-ins for "unknown" such as 999, different spellings of the same value and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search can miss. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
 
 **Without a formula.** In the browser, open the Data page and press "Clean this table". On the right you see every column with its quality: a small picture of its values, its range, the share of blanks, how many different values it has, and what was found in it. Tick the columns to fix there. On the left you choose the fix: fill or remove blanks, keep or remove rows, replace values, calculate with two columns or across many, take a part of a date, put numbers into groups. You see the rows and values that change before you save, and you can undo each fix. The file itself never changes.
 
@@ -490,9 +500,11 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 | `random_forest` | a sturdy model that needs little tuning | averages many trees, so it cannot go beyond the values it saw |
 | `svm` | smooth curves with a few thousand rows | at most 20,000 training rows; `kernel=linear` has no limit |
 | `neural_network` | smooth curves and combinations with many rows | stops by itself when left-out rows stop improving; another machine can give slightly different numbers |
-| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model, once tuned |
+| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model; the number of trees is found by itself |
 | `stack` | the last bit of accuracy | slow, and harder to explain |
 | `custom_network` | a neural network that you draw yourself | needs PyTorch to train, see [Draw a neural network](#draw-a-neural-network) |
+
+**Trees that stop by themselves.** Too many trees learn the rows by heart, and small tables suffer most. So `n_estimators` is `auto`: a fifth of the training rows is left out, trees are added until those rows get no better for 50 rounds, and the model learns again from all training rows with the best number. The run says "Stopped at 48 trees" and draws the curve. The rows that give the score take no part. `max_trees` (2,000) and `patience` (50) are under "When the trees stop", and a number such as `n_estimators=200` works as before.
 
 **Combine models.** A stack trains the models you choose and averages their answers. How much each one counts is learned from training rows that the models had not seen.
 
@@ -544,6 +556,8 @@ p.shap_values(a)  # one line per row and one column per input, as a polars table
 The measures answer different questions. *Shuffled* is what the validation score loses without the column. *Push* is how far the column moves predictions, right or wrong. *Gain* is what the trees used while learning, and it favours columns with many different values. Two columns that say much the same hide each other when one is shuffled alone, so they are also shuffled together (`groups`). On the Model page, "Rows with the same reasons" is a clustermap of SHAP values. On the command line: `ithax-ml importance 1`, `ithax-ml explain 1`, and `ithax-ml explain 1 --out shap.csv` for all rows. In all of these, `churn@2` instead of a run number explains a registered model.
 
 **Use the test rows once.** `p.final_evaluation(a)` records the look before it opens the rows. A second look at rows from the same file gets a warning, also after a new split.
+
+**Read the test score with its range.** The result says for example "RMSE on the test rows: 21.4, between 19.8 and 23 (95% range). The average: 35.2. Clearly better." The range shows how much chance is in the score. With few test rows it is wide. The same is done for the lead over the simple guess, and `range["verdict"]` is `passed` when the whole range is better, `failed` when it is worse, and `unclear` in between. Only `passed` meets the check before a promotion. There is no range for fewer than 30 test rows or 20 groups, for the median or largest error, or for a forecast, which is tested on one stretch of time. When the score is further from validation than chance explains, the result says so: the test rows differ from the others, or an input knows the answer.
 
 **More than two classes.** Nothing extra to set: a target with 3 to 100 labels trains the same models, and each class gets its own probability. The most likely class is the answer, so there is no threshold.
 
@@ -658,7 +672,29 @@ p.train(
 p.train("logistic", metric="recall", params={"class_weight": "balanced"})  # a rare outcome counts more
 ```
 
+**Chances after weights.** With `class_weight`, a model learns as if the rare outcome were common, and its chances come out far too high. They are corrected afterwards, so 30% again means 30 of 100 cases. The answer is then yes from where the weights balance: with 6% yes and balanced weights, from 6%. The run says from which chance. `calibrate="no"` leaves the chances as they are, and `"yes"` also corrects models without weights and those with three or more outcomes. Training takes up to six times as long. In the browser it is "Correct the chances" under More.
+
 **Choose where yes begins.** With `threshold="best"`, the model says yes from the chance where the chosen score is best on validation rows. The run shows the score for every threshold.
+
+**When yes is rare.** Below 5% yes, the app says so, because a model that always says no then looks good by accuracy. Say how many rows you can handle, such as 20 calls for every 1,000 customers:
+
+```python
+run = p.train("lightgbm", metric="pr_auc", handle="20/1000")  # yes for the 2% with the highest chances
+p.limit(run, handle="50/1000")  # what 5% would find, without training again
+```
+
+The run says what that brings: "You would handle 80 of 4,000 rows, find 5 of the 50 with "yes", and 75 would be false alarms." On its page, "Rows you can handle" tries other numbers, and the table and two curves follow: how much is found for the work, and how pure the top of the list is. "Use this limit…" fills in the form for a new run, because a finished run never changes. The numbers come from validation rows, so new rows vary, more so when fewer than 50 rows have a yes. In use, "Models in use" compares how often the model said yes with what you planned. On the command line: `ithax-ml train lightgbm --handle 20/1000` and `ithax-ml limit 3 --handle 50/1000`.
+
+**Rows that stand for more than one.** In a survey a row can stand for 10 people and another for 200. Say so with the role `weight`, or in the browser in the second step of "Change target or columns…":
+
+```python
+p.roles("people", bought="target", survey_weight="weight")
+p.split("people")
+run = p.train("logistic")
+p.train("logistic", learn_weight=False)  # learn without, to compare: the scores still use the weights
+```
+
+The model then answers for the population and not for the sample, and the run says what the weights change: "Log loss 0.12 with the weights in 'survey_weight'; 1.08 if every row counts the same. 2,009 rows, about as precise as 1,259 equal ones." Only proportions matter, so 1 and 20 are the same as 0.1 and 2. New rows need no weight; if a file has the column, drift and live use count by it. Weights are for how many cases a row stands for, not for how important it is. Trees and above all random forests hold on to uneven weights less well than a logistic regression, so compare the average chance with what you know. An own score in Python gets the weights as an argument `weight`; without one it cannot decide. Weights do not say how a survey chose its areas: give rows of one household or area the role `group`. Forecasts and time until something happens refuse weights, and tests on Explore ignore them and say so. On the command line: `ithax-ml roles people survey_weight=weight` and `ithax-ml train logistic --no-weight`.
 
 **Make your own score.** There are three ways, and you pick one. In the browser: "Make your own score…" on the Model page. It shows what your latest run would get before you keep it.
 
@@ -742,6 +778,8 @@ On the command line: `ithax-ml pattern sales units day --group shop`, `ithax-ml 
 
 Use this when the question is "how long until?": until a customer leaves, a machine fails or a disease gets worse. For some rows it has not happened yet. They still count, until the end of the time they were watched. Two columns say this: the **time** each row was watched, and the **event**, whether it had happened by then.
 
+**Two dates instead of a time.** Make the column as a cleaning step: `days_between(start, if_missing(end, date("2025-01-01")))`, with the day on which the data was taken, and save the result as a new table. Without `if_missing`, everybody who is still there has no time, and the curve would only show those who left. The app stops and says so.
+
 ```python
 import lowcodeml as lc
 
@@ -790,7 +828,7 @@ ithax-ml model check survival@1
 ithax-ml model promote survival@1 --by you --reason "first release"
 ```
 
-`check` shows what must hold: files intact, one final evaluation on untouched rows, no input that may give the answer away, better than the average in validation and on the test rows, and not worse than production. A failed check stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
+`check` shows what must hold: files intact, one final evaluation on untouched rows, no input that may give the answer away, better than the average in validation and, by more than chance, on the test rows, and not worse than production. A failed check stops the promotion. `--waive` promotes anyway and writes that in the audit log. `ithax-ml model rollback survival --by you --reason "..."` returns to the version before. Rolling back again goes one version further; on the first version the command ends with code 4.
 
 A name stands for one question: a run that predicts something else needs a new name.
 
@@ -818,7 +856,7 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 
 `/v1/explain` takes the same rows and returns the push of every column, up to 1,000 rows at a time. Add `"outcome": "gold"` to choose a class. A model for unusual rows returns its reasons here; groups have none, because their profile is the explanation. A linear model registered before explanations existed must be registered again.
 
-There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `ITHAX_ML_API_KEY`. `ithax-ml model dockerfile` prints a Dockerfile.
+There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `ITHAX_ML_API_KEY`. `ithax-ml model dockerfile --model churn.lcml` prints a Dockerfile that installs what this model needs, such as XGBoost.
 
 **Check drift.** `ithax-ml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
 
@@ -888,7 +926,7 @@ On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
 **Several rows for one match.** One player has thousands of tracking rows. Standard is to summarize them to one row per player: averages of numbers, and how many different games or plays. Tick other summaries on the page. A total or a number of rows that comes from a table further away is added up again, so the total of the order lines arrives as the total of the customer. Averages and most common values are not summarized a second time, because an average of averages is not the average of all lines. The page names what is left out and the way to get it: combine the order lines with the orders first, starting from the lines, then add that table to the customers. "Keep them all" repeats the row of the first table for each match. Totals of its columns are then too high, and the page warns you.
 
-**Rows from later.** When the first table has a date and a summary counts rows dated after it, the page says so. A model that has to answer on that date cannot know them. Leave them out with a query, one that only joins earlier rows.
+**Rows from later.** When the first table has a date and a summary counts rows dated after it, the page says so. A model that has to answer on that date cannot know them. Then choose "A summary of the time before" and the two dates (`known_by` and `dated`), and only earlier rows count.
 
 **Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added.
 
@@ -956,6 +994,14 @@ Further reading: [tables as of a moment](https://docs.databricks.com/aws/en/mach
 
 ## Data engineer
 
+**When the import asks.** Three things in a CSV file are questions, because a wrong guess gives wrong numbers later:
+
+- *A first row that looks like data.* `--header-row 0` means that the file has no names; the columns are then `column 1`, `column 2`. `--header-row 1` means that these are the names.
+- *Many lines with too few values.* If a value in the middle is missing, the ones behind it stand under the wrong names. `--short-lines leave_out` leaves these lines out, `--short-lines keep` reads them with blanks at the end.
+- *Lines with too many values.* `--long-lines leave_out` leaves them out.
+
+Lines that are left out are kept beside the import, in `left_out.csv`.
+
 **Read more than CSV.** Excel, JSON, Parquet, partitioned Parquet folders, SQLite and DuckDB files work. For a database with more than one table, give the query. SQLite files use SQLite's SQL.
 
 ```
@@ -978,7 +1024,7 @@ ithax-ml contract passengers > passengers.toml
 ithax-ml check new.csv --contract passengers.toml
 ```
 
-The draft holds the types and the share of missing values of the table you started from. Edit it before you use it. Under `[rows]` it only asks for one row: raise `min` to the size you expect, so a file that was cut short is refused. You can add a freshness rule:
+The draft holds the types and the share of missing values of the table you started from. Edit it before you use it. Under `[rows]` it holds the number of rows of that table and refuses a file with less than half of them, because it was probably cut short. Take `expected` and `max_drop_pct` out if smaller files are normal, such as rows to predict. You can add a freshness rule:
 
 ```toml
 [freshness]
@@ -998,6 +1044,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 - From standard input there is no replay, so delivery is best effort.
 - Each record is answered on its own. If the table fills blanks from the row before or after, this is left out here, and the blanks are counted, because the answer would depend on where a batch ends. For records that are a history in order, add `--fill-from-batch`. Over HTTP it is `"fill_from_rows": true`. A file is always filled.
 - Records that cannot be scored go to `scored.jsonl.rejects.jsonl` with the reason and the original bytes.
+- Stop it with Ctrl+C or the usual stop signal of systemd and Docker: the batch at hand is finished, and the position and the record of use are saved. If the file is replaced by another one while the stream runs, it stops with exit code 3 before the first new row. Two streams cannot write to the same output.
 - To read from Kafka or another broker, write a class with `poll` and `commit` like `FileSource` in `stream.py`. None is included.
 
 ## AI assistants
@@ -1033,6 +1080,7 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | Score on the test rows | It is only honest once, and it is recorded |
 | Make a version live, or roll back | It changes what others use |
 | Remove or replace a table | Later work would use other rows |
+| Replace a title or summary that you wrote for the report | They are your words |
 | Split again, change the task, or import the split file once more | The locked test rows could be seen |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
@@ -1041,4 +1089,4 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 
 **Long work.** Training runs in its own process. After 45 seconds the assistant gets a job number and checks again. Closing the app stops the work that it started.
 
-**Check the answer.** An assistant can still choose a wrong column or draw a wrong conclusion. The numbers in the report are always computed by Ithax-ML, and a comment from the assistant is marked as one.
+**Check the answer.** An assistant can still choose a wrong column or draw a wrong conclusion. The numbers in the report are always computed by Ithax-ML, and a title or comment from the assistant is marked as one.

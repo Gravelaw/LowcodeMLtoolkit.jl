@@ -53,6 +53,7 @@ from .project import (
     digest,
     slow_drive,
 )
+from .serve import STOP_SECONDS
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
@@ -250,7 +251,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "score_names": scores.NAMES,
             "models": {
                 name: {"choices": {}}
-                | {k: m[k] for k in ("label", "tasks", "params", "choices", "also", "usual") if k in m}
+                | {
+                    k: m[k]
+                    for k in ("label", "tasks", "params", "choices", "also", "not_for", "usual")
+                    if k in m
+                }
                 for name, m in MODELS.items()
             },
             "forecasters": FORECASTERS,
@@ -361,7 +366,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "suspects": training.open_suspects(store, run),
                     "inputs": list(run["spec"].get("inputs", {})),
                 }
-                | {"calmer": training.calmer(run["spec"])}
+                | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
         return out
@@ -376,7 +381,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "split_info": training.get_split(store, found["split"]) if found["split"] else None,
             "rows_deleted": data.rows_deleted(store, found),
             "suspects": training.open_suspects(store, found),
-            "calmer": training.calmer(found["spec"]),
+            "calmer": training.calmer(found["spec"], found.get("trees")),
             "verdict": summary.verdict(found),
             "cautions": summary.cautions(store, found),
             "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
@@ -540,6 +545,7 @@ def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
     return {
         **{k: meta[k] for k in ("id", "source", "imported", "notes", "options")},
+        "compared": meta.get("compared"),
         "rows": log[-1]["after"] if log else meta["rows"],
         "counted": log
         is not None,  # otherwise the steps still have to run, and `rows` is the count before them
@@ -560,8 +566,8 @@ def _table(store: Store, name: str) -> dict:
 def _settings(run: dict) -> dict:
     """What can differ between two runs on the same rows."""
     spec = run["spec"]
-    names = ("features", "params", "prep", "threshold", "log_target", "seed")
-    return {k: spec.get(k) for k in names}
+    names = ("features", "params", "prep", "threshold", "handle", "log_target", "calibrate", "seed")
+    return {**{k: spec.get(k) for k in names}, "learn_weight": spec.get("learn_weight", True)}
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
@@ -633,4 +639,6 @@ def open_ui(folder: str | Path, roots: list[str], port: int = 8765, open_browser
 
     app = create_app(workspace, token, port, runner=runner)
     with contextlib.suppress(KeyboardInterrupt):
-        Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).run()
+        # A page that connects just while the app stops keeps asking, and uvicorn would wait for it without end.
+        settings = {"log_level": "warning", "timeout_graceful_shutdown": STOP_SECONDS}
+        Server(uvicorn.Config(app, host="127.0.0.1", port=port, **settings)).run()

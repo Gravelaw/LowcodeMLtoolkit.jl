@@ -38,7 +38,12 @@ class Project:
     # ---- data
 
     def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
-        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file."""
+        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file.
+
+        With like="sales", or under the name of a table there is, the file is compared with that table. Values that
+        do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
+        the type of the new file. True stands for all columns.
+        """
         from .data import import_table
 
         return import_table(self.store, path, name, **options)
@@ -49,11 +54,12 @@ class Project:
 
         return frame(self.store, sql)
 
-    def save_query(self, sql: str, name: str, like: str | None = None) -> dict:
-        """Keep the result of a query as a table. `like` reuses types, roles and steps of another table."""
+    def save_query(self, sql: str, name: str, like: str | None = None, **options: Any) -> dict:
+        """Keep the result of a query as a table. `like` reuses types, roles and steps of another table.
+        Options: accept_blanks and own_types, as for `add`."""
         from .sql import save_query
 
-        return save_query(self.store, sql, name, like)
+        return save_query(self.store, sql, name, like, **options)
 
     def combine(
         self,
@@ -436,7 +442,7 @@ class Project:
 
     def train(self, model: str, **options: Any) -> dict:
         """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target,
-        threshold, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
+        threshold, handle, calibrate, learn_weight, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 
         return train(self.store, model, **options)
@@ -650,6 +656,15 @@ class Project:
         from .insight import importance
 
         return importance(self.store, _run_id(run))
+
+    def limit(
+        self, run: dict | str | int, handle: float | str | None = None, threshold: float | None = None
+    ) -> dict:
+        """How many rows would get yes, and how many of them rightly, when you can handle so many: "20/1000" or 0.02.
+        Counted on validation rows. Train with `handle` to use the limit."""
+        from .rare import limit
+
+        return limit(self.store, _run_id(run), handle, threshold)
 
     def largest_errors(self, run: dict | str | int, limit: int = 10) -> list[dict]:
         """The validation rows the run got most wrong."""

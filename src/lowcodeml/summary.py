@@ -90,7 +90,7 @@ def in_plain_words(run: dict) -> str:
             f"The answer is right for {pct(summary['accuracy']['mean'], 0)} of the rows. Always the most common one "
             f"would be right for {pct(base['accuracy']['mean'], 0)}."
         )
-    x, yes, share = curves["confusion"], _yes(run), curves["prevalence"]
+    x, yes, share = _confusion(curves), _yes(run), curves["prevalence"]
     said, real = x["true_positive"] + x["false_positive"], x["true_positive"] + x["false_negative"]
     if not said:
         return f'This model never says "{yes}", which is the answer for {pct(share, 0)} of the rows.'
@@ -99,6 +99,11 @@ def in_plain_words(run: dict) -> str:
         f'{pct(x["true_positive"] / real, 0)} of the rows with "{yes}", which are '
         f"{pct(share, 2 if share < 0.01 else 0)} of all rows."
     )
+
+
+def _confusion(curves: dict) -> dict | None:
+    """How often the answer was right and wrong, by weight where rows have one."""
+    return curves.get("confusion_by_weight") or curves.get("confusion")
 
 
 def _yes(run: dict) -> str:
@@ -131,7 +136,7 @@ def verdict(run: dict) -> dict:
     if beats_simple(run):
         return {"better": True, "lead": plain, "more": ""}
     lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run['task'])}."
-    x = (run.get("curves") or {}).get("confusion")
+    x = _confusion(run.get("curves") or {})
     if x and (said := x["true_positive"] + x["false_positive"]):
         share = pct(said / (said + x["false_negative"] + x["true_negative"]), 0)
         plain = f'It says "{_yes(run)}" for {share} of the rows. {plain}'
@@ -315,6 +320,8 @@ def _range_words(found: dict | None) -> str:
     """How sure the test score is. Only there once the final evaluation has worked it out."""
     if not found:
         return ""
+    if found.get("words"):  # with the lead over the simple guess
+        return found["words"]
     metric = found["metric"]
     text = f"On the test rows, {scores.in_words(metric)} is {scores.said(metric, found['score'])}"
     if found.get("low") is not None and found.get("high") is not None:

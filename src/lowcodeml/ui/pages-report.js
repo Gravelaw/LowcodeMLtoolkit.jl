@@ -42,7 +42,7 @@ function saved(box, key, before, keep) {
 
 /** Where a result comes from: the tables as they were, the rows it used and the method. */
 function sourceOf(f) {
-  const made = Object.entries(f.made ?? {}).map(([name, { rows, steps }]) => `Table ${name}${rows == null ? "" : ` with ${plural(rows, "row")}`}, ${steps.length ? `after these steps: ${steps.join("; ")}` : "without cleaning steps"}`);
+  const made = Object.entries(f.made ?? {}).map(([name, { rows, steps, file, left_out: left, made_blank: blank = {} }]) => `Table ${name}${rows == null ? "" : ` with ${plural(rows, "row")}`}${file ? ` from ${file}${left ? ` (${plural(left, "line")} left out)` : ""}` : ""}, ${steps.length ? `after these steps: ${steps.join("; ")}` : "without cleaning steps"}${Object.keys(blank).length ? `. Accepted as blanks at the import: ${Object.entries(blank).map(([c, n]) => `${c}, ${plural(n, "value")}`).join("; ")}` : ""}`);
   // "all 420 rows" says nothing new beside a table with 420 rows.
   const all = Object.entries(f.made ?? {}).flatMap(([name, { rows }]) => (rows == null ? [] : [`all ${plural(rows, "row")}`, `${name}: all ${plural(rows, "row")}`]));
   const scope = (f.scope ?? "").split("; ").filter((one) => one && !all.includes(one)).join("; ");
@@ -64,6 +64,7 @@ export async function reportPage(app) {
   };
   saved(title, [app.id, "title"], words.title || usual, keep("title"));
   saved(summary, [app.id, "summary"], words.summary ?? "", keep("summary"));
+  const theirs = (name) => (words.by_assistant?.includes(name) ? "Written by an assistant, and marked as such in the file until you change it." : undefined);
   const small = (text) => text && h("p", null, h("small", null, text));
   const numbers = (f) => f.rows && fold(f.rows_total > f.rows.length ? `Numbers, the first ${num(f.rows.length)} of ${num(f.rows_total)} rows` : "Numbers", table(f.columns.map((c) => (c.each ? { ...c, render: (r) => num(r[c.key]) } : c)), f.rows, { label: f.title }));
   return {
@@ -73,7 +74,7 @@ export async function reportPage(app) {
       await saving;
       save(await blob(`${home}/report.html`), `${title.value.replace(/[^\w -]+/g, "").trim() || "report"}.html`);
       toast("Report saved to your downloads.");
-    }, field("Title", title), field("Summary", summary, "For people who read nothing else."), h("small", null, "Both are saved when you leave the box. The file opens in any browser, works offline and prints to PDF.")),
+    }, field("Title", title, theirs("title")), field("Summary", summary, theirs("summary") ?? "For people who read nothing else."), h("small", null, "Both are saved when you leave the box. The file opens in any browser, works offline and prints to PDF.")),
     findings.map((f, place) => {
       const comment = saved(h("textarea", { rows: 2 }), [app.id, f.id], f.comment ?? "", async (now, before) => {
         await put(`${home}/findings/${url(f.id)}/comment`, { comment: now, before });

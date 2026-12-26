@@ -4,6 +4,7 @@ Without a browser this test is skipped. Install one with `uv run playwright inst
 one in LOWCODEML_TEST_BROWSER. CI sets LOWCODEML_NEED_BROWSER, so there it cannot be skipped by mistake.
 """
 
+import json
 import os
 import re
 import shutil
@@ -24,6 +25,8 @@ from test_patterns import shoppers
 from test_prep import shop
 from test_scores import amounts
 from test_survival import patients
+from test_trust import rare
+from test_weights import drawn
 from test_whole_rows import islands
 
 import lowcodeml as lc
@@ -760,6 +763,33 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     expect(page.get_by_role("radio", name="Put tables under each other")).to_be_checked()
     expect(page.locator(".lead")).to_contain_text("The result has 7 rows")
     assert not problems
+
+
+def test_the_import_asks_about_names_and_lines(page, workbench, tmp_path):
+    """A first row of data, lines with too few values and lines with too many are questions below the file."""
+    p = lc.create(tmp_path / "projects" / "lab")
+    lines = [f"{i},s{i % 4},{i / 7:.2f}" if i % 10 else f"{i},{i / 7:.2f}" for i in range(200)]
+    lines[5] += ",9"
+    (tmp_path / "lab.csv").write_text("\n".join(lines[1:]) + "\n")
+    page.goto(workbench)
+    page.get_by_role("link", name="lab").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    page.set_input_files("input[type=file]", tmp_path / "lab.csv")
+    again = dialog.get_by_role("button", name="Import", exact=True)
+    again.click()
+    expect(dialog.get_by_label("Lines with too many values")).to_have_value("leave_out", timeout=30_000)
+    expect(dialog).to_contain_text("Line 5: 5,s1,0.71,9")
+    again.click()
+    few = dialog.get_by_label("Lines with fewer values than names")
+    few.select_option("Read these 19 lines, with blanks at the end")
+    again.click()
+    names = dialog.get_by_label("Are these the names of the columns?")
+    names.select_option("No, they are the first row of data")
+    expect(few).to_have_value("keep")
+    again.click()
+    expect(dialog).to_be_hidden(timeout=30_000)
+    assert p.frame("lab").height == 198 and p.frame("lab").columns[1:] == ["column 1", "column 2", "column 3"]
 
 
 def test_folders_show_what_they_hold(page, workbench, tmp_path):
@@ -3207,7 +3237,7 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     saved.value.save_as(tmp_path / "report.html")
     page.goto((tmp_path / "report.html").as_uri())
     for text in ("Zoomed in: only day from", "The table t has changed since this was made.", "Look at spring",
-                 "Which groups differ", "Table t with 240 rows, without cleaning steps", "keep rows where score > 2"):  # fmt: skip
+                 "Which groups differ", "Table t with 240 rows from t.csv, without cleaning steps", "keep rows where score > 2"):  # fmt: skip
         expect(page.get_by_text(text).first).to_be_visible()
     assert page.evaluate("document.fonts.check('16px \"Hanken Grotesk\"')")
     assert not page.evaluate("performance.getEntriesByType('resource').filter((r) => /^http/.test(r.name))")
@@ -3533,11 +3563,11 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.locator('label.field:has(> span:text-is("Settings")) select').select_option("search")
     page.get_by_label("Trials, at most").fill("10")
     page.get_by_text("Where to look").click()
-    page.get_by_role("textbox", name="Trees: to").fill("150")
+    page.get_by_role("textbox", name="Leaves per tree: to").fill("40")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
     run = p.runs()[-1]
-    assert run["tuning"]["space"]["lightgbm"]["n_estimators"] == {"from": 50, "to": 150}
+    assert run["tuning"]["space"]["lightgbm"]["num_leaves"] == {"from": 4, "to": 40}
     expect(page.get_by_role("figure", name="Which settings mattered")).to_be_visible()
 
     page.get_by_label("Trials, at most").fill("200")
@@ -3642,6 +3672,126 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible(timeout=30_000)
     assert not problems, problems
+
+
+def test_a_rare_outcome_from_the_target_to_the_limit(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "calls", task="classification")
+    rare(3000, 1, start=-5.2).write_csv(tmp_path / "calls.csv")
+    p.add(tmp_path / "calls.csv")
+    p.roles("calls", y="target")
+    page.goto(workbench)
+    page.get_by_role("link", name="calls").first.click()
+    page.get_by_role("button", name="Change target or columns…").first.click()
+    box = page.get_by_role("dialog")
+    expect(box.get_by_text("so accuracy says little")).to_be_visible()
+    expect(box.get_by_text("how many rows you can handle")).to_be_visible()
+    box.get_by_role("button", name="Close", exact=True).click()
+
+    p.split("calls", folds=3)
+    p.train("logistic")
+    page.evaluate("location.hash = '#/calls/model?run=0001'")
+    form = page.locator("#main form").first
+    expect(form.get_by_text("so accuracy says little")).to_be_visible()
+    form.get_by_role("button", name="Choose by PR AUC").click()
+    expect(form.get_by_label("Choose by")).to_have_value("pr_auc")
+
+    run = page.locator("[data-run]")
+    handle = run.get_by_label("Rows you can handle, out of every 1,000")
+    expect(run.get_by_text("You would handle 24 of 2,400 rows")).to_be_visible()  # 1% to begin with
+    expect(run.get_by_text("Show the ROC curve")).to_be_visible()  # folded, it looks kind here
+    handle.focus()
+    handle.press("ArrowUp")
+    expect(handle).not_to_have_value("10")
+    handle.fill("50")
+    expect(run.get_by_text("You would handle 120 of 2,400 rows")).to_be_visible()
+    expect(run.get_by_label("Or say yes from this chance, in %")).not_to_have_value("")
+    run.get_by_role("button", name="Use this limit…").click()
+    form = page.locator("#main form").first
+    expect(form.get_by_label("Say yes")).to_have_value("handle")
+    expect(form.get_by_label("Rows you can handle")).to_have_value("50")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(run.get_by_text("You would handle 120 of 2,400 rows").first).to_be_visible()
+    made = p.runs()[-1]
+    assert made["spec"]["handle"] == 0.05
+    assert not problems, problems
+
+
+def test_weights_of_the_rows_from_the_dialog_to_the_run(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "survey", task="classification")
+    drawn(9000).rename({"w": "case_weight"}).write_csv(tmp_path / "people.csv")
+    p.add(tmp_path / "people.csv")
+    p.roles("people", y="target")
+    page.goto(workbench)
+    page.get_by_role("link", name="survey").first.click()
+    page.get_by_role("button", name="Change target or columns…").first.click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("button", name="Next").click()
+    asked = box.get_by_label("Does each row stand for a different number of people or cases?")
+    expect(asked).to_have_value("")
+    expect(box.get_by_text("case_weight may be one.")).to_be_visible()
+    expect(box.get_by_text("Learn from 5 of 5 columns").last).to_be_visible()
+    asked.select_option("case_weight")
+    expect(box.get_by_text("Learn from 4 of 5 columns").last).to_be_visible()
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_role("button", name="Next")).to_be_hidden()
+    assert p.store.table_entry("people")["roles"]["case_weight"] == "weight"
+
+    p.split("people", folds=3)
+    page.evaluate("location.hash = '#/survey/model'")
+    page.reload()
+    form = page.locator("#main form").first
+    take(page, "Model", "Logistic regression")
+    form.get_by_role("button", name="Train", exact=True).click()
+    run = page.locator("[data-run]")
+    expect(run.get_by_text("if every row counts the same")).to_be_visible(timeout=60_000)
+    expect(run.get_by_text("By weight, that is").first).to_be_visible()
+
+    form.get_by_text("More", exact=True).click()
+    form.get_by_label("Learn with the weights").uncheck()
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("learned without the weights").first).to_be_visible()
+    made = [json.loads((p.store.path / "runs" / r / "run.json").read_text()) for r in ("0001", "0002")]
+    assert [r["weights"]["learned"] for r in made] == [True, False]
+    assert not problems, problems
+
+
+def test_a_report_with_a_title_and_a_total_is_put_right_in_a_few_clicks(page, workbench, tmp_path):
+    """The names stand in row 4 and the last row is a total: one press for each, and the sum is right."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "shop", task="analysis")
+    lines = [f"Region {i % 5},{i}.5" for i in range(50)]
+    total = f"Total,{sum(range(50)) + 25}"
+    (tmp_path / "sales.csv").write_text(
+        "\n".join(["Sales of May,", ",", "Made by hand,", "Region,Amount", *lines, total])
+    )
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    page.set_input_files("input[type=file]", tmp_path / "sales.csv")
+    dialog.get_by_role("button", name="Import", exact=True).click()
+    expect(dialog).to_contain_text("Are the names in row 4?", timeout=60_000)
+    expect(dialog.get_by_role("region", name="First rows of sales.csv")).to_contain_text("Made by hand")
+    assert not p.store.manifest()["tables"]
+    dialog.get_by_role("button", name="Yes, import from row 4").click()
+    expect(dialog).to_have_count(0, timeout=60_000)
+    assert p.frame("sales").columns[1:] == ["Region", "Amount"]
+
+    page.goto(f"{workbench.split('#')[0]}#/shop/data?table=sales&view=clean&show=found")
+    page.get_by_role("button", name="Remove this row…").click()
+    expect(page.locator(".lead")).to_have_text("1 row of 51 goes, 50 stay.", timeout=60_000)
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.get_by_text("Nothing stands out.")).to_be_visible(timeout=60_000)
+    assert p.frame("sales")["Amount"].sum() == sum(range(50)) + 25
 
 
 def test_runs_get_a_name_a_note_tags_and_a_star(page, workbench, tmp_path):

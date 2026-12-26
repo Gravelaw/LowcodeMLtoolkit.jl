@@ -19,7 +19,7 @@ from . import data, scores, sql, training
 from . import portable as core
 from .portable import PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
-from .words import num, plural
+from .words import listed, num, plural
 
 FILE = "findings.json"
 KEPT = 200  # rows of a result that go along
@@ -86,7 +86,27 @@ def made_from(store: Store, finding: dict) -> dict | None:
         rows = data.table_meta(store, name)["rows"] if log == [] else log[-1]["after"] if log else None
         steps = [step_words(s) for s in store.table_entry(name)["steps"]]
         out[name] = {"print": data.fingerprint(store, name), "steps": steps, "rows": rows}
+        out[name] |= file_of(data.table_meta(store, name))
+        if blank := made_blank(store, name):
+            out[name]["made_blank"] = blank
     return out or None
+
+
+def file_of(meta: dict) -> dict:
+    """The file that a table was read from. The table can get another one later; a result keeps the one it used."""
+    out = {"file": meta["source"]["name"], "sha256": meta["source"]["sha256"][:16], "read": meta["rows"]}
+    return out | ({"left_out": meta["left_out_lines"]} if meta.get("left_out_lines") else {})
+
+
+def file_words(was: dict) -> str:
+    lines = was.get("left_out")
+    return was["file"] + (f" ({plural(lines, 'line')} left out)" if lines else "")
+
+
+def made_blank(store: Store, table: str) -> dict[str, int]:
+    """Columns whose values were accepted as blanks at the import and still are, with how many."""
+    types, compared = data.table_types(store, table), data.table_meta(store, table).get("compared", {})
+    return {c: f["count"] for c, f in compared.get("misfits", {}).items() if types.get(c) == f["type"]}
 
 
 def _of_run(store: Store, run_id: str) -> dict:
@@ -97,7 +117,12 @@ def _of_run(store: Store, run_id: str) -> dict:
         source = read_json(store.path / "splits" / run["split"] / "split.json")
         rows = source["rows"]["dev"] + source["rows"]["test"]
     print_ = digest([source["snapshot"], source["types"], source["steps"]])
-    return {run["table"]: {"print": print_, "steps": [step_words(s) for s in source["steps"]], "rows": rows}}
+    out = {"print": print_, "steps": [step_words(s) for s in source["steps"]], "rows": rows}
+    with contextlib.suppress(
+        OSError, KeyError, PipelineError
+    ):  # the import may have been deleted to free space
+        out |= file_of(data.snapshot_meta(store, source["snapshot"]))
+    return {run["table"]: out}
 
 
 def changed(store: Store, finding: dict) -> str | None:
@@ -111,7 +136,18 @@ def changed(store: Store, finding: dict) -> str | None:
         elif older := data.outdated(store, name):
             verb = "has" if len(older) == 1 else "have"
             now.append(f"{' and '.join(older)} {verb} changed since the table {name} was made.")
+        if not finding.get("run") and _before_the_lock(store, name, finding):
+            now.append(f"It includes rows of {name} that were locked as test rows later.")
     return " ".join(now) or None
+
+
+def _before_the_lock(store: Store, table: str, finding: dict) -> bool:
+    """Whether a result was kept before test rows of its table were set aside."""
+    lock = data.lock_of(store, table) if finding.get("created") else None
+    if not lock:
+        return False
+    split = read_json(store.path / "splits" / lock / "split.json")
+    return bool(split["rows"]["test"]) and finding["created"] < split["created"]
 
 
 def same(a: dict, b: dict) -> bool:
@@ -119,6 +155,7 @@ def same(a: dict, b: dict) -> bool:
 
     def plain(finding: dict) -> str:
         rest = {k: v for k, v in finding.items() if k not in _NOT_THE_RESULT}
+        rest["made"] = {name: was["print"] for name, was in (finding.get("made") or {}).items()}
         return _CLIP.sub("clip", json.dumps(rest, sort_keys=True, default=str))
 
     return plain(a) == plain(b)
@@ -155,8 +192,11 @@ def _change(store: Store, change: Callable[[list[dict]], list[dict]]) -> dict:
     return {"count": len(items)}
 
 
-def keep_finding(store: Store, key: str | None, finding: dict, at: int | None = None) -> dict:
-    """Put a result in the report, with the state of its tables. One that is there already is not added again."""
+def keep_finding(
+    store: Store, key: str | None, finding: dict, at: int | None = None, name: tuple[str, dict] | None = None
+) -> dict:
+    """Put a result in the report, with the state of its tables. One that is there already is not added again.
+    `name`: the question, when the program has to write the title."""
     finding = {
         k: v for k, v in finding.items() if k not in ("changed", "said")
     }  # said anew each time, never stored
@@ -165,6 +205,8 @@ def keep_finding(store: Store, key: str | None, finding: dict, at: int | None = 
         if "request" not in finding and (asked := _asked(finding)):
             finding["request"] = asked
         finding |= {"created": now(), "made": made_from(store, finding)}
+    if name:
+        finding["title"] = title_of(*name, finding)
     new, again = {**finding, "id": key or uuid.uuid4().hex}, False
 
     def change(items: list[dict]) -> list[dict]:
@@ -268,17 +310,27 @@ def words(store: Store) -> dict:
 
 
 def save_words(
-    store: Store, title: str | None = None, summary: str | None = None, before: dict | None = None
+    store: Store,
+    title: str | None = None,
+    summary: str | None = None,
+    before: dict | None = None,
+    assistant: bool = False,
 ) -> dict:
-    """Save the title and the summary; what is left out stays. `before`: what the writer saw, see `comment_on`."""
+    """Save the title and the summary; what is left out stays. `before`: what the writer saw, see `comment_on`.
+    What an assistant writes is marked, until a person writes something else."""
     new = {k: v for k, v in (("title", title), ("summary", summary)) if v is not None}
     with file_lock(store.path / ".findings.lock"):
         stored = words(store)
+        marked = set(stored.get("by_assistant", []))
         for name, text in new.items():
             if text != stored.get(name, ""):
                 _check_unchanged(f"The {name}", stored.get(name, ""), (before or {}).get(name))
-        write_json(store.path / "report.json", stored | new)
-    return stored | new
+                marked = marked | {name} if assistant and text else marked - {name}
+        stored = {k: v for k, v in stored.items() if k != "by_assistant"} | new
+        if marked:
+            stored["by_assistant"] = sorted(marked)
+        write_json(store.path / "report.json", stored)
+    return stored
 
 
 # ---- results from outside the browser
@@ -371,6 +423,48 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
     if tool in ("query", "summarize"):
         out |= _numbers(result["columns"], result["rows"])
     return {k: v for k, v in out.items() if v not in (None, [])}
+
+
+def title_of(tool: str, asked: dict, found: dict) -> str:
+    """The title that the program gives a result, from the question. An assistant's own title could claim anything."""
+    if found.get("title"):
+        return found["title"]
+    of = f" in {asked.get('table')}"
+    if tool == "query":
+        return f"SQL on {listed(found.get('made') or {}) or 'no table'}"
+    if tool == "summarize":
+        ways = {
+            "mean": "Average",
+            "median": "Middle value",
+            "min": "Lowest",
+            "max": "Highest",
+            "unique": "Different",
+        }
+        how = asked.get("how", "rows")
+        what = "Rows" if how == "rows" else f"{ways.get(how, 'Total')} {asked.get('value')}"
+        return f"{what} by {listed(asked.get('by') or [])}{of}"
+    if tool == "explain_change":
+        return f"What changed {asked['value']}{of}, split by {listed(asked['segments'])}"
+    if tool == "describe_groups":
+        return f"Overview of {asked['table']}" + (f" by {asked['group']}" if asked.get("group") else "")
+    if tool == "compare_groups":
+        return f"{asked['value']} by {asked['group']}{of}"
+    if tool == "relate_columns":
+        return f"{asked['first']} and {asked['second']}{of}"
+    if tool == "regression":
+        return f"{asked['outcome']} explained by {listed(asked['factors'])}{of}"
+    if tool == "survival_curves":
+        by = f" by {asked['group']}" if asked.get("group") else ""
+        return f"Time until {asked['event']}{by}{of}"
+    if tool == "survival_factors":
+        return f"Time until {asked['event']}, explained by {listed(asked['factors'])}{of}"
+    if tool == "compare_runs":
+        return f"Scores of the runs {listed([str(r) for r in asked['runs']])}"
+    if tool in ("importance", "find_groups"):
+        return (
+            f"What run {found['run']} relies on" if tool == "importance" else f"Groups of run {found['run']}"
+        )
+    return f"{tool[0].upper()}{tool[1:].replace('_', ' ')}{of if asked.get('table') else ''}"
 
 
 def _bars(label: str, value: str, what: str) -> dict:

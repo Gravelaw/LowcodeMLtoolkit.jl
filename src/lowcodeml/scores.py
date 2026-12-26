@@ -627,21 +627,24 @@ def from_oof(oof: pl.DataFrame, spec: dict) -> tuple[np.ndarray, np.ndarray]:
     return oof["actual"].to_numpy(), oof["predicted"].to_numpy()
 
 
-def held_out(store: Store, run: dict) -> tuple[np.ndarray, np.ndarray, list[np.ndarray]]:
-    """The real values of the validation rows, what the run said while they were held out, and the rows of each
-    fold."""
+def held_out(store: Store, run: dict) -> tuple[np.ndarray, np.ndarray, list[np.ndarray], np.ndarray | None]:
+    """The real values of the validation rows, what the run said while they were held out, the rows of each fold, and
+    how much each row counts, see `portable.row_weights`."""
     oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
     oof = oof.filter(pl.col("actual").is_not_null())
     actual, predicted = from_oof(oof, run["spec"])
     fold = oof[FOLD].to_numpy()
-    return actual, predicted, [np.flatnonzero(fold == f) for f in np.unique(fold)]
+    weight = core.row_weights(oof, {"weight": "weight" if run["spec"].get("weight") else None})
+    return actual, predicted, [np.flatnonzero(fold == f) for f in np.unique(fold)], weight
 
 
-def _score_all(spec: dict, actual: np.ndarray, predicted: np.ndarray, own: dict) -> dict:
+def _score_all(
+    spec: dict, actual: np.ndarray, predicted: np.ndarray, own: dict, weight: np.ndarray | None = None
+) -> dict:
     if spec["task"] == "forecasting":
         found = pf.forecast_metrics(actual[:, None], predicted[:, None], np.ones(len(actual)), own)
         return {k: v for k, v in found.items() if k != "mase"}  # that one needs the history of each series
-    asked = {"own": own, "times": spec.get("times")}
+    asked = {"own": own, "times": spec.get("times"), "weight": weight}
     return core.score_metrics(actual, predicted, spec["task"], spec["threshold"], **asked)
 
 
@@ -666,10 +669,13 @@ def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: P
             continue
         asked = {**spec, "metrics": new, "metric": None}
         own = scorers(store, asked, run["id"])
-        actual, predicted, folds = held_out(store, run)
+        actual, predicted, folds, weight = held_out(store, run)
         if len(folds) != len(run["folds"]):
             continue
-        scores = [_score_all(asked, actual[rows], predicted[rows], own) for rows in folds]
+        scores = [
+            _score_all(asked, actual[r], predicted[r], own, None if weight is None else weight[r])
+            for r in folds
+        ]
         base = _simple_scores(store, run, asked, own)
         later = {
             name: {
@@ -699,10 +705,13 @@ def _simple_scores(store: Store, run: dict, spec: dict, own: dict) -> dict:
             plain = {**spec, "model": "baseline", "params": {}, "log_target": False}
             return core.summarize(pf.backtest(forecasting._panel(store, split), plain, own=own)["scores"])
         path = tables.split_file(store, split["id"], "dev")
-        df = pl.read_parquet(path, columns=[ROW, FOLD, *core.answer_columns(spec)], glob=False)
+        wanted = [ROW, FOLD, *core.answer_columns(spec), *training._weight_column(spec)]
+        df = pl.read_parquet(path, columns=wanted, glob=False)
         rule = training.chooser(
             run.get("threshold_rule"), run["metric"], run["spec"], scorers(store, run["spec"], run["id"])
         )
+        if run.get("threshold_rule") == "weights":
+            spec = {**spec, "threshold": 0.5}
         return core.summarize(training._baseline_scores(df, spec, rule, own))
     return {}
 
@@ -719,12 +728,12 @@ def try_metric(
     if not _fits(own, kind_of(spec["task"], spec["classes"]), spec["classes"]):
         raise PipelineError(f"Run {run['id']} predicts something else.")
     scores = core.own_scores(spec)
-    actual, predicted, _ = held_out(store, run)
+    actual, predicted, _, weight = held_out(store, run)
     out = {"run": run["id"], "label": run["label"], "rows": len(actual), "threshold": spec["threshold"]}
-    out["score"] = scores["it"](actual, predicted, spec["threshold"])
+    out["score"] = scores["it"](actual, predicted, spec["threshold"], weight)
     if out["score"] is None:
         raise PipelineError(missing_words("it", spec).replace("'it'", "This score"))
     if core.uses_threshold("it", spec) and own["kind"] == "costs":
-        at = core.best_threshold(actual, predicted, "it", spec, scores)
-        out["best"] = {"threshold": at, "score": scores["it"](actual, predicted, at)}
+        at = core.best_threshold(actual, predicted, "it", spec, scores, weight)
+        out["best"] = {"threshold": at, "score": scores["it"](actual, predicted, at, weight)}
     return out

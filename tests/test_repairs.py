@@ -19,7 +19,19 @@ from test_jobs import wait
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, data, jobs, kept, portable_network, stats, training
+from lowcodeml import (
+    PipelineError,
+    actions,
+    data,
+    jobs,
+    kept,
+    portable_network,
+    profile,
+    ranks,
+    report,
+    sql,
+    training,
+)
 from lowcodeml import portable as core
 from lowcodeml import registry as reg
 from lowcodeml.cli import main
@@ -95,19 +107,6 @@ def failed_gates(project, name="m"):
 # ---- 2. and 6. import
 
 
-def test_values_that_do_not_fit_the_table_before_are_named(tmp_path):
-    p = lc.create(tmp_path / "p")
-    p.add(file(tmp_path, "prices", {"id": range(60), "price": [1.5 + i for i in range(60)]}))
-    words = ["unknown", "n. a. x", *[str(i) for i in range(58)]]
-    new = file(tmp_path, "new", {"id": range(60), "price": words})
-    [note] = [n for n in p.add(new, "later", like="prices")["notes"] if "blank now" in n]
-    assert "'price': 2 values do not fit the type number, which 'prices' has" in note
-    assert '"unknown"' in note
-    assert p.frame("later")["price"].null_count() == 2
-    assert any("blank now" in n for n in p.add(new, "prices")["notes"])  # and when it replaces the table
-    assert not any("blank now" in n for n in p.add(new, "own")["notes"])
-
-
 def test_amounts_in_several_currencies_stay_text(tmp_path):
     p = lc.create(tmp_path / "p")
     mixed = [f"{s}{i}" for i, s in enumerate(["$", "€"] * 40)]
@@ -119,7 +118,8 @@ def test_amounts_in_several_currencies_stay_text(tmp_path):
     p.types("mixed", cost="amount")  # somebody who knows better can say so
     assert p.frame("mixed")["cost"].sum() == sum(range(80))
     some = p.add(file(tmp_path, "some", {"rate": [f"{i}%" if i % 2 else f"{i}" for i in range(80)]}))
-    assert any("50% of the values are written with %" in n for n in some["notes"])
+    assert any("50% of the values are written with %" in n and "Kept as text" in n for n in some["notes"])
+    assert some["types"]["rate"] in ("text", "category")
 
 
 # ---- 3. later rows
@@ -191,6 +191,27 @@ def test_repeated_rows_are_named_beside_a_test(tmp_path):
     assert "repeated rows" not in failed(p.compare_groups("one", "views", "place")["checks"])
 
 
+def test_forty_people_with_five_rows_each_are_named(tmp_path):
+    rng = np.random.default_rng(0)
+    p = lc.create(tmp_path / "p")
+    person, kind = np.repeat(np.arange(40), 5), rng.integers(0, 2, 200)
+    columns = {"person_id": person, "arm": np.where(person % 2, "a", "b"), "category_id": kind}
+    p.add(file(tmp_path, "days", {**columns, "score": person / 10 + rng.normal(size=200, scale=0.1)}))
+    said = failed(p.compare_groups("days", "score", "arm")["checks"])["repeated rows"]
+    assert "200 rows have only 40 different values of person_id" in said
+
+
+@pytest.mark.parametrize("name", ["kepid", "patient", "Player"])
+def test_many_rows_of_a_few_things_are_named(tmp_path, name):
+    """5,000 rows of 25 patients: far under one in a hundred, and still not independent."""
+    rng = np.random.default_rng(0)
+    p = lc.create(tmp_path / "p", task="regression")
+    columns = {name: rng.integers(0, 25, 5000), "x": rng.normal(size=5000), "y": rng.normal(size=5000)}
+    p.add(file(tmp_path, "t", columns))
+    p.roles("t", y="target")
+    assert any(f"'{name}' has 25 values in 5,000 rows" in w for w in p.split("t")["warnings"])
+
+
 @pytest.mark.parametrize("share", [0.2, 0.5, 0.8, 0.95])
 def test_repeated_ids_are_named_at_every_share(tmp_path, share):
     rows, rng = 1000, np.random.default_rng(0)
@@ -213,19 +234,26 @@ def test_names_in_small_letters():
         assert not data.names_rows(name), name
 
 
-def test_a_category_that_is_called_an_id_gets_the_right_reason(tmp_path):
+def test_a_category_that_is_called_an_id_is_an_input(tmp_path):
     rng = np.random.default_rng(0)
     p = lc.create(tmp_path / "p", task="regression")
-    columns = {"category_id": rng.integers(1, 17, 2000), "video_id": range(2000), "y": rng.normal(size=2000)}
-    p.add(file(tmp_path, "t", {**columns, "x": rng.normal(size=2000)}))
+    columns = {
+        "category_id": rng.integers(1, 17, 2000),
+        "customer_id": rng.integers(0, 150, 2000),
+        "video_id": range(2000),
+    }
+    p.add(file(tmp_path, "t", {**columns, "x": rng.normal(size=2000), "y": rng.normal(size=2000)}))
     p.roles("t", y="target")
-    p.split("t")
-    notes = {n.split("'")[1]: n for n in p.train("ridge")["notes"] if "was left out" in n}
-    assert "has only 16 values" in notes["category_id"] and "type category" in notes["category_id"]
-    assert "only names the rows" in notes["video_id"]
+    assert data.left_out(p.store, "t") == {"customer_id": "names rows", "video_id": "names rows"}
+    warnings = " ".join(p.split("t")["warnings"])
+    assert "customer_id" in warnings and "category_id" not in warnings
+    run = p.train("ridge")
+    assert run["spec"]["features"] == ["category_id", "x"]
+    assert any("'category_id' is called an id but has only 16 values" in n for n in run["notes"])
+    assert any("'video_id' was left out: it only names the rows" in n for n in run["notes"])
     p.types("t", category_id="category")
     p.split("t")
-    assert "category_id" in p.train("ridge")["spec"]["features"]
+    assert not any("category_id" in n for n in p.train("ridge")["notes"])
 
 
 # ---- 7. blanks that training never had
@@ -272,7 +300,7 @@ def test_range_and_p_value_of_the_rank_test_agree():
     rng = np.random.default_rng(0)
     for _ in range(300):
         a, b = rng.normal(size=rng.integers(4, 9)), rng.normal(1.2, 1, size=rng.integers(4, 9))
-        found = stats._by_rank({"a": a, "b": b}, shuffle=False)
+        found = ranks.pair(a, b, 0.05)
         if found["p"] is None:
             continue
         assert found["p"] == pytest.approx(scipy.stats.brunnermunzel(a, b).pvalue)
@@ -663,3 +691,97 @@ def test_an_outcome_that_is_never_the_answer_is_named(tmp_path, count):
     [said] = [n for n in notes if "never answers" in n]
     assert f"'{names[-1]}' (20 rows)" in said
     assert not any("never answers" in n for n in p.train("baseline")["notes"])
+
+
+# ---- 18. locked test rows, through other tables
+
+
+@pytest.fixture
+def locked(tmp_path):
+    """Two tables, a copy, the same file added again and a join, all made before the test rows were set aside."""
+    p = lc.create(tmp_path / "locked", task="regression")
+    rng = np.random.default_rng(0)
+    source = file(
+        tmp_path, "rows", {"number": range(1000), "x": rng.normal(size=1000), "y": rng.normal(size=1000)}
+    )
+    other = file(tmp_path, "others", {"key": range(300), "z": rng.normal(size=300)})
+    p.add(source)
+    p.add(source, "again")
+    p.add(other)
+    p.roles("rows", y="target")
+    p.save_copy("rows", "copy")
+    p.save_query("SELECT * FROM rows WHERE number >= 0", "joined")
+    p.split("rows")
+    split = p.store.manifest()["active_split"]["id"]
+    test = pl.read_parquet(p.store.path / "splits" / split / "test.parquet")["number"]
+    return p, set(test.to_list())
+
+
+def seen(project, table):
+    """The rows that Explore, the preview, SQL and the imported view show."""
+    shown = [
+        set(data.scoped_scan(project.store, table)[0].collect()["number"]),
+        set(project.query(f"SELECT number FROM {table}")["number"]),
+        {r["number"] for r in data.preview(project.store, table, limit=1000)["rows"]},
+        {r["number"] for r in data.preview(project.store, table, limit=1000, imported=True)["rows"]},
+    ]
+    assert len(set(map(frozenset, shown))) == 1
+    return shown[0]
+
+
+def test_test_rows_stay_locked_in_every_table_with_the_same_rows(locked):
+    p, test = locked
+    assert len(test) == 200
+    for table in ("rows", "again", "copy"):
+        assert seen(p, table) == set(range(1000)) - test
+    p.save_copy("rows", "later")
+    assert not seen(p, "later") & test
+    # Rows of a joined table cannot be told apart, so Explore says what is in them.
+    assert "locked in rows" in data.scoped_file(p.store, "joined")[2]["note"]
+    assert "shares a source file with 'rows'" in sql.query(p.store, "FROM joined")["notes"][0]
+    assert "locked" not in data.scoped_file(p.store, "others")[2]["note"]
+
+
+def test_splitting_another_table_does_not_open_the_first(locked):
+    p, test = locked
+    p.roles("others", z="target")
+    p.split("others", seed=1)
+    assert p.store.manifest()["active_split"]["table"] == "others"
+    assert not seen(p, "rows") & test and not seen(p, "again") & test
+    assert "200 locked test rows" in data.rows_apart(p.store, ["rows"])
+    space = [i["id"] for i in p.disk_space()["items"]]
+    assert not any(data.locks(p.store.manifest())["rows"] in i for i in space)
+    p.remove("rows") if hasattr(p, "remove") else actions.remove_table(p.store, "rows")
+    assert "rows" not in data.locks(p.store.manifest())
+
+
+def test_only_the_purpose_to_explore_opens_them_and_it_is_remembered(locked):
+    p, test = locked
+    run = p.train("ridge")
+    actions.set_task(p.store, "classification")
+    assert not seen(p, "rows") & test
+    actions.set_task(p.store, "analysis")
+    assert test < seen(p, "rows")
+    actions.set_task(p.store, "regression")
+    p.split("rows")
+    assert "open to everybody" in p.final_evaluation(run)["warning"]
+    assert "test rows released" in (p.store.path / "audit.jsonl").read_text()
+
+
+def test_a_result_kept_before_the_split_says_so(locked):
+    p, _ = locked
+    split = read_json(p.store.path / "splits" / p.store.manifest()["active_split"]["id"] / "split.json")
+    made = {"rows": {"print": data.fingerprint(p.store, "rows")}}
+    early = {"made": made, "created": "2020-01-01T00:00:00+00:00"}
+    assert "locked as test rows later" in report.changed(p.store, early)
+    assert report.changed(p.store, {**early, "created": split["created"]}) is None
+    assert report.changed(p.store, {**early, "run": "1"}) is None
+
+
+@pytest.mark.parametrize("rows", [399_999, 400_000])
+def test_a_large_table_is_measured_from_random_rows(tmp_path, rows):
+    """Two machines log in turn, and one of them is always bad."""
+    turn = np.arange(rows) % 2
+    df = pl.DataFrame({"__row": np.arange(rows), "machine": np.where(turn, "a", "b"), "bad": turn})
+    [link] = profile._relations(df.lazy(), df.schema, "bad", rows)
+    assert link["strength"] == pytest.approx(1.0)

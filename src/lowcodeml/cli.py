@@ -10,16 +10,19 @@ import argparse
 import contextlib
 import json
 import os
+import signal
 import sys
 import tempfile
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from . import Project, __version__, kept, notes, summary, training
 from .data import table_name
-from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
+from .portable import AUTO_PREP, CALIBRATE, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
-from .project import TASKS, Store, size_words
+from .project import TASKS, Store, held, size_words
 
 EXIT = {
     "usage": 2,
@@ -121,10 +124,29 @@ def build_parser() -> argparse.ArgumentParser:
         text = "keep a record of live use for `ithax-ml live`: in the project, or in FOLDER"
         p.add_argument("--watch", nargs="?", const=True, default=False, metavar="FOLDER", help=text)
 
+    def fit_options(p: argparse.ArgumentParser, when: str = "") -> None:
+        text = f"{when}when values of COLUMN do not fit the table before: "
+        for name, act in (
+            ("--accept-blanks", "make them blank"),
+            ("--own-type", "give it the type of the new rows"),
+        ):
+            more = " (may be given again; 'all' for every column)"
+            p.add_argument(name, action="append", default=[], metavar="COLUMN", help=text + act + more)
+
     def file_options(p: argparse.ArgumentParser) -> None:
         group = p.add_argument_group("how to read the file")
         group.add_argument("--sheet", help="Excel sheet (default: the first)")
-        group.add_argument("--header-row", type=int, default=1, help="row with the column names")
+        group.add_argument(
+            "--header-row", type=int, help="row with the column names; 0 when the file has none"
+        )
+        group.add_argument(
+            "--short-lines",
+            choices=["keep", "leave_out"],
+            help="lines of a CSV file with fewer values than names",
+        )
+        group.add_argument(
+            "--long-lines", choices=["leave_out"], help="lines of a CSV file with too many values"
+        )
         group.add_argument("--separator")
         group.add_argument("--encoding")
         group.add_argument("--sql", help="query to read from a SQLite or DuckDB file")
@@ -149,13 +171,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
     p.add_argument("files", nargs="+", metavar="file")
     p.add_argument("--name", help="name of the table, for one file (default: the name of the file)")
-    p.add_argument("--like", help="reuse types, roles and steps of this table")
+    p.add_argument("--like", help="reuse types, roles and steps of this table, and compare the file with it")
+    fit_options(p)
     file_options(p)
 
     p = command("query", "Run SQL over the tables of the project")
     p.add_argument("sql", help="a SELECT, or - to read it from standard input")
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     p.add_argument("--like", help="with --save: reuse types, roles and steps of this table")
+    fit_options(p, "with --save: ")
     p.add_argument("--limit", type=int, default=20, help="rows to show, up to 1000 (default: 20)")
 
     p = command("chart", "The numbers of a chart that fits the columns you name, or a saved chart")
@@ -242,6 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--where", type=_pair, metavar="column=value,value", help="preview the rows with these values"
     )
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
+    fit_options(p, "with --save: ")
 
     p = command("types", "Show or change column types")
     p.add_argument("table")
@@ -407,7 +432,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--metric", help="the score to choose by; `metric list` shows them all")
     p.add_argument("--log-target", action="store_true")
     p.add_argument(
-        "--threshold", type=_value, default=0.5, help="a number, or best: the best one for the chosen score"
+        "--threshold",
+        type=_value,
+        help="from which chance the answer is yes: a number, or best: the best one for the chosen score "
+        "(default: 0.5, or where the weights of the outcomes balance)",
+    )
+    p.add_argument(
+        "--handle",
+        metavar="SHARE",
+        help="how many rows you can look at, such as 20/1000: the answer is yes for about as many",
+    )
+    p.add_argument(
+        "--calibrate",
+        choices=CALIBRATE,
+        default="auto",
+        help="make chances real shares again; auto: when outcomes were weighted",
+    )
+    p.add_argument(
+        "--no-weight",
+        action="store_true",
+        help="learn as if every row counted the same; the scores still use the column with the role weight",
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--threads", type=int)
@@ -570,6 +614,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--combine", choices=COMBINE, default="mean")
     p.add_argument("--gaps", choices=["missing", "zero"], default="missing")
     p.add_argument("--where")
+    p = command("limit", "Show what a model would find if you can handle so many rows")
+    p.add_argument("run")
+    p.add_argument("--handle", metavar="SHARE", help="such as 10/1000 or 1%% (default: as trained, or 1%%)")
+    p.add_argument("--threshold", type=float, help="or the chance from which the answer is yes")
     p = command("importance", "Show what a run relies on, measured in several ways")
     p.add_argument("run")
     p = command("effect", "Show how the average prediction changes with one column")
@@ -699,7 +747,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("package", "Write a version as one .lcml file", actions)
     p.add_argument("model")
     p.add_argument("--out", required=True)
-    p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions, project=False)
+    p = command("dockerfile", "Print a Dockerfile that serves a bundle", actions)
+    p.add_argument("--model", help="the bundle or version, to install what this model needs")
 
     p = command("serve", "Answer prediction requests over HTTP for one model")
     p.add_argument(
@@ -717,8 +766,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _file_options(args: argparse.Namespace) -> dict:
     """Only what was set, so that defaults stay in one place."""
-    chosen = {k: getattr(args, k) for k in ("sheet", "header_row", "separator", "encoding", "sql")}
-    return {k: v for k, v in chosen.items() if v is not None and (k, v) != ("header_row", 1)}
+    names = ("sheet", "header_row", "separator", "encoding", "sql", "short_lines", "long_lines")
+    return {k: v for k in names if (v := getattr(args, k)) is not None}
+
+
+def _fits(args: argparse.Namespace) -> dict:
+    """What to do with values that do not fit the types of the table before."""
+    given = {"accept_blanks": args.accept_blanks, "own_types": args.own_type}
+    return {k: True if v == ["all"] else v for k, v in given.items() if v}
 
 
 def _model_path(project: str, reference: str) -> Path:
@@ -756,7 +811,7 @@ FROM python:3.13-slim
 ARG BUNDLE
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
 COPY *.whl /tmp/
-RUN pip install --no-cache-dir /tmp/*.whl && useradd --create-home app
+RUN pip install --no-cache-dir "$(ls /tmp/*.whl)" && useradd --create-home app
 COPY ${BUNDLE} /model.lcml
 USER app
 EXPOSE 8080
@@ -822,9 +877,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         text = sys.stdin.read() if args.sql == "-" else args.sql
         if args.save:
-            return sql.save_query(store, text, args.save, args.like), 0
-        if args.like:
-            raise PipelineError("--like only works together with --save.", "usage")
+            return sql.save_query(store, text, args.save, args.like, **_fits(args)), 0
+        if args.like or any(_fits(args).values()):
+            raise PipelineError("--like, --accept-blanks and --own-type only work with --save.", "usage")
         return sql.query(store, text, args.limit), 0
     if name == "chart":
         return _run_chart(store, args), 0
@@ -897,7 +952,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 raise PipelineError(
                     "A saved table has all rows. Leave out --rows, --random and --where.", "usage"
                 )
-            return combine.save(store, args.save, **recipe), 0
+            return combine.save(store, args.save, **_fits(args), **recipe), 0
         return combine.check(store, **recipe, sample=sample), 0
     if name == "types":
         if args.types:
@@ -955,6 +1010,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             metric=args.metric,
             log_target=args.log_target,
             threshold=args.threshold,
+            handle=args.handle,
+            calibrate=args.calibrate,
+            learn_weight=not args.no_weight,
             seed=args.seed,
             threads=args.threads,
             label=args.label,
@@ -1018,6 +1076,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return {k: run[k] for k in ("id", "label", "trained_as", "about")}, 0
     if name == "compare":
         return project.compare(*args.runs, metric=args.metric), 0
+    if name == "limit":
+        return project.limit(args.run, args.handle, args.threshold), 0
     if name == "evaluate":
         return project.final_evaluation(args.run, args.by), 0
     if name == "clustermap":
@@ -1242,7 +1302,11 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
 
     action = args.action
     if action == "dockerfile":
-        return DOCKERFILE, 0
+        if not args.model:
+            return DOCKERFILE, 0
+        extra = registry.extra_of(_model_path(args.project, args.model))
+        text = DOCKERFILE.replace('*.whl)"', f'*.whl)[{extra}]"') if extra else DOCKERFILE
+        return text, 0
     if action == "verify":
         bundle = registry.OpenBundle(_model_path(args.project, args.model), allow_code=args.allow_code)
         return registry.verify(bundle.folder, allow_code=args.allow_code), 0
@@ -1346,22 +1410,46 @@ def _run_stream(args: argparse.Namespace) -> dict:
         refuse_same_file(written, args.source)
     path = _model_path(args.project, args.model)
     options = {"allow_code": args.allow_code, "watch": args.watch, "follow": _follows(path, args.model)}
-    source = StdinSource() if args.source == "-" else FileSource(args.source, checkpoint)
-    try:
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    busy = f"Another stream writes to {args.out} at the moment. Stop it first, or choose another --out."
+    with held(Path(f"{args.out}.lock"), busy), _stop_signals() as stop:
+        source = StdinSource(stop) if args.source == "-" else FileSource(args.source, checkpoint)
         with contextlib.closing(Follower(path, **options)) as follower:
             sinks = JsonlSink(args.out), JsonlSink(refused)
-            settings = {"follow": not args.once, "from_rows": args.fill_from_batch}
+            settings = {"follow": not args.once, "from_rows": args.fill_from_batch, "stop": stop}
             totals = run_stream(follower.now.scorer, source, *sinks, follower=follower, **settings)
-        if totals["unfinished_bytes"]:
-            print("The last line has no line end, so it was not scored.", file=sys.stderr)
-        return totals
-    except KeyboardInterrupt:
-        return {"stopped": True}
+    if stop.is_set():
+        return {**totals, "stopped": True}
+    if totals["unfinished_bytes"]:
+        print("The last line has no line end, so it was not scored.", file=sys.stderr)
+    return totals
+
+
+@contextlib.contextmanager
+def _stop_signals() -> Iterator[threading.Event]:
+    """An event that is set by Ctrl+C and by the signal with which systemd, Docker and others stop a program. So the
+    batch at hand is finished and the record of use is written. A second signal stops at once."""
+    stop, before = threading.Event(), {}
+    kinds = [s for n in ("SIGINT", "SIGTERM", "SIGBREAK") if (s := getattr(signal, n, None)) is not None]
+
+    def asked(number: int, _frame: Any) -> None:
+        stop.set()
+        signal.signal(number, before[number])
+
+    if threading.current_thread() is threading.main_thread():
+        for kind in kinds:
+            before[kind] = signal.getsignal(kind)
+            signal.signal(kind, asked)
+    try:
+        yield stop
+    finally:
+        for kind, handler in before.items():
+            signal.signal(kind, handler)
 
 
 def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     """One table per file. A file that cannot be read stops the rest, and the message says how far it came."""
-    options = {"like": args.like, **_file_options(args)}
+    options = {"like": args.like, **_fits(args), **_file_options(args)}
     if len(args.files) == 1:
         return project.add(args.files[0], args.name, **options)
     if args.name:
@@ -1455,12 +1543,21 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "imported" in result and "types" in result:
+        return show_line(result)
     if "made_from" in result and "suggested" in result:
         return show_chart(result)
     if "charts" in result and "filters" in result:
         return show_dashboard(result)
     if "own" in result and "metrics" in result:
         return show_metrics(result)
+    if "called" in result and "asked" in result:
+        said = [f"Yes from a chance of {result['threshold']:.2%}. {result['words']}"]
+        return "\n".join([*said, *(f"note: {n}" for n in result["notes"])])
+    if "range" in result and "validation" in result:
+        scores = ", ".join(f"{k} {v:.4g}" for k, v in result["scores"].items())
+        said = [result["range"]["words"], f"{result['rows']:,} test rows: {scores}"]
+        return "\n".join([*said, *([f"warning: {result['warning']}"] if "warning" in result else [])])
     if "about" in result and "summary" not in result:
         return show_note(result)
     if "saved" in result and "cautions" in result:
@@ -1858,6 +1955,8 @@ def show_live(result: dict) -> str:
         lines.append(
             f"No verdict on accuracy yet: no {result['every']} has {limits['known']} known outcomes."
         )
+    if handled := result.get("handled"):
+        lines.append(handled["words"])
     lines.append(
         f"{result['every']:10} {'rows':>10} {'shift':>8}" + (f" {'known':>8} {metric:>10}" if metric else "")
     )
@@ -1923,6 +2022,8 @@ def show_line(item: Any) -> str:
         return "  ".join([line, *marks])
     if "imported" in item and "types" in item:
         head = f"{item['table']}: {item['rows']:,} rows, {len(item['columns'])} columns"
+        if item.get("replaced") is not None:
+            head += f" (replaces the {item['replaced']:,} rows that were there)"
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
     if "why" in item and "kind" in item:
         return f"{item['title']} ({item['kind']}): {item['why']}"
@@ -1967,9 +2068,13 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps({"error": str(error), "code": error.code, "details": error.details}, default=str)
             )
         else:
-            print(f"error: {error}", file=sys.stderr)
+            words = str(error)
+            if error.code == "misfits":  # the names of Python's settings, as this command calls them
+                words = words.replace("own_types", "--own-type").replace("accept_blanks", "--accept-blanks")
+            print(f"error: {words}", file=sys.stderr)
             for detail in error.details[:10]:
-                print("  " + ", ".join(f"{k} {v}" for k, v in detail.items()), file=sys.stderr)
+                said = {k: " | ".join(v) if k == "cells" else v for k, v in detail.items()}
+                print("  " + ", ".join(f"{k} {v}" for k, v in said.items()), file=sys.stderr)
         return code
     except MemoryError:
         print("error: not enough memory", file=sys.stderr)

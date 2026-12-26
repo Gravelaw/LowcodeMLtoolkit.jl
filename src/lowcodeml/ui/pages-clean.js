@@ -272,8 +272,8 @@ export const FIXES = {
     const name = newName(context, start.step?.name ?? ""), formula = h("textarea", { rows: 3, required: true, class: "mono" }, start.step?.formula ?? "");
     return [() => ({ op: "derive", name: name.read(), formula: formulaOf(formula) }), field("New column", name.box), field("Formula", formula), formulaHelp(context.app)];
   } },
-  where: { group: "Rows", title: "Keep rows by a formula", make(context) {
-    const formula = h("textarea", { rows: 3, required: true, class: "mono" });
+  where: { group: "Rows", title: "Keep rows by a formula", make(context, start) {
+    const formula = h("textarea", { rows: 3, required: true, class: "mono" }, start.step?.formula ?? "");
     return [() => ({ op: "filter", formula: formulaOf(formula) }), field("Keep rows where", formula, "Only removes rows to learn from. New rows to predict always get an answer."), formulaHelp(context.app)];
   } },
   python: { group: "New column", title: "Run my Python function", make() {
@@ -346,6 +346,7 @@ export function foundParts(app, name) {
   const kinds = new Map(), parts = [];
   for (const item of looked.get(lookedAt(app, name))?.found ?? []) {
     if (item.kind === "repeated rows") parts.push(plural(item.rows, "repeated row"));
+    if (item.kind === "total row") parts.push("a total in the last row");
     const words = CARD_WORDS[item.kind];
     if (words) kinds.set(words, [...new Set([...(kinds.get(words) ?? []), ...item.columns])]);
   }
@@ -382,7 +383,7 @@ export function effect(app, name, step, seen) {
   const removed = seen.rows_before - seen.rows_after, rowsOnly = seen.examples_are === "rows that go";
   const many = seen.changed.filter((c) => c.rows > 0), fresh = !seen.before;
   const lead = rowsOnly
-    ? (removed ? `${plural(removed, "row")} of ${num(seen.rows_before)} go, ${num(seen.rows_after)} stay.` : "No row would go. This fix changes nothing.")
+    ? (removed ? `${plural(removed, "row")} of ${num(seen.rows_before)} ${removed === 1 ? "goes" : "go"}, ${num(seen.rows_after)} stay.` : "No row would go. This fix changes nothing.")
     : !many.length ? (fresh ? "The new column would be blank in every row." : "No value would change. This fix changes nothing.")
       : fresh ? `The new column has a value in ${num(many[0].rows)} of ${plural(seen.rows_before, "row")}.` : `${many.length > 3 ? `${plural(many.reduce((n, c) => n + c.rows, 0), "value")} in ${brief(many.map((c) => c.column))}` : many.map((c) => `${plural(c.rows, "value")} in ${c.column}`).join(", ")} would change. No row is lost.${seen.still_blank ? ` ${plural(seen.still_blank, "blank")} would stay, ${seen.disagree ? `${seen.disagree === seen.still_blank ? "" : `${num(seen.disagree)} of them `}because the same ${step.within.join(" and ")} holds different values` : "because there is no known value to take"}.` : ""}`;
   const picture = (title, f) => {
