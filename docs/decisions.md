@@ -260,6 +260,10 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 246 | A head has three buttons at most, and the others go under More | The head of a run had five buttons of the same weight, two of them seldom used | Smaller buttons; icons without words | Owner's request, 2026-12-26 |
 | 247 | The strip with the rows is one line high | It took 55 pixels more on every page, and its words already said what the bar shows | Showing it on some pages only | Owner's request, 2026-12-26 |
 | 248 | The design system stays open for changes on its page in Claude. A change there counts once it is in `tokens.css` | The owner can try a colour there and see it on every part | Locking the page | Owner's request, 2026-12-26 |
+| 300 | Python writes the report, and the browser downloads it | One file from every door. Two writers would have drifted apart | Keeping the browser's writer and a second one in Python | RS-43 of the specs, 2026-12-26 |
+| 301 | Only the browser draws. A result from elsewhere shows its numbers until somebody opens the Report page, which draws it once and keeps the picture | One place decides how a chart looks | A second chart library in Python | RS-43 of the specs, 2026-12-26 |
+| 302 | Moving a result, a comment, the title and the summary each say what they saw before. If that is not what is stored, the edit is refused and the typed words stay in the box | Two windows, or a person and an assistant, work on one report | The last one wins | RS-43 of the specs, 2026-12-26 |
+| 303 | The names and explanations of the scores moved from the browser to `scores.py` | The report, the command line and the browser have to call a score the same | A copy in each | RS-10 of the specs, 2026-12-26 |
 
 ## Dropped from the old project
 

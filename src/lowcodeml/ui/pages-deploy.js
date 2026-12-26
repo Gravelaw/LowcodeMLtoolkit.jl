@@ -104,7 +104,7 @@ function driftForm(app, model, rows, result, ahead) {
     const tone = { warning: "warn", alert: "bad" };
     const columns = [{ key: "column", label: "Column" }, { key: "status", label: "Result", render: (c) => h("span", { class: tone[c.status] }, c.status) }, { key: "psi", label: "Shift", num: true, sort: true, render: (c) => (c.psi == null ? "–" : c.psi.toFixed(3)) }, { key: "missing_before", label: "Missing then", num: true, render: (c) => pct(c.missing_before) }, { key: "missing_now", label: "Missing now", num: true, sort: true, render: (c) => pct(c.missing_now) }, { key: "news", label: "New values", wrap: true, render: (c) => c.news }];
     const lines = all.map((c) => ({ ...c, news: c.new_values?.join(", ") ?? c.note ?? "" })), scope = `${plural(r.rows, "row")} compared with ${num(r.training_rows)} training rows`;
-    result.replaceChildren(section(title, button("Add to report", () => app.keep({ title, table: rows.value, text: said, scope, columns, rows: lines })), h("p", { class: "lead" }, said),
+    result.replaceChildren(section(title, button("Add to report", () => app.keep({ from: r, title, table: rows.value, text: said, scope, columns, rows: lines })), h("p", { class: "lead" }, said),
       h("p", null, `${scope}. Drift is not accuracy: when outcomes are known, score them too.`), table(columns, lines),
       h("p", null, h("small", null, `Shift is the population stability index: a warning from ${r.limits.warning}, an alert from ${r.limits.alert}.`))));
     return undefined;

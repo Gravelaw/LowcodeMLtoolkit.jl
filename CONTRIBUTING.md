@@ -60,7 +60,9 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `survival.py` | time until something happens without a model: curves, tests, hazard ratios. The models are in `portable.py` |
-| `report.py` | what a kept result was made from, and whether its table has changed since |
+| `report.py` | the results kept for the report, from every door: their order, comments and requests, what they were made from, and whether that has changed |
+| `report_page.py` | the report as one HTML file |
+| `words.py` | numbers and lists as text, by the same rules as `num` and `pct` in the browser |
 | `training.py` | splits, training, comparison, final evaluation |
 | `scores.py` | which scores exist, the user's own scores, and whether `metrics.py` may run |
 | `own_code.py` | which Python files of a project (`steps.py`, `metrics.py`) this user has allowed to run |

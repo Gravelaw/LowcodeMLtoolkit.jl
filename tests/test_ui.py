@@ -2801,6 +2801,45 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     assert not page.evaluate("performance.getEntriesByType('resource').filter((r) => /^http/.test(r.name))")
 
 
+def test_the_report_draws_what_came_from_elsewhere_and_moves_results(page, workbench, tmp_path):
+    (tmp_path / "t.csv").write_text("arm,score\n" + "\n".join(f"{'abc'[i % 3]},{i}" for i in range(60)))
+    p = lc.create(tmp_path / "projects" / "doors")
+    p.add(tmp_path / "t.csv")
+    p.add_to_report("Rows per arm", "summarize", table="t", by=["arm"])
+    p.add_to_report("First rows", "query", sql="SELECT score FROM t LIMIT 3")
+    page.goto(workbench)
+    with page.expect_response(lambda r: r.url.endswith("/image")):
+        page.goto(f"{page.url.split('#')[0]}#/doors/report")
+    expect(page.locator("svg.kept")).to_have_count(1)
+    assert "<svg" in p.store.path.joinpath("findings.json").read_text("utf-8")
+    names = page.locator("main section h2")
+    page.get_by_role("button", name="Move Rows per arm down").click()
+    expect(names).to_have_text(["First rows", "Rows per arm"])
+    assert [r["title"] for r in p.report()["results"]] == ["First rows", "Rows per arm"]
+    expect(page.locator("#spoken")).to_contain_text("It is number 2 of 2")
+
+    # Another window saved other words. What is typed here stays, and is saved by leaving the box once more.
+    comment = page.get_by_label("Your comment").first
+    from lowcodeml import report
+
+    first = report.findings(p.store)[0]["id"]
+    report.comment_on(p.store, first, "Theirs")
+    comment.fill("Mine")
+    page.get_by_label("Title").focus()
+    expect(page.locator("#toasts")).to_contain_text("It now says: “Theirs”")
+    expect(comment).to_have_value("Mine")
+    assert report.findings(p.store)[0]["comment"] == "Theirs"
+    comment.focus()
+    page.get_by_label("Title").focus()
+    expect(page.locator("#toasts")).to_contain_text("Saved.")
+    assert report.findings(p.store)[0]["comment"] == "Mine"
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Save as HTML").click()
+    saved.value.save_as(tmp_path / "browser.html")
+    p.report(tmp_path / "python.html")
+    assert (tmp_path / "browser.html").read_bytes() == (tmp_path / "python.html").read_bytes()
+
+
 def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, workbench, tmp_path):
     scores = pl.Series([20.0 + i % 9 for i in range(200)] + [999.0] * 8)
     frame = pl.DataFrame({"yr": [2022 + i % 3 for i in range(208)], "score": scores})

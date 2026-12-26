@@ -171,7 +171,7 @@ function summaryForm(app, name, columns) {
       if (r.groups > 30) said.push(`The chart shows the 30 ${r.ordered_by_time ? "first" : "highest"} of ${num(r.groups)} groups.`);
     }
     if (!plain) said.unshift(`Over all these rows: ${num(r.overall)}.`);
-    return [section(title, null, doubt(app, name, r), chart({ title, svg, legend, data, note: [`${sentence(r.scope.note)}.`, ...said].join(" "), keep: (extra) => app.keep({ title, table: name, text: "", scope: r.scope.note, notes: [r.doubt].filter(Boolean), ...extra }) }))];
+    return [section(title, null, doubt(app, name, r), chart({ title, svg, legend, data, note: [`${sentence(r.scope.note)}.`, ...said].join(" "), keep: (extra) => app.keep({ from: r, title, table: name, text: "", scope: r.scope.note, notes: [r.doubt].filter(Boolean), ...extra }) }))];
   };
   return [draw, field("The", how), which, field("For each", by), field("And each", then), fold("Options", whereBox)];
 }
@@ -195,7 +195,7 @@ function scatterForm(app, name, columns) {
     const scope = `${sentence(r.scope.note)}. ${r.note}.`;
     return [section(title, h("a", { href: app.address("explore", { table: name, q: "relate", a: r.x, b: r.y }) }, "Test whether they go together"), doubt(app, name, r),
       chart({ title, legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
-        note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}`, keep: (extra) => app.keep({ title, table: name, text: "Each point is one row.", scope: r.scope.note, notes: [r.doubt].filter(Boolean), image: extra.image, note: extra.note }) }))];
+        note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}`, keep: (extra) => app.keep({ from: r, title, table: name, text: "Each point is one row.", scope: r.scope.note, notes: [r.doubt].filter(Boolean), image: extra.image, note: extra.note }) }))];
   };
   return [draw, field("Across", x), field("Up", y), field("Colour by", tint), fold("Options", whereBox)];
 }
@@ -233,7 +233,7 @@ function togetherForm(app, name, columns) {
     const lead = best && `Strongest${r.of_columns > r.looked_at ? ` among the first ${r.looked_at} of ${r.of_columns} columns` : ""}: ${best.first} and ${best.second} (${num(best.value, 2)}).`;
     return [section(title, best && h("a", { href: app.address("explore", { table: name, q: "relate", a: best.first, b: best.second }) }, "Test the strongest pair"), lead && h("p", { class: "lead" }, lead), doubt(app, name, r),
       chart({ title, svg, data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: strength ? "strength" : "correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs },
-        note: mapNote(r, `${text} Columns that are alike sit side by side. This is not a test.`), keep: (extra) => app.keep({ title, table: name, text: [lead, text].filter(Boolean).join(" "), scope: r.scope.note, notes: [r.doubt, ...r.notes].filter(Boolean), ...extra }) }))];
+        note: mapNote(r, `${text} Columns that are alike sit side by side. This is not a test.`), keep: (extra) => app.keep({ from: r, title, table: name, text: [lead, text].filter(Boolean).join(" "), scope: r.scope.note, notes: [r.doubt, ...r.notes].filter(Boolean), ...extra }) }))];
   };
   return [draw, field("Look for", method), fold("Options", holder, whereBox)];
 }
@@ -249,7 +249,7 @@ function groupMapForm(app, name, columns) {
     const svg = heatmap(title, r, { limit: largest, scaleLabel: "standard deviations from the average", tip: (i, j) => `${r.by} = ${r.rows[i]} (${plural(r.sizes[i], "row")})\naverage ${r.columns[j]}: ${num(r.averages[i][j])}\n${r.values[i][j] == null ? "no values" : `${num(r.values[i][j], 2)} standard deviations from the average`}` });
     const data = { columns: [{ key: "group", label: r.by }, { key: "size", label: "rows", num: true, sort: true }, ...r.columns.map((c, j) => ({ key: `c${j}`, label: `average ${c}`, num: true, sort: true }))], rows: r.rows.map((group, i) => ({ group, size: r.sizes[i], ...Object.fromEntries(r.columns.map((_, j) => [`c${j}`, r.averages[i][j]])) })) };
     const text = "Blue: the group's average is above that of all rows. Orange: below. Small groups differ more by chance.";
-    return [section(title, null, doubt(app, name, r), chart({ title, svg, data, note: mapNote(r, `${text} What is alike sits side by side.`), keep: (extra) => app.keep({ title, table: name, text, scope: r.scope.note, notes: [r.doubt, ...r.notes].filter(Boolean), ...extra }) }))];
+    return [section(title, null, doubt(app, name, r), chart({ title, svg, data, note: mapNote(r, `${text} What is alike sits side by side.`), keep: (extra) => app.keep({ from: r, title, table: name, text, scope: r.scope.note, notes: [r.doubt, ...r.notes].filter(Boolean), ...extra }) }))];
   };
   return [draw, field("Groups in", by), fold("Options", box, whereBox)];
 }
@@ -365,7 +365,7 @@ function changeForm({ app, name, columns, holder, log }) {
     aged(holder);
     holder.replaceChildren(
       section("Answer", null, h("p", { class: "lead" }, r.sentence), facts(periods), list(r.warnings)),
-      section(title, null, chart({ title, svg: bars(title, top), data, note: "Within one column, the parts add up to the whole change.", keep: (extra) => app.keep({ title, table: name, text, scope: r.scope.note, notes: r.warnings, ...extra }) })));
+      section(title, null, chart({ title, svg: bars(title, top), data, note: "Within one column, the parts add up to the whole change.", keep: (extra) => app.keep({ from: r, title, table: name, text, scope: r.scope.note, notes: r.warnings, ...extra }) })));
     tell(r.sentence);
     log();
   }, field("Explain", how), field("Of", value), months, own, segments);
@@ -408,7 +408,7 @@ function answer({ app, name, holder, log }, r, figures, data = figures[0]?.data,
   const p = r.p != null && `p ${r.p < 0.0001 ? "" : "= "}${pText(r.p)}`;
   const method = `${r.method}. ${r.estimate != null ? `Estimate ${num(r.estimate)}${r.interval ? ` (95% range ${range(r.interval)})` : ""}. ` : ""}${r.statistic != null ? `Statistic ${num(r.statistic)}${r.df != null ? `, df ${[r.df].flat().map((d) => num(d)).join(", ")}` : ""}${p ? `, ${p}` : ""}. ` : ""}${num(r.n.used)} rows used${r.n.pairs ? ` in ${num(r.n.pairs)} pairs` : ""}, ${num(r.n.excluded)} left out for missing values${r.n.not_chosen ? `, ${num(r.n.not_chosen)} in groups you did not choose` : ""}.`;
   const size = r.effect?.value != null && `${r.effect.name} ${num(r.effect.value, 3)}${r.effect.interval ? ` (95% range ${range(r.effect.interval)})` : ""}. `, notes = failed.map((c) => c.detail);
-  const drawing = (f) => picture(f.svg, null, { wide: 640, tips: true }), shared = { table: name, scope: r.scope.note, method: `${method} ${size || ""}`.trim(), notes, code: r.code };
+  const drawing = (f) => picture(f.svg, null, { wide: 640, tips: true }), shared = { from: r, table: name, scope: r.scope.note, method: `${method} ${size || ""}`.trim(), notes, code: r.code };
   // The whole answer goes along. A cloud of points is only a picture there: its numbers are as many as the rows.
   const parts = [...(r.more ?? []), ...figures.slice(1).map((f) => ({ title: f.title, note: f.note, image: drawing(f), ...(f.data.rows.length <= 200 ? f.data : {}) }))];
   const keep = () => app.keep({ ...shared, title: r.question, text: [r.sentence, r.verdict].filter(Boolean).join(" "), ...(figures[0] ? { image: drawing(figures[0]), note: figures[0].note } : {}), ...(data ?? {}), ...(parts.length ? { more: parts } : {}) });

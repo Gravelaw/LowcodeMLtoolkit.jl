@@ -40,9 +40,21 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, check, combine, data, registry, scores, space, training, tuning
+from . import (
+    __version__,
+    check,
+    combine,
+    data,
+    registry,
+    report,
+    report_page,
+    scores,
+    space,
+    training,
+    tuning,
+)
 from .actions import run_action, set_task
-from .api import Workspace, _import_source, _table, keep_finding
+from .api import Workspace, _import_source, _table
 from .jobs import FINISHED, JobRunner, get_job
 from .portable import (
     AUTO_PREP,
@@ -887,28 +899,6 @@ def _projects_and_data(app: Server) -> None:
         return await app.job(ctx, project, "free_space", items=items, accept_losses=True)
 
 
-# What a report can repeat, and the action behind it.
-REPORTED = {
-    "query": "query",
-    "summarize": "summarize",
-    "explain_change": "explain_change",
-    "compare_groups": "compare_groups",
-    "relate_columns": "relate_columns",
-    "regression": "regression",
-    "survival_curves": "survival_curves",
-    "survival_factors": "survival_factors",
-}
-
-
-def _relate(app: Server, project: str, table: str, first: str, second: str, **options: Any) -> dict:
-    types = data.table_types(app.store(project), table)
-    numbers = all(types.get(c) in ("integer", "number", "amount", "amount_comma") for c in (first, second))
-    if not numbers:
-        options.pop("method", None)
-    action = "relate_numbers" if numbers else "relate_categories"
-    return app.act(project, action, table=table, first=first, second=second, **options)
-
-
 def _questions(app: Server) -> None:
     @app.tool("Summarize a table", reads=True)
     def summarize(
@@ -999,7 +989,8 @@ def _questions(app: Server) -> None:
     ) -> dict:
         """Do two columns go together? A correlation for two numbers, a chi-squared test for labels. It is
         logged. For a number and a label use compare_groups."""
-        return _relate(app, project, table, first, second, method=method, where=where, family=family)
+        options = {"method": method, "where": where, "family": family}
+        return report.relate(app.store(project), table, first, second, **options)
 
     @app.tool("Fit a regression")
     def regression(
@@ -1167,7 +1158,7 @@ def _questions(app: Server) -> None:
     def add_to_report(
         project: Project,
         title: str,
-        tool: Literal[tuple(REPORTED)],
+        tool: Literal[tuple(report.REPORTED)],
         arguments: Annotated[
             dict[str, Any], Field(description="The arguments of that tool, without the project")
         ],
@@ -1177,47 +1168,32 @@ def _questions(app: Server) -> None:
         you name, so you cannot type them in. The user opens the report in the workbench."""
         if "project" in arguments:
             raise PipelineError("Leave the project out of the arguments.")
-        found = _finding(app, project, tool, arguments)
+        store = app.store(project)
+        found = report.finding_of(store, tool, arguments)
         said = f"{one_line(comment, 1000)} (Comment by an assistant.)" if comment.strip() else ""
         new = {**found, "title": one_line(title, 200), "comment": said}
-        return {"count": keep_finding(app.store(project), f"mcp-{time.time_ns():x}", new)["count"]}
+        return report.keep_finding(store, None, new)
 
-
-def _finding(app: Server, project: str, tool: str, arguments: dict) -> dict:
-    """A result in the form the report page shows."""
-    if tool == "relate_columns":
-        try:
-            result = _relate(app, project, **arguments)
-        except TypeError as error:
-            raise PipelineError(f"{tool}: {error}.") from error
-    else:
+    @app.tool("Save the report as a file")
+    def save_report(
+        project: Project,
+        out: Annotated[
+            str, Field(description="Name of the .html file in the exports folder")
+        ] = "report.html",
+        title: Annotated[str | None, Field(description="Left out, the present title stays")] = None,
+        summary: Annotated[str | None, Field(description="For people who read nothing else")] = None,
+        replace: Replace = False,
+    ) -> dict:
+        """Write the report as one HTML file that opens offline. It is the same file as from the workbench. Only
+        change the title or the summary when the user asks for it."""
         store = app.store(project)
-        result = run_action(store, REPORTED[tool], {k: v for k, v in arguments.items() if v is not None})
-    scope = result.get("scope")
-    out: dict = {
-        "table": arguments.get("table"),
-        "text": " ".join(filter(None, [result.get("sentence"), result.get("verdict")])),
-        "scope": scope["note"] if isinstance(scope, dict) else result.get("note"),
-        "method": result.get("method"),
-        "notes": [c["detail"] for c in result.get("checks", []) if not c["ok"]]
-        + result.get("warnings", [])
-        + result.get("notes", [])
-        + ([result["doubt"]] if result.get("doubt") else []),
-        "code": arguments.get("sql") or result.get("code"),
-        "query": "sql" in arguments or None,
-        "rows_total": result.get("groups") if tool == "summarize" else None,
-    }
-    if tool in ("query", "summarize"):
-        rows = result["rows"][:200]
-        number = {
-            n: all(isinstance(r[n], int | float | None) for r in rows) and any(r[n] is not None for r in rows)
-            for n in result["columns"]
-        }
-        out |= {
-            "columns": [{"key": n, "label": n, "num": number[n]} for n in result["columns"]],
-            "rows": rows,
-        }
-    return {k: v for k, v in out.items() if v not in (None, [])}
+        file = store.path / "exports" / Path(out).name
+        if file.exists() and not replace:
+            raise PipelineError(f"{file.name} already exists in the exports folder.", "exists")
+        file.parent.mkdir(exist_ok=True)
+        if title is not None or summary is not None:
+            report.save_words(store, title, summary)
+        return {"file": str(report_page.save_page(store, file)), "results": len(report.findings(store))}
 
 
 def _model(entry: dict, task: str) -> dict:

@@ -1,6 +1,7 @@
 """A project is a folder. This module owns its layout, its manifest and its audit log.
 
-project.toml      what the user decided: types, roles, table steps, active split. The only mutable file.
+project.toml      what the user decided: types, roles, table steps, active split. It changes by editing, and so do
+                  findings.json, report.json and notes/. All else is written once.
 steps.py          optional: the user's own table steps
 metrics.py        optional: the user's own scores in Python; runs only after the user allowed it
 scores/<run>.json scores that were added to a run after its training

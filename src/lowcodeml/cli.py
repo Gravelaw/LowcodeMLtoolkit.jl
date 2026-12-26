@@ -84,6 +84,13 @@ def _pair(text: str) -> tuple[str, str]:
     return key, value
 
 
+def _numbers(text: str) -> list[int]:
+    try:
+        return [int(n) for n in text.replace(",", " ").split()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"write numbers such as 2,1,3, not '{text}'") from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ithax-ml", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -506,6 +513,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--actual", help="column with the real outcome (default: the target)")
     p.add_argument("--collect", metavar="FOLDER", help="first bring in a record kept on another computer")
     file_options(p)
+    p = command("report", "Show what is in the report, or write it as one HTML file")
+    p.add_argument("--out", metavar="FILE", help="write the report to this .html file, as in the workbench")
+    p.add_argument("--title", help="change the title")
+    p.add_argument("--summary", help="change the summary at the top")
+    p.add_argument(
+        "--order", metavar="2,1,3", type=_numbers, help="change the order: the numbers as they are now"
+    )
+
     p = command("lineage", "Trace a prediction file back to its training data")
     p.add_argument("file")
 
@@ -849,6 +864,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         result = project.live_use(args.model, every=args.every, **_drift_limits(args))
         found = [result[k]["status"] for k in ("drift", "accuracy") if result[k]]
         return result, 5 if "alert" in found else 0
+    if name == "report":
+        options = {k: getattr(args, k) for k in ("title", "summary", "order")}
+        return project.report(args.out, **options), 0
     return registry.lineage(store, args.file), 0
 
 
@@ -1138,6 +1156,8 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "own" in result and "metrics" in result:
         return show_metrics(result)
+    if "results" in result and "title" in result:
+        return show_report(result)
     if "recipe" in result and "sentence" in result:
         return show_combined(result)
     if "periods" in result and "missed" in result:
@@ -1406,6 +1426,16 @@ def show_combined(result: dict) -> str:
         }
         lines += ["", result["preview"]["about"], show_rows(shown)]
     return "\n".join(lines)
+
+
+def show_report(result: dict) -> str:
+    if result["file"]:
+        return f"Wrote {len(result['results'])} result(s) to {result['file']}."
+    lines = [result["title"], *filter(None, [result["summary"]])]
+    for one in result["results"]:
+        lines.append(f"{one['number']:3}  {one['title']}")
+        lines += [f"     {one['changed']}"] if one["changed"] else []
+    return "\n".join(lines if result["results"] else [*lines, "Nothing is kept yet."])
 
 
 def show_rows(result: dict) -> str:

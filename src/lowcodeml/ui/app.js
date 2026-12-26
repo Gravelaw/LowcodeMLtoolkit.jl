@@ -12,6 +12,7 @@ import { reportPage, unsavedWords } from "./pages-report.js";
 import { queryDone, unsavedQuery } from "./pages-sql.js";
 import { unsavedCombination } from "./pages-combine.js";
 import { unsavedNetwork } from "./pages-network.js";
+import { learnNames } from "./scores.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
 const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months", survival: "Predict how long until something happens" };
@@ -51,9 +52,15 @@ app.runAddress = (run) => (run.task === "clustering" || run.task === "anomaly" ?
 app.home = () => `projects/${url(app.id)}`;
 // How often a table was given other values, and how many of those `app.view` knows of.
 let changes = 0, known = 0, saving = 0;
+/** What was asked for each result, so that one in the report can be asked again. */
+const requests = new WeakMap();
+const asks = (result, action, params) => {
+  if (result && typeof result === "object") requests.set(result, { action, params });
+  return result;
+};
 app.act = async (action, params) => {
   const other = ["steps", "types"].includes(action);
-  if (!other) return post(`${app.home()}/actions/${action}`, params);
+  if (!other) return asks(await post(`${app.home()}/actions/${action}`, params), action, params);
   saving++;
   try {
     const result = await post(`${app.home()}/actions/${action}`, params);
@@ -76,6 +83,7 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
   if (QUIET.has(kind) && (saving || known !== changes)) return undefined;
   try {
     const { result } = await start(app.id, kind, params, title, say);
+    asks(result, kind, params);
     if (QUIET.has(kind) && (saving || before !== changes)) return undefined;
     if (always || mine === turn) return result;
     toast(result ? words?.(result) ?? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
@@ -112,11 +120,12 @@ async function askToRun(project, file, sha256) {
     box.addEventListener("close", () => done(yes));
   });
 }
-/** Keep a result for the report. `note` is what stands under a chart; what the finding says already is left out. */
-app.keep = async ({ note, total, ...finding }) => {
+/** Keep a result for the report. `from` is the answer of the app it was made of. `note` is what stands under a chart; what the finding says already is left out. */
+app.keep = async ({ note, total, from, ...finding }) => {
+  const request = requests.get(from);
   const id = app.id, said = [finding.text, finding.scope, ...(finding.notes ?? [])].join(" ").toLowerCase();
   const more = (note ?? "").split(/(?<=[.!?]) +(?=[A-Z])/).filter((one) => one && !said.includes(one.toLowerCase().replace(/[.]$/, ""))).join(" ");
-  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }) });
+  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }), ...(request && { request }) });
   if (app.id === id) {
     app.view.findings = count;
     bar();
@@ -172,6 +181,7 @@ async function show(moveFocus = true) {
     if (mine !== turn) return;
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
     const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
+    learnNames(info.score_names);
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     known = now;
     bar();

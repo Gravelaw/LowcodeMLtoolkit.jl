@@ -500,6 +500,45 @@ class Project:
 
         return export_run(self.store, _run_id(run), out, **options)
 
+    # ---- the report
+
+    def add_to_report(self, title: str, tool: str, comment: str = "", **arguments: Any) -> dict:
+        """Work a result out and keep it for the report. `tool` is one of `lowcodeml.report.REPORTED`, for example:
+        add_to_report("Who leaves", "compare_groups", table="people", value="income", group="left")."""
+        from .report import finding_of, keep_finding
+
+        found = finding_of(self.store, tool, arguments)
+        return keep_finding(self.store, None, {**found, "title": title, "comment": comment})
+
+    def report(
+        self,
+        out: str | Path | None = None,
+        *,
+        title: str | None = None,
+        summary: str | None = None,
+        order: list[int] | None = None,
+    ) -> dict:
+        """What is in the report. With `out`, write it as one HTML file, the same as from the workbench.
+
+        `title` and `summary` are saved with the project. `order` lists the numbers of the results as they are now,
+        in the order they should get, such as [2, 1, 3].
+        """
+        from . import report as kept
+        from .report_page import save_page, usual_title
+
+        if title is not None or summary is not None:
+            kept.save_words(self.store, title, summary)
+        if order is not None:
+            kept.renumber(self.store, order)
+        file = save_page(self.store, out) if out is not None else None
+        words = kept.words(self.store)
+        results = [
+            {"number": i, "title": f.get("title"), "changed": f["changed"]}
+            for i, f in enumerate(kept.shown(self.store), 1)
+        ]
+        said = {"title": words.get("title") or usual_title(self.store), "summary": words.get("summary", "")}
+        return {**said, "results": results, "file": str(file) if file else None}
+
     # ---- operations
 
     def register(self, run: dict | str | int, name: str) -> dict:
