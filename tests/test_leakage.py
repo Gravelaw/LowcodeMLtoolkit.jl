@@ -61,7 +61,7 @@ def test_opening_the_test_rows_is_recorded_first(split, monkeypatch):
     def crash(*_, **__):
         raise RuntimeError("stopped while reading")
 
-    monkeypatch.setattr(training.pl, "read_parquet", crash)
+    monkeypatch.setattr(training.store_files, "read", crash)
     with pytest.raises(RuntimeError):
         split.final_evaluation(run, by="dana")
     last = split.store.audit_log()[-1]
