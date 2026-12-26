@@ -820,14 +820,15 @@ class Project:
         return final_evaluation(self.store, _run_id(run), by)
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key, and rename for columns that
-        the model knows under another name: {"Income": "income"}."""
+        """Score a file or an imported table. Options: output, contract, reasons, run_key, rejects, and rename for columns
+        that the model knows under another name: {"Income": "income"}."""
         from .export import note_scoring, score_table_file
         from .scoring import Scorer, score_file
-        from .training import get_run
+        from .training import get_run, learned
 
-        run_id = get_run(self.store, _run_id(run))["id"]
-        scorer = Scorer(self.store.path / "runs" / run_id, f"run {run_id}")
+        found = get_run(self.store, _run_id(run))
+        scorer = Scorer(self.store.path / "runs" / found["id"], f"run {found['id']}")
+        scorer.learned = learned(self.store, found, scorer)
         if str(source) in self.store.manifest()["tables"]:
             result = score_table_file(self.store, scorer, str(source), Path(out), **options)
         else:
@@ -934,6 +935,14 @@ class Project:
         from .watch import add_outcomes
 
         return add_outcomes(self.store, model, str(source), **options)
+
+    def outcomes_arrive(self, model: str, **options: Any) -> dict:
+        """Say how outcomes of a model arrive, which decides when its accuracy gets a verdict. `arrive` is "all" (for
+        every row, sooner or later), "random" (rows picked at random) or "some". `silence` is what it means when nothing
+        was heard `after` so many days: "ask", "no" (it did not happen) or "unknown"."""
+        from .watch import set_arrival
+
+        return set_arrival(self.store, model, **options)
 
     def collect_live_use(self, model: str, folder: str | Path) -> dict:
         """Bring the record of a model that was used on another computer into the project."""

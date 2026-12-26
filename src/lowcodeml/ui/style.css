@@ -2096,6 +2096,20 @@ dialog section,
   margin: 0;
   overflow-wrap: anywhere;
 }
+/* StateLine: one word and a time. */
+.state-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-8);
+  align-items: baseline;
+  white-space: normal;
+}
+.state-line > b.warn {
+  color: var(--warn);
+}
+.state-line > b.bad {
+  color: var(--bad);
+}
 .notice {
   display: grid;
   gap: var(--space-8);

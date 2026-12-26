@@ -974,7 +974,7 @@ def test_ranges_are_shown_in_the_units_of_the_column(torch, drawn, tmp_path):
     )
     inside = b.filter(b.is_between(edges[2], edges[3])).len() / ROWS
     assert 0.12 < inside < 0.21
-    far = teams()[:3].with_columns(pl.Series("b", [0.0, 1e4, None]))
+    far = teams()[:3].with_columns(pl.Series("b", [0.0, b.max() + 1.0, None]))
     far.write_csv(tmp_path / "far.csv")
     notes = drawn.predict(run["id"], tmp_path / "far.csv", tmp_path / "out.csv")["notes"]
     assert [n for n in notes if n.startswith("b: 1 value(s) lie outside")]
