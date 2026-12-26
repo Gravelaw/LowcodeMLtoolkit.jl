@@ -59,6 +59,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
+| `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
 | `survival.py` | time until something happens without a model: curves, tests, hazard ratios. The models are in `portable.py` |
 | `report.py` | what a kept result was made from, and whether its table has changed since |
 | `training.py` | splits, training, comparison, final evaluation |
@@ -79,6 +80,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `scripts/design_system.py` | writes the files of the design system in Claude from the style sheets and `docs/design-system/` |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
+| `ui/pages-charts.js` | the forms of the everyday charts on Explore |
 | `ui/pages-survival.js` | time until something happens, on Explore and on Model |
 | `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
 | `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |
