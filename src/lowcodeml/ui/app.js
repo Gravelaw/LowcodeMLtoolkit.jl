@@ -160,6 +160,8 @@ const places = new Map();
 let visits = 0;
 history.scrollRestoration = "manual";
 addEventListener("scroll", () => history.state?.visit != null && !leaving && places.set(history.state.visit, scrollY), { passive: true });
+let acted = false; // a key or the pointer was used since the menu was drawn for the page that is opening
+for (const kind of ["keydown", "pointerdown"]) addEventListener(kind, () => (acted = true), { capture: true, passive: true });
 let leaving = false; // the address is the next page, and the old one is still shown
 /** Where the shown page is in the browser's history: its address, and how many pages came before it. */
 const here = { hash: null, at: history.state?.at ?? 0 };
@@ -205,6 +207,7 @@ async function show(moveFocus = true) {
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     known = now;
     bar();
+    acted = false;
     if (id) resume(id);
     const draw = !id ? projectsPage : page === "project" ? projectPage : PAGES[page]?.[1];
     if (!draw) throw new Error("There is no such page.");
@@ -222,7 +225,8 @@ async function show(moveFocus = true) {
     titled = `${shown.title} – Ithax-ML`;
     working();
     if (moveFocus) {
-      title.focus({ preventScroll: true });
+      // Somebody who went on in the menu while the page was made stays there, but not on the link to this page.
+      if (!acted || !document.activeElement.matches('#top :not([aria-current="page"])')) title.focus({ preventScroll: true });
       const before = places.get(history.state?.visit); // known when somebody went back or forward to this page
       back(before ?? 0);
       if (history.state?.visit == null) history.replaceState({ visit: (visits += 1), at: here.hash === null ? here.at : here.at + 1 }, "");

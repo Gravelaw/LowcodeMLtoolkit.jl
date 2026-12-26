@@ -91,12 +91,13 @@ def quick(
     sql: str,
     limit: int = 200,
     more: Callable[[duckdb.DuckDBPyConnection], dict] | None = None,
-    lane: str = "result",
+    lane: str | None = "result",
 ) -> dict:
     """What `query` gives, at once and in this process, for a page that shows the result while it is made.
 
     A query that takes too long is stopped with the code "slow"; `query` then runs it as a job. Once the rows are
-    there, `total` counts all of them and `more` may look further, as far as a short time allows.
+    there, `total` counts all of them and `more` may look further, as far as a short time allows. Without a `lane`,
+    no other query stops this one, only the time.
     """
     limit, me = min(max(limit, 1), MAX_ROWS), f"{store.path} {lane}"
     extra: dict = {}
@@ -113,9 +114,10 @@ def quick(
     @contextmanager
     def watched(connection: duckdb.DuckDBPyConnection) -> Iterator[None]:
         with _WAITING:
-            if older := _waiting.get(me):
+            if lane and (older := _waiting.get(me)):
                 older.interrupt()
-            _waiting[me] = connection
+            if lane:
+                _waiting[me] = connection
         try:
             with within(connection, QUICK):
                 yield
