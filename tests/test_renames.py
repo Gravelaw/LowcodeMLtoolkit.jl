@@ -7,7 +7,7 @@ import pytest
 from conftest import people
 
 import lowcodeml as lc
-from lowcodeml import actions, dashboards, queries, renames, training
+from lowcodeml import actions, combine, dashboards, data, queries, renames, reshape, training
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -346,3 +346,109 @@ def test_a_formula_keeps_its_strings():
     step = {"op": "derive", "name": "a", "formula": "if_else(income > 2, 'income', [city x])"}
     done = renames.core.rename_step(step, {"income": "Pay", "city x": "town"})
     assert done["formula"] == "if_else(Pay > 2, 'income', town)"
+
+
+def visits(p, folder, name="v"):
+    rows = [(w, v, 10.0 * w + v, w + v / 10) for w in (1, 2, 3) for v in (1, 2)]
+    pl.DataFrame(rows, schema=["who", "visit", "value", "value_new"], orient="row").write_csv(
+        folder / f"{name}.csv"
+    )
+    pl.DataFrame({"who": [1, 2, 3], "age": [30, 40, 50]}).write_csv(folder / "f.csv")
+    p.add(folder / f"{name}.csv")
+    p.add(folder / "f.csv")
+
+
+SWAPPED = {"value": "value_old", "value_new": "value"}
+
+
+def as_update(p, name):
+    """The settings that the page opens with "Change the combination"."""
+    from lowcodeml.api import _table
+
+    return _table(p.store, name)["options"]
+
+
+@pytest.mark.parametrize("raw", [True, False], ids=["as stored", "as on the page"])
+def test_a_combination_keeps_its_column_when_the_name_is_used_again(project, tmp_path, raw):
+    p = project
+    visits(p, tmp_path)
+    p.combine("f", "v", on="who", repeats="summary", measures={"value": ["average"]}, save="c")
+    p.reshape("v", way="columns", row=["who"], names="visit", values=["value"], save="s")
+    version = p.store.table_entry("c")["snapshot"]
+    p.rename("v", SWAPPED)
+    stored = lambda n: data.table_meta(p.store, n)["options"] if raw else as_update(p, n)  # noqa: E731
+    recipe, shape = dict(stored("c")["combine"]), dict(stored("s")["reshape"])
+    if not raw:
+        assert recipe["measures"] == {"value_old": ["average"]} and "named" not in recipe | shape
+    combine.save(p.store, "c", **recipe)
+    now = p.frame("c")
+    assert now["average_value_old"].to_list() == [11.5, 21.5, 31.5] and "average_value" not in now.columns
+    reshape.save(p.store, "s", **shape)
+    assert p.frame("s")["value_old_1"].to_list() == [11.0, 21.0, 31.0]
+    # Saved again after the names went around, the settings mean the columns of that day.
+    p.rename("v", {"value": "x"})
+    combine.save(p.store, "c", **data.table_meta(p.store, "c")["options"]["combine"])
+    assert p.frame("c")["average_value_old"].to_list() == [11.5, 21.5, 31.5]
+    assert p.store.table_entry("c")["snapshot"] != version
+
+
+def test_new_names_go_on_through_made_tables(project, tmp_path):
+    p = project
+    visits(p, tmp_path)
+    p.reshape("v", way="columns", row=["who"], names="visit", values=["value"], save="s")
+    p.steps("s", [{"op": "derive", "name": "more", "formula": "value_2 - value_1"}])
+    p.combine("f", "s", on="who", save="cs")
+    before = p.frame("cs").sort("who")
+    found = p.rename("v", {"who": "person", "value": "level", "visit": "session"})
+    assert found["behind"] == ["s", "cs"]  # in the order in which to make them again
+    again = lambda name, how, make: make.save(p.store, name, **as_update(p, name)[how])  # noqa: E731
+    said = again("s", "reshape", reshape)["notes"]
+    assert any("who is now person" in n for n in said)
+    assert set(p.frame("s").columns) >= {"person", "level_1", "level_2", "more"}
+    again("cs", "combine", combine)
+    now = p.frame("cs").sort("who")
+    assert now["level_1"].to_list() == before["value_1"].to_list()
+    assert now["more"].to_list() == before["more"].to_list()
+    assert set(p.origin("s")) >= {"person", "level_1", "more"}
+    # A name that somebody gave in the made table stays, and a second new name goes on too.
+    p.rename("s", {"level_1": "first"})
+    p.rename("v", {"level": "height"})
+    again("s", "reshape", reshape)
+    assert {"person", "first", "height_2", "more"} <= set(p.frame("s").columns)
+    again("s", "reshape", reshape)  # nothing new: nothing changes
+    assert {"person", "first", "height_2", "more"} <= set(p.frame("s").columns)
+    again("cs", "combine", combine)
+    assert p.frame("cs").sort("who")["height_2"].to_list() == before["value_2"].to_list()
+
+
+def test_the_columns_beside_a_target_are_still_known_after_a_new_name(project, tmp_path):
+    p = project
+    visits(p, tmp_path)
+    p.combine("f", "v", on="who", repeats="summary", measures={"value": ["average", "highest"]}, save="c")
+    beside = data.left_out(p.store, "c", "average_value")
+    assert beside["highest_value"] == "same rows"
+    p.rename("v", {"value": "level"})
+    combine.save(p.store, "c", **as_update(p, "c")["combine"])
+    assert data.left_out(p.store, "c", "average_level")["highest_level"] == "same rows"
+
+
+def test_an_update_without_new_names_makes_the_same_table(project, tmp_path):
+    """Another version would throw its test rows away. Tables from before this was kept have no `named`."""
+    p = project
+    visits(p, tmp_path)
+    p.combine("f", "v", on="who", repeats="summary", save="c")
+    was = p.store.table_entry("c")["snapshot"]
+    recipe = data.table_meta(p.store, "c")["options"]["combine"]
+    assert recipe["named"] == {"f": {}, "v": {}}
+    combine.save(p.store, "c", **as_update(p, "c")["combine"])
+    assert p.store.table_entry("c")["snapshot"] == was
+
+
+def test_rows_without_an_id_are_told_when_they_become_one(project, tmp_path):
+    p = project
+    pl.DataFrame({"who": [1, 1, None, None], "visit": [1, 2, 1, 2], "x": [1.0, 2, 3, 4]}).write_csv(
+        tmp_path / "b.csv"
+    )
+    p.add(tmp_path / "b.csv")
+    found = p.reshape("b", way="columns", row=["who"], names="visit", values=["x"])
+    assert any(w.startswith("2 rows have no who. They become one row together") for w in found["warnings"])

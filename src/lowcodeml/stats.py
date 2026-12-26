@@ -15,7 +15,7 @@ import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
-from . import codes, ranks
+from . import codes, ranks, renames
 from . import data as tables
 from . import portable as core
 from .explore import doubts, filtered
@@ -129,7 +129,7 @@ def _copied_check(store: Store, table: str, columns: list[str], where: str | Non
     """One lab result that "Combine tables" wrote to every second of its product is one answer, not thousands."""
     lf, _ = filtered(store, table, where)
     there = lf.collect_schema().names()
-    for link in tables.table_meta(store, table)["options"].get("copied", []):
+    for link in renames.copied(store, table):
         copied = [c for c in columns if c in link["columns"]]
         if not copied:
             continue
@@ -152,9 +152,12 @@ def _copied_check(store: Store, table: str, columns: list[str], where: str | Non
     return []
 
 
-def _repeated_check(store: Store, table: str, columns: list[str], where: str | None) -> list[dict]:
+def _repeated_check(
+    store: Store, table: str, columns: list[str], where: str | None, *, several: bool = False
+) -> list[dict]:
     """Several rows about one order, video or person are not separate answers, and a test counts them as such. Worst is
-    a number that belongs to the order and is the same in every line of it. `columns` are those of the test."""
+    a number that belongs to the order and is the same in every line of it. `columns` are those of the test. With `several` tests at once it is not said which number
+    is the same."""
     lf, _ = filtered(store, table, where)
     roles = store.table_entry(table)["roles"]
     # A column with the role id or group has been looked at before.
@@ -177,7 +180,7 @@ def _repeated_check(store: Store, table: str, columns: list[str], where: str | N
         if not different or different >= 0.95 * rows or tables.counts_things(lf, key):
             continue
         few = f"{rows:,} rows have only {different:,} different values of {key}"
-        if found["__same"]:
+        if found["__same"] and not several:
             text = (
                 f"{columns[0]} is the same in all rows with one {key}, and {few}. The test counts them as {rows:,} "
                 f"separate answers, so its p-value is too small. Test a table with one row per {key} instead."

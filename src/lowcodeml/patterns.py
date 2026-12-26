@@ -171,7 +171,7 @@ def _columns(
         if unknown := [f for f in features if f not in names]:
             raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
         return list(dict.fromkeys(features)), []
-    chosen, notes = [], []
+    chosen, notes, out = [], [], tables.left_out(store, table)
     for name in names:
         role = roles.get(name)
         if role in ("target", "event"):
@@ -180,6 +180,8 @@ def _columns(
             )
         elif role in ("id", "ignore", "group", "time", "weight"):
             continue
+        elif role is None and out.get(name) == "empty":
+            notes.append(f"'{name}' was left out: it has no value in any row.")
         elif role is None and tables.names_rows(name):
             notes.append(
                 f"'{name}' only names the rows and was left out. Give it the role 'feature' to use it."
@@ -305,6 +307,7 @@ def _find(
         "seed": seed,
         "threads": threads,
         **table_rules.for_model(store, table, source["steps"], inputs, steps),
+        **table_rules.learned_signs(store, table, inputs, steps),
     }
     code = own_code.require(store.path / "steps.py").read_bytes() if source["code_sha256"] else None
     with PeakMemory() as memory:

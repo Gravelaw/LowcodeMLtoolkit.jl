@@ -277,6 +277,8 @@ def test_advice_is_followed_with_one_click(builder, page):  # noqa: F811
 def test_the_settings_of_blocks_are_searched_from_the_model_page(builder, page, torch):  # noqa: F811
     builder.save_network("small", builder.network("simple"))
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    # A choice opened before the new page is there would be shut by it.
+    expect(page.get_by_role("heading", name="Model", level=1)).to_be_focused()
     take(page, "Model", "Network of your own")
     expect(page.get_by_text(re.compile("weights learn from"))).to_be_visible()
     page.get_by_text("Settings of its blocks", exact=True).click()

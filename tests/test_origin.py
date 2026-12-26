@@ -110,6 +110,25 @@ def test_earlier_values_of_the_target_are_told_apart(tmp_path):
     assert not any("made from the target" in w for w in p.split("t", folds=2)["warnings"])
 
 
+def test_a_column_fetched_beside_the_target_reads_it(tmp_path):
+    p = lc.create(tmp_path / "demo", task="regression")
+    log = {
+        "at": [START + i * DAY for i in range(60)],
+        "who": ["a", "b"] * 30,
+        "y": [float(i) for i in range(60)],
+    }
+    pl.DataFrame(log).drop("y").write_csv(tmp_path / "v.csv")
+    pl.DataFrame(log).write_csv(tmp_path / "w.csv")
+    p.add(tmp_path / "v.csv")
+    p.add(tmp_path / "w.csv")
+    p.steps("w", [{"op": "derive", "name": "y2", "formula": "y * 3 + 1"}])
+    p.combine("v", "w", on="who", repeats="latest", known_by="at", dated="at", save="t")
+    p.roles("t", y="target")
+    found = p.origin("t", "y2")
+    assert (found["reads_target"], found["only_earlier"]) == ("y of w", False)
+    assert any("'y2' was made from the target" in w for w in p.split("t", folds=2)["warnings"])
+
+
 def test_what_was_made_from_a_column_and_who_uses_it(hospital):
     hospital.roles("kept", copy_of_ill="ignore")
     hospital.split("kept", folds=2)

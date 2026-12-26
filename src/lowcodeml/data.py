@@ -176,6 +176,7 @@ def add_table(
             if ask and header and _header_is_data(header, meta["types"]):
                 raise _ask_names(header)
             meta["row_numbers"] = _row_numbers(lf, meta["types"])
+            meta["empty"] = _empty(lf, meta["types"])
             meta["few_values"] = _few_values(lf, meta["types"], meta["rows"])
             missing = _layout(store, like or name, set(columns))
             own: list[str] = []
@@ -200,7 +201,12 @@ def add_table(
         made_from = [
             meta["source"][k] for k in ("inputs", "origins", "copied", "rows_sha256") if k in meta["source"]
         ]
-        snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
+        # `named` only says which columns the names meant, so it makes no other table.
+        settings = {
+            k: {a: b for a, b in v.items() if a != "named"} if k in ("combine", "reshape") else v
+            for k, v in meta["options"].items()
+        }
+        snapshot = digest([meta["source"]["sha256"], meta["dialect"], settings, *made_from])
         meta["id"], meta["file"] = snapshot, source.name
         held = _held(store, name, meta, lf, progress)
         meta["notes"] += locked.words(name, held)
@@ -1674,10 +1680,12 @@ def names_rows(column: str) -> bool:
     return bool(named) and not _AMOUNTS.match(column)
 
 
+PEOPLE = {"patient", "player", "customer", "subject", "participant", "person"}
+
+
 def names_things(column: str) -> bool:
-    """The same, and also a column that is called by the thing itself, such as patient. For questions about several
-    rows of one person, never to leave a column out: "customer" may as well hold a kind of customer."""
-    return names_rows(column) or column.lower() in {"patient", "player", "customer"}
+    """Whether a column may say who or what a row is about, by its name alone. Its values have to look like it too."""
+    return names_rows(column) or column.lower() in PEOPLE
 
 
 _PEOPLE = re.compile(
@@ -1736,6 +1744,17 @@ def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     return [c for c, yes in ends.collect(engine="streaming").row(0, named=True).items() if yes]
 
 
+def _empty(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
+    """Columns without any value. Only those that start with blanks are read to the end."""
+
+    def filled(names: list[str], rows: pl.LazyFrame) -> dict[str, bool]:
+        ask = (core.clean_text(c).is_not_null().any().alias(c) for c in names)
+        return rows.select(ask).collect(engine="streaming").row(0, named=True) if names else {}
+
+    maybe = [c for c, some in filled(list(types), lf.head(1000)).items() if not some]
+    return [c for c, some in filled(maybe, lf).items() if not some]
+
+
 def _few_values(lf: pl.LazyFrame, types: dict[str, str], rows: int) -> dict[str, int]:
     """Columns that are called an id but hold few values, each many times, such as category_id: how many values."""
     named = [c for c in types if names_rows(c)]
@@ -1759,6 +1778,18 @@ def few_values(store: Store, table: str) -> dict[str, int]:
 def row_numbers(store: Store, table: str) -> list[str]:
     now = names_now(store, table)
     return [now.get(c, c) for c in table_meta(store, table).get("row_numbers", [])]
+
+
+def empty_columns(store: Store, table: str) -> list[str]:
+    """Columns without any value, by the names of today. A step may have filled one, and Python can do anything."""
+    left = list(table_meta(store, table).get("empty", []))
+    for step in store.table_entry(table)["steps"]:
+        if step["op"] == "python":
+            return []
+        filled = core.changes(step)
+        names = step["names"] if step["op"] == "rename" else {}
+        left = [names.get(c, c) for c in left if c not in filled]
+    return left
 
 
 def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[str, tuple[int, int]]:
@@ -1805,7 +1836,7 @@ def person_of(store: Store, table: str, lf: pl.LazyFrame) -> str | None:
 
 def left_out(store: Store, table: str, target: str | None = None) -> dict[str, str]:
     """Columns that are no input of a model unless somebody chooses them (role "feature"), and why: "names rows",
-    when both the name and the number of values say so, "row number", or "same rows" when they were summarised from the rows that the target was summarised from."""
+    when both the name and the number of values say so, "row number", "empty", or "same rows" when they were summarised from the rows that the target was summarised from."""
     roles = store.table_entry(table)["roles"]
     target = target or next((c for c, r in roles.items() if r == "target"), None)
     columns = [*table_types(store, table), *derived_columns(store, table)]
@@ -1820,12 +1851,16 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     # A first column without a name holds the row numbers that a program wrote beside its table.
     if meta["types"].get("column 1") == "integer":
         out[now["column 1"]] = "row number"
+    out |= dict.fromkeys(empty_columns(store, table), "empty")
     if recipe := meta["options"].get("combine"):
         from .combine import summarised_together
 
-        was = {n: c for c, n in now.items()}
+        # The recipe gives its columns names of its own, which a table that was made again does not store.
+        made = meta["source"].get("made", {})
+        was = {n: made.get(c, {}).get("called", c) for c, n in now.items()}
         together = summarised_together(recipe, was.get(target, target), [was.get(c, c) for c in columns])
-        out |= dict.fromkeys((now.get(c, c) for c in together), "same rows")
+        called = {b: a for a, b in was.items()}
+        out |= dict.fromkeys((called.get(c, c) for c in together), "same rows")
     return {c: why for c, why in out.items() if c != target and c not in roles}
 
 
@@ -2110,6 +2145,7 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     steps = renames.settled(entry["steps"], steps, columns)
     follows = renames.follow(entry, steps, columns)
     check_steps(steps, {**entry, **follows}["roles"], store.manifest()["task"], kept=entry["steps"])
+    _check_new_formulas(store, table, steps, entry["steps"])
     path, before = _view(store, table, steps), step_log(store, table)
     log = read_json(path.with_suffix(".json"))
     for number, (step, done) in enumerate(zip(steps, log, strict=True), 1):
@@ -2125,6 +2161,27 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
     renames.charts_follow(store, table, entry["steps"], steps, columns)
     _audit_steps(store, table, entry["steps"], steps, before, log)
     return log
+
+
+def _check_new_formulas(store: Store, table: str, steps: list[dict], kept: list[dict]) -> None:
+    """Refuse a new formula that adds what does not go together. Those that are saved stay as they are."""
+    new = [i for i, s in enumerate(steps) if s not in kept and s.get("op") in ("derive", "filter")]
+    if not new:
+        return
+    rows = _typed_rows(store, table, table_meta(store, table)["types"]).head(20).collect()
+    for number, step in enumerate(steps[: new[-1] + 1], 1):
+        try:
+            if number - 1 in new:
+                core.check_kinds(step["formula"], rows.schema)
+        except PipelineError as error:
+            raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
+        if step.get("op") == "python":
+            return  # it may not run before the person agreed to it
+        try:
+            if step.get("op") != "filter":  # only the types count here, not the rows
+                rows = core.apply_steps(rows, [step])[0]
+        except PipelineError:
+            return  # the whole table says it with the right number
 
 
 def _audit_steps(store: Store, table: str, old: list, new: list, before: list | None, after: list) -> None:

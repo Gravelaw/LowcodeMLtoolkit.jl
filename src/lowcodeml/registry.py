@@ -1006,6 +1006,17 @@ def drift(
         for c, shape in baseline["columns"].items()
         if c != ids
     ]
+    for column, said in core.sign_words(lf, scorer.spec).items():
+        row = next((c for c in columns if c["column"] == column), None)
+        if row is None:  # only the steps read it, so its shape is not known
+            row = {
+                "column": column,
+                "missing_before": None,
+                "missing_now": raw[column].null_count() / raw.height,
+            }
+            columns.append(row | {"psi": None, "status": "alert", "note": said})
+        else:
+            row |= {"status": "alert", "note": said}
     whole = core.with_unread(raw.lazy(), scorer.spec).collect()
     frame = core.apply_steps(whole, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
     answers = _answers(scorer, frame)
