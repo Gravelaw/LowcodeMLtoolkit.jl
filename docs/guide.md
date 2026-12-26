@@ -159,6 +159,16 @@ On the command line it is `ithax-ml overview customers --understand churned`, wi
 
 A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together", "Groups compared on many columns" and "Every pair of numbers" (three to five) take a list of columns instead, under Options.
 
+**Names for codes.** A table often holds 1, 2 and 3 where people say "Phase I", "Phase II" and "Phase III". Below a chart whose labels are only numbers, press "Name them" and write a name beside each code, or paste a list. Data has the same under the name of a column, and "Names from a file" names many columns at once: from a table with the columns `column`, `code` and `name`, or from a data dictionary of REDCap. What does not fit is listed before anything is saved. From then on charts, dashboards, the overview, tests and models say the name. No number changes, and filters, formulas and SQL still use the code: `phase == 3`. Say whether the codes are steps on a scale, labels without an order, or amounts that stay numbers. The names go along when tables are joined, copied or replaced by a newer file. If two tables under each other name a code differently, the new table gets no names for that column and says why.
+
+```
+ithax-ml names trial phase 1="Phase I" 2="Phase II" 3="Phase III" --title "Study phase"
+ithax-ml names trial --from codes.csv
+project.names("trial", phase={2: "Phase II", 3: "Phase III"})
+```
+
+A model keeps the names it was trained with. `/v1/schema` lists them, and `/v1/predict` adds a `label` beside the code only when a request asks for it with `"labels": true`, so programs that read the answers today go on as before.
+
 **One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points.
 
 If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.violin and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.

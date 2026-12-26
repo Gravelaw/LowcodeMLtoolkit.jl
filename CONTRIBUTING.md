@@ -100,6 +100,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/pages-charts.js` | one function per kind of chart, from its numbers to the page |
+| `ui/pages-codes.js` | the dialogs that give codes a name; `codes.py` has the one function that puts names into rows, and all calculations keep the code |
 | `ui/pages-maker.js` | the chart builder on Explore: its form and the saved charts |
 | `ui/pages-boards.js` | dashboards on Explore: filters, the charts and their menus |
 | `ui/pages-survival.js` | time until something happens, on Explore and on Model |

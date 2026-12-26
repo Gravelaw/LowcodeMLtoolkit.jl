@@ -293,7 +293,7 @@ def test_a_model_keeps_the_names_and_its_numbers(tmp_path):
     assert run["summary"] == plain["summary"] and "codes" not in plain
     points = insight.partial_dependence(p.store, run["id"], "phase")["points"]
     assert [q["label"] for q in points] == list(PHASE.values())
-    why = insight.explain_row(p.store, run["id"], row=1)["contributions"]
+    why = insight.explain_row(p.store, run["id"], row=int(p.frame("m")["__row"][0]) + 1)["contributions"]
     assert next(c for c in why if c["feature"] == "phase")["label"] in PHASE.values()
     p.register(run, "m")
     rows = [{"x": 3.0, "phase": 2}, {"x": -3.0, "phase": 1}]
