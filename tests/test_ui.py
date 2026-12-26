@@ -1550,14 +1550,14 @@ def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv)
     base = workbench.split("#")[0]
     page.set_viewport_size({"width": 390, "height": 800})
     for view in ["", "fit/data", "fit/data?view=rows", "fit/data?view=combine", "fit/data?view=sql",
-                 "fit/data?view=space", "fit/explore", "fit/model", "fit/deploy", "fit/report", "fit/project"]:  # fmt: skip
+                 "fit/data?view=space", "fit/data?table=people&view=clean", "fit/explore", "fit/model", "fit/deploy", "fit/report", "fit/project"]:  # fmt: skip
         page.goto(f"{base}#/{view}")
         expect(page.locator("#main h1")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
     page.goto(f"{base}#/fit/data?table=people")
-    expect(
-        page.locator("#main table .plot").first
-    ).to_be_visible()  # the words in these cells once made the page wider
+    expect(page.locator("#main table .plot").first).to_be_visible(
+        timeout=30_000
+    )  # measured by a job; these cells once made the page wider
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.set_viewport_size({"width": 1440, "height": 900})
     whole = "(e) => e.scrollWidth <= e.clientWidth"
