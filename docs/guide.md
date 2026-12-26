@@ -87,13 +87,27 @@ p.profile("passengers")
 
 **Add several files.** "Add data…" in the browser takes any number of files, by choosing, dropping or ticking them in an approved folder. You can change each table name before you import. A file that cannot be read says why in its own line, and the others still go in. The folders say how many data files they hold. Those without any are put away until you ask for them. On the command line, name the files after each other: `ithax-ml add a.csv b.csv`. There the first file that cannot be read stops the rest.
 
-**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month, and as `signup:weekday` or `signup:hour` to put the same weekdays or hours of all dates together. The Explore page opens on the number of rows, by month, or by week or day when the dates span less than about eight months. It draws a date from its first to its last period, with a gap where there are no rows, and hollow points where the first or last period is not complete. A date and a label together make one line per label: the largest three, with the others named below. Codes such as 999 and different spellings of one label are named above the chart.
+**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month, and as `signup:weekday` or `signup:hour` to put the same weekdays or hours of all dates together. A chart draws a date from its first to its last period, with a gap where there are no rows, and hollow points where the first or last period is not complete. A date and a label together make one line per label: the largest three, with the others named below. Codes such as 999 and different spellings of one label are named above the chart.
 
 ```python
 p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
 ```
 
-**Make a chart.** Explore opens on "Make a chart". Choose what goes across, and if you like what goes up, a summary and a colour. The chart that fits is drawn at once, and "Kind of chart" lists the others that the same columns can be.
+**What is in it?** Explore opens on an overview of the table: up to eight findings, each with how sure it is and a link to the next step, then every column with its values and blanks, then the columns that go together. All other questions stand at the left. Choose a column under "What do you want to understand?" and what goes with it comes first. A finding you do not need can be set aside; it comes back when the table changes and the finding does too.
+
+How strongly two columns go together is a number from 0 to 1 that means the same for numbers and labels. Up to 0.1 is not listed, and from 0.3 on it is called clear. Of the pairs that are listed, at most about one in twenty is chance. What goes together is not always a cause, and testing a listed pair on the same rows does not confirm it. In a project that predicts, nothing is compared with the target until test rows are set aside.
+
+At most one question stands above the findings, such as "Do the rows with the same customer_id belong together?". Your answer changes the findings, and "Not now" puts the question away until the table changes.
+
+Of a table with more than 20,000 rows, the first findings come from 20,000 rows picked at random and say so. The exact ones take their places when they are ready. Links come from up to 100,000 rows, and shares, averages and counts from all rows. An overview does not wait for a training that is running.
+
+```python
+p.overview("customers", understand="churned")
+```
+
+On the command line it is `ithax-ml overview customers --understand churned`, with `--all` for more than five findings.
+
+**Make a chart.** Under "Ask a question", choose "Make a chart". Choose what goes across, and if you like what goes up, a summary and a colour. The chart that fits is drawn at once, and "Kind of chart" lists the others that the same columns can be.
 
 | Chosen | You get | Also |
 | --- | --- | --- |

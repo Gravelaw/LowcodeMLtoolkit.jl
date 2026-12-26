@@ -807,7 +807,8 @@ def _projects_and_data(app: Server) -> None:
         ] = None,
     ) -> dict:
         """What stands out in a table: at most eight findings, each with its id, how sure it is and next steps with
-        exact settings. Links are what goes together, not causes. A test of a listed link on the same rows does
+        exact settings. `questions` hold what only the user knows: ask, do not guess. Links are what goes together,
+        not causes. A test of a listed link on the same rows does
         not confirm it. Start here with a table nobody has looked at."""
         return await app.job(ctx, project, "overview", table=table, understand=understand)
 

@@ -1791,7 +1791,7 @@ form > [role="alert"]:empty,
   border: 1px solid var(--line);
   border-radius: var(--radius-12);
 }
-.stations h3 {
+.stations h2 {
   margin-top: var(--space-8);
   color: var(--soft);
   font-size: var(--text-small);
@@ -1887,6 +1887,12 @@ form > [role="alert"]:empty,
   .finding button .word {
     position: absolute;
     clip-path: inset(50%);
+  }
+  .finding > .row {
+    gap: var(--space-8);
+  }
+  .finding button:has(.word) {
+    padding: var(--space-8);
   }
 }
 
@@ -2066,6 +2072,17 @@ dialog section,
   background: var(--warn-bg);
   border-radius: var(--radius-8);
   color: var(--warn);
+}
+.notice.ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-16);
+  align-items: center;
+  background: var(--tint);
+  color: var(--ink);
+}
+.notice.ask > div:first-child {
+  flex: 1 1 320px;
 }
 .notice.bad {
   background: var(--bad-bg);

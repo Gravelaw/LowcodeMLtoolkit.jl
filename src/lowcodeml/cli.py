@@ -1641,6 +1641,7 @@ def show_overview(result: dict) -> str:
     lines += [result["nothing"]] if result["nothing"] else []
     if len(found) < len(result["findings"]):
         lines.append(f"{len(result['findings']) - len(found)} more with --all.")
+    lines += [f"question: {q['text']} {q['why']}" for q in result["questions"][:1]]
     if result["asleep"]:
         lines.append(f"Set test rows aside, then see what goes with {result['target']}.")
     return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["scope"]["note"]])

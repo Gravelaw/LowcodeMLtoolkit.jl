@@ -142,3 +142,19 @@ def test_a_large_table_answers_from_some_rows_first(page, workbench, tmp_path): 
     final.click()
     expect(page.locator(".finding").filter(has_text="blank in")).to_be_visible()
     expect(final).to_have_count(0)
+
+
+def test_a_question_stands_over_the_findings(page, workbench, tmp_path):  # noqa: F811
+    p = lc.create(tmp_path / "projects" / "shop", task="analysis")
+    several = customers().with_columns(customer_id=pl.int_range(0, 4000) % 800)
+    several.write_parquet(tmp_path / "customers.parquet")
+    p.add(tmp_path / "customers.parquet")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    question = page.get_by_role("group", name="A question")
+    expect(question).to_contain_text("belong together?", timeout=60_000)
+    question.get_by_role("button", name="Yes, keep them together").click()
+    expect(question).to_have_count(0)
+    expect(page.locator(".finding").first).to_be_visible(timeout=60_000)
+    assert p.store.table_entry("customers")["roles"]["customer_id"] == "group"

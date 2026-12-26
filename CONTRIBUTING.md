@@ -60,6 +60,9 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
 | `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
+| `overview.py` | what stands out in a table: findings, their next steps, one open question, and the quick first look |
+| `links.py` | how strongly two columns go together, on one scale for numbers and labels |
+| `samples.py` | rows picked at random from a large table, without test rows, and more rows of a rare outcome |
 | `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
 | `shapes.py` | density curves, violins, ridgelines, single rows, cumulative curves, trend and contour lines |
 | `chartmaker.py` | the chart builder: which kind fits which columns, and saved charts |
@@ -87,6 +90,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `ui/tokens.css` | the design tokens: every colour, text size, distance, corner and shadow, with what it is for |
 | `scripts/design_system.py` | writes the files of the design system in Claude from the style sheets and `docs/design-system/` |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
+| `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/pages-charts.js` | one function per kind of chart, from its numbers to the page |
 | `ui/pages-maker.js` | the chart builder on Explore: its form and the saved charts |

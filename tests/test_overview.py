@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError
+from lowcodeml import PipelineError, actions
 from lowcodeml import overview as made
 from lowcodeml.cli import main
 from lowcodeml.data import set_prep
@@ -162,3 +162,33 @@ def test_on_the_command_line(tmp_path, capsys):
     assert main(["overview", "t", "-p", str(p.store.path), "--understand", "churned"]) == 0
     out = capsys.readouterr().out
     assert "with contract monthly" in out and "5. " in out
+
+
+def test_one_question_until_it_is_answered(tmp_path):
+    several = customers().with_columns(customer_id=pl.int_range(0, 4000) % 800)
+    p = project(tmp_path, several)
+    r = p.overview("t")
+    (q,) = r["questions"]
+    assert q["text"] == "Do the rows with the same customer_id belong together?"
+    assert "800 different values stand in 4,000 rows" in q["why"]
+    # Set aside, it comes again only when the table changes.
+    p.set_aside("t", q["id"])
+    assert p.overview("t")["questions"] == []
+    p.steps("t", [{"op": "filter", "formula": "fee < 1000"}])
+    assert p.overview("t")["questions"][0]["id"] == q["id"]
+    actions.run_action(p.store, q["answers"][0]["action"], {"table": "t", **q["answers"][0]["params"]})
+    assert p.overview("t")["questions"] == []
+
+
+def test_a_column_that_may_know_the_answer_is_a_question(tmp_path):
+    late = customers().with_columns(refund=pl.when(pl.col("churned") == "yes").then(1).otherwise(0))
+    p = project(tmp_path, late, "classification", churned="target")
+    p.split("t", folds=2)
+    (q,) = p.overview("t")["questions"]
+    assert q["text"] == "Do you know refund before churned?"
+    known, out = q["answers"]
+    actions.run_action(p.store, known["action"], {"table": "t", **known["params"]})
+    assert p.overview("t")["questions"] == []
+    actions.run_action(p.store, "known_before", {"table": "t", "columns": ["refund"], "known": False})
+    actions.run_action(p.store, out["action"], {"table": "t", **out["params"]})
+    assert p.overview("t")["questions"] == []

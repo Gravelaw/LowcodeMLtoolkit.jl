@@ -9,6 +9,8 @@ import { openClean } from "./pages-quality.js";
 const AT_FIRST = 5, COLUMNS = 40, FIRST = 20000, PICKED = 200000;
 /** The overview that is being made for a table, so that coming back to the page does not start another one. */
 const going = new Map();
+/** What was typed into Find column, which stays when the page is drawn again. */
+const typed = new Map();
 
 /** All questions, by what they are about: [key, words, whether it counts as a test, settings]. */
 export const STATIONS = [
@@ -27,7 +29,7 @@ function questionList(app, name, dates) {
     tested && h("small", { title: "Its p-value is written to the test log" }, "test"), DATED.has(key) && !dates.length && h("small", null, "needs a date column"));
   // On a small screen the list would push the findings out of sight, so there it opens on a tap.
   const wide = matchMedia("(width >= 1000px)"), count = STATIONS.reduce((n, [, all]) => n + all.length, 0);
-  const folded = h("details", { open: wide.matches }, h("summary", null, "Ask a question ", h("small", null, `${count} to choose from`)), STATIONS.map(([station, all]) => [h("h3", null, station), h("ul", null, all.map(one))]));
+  const folded = h("details", { open: wide.matches }, h("summary", null, "Ask a question ", h("small", null, `${count} to choose from`)), STATIONS.map(([station, all]) => [h("h2", null, station), h("ul", null, all.map(one))]));
   wide.addEventListener("change", () => (folded.open = wide.matches));
   return h("nav", { class: "stations", "aria-label": "Ask a question" }, folded);
 }
@@ -94,6 +96,22 @@ function inPlace(first, exact) {
   return kept.every((f, i) => f === exact.findings[i]) ? exact : { ...exact, findings: kept, exact };
 }
 
+/** At most one question stands over the findings: something only the reader knows, and that changes them. */
+function questionPart(app, name, r, redraw, make) {
+  const [q] = r.questions;
+  if (!q || r.old) return null;
+  const answer = ({ text, action, params }) => button(text, async () => {
+    await app.act(action, { table: name, ...params });
+    make();
+  });
+  const later = button("Not now", async () => {
+    await app.act("set_aside", { table: name, finding: q.id, understand: r.understand });
+    toast("The question comes again when the table changes.");
+    redraw();
+  }, "text", { "aria-label": `Not now: ${q.text}` });
+  return h("div", { class: "notice ask", role: "group", "aria-label": "A question" }, h("div", null, h("p", null, h("b", null, q.text)), h("p", null, q.why)), h("div", { class: "row" }, q.answers.map(answer), later));
+}
+
 function findingsPart(app, name, r, redraw, show) {
   const facts = new Map(r.columns.map((c) => [c.name, c])), all = r.findings, holder = h("ul", { class: "findings" });
   const { pairs, with_compared: withGoal } = r.looked, compared = r.understand && withGoal ? `${plural(withGoal, "column")} compared with ${r.understand}` : pairs ? `${plural(pairs, "pair")} of columns compared` : "";
@@ -126,7 +144,10 @@ function columnsPart(app, name, r, find, order = {}) {
       !narrow && r?.understand && { key: "link", label: `Goes with ${r.understand}`, sort: (f) => link.get(f.name)?.low ?? null, render: goes },
     ], left.slice(0, COLUMNS), { label: `Columns of ${name}`, order }), left.length > COLUMNS ? h("p", null, h("small", null, `The first ${COLUMNS} of ${num(left.length)}. Use Find column for the others.`)) : "");
   };
-  find.oninput = draw;
+  find.oninput = () => {
+    typed.set(find.dataset.of, find.value);
+    draw();
+  };
   draw();
   return section("Columns", null, all.length >= 12 && h("div", { class: "row" }, find, said), r?.first && h("p", null, h("small", null, `From ${num(r.first)} of ${num(r.scope.total)} rows. The exact numbers follow.`)), holder);
 }
@@ -147,7 +168,7 @@ function linksPart(app, name, r) {
 
 /** The page: the questions at the left, what the table holds at the right. */
 export function overviewPart(app, name, dates) {
-  const key = JSON.stringify([app.id, name]), find = input("", { type: "search", placeholder: "Find column", "aria-label": "Find column" }), wanted = app.query.understand || null, holder = h("div", { class: "says" }), { node: stage, say } = progress(), id = JSON.stringify([key, wanted]);
+  const key = JSON.stringify([app.id, name]), find = input(typed.get(key) ?? "", { type: "search", placeholder: "Find column", "aria-label": "Find column" }), wanted = app.query.understand || null, holder = h("div", { class: "says" }), { node: stage, say } = progress(), id = JSON.stringify([key, wanted]);
   const { types, roles, derived, rows } = app.view.tables[name], target = Object.keys(roles).find((c) => roles[c] === "target");
   const waits = target && app.view.task !== "analysis" && app.view.split?.table !== name;
   const all = [...Object.keys(types), ...derived].filter((c) => !["id", "ignore"].includes(roles[c]) && !(waits && c === target));
@@ -155,9 +176,10 @@ export function overviewPart(app, name, dates) {
   const params = { table: name, ...(wanted && { understand: wanted }) };
   const say_ = (r) => tell(r.findings.length ? `Overview ready, ${plural(r.findings.length, "finding")}.` : r.nothing);
   const order = {};
+  find.dataset.of = key;
   const show = (r, ...above) => {
     const at = document.activeElement, card_ = at?.closest?.(".finding"), place = card_ ? [...card_.querySelectorAll("a, button")].indexOf(at) : -1, inFind = at === find;
-    holder.replaceChildren(...[...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), findingsPart(app, name, r, load, show), columnsPart(app, name, r, find, order), linksPart(app, name, r)].filter(Boolean));
+    holder.replaceChildren(...[...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show), columnsPart(app, name, r, find, order), linksPart(app, name, r)].filter(Boolean));
     // The keyboard stays where it was when the exact numbers replace the first ones.
     if (inFind) find.focus();
     else if (card_) holder.querySelector(`[data-id="${card_.dataset.id}"]`)?.querySelectorAll("a, button")[place]?.focus();

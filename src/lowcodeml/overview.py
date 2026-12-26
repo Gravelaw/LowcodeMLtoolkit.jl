@@ -24,7 +24,7 @@ from .profile import describe, profile
 from .project import Progress, Store, now, read_json, silent, write_json
 from .stats import show
 
-RULES = 3  # goes up when the same table would get other findings
+RULES = 4  # goes up when the same table would get other findings
 FIRST, FINAL = 20_000, 100_000  # rows for the first answer and for the final links
 WIDEST = 300  # columns whose links with each other are compared
 SHOWN, CLASSES = 8, 6
@@ -850,7 +850,7 @@ def overview(
     findings += _shape(lf, facts["columns"], usable)
     findings = _in_turn(findings)
     _hand_over(store, table, findings, target)
-    questions = [w for w in facts["warnings"] if w["kind"] in ("answer", "repeated id")]
+    questions = _questions(store, table, facts, found["person"], target)
     more = {"columns": facts["columns"], "maybe_codes": facts["maybe_codes"], "questions": questions}
     result = _put_together(store, table, understand, scope, found, findings) | _plain(more)
     write_json(place, result)
@@ -948,6 +948,56 @@ def kept_overview(store: Store, table: str, understand: str | None = None, old: 
     return _shown(store, max(same, key=lambda e: e["made"])) | {"old": True} if same else None
 
 
+def _questions(store: Store, table: str, facts: dict, person: str | None, target: str | None) -> list[dict]:
+    """What only a person knows and what changes the findings, the most important first, each with its answers."""
+    out = []
+    if person and store.table_entry(table)["roles"].get(person) != "group":
+        fact = next(f for f in facts["columns"] if f["name"] == person)
+        out.append(
+            {
+                "kind": "together",
+                "columns": [person],
+                "text": f"Do the rows with the same {person} belong together?",
+                "why": f"{fact['unique']:,} different values stand in {fact['count']:,} rows. Rows of one person or thing "
+                "are alike, so they count for less, and a model must not be tested on something it has seen.",
+                "answers": [
+                    {
+                        "text": "Yes, keep them together",
+                        "action": "roles",
+                        "params": {"roles": {person: "group"}},
+                    }
+                ],
+            }
+        )
+    for w in facts["warnings"]:
+        if w["kind"] != "answer":
+            continue
+        column = w["column"]
+        out.append(
+            {
+                "kind": "answer",
+                "columns": [column],
+                "text": f"Do you know {column} before {target}?",
+                "why": f"{w['evidence']} If you only learn it afterwards, it says nothing about a new row.",
+                "answers": [
+                    {
+                        "text": "Yes, I know it before",
+                        "action": "known_before",
+                        "params": {"columns": [column]},
+                    },
+                    {
+                        "text": "No, leave it out",
+                        "action": "roles",
+                        "params": {"roles": {column: "ignore"}},
+                    },
+                ],
+            }
+        )
+    for q in out:
+        q["id"] = hashlib.sha256(json.dumps([q["kind"], q["columns"], target]).encode()).hexdigest()[:10]
+    return out
+
+
 def _shown(store: Store, result: dict) -> dict:
     """What a door shows of an overview: at most eight findings, without those that were set aside."""
     aside = store.table_entry(result["table"]).get("aside", {})
@@ -955,7 +1005,10 @@ def _shown(store: Store, result: dict) -> dict:
     gone = len(result["findings"]) - len(left)
     nothing = None if left else f"Nothing else stands out. {gone} set aside." if gone else result["nothing"]
     more = len(left) - SHOWN
-    return {**result, "findings": left[:SHOWN], "more": max(more, 0), "aside": gone, "nothing": nothing}
+    later = {k for k, kept in aside.items() if kept["made_of"] == result["made_of"]}
+    open_ = [q for q in result["questions"] if q["id"] not in later]
+    shown = {"findings": left[:SHOWN], "more": max(more, 0), "aside": gone, "nothing": nothing}
+    return {**result, **shown, "questions": open_}
 
 
 def _still_aside(kept: dict | None, finding: dict, made_of: str) -> bool:
@@ -971,20 +1024,20 @@ def _still_aside(kept: dict | None, finding: dict, made_of: str) -> bool:
 def set_aside(
     store: Store, table: str, finding: str, understand: str | None = None, aside: bool = True, revision=None
 ) -> dict:
-    """Leave a finding out of the overview of this table from now on, or take that back."""
+    """Leave a finding out of the overview of this table from now on, or take that back. An open question can be set
+    aside too, and comes again when the table changes."""
     if aside:
         place = _place(store, table, _asked(store, table, understand))
-        made = read_json(place) if place.is_file() else {"findings": []}
-        found = next((f for f in made["findings"] if f["id"] == finding), None)
+        made = read_json(place) if place.is_file() else {"findings": [], "questions": []}
+        found = next((f for f in [*made["findings"], *made["questions"]] if f["id"] == finding), None)
         if not found:
             raise PipelineError("This finding is not in the overview of the table as it is now.", "not_found")
         low, high = found.get("low"), found.get("high")
-        if low is None:
+        if low is None and "weight" in found:
             low, high = 0.8 * found["weight"], 1.25 * found["weight"]
         note = {
             "date": now(),
-            "low": low,
-            "high": high,
+            **({} if low is None else {"low": low, "high": high}),
             "made_of": made["made_of"],
             "columns": found["columns"],
         }
