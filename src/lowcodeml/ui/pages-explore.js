@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { aged, button, chain, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, plural, problem, pText, range, save, section, select, split, table, tell, tick, when } from "./core.js";
+import { aged, button, chain, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, problem, range, save, section, select, split, table, tell, tick, when } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
