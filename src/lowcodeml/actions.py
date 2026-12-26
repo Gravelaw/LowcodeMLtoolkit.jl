@@ -445,6 +445,9 @@ IMMEDIATE: dict[str, Callable] = {
     "pipeline_rows": pipelines.broken_rows,
     "pipeline_choices": pipelines.choices,
     "pipeline_schedule": lambda store, name, at="09:00", system=None: schedule.plan(store, name, at, system),
+    "pipeline_standing": lambda store, name: (
+        (found := schedule.standing(store, name)) | {"says": schedule.in_words(found)}
+    ),
     "pipeline_back": pipelines.back,
     "remove_pipeline": pipelines.remove,
     "allow_connection": connections.consent,

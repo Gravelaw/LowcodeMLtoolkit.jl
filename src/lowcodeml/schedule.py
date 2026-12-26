@@ -54,7 +54,7 @@ def plan(
         command += ["--on-alert", tell]
     if any(c in part for part in command for c in "\n\r\0"):
         raise PipelineError("A line break can't be part of a schedule.", "usage")
-    task = f"ithax-ml-{digest([str(store.path.resolve()), name])[:12]}"
+    task = _task(store, name)
     about = f"Ithax-ML updates {name} in the project {store.manifest()['name']}"
     files = _password_files(store, name)
     text, how, off = {"windows": _windows, "systemd": _systemd, "cron": _cron}[system](
@@ -91,6 +91,80 @@ def plan(
         "needs": needs,
         "command": command,
     }
+
+
+def _task(store: Store, name: str) -> str:
+    return f"ithax-ml-{digest([str(store.path.resolve()), name])[:12]}"
+
+
+def standing(store: Store, name: str) -> dict:
+    """Whether this computer has a schedule for a pipeline, for which time, and when a scheduled run last began.
+
+    `exists` is None when the system could not be asked. The answer is the system's own, not what was once created."""
+    name = pipelines.find(store, name)
+    task, asked = _task(store, name), []
+    for system in ("windows",) if os.name == "nt" else ("systemd", "cron"):
+        try:
+            at = {"windows": _on_windows, "systemd": _on_systemd, "cron": _on_cron}[system](task)
+        except (OSError, subprocess.TimeoutExpired):  # no such system here, or it does not answer
+            continue
+        asked.append((system, at))
+    system, at = next(((s, a) for s, a in asked if a is not None), (None, None))
+    ran = next((r for r in pipelines.history(store, name, pipelines.RUNS) if r["who"] == "schedule"), None)
+    return {
+        "exists": at is not None if asked else None,
+        "at": at or None,
+        "system": system,
+        "last": {k: ran[k] for k in ("started", "result")} if ran else None,
+    }
+
+
+def _ask(command: list[str]) -> str | None:
+    """What the system says, or None when it says no."""
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10, check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def _on_windows(task: str) -> str | None:
+    """The time of a task, "" when it has another trigger, and None when there is no such task or it is off."""
+    said = _ask(["schtasks", "/query", "/tn", task, "/xml", "ONE"])
+    if said is None or re.search(r"<Settings>.*<Enabled>false</Enabled>", said, re.S):
+        return None
+    found = re.search(r"<StartBoundary>[^<T]*T(\d\d:\d\d)", said)
+    return found[1] if found else ""
+
+
+def _on_systemd(task: str) -> str | None:
+    """Read from the user's own units, because systemd itself can only be asked while somebody is signed in."""
+    if not shutil.which("systemctl"):
+        raise FileNotFoundError("systemctl")
+    units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
+    timer = units / "timers.target.wants" / f"{task}.timer"  # there while the timer is switched on
+    if not timer.is_file():
+        return None
+    found = re.search(r"^OnCalendar=\*-\*-\* (\d\d:\d\d)", timer.read_text(encoding="utf-8"), re.M)
+    return found[1] if found else ""
+
+
+def _on_cron(task: str) -> str | None:
+    lines = (_ask(["crontab", "-l"]) or "").splitlines()
+    line = next(
+        (one for one in lines if one.endswith(f"# {task}") and not one.lstrip().startswith("#")), None
+    )
+    if line is None:
+        return None
+    found = re.match(r"(\d+) (\d+) \* \* \* ", line)
+    return f"{int(found[2]):02}:{int(found[1]):02}" if found else ""
+
+
+def in_words(found: dict) -> str:
+    """The same sentence for the command line, the page and screen readers."""
+    if found["exists"] is None:
+        return "This computer could not say whether there is a schedule."
+    if not found["exists"]:
+        return "This computer has no schedule for this pipeline."
+    at = f" at {found['at']}" if found["at"] else ""
+    return f"This computer runs it every day{at}, by {SYSTEMS[found['system']]}."
 
 
 def _password_files(store: Store, name: str) -> dict[str, str]:

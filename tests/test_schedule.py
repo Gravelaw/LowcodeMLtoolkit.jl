@@ -169,6 +169,8 @@ def test_the_other_lines_of_cron_stay(project, tmp_path, monkeypatch):
     found = schedule.plan(project.store, "daily", "06:00")
     schedule.create(found)
     schedule.create(schedule.plan(project.store, "daily", "07:00"))
+    standing = schedule.standing(project.store, "daily")
+    assert (standing["exists"], standing["at"], standing["system"]) == (True, "07:00", "cron")
     lines = table.read_text().splitlines()
     assert lines[0] == "0 1 * * * mine" and len(lines) == 2 and lines[1].startswith("0 7 ")
     # The line works as it stands, in the bare surroundings that cron gives.
@@ -178,8 +180,49 @@ def test_the_other_lines_of_cron_stay(project, tmp_path, monkeypatch):
     )
     assert done.returncode == 0, done.stderr
     assert pipelines.history(project.store, "daily")[0]["who"] == "schedule"
+    assert schedule.standing(project.store, "daily")["last"]["result"] == "nothing new"
     schedule.remove(found)
     assert table.read_text() == "0 1 * * * mine\n"
+    assert schedule.standing(project.store, "daily")["exists"] is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="systemd is not on Windows")
+def test_a_timer_of_systemd_is_found_while_it_is_on(project, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(schedule.shutil, "which", lambda name: f"/bin/{name}")
+    pipelines.save(project.store, "daily", "orders")
+    found = schedule.plan(project.store, "daily", "07:15", "systemd")
+    text = found["text"].partition("systemctl")[0]  # what writes the two files
+    subprocess.run(["sh", "-e", "-c", text], check=True)
+    assert schedule.standing(project.store, "daily")["exists"] is False, "written, but not switched on"
+    units = tmp_path / "config" / "systemd" / "user"
+    (units / "timers.target.wants").mkdir()
+    (units / "timers.target.wants" / f"{found['task']}.timer").symlink_to(units / f"{found['task']}.timer")
+    standing = schedule.standing(project.store, "daily")
+    assert (standing["exists"], standing["at"], standing["last"]) == (True, "07:15", None)
+    assert schedule.in_words(standing) == "This computer runs it every day at 07:15, by Linux with systemd."
+
+
+def test_a_task_of_windows_is_found_while_it_is_on(monkeypatch):
+    """With what schtasks prints. The real one is only on Windows."""
+    text = (
+        "<Task><Triggers><CalendarTrigger><StartBoundary>2026-12-26T07:15:00+01:00</StartBoundary></CalendarTrigger>"
+        "</Triggers><Settings><Enabled>{}</Enabled></Settings></Task>"
+    )
+    for said, at in ((text.format("true"), "07:15"), (text.format("false"), None), (None, None)):
+        monkeypatch.setattr(schedule, "_ask", lambda command, said=said: said)
+        assert schedule._on_windows("ithax-ml-1") == at
+
+
+def test_a_computer_that_can_not_say_is_not_a_no(project, monkeypatch):
+    def nobody(command):
+        raise FileNotFoundError(command[0])
+
+    monkeypatch.setattr(schedule, "_ask", nobody)
+    monkeypatch.setattr(schedule.shutil, "which", lambda name: None)
+    pipelines.save(project.store, "daily", "orders")
+    found = schedule.standing(project.store, "daily")
+    assert found["exists"] is None and "could not say" in schedule.in_words(found)
 
 
 # ---- messages

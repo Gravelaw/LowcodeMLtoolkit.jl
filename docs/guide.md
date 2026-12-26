@@ -1412,7 +1412,7 @@ ithax-ml pipeline back "daily orders"
 ithax-ml pipeline change "daily orders" --changed-only orders=updated_at --id orders=id
 ```
 
-**Every night.** **Update by itself…** shows a finished text for the scheduler of your computer: Windows, systemd or cron. Copy it, or let the command line hand it over after your yes. The computer has to be on at that time. The run must find passwords by itself, so keep them in the password store, or in a file that a variable names. A scheduled run asks a server that is away again after 1, 5 and 15 minutes.
+**Every night.** **Update by itself…** shows a finished text for the scheduler of your computer: Windows, systemd or cron. Copy it, or let the command line hand it over after your yes. The computer has to be on at that time. The page of the pipeline, and `ithax-ml pipeline status`, say whether this computer has such a schedule, and when it last ran. The run must find passwords by itself, so keep them in the password store, or in a file that a variable names. A scheduled run asks a server that is away again after 1, 5 and 15 minutes.
 
 ```
 ithax-ml pipeline schedule "daily orders" --at 07:00 --create

@@ -2327,6 +2327,9 @@ def _run_pipeline(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
     if args.action == "show":
         return "\n".join(f"{i}  {s}" for i, s in enumerate(found["steps"], 1)) if not args.json else found, 0
     _tell(store, args.name, args)
+    from . import schedule
+
+    found["schedule"] = schedule.standing(store, args.name)
     return found, 5 if found["late"] else 0
 
 
@@ -2352,6 +2355,7 @@ def _run_schedule(store: Store, args: argparse.Namespace) -> Any:
     from . import schedule
 
     found = schedule.plan(store, args.name, args.at, args.system, args.on_alert)
+    found["standing"] = schedule.in_words(schedule.standing(store, args.name))
     if args.remove:
         schedule.remove(found)
         return f"Removed the schedule of {found['name']}. The pipeline stays."
@@ -2580,7 +2584,7 @@ def show_past_run(run: dict) -> str:
 
 def show_schedule(found: dict) -> str:
     needs = "\n".join(f"- {n}" for n in found["needs"])
-    return f"{found['how']}\n\n{found['text']}\nWhat this needs:\n{needs}\n\nTo take it away again:\n{found['off']}"
+    return f"{found['standing']}\n{found['how']}\n\n{found['text']}\nWhat this needs:\n{needs}\n\nTo take it away again:\n{found['off']}"
 
 
 def show_pipeline(found: dict) -> str:
@@ -2592,6 +2596,13 @@ def show_pipeline(found: dict) -> str:
         lines.append("An earlier version is in use. A schedule waits until you run it by hand.")
     if found.get("broken"):
         lines.append(found["broken"])
+    if "schedule" in found:
+        from .schedule import in_words
+
+        last = found["schedule"]["last"]
+        lines.append(
+            in_words(found["schedule"]) + (f" It last ran {_local(last['started'])}." if last else "")
+        )
     lines += [
         f"Version {v['version']}: {_local(v['time'])}" + (f", {v['rows']:,} rows" if v["rows"] is not None else "")
         + (", in use" if v["in_use"] else "")

@@ -43,11 +43,13 @@ export async function pipelinesPage(app) {
   }
   const { runs } = await act(app, "pipeline_history", { name: one.name });
   const update = button(one.stopped ? "Update again" : "Update", () => refresh(app, one), "main", { disabled: Boolean(one.running) });
+  const says = h("p");
+  standing(app, one).then((words) => says.replaceChildren(words), () => says.remove()); // the system may take a second
   return {
     title: one.name,
     about: stateLine(one),
     actions: [pipelines.length > 1 && h("a", { href: app.address("data", { view: "pipelines" }) }, "All pipelines"), update, more(button("Update by itself…", () => byItself(app, one)), button("Settings…", () => settings(app, one)), Object.keys(one.changed_only).length > 0 && button("Copy everything now", () => refresh(app, one, { everything: true })), one.versions.length > 1 && button("Use an earlier version…", () => goBack(app, one)), button("Remove pipeline…", () => remove(app, one)))].filter(Boolean),
-    body: [...[trouble(app, one, runs)].flat(), one.broken ? notice("bad", one.broken) : h("section", null, h("h2", null, "How the table is made"), picture(app, one), h("h3", null, "As text"), h("ol", null, one.steps.map((t) => h("li", null, t))), one.answers?.file && h("p", null, `Answers of ${one.answers.model}: `, button(`Download ${one.answers.file}`, async () => save(await blob(`${app.home()}/exports/${url(one.answers.file)}`), one.answers.file), "text"))), past(one, runs)].filter(Boolean),
+    body: [...[trouble(app, one, runs)].flat(), one.broken ? notice("bad", one.broken) : h("section", null, h("h2", null, "How the table is made"), picture(app, one), h("h3", null, "As text"), h("ol", null, one.steps.map((t) => h("li", null, t))), says, one.answers?.file && h("p", null, `Answers of ${one.answers.model}: `, button(`Download ${one.answers.file}`, async () => save(await blob(`${app.home()}/exports/${url(one.answers.file)}`), one.answers.file), "text"))), past(one, runs)].filter(Boolean),
   };
 }
 
@@ -171,9 +173,16 @@ function rowsOf(one, now) {
   return { table: one.table, value, node: h("fieldset", { class: "form" }, h("legend", null, h("h3", null, `Rows of ${one.table}`)), one.times.length ? field("What is copied", time) : h("p", null, "Everything is copied each time, because no column has dates or times."), more_) };
 }
 
+/** Whether this computer has a schedule for the pipeline, and when it last ran. */
+async function standing(app, p) {
+  const { says, last } = await act(app, "pipeline_standing", { name: p.name });
+  return `${says}${last ? ` It last ran ${ago(last.started)}${["done", "nothing new"].includes(last.result) ? "" : `: ${(RESULT[last.result] ?? last.result).toLowerCase()}`}.` : ""}`;
+}
+
 /** "Update by itself…": the finished text for the scheduler of this computer. Only the user can hand it over. */
 async function byItself(app, p) {
-  const at = input("09:00", { type: "time", required: true }), body = h("div", { class: "form" });
+  const at = input("09:00", { type: "time", required: true }), body = h("div", { class: "form" }), there = h("p", { role: "status" });
+  const look = async () => there.replaceChildren(await standing(app, p), " ", button("Check again", look, "text"));
   let system = null;
   const draw = async () => {
     if (!at.value) return;
@@ -186,7 +195,8 @@ async function byItself(app, p) {
   };
   at.addEventListener("change", draw);
   await draw();
-  dialog(`Update ${p.name} by itself`, h("div", { class: "form" }, h("p", null, "Your computer starts the run every day, also when this page is closed. Choose a time when it is on, such as one when you are at work."), field("Every day at", at), body));
+  look();
+  dialog(`Update ${p.name} by itself`, h("div", { class: "form" }, h("p", null, "Your computer starts the run every day, also when this page is closed. Choose a time when it is on, such as one when you are at work."), there, field("Every day at", at), body));
 }
 
 function goBack(app, p) {
