@@ -13,6 +13,7 @@ import { unsavedFix } from "./pages-quality.js";
 import { reportPage, unsavedWords } from "./pages-report.js";
 import { queryDone, unsavedQuery } from "./pages-sql.js";
 import { unsavedCombination } from "./pages-combine.js";
+import { unsavedShape } from "./pages-reshape.js";
 import { unsavedNetwork } from "./pages-network.js";
 import { learnNames } from "./scores.js";
 
@@ -391,8 +392,8 @@ function recentJobs() {
   return box;
 }
 const JOBS = {
-  import: "Import a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", save_combine: "Save combined tables", profile: "Measure columns",
-  suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", blank_map: "Draw the blanks", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
+  import: "Import a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", profile: "Measure columns",
+  suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
   find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
@@ -512,7 +513,7 @@ async function projectPage() {
   };
 }
 
-addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedFix() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
+addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedShape() || unsavedFix() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
 addEventListener("hashchange", () => {
   if (location.hash.startsWith("#token=")) return location.reload(); // the address of a new start, pasted into this tab
   if (returning && location.hash === here.hash) return void (returning = false);

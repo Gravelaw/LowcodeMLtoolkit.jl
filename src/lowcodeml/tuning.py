@@ -314,12 +314,15 @@ class Search:
 
     def round(self, enough: Callable[[], bool] | None = None) -> list[Trial]:
         """The next trials, or none when the search is over."""
-        if enough and enough():
+        stop = bool(enough and enough())
+        if stop and self.count:
             self.ended = "stopped"
             return []
         if not self.count:  # the standard settings of every kind come first, so there is something to beat
             first = [self._standard(kind) for kind in self.kinds]
-            if len(first) > 1 or self.plan.minutes or self.plan.trial_seconds:
+            if (
+                len(first) > 1 or self.plan.minutes or self.plan.trial_seconds or stop
+            ):  # there has to be one model to keep
                 return first
             return first + self._more(self.kinds, min(ROUND, self.plan.trials) - 1)
         room = min(ROUND, self.plan.trials - self.count)

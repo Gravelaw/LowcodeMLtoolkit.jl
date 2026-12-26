@@ -186,11 +186,14 @@ def test_copies_and_rows_about_one_thing_are_named_at_the_split(tmp_path):
         video_id=lambda n, r: [f"v{i // 5}" for i in range(n)],
         store_id=lambda n, r: [f"s{i % 12}" for i in range(n)],
     )
-    said = p.split("t")["warnings"]
-    assert len(said) == 2 and "5 rows repeat a value of 'game_id'" in said[0]
-    assert "'video_id' has 60 values in 300 rows" in said[1]
+    split = p.split("t")
+    (said,) = split["warnings"]
+    assert "5 rows repeat a value of 'game_id'" in said
+    question = split["related"]["questions"][0]
+    assert "video_id repeats, 5 rows each" in question["text"] and question["different"] == 60
     p.roles("t", video_id="group")
-    assert not p.split("t")["warnings"]
+    split = p.split("t")
+    assert not split["warnings"] and not split["related"]["questions"]
 
 
 def test_a_column_that_tells_one_of_three_outcomes(tmp_path):

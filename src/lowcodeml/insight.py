@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import cluster, patterns
+from . import cluster, patterns, renames
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -199,7 +199,11 @@ def _explain_pattern(
         return _placed(run, table, found, patterns.explain_unusual(scorer.fitted, found, usual)[0])
     rows = patterns.learned_rows(store, run)[ROW]
     lf = raw_inputs(store, run, scorer.spec["inputs"], rows).lazy()
-    found = scorer.frame(lf) if id is not None else _frame_of(scorer, lf, pl.col(ROW) == row - 1)
+    found = (
+        scorer.frame(lf, refuse_unread=False)
+        if id is not None
+        else _frame_of(scorer, lf, pl.col(ROW) == row - 1)
+    )
     if id is not None:
         found = found.filter(pl.col(scorer.spec["id"]).cast(pl.String) == str(id).strip())
     found = _single(found, id, row, f" among the rows run {run['id']} learned from")
@@ -534,8 +538,15 @@ def _sample(store: Store, run: dict, rows: int, columns: list[str] | None = None
 def _frame_of(scorer: Scorer, lf: pl.LazyFrame, wanted: pl.Expr) -> pl.DataFrame:
     """Some rows, prepared for the model. Where blanks are filled from other rows, those are read as well."""
     if any(core.reads_neighbours(s) for s in scorer.spec["steps"]):
-        return scorer.frame(lf).filter(wanted)
-    return scorer.frame(lf.filter(wanted))
+        return scorer.frame(lf, refuse_unread=False).filter(wanted)
+    return scorer.frame(lf.filter(wanted), refuse_unread=False)
+
+
+def _rows_of(store: Store, scorer: Scorer, table: str) -> pl.LazyFrame:
+    """The rows of a table as they were imported, with the names that the model learned."""
+    return tables.source_scan(store, table).rename(
+        renames.for_model(store, table, core.read_inputs(scorer.spec))
+    )
 
 
 def _many(
@@ -545,13 +556,13 @@ def _many(
     if table in (None, run["table"]):
         names = list(dict.fromkeys([*run["spec"]["features"], *filter(None, [run["spec"]["id"]])]))
         return _sample(store, run, rows or run["rows"], names), run["rows"]
-    lf = tables.source_scan(store, table)
+    lf = _rows_of(store, scorer, table)
     core.require_columns(lf.collect_schema(), core.read_inputs(scorer.spec))
     total = lf.select(pl.len()).collect().item()
     if rows and total > rows:
         chosen = np.random.default_rng(run["spec"]["seed"]).choice(total, rows, replace=False)
         return _frame_of(scorer, lf, pl.col(ROW).is_in(pl.Series(np.sort(chosen)).implode())), total
-    return scorer.frame(lf), total
+    return scorer.frame(lf, refuse_unread=False), total
 
 
 def _find_own(store: Store, run: dict, id: str | int | None, row: int | None) -> pl.DataFrame:
@@ -567,7 +578,7 @@ def _find_own(store: Store, run: dict, id: str | int | None, row: int | None) ->
 
 
 def _find_other(store: Store, scorer: Scorer, table: str, id: str | int | None, row: int | None):
-    spec, lf = scorer.spec, tables.source_scan(store, table)
+    spec, lf = scorer.spec, _rows_of(store, scorer, table)
     schema = lf.collect_schema()
     core.require_columns(schema, core.read_inputs(spec))
     key = spec["id"]
@@ -575,11 +586,11 @@ def _find_other(store: Store, scorer: Scorer, table: str, id: str | int | None, 
         return _single(_frame_of(scorer, lf, pl.col(ROW) == row - 1), id, row, f" in '{table}'")
     if any(core.reads_neighbours(s) for s in spec["steps"]):
         pass  # as in _frame_of
-    elif key in spec["inputs"]:
-        typed = core.cast_expr(key, spec["inputs"][key], schema[key])
+    elif (first := core.names_before(spec["steps"], spec["inputs"]).get(key)) in spec["inputs"]:
+        typed = core.cast_expr(first, spec["inputs"][first], schema[first])
         lf = lf.filter(typed.cast(pl.String) == str(id).strip())
     # The id can also be made by a table step.
-    found = scorer.frame(lf).filter(pl.col(key).cast(pl.String) == str(id).strip())
+    found = scorer.frame(lf, refuse_unread=False).filter(pl.col(key).cast(pl.String) == str(id).strip())
     return _single(found, id, row, f" in '{table}'")
 
 

@@ -209,7 +209,8 @@ def test_many_rows_of_a_few_things_are_named(tmp_path, name):
     columns = {name: rng.integers(0, 25, 5000), "x": rng.normal(size=5000), "y": rng.normal(size=5000)}
     p.add(file(tmp_path, "t", columns))
     p.roles("t", y="target")
-    assert any(f"'{name}' has 25 values in 5,000 rows" in w for w in p.split("t")["warnings"])
+    [question] = p.split("t")["related"]["questions"]
+    assert (question["column"], question["different"]) == (name, 25) and "200 rows each" in question["text"]
 
 
 @pytest.mark.parametrize("share", [0.2, 0.5, 0.8, 0.95])
@@ -224,7 +225,9 @@ def test_repeated_ids_are_named_at_every_share(tmp_path, share):
         )
     )
     p.roles("stars", y="target")
-    assert any("kepid" in w for w in p.split("stars")["warnings"])
+    split = p.split("stars")
+    named = [*split["warnings"], *(q["text"] for q in split["related"]["questions"])]
+    assert any("kepid" in w for w in named)
 
 
 def test_names_in_small_letters():
@@ -245,8 +248,7 @@ def test_a_category_that_is_called_an_id_is_an_input(tmp_path):
     p.add(file(tmp_path, "t", {**columns, "x": rng.normal(size=2000), "y": rng.normal(size=2000)}))
     p.roles("t", y="target")
     assert data.left_out(p.store, "t") == {"customer_id": "names rows", "video_id": "names rows"}
-    warnings = " ".join(p.split("t")["warnings"])
-    assert "customer_id" in warnings and "category_id" not in warnings
+    assert [q["column"] for q in p.split("t")["related"]["questions"]] == ["customer_id"]
     run = p.train("ridge")
     assert run["spec"]["features"] == ["category_id", "x"]
     assert any("'category_id' is called an id but has only 16 values" in n for n in run["notes"])

@@ -216,6 +216,16 @@ def test_a_search_can_be_ended_by_hand_with_the_best_so_far(split):
     assert runner.finish(split.store, job["id"])["state"] == "succeeded"  # too late, and no harm
 
 
+@pytest.mark.parametrize("model", ["lightgbm", "neural_network"])
+def test_a_search_ended_before_its_first_trial_still_gives_one_model(split, model):
+    def progress(stage, part):
+        pass
+
+    progress.enough = lambda: True
+    run = training.train(split.store, model, search={"trials": 20}, progress=progress)
+    assert len(run["trials"]) == 1 and run["tuning"]["ended"] == "stopped"
+
+
 def test_a_forecast_is_searched_too(tmp_path):
     p = start_forecast(tmp_path, shops())
     p.split("sales", horizon=4, folds=3)
