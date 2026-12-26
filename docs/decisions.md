@@ -251,6 +251,9 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 277 | Groups that do not overlap get no p-value and no range from the t distribution, and are named first | Their ranks have no spread, so there is no error to work with | p = 0 | Same work |
 | 278 | The Wilcoxon test leaves out pairs without a difference and gives the typical difference (Hodges-Lehmann) with a range up to 5,000 pairs. With equal differences or more than 50 pairs it uses the normal curve with a correction, as R does | The middle difference had no range | The middle difference alone | 0.4 seconds at 5,000 pairs |
 | 279 | A comparison by rank with several rows per person shows no p-value until the user chooses the first, the last or the average | Repeated rows are not separate answers, and only the user knows which visit counts | A warning beside a p-value that is too small | Same work |
+| 280 | A box with many steps is an option from 200 rows on, not the default | A plain box is known to more people, and many steps say more only in large groups | Switching by itself at 200 rows | Same work |
+| 281 | Hexagons are an option beside squares, with 40 across and 26 rows | Hexagons show round shapes better; squares have ends that can be read as "20 to 25" | Only one of them | Same work |
+| 282 | The caption of an average with lines says if they show how sure the average is or how far the rows spread | The two look alike and are often mixed up | A name such as "error bars" | Same work |
 
 ## Dropped from the old project
 

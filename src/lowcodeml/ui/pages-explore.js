@@ -5,7 +5,7 @@ import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, boxPlot, chart, curve, heatmap, intervals, legendOf, line, padded, picture, scatterPlot, timeline } from "./charts.js";
-import { barsForm, boxForm, doubt, gridForm, HOW, sentence, spreadForm, twoLabels, whereField } from "./pages-charts.js";
+import { averageForm, barsForm, boxForm, doubt, gridForm, HOW, sentence, spreadForm, twoLabels, whereField } from "./pages-charts.js";
 import { whatStays } from "./pages-saved.js";
 import { curvesForm, soonerForm } from "./pages-survival.js";
 import { patternForm } from "./pages-patterns.js";
@@ -89,7 +89,7 @@ function columnsOf(app, info) {
 
 function chartForm({ app, name, columns, holder }) {
   const options = h("div");
-  const kinds = { summary: summaryForm, spread: spreadForm, boxes: boxForm, bars: barsForm, scatter: scatterForm, grid: gridForm, together: togetherForm, groups: groupMapForm };
+  const kinds = { summary: summaryForm, spread: spreadForm, boxes: boxForm, averages: averageForm, bars: barsForm, scatter: scatterForm, grid: gridForm, together: togetherForm, groups: groupMapForm };
   let latest = 0; // shared by all kinds, so a slow answer never replaces a chart chosen after it
   const show = (kind) => {
     const [draw, ...fields] = kinds[kind](app, name, columns);
@@ -115,6 +115,7 @@ function chartForm({ app, name, columns, holder }) {
     ["summary", "One number per group or period", "Bars, or a line over time."],
     ["spread", "How a number is spread", "Histogram: how many rows have which values."],
     ["boxes", "A number in each group", "Box plot: the middle, the usual range and unusual values."],
+    ["averages", "An average with its range", "How sure each average is, or how far the rows spread."],
     ["bars", "Two labels together", "Bars beside each other, stacked, or as shares of 100%."],
     ["scatter", "Two numbers, row by row", "Scatter chart: each point is a row."],
     ["grid", "Where most rows lie", "Density grid: two numbers in a large table."],

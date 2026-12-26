@@ -939,6 +939,21 @@ def _questions(app: Server) -> None:
         """How the values of a number are spread: classes of a histogram, or quartiles and unusual values per group."""
         return app.act(project, kind, table=table, column=column, by=by, where=where)
 
+    @app.tool("Show averages with ranges", reads=True)
+    def averages(
+        project: Project,
+        table: Table,
+        value: Annotated[str, Field(description="Column with numbers, or yes/no for a share")],
+        by: Annotated[str, Field(description="Column with groups, or a date with a period: signup:month")],
+        shows: Annotated[
+            Literal["range", "spread"],
+            Field(description="range: how sure the average is (95%). spread: one standard deviation"),
+        ] = "range",
+        where: Where = None,
+    ) -> dict:
+        """The average of a number per group or period, with its 95% range or the spread of the rows."""
+        return app.act(project, "averages", table=table, value=value, by=by, shows=shows, where=where)
+
     @app.tool("Compare two labels", reads=True)
     def grouped_bars(
         project: Project,

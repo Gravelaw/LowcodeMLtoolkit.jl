@@ -3291,3 +3291,52 @@ def test_two_quick_clicks_do_not_leave_the_page_pale(page, workbench, tmp_path):
     expect(page.get_by_role("heading", level=1, name="Report")).to_be_visible()
     page.wait_for_timeout(500)  # a page says that it is slow after 300 ms
     expect(page.locator("#main")).not_to_have_attribute("aria-busy", "true")
+
+
+def test_averages_many_steps_hexagons_and_swap_on_explore(page, workbench, tmp_path):
+    rng = np.random.default_rng(1)
+    n = 1200
+    table = pl.DataFrame(
+        {
+            "arm": rng.choice(["placebo", "low", "high"], n),
+            "site": rng.choice(["Oslo", "Rome"], n),
+            "weight": rng.normal(70, 9, n).round(1),
+            "pressure": rng.normal(120, 12, n).round(1),
+            "day": pl.Series(np.datetime64("2024-01-01") + rng.integers(0, 120, n)).cast(pl.Date),
+        }
+    )
+    table.write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "more").add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/more/explore?table=t")
+    says, panel = page.locator(".says").first, page.locator(".panel").first
+
+    def choice(name):
+        named = page.locator("span", has_text=re.compile(f"^{name}$"))
+        return panel.locator("label").filter(has=named).locator("select")
+
+    choice("Show").select_option("averages")
+    choice("Average of").select_option("pressure")
+    choice("For each").select_option("arm")
+    expect(says.get_by_role("heading", name="Average pressure by arm")).to_be_visible()
+    expect(says).to_contain_text("how sure each average is")
+    choice("Lines show").select_option("spread")
+    expect(says).to_contain_text("one standard deviation to each side")
+    choice("For each").select_option("day:month")
+    expect(says.get_by_role("heading", name="Average pressure over time")).to_be_visible()
+    choice("Show").select_option("boxes")
+    expect(says).to_contain_text("Rings are values beyond that")
+    choice("Boxes").select_option("steps")
+    expect(says).to_contain_text("Rings are values beyond the last box")
+    choice("Show").select_option("grid")
+    panel.get_by_text("Options", exact=True).click()
+    choice("Fields").select_option("hexagons")
+    expect(says.locator(".lead")).to_contain_text("hexagons that hold any")
+    choice("Show").select_option("bars")
+    before = choice("For each").input_value(), choice("Split by").input_value()
+    panel.get_by_role("button", name="Swap the two").click()
+    assert (choice("Split by").input_value(), choice("For each").input_value()) == before
+    expect(says.get_by_role("heading", name=f"Number of rows by {before[1]} and {before[0]}")).to_be_visible()
+    assert not problems
