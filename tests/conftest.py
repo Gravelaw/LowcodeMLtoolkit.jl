@@ -1,5 +1,8 @@
 """Shared small projects. Data is made here, so the tests need no network."""
 
+import importlib.util
+import os
+
 import numpy as np
 import polars as pl
 import pytest
@@ -38,6 +41,16 @@ def user_folder(tmp_path_factory, monkeypatch):
     folder = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("ITHAX_ML_HOME", str(folder))
     return folder
+
+
+@pytest.fixture
+def torch():
+    """PyTorch, which only training a drawn network needs. CI sets LOWCODEML_NEED_TORCH, so there nothing is skipped."""
+    if importlib.util.find_spec("torch") is None and not os.environ.get("LOWCODEML_NEED_TORCH"):
+        pytest.skip("PyTorch is not installed")
+    import torch
+
+    return torch
 
 
 @pytest.fixture

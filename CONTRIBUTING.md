@@ -18,7 +18,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 
 ## Rules that protect the results
 
-- **`portable.py` and `portable_forecast.py` import nothing else from lowcodeml.** They are copied into every run and every export. A change there must keep old exports meaningful, because each run keeps its own copy.
+- **`portable.py`, `portable_forecast.py` and `portable_network.py` import nothing else from lowcodeml.** They are copied into the runs and exports that need them. A change there must keep old exports meaningful, because each run keeps its own copy.
 - **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
 - **Preparation learns from training rows only.** Table steps learn nothing from the data. `fill` with an average is the one exception, and only a project without models may use it.
 - **SQL only reads.** Every query goes through `sql._check`. Add to its lists only what cannot write a file, open one or run hidden SQL.
@@ -42,6 +42,8 @@ The rules for the screens, and where they come from, are in [docs/design.md](doc
 | --- | --- |
 | `portable.py` | types, formulas, splits, preparation, models, metrics |
 | `portable_forecast.py` | regular periods, windows, forecasting models, ranges |
+| `portable_network.py` | drawn networks: the blocks, their sizes, training with PyTorch, answers without it |
+| `networks.py` | saved networks and their versions, ready-made ones, blocks of one's own, checks against a table, PyTorch code |
 | `project.py` | the project folder, its manifest and the audit log |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
@@ -70,6 +72,8 @@ The rules for the screens, and where they come from, are in [docs/design.md](doc
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
 | `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |
+| `ui/network-canvas.js` | the canvas for networks: boxes, arrows, moving, zoom, keys, and its picture |
+| `ui/pages-network.js` | the page around the canvas, and what the Model page shows about a network |
 | `ui/pages-sql.js` | "Query with SQL": `builder.js` has the choices, `pad.js` the text field, `sql-text.js` where names land, suggestions and layout |
 | `ui/charts.js` | one function per kind of chart; `chart-plot.js` has the scales, `chart-view.js` zoom, keys and settings, `chart-file.js` images and the report |
 | `mcp_server.py` | the tools for AI assistants; the only file that imports the `mcp` package |
