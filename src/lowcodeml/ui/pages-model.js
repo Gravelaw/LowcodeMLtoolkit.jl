@@ -466,7 +466,7 @@ async function ranking(app, all, now, chosen) {
     { key: "seconds", label: "Time", num: true, render: (r) => (r.seconds == null ? "" : `${num(r.seconds, 3)} s`) },
   ], rows, { label: "Runs", picked: (r) => r.id === current.id });
   const elsewhere = other.length > 0 && table([mark(), { key: "id", label: "Run", render: (r) => h("a", { href: app.address("model", { run: r.id }) }, r.id) }, { key: "label", label: "Model", head: true, render: (r) => [r.label, tagLine(r)] }, { key: "score", label: "Validation", render: (r) => `${metricName(r.metric)} ${num(r.summary[r.metric].mean)}` }, other.some(onTest) && { key: "test", label: "Test rows", render: (r) => (onTest(r) == null ? "" : num(onTest(r))) }, { key: "created", label: "Trained", render: (r) => when(r.created) }], other, { label: "Runs on other rows" });
-  const [seek, sift] = finder(runs, [inList, elsewhere]);
+  const [seek, sift] = finder(runs, all.length, [inList, elsewhere]);
   return [
     section("Runs on the same rows", [
       h("label", null, "Score ", select(metrics.map((m) => [m, m in mine ? `${m} (your own)` : metricName(m)]), metric, (by) => change({ by }), { style: { width: "auto" } })),
@@ -488,8 +488,8 @@ async function ranking(app, all, now, chosen) {
 const tagLine = (r) => tagsOf(r).length > 0 && h("small", { class: "differs row" }, tagsOf(r));
 
 /** A search field over the lists of runs from eight runs on, and a tick for the favourites. The second value looks again. */
-function finder(runs, lists) {
-  if (runs.length < 8) return [null, () => {}];
+function finder(runs, trained, lists) {
+  if (trained < 8) return [null, () => {}];
   const words = input("", { type: "search", "aria-label": "Find a run", placeholder: "Find by name, tag or note", oninput: () => sift() }), stars = checkbox(false, { onchange: () => sift() }), count = h("small", { role: "status" });
   const sift = () => {
     const fit = (r) => fits(r, words.value.trim()) && (!stars.checked || r.about.favourite), all = !words.value.trim() && !stars.checked;
@@ -858,16 +858,16 @@ function oneRow(app, run, keep) {
       : [{ key: "predicted", label: answerBy(run), num: true, render: (e) => saidBy(run, e.predicted) }])], worst, { label: "Largest errors" }),
       h("p", null, h("small", null, "Validation rows, predicted while they were held out. Choose one to see why.")));
   }, "text");
-  const typed = h("div"), asked = h("div", { class: "form" }, form("Explain", () => show({ [id ? "id" : "row"]: id ? which.value : Number(which.value), table: from.value || null }), others.length > 0 && field("Rows from", from), field(id ?? "Row number", which, !id && "1 is the first data row."), several(run) && field("Class to explain", outcome)),
+  const typed = h("div", { class: "form" }), asked = h("div", { class: "form" }, form("Explain", () => show({ [id ? "id" : "row"]: id ? which.value : Number(which.value), table: from.value || null }), others.length > 0 && field("Rows from", from), field(id ?? "Row number", which, !id && "1 is the first data row."), several(run) && field("Class to explain", outcome)),
     h("div", { class: "tools" }, largest), errors, result);
   let tried = null;
   const way = (words, on, show) => tick(words, h("input", { type: "radio", name: "one-row", checked: on, onchange: show }));
   const ways = h("fieldset", { "aria-label": "Which row" }, way(id ? `A row by its ${id}` : "A row by its number", true, () => { asked.hidden = false; typed.hidden = true; }),
-    way("or type a row", false, () => {
+    way("Or type a row", false, () => {
       asked.hidden = true;
       typed.hidden = false;
       tried ??= tryParts(app, run.id, { unit: (scale) => unitOf(run, scale) });
-      if (!typed.firstChild) typed.append(h("div", { class: "pair" }, tried.fields, tried.answer));
+      if (!typed.firstChild) typed.append(tried.fields, tried.answer);
     }));
   return h("div", { class: "form" }, h("h3", null, "Why did one row get its prediction?"), ways, asked, typed);
 }

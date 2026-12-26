@@ -3268,7 +3268,7 @@ def test_a_row_is_tried_by_hand(page, workbench, tmp_path):
     before = log.read_bytes()
 
     page.evaluate("location.hash = '#/shop/model?run=0001'")
-    page.get_by_role("radio", name="or type a row").check()
+    page.get_by_role("radio", name="Or type a row").check()
     answer = page.locator("[data-does=tried]")
     expect(answer.locator(".lead")).to_contain_text("Chance of")
     page.get_by_role("spinbutton", name="income").fill("99999")
@@ -3292,7 +3292,18 @@ def test_a_row_is_tried_by_hand(page, workbench, tmp_path):
     page.get_by_label("Rows", exact=True).select_option(label="Type a row by hand")
     page.get_by_label("city", exact=True).select_option("")
     expect(answer.locator(".lead")).to_contain_text("Chance of")
-    answer.get_by_role("button", name="Add to report…").click()
+    answer.get_by_role("button", name="Add to report").click()
     expect(page.locator(".toast")).to_contain_text("report")
     assert len(p.report()["results"]) == 1
     assert not problems, problems
+
+
+def test_a_page_that_was_left_at_once_does_not_dim_the_next(page, workbench, tmp_path):
+    from test_swap import project as orders_project
+
+    orders_project(tmp_path / "projects", "numbers", "random")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop", exact=True).first.click()
+    page.evaluate("location.hash = '#/shop/explore'")
+    page.wait_for_timeout(900)
+    expect(page.locator("#main")).not_to_have_attribute("aria-busy", "true")

@@ -267,8 +267,8 @@ def _how_tested(run: dict, split: dict | None, tested: dict | None) -> dict:
         )
     if not rows["test"]:
         return {"text": text}
-    times = "never" if not opened else "once" if opened == 1 else f"{opened} times"
-    text += f" {num(rows['test'])} test rows were locked away and opened {times}."
+    times = "have not been opened" if not opened else f"opened {'once' if opened == 1 else f'{opened} times'}"
+    text += f" {num(rows['test'])} test rows were locked away and {times}."
     if tested:
         by = f" by {tested['by']}" if tested.get("by") else ""
         text += f" This run was scored on them on {tested['time'][:10]}{by}."

@@ -168,6 +168,7 @@ async function show(moveFocus = true) {
     link.getAttribute("href").split("?")[0] === app.address(page) ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current");
   }
   const slow = moveFocus && setTimeout(() => {
+    if (mine !== turn) return; // another page was opened since, and only that one can say that it is there
     main.setAttribute("aria-busy", "true");
     tell("Opening…");
   }, 300);

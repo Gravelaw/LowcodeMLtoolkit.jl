@@ -44,7 +44,7 @@ export function tryParts(app, model, { unit = () => "" } = {}) {
     const lines = top.map((c) => ({ label: `${c.feature} = ${wordOf(c.value)}`, value: c.contribution }));
     if (rest.length) lines.push({ label: plural(rest.length, "other input"), value: rest.reduce((sum, c) => sum + c.contribution, 0) });
     says.replaceChildren(h("p", { class: "lead" }, r.said), h("p", null, r.careful), ...(r.notes.length ? [notice("warn", r.notes.length === 1 ? r.notes[0] : list(r.notes))] : []),
-      h("div", null, button("Add to report…", async () => app.keep(await app.act("tried_row", { model, values, ...start, outcome: outcome || null })), "text", { title: "This keeps the values of this row in the report." })),
+      h("div", null, button("Add to report", async () => app.keep(await app.act("tried_row", { model, values, ...start, outcome: outcome || null })), "text", { title: "This keeps the values of this row in the report." })),
       ...(top.length ? [chart({ title, svg: bars(title, lines.map((b) => ({ ...b, tip: signed(b.value) })), { format: signed }), data: { columns: [{ key: "feature", label: "Column" }, { key: "value", label: "Value" }, { key: "contribution", label: `Push${unit(r.scale) ? ` (${unit(r.scale)})` : ""}`, num: true }], rows: r.reasons } })] : []));
     tell(r.said);
   };
@@ -60,8 +60,8 @@ export function tryParts(app, model, { unit = () => "" } = {}) {
     first = Object.fromEntries([...controls].map(([name, c]) => [name, c.read()]));
     outcome = "";
     const fields = f.inputs.map((one) => field(one.name, controls.get(one.name).node, hintOf(one))), follow = f.classes.length > 0 && select([["", "The one it predicts at first"], ...f.classes], "", (v) => { outcome = v; ask(); });
-    const box = h("div", { class: "form", oninput: later, onchange: later }, h("small", null, `These are the values of ${f.start}. Empty is a blank.`), fields.slice(0, SHOWN), fields.length > SHOWN && fold(plural(fields.length - SHOWN, "more input"), fields.slice(SHOWN)));
-    holder.replaceChildren(box, follow && field("Class to follow", follow), h("div", { class: "to-answer" }, button("Go to the answer", () => goTo(answer), "text")));
+    const box = h("div", { class: "form", oninput: later, onchange: later }, h("small", null, `These are the values of ${f.start}. Empty is a blank.`), h("div", { class: "row-fields" }, fields.slice(0, SHOWN)), fields.length > SHOWN && fold(plural(fields.length - SHOWN, "more input"), h("div", { class: "row-fields" }, fields.slice(SHOWN))));
+    holder.replaceChildren(box, ...(follow ? [field("Class to follow", follow)] : []), h("div", { class: "to-answer" }, button("Go to the answer", () => goTo(answer), "text")));
     await ask();
   };
   const refused = (error) => says.replaceChildren(notice("bad", error.message));

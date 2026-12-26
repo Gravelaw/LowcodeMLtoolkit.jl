@@ -66,6 +66,8 @@ def _about(folder: Path, run_id: str) -> tuple[pl.DataFrame, dict[str, dict]]:
         elif there.len():
             usual = there.sort()[(there.len() - 1) // 2]
             entry["low"], entry["high"] = there.min(), there.max()
+            if isinstance(usual, float):  # nobody has to read fifteen digits
+                usual = min(max(float(f"{usual:.6g}"), entry["low"]), entry["high"])
         if name == scorer.spec.get("id"):
             usual = None  # nobody's
         typical[name] = pl.Series([usual], dtype=rows.schema[name])
