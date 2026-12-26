@@ -274,11 +274,26 @@ def chart(
         "kind": chosen,
         "title": KINDS[chosen].title,
         "suggested": suggested,
+        "unnamed": [] if maps else _unnamed(store, table, schema, [across, s["colour"], panels], holds),
         "kinds": {k: KINDS[k].title for k in kinds},
         "settings": {"rules": RULES} | {k: v for k, v in settings.items() if v not in (None, {})},
         "made_from": tables.fingerprint(store, table),
         "result": result,
     }
+
+
+def _unnamed(store: Store, table: str, schema: pl.Schema, items: list[str | None], holds: dict) -> list[str]:
+    """Columns whose numbers stand as labels in this chart and have no names yet."""
+    known = codes.codes_of(store, table)
+    return [
+        c
+        for c in dict.fromkeys(items)
+        if c in schema
+        and schema[c].is_integer()
+        and c not in known
+        and not tables.names_rows(c)
+        and (c != items[0] or holds["across"] == LABEL)
+    ]
 
 
 def _panels(

@@ -4390,3 +4390,40 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     text = (tmp_path / "trial.html").read_text(encoding="utf-8")
     assert "Filters do not work in this file" in text and "Rows in Jun 2024" in text
     assert not problems
+
+
+def test_codes_get_names(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    pl.DataFrame(
+        {"phase": rng.integers(1, 4, 900), "earlier": rng.integers(1, 4, 900), "size": rng.normal(70, 9, 900)}
+    ).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "named").add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/named/explore?table=t&q=chart&across=phase")
+    expect(page.get_by_text("The numbers of phase have no names.")).to_be_visible()
+    page.get_by_role("button", name="Name them").click()
+    box = page.get_by_role("dialog")
+    box.get_by_text("Paste a list").click()
+    box.get_by_label("One code with its name in each line").fill("1, First\n2 = Second look\n9 Nothing")
+    box.get_by_role("button", name="Fill in the names").click()
+    expect(box.get_by_text("2 names filled in. Not understood: 9 Nothing.")).to_be_visible()
+    box.get_by_label("Name of 3").fill("Phase III")
+    box.get_by_label("earlier").check()
+    box.get_by_role("button", name="Save", exact=True).click()
+    expect(page.locator(".stage-plot svg").get_by_text("Phase III").first).to_be_visible()
+    expect(page.get_by_text("have no names")).to_have_count(0)
+
+    page.goto(f"{page.url.split('#')[0]}#/named/data?table=t&view=rows")
+    expect(page.get_by_text("Phase III (3)").first).to_be_visible()
+    page.goto(f"{page.url.split('#')[0]}#/named/data?table=t")
+    page.get_by_role("button", name="Names from a file").click()
+    (tmp_path / "codes.csv").write_text("column,code,name\nphase,1,Start\nsize,1,One\nnowhere,1,One\n")
+    page.get_by_role("dialog").locator("input[type=file]").set_input_files(tmp_path / "codes.csv")
+    page.get_by_role("button", name="Read the file").click()
+    expect(page.get_by_text("2 columns of the file do not fit")).to_be_visible()
+    expect(page.get_by_text("1 column will get names: phase.")).to_be_visible()
+    page.get_by_role("button", name="Save the names").click()
+    expect(page.get_by_text("1 column now has names.")).to_be_visible()
+    assert not problems
