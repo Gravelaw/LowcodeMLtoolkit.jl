@@ -15,7 +15,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from . import data, scores, sql, training
+from . import data, holds, scores, sql, training
 from .portable import PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
 from .words import listed, num, plural
@@ -23,7 +23,7 @@ from .words import listed, num, plural
 FILE = "findings.json"
 KEPT = 200  # rows of a result that go along
 DRAWN = 25  # bars of a drawing that the browser makes for a result from elsewhere
-_NOT_THE_RESULT = ("id", "created", "comment", "changed", "said", "request")
+_NOT_THE_RESULT = ("id", "created", "comment", "changed", "said", "request", "facts")
 _CLIP = re.compile(r"clip-\w+-\d+")  # a drawing gets new names for its parts every time it is made
 
 
@@ -198,6 +198,8 @@ def keep_finding(
     if "created" not in finding:
         if "request" not in finding and (asked := _asked(finding)):
             finding["request"] = asked
+        if found := holds.facts(store, finding):
+            finding["facts"] = found
         finding |= {"created": now(), "made": made_from(store, finding)}
     if name:
         finding["title"] = title_of(*name, finding)
@@ -415,7 +417,7 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
     if tool == "describe_groups":
         out |= {"columns": result["columns"], "rows": result["rows"]}
     if tool in ("query", "summarize"):
-        out |= _numbers(result["columns"], result["rows"])
+        out |= _numbers(result["columns"], result["rows"], result.get("measure"))
     return {k: v for k, v in out.items() if v not in (None, [])}
 
 
@@ -466,18 +468,21 @@ def _bars(label: str, value: str, what: str) -> dict:
     return {"label": label, "value": value, "note": f"The bars show {what}."}
 
 
-def _numbers(names: list[str], rows: list[dict]) -> dict:
-    """The columns and rows of a result, and what a drawing of it would show: one bar per label."""
+def _numbers(names: list[str], rows: list[dict], measure: str | None = None) -> dict:
+    """The columns and rows of a result, and what a drawing of it would show: one bar per label, for `measure` or else
+    the last number."""
     rows = rows[:KEPT]
     number = {
-        n: all(isinstance(r[n], int | float | None) for r in rows) and any(r[n] is not None for r in rows)
+        n: all(isinstance(r[n], int | float | None) and not isinstance(r[n], bool) for r in rows)
+        and any(r[n] is not None for r in rows)
         for n in names
     }
     out: dict = {"columns": [{"key": n, "label": n, "num": number[n]} for n in names], "rows": rows}
     label = next((n for n in names if not number[n]), None)
     values = [n for n in names if number[n] and not data.names_rows(n)]
     if label and values and 2 <= len(rows) <= DRAWN and len({str(r[label]) for r in rows}) == len(rows):
-        out["draw"] = _bars(label, values[-1], f"{values[-1]} for each {label}")
+        value = measure if measure in values else values[-1]
+        out["draw"] = _bars(label, value, f"{value} for each {label}")
     return out
 
 

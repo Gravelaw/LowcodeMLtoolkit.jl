@@ -59,7 +59,7 @@ def describe_groups(
     if unknown := [c for c in named if c not in schema]:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
     roles = store.table_entry(table)["roles"]
-    person = _person(lf, roles, group)
+    person = person_of(lf, roles, group)
     if one_row and not person:
         raise PipelineError("No column with the use Group has repeated values, so every row counts already.")
     apart = {group, person, visit_column, tables.ROW}
@@ -160,7 +160,7 @@ def _rows(count: int) -> str:
 # ---- which rows count
 
 
-def _person(lf: pl.LazyFrame, roles: dict[str, str], group: str | None) -> str | None:
+def person_of(lf: pl.LazyFrame, roles: dict[str, str], group: str | None) -> str | None:
     """The column that says which rows belong to one person, if somebody has several."""
     schema = lf.collect_schema()
     for wanted in ("group", "id"):

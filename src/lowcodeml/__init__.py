@@ -737,12 +737,23 @@ class Project:
         title: str | None = None,
         summary: str | None = None,
         order: list[int] | None = None,
+        single_rows: str | None = None,
+        small_groups: str | None = None,
+        smallest: int | None = None,
+        steps: str | None = None,
+        sql: str | None = None,
     ) -> dict:
         """What is in the report. With `out`, write it as one HTML file, the same as from the workbench.
+
+        `holds` in the answer says which single rows and small groups the file would give away. `single_rows` and
+        `small_groups` are "hide" or "keep", for results without a choice so far; the choice is saved. A group is
+        small with fewer than `smallest` rows, 5 if not chosen. `steps="hide"` leaves out the values typed in table
+        steps, and `sql="hide"` the text of queries.
 
         `title` and `summary` are saved with the project. `order` lists the numbers of the results as they are now,
         in the order they should get, such as [2, 1, 3].
         """
+        from . import holds
         from . import report as kept
         from .report_page import save_page, usual_title
 
@@ -750,6 +761,15 @@ class Project:
             kept.save_words(self.store, title, summary)
         if order is not None:
             kept.renumber(self.store, order)
+        chosen = {
+            "rows": single_rows,
+            "groups": small_groups,
+            "smallest": smallest,
+            "steps": steps,
+            "sql": sql,
+        }
+        if any(v is not None for v in chosen.values()):
+            holds.choose(self.store, **chosen)
         file = save_page(self.store, out) if out is not None else None
         words = kept.words(self.store)
         results = [
@@ -757,7 +777,8 @@ class Project:
             for i, f in enumerate(kept.shown(self.store), 1)
         ]
         said = {"title": words.get("title") or usual_title(self.store), "summary": words.get("summary", "")}
-        return {**said, "results": results, "file": str(file) if file else None}
+        held = holds.holds(self.store)
+        return {**said, "results": results, "file": str(file) if file else None, "holds": held}
 
     # ---- operations
 

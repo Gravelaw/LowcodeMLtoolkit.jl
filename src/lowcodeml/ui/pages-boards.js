@@ -3,6 +3,7 @@
 // The server keeps the choices and draws every chart from its table as it is now (dashboards.py).
 import { beneath, blob, button, checkbox, closer, dialog, empty, facts, field, form, h, input, more, notice, plural, problem, save, section, select, tell, tick, toast } from "./core.js";
 import { DRAW, HOW } from "./pages-charts.js";
+import { whatItHolds } from "./pages-report.js";
 
 export const boardTabs = (app, now) => {
   const { table } = app.query, to = (query, words, current) => h("a", { href: app.address("explore", query), "aria-current": current ? "page" : null }, words);
@@ -339,8 +340,9 @@ function boardOf(app, name) {
       const kept = findings();
       if (!kept.length) return toast("There is no chart to save yet.", true);
       const words = `${filterWords()} ${state.rows.join(". ")}.\nThis file holds the pictures and the numbers behind them, up to 1,000 lines per chart. Filters do not work in this file, and it does not follow the tables any more.`;
-      save(await blob(`${app.home()}/report.html`, { title: name, summary: words, findings: kept.map(({ from, total, ...finding }) => finding) }), `${name.replace(/[^\w -]+/g, "").trim() || "dashboard"}.html`);
-      toast("Saved to your downloads.");
+      // Each result gets its place as a name, so that the choice beside it finds it again.
+      const sent = kept.map(({ from, total, ...finding }, i) => ({ ...finding, id: String(i) }));
+      await whatItHolds(app, `${name.replace(/[^\w -]+/g, "").trim() || "dashboard"}.html`, { of: sent, write: (choice) => blob(`${app.home()}/report.html`, { title: name, summary: words, findings: sent, choice }) });
     }),
     button("Add all to the report", async () => {
       const kept = findings();

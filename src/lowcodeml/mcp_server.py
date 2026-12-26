@@ -45,6 +45,7 @@ from . import (
     check,
     combine,
     data,
+    holds,
     notes,
     registry,
     report,
@@ -1591,7 +1592,9 @@ def _questions(app: Server) -> None:
         replace: Replace = False,
     ) -> dict:
         """Write the report as one HTML file that opens offline. It is the same file as from the workbench. Only
-        change the title or the summary when the user asks for it. Both are marked as written by an assistant."""
+        change the title or the summary when the user asks for it. Both are marked as written by an assistant.
+        `holds` says which single rows and small groups the file gives away. Only the user can choose what is left
+        out: when a result has no choice yet, nothing is written, and the error says what to choose."""
         approved(answer)
         store = app.store(project)
         file = store.path / "exports" / Path(out).name
@@ -1600,7 +1603,9 @@ def _questions(app: Server) -> None:
         file.parent.mkdir(exist_ok=True)
         if title is not None or summary is not None:
             report.save_words(store, title, summary, assistant=True)
-        return {"file": str(report_page.save_page(store, file)), "results": len(report.findings(store))}
+        written = report_page.save_page(store, file)
+        held = holds.holds(store)["said"]
+        return {"file": str(written), "results": len(report.findings(store)), "holds": held}
 
 
 def _model(entry: dict, task: str) -> dict:

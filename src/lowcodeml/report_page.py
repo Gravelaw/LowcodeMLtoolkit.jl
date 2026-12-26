@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
-from . import __version__, data, report
+from . import __version__, data, holds, report
 from .portable import PipelineError
 from .project import Store, write_atomic
 from .words import listed, num, p_text, plural, precision
@@ -233,6 +233,25 @@ def _numbers(part: dict) -> str:
 # ---- results
 
 
+def _typed_away(finding: dict, chosen: dict) -> dict:
+    """The result without the values that were typed in steps and filters, or without its SQL, if that was chosen."""
+    if chosen["sql"] == "hide" and finding.get("query"):
+        finding = {k: v for k, v in finding.items() if k != "code"}
+    if chosen["steps"] == "hide":
+        made = {
+            name: {**was, "steps": [f"{plural(len(was['steps']), 'step')}"] if was.get("steps") else []}
+            for name, was in (finding.get("made") or {}).items()
+        }
+        finding = {
+            **finding,
+            "made": made,
+            "scope": _FILTER.sub(", with a filter", finding.get("scope") or ""),
+        }
+        if not finding.get("query"):
+            finding.pop("code", None)  # it repeats the filter
+    return finding
+
+
 def source_of(finding: dict) -> str:
     """Where a result comes from: the tables as they were, the rows it used and the method."""
     made, whole = [], []
@@ -251,6 +270,9 @@ def source_of(finding: dict) -> str:
         made = [f"Table {finding['table']}"]
     parts = [p.removesuffix(".") for p in (*made, scope, finding.get("method")) if p]
     return f"{'. '.join(parts)}." if parts else ""
+
+
+_FILTER = re.compile(r", where .*?(?=; |$)")
 
 
 def careful(finding: dict) -> str:
@@ -286,6 +308,7 @@ def _result(finding: dict, place: int) -> str:
         _text("p", finding.get("note"), class_="s"),
         _numbers(finding),
         *(_part(part) for part in finding.get("more") or []),
+        _text("p", finding.get("left_out"), class_="s"),
         _text("p", source_of(finding), class_="s"),
         _tag("details", "<summary>Code to repeat it</summary>", _text("pre", code)) if code else "",
         id=f"result-{place}",
@@ -324,7 +347,7 @@ def _earlier_files(store: Store, findings: list[dict]) -> list[dict]:
     ]
 
 
-def _about_the_data(store: Store, findings: list[dict]) -> str:
+def _about_the_data(store: Store, findings: list[dict], chosen: dict) -> str:
     from .stats import test_log
 
     tables, earlier = [], _earlier_files(store, findings)
@@ -342,6 +365,10 @@ def _about_the_data(store: Store, findings: list[dict]) -> str:
             }
         )
     tables += earlier
+    if chosen["steps"] == "hide":
+        for table in tables:
+            count = table["steps"].count("; ") + 1
+            table["steps"] = "none" if table["steps"] == "none" else plural(count, "step")
     asked = [
         {
             **{k: t[k] for k in ("number", "table", "method")},
@@ -378,8 +405,20 @@ def _about_the_data(store: Store, findings: list[dict]) -> str:
         _grid(columns(heads), tables),
         _text("p", said),
         _folded(f"All {num(len(asked))} tests", columns(tests), asked) if asked else "",
+        _text("p", _choices(findings, chosen)),
         id="data",
     )
+
+
+def _choices(findings: list[dict], chosen: dict) -> str:
+    """What was chosen about single rows and small groups, for whoever gets the file."""
+    count = sum(bool(f.get("left_out")) for f in findings)
+    out = (
+        [f"Values of single rows or small groups are left out of {plural(count, 'result')}."] if count else []
+    )
+    out += ["The values typed in the steps are left out."] if chosen["steps"] == "hide" else []
+    out += ["The text of SQL queries is left out."] if chosen["sql"] == "hide" else []
+    return " ".join(out)
 
 
 # ---- the file
@@ -389,16 +428,28 @@ def usual_title(store: Store) -> str:
     return f"{store.path.name}: findings"
 
 
-def write_page(store: Store, of: tuple[str, str, list[dict]] | None = None) -> str:
+def write_page(
+    store: Store, of: tuple[str, str, list[dict]] | None = None, choice: dict | None = None
+) -> str:
     """The whole report as HTML, from the kept results and the saved words, or `of` another title, summary and
-    results."""
-    marked = []
+    results. Single rows and small groups are left out unless somebody chose to keep them; `choice` has that for `of`,
+    by the id of the result."""
+    marked, chosen = [], holds.settings_of(report.words(store))
     if of:
         title, summary, findings = of
     else:
         words, findings = report.words(store), report.shown(store)
         title, summary = words.get("title") or usual_title(store), words.get("summary") or ""
         marked = words.get("by_assistant", [])
+    findings = [
+        _typed_away(
+            holds.without(
+                f, ((choice if of else chosen["results"]) or {}).get(f.get("id")) or {}, chosen["smallest"]
+            ),
+            chosen,
+        )
+        for f in findings
+    ]
     summary = summary.strip()
     if summary and "summary" in marked:
         summary += " (Summary by an assistant.)"
@@ -424,7 +475,7 @@ def write_page(store: Store, of: tuple[str, str, list[dict]] | None = None) -> s
         "main",
         _text("p", summary, class_="lead"),
         *(_result(f, i) for i, f in enumerate(findings, 1)),
-        _about_the_data(store, findings),
+        _about_the_data(store, findings, chosen),
     )
     body = _tag("div", contents if long else "", main, class_="body with-list" if long else "body")
     return (
@@ -443,5 +494,20 @@ def save_page(store: Store, out: str | Path) -> Path:
         raise PipelineError("The report is empty. Add a result first.", "usage")
     if not out.parent.is_dir():
         raise PipelineError(f"There is no folder {out.parent}.", "not_found")
+    found = holds.holds(store)
+    if found["undecided"]:
+        open_ = [e for e in found["entries"] if e["id"] in found["undecided"]]
+        what = [
+            w
+            for k, w in (("rows", "--single-rows"), ("groups", "--small-groups"))
+            if any(k in e["choice"] and not e["choice"][k] for e in open_)
+        ]
+        raise PipelineError(
+            "Choose first what the file may hold. "
+            + " ".join(holds.in_words(open_, found["smallest"]))
+            + f" Say hide or keep with {' and '.join(what)}, or choose on the Report page.",
+            "choose",
+            open_,
+        )
     write_atomic(out, write_page(store))
     return out

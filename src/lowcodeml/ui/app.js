@@ -139,9 +139,11 @@ async function askToRun(project, file, sha256) {
   });
 }
 app.board = (table, settings) => toBoard(app, table, settings);
-/** Keep a result for the report. `from` is the answer of the app it was made of. `note` is what stands under a chart; what the finding says already is left out. */
-app.keep = async ({ note, total, from, ...finding }, quiet = false) => {
+/** Keep a result for the report, or only `look` at it. `from` is the answer of the app it was made of. `note` is what stands under a chart; what the finding says already is left out. */
+app.keep = async ({ note, total, from, look, ...finding }, quiet = false) => {
   const request = requests.get(from);
+  // With `look` nothing is kept: it is told what the result would give away.
+  if (look) return look(await post(`${app.home()}/holds`, { findings: [{ ...finding, ...(request && { request }) }] }));
   const id = app.id, said = [finding.text, finding.scope, ...(finding.notes ?? [])].join(" ").toLowerCase();
   const more = (note ?? "").split(/(?<=[.!?]) +(?=[A-Z])/).filter((one) => one && !said.includes(one.toLowerCase().replace(/[.]$/, ""))).join(" ");
   const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }), ...(request && { request }) });

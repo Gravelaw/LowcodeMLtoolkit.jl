@@ -682,6 +682,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--order", metavar="2,1,3", type=_numbers, help="change the order: the numbers as they are now"
     )
+    for flag, what in (
+        ("--single-rows", "values of single rows, in results without a choice so far"),
+        ("--small-groups", "groups with few rows, in results without a choice so far"),
+        ("--steps", "the values typed in table steps and filters"),
+        ("--sql", "the text of SQL queries"),
+    ):
+        p.add_argument(flag, choices=("hide", "keep"), help=f"{what}; saved for the next time")
+    p.add_argument(
+        "--smallest", metavar="N", type=int, help="the smallest group that is shown (default: 5 rows)"
+    )
 
     p = command("lineage", "Trace a prediction file back to its training data")
     p.add_argument("file")
@@ -1120,7 +1130,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             raise PipelineError("--comment only works together with --add.", "usage")
         return project.summary(args.run, add=args.add, parts=args.parts, comment=args.comment), 0
     if name == "report":
-        options = {k: getattr(args, k) for k in ("title", "summary", "order")}
+        names = ("title", "summary", "order", "single_rows", "small_groups", "smallest", "steps", "sql")
+        options = {k: getattr(args, k) for k in names}
         return project.report(args.out, **options), 0
     return registry.lineage(store, args.file), 0
 
@@ -1852,13 +1863,16 @@ def show_note(run: dict) -> str:
 
 
 def show_report(result: dict) -> str:
+    from .holds import NOT_JUDGED
+
+    held = ["", "What this file holds:", *(f"  {line}" for line in result["holds"]["said"]), NOT_JUDGED]
     if result["file"]:
-        return f"Wrote {len(result['results'])} result(s) to {result['file']}."
+        return "\n".join([f"Wrote {len(result['results'])} result(s) to {result['file']}.", *held])
     lines = [result["title"], *filter(None, [result["summary"]])]
     for one in result["results"]:
         lines.append(f"{one['number']:3}  {one['title']}")
         lines += [f"     {one['changed']}"] if one["changed"] else []
-    return "\n".join(lines if result["results"] else [*lines, "Nothing is kept yet."])
+    return "\n".join([*lines, *held] if result["results"] else [*lines, "Nothing is kept yet."])
 
 
 def show_rows(result: dict) -> str:

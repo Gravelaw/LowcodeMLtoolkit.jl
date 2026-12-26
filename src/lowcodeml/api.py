@@ -29,7 +29,19 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, patterns, registry, report, report_page, scores, summary, training, tuning
+from . import (
+    __version__,
+    data,
+    holds,
+    patterns,
+    registry,
+    report,
+    report_page,
+    scores,
+    summary,
+    training,
+    tuning,
+)
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
@@ -508,17 +520,41 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     ) -> dict:
         return report.save_words(workspace.store(project), title, summary, before)
 
+    @app.get("/api/projects/{project}/holds")
+    def what_it_holds(project: str) -> dict:
+        """The single rows and small groups that the file of the report would give away, and what was chosen."""
+        return holds.holds(workspace.store(project))
+
+    @app.put("/api/projects/{project}/holds")
+    def choose_what_it_holds(project: str, choices: dict = Body(embed=True)) -> dict:
+        unknown = set(choices) - {"smallest", "steps", "sql", "results"}
+        if unknown:
+            raise PipelineError(f"Unknown choice '{min(unknown)}'.", "usage")
+        return holds.choose(workspace.store(project), **choices)
+
+    @app.post("/api/projects/{project}/holds")
+    def one_holds(project: str, findings: list[dict] = Body(embed=True)) -> dict:
+        """The same for results that are not in the report, such as one chart or those of a dashboard."""
+        store = workspace.store(project)
+        noted = [{**f, "facts": f.get("facts") or holds.facts(store, f)} for f in findings]
+        return holds.holds(store, noted)
+
     @app.get("/api/projects/{project}/report.html")
     def report_file(project: str) -> HTMLResponse:
         return HTMLResponse(report_page.write_page(workspace.store(project)))
 
     @app.post("/api/projects/{project}/report.html")
     def page_of_results(
-        project: str, title: str = Body(), summary: str = Body(""), findings: list[dict] = Body()
+        project: str,
+        title: str = Body(),
+        summary: str = Body(""),
+        findings: list[dict] = Body(),
+        choice: dict | None = Body(None),
     ) -> HTMLResponse:
         """The same kind of file from results that are not in the report, such as the charts of a dashboard."""
         store = workspace.store(project)
-        return HTMLResponse(report_page.write_page(store, (title, summary, findings)))
+        noted = [{**f, "facts": f.get("facts") or holds.facts(store, f)} for f in findings]
+        return HTMLResponse(report_page.write_page(store, (title, summary, noted), choice))
 
     app.mount("/", StaticFiles(directory=UI, html=True))
     return app

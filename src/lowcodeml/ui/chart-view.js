@@ -407,7 +407,11 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     button("Image (PNG)", () => png(image(), `${file}.png`)), button("Drawing (SVG)", () => { save(new Blob([image()], { type: "image/svg+xml" }), `${file}.svg`); toast("Drawing saved to your downloads."); }),
     button("Numbers (CSV)", () => { save(new Blob([csv(data)], { type: "text/csv" }), `${file}.csv`); toast("Numbers saved to your downloads."); }));
   menu.addEventListener("click", () => menu.hidePopover());
+  const holds = h("small", { role: "status" });
+  if (keep) menu.append(holds);
   const saving = button("Download", () => {
+    // Whoever saves a chart sees what goes along: a cloud of points has the values of every row.
+    if (keep && !menu.matches(":popover-open")) keep({ ...finding(), look: ({ entries: [one] }) => (holds.textContent = one ? `Holds ${[one.rows?.said, one.groups?.said].filter(Boolean).join(", and ")}.` : "") })?.catch?.(() => {});
     menu.togglePopover();
     beneath(menu, saving);
   }, "text", { "aria-haspopup": "true" });

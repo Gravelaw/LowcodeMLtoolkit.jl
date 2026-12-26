@@ -1,5 +1,5 @@
 // Report: the results someone chose to keep, a comment on each, and one HTML file to send.
-import { ApiError, blob, button, copyText, del, empty, field, fold, form, get, h, input, list, num, plural, put, save, section, split, table, tell, toast, url } from "./core.js";
+import { ApiError, blob, button, checkbox, closer, copyText, del, dialog, empty, field, fold, form, get, h, input, list, num, plural, post, put, save, section, select, split, table, tell, tick, toast, url } from "./core.js";
 import { bars } from "./charts.js";
 import { drawn, enliven, picture } from "./chart-file.js";
 
@@ -72,8 +72,7 @@ export async function reportPage(app) {
     about: "The results you kept, with your comments, as one file to send.",
     body: split(form("Save as HTML", async () => {
       await saving;
-      save(await blob(`${home}/report.html`), `${title.value.replace(/[^\w -]+/g, "").trim() || "report"}.html`);
-      toast("Report saved to your downloads.");
+      await whatItHolds(app, `${title.value.replace(/[^\w -]+/g, "").trim() || "report"}.html`);
     }, field("Title", title, theirs("title")), field("Summary", summary, theirs("summary") ?? "For people who read nothing else."), h("small", null, "Both are saved when you leave the box. The file opens in any browser, works offline and prints to PDF.")),
     findings.map((f, place) => {
       const comment = saved(h("textarea", { rows: 2 }), [app.id, f.id], f.comment ?? "", async (now, before) => {
@@ -88,6 +87,49 @@ export async function reportPage(app) {
         h("div", { style: { "max-width": "640px" } }, field("Your comment", comment, "Saved when you leave the box.")));
     })),
   };
+}
+
+const LEAVE = { rows: ["Leave out the values", "Keep them"], groups: ["Hide the numbers", "Keep them"] };
+
+/**
+ * Before the file is saved: which results show single rows or small groups, with one choice beside each. The choices
+ * are kept, so the next file and the command line follow them.
+ */
+export async function whatItHolds(app, file, { of, write } = {}) {
+  const home = app.home(), entries = h("div", { class: "form" }), picks = new Map();
+  let found = of ? await post(`${home}/holds`, { findings: of }) : await get(`${home}/holds`);
+  const smallest = input(String(found.smallest), { type: "number", min: 3, max: 20, required: true });
+  const steps = checkbox(found.steps === "hide"), sql = checkbox(found.sql === "hide");
+  const draw = () => {
+    entries.replaceChildren(...(found.entries.length ? found.entries.flatMap((one) => ["rows", "groups"].filter((what) => one[what]).map((what) => {
+      const key = `${one.id ?? one.place} ${what}`, box = select([["hide", LEAVE[what][0]], ["keep", LEAVE[what][1]]], picks.get(key) ?? one.choice[what] ?? "hide", (v) => picks.set(key, v), { "aria-label": `${one.title}: ${one[what].said}` });
+      return h("div", null, h("p", null, h("b", null, one.title), ": ", one[what].said, "."), box);
+    })) : [h("p", null, `Only totals and groups of ${found.smallest} or more.`)]));
+  };
+  const choices = () => {
+    const results = {};
+    for (const one of found.entries) for (const what of ["rows", "groups"]) if (one[what]) (results[one.id] ??= {})[what] = picks.get(`${one.id ?? one.place} ${what}`) ?? one.choice[what] ?? "hide";
+    return results;
+  };
+  // Another limit finds other groups, so the list is made anew.
+  smallest.addEventListener("change", async () => {
+    if (!smallest.checkValidity()) return;
+    await put(`${home}/holds`, { choices: { smallest: Number(smallest.value) } });
+    found = of ? await post(`${home}/holds`, { findings: of }) : await get(`${home}/holds`);
+    draw();
+    tell(found.said.join(" "));
+  });
+  draw();
+  const { close } = dialog("What this file holds", form("Save the file", async () => {
+    await put(`${home}/holds`, { choices: { smallest: Number(smallest.value), steps: steps.checked ? "hide" : "keep", sql: sql.checked ? "hide" : "keep", ...(!of && { results: choices() }) } });
+    save(await (write ? write(choices()) : blob(`${home}/report.html`)), file);
+    close();
+    toast(`${of ? "Page" : "Report"} saved to your downloads.`);
+  }, entries,
+  found.entries.length > 0 && h("small", null, "What is left out of the file stays in the project. A picture keeps its marks, so their place can still be read roughly. A picture of small groups is left out."),
+  fold("More choices", field("Smallest group that is shown", smallest, "From 3 to 20. It counts people where a column of the table has the use Group, and rows elsewhere."),
+    found.with_steps > 0 && tick("Leave out the values typed in steps and filters", steps), found.with_sql > 0 && tick("Leave out the text of SQL queries", sql)),
+  h("small", null, `${found.tests ? `${plural(found.tests, "statistical test")} of this project ${found.tests === 1 ? "is" : "are"} listed at the end. ` : ""}Your own title, summary and comments are not checked.`)), [closer("Cancel")]);
 }
 
 /** A result that was added outside the browser has numbers and no picture. It gets one here, which is then kept. */
