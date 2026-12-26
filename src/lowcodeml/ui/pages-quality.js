@@ -473,7 +473,6 @@ function cleaning(app, name, mine) {
         evidence.scrollIntoView({ block: "nearest" });
       }, "", { "aria-label": `Show the rows: ${item.text}` }));
       if (item.kind === "total row") return line(item.text, item.why, button(item.rows > 1 ? "Remove these rows…" : "Remove this row…", () => edit("where", { step: item.steps[0], now: true })));
-      if (item.choices) return line(item.text, item.why, item.choices.map(({ label, steps }) => button(label, () => edit("derive", { columns: item.columns, step: steps[0], now: true }))));
       if (item.kind === "currencies") return line(item.text, item.why, button("Make two columns", async () => {
         const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps, ...item.steps], revision: app.view.revision }));
         await changed(savedWords(name, steps));
@@ -486,10 +485,11 @@ function cleaning(app, name, mine) {
         await changed(`Saved. ${item.columns[0]} is now a number.`);
       }));
       // Several ways and none is right for everybody, so each has its own button. Leaving it as text is no step.
-      if (item.choices) return line(item.text, item.why, item.choices.map((c) => button(c.text, async () => {
-        await saving(() => (c.types ? app.act("types", { table: name, types: c.types, accept_blanks: true, revision: app.view.revision }) : app.act("steps", { table: name, steps: [...app.view.tables[name].steps, ...c.steps], revision: app.view.revision })));
-        await changed(`Saved. ${c.types ? `${item.columns[0]} is now a number.` : `New columns: ${c.steps.map((one) => one.name).join(" and ")}.`}`);
-      }, "", { "aria-label": `${c.text}: ${item.columns[0]}` })));
+      if (item.choices) return line(item.text, item.why, item.choices.map(({ label, steps, types }) => button(label, async () => {
+        if (steps?.length === 1) return edit("derive", { columns: item.columns, step: steps[0], now: true });
+        await saving(() => (types ? app.act("types", { table: name, types, accept_blanks: true, revision: app.view.revision }) : app.act("steps", { table: name, steps: [...info.steps, ...steps], revision: app.view.revision })));
+        await changed(`Saved. ${types ? `${item.columns[0]} is now a number.` : `New columns: ${steps.map((one) => one.name).join(" and ")}.`}`);
+      }, "", { "aria-label": `${label}: ${item.columns[0]}` })));
       if (item.kind === "perhaps the same") return line(item.text, item.why, button("Replace…", () => edit("replace", { columns: item.columns }), "", { "aria-label": `Replace values in ${item.columns[0]}` }));
       if (!item.roles) return line(item.text, item.why);
       const { columns } = item, many = columns.length > 1;

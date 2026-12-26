@@ -845,9 +845,9 @@ def _beyond_measuring(name: str, known: pl.DataFrame) -> list[dict]:
             "why": "As text it has no average. A blank forgets that the result was low or high. The limit keeps it, "
             "with a second column that marks these rows.",
             "choices": [
-                {"text": "Make them blank", "types": {name: "number"}},
+                {"label": "Make them blank", "types": {name: "number"}},
                 {
-                    "text": "Use the limit and mark it",
+                    "label": "Use the limit and mark it",
                     "steps": [
                         {"op": "derive", "name": f"{name}_number", "formula": f"number({bare})"},
                         {"op": "derive", "name": marked, "formula": mark},
