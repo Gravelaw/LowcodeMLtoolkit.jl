@@ -688,6 +688,8 @@ def _totals(fitted: dict, predicted: np.ndarray) -> np.ndarray:
         return np.log(chance / (1 - chance))[:, None]
     if core.adds_on_log(fitted):
         return np.log(np.maximum(predicted, 1e-300))[:, None]
+    if target := fitted["model"].get("target"):
+        return core.to_scale(predicted, target)[:, None]
     return (np.log1p(predicted) if spec["log_target"] else predicted)[:, None]
 
 
@@ -777,7 +779,9 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         [booster], trees = core.load_boosters(model, x.shape[1]), model["trees"]
         raw = np.asarray(core.ask_forest(booster, x, pred_contrib=True), dtype=np.float64)
         raw[:, -1] += trees * model.get("center", [0.0])[0] + (model["prior"][0] if model["prior"] else 0.0)
-        return raw[:, None, :] / (trees + bool(model["prior"]))
+        raw /= trees + bool(model["prior"])
+        raw[:, -1] += (model.get("target") or {}).get("shift", 0.0)
+        return raw[:, None, :]
     if model["kind"] == "linear":
         center = np.array(center)
         weights = np.atleast_2d(np.array(model["coef"]))
@@ -799,6 +803,8 @@ def _contributions(fitted: dict, x: np.ndarray, center: list[float] | None) -> n
         shifts = np.array(chances["shifts"])
         out = chances["slope"] * out
         out[:, :, -1] += shifts if out.shape[1] > 1 else shifts[1] - shifts[0]
+    if target := model.get("target"):
+        out[:, :, -1] += target["shift"]
     return out - out.mean(axis=1, keepdims=True) if out.shape[1] > 1 else out
 
 
@@ -897,6 +903,8 @@ def _answers(fitted: dict, totals: np.ndarray) -> np.ndarray:
         return 1 / (1 + np.exp(-totals))
     if _scale(fitted) == "risk":
         return np.exp(np.minimum(totals, 700))
+    if target := fitted["model"].get("target"):  # its correction is part of where every row starts
+        return core.from_scale(totals, target)
     return np.exp(totals) if core.adds_on_log(fitted) else core.decode(totals, spec)
 
 
@@ -909,7 +917,10 @@ def _scale(fitted: dict) -> str:
         return "score" if core.is_multiclass(spec) else "log-odds"
     if core.is_survival(spec):
         return "risk"
-    return "log" if spec["log_target"] or core.adds_on_log(fitted) else "target"
+    learned = (fitted["model"].get("target") or {}).get("scale")
+    if learned in ("both_sides", "share"):
+        return learned
+    return "log" if learned == "log" or spec["log_target"] or core.adds_on_log(fitted) else "target"
 
 
 def _names(spec: dict) -> list[str]:

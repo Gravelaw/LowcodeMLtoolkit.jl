@@ -20,7 +20,7 @@ class Answers:
     """
 
     def __init__(self, fitted: dict, rows: pl.DataFrame):
-        self.spec, self.rows = fitted["spec"], rows
+        self.spec, self.model, self.rows = fitted["spec"], fitted["model"], rows
         members = fitted["model"].get("members")
         self.shares = [m["share"] for m in members] if members else None
         self.parts = [_Part(p, rows) for p in core.members_of(fitted) or [fitted]]
@@ -59,11 +59,11 @@ class Answers:
 
     def _together(self, values: list[np.ndarray]) -> np.ndarray:
         if self.shares is None:
-            return core.decode(values[0], self.spec)
+            return core.decode(values[0], self.spec, self.model)
         total = 0.0
         for share, said in zip(self.shares, values, strict=True):
             total = total + share * said
-        return core.decode(total, self.spec)
+        return core.decode(total, self.spec, self.model)
 
 
 class _Part:

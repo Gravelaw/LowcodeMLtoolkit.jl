@@ -53,7 +53,7 @@ function verdicts(r) {
   const most = r.drift && r.drift.status !== "ok" && r.columns.filter((c) => c.psi != null).sort((a, b) => b.psi - a.psi)[0];
   const right = r.accuracy && { ok: r.expected == null ? "Outcomes are known." : "Where outcomes are known, the model is about as good as in validation.", warning: "The newest answers with a known outcome were worse than in validation.", alert: "The model has been worse than in validation for two periods in a row. Train again on newer rows." }[r.accuracy.status];
   const waits = [!r.drift && r.task !== "forecasting" && `No verdict on drift yet: that takes ${num(r.limits.rows)} rows in one ${r.every}.`, !r.accuracy && r.outcome && `No verdict on accuracy yet: that takes ${r.limits.known} rows with a known outcome in one ${r.every}.`].filter(Boolean);
-  return [right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
+  return [r.unit && notice("warn", r.unit), right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
 }
 
 function accuracyChart(r, names, at, over, columns, keep) {

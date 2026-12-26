@@ -20,6 +20,7 @@ def preview(
     prep: dict | str | None = None,
     features: list[str] | None = None,
     log_target: bool = False,
+    target_scale: dict | str | None = None,
     seed: int = 42,
     split_id: str | None = None,
 ) -> dict:
@@ -57,7 +58,10 @@ def preview(
         columns=[ROW, FOLD, *core.answer_columns(spec), *chosen],
         glob=False,
     )
-    y = core.real_values(df, spec)
+    y, learned = core.real_values(df, spec), None
+    if wanted := core.check_target_scale(target_scale) if task == "regression" else None:
+        learned = core.learn_scale(y, wanted["scale"])
+        y = core.to_scale(y, learned)
     if core.is_survival(spec):
         y = core.learning_signal(y)
     options = {}
@@ -69,7 +73,7 @@ def preview(
         "model": model,
         "table": split["table"],
         "notes": notes,
-        **describe(df, {"spec": spec, "prep": state}),
+        **describe(df, {"spec": spec, "prep": state, "target": learned}),
     }
 
 
@@ -79,6 +83,7 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
     `folds` holds the preparation of each fold. It shows whether a choice holds or changes with the rows.
     """
     spec, state = fitted["spec"], fitted["prep"]
+    learned = fitted.get("target") or (fitted.get("model") or {}).get("target")
     simple = not core.is_multiclass(spec)
     truth = core.real_values(df, {**spec, "log_target": False}) if simple else None
     outcome = (spec["labels"] or spec["classes"])[1] if simple and spec["classes"] else None
@@ -135,7 +140,7 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
         elif kind == "bins":
             out["bins"].append({"column": name, "groups": _bins(df[name], s, truth)})
         elif kind == "target":
-            out["labels"].append(_label_averages(df[name], s, spec, out["outcome"]))
+            out["labels"].append(_label_averages(df[name], s, spec, out["outcome"], learned))
         elif kind == "words":
             pairs = list(zip(s["words"], s["share"], strict=True))[:MAX_SHOWN]
             out["words"].append(
@@ -194,7 +199,7 @@ def _unusual_rows(df: pl.DataFrame, s: dict, truth: np.ndarray | None) -> dict:
             parts.append(
                 {"from": float(score[part].min()), "to": float(score[part].max()), "average": average}
             )
-    return {"histogram": _histogram(score), "tenths": parts, "parts": _by_share(s)}
+    return {"histogram": histogram(score), "tenths": parts, "parts": _by_share(s)}
 
 
 def _by_share(s: dict) -> list[dict]:
@@ -259,7 +264,7 @@ def _filled(s: dict) -> str:
     return f"missing filled with {s['fill']:.4g}"
 
 
-def _histogram(values: np.ndarray) -> dict:
+def histogram(values: np.ndarray) -> dict:
     counts, edges = np.histogram(values, bins=min(24, max(5, int(np.sqrt(len(values))))))
     return {"edges": edges.tolist(), "counts": counts.tolist()}
 
@@ -276,8 +281,8 @@ def _before_after(column: pl.Series, s: dict) -> dict:
         "lambda": s["power"]["lambda"] if s["power"] else None,
         "skew_before": core.skewness(before),
         "skew_after": core.skewness(after),
-        "before": _histogram(before),
-        "after": _histogram(after),
+        "before": histogram(before),
+        "after": histogram(after),
     }
 
 
@@ -292,10 +297,13 @@ def _bins(column: pl.Series, s: dict, truth: np.ndarray | None) -> list[dict]:
     return out
 
 
-def _label_averages(column: pl.Series, s: dict, spec: dict, outcome: str | None) -> dict:
-    """The learned averages of the most common labels, in units of the target."""
+def _label_averages(
+    column: pl.Series, s: dict, spec: dict, outcome: str | None, target: dict | None = None
+) -> dict:
+    """The learned averages of the most common labels, in units of the target. `target` is the scale it was learned on."""
+    model = {"target": {**target, "shift": 0.0}} if target else None  # the correction is about whole answers
     values = np.array(s["values"])
-    values = values if s["outcomes"] else core.decode(values, spec)
+    values = values if s["outcomes"] else core.decode(values, spec, model)
     rows = np.bincount(core._label_codes(column, s["levels"]), minlength=len(values))
     names = [*s["levels"][:MAX_SHOWN], *([core.OTHER] if s["other"] else [])]
     places = [*range(2, len(s["levels"][:MAX_SHOWN]) + 2), *([0] if s["other"] else [])]

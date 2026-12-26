@@ -4185,14 +4185,235 @@ def encode_target(column: pl.Series, spec: dict) -> np.ndarray:
         if y.min() <= -1:
             raise PipelineError("A log target needs values above -1.")
         return np.log1p(y)
-    return y
+    return to_scale(y, spec["scaled"]) if spec.get("scaled") else y
 
 
-def decode(values: np.ndarray, spec: dict) -> np.ndarray:
-    if spec["task"] != "regression" or not spec.get("log_target"):
+def decode(values: np.ndarray, spec: dict, model: dict | None = None) -> np.ndarray:
+    """The answers of a model in the units of the target. `model` holds the scale it learned on, if it has one."""
+    if spec["task"] != "regression":
+        return values
+    if target := (model or {}).get("target"):
+        return from_scale(values + target["shift"], target)
+    if not spec.get("log_target"):
         return values
     with np.errstate(over="ignore"):  # an answer without end is left blank later, and counted
         return np.expm1(values)
+
+
+# ---- a target on another scale
+
+SCALES = ["none", "log", "both_sides", "share"]
+SCALE_WORDS = {
+    "none": "as it is",
+    "log": "logarithm",
+    "both_sides": "both sides of 0",
+    "share": "share between 0 and 1",
+}
+ANSWERS = ["average", "middle"]
+FEW_TO_CORRECT = 100  # rows below which the average of the real values is itself a guess
+
+
+def check_target_scale(asked: Any, metric: str = "rmse") -> dict | None:
+    """The scale a target is learned on and what the answers stand for, or nothing when it is learned as it is."""
+    if not asked:
+        return None
+    asked = {"scale": asked} if isinstance(asked, str) else asked
+    if not isinstance(asked, dict) or set(asked) - {"scale", "answer"}:
+        raise PipelineError(
+            'target_scale is a scale such as "log", or settings such as {"scale": "log", "answer": "average"}.'
+        )
+    usual = "average" if metric in ("rmse", "r2") else "middle"
+    scale, answer = asked.get("scale") or "none", asked.get("answer") or usual
+    if scale not in SCALES:
+        raise PipelineError(f"The scale of the target must be one of: {', '.join(SCALES)}.")
+    if answer not in ANSWERS:
+        raise PipelineError(f"The answer must be one of: {', '.join(ANSWERS)}.")
+    if scale == "none" and (answer == "middle" or not asked.get("answer")):
+        return None
+    return {"scale": scale, "answer": answer}
+
+
+def check_scaled_goal(spec: dict, chosen: bool = True) -> None:
+    """Refuse a goal that already works with ratios, and the average of a model that aims for a level.
+
+    `chosen` says that somebody asked for the average, so it is not quietly left out."""
+    wanted = spec.get("target_scale")
+    if not wanted:
+        return
+    params = spec["params"]
+    parts = (
+        [{**spec, "model": m, "params": member_params(params, m)} for m in params["models"]]
+        if spec["model"] == "stack"
+        else [spec]
+    )
+    for goal, _ in map(goal_of, parts):
+        if goal in ("percentage", *LOG_OBJECTIVES) and wanted["scale"] != "none":
+            raise PipelineError(
+                f"{goal} already works with ratios. Learn the target as it is, or choose another objective."
+            )
+        if goal == "quantile" and wanted["answer"] == "average" and chosen:
+            raise PipelineError(
+                "A model for a level (quantile) answers with that level, not with the average. Use answer=middle."
+            )
+
+
+def near_the_middle(spec: dict) -> bool:
+    """Whether a model answers with something near the middle of the values, and not with their average."""
+    if spec["model"] == "stack":
+        params = spec["params"]
+        return any(
+            near_the_middle({**spec, "model": m, "params": member_params(params, m)})
+            for m in params["models"]
+        )
+    return spec["model"] == "svm" or goal_of(spec)[0] in ("absolute", "huber")
+
+
+def misfits(y: np.ndarray, scale: str) -> str | None:
+    """Why these values do not fit a scale, with what fits instead."""
+
+    def some(count: int, one: str, many: str) -> str:
+        return f"1 value {one}" if count == 1 else f"{count:,} values {many}"
+
+    zeros, below = int((y == 0).sum()), int((y < 0).sum())
+    if scale == "log" and (zeros or below):
+        said = [*([some(zeros, "is 0", "are 0")] if zeros else [])]
+        said += [some(below, "is below 0", "are below 0")] if below else []
+        return (
+            f"The logarithm needs values above 0, but {' and '.join(said)}. Use both sides of 0 (both_sides)."
+        )
+    if scale == "share" and (out := int(((y <= 0) | (y >= 1)).sum())):
+        return (
+            f"A share must lie between 0 and 1, but {some(out, 'does', 'do')} not. Learn the target as it is, or "
+            "divide percentages by 100."
+        )
+    return None
+
+
+def learn_scale(y: np.ndarray, scale: str) -> dict:
+    """What a scale needs to know about the values learned from: their usual size, and whether any is below 0."""
+    if why := misfits(y, scale):
+        raise PipelineError(why)
+    out: dict[str, Any] = {"scale": scale}
+    if scale == "both_sides":
+        sizes = np.abs(y[y != 0])
+        out["unit"] = float(np.median(sizes)) if len(sizes) else 1.0
+        out["least"] = 0.0 if y.min() >= 0 else None
+    return out
+
+
+def to_scale(y: np.ndarray, target: dict) -> np.ndarray:
+    scale = target["scale"]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if scale == "log":
+            return np.log(y)
+        if scale == "both_sides":
+            return np.arcsinh(y / target["unit"])
+        return np.log(y / (1 - y)) if scale == "share" else y
+
+
+def from_scale(values: np.ndarray, target: dict) -> np.ndarray:
+    scale = target["scale"]
+    with np.errstate(over="ignore"):  # an answer without end is left blank later, and counted
+        if scale == "log":
+            return np.exp(values)
+        if scale == "both_sides":
+            out = target["unit"] * np.sinh(values)
+            return out if target["least"] is None else np.maximum(out, target["least"])
+        return 1 / (1 + np.exp(-values)) if scale == "share" else values
+
+
+def _fit_on_scale(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, state: list[dict] | None) -> dict:
+    """Learn the target on another scale, and make the answers average what the real values average.
+
+    A model that is right in the middle of the logarithms is too low on average, because the errors above weigh more.
+    So one number is added on the learned scale. It comes from rows of the training part that the model had not seen:
+    on its own training rows a tree looks better than it is. The rows a run is scored on never take part."""
+    wanted = spec["target_scale"]
+    y = real_values(df, spec, mask)
+    target = learn_scale(y, wanted["scale"])
+    inner = {**spec, "scaled": target}
+    held: list[tuple] = []
+    if wanted["scale"] == "none" and not near_the_middle(spec):
+        return _fit_part(df, inner, mask, state)
+    if spec["model"] == "stack":
+        part = _fit_stack(df, inner, mask, real_values(df, inner, mask), held)
+    else:
+        part = _fit_part(df, inner, mask, state)
+    model = part["model"]
+    model["target"] = {**target, "answer": "middle", "shift": 0.0}
+    goal = goal_of(spec)[0] if spec["model"] != "stack" else None
+    if wanted["answer"] != "average" or goal == "quantile":
+        return part
+    model["target"]["answer"] = "average"
+    if not held:
+        held = _held_answers(df, inner, mask, model)
+    if not held:
+        model["notes"].append(
+            "There were too few rows to check the average of the answers, so they stay near the middle and their sum is "
+            "probably too low."
+        )
+        return part
+    said, learned, weight = (np.concatenate(some) for some in zip(*held, strict=True))
+    real = from_scale(learned, target)
+    # An answer far beyond anything learned would decide the correction of all others.
+    far = to_scale(y, target)
+    said = (
+        np.clip(said, far.min() - np.log(10), far.max() + np.log(10)) if target["scale"] != "none" else said
+    )
+    model["target"] |= {"shift": _shift(said, real, weight, target), "rows": len(real)}
+    top = np.sort(np.abs(real))[::-1]
+    if len(real) < FEW_TO_CORRECT or top[: max(1, len(top) // 100)].sum() > top.sum() / 2:
+        why = "few rows" if len(real) < FEW_TO_CORRECT else "a few very large values"
+        model["notes"].append(
+            f"The correction is uncertain. The average of the answers was set by {why}, so check sums on new rows."
+        )
+    return part
+
+
+def _held_answers(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, model: dict) -> list[tuple]:
+    """What models like this one say about training rows they had not seen, the real values, and what each row counts."""
+    places = np.arange(df.height) if mask is None else np.flatnonzero(mask)
+    if "trees" in model and "patience" in spec["params"]:  # they stay as many as the model has
+        spec = {**spec, "params": {**spec["params"], "n_estimators": model["trees"]}}
+    y, rows, out = real_values(df, spec, mask), row_weights(df, spec, mask), []
+    try:
+        whole = inner_folds(df, spec, mask, 5)
+    except PipelineError as error:
+        if error.code != "too_few_rows":
+            raise
+        return []
+    for learn, check in whole if len(y) < ONE_CHECK_ROWS else whole[-1:]:
+        here, there = (np.isin(np.arange(df.height), places[some]) for some in (learn, check))
+        try:
+            said = _answer(_fit_part(df, spec, here), spec, df, there)[0]
+        except PipelineError as error:
+            if error.code != "too_few_rows":
+                raise
+            continue
+        out.append((said, y[check], np.ones(len(said)) if rows is None else rows[check]))
+    return out
+
+
+def _shift(said: np.ndarray, real: np.ndarray, weight: np.ndarray, target: dict) -> float:
+    """The number that gives the answers the average of the real values."""
+    share = weight / weight.sum()
+    wanted = float(share @ real)
+    if target["scale"] == "none":
+        return wanted - float(share @ said)
+    if target["scale"] == "log":
+        top = float(said.max())
+        return float(np.log(wanted) - np.log(share @ np.exp(said - top)) - top)
+    from scipy.optimize import brentq
+
+    def off(shift: float) -> float:
+        return float(share @ from_scale(said + shift, target)) - wanted
+
+    reach = 1.0
+    while off(-reach) > 0 or off(reach) < 0:
+        reach *= 2
+        if reach > 64:  # all values are the same, or as good as
+            return 0.0
+    return float(brentq(off, -reach, reach, xtol=1e-12))
 
 
 def inner_folds(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, k: int) -> list:
@@ -4232,6 +4453,8 @@ def _fit_part(
     `made` holds the prepared rows of these same training rows, for the next model that prepares them alike.
     `checked` is for survival in a stack: the risks that `_settle` needs, or False when only the order of the rows
     matters."""
+    if spec.get("target_scale") and "scaled" not in spec and spec["model"] != "baseline":
+        return _fit_on_scale(df, spec, mask, state)
     y = real = real_values(df, spec, mask)
     if is_survival(spec):
         if not y[:, 1].any():
@@ -4784,11 +5007,13 @@ def corrected(model: dict, values: np.ndarray) -> np.ndarray:
     return _linked(raw[:, 1] - raw[:, 0], "logit") if values.ndim == 1 else _linked(raw, "softmax")
 
 
-def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndarray) -> dict:
+def _fit_stack(
+    df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndarray, held: list | None = None
+) -> dict:
     """Several models whose answers are added up, each with a share of the say.
 
     The shares are learned from training rows that the members had not seen. Every member is then fitted
-    again on all training rows.
+    again on all training rows. `held` collects what the stack says about training rows its members had not seen.
     """
     params = check_model("stack", spec["task"], spec["params"])
     subs = [{**spec, "model": n, "params": member_params(params, n)} for n in params["models"]]
@@ -4832,6 +5057,9 @@ def _fit_stack(df: pl.DataFrame, spec: dict, mask: np.ndarray | None, y: np.ndar
                 spec,
                 None if rows is None else np.concatenate(much),
             )
+            if held is not None:
+                ones = [np.ones(len(real)) for real in used] if rows is None else much
+                held += [(said @ shares, real, w) for said, real, w in zip(answers, used, ones, strict=True)]
         else:
             notes.append("There were too few rows to learn the shares, so every model counts the same.")
     members, made = [], {}
@@ -4912,11 +5140,17 @@ def fit_pipeline(
     if spec["task"] in PATTERN_TASKS:
         return fit_patterns(df, spec, mask)
     part = _fit_part(df, spec, mask, state)
-    way = CORRECTED if "slope" in part["model"].get("chances", {}) else FORMAT
+    way = CORRECTED if needs_correction(part["model"]) else FORMAT
     fitted = {"format": way, "spec": spec, **part}
     if spec["task"] == "regression":  # to notice an answer far beyond anything learned
-        fitted["largest"] = float(np.abs(decode(real_values(df, spec, mask), spec)).max())
+        real = np.abs(decode(real_values(df, spec, mask), spec))
+        fitted |= {"largest": float(real.max()), "usual": float(np.median(real))}
     return fitted
+
+
+def needs_correction(model: dict) -> bool:
+    """Whether the answers of a model are wrong without a step that older apps do not know."""
+    return "slope" in (model.get("chances") or {}) or bool(model.get("target"))
 
 
 def _answer(
@@ -4973,12 +5207,14 @@ def predict_pipeline(fitted: dict, df: pl.DataFrame, mask: np.ndarray | None = N
     if fitted["spec"]["task"] in PATTERN_TASKS:
         return _in_turn(df, fitted["prep"], mask, lambda x: predict_patterns(fitted["model"], x))
     values, unseen = _answer(fitted, fitted["spec"], df, mask)
-    return decode(values, fitted["spec"]), unseen
+    return decode(values, fitted["spec"], fitted["model"]), unseen
 
 
 def members_of(fitted: dict) -> list[dict]:
     """The members of a stack as pipelines of their own."""
-    return [{**fitted, "prep": m["prep"], "model": m["model"]} for m in fitted["model"].get("members", [])]
+    whole = fitted["model"]
+    scale = {"target": whole["target"]} if whole.get("target") else {}  # one for all of them
+    return [{**fitted, "prep": m["prep"], "model": {**m["model"], **scale}} for m in whole.get("members", [])]
 
 
 def confusion_matrix(
@@ -5552,10 +5788,15 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
     for member in fitted["model"].get("members", []):
         values = _answer(member, spec, df, valid, made)[0]
         answers = (0.0 if answers is None else answers) + member["share"] * values
-        members.append((member["share"], decode(values, spec)))
+        members.append((member["share"], decode(values, spec, fitted["model"])))
     if answers is None:
         answers = _answer(fitted, spec, df, valid)[0]
-    return {"fitted": fitted, "prep": fitted["prep"], "answers": decode(answers, spec), "members": members}
+    return {
+        "fitted": fitted,
+        "prep": fitted["prep"],
+        "answers": decode(answers, spec, fitted["model"]),
+        "members": members,
+    }
 
 
 def cross_validate(

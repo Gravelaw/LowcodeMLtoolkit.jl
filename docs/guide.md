@@ -444,7 +444,24 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 
 `accuracy` hides rare classes. `balanced_accuracy`, `f1_macro` and `roc_auc_macro` count every class the same. `brier` adds up the squared errors of all classes, so it goes up to 2. The usual split needs enough rows of each class for every fold; it names the classes that are too rare.
 
-**Regression options.** `log_target=True` trains on the logarithm and reports scores in the original units. Use the metric `rmsle` or `mape` for relative errors.
+**Learn a target of numbers on another scale.** Prices, sales and views often have a long tail: many small values and a few very large ones. The Model page says so, and "Try both" trains with and without the logarithm. Scores, predictions and explanations stay in the units of the target.
+
+| Scale | For | Command |
+| --- | --- | --- |
+| `log` | Values above 0 with errors that grow with the value | `--target-scale log` |
+| `both_sides` | Zeros and values below 0, such as profits and losses | `--target-scale both_sides` |
+| `share` | Values between 0 and 1 | `--target-scale share` |
+
+The answers stand for the average or for the middle (`--answer average` or `middle`). On a logarithm a model finds the middle, and sums of its answers come out a quarter or more too low. For the average, Ithax-ML adds a correction that it learns from training rows the model had not seen. That is the usual choice when you choose by RMSE or R²; for other scores it is the middle, which has the smaller typical error. Learning the correction takes up to six times as long. It is uncertain with fewer than 100 rows, or when a few values hold most of the sum, and the run then says so.
+
+```python
+p.look_at_target()                                            # is there a long tail, and which scales fit?
+p.train("ridge", target_scale="log")                          # average for RMSE
+p.train("ridge", target_scale={"scale": "log", "answer": "middle"})
+p.train("lightgbm", grid={"target.scale": ["none", "log"]})   # try both
+```
+
+Counts and amounts with many zeros do better with the goals `poisson` and `tweedie`, which work with ratios already. A support vector machine aims near the middle by itself, so for RMSE and R² its answers get the same kind of correction. `log_target=True` is the older setting: the logarithm of 1 + the value, answering with the middle. Forecasts still use it. The metrics `rmsle` and `mape` measure relative errors.
 
 ## Draw a neural network
 

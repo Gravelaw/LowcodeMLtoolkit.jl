@@ -58,8 +58,9 @@ def stay(trials: int) -> int:
 
 def prep_key(spec: dict) -> str:
     """Tells preparations apart. Two trials with the same settings learn the same from the same rows, when their
-    models read the columns in the same way."""
-    return json.dumps([core.reads_like(spec["model"]), spec["prep"]], sort_keys=True)
+    models read the columns in the same way and the target is on the same scale."""
+    scale = (spec.get("target_scale") or {}).get("scale", "none")
+    return json.dumps([core.reads_like(spec["model"]), spec["prep"], scale], sort_keys=True)
 
 
 def run_folds(

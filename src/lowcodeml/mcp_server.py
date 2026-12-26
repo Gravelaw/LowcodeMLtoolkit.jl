@@ -184,6 +184,7 @@ def run_view(run: dict) -> dict:
             "threshold",
             "handle",
             "log_target",
+            "target_scale",
             "calibrate",
             "weight",
             "learn_weight",
@@ -510,7 +511,13 @@ class Server:
             if now_["state"] in FINISHED:
                 error = now_.get("error") or {"message": f"The work was {now_['state']}."}
                 if found := now_.get("kept"):
-                    best = json.dumps({k: found["best"][k] for k in ("model", "params", "prep")})
+                    best = json.dumps(
+                        {
+                            k: v
+                            for k, v in found["best"].items()
+                            if k in ("model", "params", "prep", "target_scale")
+                        }
+                    )
                     error["message"] += f" {found['said']} Its settings: {best}"
                 raise PipelineError(error["message"], error.get("code", "failed"), error.get("details", []))
             if passed >= WAIT:
@@ -1556,8 +1563,18 @@ def _models(app: Server) -> None:
             list[str] | None, Field(description="Only these columns; all usable ones if left out")
         ] = None,
         metric: str | None = None,
+        target_scale: Annotated[
+            Literal["none", "log", "both_sides", "share"] | dict[str, str] | None,
+            Field(
+                description='Learn a target of numbers on another scale; scores stay in its own units. "log" for values '
+                'above 0 with a long tail, "both_sides" with zeros or values below 0, "share" between 0 and 1. '
+                '{"scale": "log", "answer": "average"} says what the answers stand for: average (sums are right) or '
+                'middle. Try both with the grid {"target.scale": ["none", "log"]}'
+            ),
+        ] = None,
         log_target: Annotated[
-            bool | None, Field(description="For skewed positive numbers: learn the logarithm")
+            bool | None,
+            Field(description="Forecasts: learn the logarithm. For other numbers prefer target_scale"),
         ] = None,
         threshold: Annotated[
             float | Literal["best", "best_f1"] | None,
@@ -1627,6 +1644,7 @@ def _models(app: Server) -> None:
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
         more = {
             "log_target": log_target,
+            "target_scale": target_scale,
             "threshold": threshold,
             "handle": handle,
             "calibrate": calibrate,

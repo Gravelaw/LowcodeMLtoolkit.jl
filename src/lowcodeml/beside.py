@@ -76,6 +76,7 @@ def train(
             same["calibrate"] = spec.get("calibrate", "no" if task == "classification" else "auto")
             same |= {"learn_weight": spec.get("learn_weight", True), "smote": spec.get("smote")}
             same["directions"] = spec.get("directions")
+            same["target_scale"] = spec.get("target_scale") or {"scale": "none", "answer": "middle"}
             asked.append(("run", run["model"], own, {**options, **same}, None))
         else:  # as it was drawn: a changed setting of a block is part of what is compared
             plain = {k: v for k, v in params.items() if "." not in k and k != "network"}
@@ -123,7 +124,15 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         and spec.get("handle") == how.get("handle")
         and spec.get("smote") == how.get("smote")
         and (spec.get("directions") or {}) == (how.get("directions") or {})
+        and _scale(spec, spec) == _scale(spec, how)
     )
+
+
+def _scale(spec: dict, how: dict) -> tuple[str, str]:
+    """The scale of the target and what the answers stand for, where that makes a difference for this model."""
+    said = how.get("target_scale") or {"scale": "none", "answer": "middle"}
+    matters = said["scale"] != "none" or core.near_the_middle(spec)
+    return said["scale"], said["answer"] if matters else "middle"
 
 
 def show(store: Store, run_id: str | int, metric: str | None = None) -> dict:

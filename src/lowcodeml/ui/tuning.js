@@ -61,7 +61,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
 // ---- what a search found
 
 const words = (v) => (v === true ? "yes" : v === false ? "no" : typeof v === "number" ? num(v, 4) : String(v));
-const settingsOf = (t) => ({ ...t.params, ...Object.fromEntries(Object.entries(t.prep ?? {}).map(([k, v]) => [`prep.${k}`, v])) });
+const settingsOf = (t) => ({ ...t.params, ...Object.fromEntries(Object.entries(t.prep ?? {}).map(([k, v]) => [k === "target.scale" ? k : `prep.${k}`, v])) });
 
 /** `label(model)` and `setting(name)` give the names in plain words. */
 export function searchResult(run, keep, { label, setting }) {

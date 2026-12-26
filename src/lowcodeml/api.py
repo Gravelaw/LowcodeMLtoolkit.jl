@@ -536,6 +536,7 @@ def _settings(run: dict) -> dict:
         "learn_weight": spec.get("learn_weight", True),
         "smote": spec.get("smote"),
         "directions": spec.get("directions") or {},
+        "target_scale": spec.get("target_scale"),
     }
 
 

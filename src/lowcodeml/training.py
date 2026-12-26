@@ -32,6 +32,9 @@ from .profile import suspects
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
 from .survival import event_of
+from .target import TRIED, asked_scales, on_scale, scale_of
+from .target import advice as target_advice
+from .target import words as target_words
 from .tuning import MAX_TRIALS
 
 RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
@@ -486,12 +489,19 @@ def saved_prep(store: Store, table: str, chosen: list[str]) -> dict:
 
 
 def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:
-    """The settings of the model, and those of the preparation, which are written as `prep.name`."""
+    """The settings of the model, and those of the preparation, which are written as `prep.name`. The scale of the
+    target goes with them, because it too changes what every model learns from."""
     grid = grid or {}
-    prep = {k.removeprefix("prep."): v for k, v in grid.items() if k.startswith("prep.")}
+    before = {k: k == TRIED or k.startswith("prep.") for k in grid}
+    prep = {k.removeprefix("prep."): v for k, v in grid.items() if before[k]}
     if "columns" in prep:
         raise PipelineError("Settings for single columns cannot be tried in a grid.", "usage")
-    return {k: v for k, v in grid.items() if not k.startswith("prep.")} or None, prep
+    return {k: v for k, v in grid.items() if not before[k]} or None, prep
+
+
+def _tried(spec: dict) -> dict:
+    """The preparation of a trial and the scale of its target, by the names that a grid has for them."""
+    return {**spec["prep"], TRIED: scale_of(spec)}
 
 
 def prep_settings(prep: dict | str | None) -> dict:
@@ -588,6 +598,7 @@ def train(
     features: list[str] | None = None,
     metric: str | None = None,
     log_target: bool = False,
+    target_scale: dict | str | None = None,
     threshold: float | str | None = None,
     handle: float | str | None = None,
     calibrate: str = "auto",
@@ -631,6 +642,11 @@ def train(
 
     `directions` says which columns may push the answer only one way while all others stay the same, such as
     `{"price": "down"}`. For boosted trees and the random forest.
+
+    `target_scale` learns a target of numbers on another scale: "log", "both_sides" of 0 or "share", or
+    `{"scale": "log", "answer": "average"}`. The answer is the average (usual for RMSE and R²) or the middle. All scores
+    stay in the units of the target. A grid tries scales as `{"target.scale": ["none", "log"]}`. The older `log_target`
+    takes the logarithm of 1 + the value and answers with the middle.
 
     When the split has a column with weights, scores count each row by its weight. `learn_weight` false makes the model
     learn as if all rows counted the same; the scores stay weighted, so both can be compared.
@@ -685,7 +701,7 @@ def train(
         if isinstance(search, dict) and not grid:
             search = {**search, **({"space": tried} if space else {})}
             if len(graphs) == 1:
-                seen = networks.look(store, features, prep, log_target, split["id"])
+                seen = networks.look(store, features, prep, log_target, split["id"], target_scale)
                 usual = networks.ranges(
                     *graphs.values(), seen["inputs"], seen["outputs"], params.get("optimizer", "adamw")
                 )
@@ -715,6 +731,8 @@ def train(
     threads = threads_for(kinds[0])
     smote = _check_smote(smote, task, model, trials_params, plan)
     if split["settings"]["strategy"] == "horizon":
+        if target_scale or TRIED in prep_grid:
+            raise PipelineError("Forecasts know one other scale, the logarithm: use log_target.", "usage")
         if features or prep or prep_grid or threshold != 0.5:
             raise PipelineError(
                 "Forecasts learn from past values and the calendar. Inputs, preparation and a threshold do not apply."
@@ -739,6 +757,8 @@ def train(
             raise PipelineError(
                 f"{goal or model} already works with ratios. Use it without the log target, or another objective."
             )
+    scales = _target_scales(target_scale, task, model, metric, log_target, prep_grid, plan)
+    said_answer = isinstance(target_scale, dict) and bool(target_scale.get("answer"))
     if threshold not in RULES and not (isinstance(threshold, int | float) and 0 < threshold < 1):
         raise PipelineError('threshold must be between 0 and 1, "best", "best_f1" or "handle".')
     if calibrate not in core.CALIBRATE:
@@ -773,10 +793,13 @@ def train(
     if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
         notes.append(f"Used the preparation saved for '{split['table']}'.")
     prep = core.check_prep(prep_settings(prep), chosen)
-    if prep_grid and model == "baseline":
+    if set(prep_grid) - {TRIED} and model == "baseline":
         raise PipelineError("The average uses no columns, so there is no preparation to try.")
-    preps = [core.check_prep(one, chosen) for one in _combinations(prep, prep_grid)]
-    for name in plan.prep if plan else ():
+    preps = [
+        (core.check_prep({k: v for k, v in one.items() if k != TRIED}, chosen), one.get(TRIED))
+        for one in _combinations(prep, prep_grid)
+    ]
+    for name in (n for n in plan.prep if n != TRIED) if plan else ():
         for value in plan.space[kinds[0]][f"prep.{name}"]:
             core.check_prep({**prep, name: value}, chosen)
     if len(preps) * len(trials_params) > MAX_TRIALS:
@@ -785,7 +808,7 @@ def train(
         )
     linked = []
     if wanted_beside:
-        same = {"prep": preps[0], "features": chosen, "metric": metric, "log_target": log_target}
+        same = {"prep": preps[0][0], "features": chosen, "metric": metric, "log_target": log_target}
         same |= {
             "threshold": None if unsaid else threshold,
             "seed": seed,
@@ -794,7 +817,7 @@ def train(
             "within": within,
         }
         same |= {"calibrate": calibrate, "handle": handle, "learn_weight": learn_weight, "smote": smote}
-        same["directions"] = directions
+        same |= {"directions": directions, "target_scale": scales[0] if scales else None}
         if handle is not None:
             same["threshold"] = None
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
@@ -857,13 +880,16 @@ def train(
     progress("Loading rows", None)
     # Models that split their training rows again also need the column that puts rows in order of time.
     again = event or (plan and plan.stack) or any(core.checks_itself(name) for name in kinds)
-    again = again or task == "classification"  # correcting chances splits them again too
+    again = again or scales or task == "classification"  # correcting chances splits them again too
     moment = [split["settings"]["time"]] if "time" in split["settings"] and again else []
     wanted = dict.fromkeys([ROW, FOLD, *core.answer_columns(spec), *_weight_column(spec)])
     wanted |= dict.fromkeys([*_group_column(split), *moment, *chosen])
     df = pl.read_parquet(rows, columns=list(wanted), glob=False)
     if task == "regression":
         scores.check_target(metric, df[target].to_numpy())
+        for one in scales:
+            if why := core.misfits(df[target].cast(pl.Float64).to_numpy(), one["scale"]):
+                raise PipelineError(why)
     k, total = split["settings"]["folds"], len(trials_params) * len(preps)
     keep = None
     if plan or total > 1:
@@ -876,8 +902,12 @@ def train(
         # it. They stand next to each other.
         trials, learned = [], defaultdict(dict)
         specs = [
-            {**spec, "prep": p, "params": core.check_model(model, task, one)}
-            for p in (() if plan else preps)
+            on_scale(
+                {**spec, "prep": p, "params": core.check_model(model, task, one)},
+                next((s for s in scales if s["scale"] == scale), scales[0] if scales else None),
+                said_answer,
+            )
+            for p, scale in (() if plan else preps)
             for one in trials_params
         ]
         took: list[float] = []
@@ -885,7 +915,7 @@ def train(
         judge.keep, judge.unsaid = keep, unsaid
         if plan:
             wants = stop_weak if stop_weak is not None else df.height >= SMALL_TABLE
-            hunt = _Hunt(judge, plan, spec, threads_for, k, wants, stop_weak, seed)
+            hunt = _Hunt(judge, plan, spec, threads_for, k, wants, stop_weak, seed, scales, said_answer)
             trials = hunt.run(rows, specs, cores, progress)
             notes += hunt.notes
         else:
@@ -985,6 +1015,10 @@ def train(
     if spec.get("weight"):
         plain = core.summarize(_rescore(df, {**spec, "weight": None}, best["actual"], best["oof"], own))
         notes += _weight_notes(spec, plain, core.summarize(best["scores"]), judge.weight)
+    if task == "regression" and (said := target_advice(df[target].cast(pl.Float64).to_numpy(), spec, scales)):
+        notes.append(said)
+    if said := target_words(spec, fitted["model"].get("target")):
+        notes.append(said)
     made_up = _made_up(df, spec) if smote and model != "baseline" else None
     if made_up:
         notes.append(_made_up_words(made_up))
@@ -1029,6 +1063,7 @@ def train(
                 "summary": summary,
                 **({"weights": _about_weights(spec, judge.weight, df.height, plain)} if plain else {}),
                 **({"made_up": made_up} if made_up else {}),
+                **({"scaled_target": fitted["model"]["target"]} if "target" in fitted["model"] else {}),
                 "folds": best["scores"],
                 "baseline": baseline,
                 "trials": trials,
@@ -1071,6 +1106,29 @@ def train(
     if keep:
         keep.done()
     return trained(store, "model trained")
+
+
+def _target_scales(
+    asked: Any, task: str, model: str, metric: str, log_target: bool, tried: dict, plan: Any
+) -> list[dict]:
+    """The scales of the target to learn on, or none when it is learned as it always was."""
+    names = tried.get(TRIED)
+    if plan and TRIED in plan.prep:
+        names = plan.space[plan.models[0]][f"prep.{TRIED}"]
+    if not asked and not names:
+        # A vector machine aims near the middle, so its sums would be too low for a score about averages.
+        usual = task == "regression" and model == "svm" and metric in ("rmse", "r2") and not log_target
+        return [{"scale": "none", "answer": "average"}] if usual else []
+    if task != "regression":
+        raise PipelineError(
+            "Another scale is for a target of numbers. Outcomes have no amounts, and for the time until something "
+            "happens only the order counts."
+        )
+    if log_target:
+        raise PipelineError("Use either log_target or target_scale, not both.")
+    if model == "baseline":
+        raise PipelineError("The average needs no scale. Choose another model.")
+    return asked_scales(asked, metric, names)
 
 
 def _check_smote(smote: Any, task: str, model: str, params: list[dict], plan: Any) -> dict | None:
@@ -1327,7 +1385,7 @@ class _Judge:
         entry = {
             "trial": number + 1,
             "params": spec["params"],
-            "prep": spec["prep"],
+            "prep": _tried(spec),
             "mean": summary[self.metric]["mean"],
             "sd": summary[self.metric]["sd"],
             **{k: summary[self.metric][k] for k in ("size",) if k in summary[self.metric]},
@@ -1393,6 +1451,8 @@ class _Hunt:
         stop: bool,
         asked_to_stop: bool | None,
         seed: int,
+        scales: list[dict],
+        said_answer: bool,
     ):
         self.judge, self.plan, self.spec, self.threads_for, self.count = judge, plan, spec, threads_for, count
         self.standards = {m: core.check_model(m, spec["task"], plan.fixed) for m in plan.models}
@@ -1401,7 +1461,15 @@ class _Hunt:
             drawn = portable_network.tunable(graphs[name])
             own = {k: drawn[k]["value"] for k in plan.space[plan.models[0]] if k in drawn}
             self.standards[plan.models[0]] |= {"network": name, **own}
-        self.search = tuning.Search(plan, self.standards, spec["prep"], seed)
+        self.scales = {s["scale"]: s for s in scales}
+        for (
+            name,
+            params,
+        ) in self.standards.items():  # a goal that does not fit is said before anything is trained
+            for one in scales:
+                on_scale({**spec, "model": name, "params": params}, one, said_answer)
+        first = scales[0]["scale"] if scales else "none"
+        self.search = tuning.Search(plan, self.standards, {**spec["prep"], TRIED: first}, seed)
         self.entries: dict[int, dict] = {}
         self.tests: dict[int, list[dict]] = {}  # fold scores of each finished trial, by its number from 1
         self.notes: list[str] = []
@@ -1418,13 +1486,18 @@ class _Hunt:
         for name, follows in core.MODELS[trial.model].get("usual", {}).items():
             if name not in {**self.plan.fixed, **trial.params} and set(follows) & set(trial.params):
                 params = {k: v for k, v in params.items() if k != name}  # the usual value for what is tried
-        return {
-            **self.spec,
-            "model": trial.model,
-            "prep": self.spec["prep"] | trial.prep,
-            "params": core.check_model(trial.model, self.spec["task"], params),
-            "threads": self.threads_for(trial.model),
-        }
+        prep = {**self.spec["prep"], **trial.prep}
+        scale = prep.pop(TRIED, next(iter(self.scales), "none"))
+        return on_scale(
+            {
+                **self.spec,
+                "model": trial.model,
+                "prep": prep,
+                "params": core.check_model(trial.model, self.spec["task"], params),
+                "threads": self.threads_for(trial.model),
+            },
+            self.scales.get(scale),
+        )
 
     def run(self, rows: Path, specs: list[dict], cores: int, progress: Progress) -> list[dict]:
         k, search, judge = self.count, self.search, self.judge
@@ -1561,7 +1634,7 @@ class _Hunt:
             "trial": trial.number + 1,
             "model": trial.model,
             "params": spec["params"],
-            "prep": spec["prep"],
+            "prep": _tried(spec),
         }
         entry |= {"mean": None, "sd": None, "seconds": round(self.judge.took[-1], 3)}
         if "problem" in found:
@@ -1592,7 +1665,7 @@ class _Hunt:
                 "trial": trial.number + 1,
                 "model": trial.model,
                 "params": spec["params"],
-                "prep": spec["prep"],
+                "prep": _tried(spec),
             }
             self._failed(trial, {**entry, "mean": None, "sd": None, "seconds": 0.0}, error)
             return
@@ -1693,7 +1766,7 @@ class _Race:
                     {
                         "trial": i + 1,
                         "params": spec["params"],
-                        "prep": {name: spec["prep"][name] for name in tried},
+                        "prep": {name: _tried(spec)[name] for name in tried},
                         "mean": None,
                         "sd": None,
                         "seconds": round(took[i], 3),

@@ -17,7 +17,7 @@ from typing import Any
 
 from . import Project, __version__, kept
 from .data import table_name
-from .portable import AUTO_PREP, CALIBRATE, MODELS, PATTERNS, STRATEGIES, PipelineError
+from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, size_words
 
@@ -267,6 +267,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--feature", action="append", default=None, dest="features")
 
+    command("target", "Show a target of numbers as it is and on other scales, and whether one may help")
+
     p = command("train", "Train a model, or find good settings with --search or --grid")
     p.add_argument("model", choices=list(dict.fromkeys([*MODELS, *FORECASTERS, "auto"])))
     p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
@@ -313,7 +315,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
     p.add_argument("--feature", action="append", default=None, dest="features")
     p.add_argument("--metric", help="the score to choose by; `metric list` shows them all")
-    p.add_argument("--log-target", action="store_true")
+    p.add_argument(
+        "--target-scale",
+        choices=SCALES,
+        help="learn a target of numbers on another scale: log for a long tail above 0, both_sides with zeros or values "
+        "below 0, share between 0 and 1. --grid target.scale=none,log tries both",
+    )
+    p.add_argument(
+        "--answer",
+        choices=ANSWERS,
+        help="what the answers stand for: average (sums are right; usual for rmse and r2) or middle",
+    )
+    p.add_argument(
+        "--log-target", action="store_true", help="for forecasts: learn the logarithm of 1 + the value"
+    )
     p.add_argument(
         "--threshold",
         type=_value,
@@ -782,6 +797,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.split(args.table, args.strategy, **options), 0
     if name == "prepare":
         return project.preview_prep(args.model, _prep(args), features=args.features), 0
+    if name == "target":
+        return project.look_at_target(), 0
     if name == "train":
         grid = {k: [_value(v) for v in text.split(",")] for k, text in args.grid}
         result = training.train(
@@ -793,6 +810,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             features=args.features,
             metric=args.metric,
             log_target=args.log_target,
+            target_scale=_target_scale(args),
             threshold=args.threshold,
             handle=args.handle,
             calibrate=args.calibrate,
@@ -1182,6 +1200,11 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     return added
 
 
+def _target_scale(args: argparse.Namespace) -> dict | None:
+    asked = {"scale": args.target_scale, "answer": args.answer}
+    return {k: v for k, v in asked.items() if v} or None
+
+
 def _directions(asked: list[str]) -> dict[str, str]:
     out = {}
     for one in asked:
@@ -1217,6 +1240,8 @@ def show(result: Any) -> str:
         scores = ", ".join(f"{k} {v:.4g}" for k, v in result["scores"].items())
         said = [result["range"]["words"], f"{result['rows']:,} test rows: {scores}"]
         return "\n".join([*said, *([f"warning: {result['warning']}"] if "warning" in result else [])])
+    if "scales" in result and "suggested" in result:
+        return show_target(result)
     if "recipe" in result and "sentence" in result:
         return show_combined(result)
     if "periods" in result and "missed" in result:
@@ -1512,6 +1537,21 @@ def show_rows(result: dict) -> str:
     )
 
 
+def show_target(result: dict) -> str:
+    lines = [
+        f"{result['target']}: {result['rows']:,} rows, middle {result['middle']:,.4g}, average {result['average']:,.4g}, "
+        f"skewness {result['skewness']:.2f}"
+    ]
+    for name, one in result["scales"].items():
+        said = f"skewness {one['skewness']:.2f}" if one["fits"] else one["why"]
+        lines.append(f"  {name:10} {said}")
+    if result["words"]:
+        lines.append(result["words"])
+    if result["suggested"]:
+        lines.append(f"Try both: ithax-ml train MODEL --grid target.scale=none,{result['suggested']}")
+    return "\n".join(lines)
+
+
 def show_live(result: dict) -> str:
     """One line per period, and a verdict for the newest one that can be judged."""
     if not result["periods"]:
@@ -1527,6 +1567,8 @@ def show_live(result: dict) -> str:
         ]
     elif result["task"] != "forecasting":
         lines.append(f"No verdict on drift yet: no {result['every']} has {limits['rows']:,} rows.")
+    if result.get("unit"):
+        lines.append(f"warning: {result['unit']}")
     if accuracy := result["accuracy"]:
         lines.append(
             f"Accuracy {accuracy['status'].upper()}: {metric} {accuracy['score']:.4g} "
@@ -1571,7 +1613,12 @@ def show_space(result: dict) -> str:
 
 
 def _units(result: dict) -> str:
-    return "logarithms of the risk" if result["scale"] == "risk" else f"{result['scale']} units"
+    known = {
+        "risk": "logarithms of the risk",
+        "both_sides": "steps on the scale for both sides of 0",
+        "share": "log-odds of the share",
+    }
+    return known.get(result["scale"], f"{result['scale']} units")
 
 
 def _said(result: dict) -> str:
@@ -1615,7 +1662,10 @@ def _tell_unfinished(folder: str) -> None:
     """Tunings that were cut off, on the way that notes take, so that the output stays the same."""
     for one in kept.unfinished(Store(folder)):
         best = one["best"]
-        shown_ = json.dumps({"model": best["model"], "params": best["params"], "prep": best["prep"]})
+        shown_ = json.dumps(
+            {"model": best["model"], "params": best["params"], "prep": best["prep"]}
+            | {k: best[k] for k in ("target_scale",) if k in best}
+        )
         print(
             f"A tuning was cut off. {one['said']}\n  Its settings: {shown_}\n  All of them: {one['file']} "
             "(delete this file when you do not need it)",

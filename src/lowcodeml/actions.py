@@ -36,6 +36,7 @@ from . import (
     sql,
     stats,
     survival,
+    target,
     training,
     watch,
 )
@@ -309,6 +310,7 @@ IMMEDIATE: dict[str, Callable] = {
     "open_block": open_block,
     "renew_block": renew_block,
     "delete_block": delete_block,
+    "look_at_target": target.look,
     "compare": training.compare,
     "beside": beside.show,
     "slices": training.slices,

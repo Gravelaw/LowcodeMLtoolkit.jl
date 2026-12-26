@@ -19,6 +19,7 @@ from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
+from .target import words as target_words
 from .training import (
     _beats,
     get_run,
@@ -238,6 +239,8 @@ def _card(manifest: dict, run: dict, split: dict | None, looked: dict | None = N
         if ways := run["spec"].get("directions"):
             said = ", ".join(f"{name} only {way}" for name, way in ways.items())
             facts.append(f"- Columns that push the answer one way: {said}, while all others stay the same")
+        if said := target_words(run["spec"], run.get("scaled_target")):
+            facts.append(f"- {said}")
         if made := run.get("made_up"):
             named = zip(made["outcomes"], made["final"]["real"], made["final"]["made_up"], strict=True)
             shown = [f"{m:,} made-up beside {r:,} real rows with {n}" for n, r, m in named if m][:5]

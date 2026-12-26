@@ -474,8 +474,23 @@ def live_use(
             f"Called yes: {1000 * last['yes'] / last['rows']:.3g} of every 1,000 rows since {last['from']}; "
             f"you planned {1000 * share:.3g}."
         )
+    out["unit"] = _other_unit(scorer.fitted, answers)
     out["accuracy"] = _accuracy_verdict([p for p in out["periods"] if p.get("low") is not None])
     return out
+
+
+def _other_unit(fitted: dict, answers: pl.DataFrame) -> str | None:
+    """A question when the newest outcomes are ten times larger or smaller than those learned from."""
+    usual = fitted.get("usual")
+    if fitted["spec"]["task"] != "regression" or not usual:
+        return None
+    known = answers.filter(pl.col("real").is_not_null()).sort("t").tail(MIN_KNOWN)["real"]
+    middle = float(known.cast(pl.Float64).abs().median() or 0)
+    if len(known) < MIN_KNOWN or not middle or usual / 10 < middle < usual * 10:
+        return None
+    return (
+        f"Half of the newest outcomes are under {middle:,.4g}. In training it was {usual:,.4g}. Another unit?"
+    )
 
 
 def _files(folder: Path, kind: str) -> list[Path]:

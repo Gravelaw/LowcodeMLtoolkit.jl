@@ -193,13 +193,27 @@ def check_fitted(fitted: dict) -> None:
                 _check_curve(part["model"]["curve"])
             if chances := part["model"].get("chances"):
                 _check_chances(chances, max(2, len(part["model"].get("seen", []))))
-        if (fitted.get("format") == core.CORRECTED) != ("slope" in (fitted["model"].get("chances") or {})):
+        if target := fitted["model"].get("target"):
+            _check_target(target)
+        if (fitted.get("format") == core.CORRECTED) != core.needs_correction(fitted["model"]):
             raise ValueError("the correction of its answers does not fit its format")
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         if isinstance(error, PipelineError):
             raise
         problem = f"{error} is missing" if isinstance(error, KeyError) else str(error)
         raise PipelineError(f"The model file is damaged: {problem}.", "integrity") from error
+
+
+def _check_target(target: dict) -> None:
+    """The scale that a target was learned on, see `portable.from_scale`."""
+    if target["scale"] not in core.SCALES or target["answer"] not in core.ANSWERS:
+        raise ValueError("the scale of the target is unknown")
+    _finite([target["shift"]], (1,))
+    if target["scale"] == "both_sides":
+        if _finite([target["unit"]], (1,))[0] <= 0:
+            raise ValueError("the unit of the target is not above 0")
+        if target["least"] is not None:
+            _finite([target["least"]], (1,))
 
 
 def _check_curve(curve: dict) -> None:

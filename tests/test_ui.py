@@ -24,6 +24,7 @@ from test_patterns import shoppers
 from test_prep import shop
 from test_scores import amounts
 from test_survival import patients
+from test_target import amounts as long_tail
 from test_trust import rare
 from test_weights import drawn, population
 from test_whole_rows import islands
@@ -3529,3 +3530,44 @@ def test_averages_many_steps_hexagons_and_swap_on_explore(page, workbench, tmp_p
     assert (choice("Split by").input_value(), choice("For each").input_value()) == before
     expect(says.get_by_role("heading", name=f"Number of rows by {before[1]} and {before[0]}")).to_be_visible()
     assert not problems
+
+
+def test_a_target_on_another_scale_from_the_form(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "prices", task="regression")
+    long_tail(500).drop("w").write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", price="target")
+    p.split("t", folds=2)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/prices/model'")
+    form = page.locator("#main form").first
+    expect(form.get_by_text("price has a long tail: half are under")).to_be_visible()
+    take(page, "Model", "Ridge")
+    form.get_by_role("button", name="Try both").click()
+    expect(form.get_by_text("Skewness went from")).to_be_visible()
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/scale.png")
+    form.get_by_label("Learn the target as").select_option("share")
+    expect(form.get_by_text("A share must lie between 0 and 1")).to_be_visible()
+    form.get_by_label("Learn the target as").select_option("log")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    run = p.runs()[-1]
+    assert [t["prep"]["target.scale"] for t in run["trials"]] == ["none", "log"]
+    form = page.locator("#main form").first
+    expect(form.get_by_label("Learn the target as")).to_have_value(
+        run["spec"].get("target_scale", {"scale": "none"})["scale"]
+    )
+    form.get_by_label("Learn the target as").select_option("both_sides")
+    form.get_by_text("Also train without it, and keep what is better").click()
+    form.get_by_label("The answers stand for").select_option("middle")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    assert p.runs()[-1]["spec"]["target_scale"] == {"scale": "both_sides", "answer": "middle"}
+    expect(page.get_by_text(re.compile("answering with the (middle|average)|the target as it is")).first).to_be_visible()
+    if folder:
+        page.screenshot(path=f"{folder}/scale2.png")
+    assert not problems, problems

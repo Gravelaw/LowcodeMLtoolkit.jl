@@ -150,6 +150,8 @@ def plan(
     if not _number(trials) or trials != int(trials) or not 2 <= trials <= MAX_TRIALS:
         raise PipelineError(f"trials must be a whole number from 2 to {MAX_TRIALS}.", "usage")
     wanted = dict(search.get("space") or {})
+    # The scale of the target is tried like a setting of the preparation: every model learns from it.
+    wanted = {f"prep.{k}" if k == "target.scale" else k: v for k, v in wanted.items()}
     ways = {k: v for k, v in wanted.items() if k.startswith("prep.")}
     for name, values in ways.items():
         if name == "prep.columns":

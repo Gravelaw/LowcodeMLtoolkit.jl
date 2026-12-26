@@ -300,8 +300,14 @@ class Project:
 
         return preview(self.store, model, prep, **options)
 
+    def look_at_target(self, split: str | None = None) -> dict:
+        """The target of the training rows as it is and on other scales, and whether one of them may help."""
+        from .target import look
+
+        return look(self.store, split)
+
     def train(self, model: str, **options: Any) -> dict:
-        """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target,
+        """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target, target_scale,
         threshold, handle, calibrate, learn_weight, smote, directions, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 

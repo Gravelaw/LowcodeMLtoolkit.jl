@@ -649,7 +649,9 @@ def loss_of(params: dict, graphs: dict[str, dict], task: str) -> str:
 
 
 @functools.lru_cache(maxsize=16)
-def _look(path: str, split_id: str, features: tuple[str, ...], prep: str, log_target: bool) -> dict:
+def _look(
+    path: str, split_id: str, features: tuple[str, ...], prep: str, log_target: bool, scale: str = "none"
+) -> dict:
     """What a network would be given, learned from some of the training rows. `prep` is JSON."""
     from . import training
 
@@ -664,6 +666,8 @@ def _look(path: str, split_id: str, features: tuple[str, ...], prep: str, log_ta
     task = store.manifest()["task"]
     spec = {"task": task, "target": target, "classes": split["classes"], "log_target": log_target}
     y = core.encode_target(df[target], spec)
+    if scale != "none" and not core.misfits(y, scale):  # training says what does not fit
+        y = core.to_scale(y, core.learn_scale(y, scale))
     outputs, options = 1, {}
     if core.is_multiclass(spec):
         seen, y = np.unique(y, return_inverse=True)
@@ -711,6 +715,7 @@ def look(
     prep: dict | str | None = None,
     log_target: bool = False,
     split_id: str | None = None,
+    target_scale: dict | str | None = None,
 ) -> dict:
     """The columns a network would see with the present split, and what the preparation should change for it."""
     from . import training
@@ -726,10 +731,12 @@ def look(
     if prep is None:
         prep = training.saved_prep(store, split["table"], names)
     settings = core.check_prep(training.prep_settings(prep), names)
-    log_target = bool(log_target) and store.manifest()["task"] == "regression"
+    numbers = store.manifest()["task"] == "regression"
+    log_target = bool(log_target) and numbers
+    scale = (core.check_target_scale(target_scale) or {}).get("scale", "none") if numbers else "none"
     key = json.dumps(settings, sort_keys=True)
-    found = _look(str(store.path.resolve()), split["id"], tuple(names), key, log_target)
-    return {**found, "advice": _prep_advice(found, settings, log_target)}
+    found = _look(str(store.path.resolve()), split["id"], tuple(names), key, log_target, scale)
+    return {**found, "advice": _prep_advice(found, settings, log_target or scale != "none")}
 
 
 def _prep_advice(found: dict, prep: dict, log_target: bool) -> list[dict]:
@@ -797,13 +804,14 @@ def check_network(
     features: list[str] | None = None,
     prep: dict | str | None = None,
     log_target: bool = False,
+    target_scale: dict | str | None = None,
 ) -> dict:
     """What there is to say about a network before it is trained: the size of every step, the number of weights, problems
     with a change that solves them, and what the preparation of the table should do for it."""
     from . import tuning
 
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
-    table = look(store, features, prep, log_target)
+    table = look(store, features, prep, log_target, target_scale=target_scale)
     said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"], store.manifest()["task"])
     said["problems"] += [p for p in table["advice"] if not p.get("log_target")]
     lonely = {i["name"] for i in table["inputs"]}
