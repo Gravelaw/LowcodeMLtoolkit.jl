@@ -1,7 +1,9 @@
-"""What the server adds to a result that somebody keeps for the report: which rows it was made from.
+"""The results somebody keeps for the report, whether from the browser, the command line, Python or an assistant.
 
-A kept result does not follow its table. So it remembers the steps and the row count of that moment, and the report
-can say when the table has changed since.
+They are in `findings.json`, in the order of the report, and the title and summary are in `report.json`. A kept result
+does not follow its table. So it remembers the steps and the row count of that moment, and the report can say when the
+table has changed since. It also remembers what was asked (`request`), so that it can be asked again.
+`report_page.py` writes the file.
 """
 
 from __future__ import annotations
@@ -9,12 +11,19 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import uuid
+from collections.abc import Callable
+from typing import Any
 
-from . import data, sql, training
+from . import data, scores, sql, training
 from .portable import PipelineError
-from .project import Store, digest, read_json
+from .project import Store, digest, file_lock, now, read_json, write_json
+from .words import num, plural
 
-_NOT_THE_RESULT = ("id", "created", "comment", "changed")
+FILE = "findings.json"
+KEPT = 200  # rows of a result that go along
+DRAWN = 25  # bars of a drawing that the browser makes for a result from elsewhere
+_NOT_THE_RESULT = ("id", "created", "comment", "changed", "said", "request")
 _CLIP = re.compile(r"clip-\w+-\d+")  # a drawing gets new names for its parts every time it is made
 
 
@@ -107,3 +116,373 @@ def same(a: dict, b: dict) -> bool:
         return _CLIP.sub("clip", json.dumps(rest, sort_keys=True, default=str))
 
     return plain(a) == plain(b)
+
+
+# ---- the list
+
+
+def findings(store: Store) -> list[dict]:
+    path = store.path / FILE
+    return read_json(path) if path.is_file() else []
+
+
+def shown(store: Store) -> list[dict]:
+    """The kept results, each with a line when its table is not the same any more."""
+    return [{**f, "changed": changed(store, f), "said": cautions_of(f)} for f in findings(store)]
+
+
+def cautions_of(finding: dict) -> dict | None:
+    """The cautions of a run: at most three in sight, the most serious first, and the others folded."""
+    from .summary import LEVELS, MOST, of_notes
+
+    found = finding.get("cautions") or (of_notes(finding.get("notes") or []) if finding.get("run") else [])
+    if not found:
+        return None
+    lines = [f"{LEVELS[c['level']]}: {c['text']}" for c in found]
+    return {"shown": lines[:MOST], "folded": lines[MOST:]}
+
+
+def _change(store: Store, change: Callable[[list[dict]], list[dict]]) -> dict:
+    with file_lock(store.path / ".findings.lock"):
+        items = change(findings(store))
+        write_json(store.path / FILE, items)
+    return {"count": len(items)}
+
+
+def keep_finding(store: Store, key: str | None, finding: dict, at: int | None = None) -> dict:
+    """Put a result in the report, with the state of its tables. One that is there already is not added again."""
+    finding = {
+        k: v for k, v in finding.items() if k not in ("changed", "said")
+    }  # said anew each time, never stored
+    # One that comes back with its date was kept before: what it was made from is not how the tables are now.
+    if "created" not in finding:
+        if "request" not in finding and (asked := _asked(finding)):
+            finding["request"] = asked
+        finding |= {"created": now(), "made": made_from(store, finding)}
+    new, again = {**finding, "id": key or uuid.uuid4().hex}, False
+
+    def change(items: list[dict]) -> list[dict]:
+        nonlocal again
+        if old := next((f for f in items if f["id"] == new["id"]), None):
+            new.update(created=old["created"], made=old.get("made"))
+            return [new if f is old else f for f in items]
+        if at is not None:
+            return [*items[:at], new, *items[at:]]
+        again = any(same(f, new) and new.get("comment") in (None, "", f.get("comment")) for f in items)
+        return items if again else [*items, new]
+
+    return {**_change(store, change), "again": again}
+
+
+def _asked(finding: dict) -> dict | None:
+    """The question behind a result that does not bring it along: its SQL, or the run it is about."""
+    if finding.get("query") and finding.get("code"):
+        return {"action": "query", "params": {"sql": finding["code"]}}
+    if finding.get("run"):
+        return {"action": "run", "params": {"run": finding["run"]}}
+    return None
+
+
+def drop(store: Store, key: str) -> dict:
+    return _change(store, lambda items: [f for f in items if f["id"] != key])
+
+
+def put_in_order(store: Store, order: list[str], seen: list[str] | None = None) -> dict:
+    """Give the results another order. With `seen`, the ids as they were shown, refuse if that is not how they are."""
+
+    def change(items: list[dict]) -> list[dict]:
+        ids = [f["id"] for f in items]
+        if (seen is not None and seen != ids) or sorted(order) != sorted(ids):
+            raise PipelineError(
+                "The report was changed in the meantime. Look at it again, then move the result.", "stale"
+            )
+        return sorted(items, key=lambda f: order.index(f["id"]))
+
+    return _change(store, change)
+
+
+def renumber(store: Store, order: list[int]) -> dict:
+    """The same with the numbers that the results have now, from 1."""
+    ids = [f["id"] for f in findings(store)]
+    if sorted(order) != list(range(1, len(ids) + 1)):
+        raise PipelineError(f"Give every number from 1 to {len(ids)} once.", "usage")
+    return put_in_order(store, [ids[n - 1] for n in order], ids)
+
+
+def _one(store: Store, key: str, what: Callable[[dict], None]) -> dict:
+    def change(items: list[dict]) -> list[dict]:
+        found = next((f for f in items if f["id"] == key), None)
+        if found is None:
+            raise PipelineError("This result is no longer in the report.", "not_found")
+        what(found)
+        return items
+
+    return _change(store, change)
+
+
+def _check_unchanged(what: str, stored: str, before: str | None) -> None:
+    if before is not None and stored != before:
+        raise PipelineError(
+            f"{what} was changed elsewhere in the meantime. It now says: “{stored}”. Nothing was saved over it.",
+            "stale",
+            [{"now": stored}],
+        )
+
+
+def comment_on(store: Store, key: str, comment: str, before: str | None = None) -> dict:
+    """Save the comment on a result. With `before`, refuse if somebody else saved another one since."""
+
+    def write(finding: dict) -> None:
+        _check_unchanged("The comment", finding.get("comment") or "", before)
+        finding["comment"] = comment
+
+    return _one(store, key, write)
+
+
+def add_picture(store: Store, key: str, image: str, part: int | None = None) -> dict:
+    """The drawing that a page made for a result from outside the browser, or for one of its parts. One that is there
+    stays."""
+
+    def add(finding: dict) -> None:
+        if part is not None:
+            more = finding.get("more") or []
+            if not 0 <= part < len(more):
+                raise PipelineError("This part is no longer in the report.", "not_found")
+            finding = more[part]
+        if "image" not in finding:
+            finding["image"] = image
+            finding.setdefault("note", finding.get("draw", {}).get("note"))
+
+    return _one(store, key, add)
+
+
+def words(store: Store) -> dict:
+    path = store.path / "report.json"
+    return read_json(path) if path.is_file() else {}
+
+
+def save_words(
+    store: Store, title: str | None = None, summary: str | None = None, before: dict | None = None
+) -> dict:
+    """Save the title and the summary; what is left out stays. `before`: what the writer saw, see `comment_on`."""
+    new = {k: v for k, v in (("title", title), ("summary", summary)) if v is not None}
+    with file_lock(store.path / ".findings.lock"):
+        stored = words(store)
+        for name, text in new.items():
+            if text != stored.get(name, ""):
+                _check_unchanged(f"The {name}", stored.get(name, ""), (before or {}).get(name))
+        write_json(store.path / "report.json", stored | new)
+    return stored | new
+
+
+# ---- results from outside the browser
+
+
+# What a report can repeat, and the action behind it.
+REPORTED = {
+    "query": "query",
+    "summarize": "summarize",
+    "explain_change": "explain_change",
+    "describe_groups": "describe_groups",
+    "compare_groups": "compare_groups",
+    "relate_columns": "relate_columns",
+    "regression": "regression",
+    "survival_curves": "survival_curves",
+    "survival_factors": "survival_factors",
+    "compare_runs": "compare",
+    "importance": "importance",
+    "find_groups": "show_run",
+    "summary": "summary",
+    "try_row": "try_row",
+}
+
+
+def relate(store: Store, table: str, first: str, second: str, **options: Any) -> dict:
+    """How two columns go together: numbers are correlated, labels are counted."""
+    from .actions import run_action
+
+    options = {k: v for k, v in options.items() if v is not None}
+    types = data.table_types(store, table)
+    numbers = all(types.get(c) in ("integer", "number", "amount", "amount_comma") for c in (first, second))
+    if not numbers:
+        options.pop("method", None)
+    action = "relate_numbers" if numbers else "relate_categories"
+    return run_action(store, action, {"table": table, "first": first, "second": second, **options})
+
+
+def finding_of(store: Store, tool: str, arguments: dict) -> dict:
+    """Work a result out again, in the form the report shows. `request` says what was asked."""
+    from .actions import run_action
+
+    if tool not in REPORTED:
+        raise PipelineError(f"The report can take: {', '.join(REPORTED)}. Not '{tool}'.")
+    arguments = {k: v for k, v in arguments.items() if v is not None}
+    if tool == "summary":
+        from .summary import summary
+
+        if not {"run"} <= set(arguments) <= {"run", "parts"}:
+            raise PipelineError("summary needs a run, and can take parts.", "usage")
+        return summary(store, arguments["run"], arguments.get("parts"))
+    request = {"action": tool, "params": arguments}
+    if tool == "try_row":
+        from .tryrow import finding
+
+        if not {"run"} <= set(arguments) <= {"run", "values", "id", "row", "outcome"}:
+            raise PipelineError("try_row needs a run, and can take values, id, row and outcome.", "usage")
+        return {**finding(store, **arguments), "request": request}
+    if tool in ("importance", "find_groups"):
+        if set(arguments) != {"run"}:
+            raise PipelineError(f"{tool} needs one argument for the report: run.", "usage")
+        of = _importance if tool == "importance" else _groups
+        return {**of(store, arguments["run"]), "request": request}
+    if tool == "compare_runs":
+        params = {"run_ids" if k == "runs" else k: v for k, v in arguments.items()}
+        return {**_scores(store, run_action(store, "compare", params)), "request": request}
+    if tool == "relate_columns":
+        try:
+            result = relate(store, **arguments)
+        except TypeError as error:
+            raise PipelineError(f"{tool}: {error}.") from error
+    else:
+        result = run_action(store, REPORTED[tool], arguments)
+    scope = result.get("scope")
+    out: dict = {
+        "table": arguments.get("table"),
+        "text": " ".join(filter(None, [result.get("sentence"), result.get("verdict")])),
+        "scope": scope["note"] if isinstance(scope, dict) else result.get("note"),
+        "method": result.get("method"),
+        "notes": [c["detail"] for c in result.get("checks", []) if not c["ok"]]
+        + result.get("warnings", [])
+        + result.get("notes", [])
+        + ([result["doubt"]] if result.get("doubt") else []),
+        "code": arguments.get("sql") or result.get("code"),
+        "query": "sql" in arguments or None,
+        "rows_total": result.get("groups") if tool == "summarize" else None,
+        "request": request,
+    }
+    if tool == "describe_groups":
+        out |= {"columns": result["columns"], "rows": result["rows"]}
+    if tool in ("query", "summarize"):
+        out |= _numbers(result["columns"], result["rows"])
+    return {k: v for k, v in out.items() if v not in (None, [])}
+
+
+def _bars(label: str, value: str, what: str) -> dict:
+    """What the browser should draw: a bar per row, because nothing else here can draw."""
+    return {"label": label, "value": value, "note": f"The bars show {what}."}
+
+
+def _numbers(names: list[str], rows: list[dict]) -> dict:
+    """The columns and rows of a result, and what a drawing of it would show: one bar per label."""
+    rows = rows[:KEPT]
+    number = {
+        n: all(isinstance(r[n], int | float | None) for r in rows) and any(r[n] is not None for r in rows)
+        for n in names
+    }
+    out: dict = {"columns": [{"key": n, "label": n, "num": number[n]} for n in names], "rows": rows}
+    label = next((n for n in names if not number[n]), None)
+    values = [n for n in names if number[n] and not data.names_rows(n)]
+    if label and values and 2 <= len(rows) <= DRAWN and len({str(r[label]) for r in rows}) == len(rows):
+        out["draw"] = _bars(label, values[-1], f"{values[-1]} for each {label}")
+    return out
+
+
+def _scores(store: Store, result: dict) -> dict:
+    """Runs side by side. The words for the difference are those of `compare`."""
+    runs = [training.get_run(store, r["run"]) for r in result["runs"]]
+    rows, lines = [], []
+    for row, run in zip(result["runs"], runs, strict=True):
+        score = row["score"] or {}
+        rows.append(
+            {"run": f"{row['run']}, {row['label']}", "mean": score.get("mean"), "sd": score.get("sd")}
+            | {"simple": run["baseline"].get(result["metric"]) if run.get("baseline") else None}
+        )
+        if "difference" in row:
+            clear = "clear" if row.get("clear") else "within noise"
+            lines.append(f"Run {row['run']} against run {result['reference']}: the difference is {clear}.")
+    name = scores.name_of(result["metric"])
+    columns = [
+        {"key": "run", "label": "Run", "num": False},
+        {"key": "mean", "label": name, "num": True},
+        {"key": "sd", "label": "Spread between folds", "num": True},
+        {"key": "simple", "label": "Simple guess", "num": True},
+    ]
+    columns = [c for c in columns if any(r[c["key"]] is not None for r in rows)]
+    return {
+        "table": runs[0]["table"],
+        "run": runs[0]["id"],
+        "text": " ".join(lines),
+        "scope": "Validation rows, averaged over the folds",
+        "notes": [result["message"]] if result["message"] else [],
+        "columns": columns,
+        "rows": rows,
+        "draw": _bars("run", "mean", f"{name} of each run"),
+    }
+
+
+def _importance(store: Store, run_id: str | int) -> dict:
+    from .insight import importance
+
+    run, found = training.get_run(store, run_id), importance(store, run_id)
+    trees = any(f["gain_share"] is not None for f in found["features"])
+    names = {"feature": "Column", "shuffled": "When shuffled", "push_share": "Average push"}
+    names |= {"gain_share": "Gain in trees"} if trees else {}
+    return {
+        "table": run["table"],
+        "run": run["id"],
+        "text": f"When shuffled: how much worse {scores.name_of(found['metric'])} gets on validation rows. "
+        f"Average push{' and gain are shares' if trees else ' is the share'} of the total.",
+        "notes": run["notes"],
+        "method": run["label"],
+        "columns": [{"key": k, "label": v, "num": k != "feature"} for k, v in names.items()],
+        "rows": [{k: f[k] for k in names} for f in found["features"]],
+        "draw": _bars("feature", "shuffled", "how much worse the score gets when a column is shuffled"),
+    }
+
+
+def _groups(store: Store, run_id: str | int) -> dict:
+    from .patterns import called, returns
+
+    run = training.get_run(store, run_id)
+    if run["task"] != "clustering":
+        raise PipelineError(f"Run {run['id']} did not look for groups.")
+    groups = run["result"]["groups"]
+    told = any("comes_back" in g for g in groups)  # older runs do not know it
+    return {
+        "table": run["table"],
+        "run": run["id"],
+        "text": groups_words(run),
+        "scope": run["scope"],
+        "method": run["label"],
+        "notes": run["notes"],
+        "columns": [
+            {"key": "group", "label": "Group", "num": False},
+            {"key": "rows", "label": "Rows", "num": True},
+            {"key": "share", "label": "Share of rows (%)", "num": True},
+            *([{"key": "back", "label": "Comes back", "num": False}] if told else []),
+            {"key": "traits", "label": "What stands out", "num": False},
+        ],
+        "rows": [
+            {"group": called(g), "rows": g["rows"], "share": round(100 * g["share"], 1)}
+            | ({"back": returns(g) if "comes_back" in g else ""} if told else {})
+            | {"traits": "; ".join(g["traits"]) or "Close to the average row"}
+            for g in groups
+        ],
+        "draw": _bars("group", "rows", "the rows of each group"),
+    }
+
+
+def groups_words(run: dict) -> str:
+    """What was found and how clear it is. The page of the groups says the same."""
+    summary, result = run["summary"], run["result"]
+    cloud = result.get("one_cloud_silhouette")
+    text = (
+        f"{plural(len(result['groups']), 'group')} in {num(run['rows'])} rows. "
+        f"Silhouette {num(summary['silhouette']['mean'], 2)}: how much closer rows are to their own group than to the "
+        f"next, from -1 to 1. Shuffled data reaches {num(result['shuffled_silhouette'], 2)}"
+    )
+    text += "" if cloud is None else f", one cloud without any groups {num(cloud, 2)}"
+    return text + (
+        f". Stability {num(summary['stability']['mean'], 2)}: how alike the groups are when learned from other rows; "
+        "1 is identical, 0 is chance."
+    )

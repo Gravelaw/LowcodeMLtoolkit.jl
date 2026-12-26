@@ -634,9 +634,15 @@ def chosen(store: Store, params: dict, tried: dict | None) -> tuple[dict, dict, 
     return params, tried, graphs
 
 
-def check_trial(params: dict, graphs: dict[str, dict]) -> None:
-    """Refuse settings of blocks that the drawing does not have, or does not allow."""
-    pn.with_settings(graphs[params["network"]], {k: v for k, v in params.items() if "." in k})
+def check_trial(params: dict, graphs: dict[str, dict], task: str) -> None:
+    """Refuse settings of blocks that the drawing does not have or allow, and a loss that does not suit the target."""
+    loss_of(params, graphs, task)
+
+
+def loss_of(params: dict, graphs: dict[str, dict], task: str) -> str:
+    """The name of the loss that a run with these settings learns with."""
+    whole = core.check_model("custom_network", task, params)
+    return pn.loss_of({"params": whole, "networks": graphs, "task": task})["loss"]
 
 
 # ---------------------------------------------------------------- against the table
@@ -798,7 +804,7 @@ def check_network(
 
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
     table = look(store, features, prep, log_target)
-    said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"])
+    said = pn.inspect(graph, table["inputs"], table["outputs"], table["rows"], store.manifest()["task"])
     said["problems"] += [p for p in table["advice"] if not p.get("log_target")]
     lonely = {i["name"] for i in table["inputs"]}
     for step in said["steps"]:
@@ -838,6 +844,34 @@ def layers(steps: list[dict]) -> list[dict]:
         }
         for s in steps
     ]
+
+
+# ---------------------------------------------------------------- numbers in ranges
+
+
+def ranges_read(df: pl.DataFrame, fitted: dict) -> dict[str, list[float]]:
+    """The edges of the ranges in the units of each column: the lowest value of the training, the cuts, the highest."""
+    model, state, out = fitted["model"], fitted["prep"], {}
+    steps = [s for s in model["steps"] if "edges" in s["weights"]]
+    if not steps:
+        return {}
+    x, inputs = core.apply_prep(df, state)[0], {i["at"]: i for i in pn.matrix_inputs(state)}
+    for step in steps:
+        edges = pn._unpack(step["weights"]["edges"])
+        for at, cuts in zip(step["reads"]["numbers"], edges, strict=True):
+            one = inputs[at]
+            name = one["of"][0]
+            if one["of"] != [one["name"]] or name in out or not df[name].dtype.is_numeric():
+                continue  # made from other columns, or from a label
+            raw = df[name].cast(pl.Float64).to_numpy()
+            known = np.isfinite(raw)
+            raw, prepared = raw[known], x[known, at]
+            if not len(raw):
+                continue
+            order = np.argsort(prepared, kind="stable")
+            own = np.interp(np.unique(cuts), prepared[order], np.sort(raw))
+            out[name] = [float(raw.min()), *own[1:-1].tolist(), float(raw.max())]
+    return out
 
 
 # ---------------------------------------------------------------- how the training went
@@ -990,16 +1024,67 @@ def _more_code(me: str, step: dict) -> list[str]:
     )
 
 
+_RANGES_CODE = '''def cut(x, count):
+    """The edges of `count` ranges per column, with about as many rows in each. Equal ones become one."""
+    out = []
+    for column in x.T:
+        edges = torch.quantile(column, torch.linspace(0, 1, count + 1, dtype=x.dtype)).unique()
+        out.append(torch.cat([edges, edges[-1:].expand(count + 1 - len(edges))]))
+    return torch.stack(out)
+
+
+def ranges(x, edges):
+    """How far each value has come through each range, from 0 to 1. The first and the last go on without end."""
+    low, wide = edges[:, :-1], edges.diff(dim=1)
+    real = wide > 0
+    last = real & ~torch.nn.functional.pad(real[:, 1:], (0, 1))
+    full = (x[:, :, None] - low) / torch.where(real, wide, 1.0) * real
+    full = torch.cat([full[:, :, :1], full[:, :, 1:].clamp(min=0)], dim=2)
+    return torch.where(last, full, full.clamp(max=1))
+
+
+'''
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> str:
     """The network as a PyTorch module that can be read, changed and used without Ithax-ML."""
     graph = get_network(store, network)["graph"] if graph is None else plain(graph)
     table = look(store)
     with pn.plainly():
         steps = pn.measure(pn.take_apart(graph), table["inputs"], table["outputs"])
-    return code_of(steps, table["inputs"])
+    return code_of(steps, table["inputs"], store.manifest()["task"])
 
 
-def code_of(steps: list[dict], inputs: list[dict]) -> str:
+_LOSS_CODE = {
+    "squared": "nn.functional.mse_loss(said, truth)",
+    "huber": "2 * nn.functional.huber_loss(said, truth, delta={extreme_from})",
+    "absolute": "nn.functional.l1_loss(said, truth)",
+    "percentage": "((truth - said) / truth).abs().mean()",
+    "quantile": "torch.maximum({level} * (truth - said), ({level} - 1) * (truth - said)).mean()",
+    "poisson": "nn.functional.poisson_nll_loss(said, truth)",
+    "tweedie": "((2 - {p}) * said).exp().div(2 - {p}).sub(truth * ((1 - {p}) * said).exp() / (1 - {p})).mean()",
+    "cross_entropy": "nn.functional.{entropy}(said, truth)",
+    "focal": "((1 - torch.exp(-each)) ** {focus} * each).mean()",
+}
+
+
+def _loss_code(answer: dict, task: str) -> list[str]:
+    """The loss of a drawing as a function."""
+    s, many = answer["settings"], answer["out"][0] > 1
+    loss = pn.LOSSES[task][0] if s["loss"] == "auto" else s["loss"]
+    entropy = "cross_entropy" if many else "binary_cross_entropy_with_logits"
+    lines = ["", "", "def loss(said, truth):"]
+    about = f"What it learns to get right: {loss.replace('_', '-')}."
+    if loss in core.LOG_OBJECTIVES:
+        about += " The network gives the logarithm of the answer."
+    lines += [f'    """{about}"""'] + ([] if many else ["    said = said[:, 0]"])
+    if loss == "focal":
+        lines.append(f'    each = nn.functional.{entropy}(said, truth, reduction="none")')
+    kept = {k: v for k, v in s.items() if isinstance(v, int | float)}
+    return [*lines, f"    return {_LOSS_CODE[loss].format(**kept, p=core.TWEEDIE_POWER, entropy=entropy)}"]
+
+
+def code_of(steps: list[dict], inputs: list[dict], task: str) -> str:
     names: dict[str, str] = {}
     for step in steps:
         plain = "".join(c if c.isalnum() else "_" for c in step["id"])
@@ -1053,6 +1138,14 @@ def code_of(steps: list[dict], inputs: list[dict]) -> str:
                         run.append(f"turns = 2 * torch.pi * x[:, {numbers}, None] * self.{me}_waves")
                         run.append("waves = torch.cat([turns.sin(), turns.cos()], dim=2)")
                         parts.append(f'torch.einsum("rcw,cwd->rcd", waves, self.{me}_weights){shift}')
+                    elif s["numbers"] == "ranges":
+                        make += [
+                            f"# Before training: net.{me}_edges = cut(x[:, {numbers}], {s['ranges']}), with the training rows",
+                            f'self.register_buffer("{me}_edges", torch.zeros({m}, {s["ranges"] + 1}))',
+                            f"self.{me}_weights = nn.Parameter(torch.randn({m}, {s['ranges']}, {d}) * (2 / {s['ranges']} / {d}) ** 0.5)",
+                        ]
+                        run.append(f"full = ranges(x[:, {numbers}], self.{me}_edges)")
+                        parts.append(f'torch.einsum("rcw,cwd->rcd", full, self.{me}_weights){shift}')
                     else:
                         make.append(f"self.{me}_weights = nn.Parameter(torch.randn({m}, {d}) / {d}**0.5)")
                         parts.append(f"x[:, {numbers}, None] * self.{me}_weights{shift}")
@@ -1120,6 +1213,8 @@ def code_of(steps: list[dict], inputs: list[dict]) -> str:
         if lines
         else []
     )
+    if any(s["settings"].get("numbers") == "ranges" and s["reads"]["numbers"] for s in steps):
+        helper += _RANGES_CODE.splitlines()
     return "\n".join(
         [
             '"""A network drawn in Ithax-ML. It gives raw scores: use a sigmoid or softmax to get chances."""',
@@ -1140,6 +1235,7 @@ def code_of(steps: list[dict], inputs: list[dict]) -> str:
             "    def forward(self, x):",
             *(f"        {line}" for line in run),
             f"        return {names[steps[-1]['id']]}",
+            *_loss_code(steps[-1], task),
             "",
         ]
     )

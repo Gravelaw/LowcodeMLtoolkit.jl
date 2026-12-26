@@ -282,6 +282,7 @@ class Search:
         optuna.logging.set_verbosity(optuna.logging.WARNING)
         self.plan, self.standards, self.prep = plan, standards, prep
         self.began, self.count, self.ended = time.monotonic(), 0, "trials"
+        self.aside = 0.0  # seconds of the time limit that are kept for what comes after the trials
         self.stages = math.ceil(math.log2(len(plan.models))) + 1
         self.stage = 0
         self.kinds = []
@@ -308,7 +309,7 @@ class Search:
             return first + self._more(self.kinds, min(ROUND, self.plan.trials) - 1)
         room = min(ROUND, self.plan.trials - self.count)
         if self.plan.minutes and room > 0:
-            left, each = self.plan.minutes * 60 - self.seconds, self.seconds / self.count
+            left, each = self.time_left(), self.seconds / self.count
             room = min(room, int(left / each))
             if room < 1:
                 self.ended = "minutes"
@@ -325,6 +326,21 @@ class Search:
     def seconds(self) -> float:
         return max(time.monotonic() - self.began, 1e-6)
 
+    def time_left(self) -> float:
+        """Seconds until the trials have to end. Endless without a time limit."""
+        return self.plan.minutes * 60 - self.aside - self.seconds if self.plan.minutes else math.inf
+
+    def cut(self, trials: list[Trial]) -> None:
+        """The time was up before these were finished. They are the latest ones, and count as never asked for."""
+        for kind in self.kinds:
+            kind.trials = [t for t in kind.trials if all(t is not gone for gone in trials)]
+        self.count -= len(trials)
+        self.ended = "minutes"
+
+    def never(self) -> list[_Kind]:
+        """The kinds that the time limit left no room for."""
+        return [kind for kind in self.kinds if not kind.trials]
+
     @property
     def share(self) -> float:
         """How much of what was allowed has been used, from 0 to 1."""
@@ -335,7 +351,7 @@ class Search:
         """About how many trials are still to come."""
         left = self.plan.trials - self.count
         if self.plan.minutes and self.count:
-            left = min(left, int((self.plan.minutes * 60 - self.seconds) / (self.seconds / self.count)))
+            left = min(left, int(self.time_left() / (self.seconds / self.count)))
         return max(0, left)
 
     def _more(self, kinds: list[_Kind], room: int) -> list[Trial]:
@@ -408,9 +424,13 @@ class Search:
                 out += [Trial(-1, kind.model, top, {name: v}) for v in kind.space[f"prep.{name}"]]
         return out
 
+    def leading(self) -> list[Trial]:
+        """The best trial of each of the best kinds, which can be put together."""
+        return [k.best for k in self.ranked() if k.best][:STACK_OF]
+
     def stack(self, params: Callable[[Trial], dict]) -> Trial | None:
-        """The best trial of each of the leading kinds, put together. `params` gives all settings of a trial."""
-        leading = [k.best for k in self.ranked() if k.best][:STACK_OF]
+        """The leading trials put together. `params` gives all settings of a trial."""
+        leading = self.leading()
         if not self.plan.stack or self.ended == "stopped" or len(leading) < 2:
             return None
         both: dict[str, Any] = {"models": [t.model for t in leading]}
@@ -506,6 +526,16 @@ class Search:
             "all": f"The search ended after {self.count} trials: nothing new was left to try.",
             "stopped": f"The search was ended by hand after {self.count} trials.",
         }.get(self.ended)
+
+
+def over_time(plan: Plan, seconds: float) -> str | None:
+    """What to say when everything took longer than the limit."""
+    if not plan.minutes or seconds <= plan.minutes * 66:  # a tenth more is what anybody would expect
+        return None
+    return (
+        f"All in all this took {seconds / 60:.1f} minutes, longer than the limit of {plan.minutes:g}. One model has to "
+        "be finished and then trained on all rows, however long that takes."
+    )
 
 
 def _distribution(name: str, place: Any) -> Any:

@@ -185,12 +185,13 @@ def keep_result(
     warnings: list[str] | None = None,
     defaults: dict | None = None,
     came_from: dict[str, tuple[str, str]] | None = None,
+    later: list[str] | None = None,
 ) -> dict:
     """What `save_query` does, for any part of the tool that writes its own SQL.
 
     `options` are remembered beside the query, `warnings` only matter to projects that make models, and
     `defaults` are the types and roles of a table that is new. `came_from` names the table and column behind
-    each column, where it may have a new name.
+    each column, where it may have a new name. `later` are notes on summaries that count later rows.
     """
     name = check_name(name, "table name")
     known = store.manifest()["tables"]
@@ -218,6 +219,7 @@ def keep_result(
             meta["source"]["guessed"] = made_up
         if store.manifest()["task"] != "analysis" and names:
             meta["notes"] += warnings or []
+        meta["notes"] += later or []  # also without models: the project can get another purpose
         return result, meta
 
     return tables.add_table(

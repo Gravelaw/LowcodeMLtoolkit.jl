@@ -15,10 +15,21 @@ import polars as pl
 from . import data as tables
 from . import forecasting, insight, own_code, patterns, scores
 from . import portable as core
+from .notes import in_words
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
-from .training import GROUP_NAMES, _beats, get_run, get_split, raw_inputs, score_words, suspect_words
+from .summary import LEVELS, cautions, verdict
+from .training import (
+    GROUP_NAMES,
+    _beats,
+    get_run,
+    get_split,
+    raw_inputs,
+    score_words,
+    simple_on_test,
+    suspect_words,
+)
 
 BUNDLE_FORMAT = 1
 GOLDEN_ROWS = 20
@@ -105,7 +116,9 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "runs_project_code": scorer.needs_code,
             "notes": [*([] if pattern or not (w := suspect_words(store, run)) else [w]), *run["notes"]],
         }
-        (work / "CARD.md").write_text(_card(manifest, run, split), encoding="utf-8", newline="\n")
+        (work / "CARD.md").write_text(
+            _card(manifest, run, split, cautions(store, run)), encoding="utf-8", newline="\n"
+        )
         files = sorted(p for p in work.iterdir() if p.is_file())
         manifest["files"] = {p.name: core.sha256_file(p) for p in files}
         write_json(work / "manifest.json", manifest)
@@ -182,7 +195,8 @@ def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]
     return scorer.frame(frame.lazy()), notes
 
 
-def _card(manifest: dict, run: dict, split: dict | None) -> str:
+def _card(manifest: dict, run: dict, split: dict | None, known: list[dict]) -> str:
+
     def line(name: str, scores: dict | None) -> str:
         return (
             f"| {name} | "
@@ -194,7 +208,7 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
     if split is None:
         what, checked = core.PATTERN_TASKS[run["task"]], len(run["folds"])
         scores = [line(f"Learned again from {checked} random halves", manifest["validation"])]
-        facts, warnings = _pattern_facts(run), manifest["notes"]
+        facts, warnings = _pattern_facts(run), []
         intro = f"{run['label']}: finds {what}. There is no target, so there is no accuracy to report."
     else:
         scores = [
@@ -217,13 +231,18 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
             facts.append(
                 f"- Forecasts {ahead['horizon']} periods ({ahead['every']}) from the rows it is given"
             )
-        warnings = split["warnings"] + manifest["notes"]
+        warnings = split["warnings"]
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
+    said = verdict(run)
+    warnings = [f"{LEVELS[c['level']]}: {c['text']}" for c in known] + warnings
+    written = in_words(run["about"])
     return "\n".join(
         [
             f"# {manifest['name']}",
             "",
             intro,
+            "",
+            " ".join(filter(None, [said["lead"], said["more"]])),
             "",
             "| Scores | |",
             "| --- | --- |",
@@ -234,6 +253,7 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
             *(f"  - {c}: {text}" for c, text in manifest["made_by"].items()),
             "",
+            *(["## Notes", "", *(f"- {line}" for line in written), ""] if written else []),
             "## Known limits",
             "",
             *([f"- {w}" for w in warnings] or ["- None recorded."]),
@@ -476,6 +496,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     simple = {"forecasting": "repeating the last season", "survival": "the same curve for every row"}
     simple = simple.get(run["task"], "the average")
     check(f"better than {simple}", better, f"{named} {manifest['validation'][metric]:.4g}")
+    if mine is not None:
+        _beats_on_test(store, run, mine, named, simple, check)
     current = _pointer(folder.parent)["production"]
     if current and current != version:
         live = _read_manifest(version_folder(store, name, current))
@@ -507,6 +529,27 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
                 f"version {version} {new:.4g}",
             )
     return checks
+
+
+def _beats_on_test(store: Store, run: dict, mine: dict, named: str, simple: str, check) -> None:
+    """A model can do well in validation and fail on later rows. The simple guess on the same rows tells."""
+    gate, metric = f"better than {simple} on the test rows", run["metric"]
+    try:  # scored by a version of the app that did not compare
+        guess = (
+            mine["simple"] if "simple" in mine else simple_on_test(store, run, get_split(store, run["split"]))
+        )
+    except PipelineError as error:
+        check(gate, False, f"Not known: {error}")
+        return
+    if metric not in mine["scores"]:
+        check(gate, False, f"{named} cannot be worked out on the test rows, so there is nothing to compare.")
+        return
+    if metric not in guess:  # such as precision, for a guess that never says yes
+        check(gate, True, f"{named} {mine['scores'][metric]:.4g}. The simple guess has none.")
+        return
+    ours, theirs = (core.loss(metric, s[metric], run["spec"]) for s in (mine["scores"], guess))
+    detail = f"{named} {mine['scores'][metric]:.4g}, {simple} {guess[metric]:.4g}"
+    check(gate, ours < theirs, detail)
 
 
 def _same_rows(store: Store, folder: Path, version: int, manifest: dict, check) -> None:
@@ -712,6 +755,13 @@ def judge_shape(name: str, base: dict, now: dict, warn: float, alert: float) -> 
             "note": "Almost every value is different, so a shift means nothing.",
         }
     counts, unknown = np.array(now["counts"]), 0
+    if base["missing"] >= 1:  # there is no shape to compare with, and the model does not use the column
+        if missing < 1:
+            row |= {"status": "warning", "note": "Always empty in training, so the model does not use it."}
+        return row
+    if not counts.sum():  # nothing but blanks has no shape either: only how many there are can say something
+        gone = missing - base["missing"]
+        return {**row, "status": "alert" if gone >= 0.2 else "warning" if gone >= 0.05 else "ok"}
     expected = base["share"]
     if base["kind"] == "category":
         expected = [*base["share"].values(), base["other"]]
@@ -794,7 +844,7 @@ def drift(
     # places than the folds, and some models are too sure of their own rows. A real shift shows in both.
     shapes = [baseline[k] for k in ("prediction", "prediction_final") if k in baseline]
     found = [_compare_shape("(prediction)", shape, answers, warn, alert) for shape in shapes]
-    prediction = min(found, key=lambda row: row["psi"])
+    prediction = min(found, key=lambda row: row["psi"] or 0)
     status = worst(c["status"] for c in [*columns, prediction])
     columns.sort(key=lambda c: -(c["psi"] or 0))
     return {

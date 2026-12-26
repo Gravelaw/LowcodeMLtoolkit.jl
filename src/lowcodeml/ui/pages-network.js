@@ -4,7 +4,7 @@ import { button, checkbox, checks, choice, closer, copyText, dialog, edge as pan
 import { bars, chart } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
-import { STEP_DOWN, after, arrange, before, bendName, brief, canvas, downstream, nameOf, picture, places } from "./network-canvas.js";
+import { STEP_DOWN, lossName, after, arrange, before, bendName, brief, canvas, downstream, nameOf, picture, places } from "./network-canvas.js";
 import { searchForm } from "./tuning.js";
 
 // ---- words
@@ -17,21 +17,30 @@ const HINTS = {
 const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
   columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
-  slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
+  slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
+  loss: "Loss, what it learns to get right", level: "Level, 0.9: 9 in 10 stay below", extreme_from: "Extreme from this distance, in usual spreads", focus: "Focus on the hard rows",
   momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift", learns: "Learns",
 };
 const FIELD_HINTS = {
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
-  slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others. Known as attention dropout.", waves: "More waves can follow finer patterns.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
-  bias: "One learned number per unit that is added. Known as bias. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
+  slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others.", waves: "More waves can follow finer patterns.", ranges: "Each column is cut so that about as many rows fall into each range. More can follow finer patterns, and need more rows.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
+  bias: "One learned number per unit that is added. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
   penalty: "Multiplies the penalty of the training for this block. 0: none. Known as weight decay.", speed: "Multiplies the size of a step for this block. Known as learning rate.", learns: "No keeps the weights as they begin.",
-  momentum: "The share that each step adds to the averages that predictions use. Known as momentum.", epsilon: "Keeps columns that hardly vary from being blown up. Known as epsilon.", learned: "Lets the network undo the common scale where that helps.",
+  loss: "The network makes this small while it learns. The score that compares runs is chosen with each run, and can be another one.", focus: "0.1 is almost cross-entropy. Larger lets the rows it already gets right count less. Known as gamma.",
+  momentum: "The share that each step adds to the averages that predictions use.", epsilon: "Keeps columns that hardly vary from being blown up.", learned: "Lets the network undo the common scale where that helps.",
+};
+// What the settings are called in PyTorch, for people who look them up there.
+const IN_PYTORCH = {
+  units: "out_features", size: "embedding_dim", slope: "negative_slope", heads: "num_heads", dropout: "dropout", rate: "p", over: "BatchNorm1d, LayerNorm, RMSNorm", momentum: "momentum", epsilon: "eps", learned: "affine", bias: "bias",
+  start: "kaiming_normal_, xavier_normal_", penalty: "weight_decay", speed: "lr", learns: "requires_grad",
 };
 const VALUES = {
   relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
   batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", average: "Their average", largest: "The largest", all: "All of them, side by side",
   yes: "Yes", no: "No", auto: "To suit the activation", he: "He, for ReLU", glorot: "Glorot (Xavier), for tanh and sigmoid",
-  straight: "one weight each", waves: "waves, for patterns that repeat or jump",
+  squared: "Squared error, aims for the average", huber: "Huber, extreme values count less", absolute: "Absolute error, aims for the middle", percentage: "Error in percent", quantile: "A low or high level (quantile)", poisson: "Poisson, for counts", tweedie: "Tweedie, for amounts with many zeros",
+  cross_entropy: "Cross-entropy, for chances", focal: "Focal, for rare outcomes",
+  straight: "one weight each", waves: "waves, for patterns that repeat or jump", ranges: "ranges, for jumps and bends",
 };
 /** The settings of the training, in the words of the Model page. */
 export const TRAINING = {
@@ -44,7 +53,16 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const labelOf = (kind, key) => (kind === "activation" && key === "kind" ? "Activation" : FIELDS[key] ?? key);
 /** A value of a setting in words. */
-const wordOf = (rule, value) => (rule.choices ? VALUES[value] ?? value : num(value));
+const wordOf = (rule, value) => (rule.choices ? rule.words?.[value] ?? VALUES[value] ?? value : num(value));
+/** The kinds of blocks. The answer offers only a loss that suits the target of this project. */
+function partsOf(app) {
+  const { parts } = app.info.networks, { settings } = parts.output, may = settings.loss.for[app.view.task];
+  if (!may) return parts;
+  const loss = { ...settings.loss, choices: may, usual: may[1], words: { auto: `${said(lossName(may[1]))}, the usual one` } };
+  return { ...parts, output: { ...parts.output, settings: { ...settings, loss } } };
+}
+/** A choice of values. One that no longer suits is still shown, so that it can be changed. */
+const choiceOf = (rule, value, use) => select([...new Set([...rule.choices, value])].map((c) => [c, wordOf(rule, c)]), value, use);
 /** Whether a setting has any effect, given the others of its block. */
 const counts = (rule, all) => Object.entries(rule.when ?? {}).every(([key, values]) => values.includes(all[key]));
 /** What a block gives on, short enough to stand beside its arrow. */
@@ -59,7 +77,7 @@ export const unsavedNetwork = () => [...drafts.values()].some((d) => d.changed()
 
 export async function networkPage(app) {
   const { name, from } = app.query, known = await app.act("networks", {});
-  if (!name && !from) return startPage(app, known);
+  if (!name && !from) return startPage(app, { ...known, parts: partsOf(app) });
   const key = draftKey(app, name ?? `new ${from}`);
   if (!drafts.has(key)) {
     const start = known.templates.find((t) => t.name === from);
@@ -120,7 +138,7 @@ function builder(app, state) {
   let picked = new Set(), edge = null, lastEdit = null;
   const heading = h("span"), actions = h("div", { class: "acts" });
   const palette = h("div", { class: "net-list" }), side = h("div", { class: "net-side" }), status = h("div", { class: "net-said" }), below = h("div", { class: "form" });
-  const { parts } = app.info.networks;
+  const parts = partsOf(app);
   const node = (id) => state.graph.nodes.find((n) => n.id === id), name = (id) => nameOf(node(id), state.graph, parts);
   const changed = () => JSON.stringify(state.graph) !== saved;
 
@@ -494,11 +512,16 @@ function builder(app, state) {
     if (folded) folded.open = more.some((r) => r.changed());
     return [rows.filter((r) => !r.rule.more).map((r) => r.node), folded];
   }
+  /** What a setting does, and its name in PyTorch. */
+  function hintOf(kind, key) {
+    const what = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : FIELD_HINTS[key];
+    return [what, IN_PYTORCH[key] && `In PyTorch: ${IN_PYTORCH[key]}.`].filter(Boolean).join(" ") || undefined;
+  }
   /** One setting as a field. What is typed counts when the field is left, or at once for a choice. */
   function setting(key, rule, value, use, kind) {
     const label = labelOf(kind, key);
     if (rule.columns) return columnsField(value, use);
-    if (rule.choices) return field(label, select(rule.choices.map((c) => [c, VALUES[c] ?? c]), value, use), FIELD_HINTS[key]);
+    if (rule.choices) return field(label, choiceOf(rule, value, use), hintOf(kind, key));
     const box = input(value, { type: "number", min: rule.low, max: rule.high, step: rule.whole ? 1 : rule.high > 1 || rule.standard % 0.05 ? "any" : 0.05 }), wrong_ = h("small", { class: "bad", role: "alert" });
     const base = { penalty: 0.01, speed: 0.001 }[key], effect = h("small"), work = () => (effect.textContent = base === undefined ? "" : `With the usual training: ${num(Number(box.value))} × ${base} = ${Number((Number(box.value) * base).toPrecision(3))}.`);
     work();
@@ -509,8 +532,7 @@ function builder(app, state) {
       box.setAttribute("aria-invalid", String(bad));
       if (!bad) use(v);
     });
-    const hint = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : FIELD_HINTS[key];
-    return h("div", null, field(label, box, hint), base !== undefined && effect, wrong_);
+    return h("div", null, field(label, box, hintOf(kind, key)), base !== undefined && effect, wrong_);
   }
   function columnsField(value, use) {
     const all = (found?.columns ?? []).map((c) => c.name), names = [...new Set(all)], own = Array.isArray(value), spot = h("div");
@@ -720,7 +742,7 @@ function layerTable(layers, graph, parts) {
 
 /** What differs between the drawing of `run` and an earlier one, in words. */
 export function drawingDiffers(app, graph, { settings, gone, arrows, before, ...found }) {
-  const { parts } = app.info.networks, names = (ids, of) => ids.map((id) => nameOf(of.nodes.find((n) => n.id === id), of, parts)).join(", ");
+  const parts = partsOf(app), names = (ids, of) => ids.map((id) => nameOf(of.nodes.find((n) => n.id === id), of, parts)).join(", ");
   const shown = (v) => (typeof v === "string" ? (VALUES[v] ?? v).split(",")[0] : String(v)), few = settings.slice(0, 4);
   return [
     ...few.map((s) => `${networkSetting(app, graph, s.setting)} ${shown(s.now)} instead of ${shown(s.before)}`), settings.length > 4 && `${settings.length - 4} more settings`,
@@ -728,14 +750,35 @@ export function drawingDiffers(app, graph, { settings, gone, arrows, before, ...
   ].filter(Boolean);
 }
 
+/** Where each column was cut, in its own units. */
+function rangeTable(ranges) {
+  const strip = (edges) => {
+    const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"), wide = edges.at(-1) - edges[0] || 1;
+    for (const [k, v] of Object.entries({ viewBox: "0 0 200 16", width: 200, height: 16, class: "net-cuts", "aria-hidden": "true" })) svg.setAttribute(k, v);
+    for (const edge of edges) {
+      const line = document.createElementNS(NS, "line"), x = 1 + 198 * ((edge - edges[0]) / wide);
+      for (const [k, v] of Object.entries({ x1: x, x2: x, y1: 1, y2: 15 })) line.setAttribute(k, v);
+      svg.append(line);
+    }
+    return svg;
+  };
+  return [table([
+    { key: "name", label: "Column", head: true }, { key: "count", label: "Ranges", num: true }, { key: "low", label: "From", num: true }, { key: "cuts", label: "Cuts", render: (r) => h("span", { title: r.edges.map((v) => num(v)).join(", ") }, strip(r.edges)) }, { key: "high", label: "To", num: true },
+  ], Object.entries(ranges).map(([name, edges]) => ({ name, edges, count: edges.length - 1, low: edges[0], high: edges.at(-1) })), { label: "Ranges of the numbers" }), h("small", null, "Each range holds about as many training rows. A column with fewer different values gets fewer ranges. Beyond the ends, the network goes on in a straight line.")];
+}
+
+/** The loss of a run, with the setting that belongs to it. */
+const lossWords = ({ loss, level, extreme_from: extreme, focus }) => `${lossName(loss)}${level != null ? ` at the ${num(100 * level)}% level` : extreme != null ? `, extreme from ${num(extreme)} usual spreads` : focus != null ? ` with a focus of ${num(focus)}` : ""}`;
 /** The network that a run learned with. */
 export function networkSection(app, run) {
-  const { name, graph, weights, layers } = run.network, { parts } = app.info.networks, [plain, version] = name.split("@");
+  const { name, graph, weights, layers } = run.network, parts = partsOf(app), [plain, version] = name.split("@");
   return h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, `The network: ${plain}, version ${version}`), button("Open this drawing", async () => {
     const { networks } = await app.act("networks", {});
     if (!networks.some((n) => n.name === plain)) await app.act("save_network", { name: plain, graph, note: `From run ${run.id}` });
     app.go("model", { view: "network", name: plain, ...(networks.some((n) => n.name === plain && n.versions.includes(Number(version)) && n.version !== Number(version)) ? { version } : {}) });
   }, "text")), h("p", null, `${num(weights)} weights. The drawing is kept with the run, so it stays as it was when the network learned.`),
+  run.network.loss && h("p", null, `It learned with this loss: ${lossWords(run.network.loss)}.`),
+  run.network.ranges && fold(`Ranges of the numbers, ${plural(Object.keys(run.network.ranges).length, "column")}`, rangeTable(run.network.ranges)),
   picture(graph, parts, { height: 420, label: plain, sizes: Object.fromEntries(layers.map((l) => [l.node, l.out])) }), fold(`Step by step, ${plural(layers.length, "step")}`, layerTable(layers, graph, parts)));
 }
 
@@ -745,7 +788,7 @@ export function networkSetting(app, graph, key) {
   if (key === "network") return "Network";
   const [id, ...rest] = key.split("."), one = graph?.nodes.find((n) => n.id === id);
   if (!one) return key;
-  const { parts } = app.info.networks, front = nameOf(one, graph, parts), last = rest.at(-1);
+  const parts = partsOf(app), front = nameOf(one, graph, parts), last = rest.at(-1);
   if (rest.length === 1) return `${front}: ${(FIELDS[last] ?? last).toLowerCase()}`;
   const inner = graph.blocks?.[one.block]?.nodes.find((n) => n.id === rest[0]);
   return `${front}, ${inner ? nameOf(inner, graph, parts) : rest[0]}: ${(FIELDS[last] ?? last).toLowerCase()}`;
@@ -814,7 +857,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
         return;
       }
       if (turn !== mine) return;
-      const { parts } = app.info.networks, { problems } = answer, tail = answer.table.log_target;
+      const parts = partsOf(app), { problems } = answer, tail = answer.table.log_target;
       state.replaceChildren(...[
         fold(`Show ${which.value}`, picture(graph, parts, { height: 300, label: which.value, sizes: sizesOf(answer) })),
         h("small", null, answer.ready ? `${plural(answer.weights, "weight")} learn from ${plural(answer.table.rows, "row")}.` : "This network is not ready yet."),
@@ -834,8 +877,12 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
     function fill(answer, graph) {
       const word = (key) => networkSetting(app, graph, key), begun = ref() === params.network ? params : {};
       const beside = (key) => Object.fromEntries(Object.entries(answer.settings).filter(([k]) => k.slice(0, k.lastIndexOf(".")) === key.slice(0, key.lastIndexOf("."))).map(([k, r]) => [r.setting, begun[k] ?? r.value]));
-      const boxes = Object.entries(answer.settings).filter(([key, rule]) => key in begun || !rule.when || counts(rule, beside(key))).map(([key, rule]) => {
-        const box = rule.choices ? select(rule.choices.map((c) => [c, VALUES[c] ?? c]), begun[key] ?? rule.value) : input(begun[key] ?? rule.value, { "aria-label": word(key) });
+      // For numbers, "What to aim for" above holds the loss.
+      const above = (rule) => own.boxes.objective && ["loss", ...Object.keys(app.info.networks.parts.output.settings).filter((k) => app.info.networks.parts.output.settings[k].when?.loss)].includes(rule.setting);
+      const drawn = Object.fromEntries(Object.values(answer.settings).filter(above).map((rule) => [rule.setting, rule.value]));
+      if (own.boxes.objective) own.boxes.objective.drawn = { objective: drawn.loss === "auto" ? "squared" : drawn.loss, quantile: drawn.level };
+      const boxes = Object.entries(answer.settings).filter(([key, rule]) => key in begun || !above(rule)).filter(([key, rule]) => key in begun || !rule.when || counts(rule, beside(key))).map(([key, rule]) => {
+        const box = rule.choices ? choiceOf(rule.setting === "loss" ? { ...partsOf(app).output.settings.loss } : rule, begun[key] ?? rule.value) : input(begun[key] ?? rule.value, { "aria-label": word(key) });
         return { key, rule, box, node: field(word(key), box), standard: String(rule.value) };
       });
       const optimizer = own.boxes.optimizer, sizes = app.info.models.custom_network.usual.learning_rate.optimizer;

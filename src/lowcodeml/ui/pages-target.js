@@ -22,7 +22,7 @@ export const targetOf = (info) => Object.keys(info.roles).find((c) => info.roles
 /** The columns a model learns from when nobody says otherwise. `feature_choice` in training.py does the same. */
 export const inputsOf = (info) => [...Object.keys(info.types), ...info.derived].filter((c) => info.roles[c] === "feature" || (!info.roles[c] && info.types[c] !== "text" && !info.left_out[c]));
 /** Why a column is no input by itself. The reasons come from `left_out` in data.py. */
-const LEFT_OUT = { "names rows": "names the rows", "row number": "counts the rows", "same rows": "worked out from the same rows as the answer" };
+const LEFT_OUT = { "names rows": "names the rows", "few values": "called an id, but looks like a label", "row number": "counts the rows", "same rows": "worked out from the same rows as the answer" };
 
 /**
  * Columns that may give the answer away, each as a question with two answers. found: [{column, evidence}];

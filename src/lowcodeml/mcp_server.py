@@ -40,9 +40,23 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, check, combine, data, registry, scores, space, training, tuning
+from . import (
+    __version__,
+    check,
+    combine,
+    data,
+    notes,
+    registry,
+    report,
+    report_page,
+    scores,
+    space,
+    summary,
+    training,
+    tuning,
+)
 from .actions import run_action, set_task
-from .api import Workspace, _import_source, _table, keep_finding
+from .api import Workspace, _import_source, _table
 from .jobs import FINISHED, JobRunner, get_job
 from .portable import (
     AUTO_PREP,
@@ -139,6 +153,7 @@ _RUN_PARTS = [
     "id",
     "created",
     "label",
+    "about",
     "task",
     "model",
     "metric",
@@ -192,6 +207,8 @@ def run_view(run: dict) -> dict:
     if line := curves.get("thresholds"):  # every tenth is enough to see where it turns
         out["score_by_threshold"] = dict(zip(line["threshold"][4::10], line["score"][4::10], strict=True))
     out |= {k: curves[k] for k in _CURVES if curves.get(k)} | ({"preparation": done} if done else {})
+    said = summary.verdict(run)
+    out["in_words"] = " ".join(filter(None, [said["lead"], said["more"]]))
     return prune(out, *_RUN_CUT)
 
 
@@ -535,6 +552,9 @@ class Server:
                 return view(now_["kind"], now_["result"])
             if now_["state"] in FINISHED:
                 error = now_.get("error") or {"message": f"The work was {now_['state']}."}
+                if found := now_.get("kept"):
+                    best = json.dumps({k: found["best"][k] for k in ("model", "params", "prep")})
+                    error["message"] += f" {found['said']} Its settings: {best}"
                 raise PipelineError(error["message"], error.get("code", "failed"), error.get("details", []))
             if passed >= WAIT:
                 share = now_.get("share")
@@ -642,9 +662,13 @@ def _projects_and_data(app: Server) -> None:
         manifest = store.manifest()
         cut = ("id", "options", "imported", "source.sha256", "source.inputs", "source.origins")
         split = training.get_split(store) if manifest.get("active_split") else None
+        every = training.list_runs(store)
         runs = [
-            {k: r[k] for k in ("id", "label", "table", "metric")} | {"score": r["summary"].get(r["metric"])}
-            for r in training.list_runs(store)
+            {k: r[k] for k in ("id", "label", "table", "metric")}
+            | {"score": r["summary"].get(r["metric"])}
+            | {k: r["about"][k] for k in ("tags", "favourite") if r["about"][k]}
+            for r in every
+            if not r["about"]["hidden"]
         ]
         models = [
             {
@@ -661,6 +685,7 @@ def _projects_and_data(app: Server) -> None:
             "tables": {name: prune(_table(store, name), *cut) for name in manifest["tables"]},
             "split": split and view("split", split) | {"stale": split["stale"]},
             "runs": sorted(runs, key=lambda r: r["id"], reverse=True),
+            "hidden_runs": len(every) - len(runs),
             "models": models,
         }
 
@@ -927,29 +952,6 @@ def _projects_and_data(app: Server) -> None:
         """Delete unused files for good. The user is asked first and sees what would be lost."""
         approved(answer)
         return await app.job(ctx, project, "free_space", items=items, accept_losses=True)
-
-
-# What a report can repeat, and the action behind it.
-REPORTED = {
-    "query": "query",
-    "summarize": "summarize",
-    "explain_change": "explain_change",
-    "describe_groups": "describe_groups",
-    "compare_groups": "compare_groups",
-    "relate_columns": "relate_columns",
-    "regression": "regression",
-    "survival_curves": "survival_curves",
-    "survival_factors": "survival_factors",
-}
-
-
-def _relate(app: Server, project: str, table: str, first: str, second: str, **options: Any) -> dict:
-    types = data.table_types(app.store(project), table)
-    numbers = all(types.get(c) in ("integer", "number", "amount", "amount_comma") for c in (first, second))
-    if not numbers:
-        options.pop("method", None)
-    action = "relate_numbers" if numbers else "relate_categories"
-    return app.act(project, action, table=table, first=first, second=second, **options)
 
 
 def _questions(app: Server) -> None:
@@ -1228,7 +1230,8 @@ def _questions(app: Server) -> None:
     ) -> dict:
         """Do two columns go together? A correlation for two numbers, a chi-squared test for labels. It is
         logged. For a number and a label use compare_groups."""
-        return _relate(app, project, table, first, second, method=method, where=where, family=family)
+        options = {"method": method, "where": where, "family": family}
+        return report.relate(app.store(project), table, first, second, **options)
 
     @app.tool("Fit a regression")
     def regression(
@@ -1434,7 +1437,7 @@ def _questions(app: Server) -> None:
     def add_to_report(
         project: Project,
         title: str,
-        tool: Literal[tuple(REPORTED)],
+        tool: Literal[tuple(report.REPORTED)],
         arguments: Annotated[
             dict[str, Any], Field(description="The arguments of that tool, without the project")
         ],
@@ -1444,49 +1447,32 @@ def _questions(app: Server) -> None:
         you name, so you cannot type them in. The user opens the report in the workbench."""
         if "project" in arguments:
             raise PipelineError("Leave the project out of the arguments.")
-        found = _finding(app, project, tool, arguments)
+        store = app.store(project)
+        found = report.finding_of(store, tool, arguments)
         said = f"{one_line(comment, 1000)} (Comment by an assistant.)" if comment.strip() else ""
         new = {**found, "title": one_line(title, 200), "comment": said}
-        return {"count": keep_finding(app.store(project), f"mcp-{time.time_ns():x}", new)["count"]}
+        return report.keep_finding(store, None, new)
 
-
-def _finding(app: Server, project: str, tool: str, arguments: dict) -> dict:
-    """A result in the form the report page shows."""
-    if tool == "relate_columns":
-        try:
-            result = _relate(app, project, **arguments)
-        except TypeError as error:
-            raise PipelineError(f"{tool}: {error}.") from error
-    else:
+    @app.tool("Save the report as a file")
+    def save_report(
+        project: Project,
+        out: Annotated[
+            str, Field(description="Name of the .html file in the exports folder")
+        ] = "report.html",
+        title: Annotated[str | None, Field(description="Left out, the present title stays")] = None,
+        summary: Annotated[str | None, Field(description="For people who read nothing else")] = None,
+        replace: Replace = False,
+    ) -> dict:
+        """Write the report as one HTML file that opens offline. It is the same file as from the workbench. Only
+        change the title or the summary when the user asks for it."""
         store = app.store(project)
-        result = run_action(store, REPORTED[tool], {k: v for k, v in arguments.items() if v is not None})
-    scope = result.get("scope")
-    out: dict = {
-        "table": arguments.get("table"),
-        "text": " ".join(filter(None, [result.get("sentence"), result.get("verdict")])),
-        "scope": scope["note"] if isinstance(scope, dict) else result.get("note"),
-        "method": result.get("method"),
-        "notes": [c["detail"] for c in result.get("checks", []) if not c["ok"]]
-        + result.get("warnings", [])
-        + result.get("notes", [])
-        + ([result["doubt"]] if result.get("doubt") else []),
-        "code": arguments.get("sql") or result.get("code"),
-        "query": "sql" in arguments or None,
-        "rows_total": result.get("groups") if tool == "summarize" else None,
-    }
-    if tool == "describe_groups":
-        out |= {"columns": result["columns"], "rows": result["rows"]}
-    if tool in ("query", "summarize"):
-        rows = result["rows"][:200]
-        number = {
-            n: all(isinstance(r[n], int | float | None) for r in rows) and any(r[n] is not None for r in rows)
-            for n in result["columns"]
-        }
-        out |= {
-            "columns": [{"key": n, "label": n, "num": number[n]} for n in result["columns"]],
-            "rows": rows,
-        }
-    return {k: v for k, v in out.items() if v not in (None, [])}
+        file = store.path / "exports" / Path(out).name
+        if file.exists() and not replace:
+            raise PipelineError(f"{file.name} already exists in the exports folder.", "exists")
+        file.parent.mkdir(exist_ok=True)
+        if title is not None or summary is not None:
+            report.save_words(store, title, summary)
+        return {"file": str(report_page.save_page(store, file)), "results": len(report.findings(store))}
 
 
 def _model(entry: dict, task: str) -> dict:
@@ -1790,6 +1776,29 @@ def _models(app: Server) -> None:
         """Scores, settings, importance and notes of an earlier run."""
         return run_view(training.get_run(app.store(project), run))
 
+    @app.tool("Write a note about a run")
+    def note_run(
+        project: Project,
+        run: RunId,
+        note: Annotated[str | None, Field(description="Up to 2,000 characters")] = None,
+        name: Annotated[str | None, Field(description="Shown in place of the label")] = None,
+        add_tags: list[str] | None = None,
+        remove_tags: list[str] | None = None,
+        favourite: bool | None = None,
+        hidden: Annotated[bool | None, Field(description="Out of sight in the list of runs")] = None,
+        replace: Annotated[
+            bool, Field(description="Take the place of words that a person wrote. Only when the user asks")
+        ] = False,
+    ) -> dict:
+        """Name a run, keep a note about it, tag it, or mark it as a favourite. What you leave out stays. The user
+        sees that an assistant wrote it. The run itself never changes."""
+        store, changes = app.store(project), {"favourite": favourite, "hidden": hidden}
+        changes |= {"note": note, "name": None if name is None else one_line(name, 80)}
+        if add_tags or remove_tags:
+            have, gone = notes.read(store, training.get_run(store, run)["id"])["tags"], remove_tags or []
+            changes["tags"] = [t for t in [*have, *(add_tags or [])] if t not in gone]
+        return notes.write(store, run, changes, assistant=True, replace=replace)
+
     @app.tool("Compare runs", reads=True)
     def compare_runs(project: Project, runs: list[str], metric: str | None = None) -> dict:
         """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise."""
@@ -1825,6 +1834,23 @@ def _models(app: Server) -> None:
     ) -> dict:
         """Why one row got its prediction, or was flagged as unusual: how much each column pushed."""
         return app.act(project, "explain_row", run_id=run, id=id, row=row, table=table, outcome=outcome)
+
+    @app.tool("Try a row by hand", reads=True)
+    def try_row(
+        project: Project,
+        run: Run,
+        values: Annotated[
+            dict[str, Any], Field(description="Inputs to change; null is a blank. {} shows the start")
+        ],
+        id: Annotated[
+            str | None, Field(description="Start from the row with this id; a typical row if left out")
+        ] = None,
+        row: Annotated[int | None, Field(description="Or from this row number; 1 is the first")] = None,
+        outcome: Outcome = None,
+    ) -> dict:
+        """What a model says when some values of a row change, beside its first answer. It shows what the model
+        says, not what would happen: do not present it as the effect of a change. Nothing is kept."""
+        return app.act(project, "try_row", model=run, values=values, id=id, row=row, outcome=outcome)
 
     @app.tool("Show the effect of a column", reads=True)
     def column_effect(project: Project, run: Run, column: str, outcome: Outcome = None) -> dict:

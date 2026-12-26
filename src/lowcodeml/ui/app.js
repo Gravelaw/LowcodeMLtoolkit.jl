@@ -14,6 +14,7 @@ import { reportPage, unsavedWords } from "./pages-report.js";
 import { queryDone, unsavedQuery } from "./pages-sql.js";
 import { unsavedCombination } from "./pages-combine.js";
 import { unsavedNetwork } from "./pages-network.js";
+import { learnNames } from "./scores.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
 const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months", survival: "Predict how long until something happens" };
@@ -53,9 +54,15 @@ app.runAddress = (run) => (run.task === "clustering" || run.task === "anomaly" ?
 app.home = () => `projects/${url(app.id)}`;
 // How often a table was given other values, and how many of those `app.view` knows of.
 let changes = 0, known = 0, saving = 0;
+/** What was asked for each result, so that one in the report can be asked again. */
+const requests = new WeakMap();
+const asks = (result, action, params) => {
+  if (result && typeof result === "object") requests.set(result, { action, params });
+  return result;
+};
 app.act = async (action, params) => {
   const other = ["steps", "types"].includes(action);
-  if (!other) return post(`${app.home()}/actions/${action}`, params);
+  if (!other) return asks(await post(`${app.home()}/actions/${action}`, params), action, params);
   saving++;
   try {
     const result = await post(`${app.home()}/actions/${action}`, params);
@@ -78,6 +85,7 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
   if (QUIET.has(kind) && (saving || known !== changes)) return undefined;
   try {
     const { result } = await start(app.id, kind, params, title, say);
+    asks(result, kind, params);
     if (QUIET.has(kind) && (saving || before !== changes)) return undefined;
     if (always || mine === turn) return result;
     toast(result ? words?.(result) ?? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
@@ -115,11 +123,12 @@ async function askToRun(project, file, sha256) {
   });
 }
 app.board = (table, settings) => toBoard(app, table, settings);
-/** Keep a result for the report. `note` is what stands under a chart; what the finding says already is left out. */
-app.keep = async ({ note, total, ...finding }, quiet = false) => {
+/** Keep a result for the report. `from` is the answer of the app it was made of. `note` is what stands under a chart; what the finding says already is left out. */
+app.keep = async ({ note, total, from, ...finding }, quiet = false) => {
+  const request = requests.get(from);
   const id = app.id, said = [finding.text, finding.scope, ...(finding.notes ?? [])].join(" ").toLowerCase();
   const more = (note ?? "").split(/(?<=[.!?]) +(?=[A-Z])/).filter((one) => one && !said.includes(one.toLowerCase().replace(/[.]$/, ""))).join(" ");
-  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }) });
+  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }), ...(request && { request }) });
   if (app.id === id) {
     app.view.findings = count;
     bar();
@@ -162,7 +171,7 @@ async function show(moveFocus = true) {
     link.getAttribute("href").split("?")[0] === app.address(page) ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current");
   }
   const slow = moveFocus && setTimeout(() => {
-    if (mine !== turn) return; // another page was asked for since, and it may be there already
+    if (mine !== turn) return; // another page was opened since, and only that one can say that it is there
     main.setAttribute("aria-busy", "true");
     tell("Opening…");
   }, 300);
@@ -176,6 +185,7 @@ async function show(moveFocus = true) {
     if (mine !== turn) return;
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
     const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
+    learnNames(info.score_names);
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     known = now;
     bar();
@@ -327,7 +337,7 @@ function recentJobs() {
     const found = (await get(`${app.home()}/jobs`)).filter((j) => !QUIET.has(j.kind)).slice(0, 10);
     if (found.length) box.replaceChildren(table([
       { key: "kind", label: "Job", render: (j) => (j.run && j.state === "succeeded" ? h("a", { href: app.runAddress({ id: j.run }) }, named(j)) : named(j)) }, { key: "created", label: "Started", render: (j) => when(j.created) },
-      { key: "state", label: "State", wrap: true, render: (j) => h("span", { class: j.state === "failed" || j.state === "interrupted" ? "bad" : "" }, j.error ? `${j.state}: ${j.error.message}` : j.state) },
+      { key: "state", label: "State", wrap: true, render: (j) => h("span", { class: j.state === "failed" || j.state === "interrupted" ? "bad" : "" }, j.error ? `${j.state}: ${j.error.message}` : j.state, j.kept && `${j.error ? "" : "."} ${j.kept.said} `, j.kept && h("a", { href: again(app.id, j) }, "Use its settings")) },
     ], found));
   };
   queueMicrotask(() => box.parentElement?.addEventListener("toggle", (e) => e.newState === "open" && load().catch((error) => box.replaceChildren(problem(error)))));
@@ -339,6 +349,9 @@ const JOBS = {
   find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
+/** Where the form of the Model page opens with the best settings that a tuning found before it was stopped. */
+const again = (project, job) => app.address("model", { job: job.id, reuse: 1 }, project);
+jobs.again = (project, job) => ({ words: "Use its settings", act: () => (location.hash = again(project, job).slice(1)) });
 const jobWords = (kind) => JOBS[kind] ?? kind.replaceAll("_", " "), named = (job) => job.title ?? jobWords(job.kind);
 jobs.words = jobWords;
 /** Pick up jobs that were already going when the page was opened. */
@@ -351,7 +364,7 @@ async function resume(id) {
   const cut = all.filter((j) => j.state === "interrupted" && j.kind !== "profile" && !told.has(j.id));
   if (cut.length) {
     localStorage.setItem("interrupted", JSON.stringify([...told, ...cut.map((j) => j.id)].slice(-200)));
-    toast(`${named(cut[0])}: interrupted, because the app closed. Nothing was written. Start it again if you still need it.`, true);
+    toast(`${named(cut[0])}: interrupted, because the app closed. ${cut[0].kept ? cut[0].kept.said : "Nothing was written. Start it again if you still need it."}`, true, cut[0].kept ? jobs.again(id, cut[0]) : null);
   }
   for (const job of all) {
     // The page that shows a profile asks for it itself. Following it here too would draw the page again under the user's hands.

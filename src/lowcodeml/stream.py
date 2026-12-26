@@ -171,11 +171,12 @@ def score_batch(
     batch: list[Record],
     unseen: Counter | None = None,
     recorder: Recorder | None = None,
+    from_rows: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """Predictions for the good records, and rejected records with the reason and the original bytes.
 
     `unseen` adds up the values that were never seen in training, by column. A `recorder`
-    counts the answered rows as live use of the model."""
+    counts the answered rows as live use of the model. `from_rows` fills blanks from the other rows of the batch."""
     good: list[tuple[Record, dict]] = []
     rejected: list[dict] = []
 
@@ -198,7 +199,7 @@ def score_batch(
         new: Counter = Counter()
         keys = [f"{source}:{record.offset}" for record, _ in part]
         seen = recorder and (lambda frame, result: recorder.add(frame, result, keys))
-        rows, _ = scorer.records([row for _, row in part], unseen_total=new, seen=seen)
+        rows, _ = scorer.records([row for _, row in part], unseen_total=new, seen=seen, from_rows=from_rows)
         if unseen is not None:
             unseen.update(new)
         named = [{"prediction_id": k} for k in keys] if recorder and recorder.needs_keys else [{}] * len(part)
@@ -239,11 +240,13 @@ def run_stream(
     stop: threading.Event | None = None,
     recorder: Recorder | None = None,
     follower: Follower | None = None,
+    from_rows: bool = False,
 ) -> dict:
     """Write results first, then save the position. The order is what makes the guarantee true.
 
     `unfinished_bytes` counts a last line without a line end. It is not scored, as it may still be growing.
     With a `follower`, each batch is answered by the version that is in production then, and counted as its use.
+    `from_rows` fills blanks from the other rows of a batch, so an answer then depends on where a batch ends.
     """
     if scorer.forecasts:
         raise PipelineError(
@@ -261,7 +264,7 @@ def run_stream(
         if follower:
             follower.look()
             scorer, recorder = follower.now.scorer, follower.now.recorder
-        good, bad = score_batch(scorer, source.name, batch, unseen, recorder)
+        good, bad = score_batch(scorer, source.name, batch, unseen, recorder, from_rows)
         out.write(good)
         rejects.write(bad)
         source.commit(batch[-1].next)
@@ -275,6 +278,8 @@ def run_stream(
             )
     return {
         **totals,
-        "unseen_values": dict(unseen),  # labels the model never saw in training, by column
+        "unseen_values": dict(
+            unseen
+        ),  # labels and blanks the model never met, by column, and answers out of reach
         "unfinished_bytes": getattr(source, "unfinished", 0),
     }
