@@ -31,6 +31,7 @@ SHOWN, CLASSES = 8, 6
 FEW_ROWS = 30
 RARE, LONG_TAIL, MANY_LABELS, MANY_BLANKS = 0.05, 1.0, 20, 0.05
 ALIKE = 0.9
+NEARLY_ALL = 0.9  # of the rows have a date of their own, so each is a moment in time
 KEPT_LINKS = 60
 
 
@@ -156,6 +157,14 @@ def strongest(
         among = set(names)
     read = list(dict.fromkeys([*names, *goal, *([person] if person else []), *([moment] if moment else [])]))
     out |= {"person": person, "in_order": moment}
+    if not moment and "time" not in store.table_entry(table)["roles"].values():
+        schema = lf.collect_schema()
+        dates = [f["name"] for f in facts if f["name"] in schema and schema[f["name"]].is_temporal()]
+        own = {f["name"] for f in facts if f["unique"] >= NEARLY_ALL * scope["total"]}
+        if date := next((c for c in dates if c in own), None):
+            out["notes"].append(
+                f"The rows may be in time order. Set the use Time for {date}, or links can be chance."
+            )
     some = samples.some_rows(store, table, read, most)
     words = [
         c for c, e in codes.codes_of(store, table).items() if e["kind"] == "labels" and c in some.columns
@@ -609,7 +618,10 @@ def _about_target(store: Store, table: str, facts: dict[str, dict], understand: 
     if fact["kind"] == "category" and 2 <= fact["unique"] <= links.OUTCOMES and fact["count"]:
         least = min(fact["top"], key=lambda t: t["count"]) if fact.get("top") else None
         if least and least["count"] / fact["count"] < RARE:
-            text = f"Only {_plural(least['count'], 'row')} of {fact['count']:,} have {understand} = {codes.say(codes.codes_of(store, table), understand, [least['value']])[0]}."
+            said = codes.say(codes.codes_of(store, table), understand, [least["value"]])[0]
+            if tables.table_types(store, table).get(understand) == "boolean":  # as in every other sentence
+                said = {"true": "yes", "false": "no"}.get(said.lower(), said)
+            text = f"Only {_plural(least['count'], 'row')} of {fact['count']:,} have {understand} = {said}."
             out.append(
                 _finding(
                     "rare",

@@ -323,7 +323,8 @@ def compare_visits(
         "main_visit": visit_said[main],
         "references": codes.say_labels(known, held),
         "visit_covariance": found.visits.tolist(),
-        "log_likelihood": found.log_likelihood,
+        # The restricted likelihood depends on the units of the columns, so the scaling is taken back.
+        "log_likelihood": found.log_likelihood - float(np.log(spread).sum()),
         "n": n,
         "scope": scope,
         "checks": checks,

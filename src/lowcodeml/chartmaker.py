@@ -152,6 +152,9 @@ def chart(
     if summary not in (None, *(k for k in explore.AGGREGATES if k != "rows")):
         raise PipelineError(f"Unknown summary '{summary}'. Use one of: {', '.join(explore.AGGREGATES)}.")
     options = {k: v for k, v in (options or {}).items() if v is not None}
+    known = sorted({"axes", *(name for names in OPTIONS.values() for name in names)})
+    if unknown := [k for k in options if k not in known]:
+        raise PipelineError(f"Unknown option '{unknown[0]}'. Use one of: {', '.join(known)}.", "usage")
     axes = options.pop("axes", "same")
     if axes not in ("same", "own"):
         raise PipelineError("axes must be same or own.")

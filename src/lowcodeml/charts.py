@@ -261,7 +261,7 @@ def _by_group(df: pl.DataFrame, column: str, by: str, values: np.ndarray, edges:
         own = values[mask.to_numpy()]
         counts = np.histogram(own, edges)[0].tolist()
         groups.append({"name": name, "rows": len(own), "median": float(np.median(own)), "counts": counts})
-    said = [f"{show(g['median'])} for {g['name']}" for g in groups]
+    said = [f"{show(g['median'])} for {by} = {g['name']}" for g in groups]
     listed = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
     rest = df.height - sum(g["rows"] for g in groups)
     return {
