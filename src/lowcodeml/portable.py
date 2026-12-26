@@ -281,7 +281,7 @@ def cast_failures(lf: pl.LazyFrame, types: dict[str, str], limit: int = 20) -> d
     return report
 
 
-MANY_LABELS = 200  # above this, new labels of a column are only counted
+NAMED_LABELS = 200  # above this, new labels of a column are only counted
 SIGNS = "$€£¥₹%"
 
 
@@ -359,7 +359,7 @@ def compare(
         fresh = counts.filter(~pl.col(column).is_in(known[column]["labels"] or [""]))
         fresh = fresh.sort(["len", column], descending=[True, False]).collect(engine="streaming")
         if fresh.height:
-            few = max(fresh.height, len(known[column]["labels"])) <= MANY_LABELS
+            few = max(fresh.height, len(known[column]["labels"])) <= NAMED_LABELS
             found["labels"][column] = {
                 "count": fresh.height,
                 "rows": int(fresh["len"].sum()),

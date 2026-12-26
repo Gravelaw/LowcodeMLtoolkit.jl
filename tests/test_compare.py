@@ -139,6 +139,16 @@ def test_a_label_that_only_locked_rows_have_counts_as_new(tmp_path):
     assert made["compared"]["labels"]["city"]["labels"] == ["Rome"]
 
 
+def test_a_new_label_among_many_is_named(tmp_path):
+    p = lc.create(tmp_path / "p")
+    (tmp_path / "a.csv").write_text("town\n" + "".join(f"town {i % 150}\n" for i in range(1500)))
+    p.add(tmp_path / "a.csv")
+    p.types("a", town="category")
+    (tmp_path / "b.csv").write_text("town\n" + "".join(f"town {i % 151}\n" for i in range(1510)))
+    new = p.add(tmp_path / "b.csv", "b", like="a")["compared"]["labels"]["town"]
+    assert (new["count"], new["labels"]) == (1, ["town 150"])
+
+
 def test_rows_to_score_have_no_target_and_new_ids(project, tmp_path):
     from conftest import people
 
