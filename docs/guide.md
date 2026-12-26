@@ -124,27 +124,48 @@ A column with several currencies, such as $5 and €5, stays text; choose `amoun
 
 **Add several files.** "Add data…" in the browser takes any number of files, by choosing, dropping or ticking them in an approved folder. You can change each table name before you import. A file that cannot be read says why in its own line, and the others still go in. The folders say how many data files they hold. Those without any are put away until you ask for them. On the command line, name the files after each other: `ithax-ml add a.csv b.csv`. There the first file that cannot be read stops the rest.
 
-**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month, and as `signup:weekday` or `signup:hour` to put the same weekdays or hours of all dates together. The Explore page opens on the number of rows, by month, or by week or day when the dates span less than about eight months. It draws a date from its first to its last period, with a gap where there are no rows, and hollow points where the first or last period is not complete. A date and a label together make one line per label: the largest three, with the others named below. Codes such as 999 and different spellings of one label are named above the chart.
+**Summarize.** Each row shows how many records are behind the figure. Write a date column as `signup:month` to group it by month, and as `signup:weekday` or `signup:hour` to put the same weekdays or hours of all dates together. A chart draws a date from its first to its last period, with a gap where there are no rows, and hollow points where the first or last period is not complete. A date and a label together make one line per label: the largest three, with the others named below. Codes such as 999 and different spellings of one label are named above the chart.
 
 ```python
 p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
 ```
 
-**Make a chart.** Explore opens on "Make a chart". Choose what goes across, and if you like what goes up, a summary and a colour. The chart that fits is drawn at once, and "Kind of chart" lists the others that the same columns can be.
+**What is in it?** Explore opens on an overview of the table: up to eight findings, each with how sure it is and a link to the next step, then every column with its values and blanks, then the columns that go together. All other questions stand at the left. Choose a column under "What do you want to understand?" and what goes with it comes first. A finding you do not need can be set aside; it comes back when the table changes and the finding does too.
+
+How strongly two columns go together is a number from 0 to 1 that means the same for numbers and labels. Up to 0.1 is not listed, and from 0.3 on it is called clear. Of the pairs that are listed, at most about one in twenty is chance. What goes together is not always a cause, and testing a listed pair on the same rows does not confirm it. In a project that predicts, nothing is compared with the target until test rows are set aside.
+
+At most one question stands above the findings, such as "Do the rows with the same customer_id belong together?". Your answer changes the findings, and "Not now" puts the question away until the table changes.
+
+Of a table with more than 20,000 rows, the first findings come from 20,000 rows picked at random and say so. The exact ones take their places when they are ready. Links come from up to 100,000 rows, and shares, averages and counts from all rows. An overview does not wait for a training that is running.
+
+```python
+p.overview("customers", understand="churned")
+```
+
+On the command line it is `ithax-ml overview customers --understand churned`, with `--all` for more than five findings.
+
+**Make a chart.** Under "Ask a question", choose "Make a chart". Choose what goes across, and if you like what goes up, a summary and a colour. The chart that fits is drawn at once, and "Kind of chart" lists the others that the same columns can be.
 
 | Chosen | You get | Also |
 | --- | --- | --- |
-| A date | A line of the number of rows | Bars |
-| A date and a number | A line of the average | Bars; averages with their range |
-| A number | A histogram. Zoom in for finer bars | Box plot |
-| A label | Bars | |
-| A label and a number | A box plot. With a summary: bars | Box with many steps; averages with their range |
-| Two numbers | Points; from 20,000 rows a density grid | Hexagons |
-| Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100% |
+| A date | A line of the number of rows | Bars; area; calendar |
+| A date and a number | A line of the average | Bars; averages with their range; calendar |
+| A date and a label as colour | A line for each of the three largest groups | Area, with the parts on top of each other; slope, from the first to the last whole period |
+| A number | A histogram. Zoom in for finer bars | Density curve; cumulative curve; box plot; single rows. With a colour, the two curves compare up to three groups |
+| A label | Bars | Dots on a line from zero, for many labels; treemap |
+| A label and a number | A box plot. With a summary: bars | Box with many steps; violins; ridgelines; single rows; averages with their range; two dots with their distance |
+| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; hexagons; contour lines; bubbles, with a third number as their size |
+| Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100%; treemap in two levels; answers around a middle; two dots with their distance |
 
-A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together" and "Groups compared on many columns" take a list of columns instead, under Options.
+A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together", "Groups compared on many columns" and "Every pair of numbers" (three to five) take a list of columns instead, under Options.
 
-If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.strip and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
+**One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points.
+
+If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.violin and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
+
+Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. Contour lines hold 50%, 80% and 95% of the rows.
+
+Areas and treemaps show parts of a whole, so they take the number of rows or a total and refuse averages. "Answers around a middle" is for scales such as unhappy to happy, with up to seven answers. It knows the usual words and puts the middle answer on both sides of zero; with other words, name it under "Answer in the middle". A slope leaves out a first or last month that is not complete. On a calendar a day without rows is empty, which is not the same as zero. Bubbles are single rows, at most 200.
 
 "Save this chart" keeps your choices under a name, in `charts.json` in the project. No numbers are saved, so a saved chart always shows the table as it is now, after cleaning too.
 
@@ -156,7 +177,7 @@ p.save_chart("Fares by class", c)
 p.open_chart("Fares by class")["result"]["sentence"]
 ```
 
-`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, and `method` of a clustermap. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
+`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, `method` of a clustermap, `parts` ("share" makes each period of an area 100%), `middle` of a scale of answers, and `week` ("sunday") of a calendar. `also="weight"` names the second number of bubbles and of two dots. `panels="region"` draws the chart for each region, and the option `axes="own"` gives each its own axes. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
 
 **Dashboards.** Under Explore, "Dashboards" shows up to eight charts side by side. Press "Add to dashboard" under any chart, or make a dashboard first and add charts and single numbers there.
 
@@ -354,6 +375,7 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Same people measured twice? | add `pair="person"`, or `pair=["site", "person"]` when both together name somebody | paired t-test, or Wilcoxon with `method="rank"` |
 | Skewed values, or a few very large ones? | add `method="rank"`, for 2 to 20 groups | Brunner-Munzel for two groups; Kruskal-Wallis and Brunner-Munzel pairs (Bonferroni) for more |
 | Fewer than 10 rows in a group? | add `method="rank", permutation=True` | the same, with up to 9,999 shuffles instead of the t distribution |
+| Do two arms differ over several visits? | `p.compare_visits("trial", "pressure", "patient", "arm", "week", baseline="before")` | mixed model for repeated measures: own spread per visit, own correlation per pair of visits, REML, Satterthwaite |
 | Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared, or Fisher for small 2 by 2 tables |
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
@@ -374,6 +396,14 @@ p.describe_groups("patients", group="arm", one_row="visit", visit_column="week",
 - Numbers under 5 are pointed out, because so few rows can identify a person.
 
 On the command line: `ithax-ml describe patients age sex --by arm`, with `--one-row last` or `--visit week=8`.
+
+**The same people at several visits.** "Do two groups differ over several visits?" needs one row per patient and visit, two arms and 2 to 10 visits. If your table has one column per visit, turn those columns into rows first. Patients who miss a visit stay in: their other visits count. That is fair only if the values you have explain why a visit is missing.
+
+- Choose the visit that counts before you look; the last one is used if you do not. Its p-value goes into the log. The ranges of the other visits are not adjusted.
+- "Method, checks and code" gives the same model for the R package mmrm.
+- The model needs 10 patients per arm. If it does not settle on an answer, the app says so and never changes to a simpler model by itself.
+
+On the command line: `ithax-ml test visits trial pressure --patient patient --arm arm --visit week --baseline before`.
 
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.

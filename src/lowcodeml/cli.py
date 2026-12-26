@@ -186,13 +186,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("table", nargs="?", help="the table; leave it out with --open or --list")
     p.add_argument("--across", metavar="COLUMN", help="a label, a number, or a date such as signup:month")
     p.add_argument("--up", metavar="COLUMN", help="a number (default: the number of rows)")
+    p.add_argument(
+        "--also", metavar="COLUMN", help="a second number: the size of bubbles, or the other of two dots"
+    )
     p.add_argument("--colour", "--color", metavar="COLUMN", help="split by this label")
+    p.add_argument("--panels", metavar="COLUMN", help="the same chart for each value of this label")
     p.add_argument("--summary", choices=("sum", "mean", "median", "min", "max", "unique"))
     p.add_argument("--kind", help="another kind than the suggested one, such as averages or share")
-    p.add_argument("--columns", nargs="+", metavar="COLUMN", help="for the kinds together and groups")
+    p.add_argument("--columns", nargs="+", metavar="COLUMN", help="for the kinds together, groups and matrix")
+    p.add_argument(
+        "--parts", choices=("amount", "share"), help="for the kind area: share makes each period 100%%"
+    )
+    p.add_argument("--middle", metavar="ANSWER", help="for the kind lean: the answer in the middle")
+    p.add_argument(
+        "--week", choices=("monday", "sunday"), help="for the kind calendar: the first day of a week"
+    )
     p.add_argument("--where", metavar="FILTER", help='only these rows, such as "age > 18"')
     p.add_argument("--order", choices=("size", "name"), help="order of the groups (default: size)")
     p.add_argument("--groups", type=int, metavar="N", help="draw at most N groups (default and most: 30)")
+    p.add_argument(
+        "--smoothing", type=float, metavar="N", help="for curves: above 1 smoother, below 1 more detail"
+    )
     p.add_argument("--find", metavar="NAME", help="find a kind by its name in Plotly, Seaborn or Altair")
     p.add_argument("--save", metavar="NAME", help="save the settings of this chart under a name")
     p.add_argument("--open", metavar="NAME", help="draw a saved chart from the table as it is now")
@@ -300,6 +314,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("clean", "Show what may need cleaning, with a ready step for each finding")
     p.add_argument("table")
 
+    p = command("overview", "What stands out in a table, and where to look next")
+    p.add_argument("table")
+    p.add_argument("--understand", metavar="COLUMN", help="show first what goes with this column")
+    p.add_argument("--all", action="store_true", help="show all findings, not only the first five")
+
     p = command("fills", "Suggest how models should fill the blanks of each column, and why")
     p.add_argument("table")
 
@@ -336,6 +355,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--visit", type=_pair, metavar="COLUMN=VALUE", help="or the row of this visit")
     p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
+
+    test = sub.add_parser("test", help="Tests that need more than two columns")
+    kinds = test.add_subparsers(dest="test", required=True, metavar="kind")
+    p = command("visits", "Do two arms differ at each of several visits? (mixed model)", kinds)
+    p.add_argument("table")
+    p.add_argument("outcome", help="column with the number that was measured")
+    p.add_argument("--patient", required=True, metavar="COLUMN", help="who was measured")
+    p.add_argument("--arm", required=True, metavar="COLUMN", help="column with the two arms")
+    p.add_argument("--visit", required=True, metavar="COLUMN", help="column with the visits, at most 10")
+    p.add_argument("--main", metavar="VISIT", help="the visit whose p-value counts (default: the last)")
+    p.add_argument("--reference", metavar="ARM", help="compare with this arm (default: placebo or control)")
+    p.add_argument("--baseline", metavar="COLUMN", help="the number before the treatment")
+    p.add_argument("--factor", action="append", metavar="COLUMN", help="hold this equal too")
+    p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
+    p.add_argument("--family", default="", help="name for tests that belong together")
 
     p = command("survival", "How long until something happens: curves by group, or hazard ratios of factors")
     p.add_argument("table")
@@ -987,6 +1021,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.disk_space(), 0
     if name == "clean":
         return project.suggest_cleaning(args.table), 0
+    if name == "overview":
+        return project.overview(args.table, args.understand) | {"all": args.all}, 0
     if name == "fills":
         return project.suggest_fills(args.table), 0
     if name == "profile":
@@ -1097,6 +1133,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.visit:
             options |= dict(zip(("visit_column", "visit"), args.visit, strict=True), one_row="visit")
         return project.describe_groups(args.table, args.columns or None, args.by, **options), 0
+    if name == "test":
+        options = {"main_visit": args.main, "reference": args.reference, "baseline": args.baseline}
+        options |= {"factors": args.factor, "where": args.where, "family": args.family}
+        columns = (args.outcome, args.patient, args.arm, args.visit)
+        return project.compare_visits(args.table, *columns, **options), 0
     if name == "survival":
         shared = {k: getattr(args, k) for k in ("happened", "within", "where")}
         asked = (args.table, args.time, args.event)
@@ -1480,8 +1521,8 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
         return chartmaker.open_chart(store, args.open)
     if not args.table:
         raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
-    names = ("across", "up", "colour", "summary", "kind", "where", "columns")
-    chosen = {"order": args.order, "groups": args.groups}
+    names = ("across", "up", "also", "colour", "panels", "summary", "kind", "where", "columns")
+    chosen = {n: getattr(args, n) for n in ("order", "groups", "smoothing", "parts", "middle", "week")}
     drawn = chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
     if args.save:
         saved = chartmaker.save_chart(store, args.save, args.table, drawn["settings"])
@@ -1530,6 +1571,8 @@ def show_chart(drawn: dict) -> str:
     elif isinstance(r.get("groups"), list):
         keys = ("name", "rows", "values", "low", "q1", "median", "q3", "mean", "high")
         lines += ["", *("  ".join(f"{k}={g[k]}" for k in keys if k in g) for g in r["groups"])]
+    if panels := r.get("panels"):
+        lines = [lines[0], "", *(f"{r['panels_of']} = {p['name']}: {p['sentence']}" for p in panels)]
     lines += ["", f"note: {r['scope']['note']}", *(f"note: {n}" for n in r["notes"])]
     lines += [f"note: {r['doubt']}"] if r.get("doubt") else []
     lines += [f"other kinds: {', '.join(others)}"] if others else []
@@ -1680,6 +1723,10 @@ def show(result: Any) -> str:
         return "\n".join([*lines, *(f"note: {n}" for n in result["notes"])])
     if "choose_one_row" in result and "parts" in result:
         return show_groups(result)
+    if "visit_covariance" in result:
+        return show_visits(result)
+    if "maybe_codes" in result and "findings" in result:
+        return show_overview(result)
     if "column_tree" in result:
         return show_clustermap(result)
     if "start_prediction" in result and "features" in result:
@@ -1816,6 +1863,37 @@ def show_groups(result: dict) -> str:
     ]
     checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
     return "\n".join([result["sentence"], "", *text, "", result["method"], *checks, result["scope"]["note"]])
+
+
+def show_visits(result: dict) -> str:
+    lines = [
+        result["sentence"],
+        "",
+        f"'{result['arms'][0]}' minus '{result['arms'][1]}', not adjusted for the visits:",
+    ]
+    for v in result["visits"]:
+        low, high = v["interval"]
+        mark = "  (main)" if v["visit"] == result["main_visit"] else ""
+        lines.append(f"  {v['visit'][:24]:24} {v['estimate']:+10.4g}  ({low:.4g} to {high:.4g}){mark}")
+    checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
+    return "\n".join([*lines, "", result["method"], *checks, result["scope"]["note"]])
+
+
+def show_overview(result: dict) -> str:
+    found = result["findings"] if result["all"] else result["findings"][:5]
+    head = f"What stands out in {result['table']}"
+    lines = [head + (f", with a look at {result['understand']}" if result["understand"] else "")]
+    for number, f in enumerate(found, 1):
+        lines.append(f"{number}. {f['sentence']}")
+        if f.get("hint"):
+            lines.append(f"   {f['word']}: {f['hint']}")
+    lines += [result["nothing"]] if result["nothing"] else []
+    if len(found) < len(result["findings"]):
+        lines.append(f"{len(result['findings']) - len(found)} more with --all.")
+    lines += [f"question: {q['text']} {q['why']}" for q in result["questions"][:1]]
+    if result["asleep"]:
+        lines.append(f"Set test rows aside, then see what goes with {result['target']}.")
+    return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["scope"]["note"]])
 
 
 def show_clustermap(result: dict) -> str:

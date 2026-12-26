@@ -236,6 +236,14 @@ def _link_view(link: dict) -> dict:
     return {k: link[k] for k in ("tables", "to", "linked", "sentence", "own") if k in link}
 
 
+# Outlines, which only a drawing needs. The quartiles and shares beside them stay.
+_CHART_CUT = (
+    "result.groups.*.shape",
+    "result.groups.*.marks",
+    "result.rings.*.lines",
+    "result.panels.*.result",
+)
+
 _IMPORT_CUT = (
     "source.sha256",
     "dialect",
@@ -263,6 +271,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     ),
     "query": rows_view,
     "profile": lambda r: prune(r, "columns.*.histogram"),
+    "overview": lambda r: prune(r, "columns", "links", "with", "findings.*.weight", "findings.*.amounts"),
     "split": lambda r: {
         k: r[k]
         for k in ("id", "table", "target", "event", "labels", "settings", "rows", "excluded", "warnings")
@@ -281,9 +290,12 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     },
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
     "boxes": lambda r: prune(r, "groups.*.points"),
+    "chart": lambda r: prune(r, *_CHART_CUT),
+    "open_chart": lambda r: prune(r, *_CHART_CUT),
     "grouped_bars": lambda r: prune(r, "rows", "columns"),
     "describe_groups": lambda r: prune(r, "parts"),
     "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
+    "compare_visits": lambda r: prune(r, "visit_covariance", "log_likelihood"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
     "survival_curves": lambda r: prune(
         r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
@@ -933,6 +945,21 @@ def _projects_and_data(app: Server) -> None:
         finding without any of these is a question for the user. `limits` says what the search cannot see."""
         return await app.job(ctx, project, "suggest_cleaning", table=table)
 
+    @app.tool("Overview of a table", reads=True)
+    async def overview(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        understand: Annotated[
+            str | None, Field(description="Column of interest, whose links come first")
+        ] = None,
+    ) -> dict:
+        """What stands out in a table: at most eight findings, each with its id, how sure it is and next steps with
+        exact settings. `questions` hold what only the user knows: ask, do not guess. Links are what goes together,
+        not causes. A test of a listed link on the same rows does
+        not confirm it. Start here with a table nobody has looked at."""
+        return await app.job(ctx, project, "overview", table=table, understand=understand)
+
     @app.tool("Suggest how to fill blanks", reads=True)
     async def suggest_fills(project: Project, table: Table, ctx: Context) -> dict:
         """How a model should fill the blanks of each column, with the reason. `miss` is the typical error when
@@ -1107,6 +1134,20 @@ def _questions(app: Server) -> None:
             str | None,
             Field(description="Only to overrule the suggested kind. The answer lists the kinds that fit"),
         ] = None,
+        also: Annotated[
+            str | None,
+            Field(description="A second number: the size of bubbles, or the other one of two dots"),
+        ] = None,
+        panels: Annotated[
+            str | None, Field(description="The same chart for each of up to 12 values of this label")
+        ] = None,
+        options: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description="Settings of a kind: order, groups, smoothing; parts=share for area, "
+                "middle=<answer> for lean, week=sunday for calendar"
+            ),
+        ] = None,
         where: Where = None,
         saved: Annotated[str | None, Field(description="Name of a saved chart to draw instead")] = None,
     ) -> dict:
@@ -1116,6 +1157,7 @@ def _questions(app: Server) -> None:
         if not table:
             raise PipelineError("Name a table, or a saved chart.", "usage")
         asked = {"across": across, "up": up, "colour": colour, "summary": summary, "kind": kind}
+        asked |= {"also": also, "panels": panels, "options": options}
         return app.act(project, "chart", table=table, **asked, where=where)
 
     @app.tool("List the saved charts", reads=True)
@@ -1336,6 +1378,35 @@ def _questions(app: Server) -> None:
             **options,
             where=where,
             family=family,
+        )
+
+    @app.tool("Compare two arms over several visits")
+    def compare_visits(
+        project: Project,
+        table: Table,
+        outcome: Annotated[str, Field(description="A number, measured at each visit")],
+        patient: Annotated[str, Field(description="Column that names who was measured")],
+        arm: Annotated[str, Field(description="Column with exactly two labels")],
+        visit: Annotated[str, Field(description="Column with 2 to 10 visits")],
+        main_visit: Annotated[
+            str | None, Field(description="The visit whose p-value counts; the last if left out")
+        ] = None,
+        reference: Annotated[
+            str | None, Field(description="The arm to compare with; placebo or control if left out")
+        ] = None,
+        baseline: Annotated[
+            str | None, Field(description="Column with the number before the treatment")
+        ] = None,
+        factors: Annotated[list[str] | None, Field(description="What else to hold equal")] = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """A mixed model for repeated measures (MMRM), for a table with one row per patient and visit. Patients who
+        miss a visit stay in. The p-value of the main visit is logged; the other visits are not adjusted."""
+        options = {"main_visit": main_visit, "reference": reference, "baseline": baseline, "factors": factors}
+        columns = {"outcome": outcome, "patient": patient, "arm": arm, "visit": visit}
+        return app.act(
+            project, "compare_visits", table=table, **columns, **options, where=where, family=family
         )
 
     @app.tool("Test two columns together")

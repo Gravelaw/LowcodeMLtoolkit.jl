@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -11,6 +12,8 @@ from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+import polars as pl
 
 from . import (
     beside,
@@ -30,11 +33,13 @@ from . import (
     insight,
     networks,
     notes,
+    overview,
     own_code,
     patterns,
     queries,
     rare,
     registry,
+    samples,
     scores,
     space,
     sql,
@@ -43,6 +48,7 @@ from . import (
     survival,
     training,
     tryrow,
+    visits,
     watch,
 )
 from .portable import PipelineError
@@ -242,6 +248,7 @@ BACKGROUND: dict[str, Callable] = {
     "save_combine": combine.save,
     "profile": profile,
     "suggest_cleaning": clean.suggest,
+    "overview": overview.overview,
     "preview_step": clean.preview_step,
     "blank_map": clean.blank_map,
     "suggest_fills": clean.suggest_fills,
@@ -316,9 +323,13 @@ IMMEDIATE: dict[str, Callable] = {
     "density": charts.density,
     "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
+    "kept_overview": overview.kept_overview,
+    "first_look": overview.first_look,
+    "set_aside": overview.set_aside,
     "explain_change": explore.explain_change,
     "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
+    "compare_visits": visits.compare_visits,
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
@@ -372,6 +383,7 @@ IMMEDIATE: dict[str, Callable] = {
 # other, so two threads that load it for the first time together can lock each other out.
 _FIRST_USE = threading.Lock()
 _STATISTICS = {
+    "compare_visits",
     "describe_groups",
     "compare_groups",
     "relate_categories",
@@ -412,6 +424,19 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
         return answer[0]
 
 
+_NEW_ROWS = {"import", "save_query", "save_combine", "save_copy", "split"}
+
+
+def _quick_look(store: Store, done: Any, progress: Progress) -> None:
+    """Pick the sample of a large new table now, so that Explore answers within seconds. It is only a shortcut: without
+    it the overview picks the rows itself."""
+    table = done.get("table") if isinstance(done, dict) else None
+    if table in store.manifest()["tables"]:
+        progress("Picking some rows for a quick look")
+        with contextlib.suppress(OSError, PipelineError, pl.exceptions.PolarsError):
+            samples.prepare(store, table)
+
+
 def run_action(store: Store, name: str, params: dict, progress: Progress | None = None) -> Any:
     function = BACKGROUND.get(name) or IMMEDIATE.get(name)
     if function is None:
@@ -425,7 +450,10 @@ def run_action(store: Store, name: str, params: dict, progress: Progress | None 
     if name in _KEPT and not params.get("table"):
         return _kept(store, name, params, lambda: function(store, **params))
     if "progress" in inspect.signature(function).parameters:
-        return function(store, progress=progress or training.silent, **params)
+        done = function(store, progress=progress or training.silent, **params)
+        if name in _NEW_ROWS:
+            _quick_look(store, done, progress or training.silent)
+        return done
     if progress:
         progress("Working", None)
     return function(store, **params)

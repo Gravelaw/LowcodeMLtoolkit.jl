@@ -343,6 +343,7 @@ REPORTED = {
     "explain_change": "explain_change",
     "describe_groups": "describe_groups",
     "compare_groups": "compare_groups",
+    "compare_visits": "compare_visits",
     "relate_columns": "relate_columns",
     "regression": "regression",
     "survival_curves": "survival_curves",

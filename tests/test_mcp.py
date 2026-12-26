@@ -347,6 +347,9 @@ async def test_questions_and_the_report(home):
         said = (await call("compare_groups", **at, **test))["sentence"]
         assert (await call("relate_columns", **at, first="age", second="income"))["estimate"]
         table = await call("describe_groups", **at, columns=["income", "city"], group="left")
+        # These people were seen once, so the tool says what it needs instead of an answer.
+        seen = {"outcome": "income", "patient": "id", "arm": "left", "visit": "city"}
+        assert await call.refused("compare_visits", **at, **seen)
         assert "parts" not in table and table["rows"][0]["name"] == "income, median (quartiles)"
         assert (await call("relate_columns", **at, first="city", second="left", method="pearson"))["p"]
         assert (await call("regression", **at, outcome="income", factors=["age"]))["terms"]
