@@ -108,7 +108,8 @@ def column_values(store: Store, table: str, column: str) -> dict:
     value = _column([table, column], kinds, False)
     text = f"SELECT CAST({value} AS VARCHAR) AS value, count(*) AS rows FROM {plain_name(table)} "
     text += f"WHERE {value} IS NOT NULL GROUP BY 1 ORDER BY rows DESC, 1 LIMIT {MOST_VALUES + 1}"
-    rows = sql.quick(store, text, MOST_VALUES + 1, lane="values")["rows"]
+    # A page asks for several columns at once, and needs each answer.
+    rows = sql.quick(store, text, MOST_VALUES + 1, lane=None)["rows"]
     return {"values": rows[:MOST_VALUES], "more": len(rows) > MOST_VALUES}
 
 
