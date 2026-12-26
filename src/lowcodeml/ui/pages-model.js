@@ -15,7 +15,7 @@ import { pairPart } from "./pages-pair.js";
 import { tryParts } from "./pages-try.js";
 import { fits, noteButton, star, tagsOf, written } from "./run-notes.js";
 import { searchForm, searchResult, withAuto } from "./tuning.js";
-import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, higher, levelPart, makeScore, manageScores, metricName, scoreText, simplest, thresholdPart } from "./scores.js";
+import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, guessed, higher, levelPart, makeScore, manageScores, metricName, scoreText, simplest, thresholdPart } from "./scores.js";
 
 const CHOICE = {
   cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", smote: "Made-up rows (SMOTE)", ...TRAINING_CHOICE, ...GOAL,
@@ -27,7 +27,7 @@ export const beatsSimple = (r) => {
 };
 /** How a training ended, in one sentence. */
 export const trained = (run) => {
-  return `${run.label} is trained. ${metricName(run.metric)} ${scoreText(run.metric, run.summary[run.metric]?.mean)}${run.model === "baseline" ? "" : `, ${beatsSimple(run) ? "better" : "not better"} than ${simplest(run.task)}`}.`;
+  return `${run.label} is trained. ${metricName(run.metric)} ${scoreText(run.metric, run.summary[run.metric]?.mean)}${run.model === "baseline" ? "" : `, ${beatsSimple(run) ? "better" : "not better"} than ${simplest(run.task, run.simple_guess?.[run.metric])}`}.`;
 };
 /** Whether a run loses by its chances although it puts the rows in a useful order. `_no_better` in training.py says the same. */
 export const tooBold = (r) => ["log_loss", "brier"].includes(r.metric) && !beatsSimple(r) && r.summary.roc_auc != null && r.summary.roc_auc.mean - 2 * (r.summary.roc_auc.sd ?? 0) > 0.5;
@@ -525,7 +525,7 @@ async function ranking(app, all, now, chosen) {
   };
   /** A distance from the simple guess, with its direction in words, because lower is better for some scores only. */
   const simplest = costOf(metric, ranked[0].baseline[metric], own), apart = (r, far) => (cost(r) === simplest ? "the same" : h("span", { class: cost(r) < simplest ? "" : "warn" }, `${far} ${cost(r) < simplest ? "better" : "worse"}`));
-  const ahead = here[0].strategy === "horizon", simple = ahead ? "repeating the last season" : here[0].task === "survival" ? "the same curve for all" : "always the average";
+  const ahead = here[0].strategy === "horizon", simple = ahead ? "repeating the last season" : here[0].task === "survival" ? "the same curve for all" : `always ${guessed(ranked[0].simple_guess?.[metric])}`;
   const rows = [...ranked, { id: "–", label: simple[0].toUpperCase() + simple.slice(1), baseline: true, summary: ranked[0].baseline }];
   const mark = () => ({ key: "star", label: h("span", { class: "unseen" }, "Favourite"), render: (r) => (r.baseline === true ? "" : star(app, r, () => sift())) });
   const inList = table([
@@ -539,7 +539,7 @@ async function ranking(app, all, now, chosen) {
       if (r === against) return h("i", null, "compared with this one");
       return c?.interval ? h("span", { class: "row", title: `${num(c.difference, 3)} (${range(c.interval)}), better in ${c.better_folds} folds` }, rangeMark(c.difference, c.interval, ends), h("span", { class: c.clear ? (verdict(c) === "clearly worse" ? "bad" : "") : "soft" }, verdict(c))) : c?.difference != null ? num(c.difference, 3) : "";
     } },
-    { key: "gain", label: ahead ? "Against the last season" : here[0].task === "survival" ? "Against one curve for all" : "Against the average", num: true, render: (r) => (r.baseline === true || base == null ? "" : metric !== "bias" && sign > 0 && base > 0 ? apart(r, `${Math.abs(100 * (score(r) / base - 1)).toFixed(1)}%`) : apart(r, num(Math.abs(cost(r) - simplest), 3))) },
+    { key: "gain", label: ahead ? "Against the last season" : here[0].task === "survival" ? "Against one curve for all" : `Against ${guessed(ranked[0].simple_guess?.[metric])}`, num: true, render: (r) => (r.baseline === true || base == null ? "" : metric !== "bias" && sign > 0 && base > 0 ? apart(r, `${Math.abs(100 * (score(r) / base - 1)).toFixed(1)}%`) : apart(r, num(Math.abs(cost(r) - simplest), 3))) },
     tested.size > 0 && { key: "test", label: "Test rows", num: true, render: (r) => num(tested.get(r.id)) },
     { key: "seconds", label: "Time", num: true, render: (r) => (r.seconds == null ? "" : `${num(r.seconds, 3)} s`) },
   ], rows, { label: "Runs", picked: (r) => r.id === current.id });
@@ -627,7 +627,7 @@ function detail(app, run) {
     mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     run.beside?.length > 0 && besideParts(app, run, keep),
-    allScores(run, run.task === "survival" ? "The same curve for all" : "Always the average"),
+    allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),
     jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
     found, net, figures, fair,
     run.model !== "baseline" && h("div", { class: "pair" }, many, measures(app, run)),
@@ -780,7 +780,7 @@ function trialResult(run, keep) {
 function stackParts(run, keep) {
   const name = metricName(run.metric), up = higher(run.metric, run.spec.metrics?.[run.metric]), of = (r) => r.summary[run.metric]?.mean;
   const members = [...run.members].sort((a, b) => b.share - a.share);
-  const rows = [{ label: "The stack", summary: run.summary, stack: true }, ...run.members, { label: run.task === "survival" ? "The same curve for all" : "Always the average", summary: run.baseline }].filter((r) => of(r) != null).sort((a, b) => (up ? of(b) - of(a) : of(a) - of(b)));
+  const rows = [{ label: "The stack", summary: run.summary, stack: true }, ...run.members, { label: run.task === "survival" ? "The same curve for all" : `Always ${guessed(run.simple_guess?.[run.metric])}`, summary: run.baseline }].filter((r) => of(r) != null).sort((a, b) => (up ? of(b) - of(a) : of(a) - of(b)));
   const ahead = rows[0].stack ? "" : ` ${rows[0].label} alone scores better here, and it is simpler.`;
   const about = `Each model gets the score it has when it is trained alone on the same rows. ${up ? "Higher" : "Lower"} is better.`;
   const shares = run.spec.params.combine === "average" ? "Every model counts the same." : "Learned from training rows that the models had not seen. A model with a small share adds little and could be left out.";

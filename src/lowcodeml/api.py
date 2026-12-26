@@ -381,6 +381,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         for run in training.list_runs(store):
             out.append(
                 {k: run[k] for k in keep}
+                | {"simple_guess": run.get("simple_guess", {})}
                 | {"trials": len(run["trials"]), "features": len(run["spec"]["features"])}
                 | {"settings": _settings(run), "left_out": run.get("left_out", [])}
                 | {

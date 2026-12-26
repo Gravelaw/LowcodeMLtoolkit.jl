@@ -604,6 +604,8 @@ def with_later(store: Store, run: dict) -> dict:
         run["summary"] |= {k: v for k, v in core.summarize(run["folds"]).items() if k == name}
         if later["baseline"]:
             run["baseline"] = {**run["baseline"], name: later["baseline"]}
+        if later.get("guess"):
+            run["simple_guess"] = {**run.get("simple_guess", {}), name: later["guess"]}
         if later["definition"]:
             mine = {**(run["spec"].get("metrics") or {}), name: later["definition"]}
             run["spec"] = {**run["spec"], "metrics": mine}
@@ -650,7 +652,7 @@ def _score_all(
 
 def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: Progress = silent) -> dict:
     """Give earlier runs the scores they lack, from their kept predictions. Nothing is trained again."""
-    from .training import get_run
+    from .training import _guesses, get_run
 
     done, runs = [], [get_run(store, r) for r in run_ids] if run_ids else _model_runs(store)
     for number, run in enumerate(runs):
@@ -677,11 +679,13 @@ def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: P
             for r in folds
         ]
         base = _simple_scores(store, run, asked, own)
+        guesses = _guesses(run["task"], base)
         later = {
             name: {
                 "definition": new.get(name),
                 "folds": [f.get(name) for f in scores],
                 "baseline": base.get(name),
+                "guess": guesses.get(name),
             }
             for name in [*new, *lacks]
             if any(name in f for f in scores)

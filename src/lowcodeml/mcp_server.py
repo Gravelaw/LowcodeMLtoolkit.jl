@@ -168,6 +168,7 @@ _RUN_PARTS = [
     "made_up",
     "summary",
     "baseline",
+    "simple_guess",
     "trials",
     "best_trial",
     "handle",

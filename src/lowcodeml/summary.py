@@ -51,10 +51,14 @@ _KNOW = re.compile(
 # ---- one sentence
 
 
-def simplest(task: str) -> str:
-    """The simplest answer, which every model has to beat."""
+def simplest(task: str, way: str | None = None) -> str:
+    """The simplest answer, which every model has to beat. `way`: see `training.GUESSES`."""
     ways = {"forecasting": "repeating the last season", "survival": "giving every row the same curve"}
-    return ways.get(task, "always predicting the average")
+    return ways.get(task) or f"always predicting {training.simplest(task, way)}"
+
+
+def _way(run: dict, metric: str | None = None) -> str | None:
+    return run.get("simple_guess", {}).get(metric or run["metric"])
 
 
 def beats_simple(run: dict) -> bool:
@@ -96,7 +100,7 @@ def in_plain_words(run: dict) -> str:
         )
         if run["model"] == "baseline":
             return text
-        return f"{text} Always guessing the average is {num(base['mae']['mean'], 3)} off."
+        return f"{text} Always guessing {training.simplest(task, _way(run, 'mae'))} is {num(base['mae']['mean'], 3)} off."
     if curves.get("classes"):
         return (
             f"The answer is right for {pct(summary['accuracy']['mean'], 0)} of the rows. Always the most common one "
@@ -147,7 +151,7 @@ def verdict(run: dict) -> dict:
     plain = in_plain_words(run)
     if beats_simple(run):
         return {"better": True, "lead": plain, "more": ""}
-    lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run['task'])}."
+    lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run['task'], _way(run))}."
     x = _confusion(run.get("curves") or {})
     if x and (said := x["true_positive"] + x["false_positive"]):
         share = pct(said / (said + x["false_negative"] + x["true_negative"]), 0)
@@ -324,7 +328,9 @@ def _scores(run: dict, tested: dict | None) -> dict:
     if run["metric"] == "bias":
         note = f"Bias: {about}."
     if run["task"] not in PATTERN_TASKS:
-        note += f" The simple guess is {simplest(run['task'])}."
+        note += f" The simple guess is {simplest(run['task'], _way(run))}."
+        if run.get("simple_guess") and not _way(run):
+            note += " Scores that count the plain distance are compared with the middle value or the best single number."
     return {"text": _range_words(tested.get("range")), "note": note, "columns": columns, "rows": rows}
 
 

@@ -603,7 +603,7 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     named = score_words(metric, run["spec"])
     named = named[0].upper() + named[1:]
     better = _beats(run["summary"], run["baseline"], metric, run["spec"])
-    simple = simplest(run["task"])
+    simple = simplest(run["task"], run.get("simple_guess", {}).get(metric))
     check(f"better than {simple}", better, f"{named} {manifest['validation'][metric]:.4g}")
     if found := rare.all_the_same(run):
         check("the answers are not nearly all the same", not found[0], found[1])
