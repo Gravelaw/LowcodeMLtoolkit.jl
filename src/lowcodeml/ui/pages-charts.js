@@ -18,7 +18,7 @@ const TONES = ["--c1", "--c2", "--c3"];
 function shown(app, name, r, s, title, { more = [], action, ...rest }) {
   const note = [`${sentence(r.scope.note)}.`, r.blank && `${plural(r.blank, "row")} without a value ${r.blank === 1 ? "is" : "are"} left out.`, ...more, ...(r.notes ?? [])].filter(Boolean).join(" ");
   const keep = (extra) => app.keep({ title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
-  return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), chart({ title, note, keep, ...rest }))];
+  return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), chart({ title, note, keep, board: app.board && (() => app.board(name, s)), choose: app.choose, ...rest }))];
 }
 const others = (r, column) => r.left_out_count > 0 && `Not drawn: ${plural(r.left_out_rows, "row")} with ${num(r.left_out_count)} other ${r.left_out_count === 1 ? "value" : "values"} of ${column} (${r.left_out.join(", ")}${r.left_out_count > r.left_out.length ? " and more" : ""}).`;
 /** A column, or a part of a date, in words: "weekday of signup", "signup by month". */
@@ -31,12 +31,15 @@ const word = (v) => (v === true ? "yes" : v === false ? "no" : v ?? "(blank)");
 /** A link to a test with these two columns filled in. A part of a date is no column, so it has none. */
 const testLink = (app, table, q, a, b, words) => ![a, b].some((c) => /:(hour|weekday)$/.test(c)) && h("a", { href: app.address("explore", { table, q, a, b }) }, words);
 
+/** The group behind a mark, for a filter on a dashboard. A part of a date, such as its month, is no value of a column. */
+const pick = (...pairs) => (pairs.some(([column]) => /:(day|week|month|quarter|year|hour|weekday)$/.test(column)) ? undefined : Object.fromEntries(pairs.map(([column, value]) => [column, String(word(value))])));
+
 /** One figure per group or period: bars, or a line over time with up to three lines. */
 function summary(app, name, r, s) {
   const how = s.summary ?? "rows", plain = how === "rows";
   const measure = plain ? "Number of rows" : `${HOW[how]} of ${s.up}`, title = `${measure} by ${r.by.map(byTitle).join(" and ")}`;
   const tipOf = (row) => `${num(row[r.measure])}${plain ? "" : `\n${num(row.rows)} rows`}`;
-  const rows = r.rows.map((row) => ({ label: r.by.map((b) => (b.includes(":") && row[b] ? periodWords(row[b], b.split(":").at(-1)) : `${r.by.length > 1 ? `${b} ` : ""}${word(row[b])}`)).join(", "), value: row[r.measure], tip: tipOf(row) }));
+  const rows = r.rows.map((row) => ({ label: r.by.map((b) => (b.includes(":") && row[b] ? periodWords(row[b], b.split(":").at(-1)) : `${r.by.length > 1 ? `${b} ` : ""}${word(row[b])}`)).join(", "), value: row[r.measure], tip: tipOf(row), pick: pick(...r.by.map((b) => [b, row[b]])) }));
   const data = { columns: r.columns.map((key) => ({ key, num: typeof r.rows[0]?.[key] === "number" })), rows: r.rows, total: r.groups };
   const said = [], [by] = r.by, many = s.kind === "line" && r.places?.length > 1, time = r.by.find((b) => b.includes(":")), open = (i) => (i === 0 && r.unfinished.includes("first")) || (i === r.places.length - 1 && r.unfinished.includes("last"));
   const loose = r.places && r.rows.filter((row) => row[time] == null).reduce((n, row) => n + row.rows, 0);
@@ -111,7 +114,7 @@ function boxes(app, name, r, s) {
   const figures = [["rows", "rows"], ["min", "lowest"], ["q1", "a quarter is below"], ["median", "middle value"], ["q3", "three quarters are below"], ["max", "highest"], ["mean", "average"], ["beyond", r.groups.some((g) => g.steps.length) ? "beyond the boxes" : "beyond the lines"]];
   const data = { columns: [{ key: "name", label: r.by ? byWords(r.by) : "group" }, ...figures.map(([key, label]) => ({ key, label, num: true, sort: true }))], rows: r.groups };
   const test = r.by && r.groups.length > 1 && testLink(app, name, "groups", r.column, r.by, "Test whether they differ");
-  return shown(app, name, r, s, title, { data, action: test, more: [others(r, byWords(r.by ?? ""))], svg: boxPlot(title, r.groups, r.column, { by: byWords(r.by ?? "") }) });
+  return shown(app, name, r, s, title, { data, action: test, more: [others(r, byWords(r.by ?? ""))], svg: boxPlot(title, r.groups.map((g) => ({ ...g, pick: r.by && pick([r.by, g.name]) })), r.column, { by: byWords(r.by ?? "") }) });
 }
 
 /** An average per group or period, with how sure it is or how far the rows spread. */
@@ -121,21 +124,21 @@ function averages(app, name, r, s) {
   const data = { columns: [{ key: "name", label: of }, { key: "rows", num: true, sort: true }, { key: "mean", label: r.figure, num: true, sort: true }, { key: "low", label: "from", num: true }, { key: "high", label: "to", num: true }, ...(share ? [] : [{ key: "sd", label: "spread (SD)", num: true }])], rows: r.groups };
   const label = `${share ? "Share of" : "Average"} ${r.value}`;
   const svg = r.timed ? line(title, r.groups.map((g) => ({ label: g.start, value: g.mean, low: g.low, high: g.high, tip: tip(g) })), { x: of, y: label })
-    : intervals(title, r.groups.map((g) => ({ label: `${byWords(r.by)} = ${g.name}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: tip(g) })), { zero: r.overall, label: `${label}. The dashed line is that of all rows.` });
+    : intervals(title, r.groups.map((g) => ({ label: `${byWords(r.by)} = ${g.name}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: tip(g), pick: pick([r.by, g.name]) })), { zero: r.overall, label });
   const test = !r.timed && r.groups.length > 1 && testLink(app, name, share ? "relate" : "groups", r.value, r.by, "Test whether they differ");
-  return shown(app, name, r, s, title, { data, action: test, more: [others(r, byWords(r.by ?? ""))], svg });
+  return shown(app, name, r, s, title, { data, action: test, more: [!r.timed && "The dashed line is the figure of all rows.", others(r, byWords(r.by ?? ""))], svg });
 }
 
 /** Two labels: bars beside each other, stacked or as shares. */
 function pairs(app, name, r, s) {
   const plain = r.how === "rows", figure = plain ? HOW.rows : `${HOW[r.how]} of ${s.up}`, share = r.form === "share";
   const title = share ? `${byWords(r.split)} within each ${byWords(r.by)}` : `${figure} by ${byWords(r.by)} and ${byWords(r.split)}`;
-  const series = r.series.map((one, k) => ({ name: r.rest && k === r.series.length - 1 ? one : `${byWords(r.split)} = ${one}`, tone: r.rest && k === r.series.length - 1 ? "--c-rest" : TONES[k], unit: plain ? "rows" : "" }));
+  const series = r.series.map((one, k) => ({ name: r.rest && k === r.series.length - 1 ? one : `${byWords(r.split)} = ${one}`, tone: r.rest && k === r.series.length - 1 ? "--c-rest" : TONES[k], unit: plain ? "rows" : "", pick: r.rest && k === r.series.length - 1 ? {} : pick([r.split, one]) }));
   const numeric = (key) => r.rows.some((row) => typeof row[key] === "number");
   const labels = { rows: figure, n: "rows", [r.measure]: figure }, data = { columns: r.columns.map((key) => ({ key, label: labels[key] ?? byWords(key), num: numeric(key), sort: true })), rows: r.rows, total: r.pairs };
   const measure = share ? (plain ? "rows" : `total of ${s.up}`) : figure;
   return shown(app, name, r, s, title, {
-    data, legend: legendOf(series.map((one) => [one.name, one.tone])), svg: grouped(title, r.groups, series, { by: byWords(r.by), measure, form: r.form }),
+    data, legend: legendOf(series.map((one) => [one.name, one.tone])), svg: grouped(title, r.groups.map((g) => ({ ...g, pick: pick([r.by, g.name]) })), series, { by: byWords(r.by), measure, form: r.form }),
     more: [share ? "Each bar is 100% of its group." : r.form === "stacked" && "Each bar is as long as the total of its group."],
   });
 }
@@ -146,7 +149,7 @@ function crossing(app, name, r, s) {
   const known = r.values.flat().filter((v) => v != null), limit = Math.max(...known.map(Math.abs), 0) || 1, whole = known.every(Number.isInteger);
   const numeric = (key) => r.rows.some((row) => typeof row[key] === "number"), labels = { rows: figure, n: "rows", [r.measure]: figure };
   const data = { columns: r.columns.map((key) => ({ key, label: labels[key] ?? byWords(key), num: numeric(key), sort: true })), rows: r.rows, total: r.pairs };
-  const svg = heatmap(title, { ...r, rows: r.row_names, columns: r.column_names }, { limit, lowest: known.some((v) => v < 0) ? -limit : 0, digits: whole ? 0 : 1, scaleLabel: figure.toLowerCase(), tip: (i, j) => `${byWords(r.by)} = ${r.row_names[i]}\n${byWords(r.split)} = ${r.column_names[j]}\n${r.values[i][j] == null ? "no rows" : num(r.values[i][j])}` });
+  const svg = heatmap(title, { ...r, rows: r.row_names, columns: r.column_names }, { limit, lowest: known.some((v) => v < 0) ? -limit : 0, digits: whole ? 0 : 1, scaleLabel: figure.toLowerCase(), pick: (i, j) => pick([r.by, r.row_names[i]], [r.split, r.column_names[j]]), tip: (i, j) => `${byWords(r.by)} = ${r.row_names[i]}\n${byWords(r.split)} = ${r.column_names[j]}\n${r.values[i][j] == null ? "no rows" : num(r.values[i][j])}` });
   return shown(app, name, r, s, title, { data, svg, more: [(r.row_tree.length || r.column_tree.length) && "Groups whose rows are shared out alike sit side by side."] });
 }
 
@@ -173,7 +176,7 @@ function together(app, name, r, s) {
 function groupMap(app, name, r, s) {
   const title = `Groups of ${r.by} compared`;
   const largest = Math.max(...r.values.flat().map((v) => Math.abs(v ?? 0)), 0.1);
-  const svg = heatmap(title, r, { limit: largest, scaleLabel: "standard deviations from the average", tip: (i, j) => `${r.by} = ${r.rows[i]} (${plural(r.sizes[i], "row")})\naverage ${r.columns[j]}: ${num(r.averages[i][j])}\n${r.values[i][j] == null ? "no values" : `${num(r.values[i][j], 2)} standard deviations from the average`}` });
+  const svg = heatmap(title, r, { limit: largest, scaleLabel: "standard deviations from the average", pick: (i) => pick([r.by, r.rows[i]]), tip: (i, j) => `${r.by} = ${r.rows[i]} (${plural(r.sizes[i], "row")})\naverage ${r.columns[j]}: ${num(r.averages[i][j])}\n${r.values[i][j] == null ? "no values" : `${num(r.values[i][j], 2)} standard deviations from the average`}` });
   const data = { columns: [{ key: "group", label: r.by }, { key: "size", label: "rows", num: true, sort: true }, ...r.columns.map((c, j) => ({ key: `c${j}`, label: `average ${c}`, num: true, sort: true }))], rows: r.rows.map((group, i) => ({ group, size: r.sizes[i], ...Object.fromEntries(r.columns.map((_, j) => [`c${j}`, r.averages[i][j]])) })) };
   const text = "Blue: the group's average is above that of all rows. Orange: below. Small groups differ more by chance.";
   return shown(app, name, r, s, title, { svg, data, more: [text, "What is alike sits side by side."] });

@@ -191,16 +191,31 @@ export function makerForm({ app, name, columns, holder }) {
     whereBox.querySelector("input").value = settings.where ?? "";
     if (isMap()) offer(settings.columns ?? null);
   };
+  // ---- a chart for a dashboard, new or one that is changed
+  const { board, piece } = app.query, back = () => app.go("explore", { view: "dashboards", board });
+  const place = board && h("div", { class: "actions" }, button("Cancel", back), button(piece ? "Update on the dashboard" : "Add to this dashboard", async () => {
+    if (!drawn) return;
+    const { settings } = drawn;
+    if (piece) {
+      const { charts, revision } = await app.act("saved_dashboard", { name: board });
+      await app.act("save_dashboard", { name: board, revision, charts: charts.map((c) => (c.id === piece ? { ...c, table: name, settings } : c)) });
+    } else await app.act("add_to_dashboard", { name: board, table: name, settings });
+    back();
+  }, "main"));
   const begin = async () => {
     const charts = await listSaved().catch(() => []), one = charts.find((c) => c.id === app.query.chart && c.table === name);
     if (one) fill(one);
+    if (piece) {
+      const { charts: placed } = await app.act("saved_dashboard", { name: board }).catch(() => ({ charts: [] })), old = placed.find((c) => c.id === piece);
+      if (old?.table === name) fill({ settings: old.settings });
+    }
     await redraw();
   };
   fit("bars");
   save.disabled = true;
   begin();
-  return h("div", { class: "form" },
+  return h("div", { class: "form" }, board && h("p", null, piece ? "This changes a chart on the dashboard " : "This chart is for the dashboard ", h("b", null, board), "."),
     h("form", { onchange: redraw, onsubmit: (e) => { e.preventDefault(); redraw(); } }, fields.across, fields.period, fields.up, fields.summary, fields.colour, swap, fields.kind, fields.method, fields.shows,
       fold("Options", ticks, fields.bars, fields.height, fields.order, fields.groups, whereBox)),
-    fold("Find a kind of chart", field("Name", search, "Names from Plotly, Seaborn and Altair work too."), found), h("div", { class: "actions" }, save), saved);
+    fold("Find a kind of chart", field("Name", search, "Names from Plotly, Seaborn and Altair work too."), found), place, h("div", { class: "actions" }, save), saved);
 }

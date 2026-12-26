@@ -48,7 +48,7 @@ Every chart in the workbench works the same way.
 | See everything again | Double-click, or **Reset zoom** | `0` |
 | Hide or show a series | Click its name in the legend. Double-click shows only that one | Tab to the name, Enter |
 
-On a touch screen, tap to read a value and use two fingers to zoom and move.
+On a touch screen, tap to read a value, tap it again to keep it, and use two fingers to zoom and move. In a chart with several lines one label names the value of each.
 
 **Adjust** opens the settings: the range and name of each axis, logarithmic axes, colours, names in the legend, the order and number of bars, the size of dots and text, a line at a value of your own, and a title for images. "Use these colours and text for all charts" keeps your look in this browser.
 
@@ -120,6 +120,22 @@ p.open_chart("Fares by class")["result"]["sentence"]
 ```
 
 `options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, and `method` of a clustermap. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
+
+**Dashboards.** Under Explore, "Dashboards" shows up to eight charts side by side. Press "Add to dashboard" under any chart, or make a dashboard first and add charts and single numbers there.
+
+- Filters stand above the charts and act on all of them: ticks for labels, from and to for numbers and dates. A chart whose table does not have the column says "Not filtered by city". Click a bar or a box to keep its value, and the button "Show only Rome" below it sets the filter.
+- "Add a number" makes a tile such as "Rows in May 2024: 1,204, 6% fewer than in Apr 2024". It takes the last complete month, week or other period.
+- "More" on a chart has Edit, Up, Down, its width, Copy and Remove, "Add to report", and a test that fits it. "Full screen" shows the other tools of the chart, such as zoom, Table and Download.
+- A dashboard keeps choices, never numbers, in `dashboards/` in the project. It always shows the tables as they are now, so a cleaning step changes its charts the next time it is opened. A chart that takes longer than 5 seconds is not drawn again by itself: it says what changed and has a button "Update". If a column is gone, its chart says which one.
+- "Save as a page" makes one HTML file with the pictures and the numbers behind them. Filters do not work in it.
+
+```python
+p.add_to_dashboard("Fares", p.chart("passengers", "Pclass", "Fare"))
+p.add_to_dashboard("Trips", p.one_number("trips", across="start:month"), width="full")
+p.dashboard("Fares", [{"column": "Sex", "values": ["female"]}])
+```
+
+`ithax-ml dashboard Fares --filter Sex=female --filter Age=18..65` prints the sentences. `--add "Fares by class"` puts a saved chart on it.
 
 Each kind can also be called by itself: `p.histogram`, `p.boxes`, `p.averages`, `p.grouped_bars`, `p.density` and `p.summarize`.
 
@@ -289,6 +305,20 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | How long until something happens? | `p.survival_curves("patients", "days", "died", group="arm")` | Kaplan-Meier curves, log-rank test, hazard ratio for two groups |
 | What makes it happen sooner, others held equal? | `p.survival_factors("patients", "days", "died", ["age", "arm"])` | Cox regression with Efron's ties. Add `within="hospital"` to compare only inside each hospital |
 | Rows come in clusters? | add `cluster="ward"` to `regression` | cluster-robust errors |
+
+**The first table of a study.** On Explore, "How do the groups compare at a glance?" puts one row per column beside one figure per group: median and quartiles, mean and SD, or both, and for labels the number and share of the rows.
+
+```python
+p.describe_groups("patients", ["age", "sex", "pressure"], "arm")
+p.describe_groups("patients", group="arm", one_row="visit", visit_column="week", visit="8", figures="mean")
+```
+
+- For two groups it adds the standardized difference: how many standard deviations lie between them. Unlike a p-value it does not grow with the number of rows.
+- P-values are off. With `p_values=True` each column is tested as above, by rank for medians and with Welch's test for means, and each test goes into the log under one name.
+- If a column with the use Group shows that people have several rows, each person counts once. Say which row stands for them: `"first"`, `"last"`, `"visit"`, or `"all"` to count every row. Until then the first one is shown, without p-values.
+- Numbers under 5 are pointed out, because so few rows can identify a person.
+
+On the command line: `ithax-ml describe patients age sex --by arm`, with `--one-row last` or `--visit week=8`.
 
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.
