@@ -195,8 +195,8 @@ def create_app(
                     call = uuid.uuid4().hex
                     ids["prediction_ids"] = [f"{call}-{i}" for i in range(len(rows))]
                 live.recorder.add(*asked, ids.get("prediction_ids"))
-            plan = live.scorer.plan_sha256(live.scorer.frame(asked[0].lazy(), body.fill_from_rows))
-            ids |= {} if plan is None else {"plan_sha256": plan}
+            plan = asked and live.scorer.plan_sha256(live.scorer.frame(asked[0].lazy(), body.fill_from_rows))
+            ids |= {"plan_sha256": plan} if plan else {}
         with lock:
             counts["rows_total"] += len(rows)
             counts["rows_skipped_total"] += skipped

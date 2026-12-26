@@ -4229,7 +4229,10 @@ def test_the_time_is_worked_out_from_dates(page, workbench, tmp_path):
     box.get_by_label("Count in").select_option("years")
     expect(box.get_by_text("rows were still there on 1 January 2025.")).to_be_visible()
     expect(box.get_by_text("Were some there before your records begin?")).to_be_visible()
+    box.get_by_label("Every row was watched from its start").check()
     box.get_by_label("First day of the records").fill("2020-01-01")
+    box.get_by_label("First day of the records").blur()
+    expect(box.get_by_label("Every row was watched from its start")).not_to_be_checked()
     box.get_by_role("button", name="Make the columns").click()
     expect(box).to_be_hidden()
     box = page.get_by_role("dialog")
@@ -5644,6 +5647,8 @@ def test_a_smooth_curve_goes_on_where_nobody_was_watched(page, workbench, tmp_pa
         page.get_by_text("It is dashed where nobody was watched any more, which is a guess.")
     ).to_be_visible()
     assert curves.locator("path[stroke-dasharray]").count() >= 2
+    ends = page.get_by_role("figure", name="How long until failed is yes").locator("text.value.halo")
+    expect(ends).to_have_text(["South", "North"])  # a dash means a guess here, so names tell the lines apart
     fits = page.get_by_role("figure", name="Does the smooth curve fit?")
     expect(fits).to_be_visible()
     assert not problems, problems

@@ -1763,6 +1763,10 @@ def _questions(app: Server) -> None:
                 description="For rows that were there before the records begin: the first day of the records, or a column"
             ),
         ] = None,
+        from_start: Annotated[
+            bool,
+            Field(description="The user said that there are no such rows: all were watched from their start"),
+        ] = False,
         visits: Annotated[
             float | None, Field(description="Days between two visits, if rows are only seen then")
         ] = None,
@@ -1772,6 +1776,7 @@ def _questions(app: Server) -> None:
         and models. Use this in place of a formula. Tell the user the answer under 'says', the rows under 'problems',
         and ask what 'records' and 'asks_visits' ask."""
         options = {"start": start, "end": end, "until": until, "unit": unit, "entry": entry, "visits": visits}
+        options["from_start"] = from_start
         return app.act(project, "watched", table=table, save=save, **options)
 
     @app.tool("Show how long until something happens")

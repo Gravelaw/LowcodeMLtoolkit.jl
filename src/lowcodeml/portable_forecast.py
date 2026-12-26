@@ -1605,7 +1605,7 @@ def _solve(raw, orders, season, w, z, before_too: bool):
     """The errors for given weights, with the column weights by least squares.
 
     `before_too` estimates the errors before the first period along; otherwise they count as 0. Returns the errors, the
-    column weights, the spread that belongs to the exact likelihood, and the filtered columns."""
+    column weights, the part of the likelihood for these early errors, and the filtered columns."""
     from scipy.signal import lfilter
 
     past, errors = _filters(raw, orders, season)
@@ -1643,9 +1643,11 @@ def _fit_orders(
     if known - size - 1 <= 0:
         return None
     scale = w.std() if w.std() > 1e-9 * (np.abs(filled).max() + 1e-300) else 1.0
-    raw = np.full(count, 0.1) if start is None else np.clip(start, -19.0, 19.0)
+    raw = np.full(count, 0.1) if start is None else np.clip(start[:count], -19.0, 19.0)
 
-    def weighted(r: np.ndarray) -> np.ndarray:  # the exact likelihood, written as a sum of squares
+    # The likelihood as a sum of squares. It is exact for the errors before the first period, but values before it count
+    # as 0. So it differs from the exact likelihood where a series hardly fades.
+    def weighted(r: np.ndarray) -> np.ndarray:
         e, _, spread, _ = _solve(r, orders, season, w / scale, z / scale, before_too)
         return e * np.exp(min(spread / (2 * known), 50.0))
 
@@ -1655,6 +1657,7 @@ def _fit_orders(
     squares = float(e @ e)
     score = known * np.log(max(squares / known, 1e-12 * scale**2)) + spread
     score += 2 * size + 2 * size * (size + 1) / (known - size - 1)
+    cost = float(score)
     if count and max(_edge(raw[: p + q], p), _edge(raw[p + q :], P)) > 0.995:
         score = np.inf  # at the edge: the same as another number of differences
     kept = z.shape[1] - gaps
@@ -1672,6 +1675,7 @@ def _fit_orders(
         "sure": sure.tolist(),
         "length": len(y),
         "score": float(score),
+        "cost": cost,  # the same without the rule about the edge, to compare two fits of the same orders
     }
 
 
@@ -1746,8 +1750,14 @@ def _find_orders(y: np.ndarray, outside: np.ndarray, season: int, force: bool) -
                 break
     if (quick := seen[best]) is None:
         return None
-    # Orders by the quick form, numbers by the exact one. The exact one in the search too was clearly worse in trials.
-    return _fit_orders(y, outside, quick["orders"], season, before_too=True) or quick
+    # Orders by the quick form, numbers by the full one. The full one in the search too was clearly worse in trials.
+    return _best_fit(y, outside, quick["orders"], season) or quick
+
+
+def _best_fit(y: np.ndarray, outside: np.ndarray, orders: list[int], season: int) -> dict | None:
+    """The better of two fits from different first numbers, because one can stop at numbers that are not the best."""
+    found = [_fit_orders(y, outside, orders, season, True, first) for first in (None, np.full(20, -1.0))]
+    return min(filter(None, found), key=lambda fit: fit["cost"], default=None)
 
 
 def arima_ahead(model: dict, y: np.ndarray, outside: np.ndarray, future: np.ndarray) -> np.ndarray:
@@ -1870,11 +1880,13 @@ def _learn_series(panel: dict, learned: dict, spec: dict, line: int, before: dic
         found = _find_orders(y, outside, season, params["season"] == "yes")
     elif any(orders[3:]) and season < 2:
         return {"why": "orders for the season need three whole seasons, of at most 24 periods"}
+    elif before:
+        found = _fit_orders(y, outside, orders, season, True, np.array(before["raw"]))
     else:
-        found = _fit_orders(y, outside, orders, season, True, np.array(before["raw"]) if before else None)
+        found = _best_fit(y, outside, orders, season)
     if found is None:
         return {"why": "it is too short"}
-    found.pop("score")
+    del found["score"], found["cost"]
     first = int(sum(found["orders"][k] for k in (1, 4)) < 2)  # the level or the slope comes first
     weights = [
         {"name": name, "weight": found["columns"][first + j], "sure": found["sure"][first + j]}
@@ -1929,7 +1941,8 @@ def _learn_arima(panel: dict, spec: dict, on_series=None) -> dict:
 
 
 def _arima(fitted: dict, panel: dict, lines: np.ndarray, simple: np.ndarray, steps: int):
-    """The next `steps` periods of these series, and which model each of them used.
+    """The next `steps` periods of these series, and which model each of them used. They begin as many periods after the
+    end as the data arrives late.
 
     On a longer or newer history the orders stay and the numbers are learned again. A shorter one is not enough to
     learn from, so the saved numbers are used. A series that training did not know gets orders of its own."""
@@ -1953,7 +1966,7 @@ def _arima(fitted: dict, panel: dict, lines: np.ndarray, simple: np.ndarray, ste
             continue
         begin = max(int(known[0]), mine["from"] - panel["first"], known[-1] + 1 - MOST_HISTORY)
         at = np.arange(begin, known[-1] + 1)
-        ahead = np.arange(known[-1] + 1, len(y) + steps)
+        ahead = np.arange(known[-1] + 1, len(y) + delay_of(settings) + steps)
         _, d, _, _, D, _ = mine["orders"]
         if len(at) <= d + D * mine["season"]:
             continue

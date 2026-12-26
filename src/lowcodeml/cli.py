@@ -525,6 +525,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DATE",
         help="for rows that were there before the records begin: the first day of the records, or a column",
     )
+    p.add_argument(
+        "--from-start", action="store_true", help="every row was watched from its start, also old ones"
+    )
     p.add_argument("--visits", type=float, metavar="DAYS", help="rows are only seen at visits this far apart")
     p.add_argument("--dry-run", action="store_true", help="only say what would come out")
 
@@ -1600,12 +1603,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "watched":
         dates = (args.table, args.start, args.end, args.until)
         options = {"unit": args.unit, "entry": args.entry, "visits": args.visits, "save": not args.dry_run}
+        options["from_start"] = args.from_start
         found = project.watched(*dates, **options)
         lines = [found["says"], *(f"note: {p['rows']:,} rows have {p['what']}" for p in found["problems"])]
         if records := found["records"]:
             lines.append(
                 f"question: {records['rows']:,} rows started before {records['begin']}, the earliest end. Were they "
-                f"there before the records begin? Then add --entry {records['begin']}"
+                f"there before the records begin? Then add --entry {records['begin']}, otherwise --from-start"
             )
         if found["asks_visits"]:
             lines.append(f"question: {found['asks_visits']}")

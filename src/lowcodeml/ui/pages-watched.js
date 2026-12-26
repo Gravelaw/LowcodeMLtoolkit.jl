@@ -1,5 +1,5 @@
 // Dates in place of a time: when it started, when it happened, and until when the others are known.
-import { button, closer, dialog, field, form, h, input, madeDates, notice, num, plural, select, toast } from "./core.js";
+import { button, closer, dialog, field, form, h, input, madeDates, notice, num, plural, select, tick, toast } from "./core.js";
 
 const ENDS = /(^|_|\b)(end|ended|left|leave|churn|died|death|fail|failed|closed?|stop|stopped|cancel|relapse|progress)/i, STARTS = /start|begin|began|join|sign|admi|open|built|birth|from|since|enrol|install/i, SEEN = /last|seen|visit|contact|follow/i;
 const datesOf = (info) => [...new Set([...madeDates(info), ...Object.keys(info.types).filter((c) => info.types[c].startsWith("date"))])];
@@ -31,10 +31,11 @@ export function askDates(app, name, newer = null) {
   const until = select([["", "One day for all"], ...dates.map((c) => [c, `Each row has its own, in ${c}`])], old && !fixed ? old.until : old ? "" : first(SEEN, [began, ended]) ?? "");
   const day = input(newer?.latest ?? (fixed ? old.until.slice(0, 10) : ""), { type: "date" }), dayBox = field("Until this day", day, "The latest date in the table, as a guess. If the data was taken later, choose that day.");
   const unit = select(["days", "hours", "months", "years"], old?.unit ?? "days"), entry = input(old?.entry && !dates.includes(old.entry) ? old.entry.slice(0, 10) : "", { type: "date" }), visits = input(old?.visits ?? "", { type: "number", min: 1, step: "any" });
-  const entryBox = h("div", { class: "form", hidden: !entry.value }, h("p", null), field("First day of the records", entry, "Leave it empty if every row was watched from its start.")), visitsBox = field("Days between two visits", visits, "Leave it empty if rows can be lost on any day.");
+  const whole = h("input", { type: "checkbox", checked: Boolean(old?.from_start) });
+  const entryBox = h("div", { class: "form", hidden: !entry.value && !whole.checked }, h("p", null), field("First day of the records", entry), tick("Every row was watched from its start", whole)), visitsBox = field("Days between two visits", visits, "Leave it empty if rows can be lost on any day.");
   visitsBox.hidden = !visits.value;
   const said = h("div", { class: "form", "aria-live": "polite" });
-  const read = () => ({ table: name, start: start.value, end: end.value, until: until.value || day.value || null, unit: unit.value, entry: entry.value || (old?.entry && dates.includes(old.entry) ? old.entry : null), visits: Number(visits.value) || null });
+  const read = () => ({ table: name, start: start.value, end: end.value, until: until.value || day.value || null, unit: unit.value, entry: entry.value || (old?.entry && dates.includes(old.entry) ? old.entry : null), from_start: whole.checked, visits: Number(visits.value) || null });
   let turn = 0;
   const look = async () => {
     const mine = ++turn;
@@ -55,7 +56,9 @@ export function askDates(app, name, newer = null) {
       said.replaceChildren(notice("warn", error.message));
     }
   };
-  for (const box of [start, end, until, day, unit, entry, visits]) box.addEventListener("change", look);
+  whole.addEventListener("change", () => (entry.value = whole.checked ? "" : entry.value));
+  entry.addEventListener("change", () => (whole.checked = whole.checked && !entry.value));
+  for (const box of [whole, start, end, until, day, unit, entry, visits]) box.addEventListener("change", look);
   return new Promise((done) => {
     let made = null;
     const { box, close } = dialog(newer ? "Until when do you know about them now?" : "Work out the time from dates", form("Make the columns", async () => {

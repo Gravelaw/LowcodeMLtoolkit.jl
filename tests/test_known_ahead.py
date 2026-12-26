@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 import lowcodeml as lc
 from lowcodeml import data as tables
 from lowcodeml import portable_forecast as pf
+from lowcodeml import pretrained
 from lowcodeml.actions import set_task
 from lowcodeml.cli import main
 from lowcodeml.forecasting import _panel, forecast_view, read_events
@@ -111,6 +112,44 @@ def test_values_from_after_the_start_change_no_forecast(tmp_path, model, delay):
     assert np.array_equal(answers(changed("promo", at + delay + 7)), before)  # after the forecast
     assert not np.array_equal(answers(changed("promo", at + delay, at + delay + 7)), before)
     assert not np.array_equal(answers(changed("visitors", at - 1, at)), before)
+
+
+KINDS = [k for k in pf.FORECASTERS if k not in ("last_value", "custom_network", "pretrained")]
+
+
+@pytest.mark.parametrize("model", KINDS)
+def test_forecasts_from_late_data_belong_to_their_days(tmp_path, model, torch):
+    """The values are two days late. A forecast that began right after the last one would miss by a third."""
+    p = start(tmp_path, promotions(3, 400), promo="ahead")
+    p.split("sales", horizon=7, folds=3, delay=2)
+    params = {"average": {"models": ["ridge", "arima"]}, "season_average": {"seasons": 4}, "lightgbm": FAST}
+    if "ahead" in pf.READS.get(model, ()) or model == "average":
+        most = 0.13
+    else:  # it does not know the promotions
+        p.roles("sales", promo="ignore")
+        p.split("sales", horizon=7, folds=3, delay=2)
+        most = 0.23
+    run = p.train(model, params=params.get(model, {}))
+    oof = pl.read_parquet(p.store.path / "runs" / run["id"] / "oof.parquet")
+    usual = pl.read_csv(tmp_path / "sales.csv").group_by("shop").agg(usual=pl.col("sales").median())
+    oof = oof.join(usual, left_on="series", right_on="shop")
+    # Half of the values, so that a few promotions decide nothing.
+    assert ((oof["predicted"] - oof["actual"]).abs() / oof["usual"]).median() < most
+
+
+@pytest.mark.parametrize(
+    "model", ["baseline", "last_value", "season_average", "ets", "arima", "related", "pretrained"]
+)
+def test_two_days_late_is_the_end_of_a_forecast_two_days_longer(tmp_path, model, made_up_weights):
+    pretrained.add_file(made_up_weights)
+    p, found = start(tmp_path, promotions(3, 150), promo="ahead"), []
+    for horizon, delay in ((9, 0), (7, 2)):
+        p.split("sales", horizon=horizon, folds=3, delay=delay)
+        run = p.train(model)
+        panel = _panel(p.store, get_split(p.store))
+        early = pf.cut(panel, panel["first"] + 120)
+        found.append(pf.forecast(pf.fit_forecaster(early, run["spec"]), early)[0][:, -7:])
+    np.testing.assert_allclose(found[0], found[1], rtol=1e-9)
 
 
 @pytest.mark.parametrize("model", ["ridge", "arima", "neural_network", "average"])

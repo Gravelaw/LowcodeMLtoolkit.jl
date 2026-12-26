@@ -304,6 +304,23 @@ def test_late_entry(machines):
         machines.split("m")
 
 
+def test_the_question_about_older_rows_stays_until_it_is_answered(machines):
+    asked = ("m", "years_watched", "has_failed")
+    machines.watched("m", "built", "failed", "2025-01-01", unit="years")
+    # Nobody has said yet when the records begin. So the question stands beside every result.
+    plain = machines.survival_curves(*asked, at=10)
+    asks = "rows started before 2020-01-01, the first day on which anything ended"
+    assert any(asks in c["detail"] for c in plain["checks"])
+    split = machines.split("m")
+    assert any(asks in note for note in split["warnings"])
+    assert any(asks in note for note in machines.train("cox", at=10)["notes"])
+    machines.watched("m", "built", "failed", "2025-01-01", unit="years", from_start=True)
+    assert not any(asks in c["detail"] for c in machines.survival_curves(*asked, at=10)["checks"])
+    assert not any(asks in note for note in machines.split("m")["warnings"])
+    with pytest.raises(PipelineError, match="or none was"):
+        machines.watched("m", "built", "failed", "2025-01-01", entry="2020-01-01", from_start=True)
+
+
 @pytest.fixture
 def late(tmp_path):
     rng = np.random.default_rng(1)

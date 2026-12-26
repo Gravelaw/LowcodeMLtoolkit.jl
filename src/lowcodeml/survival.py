@@ -49,6 +49,7 @@ from .watched import (
     latest_date,
     left_early,
     made_of,
+    older_note,
     same_pace,
     still_true,
     visits_question,
@@ -305,6 +306,8 @@ def _load_rows(store, table, time, event, happened, more, where, entry=None, end
     length, status = df[time].cast(pl.Float64).to_numpy(), core.happened(df[event], found)
     n["events"] = int(status.sum())
     came = _came(store, table, lf, df, time, entry)
+    if came is None and (older := older_note(store, table, time)):
+        checks.append(_check("rows from before the records", False, older))
     if came is not None:
         scope["note"] += f"; rows count only from {entry}"
     return df, n, checks, scope, found, length, status, came, entry if came is not None else None

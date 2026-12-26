@@ -473,7 +473,7 @@ class Project:
     def watched(self, table: str, start: str, end: str, until: str | None = None, **options: Any) -> dict:
         """How long each row was watched and whether it had happened by then, from dates. `end` is blank where it has
         not happened yet, and `until` says until when you know about those rows: a date, or the column with the day each
-        was last seen. Options: unit (days, hours, months, years), entry, visits, save."""
+        was last seen. Options: unit (days, hours, months, years), entry, from_start, visits, save."""
         from .watched import watched
 
         return watched(self.store, table, start, end, until, **options)

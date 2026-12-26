@@ -163,6 +163,7 @@ def watched(
     *,
     unit: str = "days",
     entry: str | None = None,
+    from_start: bool = False,
     visits: float | None = None,
     save: bool = True,
     revision: int | None = None,
@@ -172,7 +173,8 @@ def watched(
     `start` and `end` are columns; the end is blank where it has not happened yet. `until` says until when you know
     about those rows: a column with the day each was last seen, or one date for all. `unit` is days, hours, months or
     years. `entry` is for rows that were there before the records begin: that date, or a column with the date or the
-    time at which a row came into view. `visits` is the number of days between two visits, when rows are only seen then.
+    time at which a row came into view. `from_start` says that there are none: every row was watched from its start.
+    `visits` is the number of days between two visits, when rows are only seen then.
     The result is two or three cleaning steps, and in a project about time also the target and the event. With `save`
     false, only tell what would come out.
     """
@@ -214,7 +216,11 @@ def watched(
     if entry in schema and not (schema[entry].is_temporal() or schema[entry].is_numeric()):
         raise PipelineError(f"'{entry}' must hold dates or numbers to say when a row came into view.")
 
+    if entry and from_start:
+        raise PipelineError("Either some rows were there before the records begin, or none was.", "usage")
+
     answers = {"start": start, "end": end, "until": until, "unit": unit, "entry": entry or None}
+    answers |= {"from_start": True} if from_start else {}
     answers |= {"visits": visits, "snapshot": entry_of["snapshot"]}
     # Columns can have got new names since. The formulas stand before that, so they use the names of their place.
     then = {c: c for c in schema}
@@ -239,6 +245,10 @@ def watched(
     made = {part: later[name] for part, name in made.items()}
     result = _told(df, answers, latest) | made | {"steps": steps, "latest": str(latest) if latest else None}
     result["until"] = until
+    if result["records"]:  # until somebody answers, every result repeats the question
+        for step in steps:
+            if step["watched"]["part"] == "time":
+                step["watched"]["older"] = result["records"]
     if not save:
         return result
     roles = {end: "ignore"} | ({until: "ignore"} if until in schema else {})
@@ -344,9 +354,21 @@ def _told(df: pl.DataFrame, answers: dict, latest: dt.date | None) -> dict:
         "problems": problems,
         "asks_visits": question,
         "records": {"rows": early, "begin": str(first)}
-        if not answers.get("entry") and early > EARLY * df.height
+        if not answers.get("entry") and not answers.get("from_start") and early > EARLY * df.height
         else None,
     }
+
+
+def older_note(store: Store, table: str, time: str) -> str | None:
+    """The question about rows from before the records began, as long as nobody has answered it."""
+    said = answers_of(store, table, time)
+    if not said or not (older := said.get("older")):
+        return None
+    return (
+        f"{older['rows']:,} rows started before {older['begin']}, the first day on which anything ended. If your records "
+        "only begin then, those that ended earlier are in no file, and it seems to take longer than it does. Say on which "
+        "day the records begin, or that every row was watched from its start (Data page, or entry and from_start)."
+    )
 
 
 def late_rows(rows: list[int], when: str) -> PipelineError:

@@ -242,7 +242,8 @@ export const lines = (title, series, labels, at, { zero = false, half = false } 
  * Shares that fall in steps, such as the share of rows for which something has not happened yet. The vertical axis is
  * always 0 to 1. series: [{name, tone, points: [{x, y, low, high}], until, said: [{x, y}]}]: each point is a step,
  * `until` where the line ends, `fitted` a smooth line [{x, y}] beside the steps, dashed after `until`, `smooth` for one that is only known at these places, `said` a dashed line of what was expected. `at` = {x, text} marks one place. With
- * `named`, the name stands at the end of each line, for more lines than there are colours.
+ * `named`, the name stands at the end of each line, for more lines than there are colours and
+ * for several groups with a smooth line, where a dash means a guess and cannot tell the groups apart.
  */
 export const steps = (title, series, labels, { at, named = false } = {}) => plot(title, (view) => {
   const shown = series.filter((one) => seen(view, one.tone)), end = Math.max(...series.flatMap((one) => [one.until, one.fitted?.at(-1).x ?? 0]));
@@ -257,9 +258,9 @@ export const steps = (title, series, labels, { at, named = false } = {}) => plot
     return { one, y: p && y(p.y), text: p && `${pct(p.y)}${p.low == null || p.x === 0 ? "" : ` (${pct(p.low, 0)} to ${pct(p.high, 0)})`}` };
   })) }));
   const lane = []; // names at the end of the lines, each at least one line below the one above
-  const ends = !named ? [] : shown.map((one) => ({ one, y: y(one.points.at(-1).y) })).sort((a, b) => a.y - b.y).map(({ one, y: wanted }) => {
+  const ends = !named ? [] : shown.map((one) => ({ one, to: one.fitted?.at(-1).x > one.until ? one.fitted.at(-1) : { x: one.until, y: one.points.at(-1).y } })).map((e) => ({ ...e, y: y(e.to.y) })).sort((a, b) => a.y - b.y).map(({ one, to, y: wanted }) => {
     lane.push(Math.max(wanted - 5, (lane.at(-1) ?? -Infinity) + 13 * t));
-    return s("text", { class: "value halo", x: Math.min(x(one.until), box[2]) - 2, y: lane.at(-1), "text-anchor": "end" }, clip(one.name, 24));
+    return s("text", { class: "value halo", x: Math.min(x(to.x), box[2]) - 2, y: lane.at(-1), "text-anchor": "end" }, clip(one.name, 24));
   });
   return {
     height, box, axes: { x, y }, pick: "x", targets, can: { size: true, tall: true },

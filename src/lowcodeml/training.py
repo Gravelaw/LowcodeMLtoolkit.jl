@@ -61,7 +61,7 @@ from .target import TRIED, asked_scales, on_scale, scale_of
 from .target import advice as target_advice
 from .target import words as target_words
 from .tuning import MAX_TRIALS
-from .watched import FEW_WATCHED, input_checks
+from .watched import FEW_WATCHED, input_checks, older_note
 
 RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
 SMALL_TABLE = 10_000  # rows
@@ -398,7 +398,10 @@ def _how_watched(store: Store, table: str, view: Path, dev: pl.DataFrame, target
     usual = usual_watch(
         dev[target].cast(pl.Float64).to_numpy(), core.happened(dev[event["column"]], event), None
     )
-    return {"usual": usual, **input_checks(store, table, target, event["column"], file, inputs)}
+    found = {"usual": usual, **input_checks(store, table, target, event["column"], file, inputs)}
+    if older := older_note(store, table, target):
+        found |= {"notes": [older, *found["notes"]], "older": older}
+    return found
 
 
 def _few(columns: list[str]) -> str:
@@ -1205,6 +1208,7 @@ def train(
     if event:
         spec |= {"event": event, "within": within}
         spec["times"], spec["longest"], thin = _moments(rows, spec, at)
+        thin += filter(None, [split.get("watched", {}).get("older")])
         notes = [*notes, *thin]
     rule = threshold if threshold in RULES else None
     if rule == "best" and not core.uses_threshold(metric, spec):

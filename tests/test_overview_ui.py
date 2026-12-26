@@ -31,8 +31,8 @@ def test_what_stands_out_and_where_it_leads(page, workbench, tmp_path):  # noqa:
     expect(cards.first).to_be_visible()
     assert cards.first.bounding_box()["y"] < 500
     questions = page.get_by_role("navigation", name="Ask a question").locator("li")
-    expect(questions).to_have_count(16)
-    assert all(questions.nth(i).bounding_box()["y"] < 840 for i in range(16))
+    expect(questions).to_have_count(17)
+    assert all(questions.nth(i).bounding_box()["y"] < 840 for i in range(17))
 
     page.get_by_label("What do you want to understand?").select_option("churned")
     link = cards.filter(has_text="with contract monthly")

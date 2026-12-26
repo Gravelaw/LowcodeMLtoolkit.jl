@@ -281,3 +281,17 @@ def test_a_member_worse_than_the_simple_guess_is_left_out(tmp_path):
     found = p.tune(trials=6, models=["ets", "arima", "last_value"], stack=True)
     assert found["trials"][-1]["model"] == "average"
     assert found["tuning"]["said"]
+
+
+def test_a_second_start_finds_better_numbers():
+    """From one start the search can stop too early. The better of two is never worse than either."""
+    rng, gained = np.random.default_rng(4), 0
+    for _ in range(12):
+        e = rng.normal(size=152)
+        y = 50 + np.cumsum(e[2:] - 0.9 * e[1:-1] + 0.5 * e[:-2])
+        none = np.zeros((len(y), 0))
+        first = pf._fit_orders(y, none, [2, 1, 2, 0, 0, 0], 1, True)["cost"]
+        best = pf._best_fit(y, none, [2, 1, 2, 0, 0, 0], 1)["cost"]
+        assert best <= first
+        gained += best < first - 1
+    assert gained

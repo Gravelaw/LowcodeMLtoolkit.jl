@@ -634,6 +634,8 @@ def verdict_words(run: dict) -> str:
     if found["answer"] is None:
         return f"{text}. Too few separate starts for a verdict: {found['blocks']}, where {found['needed']} are needed."
     said = f"clearly {found['answer']}" if found["answer"] != "unclear" else f"{way}, but this can be chance"
+    if found["answer"] == "better" and (count := len(run.get("trials") or [])) > 1:
+        said = f"better, as the best of {count:,} trials, so this is less sure than for a single one"
     return f"{text}. By {score_words(metric, run['spec'])}: {said}."
 
 
