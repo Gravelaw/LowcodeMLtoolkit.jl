@@ -2159,6 +2159,7 @@ html:has(.savebar) {
   box-shadow: inset calc(-10px - var(--bar, 0px)) 0 8px -8px var(--control);
 }
 .scroll {
+  isolation: isolate; /* its fixed headings stay below the links above the table */
   position: relative; /* words for screen readers in its cells stay inside, and do not make the page wider */
   max-width: 100%;
   max-height: var(--pane-height, 76vh);
