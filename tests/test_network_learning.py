@@ -305,3 +305,67 @@ def test_a_start_at_the_share_means_nothing_for_a_number(torch):
     graph = chain(node("input_1", "input"), node("output", "output", starts_at="share", smoothing=0.2))
     _, fitted = trained(graph, "numbers", max_epochs=2)
     assert not any("less sure" in n for n in fitted["model"]["notes"])
+
+
+# ---------------------------------------------------------------- what goes on inside
+
+
+def test_units_that_always_give_0_are_counted_and_said(torch):
+    graph = chain(node("input_1", "input"), node("dense_1", "dense", units=8), node("output", "output"))
+    spec, x, _, fit = plain_fit(graph)
+    model = fit()
+    model["steps"][1]["weights"]["shift"] = pn._pack(np.array([-1e6] * 6 + [1.0] * 2))
+    inputs = [{"name": f"x{i}", "at": i} for i in range(3)]
+    said = pn._inside(model, x, inputs, 0)
+    assert said["rows"] == 300 and said["looks"] == []
+    assert said["idle"] == [{"step": "dense_1", "node": "dense_1", "kind": "dense", "idle": 6, "units": 8}]
+
+    model["inside"] = said
+    advice = networks.training_advice(spec, model)
+    assert advice["case"] == "idle" and advice["said"].startswith("6 of 8 units of Dense 1 always give 0")
+    assert advice["change"] == {"learning_rate": 0.0003}
+    spec["params"]["learning_rate"] = 0.0002
+    advice = networks.training_advice(spec, model)
+    assert advice["change"] == {"dense_1.activation": "leaky_relu"} and advice["now"] == {
+        "dense_1.activation": "relu"
+    }
+    # It can be done: the change is a setting that this network has.
+    spec["params"] |= advice["change"]
+    assert "inside" in fit()
+
+
+def test_what_attention_looks_at(torch):
+    """One square for each head, whose lines add up to 1, with the names of the columns."""
+    graph = networks.template("attention")
+    df, fitted = trained(graph, "two", max_epochs=3)
+    model = fitted["model"]
+    x = core.apply_prep(df, fitted["prep"])[0]
+    looks = model["inside"]["looks"]
+    names = {i["name"] for i in pn.matrix_inputs(fitted["prep"])}
+    assert [one["node"] for one in looks] == ["custom_1"] * 2 and set(looks[0]["lines"]) == names == set(
+        looks[1]["lines"]
+    )
+    heads = np.array(looks[0]["heads"])
+    assert heads.shape == (4, len(names), len(names))
+    np.testing.assert_allclose(heads.sum(-1), 1, atol=1e-3)
+
+    # As PyTorch counts it, from the same numbers.
+    one = next(i for i, s in enumerate(model["steps"]) if s["kind"] == "attention")
+    weights = [{k: torch.tensor(v) for k, v in own.items()} for own in pn._weights(model)]
+    learned = x[np.arange(len(x)) % 5 != 0]
+    before = pn._forward(torch, model["steps"][:one], weights[:one], torch.tensor(learned), False)
+    size, own = before.shape[-1], weights[one]
+    theirs = torch.nn.MultiheadAttention(size, 4, batch_first=True).double()
+    with torch.no_grad():
+        theirs.in_proj_weight.copy_(own["ask"].T)
+        theirs.in_proj_bias.copy_(own["ask_shift"])
+        near = theirs(before, before, before, average_attn_weights=False)[1].mean(0)
+    np.testing.assert_allclose(heads, near.numpy(), atol=1e-4)
+
+
+def test_what_goes_on_inside_does_not_change_the_answers(torch):
+    df, fitted = trained(networks.template("attention"), "two", max_epochs=2)
+    x = core.apply_prep(df, fitted["prep"])[0]
+    old = {k: v for k, v in fitted["model"].items() if k != "inside"}  # a run from before this existed
+    np.testing.assert_array_equal(pn.predict(old, x), pn.predict(fitted["model"], x))
+    assert networks.training_advice(fitted["spec"], old) is not None

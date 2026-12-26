@@ -9,6 +9,7 @@ import { endings, eventWords, hazardPart, riskOnly, rowCurve, survivalChoices, s
 import { waiting } from "./pages-data.js";
 import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
+import { bendName } from "./network-canvas.js";
 import { testRowsNext } from "./strip.js";
 import { scaleWords, targetScale } from "./target-scale.js";
 import { tryParts } from "./pages-try.js";
@@ -312,7 +313,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (key === "custom_network") {
       setter = own.boxes;
       metric.say();
-      const part = networkPart(app, { own, tip, stops, old, wanted: wantedNetwork, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(scaled ? scaled.read() : {}) }) });
+      const part = networkPart(app, { own, tip, stops, old, advised, wanted: wantedNetwork, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(scaled ? scaled.read() : {}) }) });
       read = part.read;
       ask = part.again;
       ran = part.ran;
@@ -466,7 +467,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   })).catch(() => {}); // only a hint: training says what is wrong with the table
   for (const part of [features, prep.node, ...(scaled ? [scaled.node] : [])]) part.addEventListener("change", later);
   recount = countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : { ...tries.grid(prep.read()), ...scaled?.grid() }) }), () => read().search?.trials);
-  const change = advised && Object.entries(advised.change).map(([p, v]) => `${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advised.now[p])}`).join(", ");
+  const change = advised && Object.entries(advised.change).map(([p, v]) => `${(SETTINGS[p]?.split(",")[0] ?? networkSetting(app, old.network.graph, p)).toLowerCase()} ${networkValue(v)} instead of ${networkValue(advised.now[p])}`).join(", ");
   if (change) return [h("h2", null, "New run"), h("small", { class: "advised" }, `Settings copied from run ${old.id}, with ${change}. `, button("Put the old value back", () => app.go("model", { ...app.query, advised: null }), "text")), asForm];
   return [h("h2", null, "New run"), old && h("small", null, `${old.stopped ? "The best settings from before the tuning was stopped" : `Settings copied from run ${old.id}`}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`), asForm];
 }
@@ -630,7 +631,7 @@ function detail(app, run) {
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
   const fair = names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups);
-  const found = searchFound(app, run, keep), net = run.network && h("div", { class: "pair" }, networkSection(app, run), howItLearned(app, run, keep));
+  const found = searchFound(app, run, keep), net = run.network && h("div", { class: "pair" }, networkSection(app, run, keep), howItLearned(app, run, keep));
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Predict new rows"),
@@ -803,11 +804,12 @@ function stackParts(run, keep) {
   ];
 }
 
+const networkValue = (v) => (typeof v === "string" ? bendName(v) : plain(v));
 const plain = (v) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumSignificantDigits: 6 }) : String(v));
 
 /** How the training of a drawn network went: a verdict, one thing to try next, and its curves. Runs from before the verdict have only the first curve. */
 export function howItLearned(app, run, keep) {
-  const { learning, training_advice: advice } = run, tried = Object.entries(advice?.change ?? {}).map(([p, v]) => `Try ${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advice.now[p])}`).join(", "), [title, what] = learningPart(learning, (name, text, ...more) => keep(name, [advice?.said, tried && `${tried}.`, text].filter(Boolean).join(" "), ...more)), change = Object.entries(advice?.change ?? {});
+  const { learning, training_advice: advice } = run, tried = Object.entries(advice?.change ?? {}).map(([p, v]) => `Try ${(SETTINGS[p]?.split(",")[0] ?? networkSetting(app, run.network.graph, p)).toLowerCase()} ${networkValue(v)} instead of ${networkValue(advice.now[p])}`).join(", "), [title, what] = learningPart(learning, (name, text, ...more) => keep(name, [advice?.said, tried && `${tried}.`, text].filter(Boolean).join(" "), ...more)), change = Object.entries(advice?.change ?? {});
   const detail = (name, key, y, about) => {
     const points = learning[key].map((v, i) => ({ x: i + 1, y: v }));
     return chart({ title: name, keep: keep(name, about), svg: lines(name, [{ name, tone: "--c1", points }], { x: "Rounds through the training rows", y, head: (i) => `Round ${i}` }), data: { columns: [{ key: "round", label: "Round", num: true }, { key: "value", label: y, num: true }], rows: points.map((p) => ({ round: p.x, value: p.y })) }, note: about });

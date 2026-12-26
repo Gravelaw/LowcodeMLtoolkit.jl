@@ -1780,6 +1780,7 @@ def network_of(fitted: dict) -> dict | None:
         "weights": model["count"],
         "layers": networks.layers(steps),
         "ranges": model.get("ranges"),
+        "inside": model.get("inside"),
         "loss": model.get("loss"),
         "members": portable_network.members_of(model["steps"]),
     }

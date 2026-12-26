@@ -376,6 +376,32 @@
 .net-problems > .note {
   background: var(--panel);
 }
+.net-lines {
+  display: grid;
+  gap: var(--space-6);
+  padding: 0;
+  list-style: none;
+}
+.net-lines[hidden] {
+  display: none;
+}
+.net-lines > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6) var(--space-14);
+  align-items: baseline;
+  max-width: none;
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+}
+.net-lines > li:has([aria-pressed="true"]) {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.net-lines > .error {
+  border-color: var(--bad);
+}
 .net-unsaved {
   font-size: var(--text-table);
   font-weight: 500;

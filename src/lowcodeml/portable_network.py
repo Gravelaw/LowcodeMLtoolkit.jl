@@ -51,6 +51,9 @@ _START = {"standard": "auto", "choices": ["auto", "he", "glorot"], "more": True}
 _TIMES = {"standard": 1.0, "low": 0.0, "high": 100.0, "more": True}
 _SLOPE = {"standard": 0.01, "low": 0.0, "high": 1.0}
 _ALPHA = {"standard": 1.0, "low": 0.01, "high": 10.0}  # how far below zero ELU goes
+MAY_STOP = ("relu",)  # below zero these give 0 and learn nothing, so that a unit can end there for good
+MOST_WATCHED = 1000  # rows that `_inside` looks at
+MOST_LOOKED = 60  # lines of an Attention whose looks are kept with a run
 FIRST_SLOPE = 0.25  # what PReLU begins with, before it learns its slope
 # penalty and speed multiply weight_decay and learning_rate of the training, for the weights of this block alone.
 # A block that does not learn keeps the weights it begins with.
@@ -1353,7 +1356,7 @@ def fit(
         if step["kind"] in ("input", "embedding", "tokens"):
             step["reads"] = {**step["reads"], "labels": _average_labels(step, own, x)}
         step["weights"] = {name: _pack(value) for name, value in own.items()}
-    return {
+    model = {
         "kind": "graph",
         "link": "steps" if ahead else _link(classes, classify, aim["loss"]),
         "loss": aim,
@@ -1369,6 +1372,7 @@ def fit(
         },
         "notes": notes,
     }
+    return {**model, "inside": _inside(model, x, matrix_inputs(state), spec["seed"])}
 
 
 def squeezed(middle: int, layers: list[int], series: bool = False) -> dict:
@@ -2357,8 +2361,57 @@ def _times(x: np.ndarray, weights: np.ndarray, quick: bool) -> np.ndarray:
     return x @ weights if quick or x.ndim > 2 else (x[:, None, :] @ weights)[:, 0]
 
 
-def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> np.ndarray:
-    """The same as `_forward`, step by step, for rows that nothing is learned from."""
+def _inside(model: dict, x: np.ndarray, inputs: list[dict], seed: int) -> dict:
+    """What goes on in a trained network, from some of the rows it learned from: {idle, looks}.
+
+    `idle` holds the steps with units that give 0 for each of those rows. Nothing is learned through such a unit.
+    `looks` holds, for each Attention, how much every line takes from every other one, on average over the rows: one
+    square for each head, whose lines add up to 1."""
+    some = np.random.default_rng(seed).permutation(len(x))[:MOST_WATCHED]
+    seen: dict[str, np.ndarray] = {}
+    _say(
+        _filled(model["steps"]), _weights(model), np.asarray(x[np.sort(some)], dtype=np.float64), False, seen
+    )
+    names, idle, looks = {i["at"]: i["name"] for i in inputs}, [], []
+    lines: dict[str, list[str] | None] = {}
+    for step in model["steps"]:
+        key, reads = step["id"], step.get("reads", {})
+        if step["kind"] == "tokens":
+            lines[key] = [names[at] for at in reads["numbers"]] + [one["name"] for one in reads["labels"]]
+        elif step["kind"] not in ("cut", "per_step"):  # what stays in its line keeps the name of the line
+            lines[key] = next((lines[f] for f in step["from"] if lines.get(f)), None)
+        if key not in seen:
+            continue
+        if step["kind"] == "attention":
+            if len(seen[key][0]) <= MOST_LOOKED:
+                looks.append(
+                    {
+                        "step": key,
+                        "node": step["node"],
+                        "kind": "attention",
+                        "lines": lines[key],
+                        "heads": seen[key].round(4).tolist(),
+                    }
+                )
+        elif not seen[key].all():
+            dead = int((~seen[key]).sum())
+            idle.append(
+                {
+                    "step": key,
+                    "node": step["node"],
+                    "kind": step["kind"],
+                    "idle": dead,
+                    "units": len(seen[key]),
+                }
+            )
+    return {"rows": len(some), "idle": idle, "looks": looks}
+
+
+def _say(
+    steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool, seen: dict | None = None
+) -> np.ndarray:
+    """The same as `_forward`, step by step, for rows that nothing is learned from. With `seen`, what `_inside` needs of
+    each step is put there."""
     made: dict[str, np.ndarray] = {}
     there: dict[str, np.ndarray] = {}
     for step, w in zip(steps, weights, strict=True):
@@ -2453,6 +2506,10 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
             near = near if full is None else near + ~full[:, None, None, :] * FAR
             near = np.exp(near - near.max(axis=-1, keepdims=True))
             near /= near.sum(axis=-1, keepdims=True)
+            if seen is not None:
+                held = np.ones((n, t)) if full is None else full
+                often = np.maximum(held.sum(axis=0), 1)[:, None]
+                seen[step["id"]] = (near * held[:, None, :, None]).sum(axis=0) / often
             v = (
                 np.ascontiguousarray((near @ asked[2]).transpose(0, 2, 1, 3)).reshape(n, t, d) @ w["weights"]
                 + w["shift"]
@@ -2480,6 +2537,8 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
             else:
                 v = (v * held).reshape(len(v), -1)
         made[step["id"]] = v
+        if seen is not None and _bend_of(s) in MAY_STOP and kind != "output":
+            seen[step["id"]] = (v != 0).any(axis=tuple(range(v.ndim - 1)))
         if full is not None and v.ndim == 3:
             there[step["id"]] = full
     return v

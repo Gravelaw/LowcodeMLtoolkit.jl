@@ -14,6 +14,7 @@ import functools
 import itertools
 import json
 import math
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -1048,6 +1049,8 @@ def training_advice(spec: dict, model: dict) -> dict | None:
             return says("steps", "It learned nothing: the steps are too large.", "learning_rate", usual)
         words = "It learned next to nothing. The inputs may say little about the target."
         return {"case": "nothing", "said": words, "change": {}, "now": {}}
+    if stuck := _stuck(spec, model, says_rate=rate > usual / 2):
+        return stuck if stuck["change"] else says("idle", stuck["said"], "learning_rate", _round(rate / 3))
     rounds = int(params["max_epochs"])
     if (
         curve["stopped"] == "rounds"
@@ -1079,6 +1082,30 @@ def training_advice(spec: dict, model: dict) -> dict | None:
             )
             return says("heart", words, "weight_decay", more)
     return {"case": None, "said": "The training looks normal.", "change": {}, "now": {}}
+
+
+def _stuck(spec: dict, model: dict, says_rate: bool) -> dict | None:
+    """Blocks in which at least half of the units always give 0. Steps that are too large throw them there. If the steps
+    are small already, another activation keeps them learning."""
+    found = [one for one in (model.get("inside") or {}).get("idle", ()) if 2 * one["idle"] >= one["units"]]
+    if not found:
+        return None
+    worst = max(found, key=lambda one: one["idle"] / one["units"])
+    step = next(s for s in model["steps"] if s["id"] == worst["step"])
+    graph = pn.graph_of(spec)
+    top = next(n for n in graph["nodes"] if n["id"] == step["node"])
+    where = pn.name_of(top, graph.get("blocks"))
+    if inside := step["id"].partition(".")[2]:
+        where += f", {pn.name_of({'id': inside.rpartition('.')[2], 'kind': step['kind']})}"
+    said = (
+        f"{worst['idle']} of {worst['units']} units of {where} always give 0, so they learn nothing any more."
+    )
+    if says_rate:
+        return {"said": said, "change": {}}
+    setting = "kind" if step["kind"] == "activation" else "activation"
+    name = re.sub(r"#\d+", "", f"{step['id']}.{setting}")
+    change, now = {name: "leaky_relu"}, {name: step["settings"][setting]}
+    return {"case": "idle", "said": f"{said} Leaky ReLU keeps them learning.", "change": change, "now": now}
 
 
 def _round(value: float) -> float:

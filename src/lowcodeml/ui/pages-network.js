@@ -1,10 +1,10 @@
 // The network builder: blocks at the left, the drawing in the middle, the settings of the chosen block at the right.
 // Also the part of the Model page that trains a network, and the picture of one in a run.
 import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, section, select, table, tell, tick, toast, url, when } from "./core.js";
-import { bars, chart } from "./charts.js";
+import { bars, chart, heatmap } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
-import { STEP_DOWN, lossName, after, arrange, before, bendName, brief, canvas, downstream, nameOf, picture, places } from "./network-canvas.js";
+import { STEP_DOWN, lossName, after, arrange, before, bendName, brief, canvas, downstream, inOrder, nameOf, picture, places } from "./network-canvas.js";
 import { searchForm } from "./tuning.js";
 
 // ---- words
@@ -171,6 +171,33 @@ function builder(app, state) {
     open: () => side.querySelector(".net-settings :is(input, select, button)")?.focus(),
   });
 
+  // The same blocks as a list, for a small window, large letters or a screen reader. It chooses and marks like the drawing.
+  let listed = innerWidth < 640;
+  const rows = h("ol", { class: "net-lines", "aria-label": "The blocks in order" });
+  const focusOn = (id) => (listed ? rows.querySelector(`[data-id="${CSS.escape(id)}"] button`)?.focus() : board.focus(id));
+  function fillList(marks) {
+    const active = rows.contains(document.activeElement) ? document.activeElement.closest("li")?.dataset.id : null, gives = sizesOf(found);
+    rows.replaceChildren(...inOrder(state.graph).map((one) => {
+      const from = before(state.graph, one.id), mark = marks[one.id], reading = parts[one.kind].takes[1] !== 0;
+      return h("li", { "data-id": one.id, class: mark?.level ?? "" },
+        h("button", { type: "button", class: "text", "aria-pressed": String(picked.has(one.id)), onclick: () => choose([one.id], null) }, name(one.id)), h("span", null, brief(one, state.graph, parts)),
+        reading && h("small", null, from.length ? `Reads ${from.map(name).join(" and ")}` : "Reads nothing yet"), gives[one.id] && h("small", null, `Gives on ${gives[one.id]}`), mark && h("small", { class: mark.level === "error" ? "bad" : "warn" }, mark.text));
+    }));
+    if (active) focusOn(active);
+  }
+  function turn() {
+    listed = !listed;
+    layOut();
+    tell(listed ? "The blocks are a list now." : "The blocks are a drawing now.");
+  }
+  function layOut() {
+    tools.list.textContent = listed ? "As a drawing" : "As a list";
+    for (const one of [board.node, board.hint, board.tools, lower]) one.hidden = listed;
+    rows.hidden = !listed;
+    tools.arrange.hidden = listed;
+    if (!listed) paint();
+  }
+
   // ---- changing the drawing
 
   /** Every change goes through here, so that each can be taken back. Small steps of one kind, named by `kind`, count as one. */
@@ -272,7 +299,7 @@ function builder(app, state) {
       insert(g, made, target);
     });
     choose([made.id], null);
-    board.focus(made.id);
+    focusOn(made.id);
     const [from, to] = [before(state.graph, made.id), after(state.graph, made.id)];
     tell(`${name(made.id)} added${from.length ? ` after ${from.map(name).join(" and ")}` : ""}${to.length ? `, before ${to.map(name).join(" and ")}` : ""}.`);
   }
@@ -311,7 +338,7 @@ function builder(app, state) {
       tidy(g);
     });
     choose(near ? [near] : [], null);
-    if (near) board.focus(near);
+    if (near) focusOn(near);
     return undefined;
   }
   /** Definitions of blocks that nothing uses any more go, as `_used` in networks.py does it. */
@@ -344,7 +371,7 @@ function builder(app, state) {
     if (!made.size) return;
     const ids = [...made.values()];
     choose(ids, null);
-    board.focus(ids[0]);
+    focusOn(ids[0]);
     tell(`${plural(ids.length, "copy")} made. Draw an arrow to use ${ids.length === 1 ? "it" : "them"}.`.replace("copys", "copies"));
   }
   const taken = () => ({ nodes: copy(state.graph.nodes.filter((n) => picked.has(n.id))), edges: copy(state.graph.edges.filter((e) => e.every((id) => picked.has(id)))), blocks: copy(state.graph.blocks ?? {}) });
@@ -425,7 +452,7 @@ function builder(app, state) {
     const line = (p) => h("li", { class: p.level }, h("span", null, p.text), h("span", { class: "row" },
       p.fix && button(p.fix.words, () => solve(p.fix), "", { "data-does": "fix" }), p.node && node(p.node) && button("Show", () => {
         choose([p.node], null);
-        board.focus(p.node);
+        focusOn(p.node);
       }, "text", { "aria-label": `Show ${name(p.node)}` })));
     return status.replaceChildren(...[
       h("p", { class: "net-state" }, errors.length ? h("b", { class: "bad" }, "Not ready yet.") : h("b", null, "Ready to train."), !errors.length && ` ${plural(total, "weight")} learn from ${plural(t.rows, "row")} to predict ${t.target}.`),
@@ -604,7 +631,7 @@ function builder(app, state) {
           if (g.nodes.some((n) => n.x != null)) for (const n of g.nodes) for (const k of ["x", "y"]) delete n[k];
         });
         choose(made.nodes, null);
-        board.focus(made.nodes[0]);
+        focusOn(made.nodes[0]);
       }), h("small", null, "Puts the blocks inside in its place, to change them.")),
     ];
   }
@@ -622,7 +649,7 @@ function builder(app, state) {
       edit(null, (g) => Object.assign(g, made.graph));
       fillPalette();
       choose([made.node], null);
-      board.focus(made.node);
+      focusOn(made.node);
       toast(`${made.block.name} is saved. It is in the list at the left, in every project on this computer.`);
     }, h("p", null, `${ids.map(name).join(", ")} become one block. You can open it again at any time.`), field("Name", title), again, field("What it is good for", about)), [closer("Cancel")]);
   }
@@ -633,6 +660,7 @@ function builder(app, state) {
     const marks = {};
     for (const p of found?.problems ?? []) if (p.node && !(marks[p.node]?.level === "error")) marks[p.node] = p;
     board.draw({ graph: state.graph, parts, sizes: sizesOf(found), marks, selected: picked, edge });
+    fillList(marks);
     const several = [...picked].filter((id) => node(id));
     tools.undo.disabled = !past.length;
     tools.redo.disabled = !future.length;
@@ -659,6 +687,7 @@ function builder(app, state) {
       board.fit(0.7);
     }, "", { title: "Put all blocks in rows again" }),
     make: button("Make one block…", makeBlock, "", { title: "Ctrl+G" }),
+    list: button("As a list", () => turn(), "", { "data-does": "list" }),
   };
   function fillPalette() {
     const one = (label, hint, act, carry) => h("li", null, h("button", { type: "button", class: "net-part", onclick: act, onpointerdown: (e) => carry(e) }, h("b", null, label), h("small", null, hint)));
@@ -721,9 +750,9 @@ function builder(app, state) {
     const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey, key = e.key.toLowerCase(), typing = e.target.matches("input, select, textarea");
     if (key === "escape" && side.contains(e.target) && picked.size) {
       e.preventDefault();
-      return board.focus([...picked][0]);
+      return focusOn([...picked][0]);
     }
-    const act = ctrl && key === "s" ? save : typing ? null : ctrl && key === "z" ? (e.shiftKey ? redo : undo) : ctrl && key === "y" ? redo : !board.node.contains(e.target) ? null
+    const act = ctrl && key === "s" ? save : typing ? null : ctrl && key === "z" ? (e.shiftKey ? redo : undo) : ctrl && key === "y" ? redo : !(board.node.contains(e.target) || rows.contains(e.target)) ? null
       : ctrl && key === "a" ? () => choose(state.graph.nodes.map((n) => n.id), null) : ctrl && key === "d" ? duplicate : ctrl && key === "g" ? () => picked.size && makeBlock()
       : ctrl && key === "c" && !getSelection().toString() ? () => { clip = taken(); tell(`${plural(clip.nodes.length, "block")} copied.`); } : ctrl && key === "v" ? () => clip && paste(clip)
       : !ctrl && (key === "delete" || key === "backspace") ? remove : null;
@@ -732,9 +761,10 @@ function builder(app, state) {
     Promise.resolve(act()).catch((error) => toast(error.message, true));
   } }, h("div", { class: "net-builder", "data-whole": "true" }, palette, paneEdge("Width of the blocks", "blocks", { pane: () => palette, least: 150, usual: 196, most: () => Math.max(150, Math.min(400, Math.round(root.clientWidth * 0.3))) }),
     paneEdge("Width of the settings", "block", { pane: () => side, least: 240, usual: 286, most: () => Math.max(240, Math.min(560, Math.round(root.clientWidth * 0.4))), turned: true }),
-    h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.arrange, fullScreen()), board.tools), board.hint, board.node, lower, status), side), below);
+    h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.arrange, tools.list, fullScreen()), board.tools), board.hint, board.node, rows, lower, status), side), below);
 
   high(heightOf("drawing"));
+  layOut();
   const me = {
     state, node: root, heading, actions, changed, version,
     /** The page is opened, perhaps again: use what the app knows now. */
@@ -790,9 +820,31 @@ function rangeTable(ranges) {
 
 /** The loss of a run, with the setting that belongs to it. */
 const lossWords = ({ loss, level, extreme_from: extreme, focus }) => `${lossName(loss)}${level != null ? ` at the ${num(100 * level)}% level` : extreme != null ? `, extreme from ${num(extreme)} usual spreads` : focus != null ? ` with a focus of ${num(focus)}` : ""}`;
+const idleWords = ({ idle, units }) => `${num(idle)} of ${plural(units, "unit")} always give 0`;
+/** A step of a network in words, also one inside a block. */
+function stepName({ step, node, kind }, graph, parts) {
+  const one = graph.nodes.find((n) => n.id === node), inside = step.split(".").slice(1).at(-1), round = step.match(/#(\d+)/)?.[1];
+  return [one ? nameOf(one, graph, parts) : node, inside && nameOf({ id: inside.replace(/#\d+$/, ""), kind }, graph, parts), round && `round ${round}`].filter(Boolean).join(", ");
+}
+/** What each line of an Attention takes from the others, for one head or on average. */
+function looksPart(app, run, { looks, rows }, keep) {
+  const { graph } = run.network, parts = partsOf(app), spot = h("div"), average = (heads) => heads[0].map((line, i) => line.map((_, j) => heads.reduce((sum, one) => sum + one[i][j], 0) / heads.length));
+  const which = select(looks.map((one, i) => [String(i), stepName(one, graph, parts)]), "0", () => draw(true)), head = select([], "", () => draw(false));
+  const draw = (fresh) => {
+    const one = looks[Number(which.value)], names = one.lines ?? one.heads[0].map((_, i) => `Line ${i + 1}`);
+    if (fresh) head.replaceChildren(h("option", { value: "all" }, "Average of all"), ...one.heads.map((_, i) => h("option", { value: String(i) }, `Head ${i + 1}`)));
+    const values = head.value === "all" ? average(one.heads) : one.heads[Number(head.value)], title = "Which lines look at which", most = Math.max(...values.flat());
+    const text = `Read a row from left to right: how much this line takes from each of the others. A row adds up to 100%. ${head.value === "all" ? "Average of all heads" : head.selectedOptions[0].text}, over ${plural(rows, "training row")}. It shows where the network looks, and is no proof that a column causes the outcome.`;
+    spot.replaceChildren(chart({ title, keep: keep?.(title, text), note: text,
+      svg: heatmap(title, { rows: names, columns: names, values, row_tree: [], column_tree: [] }, { limit: most, lowest: 0, digits: 2, scaleLabel: "share taken", named: ["Looks", "At"], tip: (i, j) => `${names[i]} takes ${num(100 * values[i][j], 3)}%\nfrom ${names[j]}` }),
+      data: { columns: [{ key: "line", label: "Looks", head: true }, ...names.map((n, j) => ({ key: `c${j}`, label: n, num: true }))], rows: names.map((n, i) => ({ line: n, ...Object.fromEntries(values[i].map((v, j) => [`c${j}`, v])) })) } }));
+  };
+  draw(true);
+  return fold("What Attention looks at", h("div", { class: "row" }, looks.length > 1 && field("Attention", which), field("Head", head)), spot);
+}
 /** The network that a run learned with. */
-export function networkSection(app, run) {
-  const { name, graph, weights, layers } = run.network, parts = partsOf(app), [plain, version] = name.split("@");
+export function networkSection(app, run, keep) {
+  const { name, graph, weights, layers, inside } = run.network, parts = partsOf(app), [plain, version] = name.split("@"), idle = inside?.idle ?? [], many = idle.filter((one) => 2 * one.idle >= one.units);
   return h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, `The network: ${plain}, version ${version}`), button("Open this drawing", async () => {
     const { networks } = await app.act("networks", {});
     if (!networks.some((n) => n.name === plain)) await app.act("save_network", { name: plain, graph, note: `From run ${run.id}` });
@@ -800,7 +852,9 @@ export function networkSection(app, run) {
   }, "text")), h("p", null, `${num(weights)} weights. The drawing is kept with the run, so it stays as it was when the network learned.`),
   run.network.loss && h("p", null, `It learned with this loss: ${lossWords(run.network.loss)}.${run.network.members > 1 ? ` Its answer is the average of ${run.network.members} members.` : ""}`),
   run.network.ranges && fold(`Ranges of the numbers, ${plural(Object.keys(run.network.ranges).length, "column")}`, rangeTable(run.network.ranges)),
-  picture(graph, parts, { height: 420, label: plain, sizes: Object.fromEntries(layers.map((l) => [l.node, l.out])) }), fold(`Step by step, ${plural(layers.length, "step")}`, layerTable(layers, graph, parts)));
+  picture(graph, parts, { height: 420, label: plain, sizes: Object.fromEntries(layers.map((l) => [l.node, l.out])), marks: Object.fromEntries(many.map((one) => [one.node, idleWords(one)])) }),
+  idle.length > 0 && h("small", null, `${idle.map((one) => `${stepName(one, graph, parts)}: ${idleWords(one)}`).join(". ")}. That was so for each of ${plural(inside.rows, "training row")}. Nothing is learned through such a unit any more.${many.length ? " Smaller steps or Leaky ReLU keep more of them alive." : " A few are normal."}`),
+  inside?.looks.length > 0 && looksPart(app, run, inside, keep), fold(`Step by step, ${plural(layers.length, "step")}`, layerTable(layers, graph, parts)));
 }
 
 /** A setting of a network in words, such as "dense_1.units". */
@@ -820,8 +874,8 @@ export function networkSetting(app, graph, key) {
  * `own` are the fields of the training settings, `now()` gives {features, prep, log_target} as the form has them.
  * Forecasts are not compared while they are trained (`compares`).
  */
-export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve, compares = true }) {
-  const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? old.spec.params : {};
+export function networkPart(app, { own, tip, stops, old, advised, wanted, task, now, changed, solve, compares = true }) {
+  const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? { ...old.spec.params, ...advised?.change } : {};
   let read = () => { throw new Error("Draw a network first."); }, ask = () => {}, opened = false;
   // What a network is compared with. A run that was trained in the same way before is used again.
   const tree = checkbox(true), again = checkbox(true), before = checkbox(!old), againWords = h("span"), beforeWords = h("span"), latestRun = tick(againWords, again), earlier = tick(beforeWords, before);
