@@ -91,6 +91,17 @@ With `like`, or when a file replaces a table, values that do not fit the types o
 p.summarize("passengers", ["Pclass", "Sex"], value="Survived", how="mean")
 ```
 
+**See how values are spread and how groups compare.** On Explore, under "Show":
+
+| Choose | You get | In Python |
+| --- | --- | --- |
+| How a number is spread | A histogram, for all rows or for up to three groups. Zoom in for finer bars | `p.histogram("passengers", "Age", by="Sex")` |
+| A number in each group | A box plot: the middle half, the middle value and unusual values, for up to 30 groups | `p.boxes("passengers", "Fare", "Pclass")` |
+| Two labels together | Bars beside each other, stacked, or as shares of 100% | `p.grouped_bars("passengers", "Pclass", "Sex", form="share")` |
+| Where most rows lie | A grid that counts all rows of a large table. Zoom in for finer fields | `p.density("passengers", "Age", "Fare")` |
+
+A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up. "One number per group" with two labels draws the same bars, with both names on the chart.
+
 **Explain why a number changed.** Give two filters. The change is split into *mix* (more rows in a group that differs from the average) and *rate* (the group itself changed). The parts add up to the total.
 
 Add `how="sum"` to explain a total: it is split into more or fewer rows and a different average. Dates in filters are plain text, such as `day >= "2024-03-01"`, or `date("2024-03-01")`. `p.last_periods("sales")` gives the filters for the last two full months, and the months, quarters and years to choose from.
@@ -542,6 +553,17 @@ p.limit(run, handle="50/1000")  # what 5% would find, without training again
 ```
 
 The run says what that brings: "You would handle 80 of 4,000 rows, find 5 of the 50 with "yes", and 75 would be false alarms." On its page, "Rows you can handle" tries other numbers, and the table and two curves follow: how much is found for the work, and how pure the top of the list is. "Use this limit…" fills in the form for a new run, because a finished run never changes. The numbers come from validation rows, so new rows vary, more so when fewer than 50 rows have a yes. In use, "Models in use" compares how often the model said yes with what you planned. On the command line: `ithax-ml train lightgbm --handle 20/1000` and `ithax-ml limit 3 --handle 50/1000`.
+
+**Rows that stand for more than one.** In a survey a row can stand for 10 people and another for 200. Say so with the role `weight`, or in the browser in the second step of "Change target or columns…":
+
+```python
+p.roles("people", bought="target", survey_weight="weight")
+p.split("people")
+run = p.train("logistic")
+p.train("logistic", learn_weight=False)  # learn without, to compare: the scores still use the weights
+```
+
+The model then answers for the population and not for the sample, and the run says what the weights change: "Log loss 0.12 with the weights in 'survey_weight'; 1.08 if every row counts the same. 2,009 rows, about as precise as 1,259 equal ones." Only proportions matter, so 1 and 20 are the same as 0.1 and 2. New rows need no weight; if a file has the column, drift and live use count by it. Weights are for how many cases a row stands for, not for how important it is. Trees and above all random forests hold on to uneven weights less well than a logistic regression, so compare the average chance with what you know. An own score in Python gets the weights as an argument `weight`; without one it cannot decide. Weights do not say how a survey chose its areas: give rows of one household or area the role `group`. Forecasts and time until something happens refuse weights, and tests on Explore ignore them and say so. On the command line: `ithax-ml roles people survey_weight=weight` and `ithax-ml train logistic --no-weight`.
 
 **Make your own score.** There are three ways, and you pick one. In the browser: "Make your own score…" on the Model page. It shows what your latest run would get before you keep it.
 

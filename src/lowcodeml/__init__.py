@@ -175,6 +175,30 @@ class Project:
 
         return summarize(self.store, table, [by] if isinstance(by, str) else by, **options)
 
+    def histogram(self, table: str, column: str, **options: Any) -> dict:
+        """How the values of a number are spread. Options: by, bars, where."""
+        from .charts import histogram
+
+        return histogram(self.store, table, column, **options)
+
+    def boxes(self, table: str, column: str, by: str | None = None, **options: Any) -> dict:
+        """The middle half, the middle value and the unusual values of a number, per group. Options: where."""
+        from .charts import boxes
+
+        return boxes(self.store, table, column, by, **options)
+
+    def grouped_bars(self, table: str, by: str, split: str, **options: Any) -> dict:
+        """One figure per pair of two labels. Options: how, value, form (beside, stacked, share), where."""
+        from .charts import grouped_bars
+
+        return grouped_bars(self.store, table, by, split, **options)
+
+    def density(self, table: str, x: str, y: str, **options: Any) -> dict:
+        """How many rows lie where, for two numbers. Options: where, within."""
+        from .charts import density
+
+        return density(self.store, table, x, y, **options)
+
     def explain_change(
         self, table: str, value: str, before: str, after: str, segments: list[str], **options
     ) -> dict:

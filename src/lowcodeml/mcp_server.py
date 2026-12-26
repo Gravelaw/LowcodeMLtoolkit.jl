@@ -251,6 +251,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
         k: r[k] for k in ("path", "model", "rows", "columns", "renamed", "notes") if r.get(k) is not None
     },
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
+    "boxes": lambda r: prune(r, "groups.*.points"),
+    "grouped_bars": lambda r: prune(r, "rows", "columns"),
     "compare_groups": lambda r: prune(r, "quantile_plot"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
     "survival_curves": lambda r: prune(
@@ -942,6 +944,38 @@ def _questions(app: Server) -> None:
         return rows_view(
             app.act(project, "summarize", table=table, by=by, value=value, how=how, where=where, limit=limit)
         )
+
+    @app.tool("Show how values are spread", reads=True)
+    def value_spread(
+        project: Project,
+        table: Table,
+        column: Annotated[str, Field(description="Column with numbers")],
+        by: Annotated[str | None, Field(description="Compare the groups of this column")] = None,
+        kind: Annotated[
+            Literal["histogram", "boxes"],
+            Field(description="histogram: rows per class, up to 3 groups. boxes: quartiles, up to 30 groups"),
+        ] = "histogram",
+        where: Where = None,
+    ) -> dict:
+        """How the values of a number are spread: classes of a histogram, or quartiles and unusual values per group."""
+        return app.act(project, kind, table=table, column=column, by=by, where=where)
+
+    @app.tool("Compare two labels", reads=True)
+    def grouped_bars(
+        project: Project,
+        table: Table,
+        by: Annotated[str, Field(description="Column with the groups to compare")],
+        split: Annotated[str, Field(description="Column with the parts of each group")],
+        how: Literal["rows", "sum", "mean", "median", "min", "max", "unique"] = "rows",
+        value: Annotated[str | None, Field(description="Column to summarize; not needed for rows")] = None,
+        form: Annotated[
+            Literal["beside", "stacked", "share"], Field(description="share compares parts of 100%")
+        ] = "beside",
+        where: Where = None,
+    ) -> dict:
+        """One figure for each pair of two labels, such as patients by treatment and age group."""
+        options = {"how": how, "value": value, "form": form, "where": where}
+        return app.act(project, "grouped_bars", table=table, by=by, split=split, **options)
 
     @app.tool("Get month filters", reads=True)
     def month_filters(
