@@ -999,6 +999,16 @@ Without the last answer it only tells you what it would make, and proposes the l
 
 **Rows that are older than your records.** Your records begin in 2020, but some machines were built in 2005. Those that failed before 2020 are in no file, so the old ones that you see are the strong ones, and a plain curve looks too good. Say when the records begin, with `entry="2020-01-01"` in `watched`. Each row then counts only from the age it had on that day. With a column of your own, use `survival_curves(..., entry="age_at_start")`. When very few rows are watched at the beginning, the app says so, and `after=2` begins the curves later. This works for curves and for the factors, not yet for training a model.
 
+**Something else can end it.** After a death there is no relapse any more, and after a transfer no discharge. When the event column has three or more values, the app asks what each one means: it happened, something else ended it, or still going. Then there is one line per outcome and one for "nothing yet", which add up to 100%. Counting such rows as "not yet" would make the outcome look more common than it is.
+
+```python
+p.survival_curves("patients", "days", "end", happened="relapse", ended_by="died")  # remembered for the table
+```
+
+A hazard ratio then says how fast it happens among those still going, not how many get it in the end. When other outcomes end more than 5% of the rows, a model says who comes first but gives no chances. Rows that came into view later cannot be combined with this yet.
+
+**How much longer, on average?** With groups, the answer also says how much longer it takes in one group, up to a moment that all groups reach (choose another with `upto=24`). When the effect changes over time, this comes first, because one hazard ratio does not describe it. With three to ten groups, every pair is compared, and p is adjusted for the number of pairs.
+
 **Who left before the end?** A curve is only right when those who were lost are like those who stayed. The app compares the groups and tells you when one lost more rows than the others. It cannot see whether the ones at high risk leave. If rows are only seen at visits, say how many days lie between two of them, such as `visits=90`. A row then counts as lost only when a whole visit is missing.
 
 ```python
@@ -1042,11 +1052,11 @@ p.predict(a, "machines_now.csv", "next.csv", since="age", ahead=2)  # the chance
 The answer is in the unit of the time column. Give the other columns as they were at the start of each row, not as they are today. The answer is blank for a row where that goes beyond the longest time in the training rows. In the app, answer "Have the new rows already been running for a while?" on the Deploy page. An exported model, the HTTP service and a stream take `--since age --ahead 2`.
 
 - A column that is only known later, such as the number of visits, gives the answer away. The app asks about columns that go with the outcome too well.
-- When something else can make the event impossible, such as death before a relapse, the chances come out too high.
+- When something else can make the event impossible, such as death before a relapse, say so (`ended_by`). Otherwise the chances come out too high.
 - A hazard ratio is an average over time. When the check says that an effect changes, look at the curves.
-- Not here: several kinds of events, columns that change over time, random survival forests and parametric models.
+- Not here: columns that change over time, random survival forests and parametric models.
 
-On the command line: `ithax-ml survival patients days worse --by arm`, `ithax-ml survival patients days worse --factors age,arm`, `ithax-ml watched customers --start joined --end left --until 2025-01-01`, `ithax-ml score --run 1 --in now.csv --out next.csv --since age --ahead 2`, `ithax-ml split patients --positive yes` and `ithax-ml train cox --at 365 --within study`.
+On the command line: `ithax-ml survival patients days worse --by arm`, `ithax-ml survival patients days end --happened relapse --ended-by died`, `ithax-ml survival patients days worse --by arm --upto 24`, `ithax-ml survival patients days worse --factors age,arm`, `ithax-ml watched customers --start joined --end left --until 2025-01-01`, `ithax-ml score --run 1 --in now.csv --out next.csv --since age --ahead 2`, `ithax-ml split patients --positive yes` and `ithax-ml train cox --at 365 --within study`.
 
 ## MLOps engineer
 

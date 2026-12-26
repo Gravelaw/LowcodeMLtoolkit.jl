@@ -3928,6 +3928,46 @@ def test_who_is_still_there_counts_until_a_day(page, workbench, tmp_path):
     expect(page.get_by_text("Not used (empty)").first).to_be_attached()
 
 
+def test_something_else_can_end_it(page, workbench, tmp_path):
+    """Three values of the event column: each one gets a meaning. The lines and the model then follow it."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng, rows = np.random.default_rng(4), 600
+    first, other, lost = rng.exponential(2, rows), rng.exponential(1.5, rows), rng.uniform(0.5, 6, rows)
+    time = np.minimum(np.minimum(first, other), lost)
+    end = np.where(lost == time, "still going", np.where(first == time, "relapse", "died"))
+    frame = pl.DataFrame(
+        {"years": time, "end": end, "size": rng.normal(size=rows), "site": np.arange(rows) % 3}
+    )
+    frame.write_csv(tmp_path / "people.csv")
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = lc.create(tmp_path / "projects" / "trial", task="survival")
+    p.add(tmp_path / "people.csv")
+    p.roles("people", years="target", end="event")
+    page.goto(workbench)
+    page.get_by_role("link", name="trial", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="people").click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="How long until it happens?").click()
+    expect(page.get_by_role("combobox", name="still going")).to_have_value("open")
+    page.get_by_role("button", name="Show curves").click()
+    expect(page.get_by_text("Say what relapse, died means.")).to_be_visible()
+    page.get_by_role("combobox", name="relapse").select_option("happened")
+    page.get_by_role("combobox", name="died").select_option("ended")
+    page.get_by_role("button", name="Show curves").click()
+    expect(page.get_by_text("At every moment the lines add up to 100%.")).to_be_visible()
+    expect(page.get_by_role("heading", name="How it ended")).to_be_visible()
+    expect(page.get_by_text("undefined")).to_have_count(0)
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_role("combobox", name="died")).to_have_value("ended")
+    page.get_by_role("button", name="Set aside").click()
+    expect(page.get_by_text("models say who comes first but give no chances")).to_be_visible()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("figure", name="Does it tell high from low risk?")).to_be_visible()
+    assert not problems
+
+
 def test_the_time_is_worked_out_from_dates(page, workbench, tmp_path):
     """The target dialog asks for the dates, tells what comes out and asks about rows older than the records. Explore
     then counts them only from there."""

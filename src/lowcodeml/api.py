@@ -386,7 +386,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "inputs": list(core.read_inputs(run["spec"])) if "inputs" in run["spec"] else [],
                 }
                 | ({"guess": forecasting.guess_of(run)} if run["task"] == "forecasting" else {})
-                | ({"target": run["spec"]["target"]} if run["task"] == "survival" else {})
+                | (
+                    {"target": run["spec"]["target"], "risk_only": core.no_chances(run["spec"])}
+                    if run["task"] == "survival"
+                    else {}
+                )
                 | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )

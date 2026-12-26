@@ -328,7 +328,16 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "compare_visits": lambda r: prune(r, "visit_covariance", "log_likelihood"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
     "survival_curves": lambda r: prune(
-        r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
+        r,
+        "curves.*.times",
+        "curves.*.share",
+        "curves.*.low",
+        "curves.*.high",
+        "curves.*.until",
+        "curves.*.nothing_yet",
+        "curves.*.outcomes.*.share",
+        "curves.*.outcomes.*.low",
+        "curves.*.outcomes.*.high",
     ),
     "explain_rows": lambda r: prune(
         {**r, "rows": len(r["rows"])},
@@ -402,6 +411,13 @@ Entry = Annotated[
     Field(
         description="Column with the time at which each row came into view, for rows that were there before the records "
         "begin. Left out: the one that time_from_dates made; an empty text: none"
+    ),
+]
+EndedBy = Annotated[
+    str | list[str] | None,
+    Field(
+        description="Values of the event column that end it for good without it happening, such as death before a "
+        "relapse. Remembered for the table; an empty list takes that back"
     ),
 ]
 Family = Annotated[str, Field(description="Name for tests that belong together; their p-values are adjusted")]
@@ -1707,6 +1723,7 @@ def _questions(app: Server) -> None:
         happened: Annotated[
             str | None, Field(description="Value of the event column that means it happened")
         ] = None,
+        ended_by: EndedBy = None,
         group: Annotated[str | None, Field(description="Compare the groups of this column")] = None,
         groups: Annotated[list[str] | None, Field(description="Only these groups")] = None,
         within: Annotated[
@@ -1714,6 +1731,12 @@ def _questions(app: Server) -> None:
             Field(description="Compare only rows that share a value of this column, or of all these"),
         ] = None,
         at: Annotated[float | None, Field(description="A moment to read the curves at")] = None,
+        upto: Annotated[
+            float | None,
+            Field(
+                description="Count the average time up to this moment; left out: the last one all groups reach"
+            ),
+        ] = None,
         entry: Entry = None,
         after: Annotated[
             float | None, Field(description="Begin the curves at this moment, for rows that got that far")
@@ -1722,9 +1745,18 @@ def _questions(app: Server) -> None:
         family: Family = "",
     ) -> dict:
         """Kaplan-Meier curves for a table where it has not happened yet for some rows: the time by which half had it,
-        and with groups a log-rank test and hazard ratio. It is logged."""
+        and with groups a log-rank test and hazard ratio. It also gives the average time up to a moment, and all pairs
+        of three or more groups. With ended_by, the share per outcome instead. It is logged.
+        Ask the user what each value of the event column means when there are three or more."""
         options = {"happened": happened, "group": group, "groups": groups, "within": within, "at": at}
-        options |= {"entry": entry, "after": after, "where": where, "family": family}
+        options |= {
+            "entry": entry,
+            "after": after,
+            "upto": upto,
+            "ended_by": ended_by,
+            "where": where,
+            "family": family,
+        }
         return app.act(project, "survival_curves", table=table, time=time, event=event, **options)
 
     @app.tool("Find what makes it happen sooner")
@@ -1737,6 +1769,7 @@ def _questions(app: Server) -> None:
         happened: Annotated[
             str | None, Field(description="Value of the event column that means it happened")
         ] = None,
+        ended_by: EndedBy = None,
         within: Annotated[
             str | list[str] | None,
             Field(description="Compare only rows that share a value of this column, or of all these"),
@@ -1751,7 +1784,7 @@ def _questions(app: Server) -> None:
         """Hazard ratios from a Cox model: how many times as often it happens with each factor, the others held equal.
         It is logged. To predict new rows use a survival project and train_model."""
         options = {"happened": happened, "within": within, "references": references, "entry": entry}
-        options |= {"factors": factors, "where": where, "family": family}
+        options |= {"factors": factors, "ended_by": ended_by, "where": where, "family": family}
         return app.act(project, "survival_factors", table=table, time=time, event=event, **options)
 
     @app.tool("List the tests done", reads=True)
@@ -1991,6 +2024,7 @@ def _models(app: Server) -> None:
                 "column that means it happened"
             ),
         ] = None,
+        ended_by: EndedBy = None,
         seed: int | None = None,
         horizon: Annotated[int | None, Field(description="Forecasting: periods to forecast")] = None,
         every: Annotated[
@@ -2040,7 +2074,7 @@ def _models(app: Server) -> None:
         The user is asked first if there is a split already."""
         approved(answer)
         options = {"strategy": strategy, "folds": folds, "test_size": test_size, "positive": positive}
-        options["move_fills"] = move_fills
+        options |= {"move_fills": move_fills, "ended_by": ended_by}
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
         time_options |= {"step": step, "delay": delay, "level": level, "events": events}
         time_options |= {"before_events": before_events, "after_events": after_events}

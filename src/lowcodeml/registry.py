@@ -155,7 +155,8 @@ def _event(spec: dict) -> dict | None:
     """For survival: what may happen, and the time that the chance is about."""
     if not core.is_survival(spec):
         return None
-    return {**{k: spec["event"][k] for k in ("column", "value")}, "at": spec["times"][0]}
+    kept = {k: spec["event"][k] for k in ("column", "value", "ended_by") if k in spec["event"]}
+    return kept if core.no_chances(spec) else {**kept, "at": spec["times"][0]}
 
 
 def _same_kind(store: Store, name: str, run: dict) -> None:
@@ -310,7 +311,10 @@ def _card(
             facts.append(f"- Columns that say much the same, so they share importance: {linked}")
         if event := manifest["event"]:
             facts.append(
-                f"- Answers with the risk (1 is usual, 2 is twice as fast), the chance of {event['column']} = "
+                f"- Answers with the risk (1 is usual, 2 is twice as fast) of {event['column']} = {event['value']}. No "
+                f"chances, because {' or '.join(event['ended_by'])} ended many rows first"
+                if "at" not in event
+                else f"- Answers with the risk (1 is usual, 2 is twice as fast), the chance of {event['column']} = "
                 f"{event['value']} by {event['at']:g}, and the time by which that chance is one half"
             )
         if ahead := manifest["forecast"]:

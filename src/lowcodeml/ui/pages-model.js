@@ -5,7 +5,7 @@ import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-fo
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { handleField, limitPart, rareWords, shareOf } from "./limit.js";
 import { fillsNote, inputsOf, leakQuestions, vouched } from "./pages-target.js";
-import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
+import { endings, eventWords, hazardPart, riskOnly, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
 import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
@@ -118,16 +118,16 @@ export function splitForm(app, name, info, done) {
     ...(has("group") ? [["group", "Keep groups together"]] : []), ...(has("time") ? [["time", "Learn from earlier rows, check on later rows"]] : []),
   ], "");
   const folds = input(5, { type: "number", min: 2, max: 50 }), test = input(20, { type: "number", min: 0, max: 80 }), seed = input(42, { type: "number" });
-  const positive = select([["", "The last one in alphabetical order"]], ""), event = task === "survival" && Object.keys(info.roles).find((c) => info.roles[c] === "event"), which = field(event ? `Value of ${event} that means it happened` : "Outcome to predict", positive, event ? "The others count as not happened yet." : "The model gives the chance of this one.");
+  const positive = select([["", "The last one in alphabetical order"]], ""), event = task === "survival" && Object.keys(info.roles).find((c) => info.roles[c] === "event"), now = app.view.split?.table === name ? app.view.split.event : null, means = event && endings(app, name, `Value of ${event} that means it happened`, now), which = means?.node ?? field("Outcome to predict", positive, "The model gives the chance of this one.");
   which.hidden = true;
   if (task === "classification") outcomes(app, name, info, positive).then((two) => (which.hidden = !two), () => {});
-  const now = app.view.split?.table === name ? app.view.split.event : null;
   if (event) {
     which.hidden = false;
-    eventValues(app, name, event, positive, now?.column === event ? now.value : null).catch((error) => which.replaceWith(problem(error)));
+    means.show(event).catch((error) => which.replaceWith(problem(error)));
   }
   return form("Set aside", async (say) => {
-    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: positive.value || null, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
+    const said = means ? means.read() : { happened: positive.value || null, ended_by: null };
+    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: said.happened, ended_by: said.ended_by, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
     if (made) done();
   }, fillsNote(name, info), field("Test rows (%)", test), field("Method", strategy), which,
   fold("More", h("div", { class: "two" }, field("Folds", folds, "Parts that take turns as the check while a model is chosen."), field("Seed", seed, "The same seed gives the same rows."))),
@@ -399,6 +399,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (on ? metric.value === "concordance" : metric.value === "concordance_within") metric.use(on ? "concordance_within" : "concordance");
   };
   if (survival) {
+    if (riskOnly(now)) for (const option of metric.node.querySelectorAll('option[value*="_time"], option[value="brier_integrated"]')) option.disabled = true;
     survival.within.node.addEventListener("change", grouped);
     grouped();
   }
@@ -829,9 +830,9 @@ function learningPart(learning, keep) {
 
 const said = (run, v) => (run.task === "classification" ? pct(v) : run.task === "survival" ? `${num(v, 3)} times the usual risk` : num(v));
 /** The same for one column followed over its values, and for the largest errors: for survival these are chances by the chosen time. */
-const saidBy = (run, v) => (run.task === "survival" ? pct(v) : said(run, v));
+const saidBy = (run, v) => (run.task === "survival" && !riskOnly(run.spec) ? pct(v) : said(run, v));
 const answerName = (run, outcome = (run.spec.labels ?? run.spec.classes)?.[1]) => (run.task === "classification" ? `Chance of "${outcome}"` : run.task === "survival" ? "Risk" : `Predicted ${run.spec.target}`);
-const answerBy = (run, outcome) => (run.task === "survival" ? `Chance that it has happened by ${num(run.spec.times[0])}` : answerName(run, outcome));
+const answerBy = (run, outcome) => (run.task === "survival" && !riskOnly(run.spec) ? `Chance that it has happened by ${num(run.spec.times[0])}` : answerName(run, outcome));
 const several = (run) => run.spec.classes?.length > 2;
 
 const unitOf = (run, scale) => ({ "log-odds": "log-odds", chance: "chance", score: "score", log: "logarithm", both_sides: `${run.spec.target} on a scale for both sides of 0`, share: `log-odds of ${run.spec.target}`, risk: "logarithm of the risk", target: run.spec.target })[scale];

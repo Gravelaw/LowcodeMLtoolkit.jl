@@ -87,6 +87,9 @@ def _prep(args: argparse.Namespace) -> dict | None:
     return prep or None
 
 
+ENDED_BY = "survival: values of the event column that end it for good, such as death before a relapse; remembered for the table"
+
+
 def _names(text: str) -> list[str]:
     return [name.strip() for name in text.split(",") if name.strip()]
 
@@ -517,6 +520,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("time", help="column with how long each row was watched")
     p.add_argument("event", help="column that says if it had happened by then")
     p.add_argument("--happened", help="the value of the event column that means it happened")
+    p.add_argument("--ended-by", type=_names, metavar="a,b", help=ENDED_BY)
     p.add_argument("--by", help="compare the groups of this column")
     p.add_argument(
         "--factors", type=lambda text: text.split(","), help="a,b,c: hazard ratios, all else equal"
@@ -530,6 +534,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="COLUMN",
         help="the time at which each row came into view, for rows that were there before the records begin",
     )
+    p.add_argument("--upto", type=float, help="count the average time up to this moment")
     p.add_argument("--after", type=float, help="begin the curves at this moment, for rows that got that far")
     p.add_argument("--where", help="only rows where this formula holds")
 
@@ -544,6 +549,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--positive",
         help="with two classes: the one to predict the probability of; survival: the value that means it happened",
+    )
+    p.add_argument(
+        "--ended-by",
+        type=_names,
+        metavar="a,b",
+        help=ENDED_BY,
     )
     p.add_argument(
         "--move-fills",
@@ -1294,7 +1305,18 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "profile":
         return project.profile(args.table, scoring_table=args.scoring_table), 0
     if name == "split":
-        names = ("folds", "test_size", "seed", "positive", "horizon", "every", "combine", "gaps", "season")
+        names = (
+            "folds",
+            "test_size",
+            "seed",
+            "positive",
+            "ended_by",
+            "horizon",
+            "every",
+            "combine",
+            "gaps",
+            "season",
+        )
         names += ("step", "delay", "level", "before_events", "after_events", "move_fills")
         options = {k: getattr(args, k) for k in names}
         if args.events:
@@ -1427,13 +1449,14 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         made = ", ".join(found[k] for k in ("time", "event", "entry") if k in found)
         return "\n".join([*lines, f"New columns: {made}" if args.dry_run is False else ""]).strip(), 0
     if name == "survival":
-        shared = {k: getattr(args, k) for k in ("happened", "within", "where", "entry")}
+        shared = {k: getattr(args, k) for k in ("happened", "within", "where", "entry", "ended_by")}
         asked = (args.table, args.time, args.event)
         if args.factors:
-            if args.by or args.at is not None or args.after is not None:
-                raise PipelineError("With --factors, leave --by, --at and --after out.", "usage")
+            if args.by or any(v is not None for v in (args.at, args.after, args.upto)):
+                raise PipelineError("With --factors, leave --by, --at, --upto and --after out.", "usage")
             return project.survival_factors(*asked, args.factors, **shared), 0
-        return project.survival_curves(*asked, group=args.by, at=args.at, after=args.after, **shared), 0
+        shared |= {"group": args.by, "at": args.at, "after": args.after, "upto": args.upto}
+        return project.survival_curves(*asked, **shared), 0
     if name == "importance":
         return project.importance(args.run), 0
     if name == "explain" and args.out:
@@ -2076,6 +2099,16 @@ def show(result: Any) -> str:
             lines.append(
                 f"  {c['group'] or 'all rows':24} {c['rows']:>7,} rows {c['events']:>7,} events   half by {by}{at}"
             )
+            if c.get("average"):
+                low, high = c["average"]["interval"]
+                mean = f"{c['average']['value']:.4g} ({low:.4g} to {high:.4g})"
+                lines.append(f"  {'':24} up to {result['upto']:g}, on average {mean}")
+            if ends := [o for o in c.get("outcomes", []) if o["at"]]:
+                said = ", ".join(f"{o['outcome']} {o['at']['share']:.1%}" for o in ends)
+                left = max(0.0, 1 - sum(o["at"]["share"] for o in ends))
+                lines.append(f"  {'':24} {said}, nothing yet {left:.1%}")
+        for q in result.get("pairs", []):
+            lines.append(f"  {q['first']} and {q['second']}: p {q['adjusted']:.2g}, adjusted for all pairs")
         if result.get("usual_watch") is not None:
             lines.append(f"  watched for {result['usual_watch']:.4g} in the middle case")
         for t in result.get("terms", []):

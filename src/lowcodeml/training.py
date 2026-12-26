@@ -46,7 +46,15 @@ from .portable import FOLD, ROW, TEST, PipelineError
 from .profile import suspects
 from .project import KNOWN_WHEN, Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
-from .survival import check_times, entry_of, event_of, still_true, usual_watch
+from .survival import (
+    check_times,
+    entry_of,
+    event_said,
+    meaning_of,
+    still_true,
+    usual_watch,
+    without_chances,
+)
 from .target import TRIED, asked_scales, on_scale, scale_of
 from .target import advice as target_advice
 from .target import words as target_words
@@ -69,6 +77,7 @@ def make_split(
     test_size: float = 0.2,
     seed: int = 42,
     positive: str | None = None,
+    ended_by: str | list[str] | None = None,
     horizon: int | None = None,
     every: str | None = None,
     combine: str | None = None,
@@ -90,6 +99,8 @@ def make_split(
     joins several rows of one period. `season` counts its periods, or those of two seasons: [24, 168]. `delay` is how many periods late the data arrives, and `level` the share of values
     that the range around a forecast should hold. `events` are holidays and other special days, each with a date and a
     name, and `before_events` and `after_events` count days around them.
+    `ended_by` is for the time until something happens: the values of the event column after which it cannot happen any
+    more. They are remembered for the table.
     A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
     steps and gives the same way of filling to the preparation, which learns from training rows only.
     """
@@ -200,7 +211,8 @@ def make_split(
         whole = core.rename_outcomes(df[target], names)
         df = df.with_columns(whole)
     if event:
-        check_times(df, target, event, positive, store, table)
+        said = positive if positive is not None else meaning_of(store, table, event).get("happened")
+        check_times(df, target, event, said, store, table)
     used = df[target].is_not_null() & (df[event].is_not_null() if event else True)
     # A period with a blank value is not a period in which nothing happened, so these rows are kept until the periods
     # are known.
@@ -226,8 +238,9 @@ def make_split(
                 "on Explore, or keep only the rows that started after the records begin.",
                 "late_entry",
             )
-        event, found = event_of(df, target, event, positive)
-        warnings += found
+        event, found = event_said(store, table, df, target, event, positive, ended_by)
+        event, ended = without_chances(df, event)
+        warnings += [*found, *ended]
         if chosen is None and strategy == "stratified":  # too few of one kind to spread them over the folds
             fewest = df[event["column"]].cast(pl.String).value_counts()["count"].min()
             strategy = "stratified" if fewest * (1 - test_size) >= settings["folds"] + 1 else "random"
@@ -1052,6 +1065,12 @@ def train(
         )
     mine, left_out = scores.for_training(store, metric, task, split["classes"])
     scores.check_metric(metric, task, split["classes"], mine)
+    if core.no_chances(split) and (metric in scores.OF_CHANCES or at is not None):
+        raise PipelineError(
+            "Something else ends many rows before it can happen, so models say who comes first but give no chances. "
+            + ("Leave `at` out." if at is not None else f"Use concordance in place of {metric}."),
+            "usage",
+        )
     chosen, notes = feature_choice(store, split, features, prep)
     directions = core.check_directions(directions, chosen, model, task, len(split["classes"] or []))
     today = tables.types_after(split["steps"], split["types"])
@@ -1624,7 +1643,7 @@ def _moments(rows: Path, spec: dict, at: float | None) -> tuple[list[float], flo
             f"longest that any row was watched. Nothing is known about later times.",
             "usage",
         )
-    still = int((real[:, 0] >= at).sum())
+    still = len(real) if core.no_chances(spec) else int((real[:, 0] >= at).sum())
     note = f"Only {still} rows were still watched at {at:g}, so the chances by then are rough. Choose an earlier time."
     longest = float(real[:, 0].max())
     return [float(at), *np.linspace(first, last, 20).tolist()], longest, [note] if still < FEW_WATCHED else []
@@ -2234,7 +2253,8 @@ def _oof_table(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray
     if spec.get("weight"):  # `scores.held_out` reads it
         out = out.with_columns(weight=df[spec["weight"]].cast(pl.Float64).filter(keep))
     if core.is_survival(spec):  # `scores.from_oof` reads it
-        real = {n: actual[used, i] for i, n in enumerate(("actual", "happened", "within"))}
+        names = ("actual", "happened", "within", "ended")[: actual.shape[1]]
+        real = {n: actual[used, i] for i, n in enumerate(names)}
         chances = {f"chance_{i}": oof[used, i + 1] for i in range(len(spec["times"]))}
         return out.with_columns(**real, predicted=oof[used, 0], **chances)
     if not core.is_multiclass(spec):
@@ -2512,9 +2532,15 @@ def _level_curve(
     }
 
 
-def _steps(time: np.ndarray, event: np.ndarray, most: int = 200) -> dict:
-    """A survival curve to draw: the share for which it had not happened yet, from each moment on."""
-    moments, share = core.watched_share(time, event)
+def _steps(real: np.ndarray, most: int = 200) -> dict:
+    """A survival curve to draw: the share for which it had not happened yet, from each moment on. `real` holds the
+    time, whether it happened, and in a fourth column what ended it where that can be something else."""
+    time, event = real[:, 0], real[:, 1]
+    if real.shape[1] > 3 and (real[:, 3] > 1).any():
+        moments, shares = core.shares_of(time, real[:, 3])
+        share = 1 - shares[0]
+    else:
+        moments, share = core.watched_share(time, event)
     if len(moments) > most:
         keep = np.unique(np.linspace(0, len(moments) - 1, most).astype(int))
         moments, share = moments[keep], share[keep]
@@ -2542,16 +2568,16 @@ def _survival_curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> d
     groups = []
     for rows in np.array_split(order, count):
         said = predicted[rows][:, 2:].mean(axis=0)
-        groups.append({**_steps(time[rows], event[rows]), "said": said.tolist()})
+        groups.append({**_steps(actual[rows]), "said": None if np.isnan(said).any() else said.tolist()})
     by = 1 - predicted[:, 1]
-    parts = 1 if alike else int(np.clip(events // 15, 2, 10))
+    parts = 0 if np.isnan(by).any() else 1 if alike else int(np.clip(events // 15, 2, 10))
     checks = []
-    for rows in np.array_split(np.argsort(by, kind="stable"), parts):
+    for rows in np.array_split(np.argsort(by, kind="stable"), max(parts, 1)) if parts else ():
         if time[rows].max() < times[0]:  # nobody in this part was watched for that long
             continue
-        real = 1 - _share_at(_steps(time[rows], event[rows], 10**9), times[0])
+        real = 1 - _share_at(_steps(actual[rows], 10**9), times[0])
         checks.append((float(by[rows].mean()), real, len(rows)))
-    whole = _steps(time, event, 10**9)
+    whole = _steps(actual, 10**9)
     plain = np.array([_share_at(whole, t) for t in times])
     same = np.column_stack([np.zeros(len(time)), np.tile(plain, (len(time), 1))])
     simple = {s["time"]: s["brier"] for s in core.scores_over_time(actual, same, spec["times"])}
@@ -2566,7 +2592,7 @@ def _survival_curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> d
         if checks
         else None,
         "over_time": [{**s, "simple": simple.get(s["time"])} for s in over],
-        "everyone": _steps(time, event),
+        "everyone": _steps(actual),
     }
 
 

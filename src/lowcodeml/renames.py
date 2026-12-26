@@ -117,6 +117,8 @@ def follow(entry: dict, steps: list[dict], columns: list[str]) -> dict:
         }
     if entry.get("independent"):
         out["independent"] = [name(c) for c in entry["independent"]]
+    if kept := entry.get("endings"):
+        out["endings"] = kept | {"column": name(kept["column"])}
     if entry.get("rules"):
         out["rules"] = [core.rename_rule(r, new) for r in entry["rules"]]
     if kept := entry.get("outcomes"):

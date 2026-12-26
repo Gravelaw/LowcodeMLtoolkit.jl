@@ -506,7 +506,7 @@ def _name_table(
     if old:
         entry["types"] = {c: t for c, t in _taken_over(store, old, meta["types"]).items() if c not in own}
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
-        for kept in ("prep", "known_before", "independent", "rules", "outcomes", "once"):
+        for kept in ("prep", "known_before", "independent", "rules", "outcomes", "once", "endings"):
             if old.get(kept):
                 entry[kept] = old[kept]
     elif defaults:
@@ -1794,6 +1794,11 @@ def likely_event(values: list[str]) -> str | None:
         return values[-1] if values else None
     known = [v for v in values if not _NOT_YET.match(v)]
     return known[0] if len(values) == 2 and len(known) == 1 else None
+
+
+def open_values(values: list[str]) -> list[str]:
+    """Those of these values whose names say that it is still going on."""
+    return [v for v in values if _NOT_YET.match(v)]
 
 
 def event_choices(store: Store, table: str, column: str) -> list[str]:

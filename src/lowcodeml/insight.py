@@ -353,13 +353,20 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
     folder = store.path / "runs" / run["id"]
     oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
     many = core.is_multiclass(spec)
-    if core.is_survival(
-        spec
-    ):  # the chance by the chosen time; rows that were lost before it cannot be judged
-        at, by = spec["times"][0], 1 - pl.col("chance_0")
+    if core.is_survival(spec):
+        # The chance by the chosen time. Rows that were lost before it cannot be judged; where something else ended it
+        # by then, it is known that it did not happen.
+        at = spec["times"][0]
         early = (pl.col("actual") <= at) & (pl.col("happened") == 1)
-        oof = oof.filter(early | (pl.col("actual") > at)).with_columns(predicted=by)
-        gap = pl.when(early).then(1 - by).otherwise(by)
+        known = early | (pl.col("actual") > at)
+        if spec["event"].get("ended_by"):
+            known |= pl.col("ended") > 1
+        if core.no_chances(spec):  # then its place among the risks stands for the chance
+            by, shown = pl.col("predicted").rank() / pl.len(), pl.col("predicted").clip(upper_bound=700).exp()
+        else:
+            by = shown = 1 - pl.col("chance_0")
+        oof = oof.filter(known).with_columns(by.alias("__by"), predicted=shown)
+        gap = pl.when(early).then(1 - pl.col("__by")).otherwise(pl.col("__by"))
     elif many:  # the further the chance of the real class is from 1, the larger the error
         columns = zip(spec["classes"], core.probability_columns(spec), strict=True)
         chance = pl.coalesce(pl.when(pl.col("actual") == c).then(pl.col(name)) for c, name in columns)
@@ -419,7 +426,7 @@ def partial_dependence(
     def predict(frame: pl.DataFrame) -> np.ndarray:
         answers = core.predict_pipeline(fitted, frame)[0]
         if core.is_survival(spec):
-            return 1 - answers[:, 1]
+            return _risk(answers) if core.no_chances(spec) else 1 - answers[:, 1]
         return answers[:, at] if many else answers
 
     sample = _sample(store, run, rows)
@@ -450,7 +457,7 @@ def partial_dependence(
         "column": column,
         "kind": kind,
         "outcome": _outcome(spec, outcome),
-        "by": spec["times"][0] if core.is_survival(spec) else None,
+        "by": spec["times"][0] if core.is_survival(spec) and not core.no_chances(spec) else None,
         "points": line,
         "missing": average(None) if sample[column].null_count() else None,
         "average": float(np.average(usual, weights=much)),
@@ -868,7 +875,7 @@ def _story(scorer: Scorer, frame: pl.DataFrame, why: Explained, i: int, outcome:
     ]
     parts.sort(key=lambda p: -abs(p["contribution"]))
     curve = {}
-    if core.is_survival(spec):
+    if core.is_survival(spec) and not core.no_chances(spec):
         times, share = spec["times"], why.predicted[i, 1:].tolist()
         curve = {"curve": {"at": times[0], "chance": 1 - share[0], "times": times[1:], "share": share[1:]}}
     return {

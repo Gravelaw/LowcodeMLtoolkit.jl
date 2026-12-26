@@ -4957,8 +4957,15 @@ def happened(column: pl.Series, event: dict) -> np.ndarray:
     return (column.cast(pl.String) == event["value"]).cast(pl.Float64).to_numpy()
 
 
+def outcome_numbers(column: pl.Series, event: dict) -> np.ndarray:
+    """1 where it happened, 2 and more for each other thing that ended it for good, 0 where it is still open."""
+    named = {event["value"]: 1, **{v: i for i, v in enumerate(event.get("ended_by") or [], 2)}}
+    return column.cast(pl.String).replace_strict(named, default=0, return_dtype=pl.Int64).to_numpy()
+
+
 def real_values(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -> np.ndarray:
-    """The target of the chosen rows as numbers, see `encode_target`; for survival a table with three columns."""
+    """The target of the chosen rows as numbers, see `encode_target`; for survival a table with a column for the
+    time, for whether it happened and for the groups."""
     rows = df if mask is None else df.filter(pl.Series(mask))
     if not is_survival(spec):
         return encode_target(rows[spec["target"]], spec)
@@ -4967,7 +4974,16 @@ def real_values(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) ->
         names = alike(rows, as_names(spec["within"]))
         within = np.unique(names.to_numpy(), return_inverse=True)[1].astype(np.float64)
     time = rows[spec["target"]].cast(pl.Float64).to_numpy()
-    return np.column_stack([time, happened(rows[spec["event"]["column"]], spec["event"]), within])
+    event = rows[spec["event"]["column"]]
+    out = [time, happened(event, spec["event"]), within]
+    if spec["event"].get("ended_by"):  # a fourth column, only where something else can end it
+        out.append(outcome_numbers(event, spec["event"]).astype(np.float64))
+    return np.column_stack(out)
+
+
+def no_chances(spec: dict) -> bool:
+    """Whether a survival model says only who comes first, because something else ends too many rows before that."""
+    return bool((spec.get("event") or {}).get("risk_only"))
 
 
 class _AtRisk:
@@ -5136,6 +5152,19 @@ def watched_share(time: np.ndarray, event: np.ndarray) -> tuple[np.ndarray, np.n
     return moments[keep], share[keep]
 
 
+def shares_of(time: np.ndarray, codes: np.ndarray, count: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Aalen-Johansen: the moments at which something ended, and the share of rows that each of the outcomes 1, 2, ...
+    had ended right after each. Code 0 is a row that was only watched until then."""
+    count = count or int(codes.max(initial=1))
+    moments, place = np.unique(time, return_inverse=True)
+    left = len(time) - np.append(0, np.cumsum(np.bincount(place))[:-1])
+    each = np.stack([np.bincount(place, codes == k, len(moments)) for k in range(1, count + 1)])
+    ended = each.sum(axis=0)
+    before = np.append(1.0, np.cumprod(1 - ended / left)[:-1])  # nothing had happened yet just before
+    keep = ended > 0
+    return moments[keep], np.cumsum(before * each / left, axis=1)[:, keep]
+
+
 def _still_watched(time: np.ndarray, event: np.ndarray) -> Callable:
     """The share of rows whose watching has not stopped for other reasons, just before (or at) each moment. Rows that
     stand for the ones that were lost get their weight from it."""
@@ -5186,20 +5215,36 @@ def concordance(
 
 def happened_by(actual: np.ndarray, chance: np.ndarray, at: float) -> dict[str, float]:
     """How well the chances for one moment separate and fit: the AUC and the Brier score. Rows that were lost before it
-    are not judged; similar rows that were watched for longer count for them."""
+    are not judged; similar rows that were watched for longer count for them. Where something else ended it by then, it
+    is known that it did not happen."""
     time, event = actual[:, 0], actual[:, 1]
-    share = _still_watched(time, event)
+    if np.isnan(chance).any():
+        return {}
+    ended = np.maximum(event, actual[:, 3] > 0) if actual.shape[1] > 3 else event
+    share = _still_watched(time, ended)
     yes, no = (time <= at) & (event == 1), time > at
+    otherwise = (time <= at) & (ended == 1) & (event != 1)
     if not no.any() or share(at, "right") <= 0:
         return {}
     weight = 1 / share(time[yes])
     said = chance[yes]
     out = {"brier": float(((1 - said) ** 2 * weight).sum() + (chance[no] ** 2).sum() / share(at, "right"))}
+    if otherwise.any():
+        out["brier"] += float((chance[otherwise] ** 2 / share(time[otherwise])).sum())
     out["brier"] /= len(time)
     if yes.any():
         others = np.sort(chance[no])
         rank = np.searchsorted(others, said, side="left") + np.searchsorted(others, said, side="right")
-        out["auc"] = float((weight * rank).sum() / 2 / len(others) / weight.sum())
+        if otherwise.any():
+            order = np.argsort(chance[otherwise])
+            others, much = chance[otherwise][order], (1 / share(time[otherwise]))[order]
+            gathered = np.append(0.0, np.cumsum(much)) * share(at, "right")
+            rank = rank + sum(
+                gathered[np.searchsorted(others, said, side=side)] for side in ("left", "right")
+            )
+            out["auc"] = float((weight * rank).sum() / 2 / (no.sum() + gathered[-1]) / weight.sum())
+        else:
+            out["auc"] = float((weight * rank).sum() / 2 / len(others) / weight.sum())
     return out
 
 
@@ -5271,6 +5316,10 @@ def ask_under_way(fitted: dict, since: str, ahead: float | None = None) -> dict:
             "Only a model of the time until something happens can be asked about rows already under way.",
             "usage",
         )
+    if no_chances(spec):
+        raise PipelineError(
+            "This model gives a risk but no chances, because something else ends many rows first.", "usage"
+        )
     ahead = float(spec["times"][0] if ahead is None else ahead)
     if not np.isfinite(ahead) or ahead <= 0:
         raise PipelineError("How far ahead must be a time above 0.", "usage")
@@ -5325,6 +5374,8 @@ def _chance_from_here(fitted: dict, df: pl.DataFrame) -> np.ndarray:
 def survival_columns(spec: dict) -> dict[str, str]:
     """Names of the columns with predictions: the risk, the chance by the chosen time and the usual time."""
     target = spec["target"]
+    if no_chances(spec):
+        return {"risk": f"{target}_risk"}
     if asked := spec.get("under_way"):  # the usual time is counted from the start, so it says nothing here
         return {"risk": f"{target}_risk", "chance": f"{spec['event']['column']}_within_{asked['ahead']:.12g}"}
     by = f"{spec['event']['column']}_by_{spec['times'][0]:.12g}"
@@ -5337,8 +5388,10 @@ def _survival_table(fitted: dict, df: pl.DataFrame, values: np.ndarray, output: 
         chance = pl.Series(names["chance"], _chance_from_here(fitted, df)).fill_nan(None)
         risk = pl.Series(names["risk"], np.exp(np.minimum(values[:, 0], 700)))
         return [chance, risk] if output == "both" else [chance]
-    if output in ("label", "both"):
+    if output in ("label", "both") or "chance" not in names:
         out.append(pl.Series(names["risk"], np.exp(np.minimum(values[:, 0], 700))))
+    if "chance" not in names:
+        return out
     if output in ("probability", "both"):
         out.append(pl.Series(names["chance"], 1 - values[:, 1]))
     if output == "both":
@@ -6381,7 +6434,7 @@ def fit_pipeline(
     if spec["task"] in PATTERN_TASKS:
         return fit_patterns(df, spec, mask)
     part = _fit_part(df, spec, mask, state)
-    fitted = {"format": format_of(part), "spec": spec, **part}
+    fitted = {"format": format_of({"spec": spec, **part}), "spec": spec, **part}
     if spec["task"] == "regression":  # to notice an answer far beyond anything learned
         real = np.abs(decode(real_values(df, spec, mask), spec))
         fitted |= {"largest": float(real.max()), "usual": float(np.median(real))}
@@ -6392,6 +6445,7 @@ def format_of(fitted: dict) -> int:
     """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
     parts = members_of(fitted) or [fitted]
     fresh = any(s["kind"] in ("answers", "date", "pieces") for p in parts for s in p.get("prep") or [])
+    fresh = fresh or no_chances(fitted["spec"])
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
 
 
@@ -6429,7 +6483,10 @@ def _answer(
 def as_answer(model: dict, values: np.ndarray, spec: dict) -> np.ndarray:
     """What one model gives, in the form that its task needs: a column per class, or the chances over time."""
     if is_survival(spec):
-        return _over_time(model["curve"], values, spec["times"])
+        said = _over_time(model["curve"], values, spec["times"])
+        if no_chances(spec):
+            said[:, 1:] = np.nan
+        return said
     if spec["task"] == "classification":
         values = corrected(model, values)
     if is_multiclass(spec):

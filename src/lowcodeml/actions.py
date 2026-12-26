@@ -358,6 +358,8 @@ IMMEDIATE: dict[str, Callable] = {
     "event_values": lambda store, table, column: {
         "values": (values := data.event_choices(store, table, column)),
         "likely": data.likely_event(values),
+        "open": data.open_values(values),
+        "said": survival.meaning_of(store, table, column),
     },
     "queries": queries.queries,
     "keep_query": queries.keep_query,
