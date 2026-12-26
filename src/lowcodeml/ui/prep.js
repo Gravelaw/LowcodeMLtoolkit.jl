@@ -64,7 +64,7 @@ export function prepForm(info, old, columns, preview) {
 /** Preparations to try beside the chosen one. `grid(prep)` gives them as the engine wants them. */
 export function prepTries(standard, tried = {}) {
   const key = ([name, value]) => `${name}=${value}`, off = TRIES.filter(([name, value]) => (tried[name] ?? []).includes(value)).map(key);
-  const box = checks("Also try", TRIES.map((t) => [key(t), t[2]]), off, "Each tick is tried with and without, in every combination with the others and with the settings of the model.");
+  const box = checks("Also try", TRIES.map((t) => [key(t), t[2]]), off, "Each tick is tried with and without, together with the others and with the settings of the model.");
   const grid = (prep) => {
     const out = {};
     for (const t of TRIES) {

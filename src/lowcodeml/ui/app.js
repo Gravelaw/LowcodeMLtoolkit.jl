@@ -290,9 +290,10 @@ function working() {
     const old = box.querySelector(".going");
     if (old) old.textContent = words;
     else {
-      box.replaceChildren(h("span", { class: "going" }, words), button("Cancel", () => going.cancel(), "text"));
+      box.replaceChildren(h("span", { class: "going" }, words), button("Finish now, keep the best", () => going.enough?.(), "text", { "data-does": "enough" }), button("Cancel", () => going.cancel(), "text"));
       showTable();
     }
+    box.querySelector("[data-does=enough]").hidden = !going.enough;
   } else if (!box.querySelector("#recent")) box.replaceChildren(...menu("recent", [icon("jobs"), h("span", null, "Jobs")], "Recent jobs", "side", recentJobs()));
 }
 jobs.changed = working;
@@ -345,7 +346,7 @@ async function resume(id) {
 const FEATURES = [
   ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
   ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }],
-  ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Drift", "deploy", {}],
+  ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Find the best model and settings (tuning, AutoML)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Drift", "deploy", {}],
 ];
 function jump() {
   if (!app.id || document.querySelector("dialog")) return;
