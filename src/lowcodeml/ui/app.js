@@ -5,6 +5,7 @@ import { strip } from "./strip.js";
 import { showWork, tableLinks, tableList } from "./menu-tables.js";
 import { addData } from "./pages-add.js";
 import { dataPage, removeTable, unsaved } from "./pages-data.js";
+import { toBoard } from "./pages-boards.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
@@ -121,8 +122,9 @@ async function askToRun(project, file, sha256) {
     box.addEventListener("close", () => done(yes));
   });
 }
+app.board = (table, settings) => toBoard(app, table, settings);
 /** Keep a result for the report. `from` is the answer of the app it was made of. `note` is what stands under a chart; what the finding says already is left out. */
-app.keep = async ({ note, total, from, ...finding }) => {
+app.keep = async ({ note, total, from, ...finding }, quiet = false) => {
   const request = requests.get(from);
   const id = app.id, said = [finding.text, finding.scope, ...(finding.notes ?? [])].join(" ").toLowerCase();
   const more = (note ?? "").split(/(?<=[.!?]) +(?=[A-Z])/).filter((one) => one && !said.includes(one.toLowerCase().replace(/[.]$/, ""))).join(" ");
@@ -133,7 +135,7 @@ app.keep = async ({ note, total, from, ...finding }) => {
     // Someone who opened the report before this was saved is looking at a list without it.
     if (location.hash.split("?")[0] === app.address("report").split("?")[0]) app.reload();
   }
-  toast(again ? "This is already in the report." : "Added to the report.", false, app.address("report", {}, id));
+  if (!quiet) toast(again ? "This is already in the report." : "Added to the report.", false, app.address("report", {}, id));
 };
 
 let turn = 0, broken = false, arrived = "";

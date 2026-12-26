@@ -854,7 +854,7 @@ def relate_categories(
         )
     counts = dict(((r, c), k) for r, c, k in text.group_by("r", "c").len().iter_rows())
     observed = np.array([[counts.get((r, c), 0) for c in columns] for r in rows])
-    chi2, p, df_, expected = scipy.stats.chi2_contingency(observed, correction=False)
+    chi2, _, _, expected = scipy.stats.chi2_contingency(observed, correction=False)
     total = observed.sum()
     effect = {
         "name": "Cramér's V (bias-corrected, 0 to 1)",
@@ -864,13 +864,10 @@ def relate_categories(
     sparse = float((expected < 5).mean())
     result = {
         "question": f"Do {first} and {second} go together?",
-        "method": "Pearson chi-squared test",
         "estimand": "Whether the share of each label is the same in every row group",
         "estimate": None,
         "interval": None,
-        "statistic": float(chi2),
-        "df": int(df_),
-        "p": float(p),
+        **label_test(observed),
         "effect": effect,
     }
     if observed.shape == (2, 2):
@@ -894,9 +891,6 @@ def relate_categories(
                 "value": float(odds.oddsratio),
                 "interval": [float(low), float(high)],
             }
-        if sparse:
-            p = float(scipy.stats.fisher_exact(observed).pvalue)
-            result |= {"method": "Fisher's exact test", "p": p, "statistic": None, "df": None}
     fisher = result["method"].startswith("Fisher")
     advice = "so Fisher's exact test was used" if fisher else "up to 20% is usual"
     detail = f"{sparse:.0%} of cells expect fewer than 5 rows{',' if fisher else ';'} {advice}."
@@ -921,6 +915,16 @@ def relate_categories(
         + f"\ntable = df.group_by({first!r}, {second!r}).len().pivot({second!r}, index={first!r}, values='len').fill_null(0)\nprint(stats.{call})\n",
     }
     return _record(store, table, result, {"first": first, "second": second, "where": where}, family)
+
+
+def label_test(observed: np.ndarray) -> dict:
+    """Whether two sets of labels go together: chi-squared, or Fisher's exact test for a 2 by 2 table with a cell that
+    expects fewer than 5 rows."""
+    chi2, p, df, expected = scipy.stats.chi2_contingency(observed, correction=False)
+    if observed.shape == (2, 2) and (expected < 5).any():
+        p = scipy.stats.fisher_exact(observed).pvalue
+        return {"method": "Fisher's exact test", "statistic": None, "df": None, "p": float(p)}
+    return {"method": "Pearson chi-squared test", "statistic": float(chi2), "df": int(df), "p": float(p)}
 
 
 def _category_sentence(result: dict, rows: list[str], columns: list[str]) -> str:
@@ -1385,6 +1389,7 @@ test_log.__test__ = False  # not a pytest test
 __all__ = [
     "compare_groups",
     "factor_matrix",
+    "label_test",
     "mean_difference",
     "regression",
     "relate_categories",

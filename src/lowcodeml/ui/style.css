@@ -1777,6 +1777,48 @@ form > [role="alert"]:empty,
 .says > :empty:not([role]) {
   display: none;
 }
+/* A dashboard: two charts beside each other where there is room, and what filters all of them above. */
+.tabs.of-page {
+  justify-self: start;
+  width: fit-content;
+}
+.dashboard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-20);
+}
+.dashboard > .part {
+  display: grid;
+  min-width: 0;
+}
+.dashboard > .part.full,
+.dashboard > .empty {
+  grid-column: 1 / -1;
+}
+/* The number of a tile is its largest word, so the sentence below it is plain text. */
+.dashboard .big {
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+/* The other tools of a chart are there in full screen, and its keys work in the tile too. */
+.dashboard .chart-box:not(:fullscreen) .chart-tools > :not(.larger) {
+  display: none;
+}
+.dashboard.aged {
+  opacity: 0.55;
+}
+.filter-sheet {
+  width: 280px;
+  max-height: min(420px, 70vh);
+  overflow: auto;
+}
+.filters,
+.filters > .row {
+  align-items: center;
+}
+.filters select {
+  width: auto;
+}
 /* The answer below belongs to earlier choices. */
 .stale > :not(.older) {
   opacity: 0.5;
@@ -2599,6 +2641,9 @@ dialog.large {
 }
 /* The menu becomes a bar at the top. Its tables show on the Data page only, as one line that moves sideways. */
 @media (width < 1000px) {
+  .dashboard {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .jumps {
     position: static;
   }

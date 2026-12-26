@@ -283,6 +283,7 @@ REPORTED = {
     "query": "query",
     "summarize": "summarize",
     "explain_change": "explain_change",
+    "describe_groups": "describe_groups",
     "compare_groups": "compare_groups",
     "relate_columns": "relate_columns",
     "regression": "regression",
@@ -359,6 +360,8 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
         "rows_total": result.get("groups") if tool == "summarize" else None,
         "request": request,
     }
+    if tool == "describe_groups":
+        out |= {"columns": result["columns"], "rows": result["rows"]}
     if tool in ("query", "summarize"):
         out |= _numbers(result["columns"], result["rows"])
     return {k: v for k, v in out.items() if v not in (None, [])}

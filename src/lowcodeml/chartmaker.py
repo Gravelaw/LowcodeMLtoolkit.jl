@@ -403,7 +403,7 @@ def save_chart(
             f"Unknown settings: {', '.join(sorted(unknown))}. A saved chart holds no numbers."
         )
     # It has to draw, and what it decided by itself is saved, so that new rules never change an old chart.
-    fixed = _from(store, table, settings)["settings"]
+    fixed = draw_from(store, table, settings)["settings"]
     one = {"id": id or uuid.uuid4().hex[:12], "name": name, "table": table, "settings": fixed, "saved": now()}
 
     def change(items: list[dict]) -> list[dict]:
@@ -436,7 +436,7 @@ def delete_chart(store: Store, chart: str, *, revision: int | None = None) -> di
     return {"deleted": found["name"], "revision": held["revision"]}
 
 
-def _from(store: Store, table: str, settings: dict) -> dict:
+def draw_from(store: Store, table: str, settings: dict) -> dict:
     given = {k: v for k, v in settings.items() if k in SETTINGS}
     return chart(store, table, **given)
 
@@ -444,5 +444,5 @@ def _from(store: Store, table: str, settings: dict) -> dict:
 def open_chart(store: Store, chart: str) -> dict:
     """Draw a saved chart from the table as it is now. `chart` is its name or its id."""
     found = _find(store, chart)
-    drawn = _from(store, found["table"], found["settings"])
+    drawn = draw_from(store, found["table"], found["settings"])
     return drawn | {"id": found["id"], "name": found["name"]}
