@@ -27,6 +27,7 @@ from .training import Progress, get_run, raw_inputs, silent
 MOST = 500  # flagged rows on a list, when nobody says how many
 OTHERS = 0.2  # random rows, as a share of the flagged ones
 KINDS = (".csv",)
+TELLING = 20  # columns that are compared to see that a verdict stands in its own row
 LONGEST_NUMBER = 15  # digits that Excel keeps
 YES = ("yes", "y", "true", "1", "real", "x")
 NO = ("no", "n", "false", "0", "not real")
@@ -360,6 +361,7 @@ def _verdicts(
             core.cast_expr(key, kind, schema[key]).alias("key"),
             core.clean_text(verdict).str.to_lowercase().alias("said"),
             *([core.clean_text(about["checksum"]).alias("sum")] if about.get("checksum") else []),
+            *(core.clean_text(c).alias(f"cell {c}") for c in listed.columns if c in schema and c != key),
         ).collect()
     # Lines below the list, such as a total, have neither a key nor a verdict.
     given = given.filter(~(pl.col("key").is_null() & pl.col("said").is_null()))
@@ -383,6 +385,14 @@ def _verdicts(
     if given["key"].is_duplicated().any():
         twice = given.filter(pl.col("key").is_duplicated())["key"][0]
         raise PipelineError(f"'{key}' {twice} stands in this file more than once. Nothing was read.", "ids")
+    if moved := _moved(given, listed, own, key):
+        shown = ", ".join(map(str, moved[:3]))
+        raise PipelineError(
+            f"In {len(moved):,} row{'s' if len(moved) != 1 else ''} of this file the other columns belong to another "
+            f"row of the list, by '{key}': {shown}. Perhaps one column was sorted or moved without the others. "
+            "Nothing was read.",
+            "ids",
+        )
     words = given["said"].drop_nulls()
     if len(strange := words.filter(~words.is_in([*YES, *NO])).unique(maintain_order=True)):
         raise PipelineError(
@@ -393,6 +403,66 @@ def _verdicts(
         raise PipelineError(f"No row has a verdict yet. Write yes or no in the column '{verdict}'.", "empty")
     answers = given.select("key", yes=pl.col("said").is_in(YES))
     return pl.DataFrame({"key": own}).join(answers, on="key", how="left", maintain_order="left")["yes"]
+
+
+def _moved(given: pl.DataFrame, listed: pl.DataFrame, own: pl.Series, key: str) -> list:
+    """Keys in the file whose cells fit another row of the list better than their own.
+
+    A row is only compared with rows of the list, so a corrected cell or a column that Excel shows in its own way is no
+    reason to refuse: no other row fits better then."""
+    names = [c for c in listed.columns if f"cell {c}" in given.columns and c not in (key, ROW, "random")]
+    # Columns with many values tell rows apart best, and a few of them are enough.
+    names = sorted(names, key=lambda c: -listed[c].n_unique())[:TELLING]
+    if not names:
+        return []
+    cells = [(_as_text(listed[c]), _as_text(given[f"cell {c}"])) for c in names]
+    told = [(*_codes(a, b), _numbers(a), _numbers(b), _rounding(b)) for a, b in cells]
+    at = dict(zip(own.to_list(), range(own.len()), strict=True))
+    mine = np.array([at[k] for k in given["key"]])
+    moved: list = []
+    for start in range(0, given.height, 500):
+        rows = slice(start, start + 500)
+        fits = np.zeros((len(mine[rows]), own.len()), dtype=np.int16)
+        for code, code_given, number, number_given, off in told:
+            same = code_given[rows, None] == code
+            with np.errstate(invalid="ignore"):
+                same |= np.abs(number_given[rows, None] - number) <= off[rows, None]
+            fits += same
+        worse = fits[np.arange(len(fits)), mine[rows]] < fits.max(axis=1)
+        moved += given["key"][rows].filter(pl.Series(worse)).to_list()
+    return moved
+
+
+def _as_text(column: pl.Series) -> pl.Series:
+    """Cells as text, with dates and times written in one way."""
+    text = column.cast(pl.String).str.strip_chars().str.to_lowercase()
+    dates = text.str.replace(r"^(\d{4}-\d\d-\d\d)t", "${1} ").str.replace(r"(:\d\d)\.0+$", "${1}")
+    return dates.str.replace(r"^(\d{4}-\d\d-\d\d) 00:00(:00)?$", "${1}")
+
+
+def _codes(ours: pl.Series, theirs: pl.Series) -> tuple[np.ndarray, np.ndarray]:
+    """The same number for the same text. Blank cells of the file fit nothing."""
+    codes = pl.concat([ours.rename("t"), theirs.rename("t")]).rank("dense").cast(pl.Int64)
+    return codes[: ours.len()].fill_null(-1).to_numpy(), codes[ours.len() :].fill_null(-2).to_numpy()
+
+
+def _numbers(text: pl.Series) -> np.ndarray:
+    """The cells that hold a number, also with a decimal comma."""
+    return (
+        text.str.replace(r"^([+-]?\d+),(\d+)$", "${1}.${2}")
+        .cast(pl.Float64, strict=False)
+        .fill_null(np.nan)
+        .to_numpy()
+    )
+
+
+def _rounding(text: pl.Series) -> np.ndarray:
+    """How far a number may be off because a program shows fewer digits: half of the last one
+    that is not zero."""
+    parts = text.str.extract_groups(r"^[+-]?\d+(?:[.,](\d+))?(?:e([+-]?\d+))?$").struct.unnest()
+    digits = parts["1"].str.strip_chars_end("0").str.len_chars().fill_null(0).cast(pl.Float64)
+    power = parts["2"].cast(pl.Float64, strict=False).fill_null(0.0)
+    return 0.5000001 * 10.0 ** np.clip((power - digits).to_numpy(), -300, 300)
 
 
 def _words(found: dict) -> str:
