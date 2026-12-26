@@ -951,6 +951,7 @@ def _learn(panel: dict, spec: dict) -> dict:
     if len(series) > limit:
         chosen = np.sort(np.random.default_rng(spec["seed"]).choice(len(series), limit, replace=False))
         series, origins = series[chosen], origins[chosen]
+    notes = []
     if len(series):
         x, names, at, unit = past_features(panel, settings, lags, series, origins, known=known)
         ahead = np.pad(y, ((0, 0), (0, reach_of(settings))), constant_values=np.nan)
@@ -958,10 +959,19 @@ def _learn(panel: dict, spec: dict) -> dict:
         answer = ((ahead[series[:, None], origins[:, None] + steps] - at[:, None]) / unit[:, None]).ravel()
         # A quiet first day, then a machine starts: seen from that day the jump is 80 units, and learned as such it
         # would later make forecasts of ten times the largest value ever.
+<<<<<<< HEAD
         # A jump on a listed day, or when a plan changes, has a reason that the model can see, so more of it is kept.
         most = np.where(_planned(x, names, known, event_periods(settings)), 3 * FARTHEST, FARTHEST)
         use = np.abs(answer) <= most
         far, answers = int((np.abs(answer) > most).sum()), int(np.isfinite(answer).sum())
+=======
+        use = np.abs(answer) <= FARTHEST
+        if jumps := int((np.isfinite(answer) & ~use).sum()):
+            notes.append(
+                f"{jumps:,} of {int(np.isfinite(answer).sum()):,} changes in the history were over {FARTHEST} times the "
+                "usual spread, and the model did not learn from them. So it does not expect jumps that large."
+            )
+>>>>>>> 49f9cd2852112bf2efdc8ca68cd02486d7950f3b
         x, answer = x[use], answer[use]
     if changes[:, :-1].max(initial=0) < CHANGES:
         raise PipelineError(
@@ -978,6 +988,7 @@ def _learn(panel: dict, spec: dict) -> dict:
     if spec["model"] == "ridge":
         x = np.nan_to_num(x)
     model = core.fit_model(spec["model"], "regression", params, x, answer, [], spec["seed"], spec["threads"])
+<<<<<<< HEAD
     if far:
         model["notes"] = [
             *model["notes"],
@@ -986,6 +997,10 @@ def _learn(panel: dict, spec: dict) -> dict:
         ]
     model |= {"lags": lags, "columns": names, "rows": len(answer), "calm": True}
     return {**model, **({"known": known} if known else {})}
+=======
+    model["notes"] = [*model["notes"], *notes]
+    return {**model, "lags": lags, "columns": names, "rows": len(answer), "calm": True}
+>>>>>>> 49f9cd2852112bf2efdc8ca68cd02486d7950f3b
 
 
 def _answer(fitted: dict, x: np.ndarray) -> np.ndarray:
@@ -1923,7 +1938,7 @@ def partial_period(df: pl.DataFrame, settings: dict, target: str | None = None) 
         ends = ends.sort("day")
         last, day = ends[TIME][-1], ends["day"][-1]
         if (ends[TIME][:-1] > last).mean() < 0.9:
-            return []
+            return _partial_series(df, settings, day)
         return [
             f"The last day, {day}, ends at {last:%H:%M}, earlier than nearly all days before it, so its total may be too "
             f'low. To leave out the last day, add a filter step: {settings["time"]} < date("{day}").'
@@ -1938,6 +1953,40 @@ def partial_period(df: pl.DataFrame, settings: dict, target: str | None = None) 
     return [
         f"The last {settings['every']} ends early, on {last}, so its total may be too low. Leave it out with a "
         "filter step if it is not complete."
+    ]
+
+
+def _partial_series(df: pl.DataFrame, settings: dict, day: Any) -> list[str]:
+    """A note about single series whose last day ends early. Many series end at a different hour each day, so one is
+    named only when it ends earlier than ever before, by more than its days differ."""
+    if not (group := settings.get("group")):
+        return []
+    time, hour = pl.col(settings["time"]), pl.col("end").dt.time().cast(pl.Duration("us"))
+    rows = df.select(pl.col(group).cast(pl.String).alias(SERIES), time.alias("end")).drop_nulls()
+    ends = rows.group_by(SERIES, pl.col("end").dt.date().alias("day")).agg(pl.col("end").max())
+    ends = ends.with_columns(hour.alias("hour"), (pl.col("day") == day).alias("last"))
+    usual, last = pl.col("hour").filter(~pl.col("last")), pl.col("hour").filter("last").first()
+    early = (
+        ends.group_by(SERIES)
+        .agg(
+            pl.col("end").filter("last").first(),
+            (usual.len() >= 10).alias("enough"),
+            (usual.min() - last > pl.max_horizontal(usual.max() - usual.min(), pl.duration(hours=1))).alias(
+                "early"
+            ),
+        )
+        .filter(pl.col("enough") & pl.col("early"))
+        .sort(SERIES)
+    )
+    if not early.height:
+        return []
+    named = ", ".join(
+        f"{name} at {end:%H:%M}" for name, end in early.head(5).select(SERIES, "end").iter_rows()
+    )
+    more = f" and {early.height - 5:,} others" if early.height > 5 else ""
+    return [
+        f"On the last day, {day}, some series end earlier than on any day before: {named}{more}. Their totals may be too "
+        f'low. To leave out the last day, add a filter step: {settings["time"]} < date("{day}").'
     ]
 
 

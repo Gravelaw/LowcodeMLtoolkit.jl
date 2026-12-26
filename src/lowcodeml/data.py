@@ -175,6 +175,7 @@ def add_table(
             if ask and header and _header_is_data(header, meta["types"]):
                 raise _ask_names(header)
             meta["row_numbers"] = _row_numbers(lf, meta["types"])
+            meta["empty"] = _empty(lf, meta["types"])
             meta["few_values"] = _few_values(lf, meta["types"], meta["rows"])
             missing = _layout(store, like or name, set(columns))
             own: list[str] = []
@@ -1553,6 +1554,14 @@ def names_rows(column: str) -> bool:
     return bool(named) and not _AMOUNTS.match(column)
 
 
+PEOPLE = {"patient", "player", "customer", "subject", "participant", "person"}
+
+
+def names_things(column: str) -> bool:
+    """Whether a column may say who or what a row is about, by its name alone. Its values have to look like it too."""
+    return names_rows(column) or column.lower() in PEOPLE
+
+
 _COUNTS_ROWS = re.compile(
     r"^(row|record|rec|line|sr|serial|s|unnamed: ?0)?[ _.]*(id|no|nr|num|number|index|idx|#)?\.?$",
     re.IGNORECASE,
@@ -1574,6 +1583,17 @@ def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
         for c in maybe
     )
     return [c for c, yes in ends.collect(engine="streaming").row(0, named=True).items() if yes]
+
+
+def _empty(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
+    """Columns without any value. Only those that start with blanks are read to the end."""
+
+    def filled(names: list[str], rows: pl.LazyFrame) -> dict[str, bool]:
+        ask = (core.clean_text(c).is_not_null().any().alias(c) for c in names)
+        return rows.select(ask).collect(engine="streaming").row(0, named=True) if names else {}
+
+    maybe = [c for c, some in filled(list(types), lf.head(1000)).items() if not some]
+    return [c for c, some in filled(maybe, lf).items() if not some]
 
 
 def _few_values(lf: pl.LazyFrame, types: dict[str, str], rows: int) -> dict[str, int]:
@@ -1598,12 +1618,7 @@ def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[
     category_id, are labels."""
     lf = pl.scan_parquet(view_path(store, table), glob=False)
     roles = store.table_entry(table)["roles"]
-    things = {"patient", "player", "customer"}  # called by its name alone
-    names = [
-        c
-        for c in lf.collect_schema()
-        if c == marked or ((names_rows(c) or c.lower() in things) and c not in roles)
-    ]
+    names = [c for c in lf.collect_schema() if c == marked or (names_things(c) and c not in roles)]
     if not names:
         return {}
     counts = lf.select(
@@ -1622,7 +1637,7 @@ def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[
 
 def left_out(store: Store, table: str, target: str | None = None) -> dict[str, str]:
     """Columns that are no input of a model unless somebody chooses them (role "feature"), and why: "names rows",
-    when both the name and the number of values say so, "row number", or "same rows" when they were summarised from the rows that the target was summarised from."""
+    when both the name and the number of values say so, "row number", "empty", or "same rows" when they were summarised from the rows that the target was summarised from."""
     roles = store.table_entry(table)["roles"]
     target = target or next((c for c, r in roles.items() if r == "target"), None)
     columns = [*table_types(store, table), *derived_columns(store, table)]
@@ -1636,6 +1651,10 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     # A first column without a name holds the row numbers that a program wrote beside its table.
     if meta["types"].get("column 1") == "integer":
         out["column 1"] = "row number"
+    steps = store.table_entry(table)["steps"]
+    if not any(step["op"] == "python" for step in steps):  # a step may have filled it
+        filled = {c for step in steps for c in core.changes(step)}
+        out |= {c: "empty" for c in meta.get("empty", []) if c not in filled}
     if recipe := meta["options"].get("combine"):
         from .combine import summarised_together
 

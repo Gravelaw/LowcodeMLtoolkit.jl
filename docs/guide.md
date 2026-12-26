@@ -848,7 +848,7 @@ On the command line: `ithax-ml pattern sales units day --group shop`, `ithax-ml 
 
 Use this when the question is "how long until?": until a customer leaves, a machine fails or a disease gets worse. For some rows it has not happened yet. They still count, until the end of the time they were watched. Two columns say this: the **time** each row was watched, and the **event**, whether it had happened by then.
 
-**Two dates instead of a time.** Make the column as a cleaning step: `days_between(start, if_missing(end, date("2025-01-01")))`, with the day on which the data was taken, and save the result as a new table. Without `if_missing`, everybody who is still there has no time, and the curve would only show those who left. The app stops and says so.
+**Two dates instead of a time.** Make the column as a cleaning step: `days_between(start, if_missing(end, date("2025-01-01")))`, with the day on which the data was taken, and save the result as a new table. When the day is missing from the step, Explore offers a button that puts in the latest date of the table, and you can choose another. Without `if_missing`, everybody who is still there has no time, and the curve would only show those who left. The app stops and says so.
 
 ```python
 import lowcodeml as lc

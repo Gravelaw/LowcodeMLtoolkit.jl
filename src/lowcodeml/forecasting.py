@@ -141,7 +141,7 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     first = np.where(np.isnan(y).all(axis=1), periods, np.argmax(~np.isnan(y), axis=1))
     started = np.arange(periods) >= first[:, None]
     gaps = int((np.isnan(y) & started).sum())
-    if gaps:
+    if gaps and settings["gaps"] != "zero":  # else only blanks are left, and those have a note of their own
         notes.append(
             f"{gaps:,} of {int(started.sum()):,} periods have no value. They count as unknown. If no rows means "
             "nothing happened, count gaps as zero."
