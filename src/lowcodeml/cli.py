@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, kept
+from . import Project, __version__, kept, summary
 from .data import table_name
 from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
@@ -513,6 +513,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--actual", help="column with the real outcome (default: the target)")
     p.add_argument("--collect", metavar="FOLDER", help="first bring in a record kept on another computer")
     file_options(p)
+    p = command("summary", "The whole result of a run in words, for you or for the report")
+    p.add_argument("run")
+    p.add_argument("--add", action="store_true", help="put it in the report")
+    p.add_argument("--comment", default="", help="with --add: your comment on it")
+    p.add_argument(
+        "--parts",
+        nargs="+",
+        choices=summary.PARTS,
+        help="only these parts; the verdict and cautions always show",
+    )
+
     p = command("report", "Show what is in the report, or write it as one HTML file")
     p.add_argument("--out", metavar="FILE", help="write the report to this .html file, as in the workbench")
     p.add_argument("--title", help="change the title")
@@ -864,6 +875,10 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         result = project.live_use(args.model, every=args.every, **_drift_limits(args))
         found = [result[k]["status"] for k in ("drift", "accuracy") if result[k]]
         return result, 5 if "alert" in found else 0
+    if name == "summary":
+        if args.comment and not args.add:
+            raise PipelineError("--comment only works together with --add.", "usage")
+        return project.summary(args.run, add=args.add, parts=args.parts, comment=args.comment), 0
     if name == "report":
         options = {k: getattr(args, k) for k in ("title", "summary", "order")}
         return project.report(args.out, **options), 0
@@ -1156,6 +1171,8 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "own" in result and "metrics" in result:
         return show_metrics(result)
+    if "saved" in result and "cautions" in result:
+        return show_summary(result)
     if "results" in result and "title" in result:
         return show_report(result)
     if "recipe" in result and "sentence" in result:
@@ -1425,6 +1442,21 @@ def show_combined(result: dict) -> str:
             "note": "Add --save NAME to keep the table with all its rows.",
         }
         lines += ["", result["preview"]["about"], show_rows(shown)]
+    return "\n".join(lines)
+
+
+def show_summary(result: dict) -> str:
+    from .report_page import plain_rows
+
+    lines = [result["title"], result["text"]]
+    lines += [f"{summary.LEVELS[c['level']]}: {c['text']}" for c in result["cautions"]]
+    for part in result["more"]:
+        lines += ["", part["title"], *filter(None, [part.get("text")])]
+        if part.get("rows"):
+            lines.append(plain_rows(part))
+        lines += filter(None, [part.get("note")])
+    if added := result.get("added"):
+        lines += ["", "This is already in the report." if added["again"] else "Added to the report."]
     return "\n".join(lines)
 
 

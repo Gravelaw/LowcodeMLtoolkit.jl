@@ -173,7 +173,7 @@ export function forecastDetail(app, run, metric) {
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }),
       h("a", { href: app.address("deploy", { model: `run:${run.id}` }) }, "Forecast"),
       more(button("Export…", () => exportRun(app, run)), h("a", { href: app.address("model", { run: run.id, reuse: 1 }) }, "Reuse settings")))),
-    worth(run),
+    worth(app, run),
     rowsGone(run),
     notesOf(run),
     mine && h("div", { class: "form" }, h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),

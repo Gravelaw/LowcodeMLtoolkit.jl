@@ -23,7 +23,7 @@ from .words import num, plural
 FILE = "findings.json"
 KEPT = 200  # rows of a result that go along
 DRAWN = 25  # bars of a drawing that the browser makes for a result from elsewhere
-_NOT_THE_RESULT = ("id", "created", "comment", "changed", "request")
+_NOT_THE_RESULT = ("id", "created", "comment", "changed", "said", "request")
 _CLIP = re.compile(r"clip-\w+-\d+")  # a drawing gets new names for its parts every time it is made
 
 
@@ -128,7 +128,18 @@ def findings(store: Store) -> list[dict]:
 
 def shown(store: Store) -> list[dict]:
     """The kept results, each with a line when its table is not the same any more."""
-    return [{**f, "changed": changed(store, f)} for f in findings(store)]
+    return [{**f, "changed": changed(store, f), "said": cautions_of(f)} for f in findings(store)]
+
+
+def cautions_of(finding: dict) -> dict | None:
+    """The cautions of a run: at most three in sight, the most serious first, and the others folded."""
+    from .summary import LEVELS, MOST, of_notes
+
+    found = finding.get("cautions") or (of_notes(finding.get("notes") or []) if finding.get("run") else [])
+    if not found:
+        return None
+    lines = [f"{LEVELS[c['level']]}: {c['text']}" for c in found]
+    return {"shown": lines[:MOST], "folded": lines[MOST:]}
 
 
 def _change(store: Store, change: Callable[[list[dict]], list[dict]]) -> dict:
@@ -140,7 +151,9 @@ def _change(store: Store, change: Callable[[list[dict]], list[dict]]) -> dict:
 
 def keep_finding(store: Store, key: str | None, finding: dict, at: int | None = None) -> dict:
     """Put a result in the report, with the state of its tables. One that is there already is not added again."""
-    finding = {k: v for k, v in finding.items() if k != "changed"}  # said anew each time, never stored
+    finding = {
+        k: v for k, v in finding.items() if k not in ("changed", "said")
+    }  # said anew each time, never stored
     # One that comes back with its date was kept before: what it was made from is not how the tables are now.
     if "created" not in finding:
         if "request" not in finding and (asked := _asked(finding)):
@@ -226,10 +239,16 @@ def comment_on(store: Store, key: str, comment: str, before: str | None = None) 
     return _one(store, key, write)
 
 
-def add_picture(store: Store, key: str, image: str) -> dict:
-    """The drawing that a page made for a result from outside the browser. One that is there stays."""
+def add_picture(store: Store, key: str, image: str, part: int | None = None) -> dict:
+    """The drawing that a page made for a result from outside the browser, or for one of its parts. One that is there
+    stays."""
 
     def add(finding: dict) -> None:
+        if part is not None:
+            more = finding.get("more") or []
+            if not 0 <= part < len(more):
+                raise PipelineError("This part is no longer in the report.", "not_found")
+            finding = more[part]
         if "image" not in finding:
             finding["image"] = image
             finding.setdefault("note", finding.get("draw", {}).get("note"))
@@ -272,6 +291,7 @@ REPORTED = {
     "compare_runs": "compare",
     "importance": "importance",
     "find_groups": "show_run",
+    "summary": "summary",
 }
 
 
@@ -295,6 +315,12 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
     if tool not in REPORTED:
         raise PipelineError(f"The report can take: {', '.join(REPORTED)}. Not '{tool}'.")
     arguments = {k: v for k, v in arguments.items() if v is not None}
+    if tool == "summary":
+        from .summary import summary
+
+        if not {"run"} <= set(arguments) <= {"run", "parts"}:
+            raise PipelineError("summary needs a run, and can take parts.", "usage")
+        return summary(store, arguments["run"], arguments.get("parts"))
     request = {"action": tool, "params": arguments}
     if tool in ("importance", "find_groups"):
         if set(arguments) != {"run"}:

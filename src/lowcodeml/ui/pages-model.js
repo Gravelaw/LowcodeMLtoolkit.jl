@@ -4,13 +4,13 @@ import { brief, columnPicker } from "./columns.js";
 import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { inputsOf, leakQuestions, vouched } from "./pages-target.js";
-import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts, survivalWords } from "./pages-survival.js";
+import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
 import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, searchResult, withAuto } from "./tuning.js";
-import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, higher, levelPart, lossOf, makeScore, manageScores, metricName, scoreText, scoreWords, simplest, thresholdPart } from "./scores.js";
+import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, higher, levelPart, makeScore, manageScores, metricName, scoreText, simplest, thresholdPart } from "./scores.js";
 
 const CHOICE = {
   cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", ...TRAINING_CHOICE, ...GOAL,
@@ -564,50 +564,44 @@ function besideParts(app, run) {
   return spot;
 }
 
-/** What a run is worth, in units of the answer, and whether it may have seen the answer. */
+const LEVELS = { stop: "Do not use yet", care: "Read with care", know: "Good to know" };
+/** Whether a run may have seen the answer, and then what it is worth. A question that is open comes before any score. */
 function verdict(app, run) {
-  const top = run.explanation.permutation, open = run.suspects.filter((s) => !s.out), out = run.suspects.filter((s) => s.out);
-  const leans = run.model !== "baseline" && !run.suspects.length && top.length > 1 && top[0].importance > 0 && top[0].importance >= 5 * top[1].importance && beatsSimple(run) && !run.known_before.includes(top[0].feature);
+  const open = run.suspects.filter((s) => !s.out);
   const answered = (columns, action, params, said) => async () => {
     await app.act(action, { table: run.table, ...params, revision: app.view.revision });
     if (said) toast(said);
     app.go("model", { ...app.query, run: run.id, reuse: action === "roles" ? 1 : app.query.reuse });
   };
-  return [worth(run),
-    open.length > 0 && h("ul", { class: "found" }, leakQuestions(run.spec.target, open, (columns) => answered(columns, "known_before", { columns }, "Saved.")(),
-      (columns) => answered(columns, "roles", { roles: Object.fromEntries(columns.map((c) => [c, "ignore"])) }, `${brief(columns)} is left out from now on. Train again to see what the model can do without it.`)())),
+  return [open.length > 0 && h("ul", { class: "found" }, leakQuestions(run.spec.target, open, (columns) => answered(columns, "known_before", { columns }, "Saved.")(),
+    (columns) => answered(columns, "roles", { roles: Object.fromEntries(columns.map((c) => [c, "ignore"])) }, `${brief(columns)} is left out from now on. Train again to see what the model can do without it.`)())),
     vouched(run.spec.target, run.known_before.filter((c) => run.spec.features.includes(c)), (columns) => answered(columns, "known_before", { columns, known: false })()),
-    out.length > 0 && notice("warn", `This run still learned from ${brief(out.map((s) => s.column))}, which you left out since. Do not trust its scores. Train again.`),
-    leans && h("p", null, `This model leans mostly on ${top[0].feature}. Would you know ${top[0].feature} before ${run.spec.target}?`)];
+    worth(app, run)];
 }
 
-const useless = (run) => run.model !== "baseline" && !beatsSimple(run);
-/** What a run is worth. One that is no better than a simple guess says so first: other numbers about it can look good. */
-export function worth(run) {
-  if (!useless(run)) return h("p", { class: "lead" }, inPlainWords(run));
-  const x = run.curves.confusion, said = x && x.true_positive + x.false_positive, yes = (run.spec.labels ?? run.spec.classes)?.[1];
-  return h("div", { class: "form" }, h("p", { class: "lead" }, `By ${scoreWords(run.metric)}, this model is not better than ${simplest(run.task)}.`),
-    h("p", null, said ? `It says "${yes}" for ${pct(said / (said + x.false_negative + x.true_negative), 0)} of the rows. ` : "", inPlainWords(run)));
+/** What a run is worth, with the way into the report. The words come from summary.py, which every door uses. */
+export function worth(app, run) {
+  const { lead, more: rest } = run.verdict;
+  return h("div", { class: "form" }, h("p", { class: "lead" }, lead), rest && h("p", null, rest), h("div", null, button("Add to report…", () => addResult(app, run), "text", { "data-does": "result" })));
 }
-/** The notes of a run. That it is not better than a simple guess was said above them. */
+
+const PARTS = [["tested", "How it was tested"], ["scores", "Scores beside the simple guess"], ["runs", "Other runs on the same rows"], ["columns", "What it relies on"], ["needs", "Columns that new rows need"]];
+/** The whole result of a run for the report. The cautions always go along. */
+export function addResult(app, run) {
+  const ticks = PARTS.map(([key, words]) => [key, checkbox(true), words]);
+  const { close } = dialog(`Add run ${run.id} to the report`, form("Add to report", async () => {
+    const result = await app.act("summary", { run: run.id, parts: ticks.filter(([, box]) => box.checked).map(([key]) => key) });
+    await app.keep(result);
+    close();
+  }, h("p", null, "The verdict in words and its cautions, with:"), h("div", null, ticks.map(([, box, words]) => tick(words, box)))), [closer("Cancel")]);
+}
+
+/** The cautions of a run: at most three in sight, the most serious first. What the verdict or a question says is left out. */
 export function notesOf(run) {
-  const notes = run.notes.map((n) => (useless(run) ? n.replace(/^By .+?, this model is not better than .+?\.(\s+|$)/, "") : n)).filter(Boolean);
-  return notes.length > 0 && notice("warn", notes.length === 1 ? notes[0] : "Good to know:", notes.length > 1 && list(notes));
-}
-
-/** One sentence about how good a run is, without the name of a score. */
-export function inPlainWords(run) {
-  const { summary, baseline: base, curves, spec } = run, off = (v) => num(v, 3);
-  if (run.task === "forecasting") return `On average the forecast of ${spec.target} is ${off(summary.mae.mean)} off. Repeating the last season is ${off(base.mae.mean)} off.`;
-  if (run.task === "survival") return survivalWords(run);
-  if (run.task === "regression") {
-    const r = curves.residuals, usual = r.predicted.reduce((sum, p, i) => sum + p + r.residual[i], 0) / r.predicted.length;
-    return `On average a prediction of ${spec.target} is ${off(summary.mae.mean)} off, where ${spec.target} is about ${off(usual)}.${run.model === "baseline" ? "" : ` Always guessing the average is ${off(base.mae.mean)} off.`}`;
-  }
-  if (curves.classes) return `The answer is right for ${pct(summary.accuracy.mean, 0)} of the rows. Always the most common one would be right for ${pct(base.accuracy.mean, 0)}.`;
-  const x = curves.confusion, yes = (spec.labels ?? spec.classes)[1], said = x.true_positive + x.false_positive, real = x.true_positive + x.false_negative;
-  if (!said) return `This model never says "${yes}", which is the answer for ${pct(curves.prevalence, 0)} of the rows.`;
-  return `When this model says "${yes}", it is right in ${pct(x.true_positive / said, 0)} of the cases. It finds ${pct(x.true_positive / real, 0)} of the rows with "${yes}", which are ${pct(curves.prevalence, curves.prevalence < 0.01 ? 2 : 0)} of all rows.`;
+  const asked = run.suspects?.some((s) => !s.out);
+  const found = run.cautions.filter((c) => !(c.about === "leak" && asked)).map((c) => (c.about === "worse" ? { ...c, text: c.text.replace(/^By .+?, this model is not better than .+?\.(\s+|$)/, "") } : c)).filter((c) => c.text);
+  const say = (c) => [h("b", null, `${LEVELS[c.level]}: `), c.text], first = found.slice(0, 3), rest = found.slice(3);
+  return found.length > 0 && notice("warn", first.length === 1 ? say(first[0]) : list(first.map(say)), rest.length > 0 && fold(plural(rest.length, "more note"), list(rest.map(say))));
 }
 
 /** What one run did otherwise than another, in a few words. */

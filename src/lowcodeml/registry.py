@@ -18,6 +18,7 @@ from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
+from .summary import LEVELS, cautions, verdict
 from .training import _beats, get_run, get_split, raw_inputs, score_words, simple_on_test, suspect_words
 
 BUNDLE_FORMAT = 1
@@ -103,7 +104,9 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "runs_project_code": scorer.needs_code,
             "notes": [*([] if pattern or not (w := suspect_words(store, run)) else [w]), *run["notes"]],
         }
-        (work / "CARD.md").write_text(_card(manifest, run, split), encoding="utf-8", newline="\n")
+        (work / "CARD.md").write_text(
+            _card(manifest, run, split, cautions(store, run)), encoding="utf-8", newline="\n"
+        )
         files = sorted(p for p in work.iterdir() if p.is_file())
         manifest["files"] = {p.name: core.sha256_file(p) for p in files}
         write_json(work / "manifest.json", manifest)
@@ -174,7 +177,8 @@ def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]
     return scorer.frame(frame.lazy()), notes
 
 
-def _card(manifest: dict, run: dict, split: dict | None) -> str:
+def _card(manifest: dict, run: dict, split: dict | None, known: list[dict]) -> str:
+
     def line(name: str, scores: dict | None) -> str:
         return (
             f"| {name} | "
@@ -186,7 +190,7 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
     if split is None:
         what, checked = core.PATTERN_TASKS[run["task"]], len(run["folds"])
         scores = [line(f"Learned again from {checked} random halves", manifest["validation"])]
-        facts, warnings = _pattern_facts(run), manifest["notes"]
+        facts, warnings = _pattern_facts(run), []
         intro = f"{run['label']}: finds {what}. There is no target, so there is no accuracy to report."
     else:
         scores = [
@@ -209,13 +213,17 @@ def _card(manifest: dict, run: dict, split: dict | None) -> str:
             facts.append(
                 f"- Forecasts {ahead['horizon']} periods ({ahead['every']}) from the rows it is given"
             )
-        warnings = split["warnings"] + manifest["notes"]
+        warnings = split["warnings"]
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
+    said = verdict(run)
+    warnings = [f"{LEVELS[c['level']]}: {c['text']}" for c in known] + warnings
     return "\n".join(
         [
             f"# {manifest['name']}",
             "",
             intro,
+            "",
+            " ".join(filter(None, [said["lead"], said["more"]])),
             "",
             "| Scores | |",
             "| --- | --- |",

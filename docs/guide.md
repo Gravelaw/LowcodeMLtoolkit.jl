@@ -38,7 +38,18 @@ p.add_to_report("Income by left", "compare_groups", table="people", value="incom
 p.report("march.html", title="March", summary="People who left earn less.")
 ```
 
-A result that was added this way shows its numbers. Its picture is drawn when somebody opens the Report page.
+**The whole result of a run.** Under the sentence that says what a run is worth, "Add to report…" takes everything along: that sentence, the cautions, how it was tested, its scores beside the simple guess, the other runs, the columns it relies on and those that new rows need. Untick what you leave out; the cautions always stay. A run that is no better than a simple guess says so first. The test rows are not opened for it.
+
+```
+ithax-ml summary 3                 # read it here
+ithax-ml summary 3 --add           # and put it in the report
+```
+
+In Python this is `p.summary(3, add=True)`.
+
+**Cautions** have three levels: "Do not use yet", "Read with care" and "Good to know". The three that weigh most are in sight, and the others are folded.
+
+A result that was added from the command line or Python shows its numbers. Its picture is drawn when somebody opens the Report page.
 
 **The log** is on the page "Project settings and log". It says when a table was added, cleaned, combined or removed, when the purpose changed, and when a model was trained, used or tested on the locked rows. Cleaning steps are listed by their kind and the names of their columns, with the rows before and after. The log names columns, never values from your data.
 

@@ -104,6 +104,7 @@ def walk(shop, run, folder, model, options):
     assert shop.preview_prep(model, options.get("prep"))
     simple = shop.train("ridge" if run["task"] == "regression" else "logistic")
     shop.compare(run, simple)
+    seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
     seen["slices"] = [s["rows"] for s in shop.slices(run, "plan")["groups"]]
     shop.largest_errors(run)
     row = shop.explain_row(run, id=5, **about)
@@ -115,6 +116,7 @@ def walk(shop, run, folder, model, options):
         shop.partial_dependence(run, column, **about)
     seen["out of fold"] = shop.out_of_fold(run).columns
     seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]
+    assert shop.report(folder / "report.html")["results"] and "Not yet" not in shop.summary(run)["text"]
     shop.predict(run, folder / "new.csv", folder / "said.csv", reasons=2)
     seen["answers"] = pl.read_csv(folder / "said.csv").columns
     # One version in use: scored by its name, one row at a time, and watched.

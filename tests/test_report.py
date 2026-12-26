@@ -76,7 +76,12 @@ def test_the_file_is_the_same_from_every_door(kept, tmp_path, capsys):
     page = Outline(python)
     assert page.links == ["#result-1", "#result-2", "#result-3", "#data"], "nothing is read from elsewhere"
     assert page.tags.count("section") == 4 and page.tags.count("script") == 1
-    for text in (escape(report.findings(kept.store)[0]["text"], quote=False), "One &lt;b&gt;", "Oslo leads", "All is well"):
+    for text in (
+        escape(report.findings(kept.store)[0]["text"], quote=False),
+        "One &lt;b&gt;",
+        "Oslo leads",
+        "All is well",
+    ):
         assert text in python
     capsys.readouterr()
     assert main(["report", "-p", str(kept.store.path), "--order", "2,1,3"]) == 0

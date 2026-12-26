@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import functools
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -168,13 +168,41 @@ def _shown(value: Any, words: Any) -> str:
     return str(value)
 
 
+def plain_rows(part: dict) -> str:
+    """The numbers of a part as lines of text, as the command line shows them."""
+    lines = [[str(c["label"]) for c in part["columns"]]]
+    words = [_words(c, part["rows"]) for c in part["columns"]]
+    lines += [
+        [_shown(r.get(c["key"]), w) for c, w in zip(part["columns"], words, strict=True)]
+        for r in part["rows"]
+    ]
+    wide = [max(map(len, column)) for column in zip(*lines, strict=True)]
+    numbers = [c.get("num") for c in part["columns"]]
+    return "\n".join(
+        "  "
+        + "  ".join(
+            t.rjust(w) if n else t.ljust(w) for t, w, n in zip(line, wide, numbers, strict=True)
+        ).rstrip()
+        for line in lines
+    )
+
+
+def _words(column: dict, rows: list[dict]) -> Callable[[Any], str] | None:
+    """How the numbers of a column are written: all alike, or each by its own size, for scores of different kinds."""
+    if not column.get("num"):
+        return None
+    if column.get("each"):
+        return num
+    return precision([r.get(column["key"]) for r in rows], str(column.get("label") or column["key"]))
+
+
 def _grid(columns: list[dict], rows: list[dict]) -> str:
     looks, words = {}, {}
     for c in columns:
         values, key = [r.get(c["key"]) for r in rows], c["key"]
         long = any(len(str(v)) > 40 for v in values if v is not None)
         looks[key] = "n" if c.get("num") else "long" if long else None
-        words[key] = precision(values, str(c.get("label") or key)) if c.get("num") else None
+        words[key] = _words(c, rows)
 
     def line(tag: str, cells: Iterable[tuple[str, str]]) -> str:
         return _tag("tr", *(_tag(tag, escape(text, quote=False), class_=looks[key]) for key, text in cells))
@@ -244,27 +272,30 @@ def _part(part: dict) -> str:
 
 def _result(finding: dict, place: int) -> str:
     comment, code = (finding.get("comment") or "").strip(), finding.get("code")
-    folded = finding.get("folded") or {}
+    said = finding.get("said") or {"shown": [careful(finding)], "folded": []}
     return _tag(
         "section",
         _text("h2", finding.get("title") or "Result"),
         _text("p", finding.get("changed"), class_="changed"),
         _text("p", finding.get("text")),
         _tag("div", "<b>Comment</b>", escape(comment, quote=False), class_="comment") if comment else "",
-        _text("p", careful(finding), class_="care"),
+        *(_text("p", line, class_="care") for line in said["shown"]),
+        _more_notes(said["folded"]),
         drawing(finding.get("image"), finding.get("title") or ""),
         _text("p", finding.get("note"), class_="s"),
         _numbers(finding),
         *(_part(part) for part in finding.get("more") or []),
-        _tag("details", _text("summary", folded.get("title")), _list(folded["lines"])) if folded else "",
         _text("p", source_of(finding), class_="s"),
         _tag("details", "<summary>Code to repeat it</summary>", _text("pre", code)) if code else "",
         id=f"result-{place}",
     )
 
 
-def _list(lines: list[str]) -> str:
-    return _tag("ul", *(_text("li", line) for line in lines))
+def _more_notes(lines: list[str]) -> str:
+    if not lines:
+        return ""
+    items = _tag("ul", *(_text("li", line) for line in lines))
+    return _tag("details", _text("summary", plural(len(lines), "more note")), items)
 
 
 def _about_the_data(store: Store) -> str:

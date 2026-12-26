@@ -264,6 +264,10 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 301 | Only the browser draws. A result from elsewhere shows its numbers until somebody opens the Report page, which draws it once and keeps the picture | One place decides how a chart looks | A second chart library in Python | RS-43 of the specs, 2026-12-26 |
 | 302 | Moving a result, a comment, the title and the summary each say what they saw before. If that is not what is stored, the edit is refused and the typed words stay in the box | Two windows, or a person and an assistant, work on one report | The last one wins | RS-43 of the specs, 2026-12-26 |
 | 303 | The names and explanations of the scores moved from the browser to `scores.py` | The report, the command line and the browser have to call a score the same | A copy in each | RS-10 of the specs, 2026-12-26 |
+| 304 | The verdict and the cautions of a run are worked out in `summary.py`, from what is stored. The page only shows them | The report, the model card, the command line and an assistant say the same, also after the rows were deleted | Working them out in the browser, which the others cannot use | RS-10 and RS-11 of the specs, 2026-12-26 |
+| 305 | Every note of a run has one of three levels: do not use yet, read with care, good to know. Three are in sight and the rest is counted. A note that has no level yet is read with care | With twelve notes in a row nobody finds the one that matters | A level stored with each note, which runs of before do not have | RS-10 of the specs, 2026-12-26 |
+| 306 | An open question whether a column gives the answer away stands above the verdict | Scores that may be too good should not be read first | Below, as before | RS-10 of the specs, 2026-12-26 |
+| 307 | A result of a run in the report names the split, the checksum of the model file and the runs it was compared with | Someone who reads the report can find the very model again | The number of the run alone | RS-10 of the specs, 2026-12-26 |
 
 ## Dropped from the old project
 

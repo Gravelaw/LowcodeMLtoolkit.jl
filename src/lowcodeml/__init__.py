@@ -502,6 +502,21 @@ class Project:
 
     # ---- the report
 
+    def summary(
+        self, run: dict | str | int, *, add: bool = False, parts: list[str] | None = None, comment: str = ""
+    ) -> dict:
+        """The whole result of a run: the verdict in words, cautions, how it was tested, scores beside the simple
+        guess, other runs, the columns it relies on and those that new rows need. The test rows stay closed.
+
+        `add` puts it in the report. `parts` chooses some of `lowcodeml.summary.PARTS`; cautions always go along."""
+        from .report import keep_finding
+        from .summary import summary
+
+        found = summary(self.store, _run_id(run), parts)
+        if add:
+            found["added"] = keep_finding(self.store, None, {**found, "comment": comment})
+        return found
+
     def add_to_report(self, title: str, tool: str, comment: str = "", **arguments: Any) -> dict:
         """Work a result out and keep it for the report. `tool` is one of `lowcodeml.report.REPORTED`, for example:
         add_to_report("Who leaves", "compare_groups", table="people", value="income", group="left")."""

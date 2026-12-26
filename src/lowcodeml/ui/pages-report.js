@@ -1,5 +1,5 @@
 // Report: the results someone chose to keep, a comment on each, and one HTML file to send.
-import { ApiError, blob, button, copyText, del, empty, field, fold, form, get, h, input, num, plural, put, save, section, split, table, tell, toast, url } from "./core.js";
+import { ApiError, blob, button, copyText, del, empty, field, fold, form, get, h, input, list, num, plural, put, save, section, split, table, tell, toast, url } from "./core.js";
 import { bars } from "./charts.js";
 import { drawn, enliven, picture } from "./chart-file.js";
 
@@ -50,6 +50,8 @@ function sourceOf(f) {
 // Results that were kept earlier name a button that a reader of the file does not have.
 const careful = (f) => f.notes?.length > 0 && `Read with care: ${f.notes.join(" ").replaceAll(" 'Clean this table' can repair it.", "")}`;
 
+const cautions = (f) => (f.said ? [...f.said.shown.map((one) => h("p", { class: "warn" }, one)), f.said.folded.length > 0 && fold(plural(f.said.folded.length, "more note"), list(f.said.folded))] : [careful(f) && h("p", { class: "warn" }, careful(f))]);
+
 export async function reportPage(app) {
   const home = app.home(), [findings, words] = await Promise.all([get(`${home}/findings`), get(`${home}/report`)]);
   if (!findings.length) return { title: "Report", body: empty("Your report is empty", h("p", null, "Press “Add to report” on a chart or a test in ", h("a", { href: app.address("explore") }, "Explore"), " to keep it here.")) };
@@ -61,7 +63,7 @@ export async function reportPage(app) {
   saved(title, [app.id, "title"], words.title || usual, keep("title"));
   saved(summary, [app.id, "summary"], words.summary ?? "", keep("summary"));
   const small = (text) => text && h("p", null, h("small", null, text));
-  const numbers = (f) => f.rows && fold(f.rows_total > f.rows.length ? `Numbers, the first ${num(f.rows.length)} of ${num(f.rows_total)} rows` : "Numbers", table(f.columns, f.rows));
+  const numbers = (f) => f.rows && fold(f.rows_total > f.rows.length ? `Numbers, the first ${num(f.rows.length)} of ${num(f.rows_total)} rows` : "Numbers", table(f.columns.map((c) => (c.each ? { ...c, render: (r) => num(r[c.key]) } : c)), f.rows, { label: f.title }));
   return {
     title: "Report",
     about: "The results you kept, with your comments, as one file to send.",
@@ -75,10 +77,10 @@ export async function reportPage(app) {
         await put(`${home}/findings/${url(f.id)}/comment`, { comment: now, before });
         f.comment = now;
       });
-      if (!f.image && f.draw) draw(app, f);
+      for (const [i, part] of [f, ...(f.more ?? [])].entries()) if (!part.image && part.draw) draw(app, f, part, i - 1);
       const by = (step, words) => findings[place + step] && button(words, () => move(app, findings, place, step), "text", { "aria-label": `Move ${f.title} ${words.toLowerCase()}` });
-      return section(f.title, [by(-1, "Up"), by(1, "Down"), button("Remove", () => remove(app, f, place), "text", { "aria-label": `Remove ${f.title}` })].filter(Boolean), f.changed && h("p", { class: "warn" }, f.changed), h("p", null, f.text), careful(f) && h("p", { class: "warn" }, careful(f)), f.image && liveImage(f), small(f.note), numbers(f),
-        (f.more ?? []).map((part) => h("div", { class: "form" }, h("h3", null, part.title), part.image && liveImage(part), small(part.note), numbers(part))),
+      return section(f.title, [by(-1, "Up"), by(1, "Down"), button("Remove", () => remove(app, f, place), "text", { "aria-label": `Remove ${f.title}` })].filter(Boolean), f.changed && h("p", { class: "warn" }, f.changed), h("p", null, f.text), ...cautions(f), f.image && liveImage(f), small(f.note), numbers(f),
+        (f.more ?? []).map((part) => h("div", { class: "form" }, h("h3", null, part.title), part.text && h("p", null, part.text), part.image && liveImage(part), small(part.note), numbers(part))),
         small(sourceOf(f)), f.code && fold("Code to repeat it", h("pre", null, f.code), h("p", null, button("Copy code", () => copyText(f.code), "text"))),
         h("div", { style: { "max-width": "640px" } }, field("Your comment", comment, "Saved when you leave the box.")));
     })),
@@ -86,12 +88,12 @@ export async function reportPage(app) {
 }
 
 /** A result that was added outside the browser has numbers and no picture. It gets one here, which is then kept. */
-function draw(app, f) {
-  const { label, value } = f.draw, name = f.columns.find((c) => c.key === value)?.label ?? value;
-  const svg = bars(name, f.rows.map((r) => ({ label: String(r[label] ?? "blank"), value: r[value] })));
-  f.image = picture(svg, null, { wide: 640, tips: true });
-  f.note ??= f.draw.note;
-  put(`${app.home()}/findings/${url(f.id)}/image`, { image: f.image }).catch(() => {}); // it is drawn again next time
+function draw(app, f, part, at) {
+  const { label, value } = part.draw, name = part.columns.find((c) => c.key === value)?.label ?? value;
+  const svg = bars(name, part.rows.map((r) => ({ label: String(r[label] ?? "blank"), value: r[value] })));
+  part.image = picture(svg, null, { wide: 640, tips: true });
+  part.note ??= part.draw.note;
+  put(`${app.home()}/findings/${url(f.id)}/image`, { image: part.image, ...(at >= 0 && { part: at }) }).catch(() => {}); // it is drawn again next time
 }
 
 async function move(app, findings, place, step) {

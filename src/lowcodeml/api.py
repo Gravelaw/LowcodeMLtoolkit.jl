@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, data, patterns, registry, report, report_page, scores, training, tuning
+from . import __version__, data, patterns, registry, report, report_page, scores, summary, training, tuning
 from .actions import BACKGROUND, IMMEDIATE, run_action
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
@@ -367,6 +367,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "rows_deleted": data.rows_deleted(store, found),
             "suspects": training.open_suspects(store, found),
             "calmer": training.calmer(found["spec"]),
+            "verdict": summary.verdict(found),
+            "cautions": summary.cautions(store, found),
             "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
             if found["table"] in store.manifest()["tables"]
             else [],
@@ -474,9 +476,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return report.comment_on(workspace.store(project), key, comment, before)
 
     @app.put("/api/projects/{project}/findings/{key}/image")
-    def picture(project: str, key: str, image: str = Body(embed=True)) -> dict:
+    def picture(project: str, key: str, image: str = Body(), part: int | None = Body(None)) -> dict:
         """The drawing of a result that was added outside the browser."""
-        return report.add_picture(workspace.store(project), key, image)
+        return report.add_picture(workspace.store(project), key, image, part)
 
     @app.delete("/api/projects/{project}/findings/{key}")
     def drop(project: str, key: str) -> dict:
