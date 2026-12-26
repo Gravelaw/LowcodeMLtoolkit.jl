@@ -36,7 +36,11 @@ function main(node, graph, parts) {
     input: () => columns, embedding: () => columns, tokens: () => `${columns}, ${all.size} each`,
     dense: () => `${units}, ${bendName(all.activation)}`, attention: () => `${all.heads} heads`, activation: () => bendName(all.kind),
     normalize: () => ({ batch: "over the rows", layer: "within a row", rms: "by the size of a row" })[all.over], dropout: () => `ignores ${num(100 * all.rate)}%`, join: () => HOW[all.how], pool: () => HOW[all.how],
-    output: () => `learns by ${lossName(all.loss === "auto" ? parts.output.settings.loss.usual ?? "the usual loss" : all.loss)}`, custom: () => [all.repeat > 1 ? `${all.repeat} times in a row` : `${(graph.blocks?.[node.block]?.nodes.length ?? 2) - 2} blocks inside`, Object.keys(node.set ?? {}).length && "changed"].filter(Boolean).join(", "),
+    output: () => {
+      const loss = lossName(all.loss === "auto" ? parts.output.settings.loss.usual ?? "the usual loss" : all.loss);
+      return all.members > 1 ? `${all.members} members, ${loss}` : `learns by ${loss}`;
+    },
+    custom: () => [all.repeat > 1 ? `${all.repeat} times in a row` : `${(graph.blocks?.[node.block]?.nodes.length ?? 2) - 2} blocks inside`, Object.keys(node.set ?? {}).length && "changed"].filter(Boolean).join(", "),
   }[node.kind]?.() ?? "";
 }
 
