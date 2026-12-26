@@ -852,14 +852,14 @@ export async function follow(project, job, title, say = () => {}) {
     ending = true;
     toast("Ending after the models that are being trained now. The best one is kept.");
   };
-  const entry = { title, stage: "Waiting", share: null, cancel, enough, kind: job.kind, quiet: QUIET.has(job.kind), project, queued: Date.parse(job.created) };
+  const entry = { title, stage: "Waiting", share: null, cancel, enough, kind: job.kind, params: job.params, quiet: QUIET.has(job.kind), running: false, since: Date.now(), project, queued: Date.parse(job.created) };
   jobs.going.set(job.id, entry);
   let state = job, missed = 0;
   try {
     while (!FINISHED.has(state.state)) {
       const first = state.state === "queued" && await ahead(project, job).catch(() => null);
       const words = first ? `Waits for: ${first}` : state.stage ?? "Waiting";
-      Object.assign(entry, { stage: words, share: state.share });
+      Object.assign(entry, { stage: words, share: state.share, running: state.state === "running" });
       entry.enough = ending || state.state !== "running" ? null : enough;
       say(words, cancel, state.share, entry.enough);
       jobs.changed();

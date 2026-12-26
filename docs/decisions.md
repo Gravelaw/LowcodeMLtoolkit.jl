@@ -241,6 +241,9 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 246 | A head has three buttons at most, and the others go under More | The head of a run had five buttons of the same weight, two of them seldom used | Smaller buttons; icons without words | Owner's request, 2026-12-26 |
 | 247 | The strip with the rows is one line high | It took 55 pixels more on every page, and its words already said what the bar shows | Showing it on some pages only | Owner's request, 2026-12-26 |
 | 248 | The design system stays open for changes on its page in Claude. A change there counts once it is in `tokens.css` | The owner can try a colour there and see it on every part | Locking the page | Owner's request, 2026-12-26 |
+| 260 | The menu says in words, below each table, what uses it, and only where something does | With `train`, `train cleaned` and `train cleaned cleaned` nobody could see which one the model learns from | Icons or coloured dots, which have to be learned; a page of its own with a map of the tables | Owner's request, 2026-12-26 |
+| 261 | A table stands below the one it was made from, one step in at most | A long chain in a narrow menu would leave no room for the names. The words "from train cleaned" say the rest | A tree of any depth; the order in which the tables were added | Owner's request, 2026-12-26 |
+| 262 | A copy remembers which table it was copied from, also when an earlier copy has the same rows | Two copies with the same rows shared one record, so the second named the wrong table. They now take up disk space twice | Keeping the record apart from the files | Found while building 261 |
 
 ## Dropped from the old project
 

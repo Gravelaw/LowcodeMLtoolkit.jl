@@ -1660,6 +1660,123 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     assert not problems
 
 
+def test_the_menu_says_what_uses_each_table(page, workbench, csv, tmp_path):
+    """The open table on each page, what uses the others, and which was made from which."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "uses", task="classification")
+    for name in ("people", "other"):
+        p.add(csv, name=name)
+    p.save_copy("people", "people cleaned")
+    p.save_copy("people cleaned", "people cleaned twice")
+    p.save_query("SELECT a.* FROM people a JOIN other b USING (id)", "both")
+    p.roles("people cleaned", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people cleaned")
+    run = p.train("logistic")
+    p.register(run["id"], "leavers")
+    (p.store.path / "models" / "leavers" / "production.json").write_text(
+        '{"production": 1, "previous": [], "history": []}'
+    )
+    page.goto(workbench)
+    base = workbench.split("#")[0]
+    menu = page.get_by_role("navigation", name="Tables")
+    lines = menu.locator("[data-table]")
+
+    def line(name):
+        return menu.locator(f"[data-table='{name}']")
+
+    # Each table stands below the one it was made from.
+    page.goto(f"{base}#/uses/data?table=other")
+    expect(menu.locator("[aria-current=page]")).to_contain_text("other")
+    names = lines.evaluate_all("(all) => all.map((n) => n.dataset.table)")
+    assert names == ["people", "people cleaned", "people cleaned twice", "other", "both"]
+    assert menu.locator(".inside").count() == 2
+    expect(line("other").locator(".uses")).to_have_text("Explore")
+    expect(line("people").locator(".uses")).to_have_count(0)
+    expect(line("people cleaned").locator(".uses")).to_have_text("Model, test rows, live model")
+    expect(line("people cleaned twice").locator(".uses")).to_have_text("From people cleaned")
+    expect(line("both").locator(".uses")).to_have_text(re.compile("From (people, other|other, people)"))
+
+    # The Model page works with another table than the one that was looked at last.
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Model").click()
+    expect(menu.locator("[aria-current]")).to_have_count(1)
+    expect(menu.locator("[aria-current]")).to_contain_text("people cleaned")
+    more = line("people cleaned").get_by_role("button", name="What uses people cleaned")
+    more.press("Enter")
+    told = page.get_by_role("group", name="What uses people cleaned")
+    expect(told).to_contain_text("New models learn from it and predict left")
+    expect(told).to_contain_text("The live model leavers learned from it")
+    expect(told).to_contain_text("Used to make people cleaned twice")
+    expect(more).to_have_attribute("aria-expanded", "true")
+    page.keyboard.press("Tab")
+    expect(told.get_by_role("link").first).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(told).to_be_hidden()
+    more.click()
+    told.get_by_role("link", name="Made from people").click()
+    expect(page.get_by_role("heading", name="people", level=1)).to_be_visible()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Report").click()
+    expect(menu.locator("[aria-current]")).to_have_count(0)
+    assert not problems
+
+
+def test_the_menu_says_which_table_is_being_worked_on(page, workbench, csv, tmp_path):
+    """In words, for every table of a job and for one that is still to come, also in the folded menu."""
+    p = lc.create(tmp_path / "projects" / "busy", task="classification")
+    for name in ("people", "other"):
+        p.add(csv, name=name)
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    page.goto(workbench)
+    page.goto(f"{workbench.split('#')[0]}#/busy/report")
+    menu = page.get_by_role("navigation", name="Tables")
+    expect(menu.get_by_role("link", name="people")).to_be_visible()
+
+    def go_on(*jobs):
+        page.evaluate(
+            """async (all) => {
+                const { jobs } = await import("./core.js");
+                jobs.going.clear();
+                all.forEach((job, i) => jobs.going.set(String(i), { title: job.kind, stage: "", project: "busy", running: true, cancel() {}, ...job }));
+                jobs.changed();
+            }""",
+            list(jobs),
+        )
+
+    def said():
+        return menu.locator("[data-table]").evaluate_all(
+            "(all) => all.map((n) => [n.dataset.table, n.querySelector('small').textContent])"
+        )
+
+    before = said()
+    go_on(
+        {"kind": "train", "params": {}, "share": 0.4},
+        {"kind": "import", "params": {"name": "new"}, "running": False},
+    )
+    assert said() == [["people", "Training"], before[1], ["new", "Waiting"]]
+    assert menu.locator(".busy .done-share").first.evaluate("(n) => n.style.width") == "40%"
+    go_on(
+        {
+            "kind": "save_combine",
+            "params": {"base": "people", "links": [{"tables": ["other"]}], "name": "all"},
+        }
+    )
+    assert said() == [["people", "Combining"], ["other", "Combining"], ["all", "Combining"]]
+    go_on({"kind": "query", "params": {"sql": 'SELECT people FROM "other"'}})
+    assert said() == [before[0], ["other", "Querying"]]
+    go_on({"kind": "train", "params": {}, "project": "elsewhere"})
+    assert said() == before
+
+    page.keyboard.press("Control+b")
+    go_on({"kind": "suggest_cleaning", "params": {"table": "other"}, "share": None})
+    page.get_by_role("button", name="Tables, working on other").click()
+    expect(page.locator("#tables")).to_contain_text("other Checking")
+    go_on()
+    expect(page.get_by_role("button", name="Tables", exact=True)).to_be_visible()
+    expect(page.locator("#tables")).not_to_contain_text("Checking")
+
+
 def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv):
     """The font comes from the app itself, the colours stay as chosen, and no page is wider than the screen."""
     problems = []
