@@ -3,6 +3,8 @@ import { button, checkbox, h, notice, num, section, select, table, tick } from "
 import { chart, swarm } from "./charts.js";
 import { metricName, scoreText } from "./scores.js";
 
+let differences = true; // stays as chosen while other runs are picked
+
 /** `first` and `second` are numbers of runs, and `words` says a setting of a model in plain words: (name, value) => [name, value]. */
 export async function pairPart(app, runs, first, second, metric, words) {
   const all = runs.filter((r) => r.summary[r.metric]), go = (query) => app.go("model", { ...app.query, ...query });
@@ -21,8 +23,9 @@ export async function pairPart(app, runs, first, second, metric, words) {
     return { ...s, setting: name, first: one, second: two };
   });
   const columns = [{ key: "setting", label: "Setting", head: true, wrap: true }, { key: "first", label: names[0], wrap: true }, { key: "second", label: names[1], wrap: true }];
-  const holder = h("div"), only = checkbox(true, { onchange: () => draw() });
+  const holder = h("div"), only = checkbox(differences, { onchange: () => draw() });
   const draw = () => {
+    differences = only.checked;
     const shown = lines.filter((s) => !only.checked || !s.same);
     holder.replaceChildren(shown.length ? table(columns, shown, { label: "Settings of both runs" }) : h("p", null, "Every setting is the same."));
   };

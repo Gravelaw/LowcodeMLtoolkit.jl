@@ -3097,7 +3097,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     page.get_by_role("navigation").get_by_role("link", name="Deploy").click()
     page.get_by_role("link", name="Versions").click()
     expect(page.get_by_text("Version 3 went live on")).to_contain_text("number 3")
-    expect(page.get_by_text("Version 3 went live on")).to_contain_text("set aside: final evaluation")
+    expect(page.get_by_text("Version 3 went live on")).to_contain_text("set aside: says what it is for, final evaluation")
     page.get_by_role("button", name="Roll back…").click()
     box = page.get_by_role("dialog")
     expect(box).to_contain_text("Production goes from 3 back to 2")
@@ -3109,7 +3109,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     assert there.models()[0]["production"] == 2
     box.get_by_role("button", name="Cancel").click()
     expect(page.get_by_text("Version 2 was put back on")).to_contain_text(
-        "When it was promoted, 1 check failed"
+        "When it was promoted, 2 checks failed"
     )
     page.get_by_role("navigation", name="Show").get_by_role("link", name="Use").click()
 
