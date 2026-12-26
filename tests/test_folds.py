@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 import psutil
 import pytest
+from conftest import GONE, PATIENCE
 from test_jobs import helpers_of
 from test_models import SMALL, spec_for, table
 from test_prep import EVERYTHING, shop
@@ -125,7 +126,7 @@ def test_leaving_early_ends_the_workers(rows, monkeypatch):
     helpers = helpers_of(psutil.Process())
     assert len(helpers) >= 2
     results.close()
-    assert psutil.wait_procs(helpers, timeout=5)[1] == []
+    assert psutil.wait_procs(helpers, timeout=GONE)[1] == []
 
 
 def test_workers_start_only_when_they_pay_and_fit(monkeypatch):
@@ -189,7 +190,7 @@ list(results)
         if process not in helpers:  # in a Windows venv the first one is only a launcher
             process.kill()
     asking.wait()
-    assert psutil.wait_procs(helpers, timeout=5)[1] == []
+    assert psutil.wait_procs(helpers, timeout=GONE)[1] == []
 
 
 def test_a_gpu_is_not_shared_by_workers():
@@ -377,7 +378,7 @@ folds._load_lightgbm()
 print("pandas" in sys.modules, "lightgbm" in sys.modules)
 import sklearn.metrics, lightgbm
 """
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=PATIENCE)
     assert done.returncode == 0, done.stderr
     if platform.machine().lower() in ("x86_64", "amd64"):
         assert done.stdout.split() == ["False", "True"]

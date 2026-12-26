@@ -7,6 +7,7 @@ import time
 
 import psutil
 import pytest
+from conftest import GONE, until
 
 from lowcodeml import jobs
 from lowcodeml.folds import usable_cores
@@ -14,12 +15,12 @@ from lowcodeml.jobs import FINISHED, JobRunner, _memory, get_job, kill_tree, lis
 from lowcodeml.project import read_json, write_json
 
 
-def wait(store, job, until=FINISHED, seconds=60) -> dict:
-    deadline = time.monotonic() + seconds
-    while (now := get_job(store, job["id"]))["state"] not in until:
-        assert time.monotonic() < deadline, now
-        time.sleep(0.05)
-    return now
+def wait(store, job, states=FINISHED) -> dict:
+    def there():
+        now = get_job(store, job["id"])
+        return now if now["state"] in states else None
+
+    return until(there, f"job {job['id']} in state {' or '.join(sorted(states))}")
 
 
 def helpers_of(process) -> list[psutil.Process]:
@@ -97,7 +98,7 @@ def test_a_job_that_stops_with_the_app_is_interrupted(split):
     done = wait(split.store, job)
     assert done["state"] == "interrupted"
     assert "app closed" in done["error"]["message"]
-    psutil.wait_procs(family, timeout=5)
+    psutil.wait_procs(family, timeout=GONE)
     # An app that is closing starts nothing more, and what waits is marked at the next start.
     runner.close()
     waiting = runner.submit(split.store, "train", {"model": "baseline"})
@@ -126,8 +127,7 @@ def test_a_job_from_before_a_restart_can_be_cancelled(split):
     code = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
     process = subprocess.Popen([sys.executable, "-c", code])
     children = psutil.Process(process.pid).children
-    while not children():
-        time.sleep(0.05)
+    until(children)
     family = [*children(), psutil.Process(process.pid)]
     folder = split.store.path / "jobs" / "abc"
     folder.mkdir()
@@ -137,7 +137,7 @@ def test_a_job_from_before_a_restart_can_be_cancelled(split):
     runner = JobRunner()
     runner.recover(split.store)
     assert runner.cancel(split.store, "abc")["state"] == "cancelled"
-    assert psutil.wait_procs(family, timeout=5)[1] == []
+    assert psutil.wait_procs(family, timeout=GONE)[1] == []
 
 
 def test_memory_counts_child_processes():
@@ -146,10 +146,7 @@ def test_memory_counts_child_processes():
     )
     process = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE)
     try:
-        deadline = time.monotonic() + 20
-        while _memory(process.pid) < 200 << 20:
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
+        until(lambda: _memory(process.pid) >= 200 << 20)
     finally:
         kill_tree(process.pid)
 
@@ -161,13 +158,10 @@ def test_cancelling_ends_the_workers_too(split):
     job = JobRunner().submit(split.store, "train", {"model": "lightgbm", "grid": grid})
     job = wait(split.store, job, {"running"})
     main = psutil.Process(job["pid"])
-    deadline = time.monotonic() + 60
-    while len(helpers_of(main)) < 2:
-        assert time.monotonic() < deadline
-        time.sleep(0.1)
+    until(lambda: len(helpers_of(main)) >= 2)
     family = [main, *main.children(recursive=True)]
     assert JobRunner().cancel(split.store, job["id"])["state"] == "cancelled"
-    assert psutil.wait_procs(family, timeout=5)[1] == []
+    assert psutil.wait_procs(family, timeout=GONE)[1] == []
 
 
 def test_a_job_cancelled_by_another_app_did_not_fail(split, monkeypatch):
@@ -185,9 +179,7 @@ def test_a_job_cancelled_by_another_app_did_not_fail(split, monkeypatch):
         jobs, "kill_tree", lambda pid: (kill_tree(pid), time.sleep(0.5))
     )  # the owner sees it first
     assert other.cancel(split.store, job["id"])["state"] == "cancelled"
-    deadline = time.monotonic() + 10
-    while len(seen) < 2 and time.monotonic() < deadline:  # the owner writes it down too
-        time.sleep(0.05)
+    until(lambda: len(seen) >= 2)  # the owner writes it down too
     assert set(seen) == {"cancelled"}
     assert get_job(split.store, job["id"])["state"] == "cancelled"
 

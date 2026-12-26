@@ -15,7 +15,7 @@ import time
 import numpy as np
 import polars as pl
 import pytest
-from conftest import people
+from conftest import PATIENCE, people, until
 from playwright.sync_api import Error, expect, sync_playwright
 from test_fill import filled_study
 from test_forecasting import bursts, shops
@@ -32,6 +32,8 @@ from test_whole_rows import islands
 import lowcodeml as lc
 from lowcodeml import dashboards
 
+expect.set_options(timeout=PATIENCE * 1000)
+
 
 @pytest.fixture
 def page():
@@ -43,7 +45,7 @@ def page():
                 raise
             pytest.skip(f"no browser: {str(error).splitlines()[0]}")
         page = browser.new_page(viewport={"width": 1360, "height": 860})
-        page.set_default_timeout(20_000)
+        page.set_default_timeout(PATIENCE * 1000)
         yield page
         browser.close()
 
@@ -60,7 +62,7 @@ def workbench(tmp_path):
             yield found[0]
             break
     process.terminate()
-    process.wait(10)
+    process.wait(PATIENCE)
 
 
 def step(page, title):
@@ -124,7 +126,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     click("Set aside")
     expect(page.get_by_text("80 test rows, locked")).to_be_visible()
     click("Train")
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(page.get_by_role("figure", name="How each column pushes predictions")).to_be_visible()
     expect(page.get_by_role("region", name="Importance by column")).to_contain_text("income")
     field("Show").select_option("map")
@@ -142,7 +144,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     field("Your name").fill("Sam")
     page.get_by_label("I am done choosing between models").check()
     page.get_by_role("dialog").get_by_role("button", name=re.compile("^Score")).click()
-    expect(page.get_by_text("80 test rows, opened once")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("80 test rows, opened once")).to_be_visible()
 
     go("Data")
     page.get_by_role("link", name="Query with SQL").click()
@@ -213,9 +215,7 @@ def test_target_inputs_and_test_rows_in_a_wide_table(page, workbench, tmp_path):
     box.get_by_role("button", name="Choose which are codes…").click()
     box.get_by_role("checkbox", name="code").check()
     box.get_by_role("button", name="Treat as codes").click()
-    expect(box).to_contain_text(
-        "1 column may hold codes: level", timeout=30_000
-    )  # measured anew, in three jobs
+    expect(box).to_contain_text("1 column may hold codes: level")  # measured anew, in three jobs
     expect(box).to_contain_text("Learn from 57 of 59 columns")  # what was left out stays out
     info = lc.open(tmp_path / "projects" / "trial").store.table_entry("wide")
     assert info["roles"] == {"outcome": "target", "after": "ignore", "same": "ignore"}
@@ -322,7 +322,7 @@ def test_a_target_with_three_classes(page, workbench, tmp_path):
     metric = page.locator('label.field:has(> span:text-is("Choose by")) > select')
     metric.select_option("f1_macro")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     per_class = page.get_by_role("region", name="Scores per class")
     expect(per_class.get_by_role("row")).to_have_count(4)
     expect(per_class).to_contain_text("silver")
@@ -364,7 +364,7 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     field("Units per layer").fill("8")
     field("Rounds, at most").fill("20")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(page.get_by_role("figure", name="How the network learned")).to_contain_text("stopped at")
 
     take(page, "Model", "Stack of several models")
@@ -375,16 +375,14 @@ def test_a_network_and_a_stack(page, workbench, csv, tmp_path):
     page.get_by_text("Settings: Support vector machine", exact=True).click()
     field("Shape of the border").select_option("linear")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=90_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     params = p.runs()[1]["spec"]["params"]
     assert params["models"] == ["logistic", "random_forest", "svm"]
     assert params["random_forest.n_estimators"] == 20 and params["svm.kernel"] == "linear"
     expect(page.get_by_role("figure", name="How much each model counts")).to_contain_text("Random forest")
     scores = page.get_by_role("figure", name="Is the stack better than its models?")
     expect(scores).to_contain_text("The stack")
-    expect(page.get_by_role("figure", name="How each column pushes predictions")).to_be_visible(
-        timeout=60_000
-    )
+    expect(page.get_by_role("figure", name="How each column pushes predictions")).to_be_visible()
     if shots := os.environ.get("LOWCODEML_SHOTS"):
         page.screenshot(path=shots, full_page=True)
     assert not problems
@@ -416,7 +414,7 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     field("Periods to forecast").fill("4")
     page.get_by_role("button", name="Set aside").click()
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     windows = page.get_by_role("figure", name="forecast against what happened")
     expect(windows).to_contain_text("sales")
     expect(page.get_by_role("figure", name="Error by how far ahead")).to_be_visible()
@@ -425,16 +423,16 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     field("Your name").fill("Sam")
     page.get_by_label("I am done choosing between models").check()
     page.get_by_role("dialog").get_by_role("button", name=re.compile("^Score")).click()
-    expect(page.get_by_text("Scored on the last 4 months")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("Scored on the last 4 months")).to_be_visible()
 
     page.get_by_role("button", name="Register…").click()
     page.get_by_role("dialog").get_by_role("button", name="Register").click()
-    page.get_by_role("button", name="Forecast", exact=True).click(timeout=60_000)
-    expect(page.get_by_role("figure", name="Forecast of sales, Rome")).to_be_visible(timeout=60_000)
+    page.get_by_role("button", name="Forecast", exact=True).click()
+    expect(page.get_by_role("figure", name="Forecast of sales, Rome")).to_be_visible()
     page.get_by_role("button", name="Add to report").first.click()
     page.get_by_label("Check the accuracy on newer rows").check()
     page.get_by_role("button", name="Check", exact=True).click()
-    expect(page.locator(".lead")).to_contain_text("accurate", timeout=60_000)
+    expect(page.locator(".lead")).to_contain_text("accurate")
     go("Report")
     expect(page.get_by_text("Forecast of sales, Rome").first).to_be_visible()
 
@@ -489,14 +487,14 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
 
     page.get_by_role("button", name="Show what this does").click()
     preview = page.get_by_role("dialog", name="Preparation preview")
-    expect(preview.get_by_role("figure", name="How useful each column is")).to_be_visible(timeout=60_000)
+    expect(preview.get_by_role("figure", name="How useful each column is")).to_be_visible()
     preview.get_by_label("Show", exact=True).select_option(label="income: before and after")
     expect(preview.get_by_role("figure", name="income after")).to_be_visible()
     preview.get_by_role("button", name="Add to report").first.click()
     preview.get_by_role("button", name="Close", exact=True).click()
 
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     page.get_by_text("How the columns were prepared").click()
     show = page.get_by_label("Show", exact=True)
     for option in show.locator("option").all_text_contents():
@@ -527,7 +525,7 @@ def test_preparations_are_tried_and_groups_become_inputs(page, workbench, tmp_pa
     page.get_by_role("checkbox", name="4 groups of similar rows").check()
     page.get_by_role("checkbox", name="Limit far outliers").check()
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
 
     page.get_by_text("4 settings tried").click()
     figure = page.get_by_role("figure", name="Score by setting")
@@ -547,7 +545,7 @@ def test_preparations_are_tried_and_groups_become_inputs(page, workbench, tmp_pa
     page.get_by_text("Reuse settings").click()
     expect(page.get_by_role("checkbox", name="4 groups of similar rows")).to_be_checked()
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     expect(
         page.get_by_text("4 settings tried")
     ).to_be_visible()  # with and without, also when the form has them
@@ -591,7 +589,7 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
     take(page, "Question", "Which rows are alike?")
     page.get_by_role("button", name="Find groups").click()
-    expect(page.get_by_role("figure", name="Map of the rows")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("figure", name="Map of the rows")).to_be_visible()
     expect(page.get_by_role("figure", name="How many groups?")).to_be_visible()
     page.get_by_label("Group to describe").select_option("2")
     profile = page.get_by_role("figure", name="What sets group 2 apart")
@@ -603,7 +601,7 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     expect(page.get_by_role("button", name="Name group 1, now")).to_be_visible()
     expect(page.get_by_text("Send them the catalogue.")).to_be_visible()
     page.get_by_role("button", name="Find groups").click()
-    page.get_by_role("button", name="Take these names").click(timeout=60_000)
+    page.get_by_role("button", name="Take these names").click()
     expect(page.get_by_role("button", name="Name group 1, now")).to_be_visible()
     page.get_by_label("Group to describe").select_option("2")
     profile.locator("xpath=..").get_by_role("button", name="Add to report").click()
@@ -614,7 +612,7 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     page.get_by_label("Column with known cases").select_option("city")
     page.get_by_label("The value that marks a known case").select_option("Lima")
     page.get_by_role("button", name="Find unusual rows").click()
-    expect(page.get_by_role("figure", name="Spread of the scores")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("figure", name="Spread of the scores")).to_be_visible()
     expect(
         page.get_by_text(re.compile("of your .* known cases are among the 12 flagged rows"))
     ).to_be_visible()
@@ -622,13 +620,11 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     page.get_by_role("combobox", name="Method").select_option("neighbours")
     expect(page.get_by_role("spinbutton", name="Neighbours")).to_be_visible()
     page.get_by_role("button", name="Find unusual rows").click()
-    expect(page.get_by_text("600 rows are too few to compare each with its neighbours")).to_be_visible(
-        timeout=60_000
-    )
+    expect(page.get_by_text("600 rows are too few to compare each with its neighbours")).to_be_visible()
     page.get_by_role("combobox", name="Method").select_option("isolation_forest")
     expect(page.get_by_role("spinbutton", name="Neighbours")).to_be_hidden()
     page.get_by_role("button", name="Find unusual rows").click()
-    page.get_by_role("button", name="Compare side by side").click(timeout=60_000)
+    page.get_by_role("button", name="Compare side by side").click()
     expect(page.get_by_text("flagged by both results")).to_be_visible()
     expect(page.get_by_role("region", name="Place of each row")).to_contain_text("7")
 
@@ -638,7 +634,7 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     # It learned from the only table, so that one is not proposed.
     page.get_by_role("combobox", name="Rows").first.select_option("shoppers")
     page.get_by_role("button", name="Predict", exact=True).click()
-    expect(page.get_by_role("heading", name="600 predictions for shoppers")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="600 predictions for shoppers")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     expect(page.get_by_text("So far this project answers questions about data")).to_be_visible()
     assert not problems
@@ -749,7 +745,7 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     expect(dialog).to_contain_text("Two files have the table name")
     dialog.get_by_label("Table name for broken.csv").fill("broken")
     dialog.get_by_role("button", name="Import 6 files").click()
-    expect(dialog).to_contain_text("4 of 6 files were added", timeout=60_000)
+    expect(dialog).to_contain_text("4 of 6 files were added")
     expect(chosen).to_contain_text("Added, 2 rows")
     expect(chosen).to_contain_text("The file has no data rows.")
     expect(page.locator("#top .tables")).to_contain_text("track_2022")  # already in the menu
@@ -757,7 +753,7 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     dialog.get_by_role("button", name="Remove broken.csv").click()
     dialog.get_by_role("button", name="Import", exact=True).click()
 
-    expect(dialog.get_by_role("heading", name="5 tables added")).to_be_focused(timeout=60_000)
+    expect(dialog.get_by_role("heading", name="5 tables added")).to_be_focused()
     assert p.frame("players")["name"].to_list() == ["Bo", "Ann"]
     dialog.get_by_role("button", name="Put them under each other…").click()
     expect(page.get_by_role("radio", name="Put tables under each other")).to_be_checked()
@@ -778,7 +774,7 @@ def test_the_import_asks_about_names_and_lines(page, workbench, tmp_path):
     page.set_input_files("input[type=file]", tmp_path / "lab.csv")
     again = dialog.get_by_role("button", name="Import", exact=True)
     again.click()
-    expect(dialog.get_by_label("Lines with too many values")).to_have_value("leave_out", timeout=30_000)
+    expect(dialog.get_by_label("Lines with too many values")).to_have_value("leave_out")
     expect(dialog).to_contain_text("Line 5: 5,s1,0.71,9")
     again.click()
     few = dialog.get_by_label("Lines with fewer values than names")
@@ -788,7 +784,7 @@ def test_the_import_asks_about_names_and_lines(page, workbench, tmp_path):
     names.select_option("No, they are the first row of data")
     expect(few).to_have_value("keep")
     again.click()
-    expect(dialog).to_be_hidden(timeout=30_000)
+    expect(dialog).to_be_hidden()
     assert p.frame("lab").height == 198 and p.frame("lab").columns[1:] == ["column 1", "column 2", "column 3"]
 
 
@@ -910,7 +906,7 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
 
     def edge(name):
         found = page.get_by_role("separator", name=name)
-        expect(found).to_be_visible(timeout=30_000)
+        expect(found).to_be_visible()
         return found
 
     def drag(name, down):
@@ -967,7 +963,7 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
     # First drawn at a usual width and then once more at the width it has on the page.
     def drawn():
         wide = "(n) => Math.abs(n.viewBox.baseVal.width - n.clientWidth)"
-        end = time.monotonic() + 20
+        end = time.monotonic() + PATIENCE
         while page.locator(".chart-box .plot").first.evaluate(wide) >= 16:
             assert time.monotonic() < end
             page.wait_for_timeout(50)
@@ -1009,7 +1005,7 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
         "model?view=network&from=empty",
     ):
         page.goto(f"{base}#/tall/{view}")
-        expect(page.locator(".lower-edge:visible").first).to_be_visible(timeout=30_000)
+        expect(page.locator(".lower-edge:visible").first).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
     assert not problems
 
@@ -1028,10 +1024,10 @@ def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
     page.route(re.compile(r"/uploads\?name=b"), waiting.append)
     page.set_input_files("input[type=file]", files)
     dialog.get_by_role("button", name="Import 3 files").click()
-    expect(dialog.locator(".stage")).to_contain_text("File 2 of 3: Uploading b.csv", timeout=60_000)
+    expect(dialog.locator(".stage")).to_contain_text("File 2 of 3: Uploading b.csv")
     expect(dialog.get_by_role("button", name="Remove c.csv")).to_be_disabled()
     dialog.locator(".stage").get_by_role("button", name="Cancel").click()
-    expect(dialog).to_contain_text("Stopped. 1 of 3 files was added.", timeout=60_000)
+    expect(dialog).to_contain_text("Stopped. 1 of 3 files was added.")
     assert list(p.store.manifest()["tables"]) == ["a"]
 
     dialog.get_by_role("button", name="Import 2 files").click()
@@ -1040,7 +1036,7 @@ def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
     page.goto(page.url.split("#")[0] + "#/two/data")
     expect(page.get_by_role("button", name="Project two")).to_be_visible()
     waiting[-1].continue_()
-    expect(page.locator("#toasts")).to_contain_text("3 files were added.", timeout=60_000)
+    expect(page.locator("#toasts")).to_contain_text("3 files were added.")
     assert sorted(p.store.manifest()["tables"]) == ["a", "b", "c"]
     assert not other.store.manifest()["tables"]
     page.locator("#toasts").get_by_role("link", name="Open").click()
@@ -1086,7 +1082,7 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     p.steps("track_2024", [{"op": "filter", "formula": "nfl_id == 9"}])
     page.reload()
     page.get_by_role("button", name="Update this table").click()
-    expect(page.get_by_text("Updated players_track. 2 rows now.")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("Updated players_track. 2 rows now.")).to_be_visible()
     assert p.frame("players_track")["number_of_track"].to_list() == [1, 2]
 
     page.get_by_role("link", name="Combine tables").click()
@@ -1765,7 +1761,7 @@ def test_nothing_is_lost_or_hidden_on_the_way(page, workbench, tmp_path):
     page.get_by_text("Preparation", exact=True).click()
     field("Extreme numbers").select_option("iqr")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(page.get_by_role("button", name="Model: Random forest")).to_be_visible()
     expect(field("Trees")).to_have_value("37")
     expect(field("Extreme numbers")).to_have_value("iqr")
@@ -1867,7 +1863,7 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     field("Leaves per tree").fill("2, 3, 4, 8, 16")
     page.get_by_label("Save time").check()
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(page.get_by_text("Stopped 2 of 5 trials after their first fold").first).to_be_visible()
     page.get_by_text("5 settings tried").click()
     expect(page.get_by_text("stopped at 0.")).to_have_count(2)
@@ -2024,9 +2020,9 @@ def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv)
         expect(page.locator("#main h1")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
     page.goto(f"{base}#/fit/data?table=people")
-    expect(page.locator("#main table .plot").first).to_be_visible(
-        timeout=30_000
-    )  # measured by a job; these cells once made the page wider
+    expect(
+        page.locator("#main table .plot").first
+    ).to_be_visible()  # measured by a job; these cells once made the page wider
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.set_viewport_size({"width": 1440, "height": 900})
     whole = "(e) => e.scrollWidth <= e.clientWidth"
@@ -2209,18 +2205,23 @@ def test_what_was_typed_stays_and_nothing_jumps(page, workbench, tmp_path):
     page.get_by_text("Settings of this model", exact=True).click()
     trees = page.locator('label.field:has(> span:text-is("Trees")) > input')
     trees.fill("41")
+    page.locator("main h1").evaluate("(title) => { title.id = 'before'; }")
     page.get_by_label("Compared with").select_option(index=1)
+    expect(page.locator("#before")).to_have_count(
+        0
+    )  # the page before looks the same, and opening ends at the top
     expect(page.get_by_text("compared with this one")).to_be_visible()
     expect(page).to_have_url(re.compile("against="))
     expect(trees).to_have_value("41")
     page.get_by_role("button", name="One column", exact=True).click()
+    until(lambda: page.evaluate("scrollY") > 800)
     place = settled()
-    assert place > 800
     page.get_by_role("navigation").get_by_role("link", name="Deploy").click()
     expect(page.get_by_role("heading", name="Deploy", exact=True)).to_be_visible()
     assert page.evaluate("scrollY") == 0
     page.go_back()
     expect(trees).to_have_value("41")
+    until(lambda: abs(page.evaluate("scrollY") - place) < 80)
     assert abs(settled() - place) < 80
 
     # A long list opens with a search.
@@ -2308,7 +2309,7 @@ def test_bold_chances_are_corrected_from_the_best_run(page, workbench, tmp_path)
     train = page.locator(".panel").get_by_role("button", name="Train", exact=True)
     expect(train).to_be_focused()
     train.click()
-    expect(page.locator('[data-run="0003"]')).to_be_visible(timeout=60_000)
+    expect(page.locator('[data-run="0003"]')).to_be_visible()
     expect(page.locator(".next")).not_to_contain_text("Correct the chances")
     assert p.runs()[-1]["summary"]["log_loss"]["mean"] < p.runs()[-1]["baseline"]["log_loss"]["mean"]
 
@@ -2380,7 +2381,7 @@ def test_a_score_of_your_own(page, workbench, split, tmp_path):
         page.get_by_text("The model will say yes from the chance where this score is best")
     ).to_be_visible()
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     runs = page.get_by_role("region", name="Runs", exact=True)
     expect(runs.get_by_role("row").nth(1)).to_contain_text("0002")
     expect(runs).to_contain_text("0001")  # the earlier run was scored too
@@ -2459,14 +2460,14 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
     expect(page.get_by_label("Level (0.9: 9 in 10 stay below)")).to_have_value("0.9")
     page.get_by_role("button", name="Train", exact=True).click()
     level = page.get_by_role("figure", name="Does it keep its level?")
-    expect(level).to_contain_text("Aim: 90%", timeout=60_000)
+    expect(level).to_contain_text("Aim: 90%")
 
     goto("forecasts", "Model")
     take(page, "Model", "LightGBM")
     choose("Choose by", "quantile_90")
     page.get_by_role("button", name="Use it").click()
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_text("The forecast aims for the value that 90%")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("The forecast aims for the value that 90%")).to_be_visible()
 
     goto("games", "Model")
     page.locator("aside").get_by_role("button", name="Make your own score…").click()
@@ -2477,7 +2478,7 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
     dialog.get_by_role("button", name="Keep this score").click()
     expect(dialog).to_have_count(0)
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     made = lc.open(folder / "games").metrics()["Cost of mix-ups"]["costs"]
     assert made["classes"]["gold"] == 9 and made["pairs"] == {"gold": {"silver": 2}}
 
@@ -2486,7 +2487,7 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
     choose("Clearest by", "davies_bouldin")
     page.get_by_role("button", name="Find groups").click()
     figure = page.get_by_role("figure", name="How many groups?")
-    expect(figure).to_contain_text("Davies-Bouldin, lower is better", timeout=60_000)
+    expect(figure).to_contain_text("Davies-Bouldin, lower is better")
     assert not problems
 
 
@@ -2506,15 +2507,15 @@ def test_table_steps_in_python_ask_once(page, workbench, split, tmp_path):
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     dialog = page.get_by_role("dialog", name="May this code run on your computer?")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(dialog).to_contain_text("def half(df)", timeout=60_000)
+    expect(dialog).to_contain_text("def half(df)")
     dialog.get_by_role("button", name="Let it run").click()
     expect(dialog.get_by_role("alert")).to_contain_text("tick the box first")
     dialog.get_by_label("I know this code").check()
     dialog.get_by_role("button", name="Let it run").click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     assert os.path.exists(permission)
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     expect(dialog).to_have_count(0)
 
 
@@ -2684,7 +2685,7 @@ def test_the_end_of_work_is_told_in_one_sentence(page, workbench, csv, tmp_path)
     expect(train).to_be_focused()  # also while it is at work
     expect(train).to_be_disabled()
     expect(spoken).to_have_text(
-        re.compile(r"Logistic regression is trained\. Log loss 0\.\d+, (not )?better than"), timeout=60_000
+        re.compile(r"Logistic regression is trained\. Log loss 0\.\d+, (not )?better than")
     )
     assert page.locator("[aria-live] figure, [role=status] figure").count() == 0
 
@@ -2790,7 +2791,7 @@ def test_messages_come_back_after_files_were_added(page, workbench, csv, tmp_pat
     name.fill(given)
     page.keyboard.press("Escape")  # brings the message into the dialog, which then draws itself anew
     dialog.get_by_role("button", name="Import", exact=False).last.click()
-    dialog.get_by_role("button", name="Close", exact=True).click(timeout=60_000)
+    dialog.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("navigation", name="Tables").get_by_role("link", name="small").click()
     page.get_by_label("a is used as", exact=True).select_option("id")
     page.keyboard.press("Control+s")
@@ -2843,7 +2844,7 @@ def test_a_column_that_may_give_the_answer_away_holds_up_the_test_rows(page, wor
         page.get_by_text("2 combinations, 10 trainings. You can finish early and keep the best.")
     ).to_be_visible()
     train.click()
-    expect(page.locator('[data-run="0002"]')).to_be_visible(timeout=60_000)
+    expect(page.locator('[data-run="0002"]')).to_be_visible()
     expect(page.get_by_role("row", name="0002")).to_contain_text("What differs: without reason")
     expect(page.get_by_role("row", name="0001")).to_contain_text("May know the answer beforehand")
     expect(following).to_contain_text("Score the test rows once")
@@ -2855,7 +2856,7 @@ def test_a_column_that_may_give_the_answer_away_holds_up_the_test_rows(page, wor
     page.get_by_role("combobox", name="Rows").select_option("trial")
     page.locator(".panel").get_by_role("button", name="Predict", exact=True).click()
     result = page.locator(".says").last
-    expect(result).to_contain_text("trial-run-0002.csv", timeout=60_000)
+    expect(result).to_contain_text("trial-run-0002.csv")
     expect(result).to_contain_text("of these rows taught the model")
     expect(result.get_by_role("columnheader").first).to_contain_text("visit_id")
     assert not problems
@@ -2903,7 +2904,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     page.get_by_role("combobox", name="Rows").select_option("more")
     page.get_by_role("button", name="Predict", exact=True).click()
     result = page.locator(".says").last
-    expect(result.get_by_text(re.compile(r"^The first 20 of \d+ rows\."))).to_be_visible(timeout=60_000)
+    expect(result.get_by_text(re.compile(r"^The first 20 of \d+ rows\."))).to_be_visible()
     expect(result.locator("th button")).to_have_count(0)  # sorting 20 rows would not find the highest of all
 
 
@@ -3038,7 +3039,7 @@ def test_a_weak_match_and_a_replaced_table_say_so(page, workbench, tmp_path):
     page.set_input_files("input[type=file]", [tmp_path / "customers.csv"])
     dialog.get_by_role("button", name="Import 2 files, replace 1 table").click()
     title = dialog.get_by_role("heading", name="1 table added, 1 table replaced")
-    expect(title).to_be_visible(timeout=60_000)
+    expect(title).to_be_visible()
     assert p.frame("towns").height == 20 and p.frame("towns_2").height == 2
     assert not problems
 
@@ -3493,7 +3494,7 @@ def test_a_visit_table_is_cleaned_beside_its_quality(page, workbench, tmp_path):
     assert p.frame("visits")["weight"].to_list() == [60 + i // 4 for i in rows]
     state.get_by_role("button", name="Undo the last fix").click()
     expect(state).to_contain_text("Undone.")
-    expect(line).to_contain_text("25.0%", timeout=60_000)  # measured again in a process of its own
+    expect(line).to_contain_text("25.0%")  # measured again in a process of its own
 
     # Several columns can say whose rows they are and which comes first. The next list appears below the one before.
     click("← All fixes")
@@ -3549,7 +3550,7 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     for kind in ("XGBoost", "Random forest", "Support vector machine", "Neural network"):
         page.get_by_role("checkbox", name=re.compile(kind)).uncheck()
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(page.get_by_role("heading", name="What the search found in 14 trials")).to_be_visible()
     for name in ("How the search went", "Score by kind of model"):
         expect(page.get_by_role("figure", name=name)).to_be_visible()
@@ -3565,7 +3566,7 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.get_by_text("Where to look").click()
     page.get_by_role("textbox", name="Leaves per tree: to").fill("40")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     run = p.runs()[-1]
     assert run["tuning"]["space"]["lightgbm"]["num_leaves"] == {"from": 4, "to": 40}
     expect(page.get_by_role("figure", name="Which settings mattered")).to_be_visible()
@@ -3573,7 +3574,7 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.get_by_label("Trials, at most").fill("200")
     page.get_by_role("button", name="Train", exact=True).click()
     page.get_by_role("button", name="Finish now, keep the best").first.click()
-    expect(page.get_by_role("heading", name="Run 0003")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0003")).to_be_visible()
     assert p.runs()[-1]["tuning"]["ended"] == "stopped"
     expect(page.get_by_text("The search was ended by hand").first).to_be_visible()
     assert not problems, problems
@@ -3592,7 +3593,7 @@ def test_a_forecast_finds_its_model(page, workbench, tmp_path):
     take(page, "Model", "Find the best model")
     page.get_by_label("Trials, at most").fill("8")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(page.get_by_role("heading", name="What the search found in 8 trials")).to_be_visible()
     expect(page.get_by_role("figure", name="Score by kind of model")).to_be_visible()
     take(page, "Model", "LightGBM")
@@ -3602,7 +3603,7 @@ def test_a_forecast_finds_its_model(page, workbench, tmp_path):
     expect(trees).to_be_hidden()  # the search looks after them now
     page.get_by_label("Trials, at most").fill("4")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     assert not problems, problems
 
 
@@ -3652,7 +3653,7 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.locator('label.field:has(> span:text-is("Compare")) select').select_option("study")
     expect(page.get_by_label("Choose by")).to_have_value("concordance_within")
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(
         page.locator("#main").get_by_text("Of two rows, the model names the one where it happens first")
     ).to_be_visible()
@@ -3670,7 +3671,7 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.get_by_role("link", name="Predict new rows").click()
     page.get_by_label("Write").select_option("both")
     page.get_by_role("button", name="Predict", exact=True).click()
-    expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible(timeout=30_000)
+    expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible()
     assert not problems, problems
 
 
@@ -3713,7 +3714,7 @@ def test_a_rare_outcome_from_the_target_to_the_limit(page, workbench, tmp_path):
     expect(form.get_by_label("Say yes")).to_have_value("handle")
     expect(form.get_by_label("Rows you can handle")).to_have_value("50")
     form.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     expect(run.get_by_text("You would handle 120 of 2,400 rows").first).to_be_visible()
     made = p.runs()[-1]
     assert made["spec"]["handle"] == 0.05
@@ -3750,13 +3751,13 @@ def test_weights_of_the_rows_from_the_dialog_to_the_run(page, workbench, tmp_pat
     take(page, "Model", "Logistic regression")
     form.get_by_role("button", name="Train", exact=True).click()
     run = page.locator("[data-run]")
-    expect(run.get_by_text("if every row counts the same")).to_be_visible(timeout=60_000)
+    expect(run.get_by_text("if every row counts the same")).to_be_visible()
     expect(run.get_by_text("By weight, that is").first).to_be_visible()
 
     form.get_by_text("More", exact=True).click()
     form.get_by_label("Learn with the weights").uncheck()
     form.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     expect(page.get_by_text("learned without the weights").first).to_be_visible()
     made = [json.loads((p.store.path / "runs" / r / "run.json").read_text()) for r in ("0001", "0002")]
     assert [r["weights"]["learned"] for r in made] == [True, False]
@@ -3779,18 +3780,18 @@ def test_a_report_with_a_title_and_a_total_is_put_right_in_a_few_clicks(page, wo
     dialog = page.get_by_role("dialog")
     page.set_input_files("input[type=file]", tmp_path / "sales.csv")
     dialog.get_by_role("button", name="Import", exact=True).click()
-    expect(dialog).to_contain_text("Are the names in row 4?", timeout=60_000)
+    expect(dialog).to_contain_text("Are the names in row 4?")
     expect(dialog.get_by_role("region", name="First rows of sales.csv")).to_contain_text("Made by hand")
     assert not p.store.manifest()["tables"]
     dialog.get_by_role("button", name="Yes, import from row 4").click()
-    expect(dialog).to_have_count(0, timeout=60_000)
+    expect(dialog).to_have_count(0)
     assert p.frame("sales").columns[1:] == ["Region", "Amount"]
 
     page.goto(f"{workbench.split('#')[0]}#/shop/data?table=sales&view=clean&show=found")
     page.get_by_role("button", name="Remove this row…").click()
-    expect(page.locator(".lead")).to_have_text("1 row of 51 goes, 50 stay.", timeout=60_000)
+    expect(page.locator(".lead")).to_have_text("1 row of 51 goes, 50 stay.")
     page.get_by_role("button", name="Save this fix").click()
-    expect(page.get_by_text("Nothing stands out.")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("Nothing stands out.")).to_be_visible()
     assert p.frame("sales")["Amount"].sum() == sum(range(50)) + 25
 
 
@@ -3924,7 +3925,7 @@ def test_from_a_filled_table_to_a_model(page, workbench, tmp_path):
     expect(page.get_by_text("test rows, locked").first).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     page.get_by_role("button", name="Train", exact=True).click()
-    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
 
 
 def test_a_refused_purpose_is_explained_beside_the_buttons(page, workbench, tmp_path):

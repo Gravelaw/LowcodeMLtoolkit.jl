@@ -1,11 +1,11 @@
 """Automatic search for settings and for a kind of model: what is tried, when it ends, and that it stays honest."""
 
 import json
-import time
 
 import numpy as np
 import polars as pl
 import pytest
+from conftest import until
 from test_forecasting import shops
 from test_forecasting import start as start_forecast
 from test_jobs import wait
@@ -205,8 +205,7 @@ def test_a_search_can_be_ended_by_hand_with_the_best_so_far(split):
     runner = jobs.JobRunner()
     job = runner.submit(split.store, "train", {"model": "lightgbm", "search": {"trials": 200}})
     wait(split.store, job, {"running"})
-    while not (jobs.get_job(split.store, job["id"]).get("stage") or "").startswith("Trial"):
-        time.sleep(0.05)
+    until(lambda: (jobs.get_job(split.store, job["id"]).get("stage") or "").startswith("Trial"))
     runner.finish(split.store, job["id"])
     done = wait(split.store, job)
     assert done["state"] == "succeeded", done
