@@ -965,6 +965,45 @@ def _questions(app: Server) -> None:
         """Save the settings of a chart, so that it can be drawn again from the table as it is then."""
         return app.act(project, "save_chart", name=name, table=table, settings=settings)
 
+    @app.tool("List the dashboards", reads=True)
+    def list_dashboards(project: Project) -> list[dict]:
+        """Dashboards with the number of their charts and their tables."""
+        return app.act(project, "dashboards")
+
+    @app.tool("Read a dashboard", reads=True)
+    def read_dashboard(
+        project: Project,
+        name: Annotated[str, Field(description="Name of the dashboard")],
+        filters: Annotated[
+            list[dict[str, Any]] | None,
+            Field(
+                description='For this once: {"column": "city", "values": ["Rome"]} or {"column": "age", "from": 18, "to": 65}'
+            ),
+        ] = None,
+    ) -> dict:
+        """The sentence and the first numbers of every chart on a dashboard, from the tables as they are now."""
+        from .dashboards import in_words
+
+        return in_words(app.act(project, "dashboard", name=name, filters=filters))
+
+    @app.tool("Add a chart to a dashboard")
+    def add_to_dashboard(
+        project: Project,
+        name: Annotated[str, Field(description="Name of the dashboard. A new name makes a new one")],
+        table: Table,
+        settings: Annotated[
+            dict[str, Any],
+            Field(
+                description="The settings that the tool chart returned, or for one number: "
+                '{"kind": "number", "up": "income", "summary": "mean", "across": "day:month"}'
+            ),
+        ],
+        width: Literal["half", "full"] = "half",
+    ) -> dict:
+        """Put a chart, or one number, at the end of a dashboard with at most eight."""
+        held = app.act(project, "add_to_dashboard", name=name, table=table, settings=settings, width=width)
+        return {"name": held["name"], "charts": len(held["charts"])}
+
     @app.tool("Show how values are spread", reads=True)
     def value_spread(
         project: Project,

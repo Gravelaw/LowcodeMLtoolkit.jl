@@ -111,7 +111,7 @@ export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot(title
   const held = (v) => x(Math.max(cut[0], Math.min(cut[1], v))), base = held(0), box = [from, 0, to, bottom], targets = [];
   const marks = list.map((r, i) => {
     const y = head + i * step + (step - thick) / 2 + 1, end = held(r.value ?? 0), size = Math.abs(end - base), middle = y + thick / 2 + 4 * t;
-    targets.push({ box: [0, head + i * step + 1, wide, step], at: [end, y + thick / 2], tip: `${r.label}\n${r.tip ?? format(r.value)}`, tone: toneOf(r), row: i, col: 0 });
+    targets.push({ box: [0, head + i * step + 1, wide, step], at: [end, y + thick / 2], tip: `${r.label}\n${r.tip ?? format(r.value)}`, tone: toneOf(r), row: i, col: 0, pick: r.pick });
     return [s("text", { x: left - 8, y: middle, "text-anchor": "end" }, clip(String(r.label), 26)),
       size > 0 && s("path", { d: barPath(Math.min(base, end), y, Math.max(size, 1), thick, end < base ? "left" : "right"), style: color(toneOf(r)) }),
       view.values !== false && s("text", { class: "value", x: r.value < 0 ? end - 6 : Math.max(end, base) + 6, y: middle, "text-anchor": r.value < 0 ? "end" : "start" }, r.value == null ? "–" : format(r.value))];
@@ -289,7 +289,7 @@ export const intervals = (title, rows, { zero = 0, label = "" } = {}) => plot(ti
   const x = Object.assign(axis(...(view.x ?? whole), left, wide - 20), { whole, kind: "number", words: view.xLabel ?? label });
   return {
     height, box, axes: { x }, tones: [["Estimates", "--c1"]], can: { order: rows.length > 1, size: true },
-    targets: list.map((r, i) => ({ box: [0, i * step, wide, step], at: [Math.max(left, Math.min(wide - 20, x(r.estimate))), i * step + step / 2], tip: `${r.label}\n${r.tip}`, tone: "--c1", row: i, col: 0 })),
+    targets: list.map((r, i) => ({ box: [0, i * step, wide, step], at: [Math.max(left, Math.min(wide - 20, x(r.estimate))), i * step + step / 2], tip: `${r.label}\n${r.tip}`, tone: "--c1", row: i, col: 0, pick: r.pick })),
     marks: [ticks(x, 5).map((v) => [view.grid !== false && s("path", { class: "grid", d: `M${x(v)},0V${bottom}` }), s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, short(v))]),
       list.map((r, i) => s("text", { x: left - 10, y: i * step + step / 2 + 4, "text-anchor": "end" }, clip(r.label, 30))),
       inside([left - 6, 0, wide - 14, bottom], s("path", { class: "ref", d: `M${x(zero)},0V${bottom}` }), list.map((r, i) => {
@@ -413,7 +413,7 @@ const cells = (part, count) => {
   return [from, Math.min(count, Math.max(from + 1, Math.round(part[1])))];
 };
 /** A clustermap: blue above zero, orange below, stronger colour for larger values. A missing value is a small cross. */
-export const heatmap = (title, { rows, columns, values, row_tree: rowTree, column_tree: columnTree }, { limit, tip, scaleLabel, digits = 2, rowLabels = true, lowest = -limit }) => plot(title, (view) => {
+export const heatmap = (title, { rows, columns, values, row_tree: rowTree, column_tree: columnTree }, { limit, tip, pick, scaleLabel, digits = 2, rowLabels = true, lowest = -limit }) => plot(title, (view) => {
   const t = view.text ?? 1, width = view.wide ?? 640, [c0, c1] = cells(view.x, columns.length), [r0, r1] = cells(view.y, rows.length), zoomed = Boolean(view.x || view.y);
   const most = view.limit ?? limit, least = lowest < 0 ? -most : lowest;
   const left = (rowTree.length ? 46 : 0) + (rowLabels ? longest(rows, 24) * LETTER * t + 12 : 8), top = columnTree.length ? 44 : 6;
@@ -429,7 +429,7 @@ export const heatmap = (title, { rows, columns, values, row_tree: rowTree, colum
     const i = i0 + r0;
     return [rowLabels && s("text", { x: left - 6, y: y(i) + 4 * t, "text-anchor": "end" }, clip(String(rows[i]), 24)), row.slice(c0, c1).map((v, j0) => {
       const j = j0 + c0, place = { x: left + j0 * wide + gap / 2, y: top + i0 * high + gap / 2, width: wide - gap, height: high - gap };
-      targets.push({ box: [left + j0 * wide, top + i0 * high, wide, high], tip: tip(i, j), row: i0, col: j0 });
+      targets.push({ box: [left + j0 * wide, top + i0 * high, wide, high], tip: tip(i, j), row: i0, col: j0, pick: pick?.(i, j) });
       return v == null ? [s("rect", { ...place, class: "empty" }), high >= 13 && s("text", { x: x(j), y: y(i) + 4 * t, "text-anchor": "middle" }, "×")]
         : [cell(v, place), written && s("text", { class: "value on-cell", x: x(j), y: y(i) + 4 * t, "text-anchor": "middle" }, v.toFixed(digits).replace(/^-(0\.?0*)$/, "$1"))];
     })];
@@ -514,7 +514,7 @@ export const boxPlot = (title, groups, label, { by = "" } = {}) => plot(title, (
   const drawn = list.map((g, i) => {
     const middle = head + (i + 0.5) * step, thick = Math.min(26 * t, step * 0.46), top = middle - thick / 2;
     const place = (v) => Math.max(left, Math.min(right, x(v))), summary = `${by ? `${by} = ` : ""}${g.name} (${num(g.rows)} rows)`;
-    targets.push({ box: [0, middle - step / 2, wide, step], at: [place(g.median), middle], row: i, col: 0, id: `box ${g.name}`, tone: "--c1",
+    targets.push({ box: [0, middle - step / 2, wide, step], at: [place(g.median), middle], row: i, col: 0, id: `box ${g.name}`, tone: "--c1", pick: g.pick,
       tip: g.few ? `${summary}\nmiddle value ${num(g.median)}\ntoo few rows for a box` : `${summary}\nmiddle value ${num(g.median)}\nmiddle half ${num(g.q1)} to ${num(g.q3)}\n${g.steps?.length ? `last of ${g.steps.length} boxes` : "lines"} from ${num(g.steps?.at(-1)?.[0] ?? g.low)} to ${num(g.steps?.at(-1)?.[1] ?? g.high)}\n${g.beyond ? `${num(g.beyond)} beyond the lines` : "none beyond the lines"}`.replaceAll("beyond the lines", g.steps?.length ? "beyond the last box" : "beyond the lines") });
     // Rows with the same value would hide each other, so dots go up and down a little, in the same way each time.
     const dots = g.points.map(([v, unusual], k) => (v < x.low || v > x.high ? null : { x: x(v), y: middle + (g.few || !g.all_points ? 0 : (((k * 7) % 11) - 5) / 10) * thick, unusual, v })).filter(Boolean);
@@ -560,14 +560,14 @@ export const grouped = (title, groups, series, { by, measure, form = "beside" })
       const v = g.values[one.k], y = beside ? top + j * (tall + gap) : top;
       if (beside) {
         const end = held(v ?? 0), size = Math.abs(end - base), text = v == null ? "–" : short(v);
-        targets.push({ box: [left, y - 1, wide - left, tall + gap], at: [end, y + tall / 2], tip: said(g, one), tone: one.tone, row: i, col: j });
+        targets.push({ box: [left, y - 1, wide - left, tall + gap], at: [end, y + tall / 2], tip: said(g, one), tone: one.tone, row: i, col: j, pick: g.pick && { ...g.pick, ...one.pick } });
         return [size > 0 && s("path", { d: barPath(Math.min(base, end), y, Math.max(size, 1), tall, end < base ? "left" : "right"), style: color(one.tone) }),
           view.values !== false && s("text", { class: "value", x: v < 0 ? end - 5 : Math.max(end, base) + 5, y: y + tall / 2 + 4 * t, "text-anchor": v < 0 ? "end" : "start" }, text)];
       }
       if (!v || !g.total) return null;
       const part = share ? v / g.total : v, a = held(at), b = held((at += part)), width = b - a - gap;
       if (b - a <= 0) return null;
-      targets.push({ box: [a, y, Math.max(b - a, 1), tall], tip: said(g, one), tone: one.tone, row: i, col: j });
+      targets.push({ box: [a, y, Math.max(b - a, 1), tall], tip: said(g, one), tone: one.tone, row: i, col: j, pick: g.pick && { ...g.pick, ...one.pick } });
       const text = share ? pct(part, 0) : short(v), plate = (text.length * LETTER + 8) * t;
       return [s("rect", { x: a, y, width: Math.max(width, 0.75), height: tall, rx: Math.min(2, Math.max(width, 0) / 2), style: color(one.tone) }),
         view.values !== false && width > plate + 4 && [s("rect", { x: a + (width - plate) / 2, y: y + tall / 2 - 8 * t, width: plate, height: 16 * t, rx: 4, style: { fill: "var(--bg)" } }), s("text", { class: "value", x: a + width / 2, y: y + tall / 2 + 4 * t, "text-anchor": "middle" }, text)]];

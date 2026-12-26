@@ -25,6 +25,7 @@ from test_survival import patients
 from test_whole_rows import islands
 
 import lowcodeml as lc
+from lowcodeml import dashboards
 
 
 @pytest.fixture
@@ -3410,4 +3411,106 @@ def test_a_chart_is_made_found_saved_and_opened_again(page, workbench, tmp_path)
     panel.get_by_role("button", name="Delete Where they lie").click()
     panel.get_by_role("button", name="Put it back").click()
     expect(panel.get_by_role("link", name="Where they lie")).to_be_visible()
+    assert not problems
+
+
+def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    n = 900
+    days = pl.Series(np.datetime64("2024-01-01") + rng.integers(0, 200, n)).cast(pl.Date)
+    arm = rng.choice(["placebo", "low", "high"], n)
+    table = pl.DataFrame({"day": days, "arm": arm, "pressure": rng.normal(120, 12, n).round(1)})
+    table.write_parquet(tmp_path / "t.parquet")
+    project = lc.create(tmp_path / "projects" / "boards")
+    project.add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    home = f"{page.url.split('#')[0]}#/boards/explore"
+
+    def press(role, name, within=page, **options):
+        within.get_by_role(role, name=name, exact=True, **options).focus()
+        page.keyboard.press("Enter")
+
+    # A chart that is on the page goes to a new dashboard.
+    page.goto(f"{home}?table=t")
+    press("button", "Add to dashboard")
+    page.get_by_role("dialog").get_by_label("Name of the new dashboard").fill("Trial")
+    page.keyboard.press("Enter")
+    expect(page.locator(".toast")).to_contain_text("Added to Trial.")
+    page.goto(f"{home}?view=dashboards")
+    parts = page.locator(".dashboard > .part")
+    expect(parts).to_have_count(1)
+
+    # A chart from the builder, and one number.
+    press("button", "Add a chart")
+    page.locator('label.field:has(> span:text-is("Across")) > select').select_option("arm")
+    expect(page.locator(".says .lead").first).to_contain_text("arm")
+    press("button", "Add to this dashboard")
+    expect(parts).to_have_count(2)
+    press("button", "Add a number")
+    press("button", "Add", page.get_by_role("dialog"))
+    expect(parts).to_have_count(3)
+    june = days.dt.month().eq(6).sum()
+    expect(parts.nth(2).locator(".big")).to_have_text(str(june))
+    expect(parts.nth(2)).to_contain_text("Jul 2024 is left out")
+
+    # Enter on a mark keeps its value and filters nothing. The button beside it does.
+    rows = page.locator(".dashboard").locator("xpath=preceding-sibling::p[@role='status']")
+    expect(rows).to_have_text("900 of 900 rows")
+    parts.nth(1).locator(".stage-plot").focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("Enter")
+    only = parts.nth(1).get_by_role("button", name="Show only")
+    expect(only).to_be_visible()
+    expect(rows).to_have_text("900 of 900 rows")
+    chosen = only.inner_text().removeprefix("Show only ")
+    page.keyboard.press("Tab")
+    expect(only).to_be_focused()
+    page.keyboard.press("Enter")
+    count = int((arm == chosen).sum())
+    expect(rows).to_have_text(f"{count} of 900 rows")
+    expect(page.locator("#spoken")).to_contain_text(f"{count} of 900 rows")
+    expect(parts.nth(0)).to_contain_text(f"{count} of 900 rows")
+
+    # The filter is saved, and Clear shows all rows again.
+    page.reload()
+    expect(rows).to_have_text(f"{count} of 900 rows")
+    press("button", "Clear")
+    expect(rows).to_have_text("900 of 900 rows")
+
+    # The order, taking a chart away and bringing it back.
+    first = parts.nth(0).locator("h2")
+    was = first.inner_text()
+    menu = parts.nth(0).locator(".tile-menu > button")
+    menu.focus()
+    page.keyboard.press("Enter")
+    press("button", "Down", page.locator(".menu:popover-open"))
+    expect(parts.nth(1).locator("h2")).to_have_text(was)
+    expect(parts.nth(1).locator(".tile-menu > button")).to_be_focused()
+    parts.nth(1).locator(".tile-menu > button").press("Enter")
+    press("button", "Remove", page.locator(".menu:popover-open"))
+    expect(parts).to_have_count(2)
+    press("button", "Undo")
+    expect(parts).to_have_count(3)
+    expect(parts.nth(1).locator("h2")).to_have_text(was)
+
+    # A change of the table is there at the next opening. No row left is said in the frame.
+    project.steps("t", [{"op": "filter", "formula": "arm != 'low'"}])
+    page.reload()
+    left = int((arm != "low").sum())
+    expect(rows).to_have_text(f"{left} of {left} rows")
+    dashboards.save_dashboard(project.store, "Trial", filters=[{"column": "pressure", "from": 9999}])
+    page.reload()
+    expect(parts.nth(0)).to_contain_text("No rows match.")
+    press("button", "Clear the filters", parts.nth(0))
+    expect(rows).to_have_text(f"{left} of {left} rows")
+
+    # One file for others, with the values it holds.
+    page.locator(".head").get_by_role("button", name="More").click()
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Save as a page").click()
+    saved.value.save_as(tmp_path / "trial.html")
+    text = (tmp_path / "trial.html").read_text(encoding="utf-8")
+    assert "Filters do not work in this file" in text and "Rows in Jun 2024" in text
     assert not problems

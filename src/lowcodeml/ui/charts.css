@@ -246,6 +246,10 @@
   .sideways .plot {
     min-width: 600px;
   }
+  /* A tile of a dashboard draws its chart for its own width. */
+  .dashboard .sideways .plot {
+    min-width: 0;
+  }
 }
 /* With the contrast themes of Windows. Here and not in style.css, because this file comes later. */
 @media (forced-colors: active) {

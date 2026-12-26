@@ -7,6 +7,7 @@ import { trendForm } from "./pages-forecast.js";
 import { bars, boxPlot, chart, intervals, picture, scatterPlot } from "./charts.js";
 import { sentence, whereField } from "./pages-charts.js";
 import { makerForm } from "./pages-maker.js";
+import { boardsPage, boardTabs } from "./pages-boards.js";
 import { whatStays } from "./pages-saved.js";
 import { curvesForm, soonerForm } from "./pages-survival.js";
 import { patternForm } from "./pages-patterns.js";
@@ -29,6 +30,7 @@ const QUESTIONS = {
 export async function explorePage(app) {
   const names = Object.keys(app.view.tables), page = { title: "Explore" };
   if (!names.length) return { ...page, body: empty("Nothing to explore yet", h("p", null, h("a", { href: app.address("data") }, "Add a data file"), " first. Then you can chart it and test it here.")) };
+  if (app.query.view === "dashboards") return boardsPage(app, page);
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const q = QUESTIONS[app.query.q] ? app.query.q : "chart";
   const questions = Object.entries(QUESTIONS).map(([key, [text, , hint]]) => [key, text, hint]);
@@ -52,7 +54,7 @@ export async function explorePage(app) {
     return { form: asked, holder, log };
   };
   // Groups and unusual rows are stored as runs, and the address says which one to show.
-  const { form: asked, holder, log } = ["alike", "unusual"].includes(q) ? make() : kept(["explore", app.id, app.view.task, app.view.split?.id, name, app.view.tables[name], q, app.query.chart], make);
+  const { form: asked, holder, log } = ["alike", "unusual"].includes(q) ? make() : kept(["explore", app.id, app.view.task, app.view.split?.id, name, app.view.tables[name], q, app.query.chart, app.query.board, app.query.piece], make);
   testLog(app, log);
   const { outdated } = app.view.tables[name];
   return {
@@ -63,7 +65,7 @@ export async function explorePage(app) {
       names.length > 1 && h("label", { class: "beside" }, h("span", null, "Table"), select(names, name, (n) => app.go("explore", { q, table: n }))),
       button([icon("clean"), "Clean this table"], () => openClean(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
     ],
-    body: [outdated.length > 0 && notice("warn", [`${name} is out of date: ${outdated.join(", ")} changed after it was made. `, h("a", { href: app.address("data", { table: name }) }, "Update it"), "."]), split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log, whatStays(app, name)])],
+    body: [boardTabs(app, "questions"), outdated.length > 0 && notice("warn", [`${name} is out of date: ${outdated.join(", ")} changed after it was made. `, h("a", { href: app.address("data", { table: name }) }, "Update it"), "."]), split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log, whatStays(app, name)])],
   };
 }
 

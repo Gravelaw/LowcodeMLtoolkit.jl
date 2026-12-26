@@ -47,8 +47,10 @@ const uses = (pairs) => h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt
 /**
  * Wraps a drawing with its title, values on hover, table view and tools. `data` = {columns, rows}.
  * `detail` = async ({x, y}) => {points, note}: more points for the part that is shown, when only a sample was drawn.
+ * `board()` puts the chart on a dashboard. `choose(pick)`: when the value of a mark that
+ * stands for a group is kept, a button "Show only ..." gives {column: name} to it. `keep()` of the answer does what "Add to report" does.
  */
-export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail }) {
+export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail, board, choose }) {
   const { plot } = svg, look = remembered(), view = plot.view;
   view.colors = { ...look.colors };
   view.palette = look.palette in PALETTES ? look.palette : "";
@@ -148,6 +150,10 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     if (!target) return;
     const old = view.pins.indexOf(idOf(target));
     old < 0 ? view.pins.push(idOf(target)) : view.pins.splice(old, 1);
+    if (choose) {
+      const { pick } = made.targets.findLast((t) => t.pick && view.pins.includes(idOf(t))) ?? {};
+      only.replaceChildren(...(pick ? [button(`Show only ${Object.values(pick).join(" and ")}`, () => choose(pick))] : []));
+    }
     draw();
   }
 
@@ -231,11 +237,13 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   // ---- mouse and touch
 
   const fingers = new Map();
-  let drag = null, spread = null;
+  const only = h("div", { class: "row" });
+  let drag = null, spread = null, touched = null;
   const zone = ([x, y]) => (!made.box ? null : x < made.box[0] && made.axes.y ? "y" : y > made.box[3] && made.axes.x ? "x" : null);
   svg.addEventListener("pointerdown", (event) => {
     fingers.set(event.pointerId, at(event));
     if (event.pointerType === "touch") {
+      touched = current;
       if (fingers.size === 2) {
         drag = null;
         spread = [...fingers.values()];
@@ -284,7 +292,11 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const done = drag;
     drag = null;
     if (event.type === "pointercancel") return done?.area && draw();
-    if (event.pointerType === "touch") return point(nearest(at(event)));
+    if (event.pointerType === "touch") { // the first tap reads a value, a second one on it does what a click does
+      const hit = nearest(at(event));
+      point(hit);
+      return hit && touched && idOf(hit) === idOf(touched) ? pin(hit) : undefined;
+    }
     if (!done) return;
     if (!done.far) {
       held = true; // from now on the wheel alone zooms, until the focus leaves
@@ -375,6 +387,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const closer = small("+", "Zoom in", () => zoom(1 / 1.4, middle())), further = small("−", "Zoom out", () => zoom(1.4, middle())), whole = small("Reset zoom", "Reset zoom: show the whole chart", everything);
   const moving = button("Move", () => moving.setAttribute("aria-pressed", String(moving.getAttribute("aria-pressed") !== "true")), "text", { "aria-pressed": "false", title: "Drag moves the chart instead of zooming into an area" });
   const zooms = Boolean(made.axes.x || made.axes.y);
+  const finding = () => ({ image: picture(svg, legend, { wide: 640, tips: true }), note: [zoomed() && shownPart(), note].filter(Boolean).join(" "), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.total ?? data.rows.length });
   const file = title.replace(/[^\w -]+/g, "").trim() || "chart";
   const image = () => picture(svg, legend);
   const menu = h("div", { class: "menu of-actions", popover: "auto" },
@@ -403,12 +416,12 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     flip();
   }, "text");
   flip();
-  const larger = button("Full screen", () => (document.fullscreenElement === box ? document.exitFullscreen() : box.requestFullscreen()), "text");
+  const larger = button("Full screen", () => (document.fullscreenElement === box ? document.exitFullscreen() : box.requestFullscreen()), "text larger");
   const tools = h("div", { class: "tools chart-tools" }, ofDrawing, toggle,
     button("Copy", () => (viewBox.hidden ? copyTable(data.columns, data.rows) : copyPicture(image(), data)), "text", { title: "Copy the picture, or the numbers when the table is shown" }),
-    saving, menu, larger, keep && button("Add to report", () => keep({ image: picture(svg, legend, { wide: 640, tips: true }), note: [zoomed() && shownPart(), note].filter(Boolean).join(" "), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.total ?? data.rows.length }), "text"),
+    saving, menu, larger, keep && button("Add to report", () => keep(finding()), "text"), board && button("Add to dashboard", board, "text"),
     zooms && h("small", { class: "hint" }, "Drag to zoom, click to keep a value, Ctrl and wheel to zoom."));
-  const box = h("div", { class: "form chart-box" }, figure, state, note && h("p", null, h("small", null, note)), tools, panel, said);
+  const box = h("div", { class: "form chart-box" }, figure, choose && only, state, note && h("p", null, h("small", null, note)), tools, panel, said);
   box.addEventListener("fullscreenchange", () => {
     const full = document.fullscreenElement === box;
     larger.textContent = full ? "Leave full screen" : "Full screen";
@@ -417,7 +430,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   });
   // Drawn at the size it has on the page, so letters keep their size. Small changes, such as a scroll bar, do not count.
   new ResizeObserver(() => {
-    const now = Math.min(2400, Math.max(360, Math.round(svg.clientWidth)));
+    const now = Math.min(2400, Math.max(280, Math.round(svg.clientWidth)));
     if (!svg.clientWidth || Math.abs(now - (view.wide ?? 640)) < 16) return;
     view.wide = now;
     point(null);
@@ -526,5 +539,6 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const first = keys.map((k) => k.lastChild.textContent);
   plot.redraw = draw;
   draw();
+  box.keep = keep && (() => keep(finding()));
   return box;
 }

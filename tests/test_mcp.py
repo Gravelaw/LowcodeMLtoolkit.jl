@@ -330,6 +330,13 @@ async def test_questions_and_the_report(home):
         assert [c["name"] for c in (await call("saved_charts", project=at["project"]))["charts"]] == [
             "Incomes"
         ]
+        await call("add_to_dashboard", **at, name="Overview", settings=drawn["settings"])
+        number = {"kind": "number", "across": "day:month"}
+        assert (await call("add_to_dashboard", **at, name="Overview", settings=number))["charts"] == 2
+        only = [{"column": "city", "values": ["Rome"]}]
+        board = await call("read_dashboard", project=at["project"], name="Overview", filters=only)
+        assert [n["name"] for n in board["charts"][0]["numbers"]] == ["Rome"]
+        assert board["charts"][1]["sentence"].startswith("Rows in ")
         averages = await call("averages", **at, value="income", by="city")
         assert averages["groups"][0]["low"] < averages["groups"][0]["mean"]
         spread = await call("value_spread", **at, column="income", by="city", kind="boxes")

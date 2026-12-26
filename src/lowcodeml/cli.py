@@ -155,6 +155,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--open", metavar="NAME", help="draw a saved chart from the table as it is now")
     p.add_argument("--list", action="store_true", help="list the saved charts")
 
+    p = command("dashboard", "Several charts with shared filters, in words; without a name, the list of them")
+    p.add_argument("name", nargs="?", help="name of the dashboard")
+    p.add_argument("--add", metavar="CHART", help="put a saved chart on it; a new name makes a new dashboard")
+    p.add_argument(
+        "--filter",
+        action="append",
+        metavar="COLUMN=CHOICE",
+        help="for this once: city=Rome,Oslo or age=18..65 (either end may be left out)",
+    )
+
     p = command("combine", "Put tables together: add columns from another table, or stack rows")
     p.add_argument("tables", nargs="+", metavar="table", help="the table to start from, then what to add")
     p.add_argument("--stack", action="store_true", help="put the tables under each other instead")
@@ -683,6 +693,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return sql.query(store, text, args.limit), 0
     if name == "chart":
         return _run_chart(store, args), 0
+    if name == "dashboard":
+        return _run_dashboard(store, args), 0
     if name == "combine":
         from . import combine
 
@@ -1167,6 +1179,35 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
     return drawn
 
 
+def _run_dashboard(store: Store, args: argparse.Namespace) -> Any:
+    from . import chartmaker, dashboards
+
+    if not args.name:
+        return dashboards.dashboards(store)
+    if args.add:
+        found = chartmaker.open_chart(store, args.add)
+        dashboards.add_to_dashboard(store, args.name, found["table"], found["settings"])
+    filters = []
+    for text in args.filter or []:
+        column, equals, choice = text.partition("=")
+        if not equals:
+            raise PipelineError(f"Write a filter as column=choice, not '{text}'.", "usage")
+        low, dots, high = choice.partition("..")
+        ends = {"from": low or None, "to": high or None}
+        filters.append({"column": column, **(ends if dots else {"values": choice.split(",")})})
+    return dashboards.in_words(dashboards.dashboard(store, args.name, filters or None))
+
+
+def show_dashboard(shown: dict) -> str:
+    lines = [shown["name"], *shown["rows"]]
+    for f in shown["filters"]:
+        ends = f"{f.get('from', '')}..{f.get('to', '')}" if "from" in f or "to" in f else "all"
+        lines.append(f"filter: {f['column']} = {', '.join(f['values']) if f.get('values') else ends}")
+    for c in shown["charts"]:
+        lines += ["", c["sentence"], *(f"  note: {n}" for n in c["notes"])]
+    return "\n".join(lines)
+
+
 def show_chart(drawn: dict) -> str:
     """A chart in words: its kind, its sentence and its first lines. A browser draws the picture."""
     r = drawn["result"]
@@ -1194,6 +1235,8 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "made_from" in result and "suggested" in result:
         return show_chart(result)
+    if "charts" in result and "filters" in result:
+        return show_dashboard(result)
     if "own" in result and "metrics" in result:
         return show_metrics(result)
     if "recipe" in result and "sentence" in result:
