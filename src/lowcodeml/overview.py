@@ -1043,8 +1043,8 @@ def _wait(store: Store, table: str, understand: str | None, sources: list[str], 
         "kind": "unsure",
         "columns": [],
         "text": f"May {table} be explored with test rows of {whose}?",
-        "why": f"It was made before test rows of {whose} were set aside, and takes the column to predict under another "
-        "name, so the app cannot tell which rows to leave out. Best make the table again: then it comes without them. "
+        "why": f"It was made before test rows of {whose} were set aside, and uses the column to predict in "
+        "another form, so the app cannot tell which rows to leave out. Best make the table again: then it comes without them. "
         "Findings about it now would spoil the last check of a model.",
         "answers": [{"text": "Yes, show the findings", "action": "may_explore", "params": {}}],
     }

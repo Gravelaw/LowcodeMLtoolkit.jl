@@ -2657,17 +2657,22 @@ def locked_files(store: Store, table: str, split_id: str) -> list[Path]:
     values. A table with test rows of its own can hold test rows of another table too."""
     if held := held_rows(store, table):
         return [locked.file_of(store, held["id"])]
+    others = _of_other_splits(store, table)
+    return [split_file(store, split_id, "test"), *([others] if others else [])]
+
+
+def _of_other_splits(store: Store, table: str) -> Path | None:
+    """Where the test rows of other tables stand that a table with test rows of its own holds too."""
     more = store.table_entry(table).get("locked")
-    files = [locked.file_of(store, more["id"])] if more and more["rows"] else []
-    return [split_file(store, split_id, "test"), *files]
+    return locked.file_of(store, more["id"]) if more and more["rows"] else None
 
 
 def locked_name(store: Store, table: str, split_id: str) -> str:
     """Changes with the rows that are locked in this table."""
     if held := held_rows(store, table):
         return held["id"]
-    files = locked_files(store, table, split_id)
-    return digest([split_id, files[1].stem]) if len(files) > 1 else split_id
+    others = _of_other_splits(store, table)
+    return digest([split_id, others.stem]) if others else split_id
 
 
 def splits_of(store: Store, table: str) -> list[str]:
@@ -2682,10 +2687,9 @@ def test_count(store: Store, table: str, split: dict) -> int:
     """How many rows of this table are locked."""
     if held := held_rows(store, table):
         return held["rows"]
-    files = locked_files(store, table, split["id"])
-    if len(files) == 1 or not files[0].is_file():
+    if not _of_other_splits(store, table):
         return split["rows"]["test"]
-    return _locked_rows(files).select(pl.len()).collect().item()
+    return _locked_rows(locked_files(store, table, split["id"])).select(pl.len()).collect().item()
 
 
 def _locked_rows(files: list[Path]) -> pl.LazyFrame:
@@ -2803,7 +2807,7 @@ def _whole_file(store: Store, table: str, scope: str) -> tuple[Path, list[str], 
         from .training import get_split
 
         split = get_split(store, lock)
-        if split["stale"] or split["table"] != table or len(locked_files(store, table, lock)) > 1:
+        if split["stale"] or split["table"] != table or _of_other_splits(store, table):
             path, apart, found = _changed_since(store, table, split)
             hidden, said = hidden_columns(store, table)
             note = found["note"] + _of_others(store, table) + said
