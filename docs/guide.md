@@ -131,13 +131,8 @@ p.profile("passengers")
 **Rules.** "Keep or remove rows…" can also keep all rows and only warn. Choose "Only warn: set a rule" and say what must be true: conditions such as "discharged is at least admitted", limits, allowed labels, the form of a text, or values that are not repeated. The page shows how many rows break it, and which. Under "More" you can let a rule stop: then a check fails, and a model gives no answer for such a row. A blank breaks no rule. Broken rules appear under "Found", and "Changes" lists all of them.
 
 ```python
-p.rules(
-    "stays",
-    [
-        {"formula": "discharged >= admitted", "level": "stop"},
-        {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1},
-    ],
-)
+p.rules("stays", [{"formula": "discharged >= admitted", "level": "stop"},
+                  {"column": "age", "min": 0, "max": 120, "when": 'kind == "person"', "share": 1}])
 p.check("stays")
 ```
 
@@ -163,7 +158,7 @@ p.add("february.csv", like="january", own_types=["day"], accept_blanks=["weight"
 
 `own_types` takes the type of the new file. `accept_blanks` keeps the type and makes these values blank; the report repeats how many. On the command line these are `--own-type day` and `--accept-blanks weight`, with `all` for every column. The same holds when a saved query or a combination is made again.
 
-A column with several currencies, such as $5 and €5, stays text; choose `amount` if the signs do not matter.
+A column with several currencies, such as $5 and €5, stays text; choose `amount` if the signs do not matter. A model remembers the signs it learned from. If a later file, a request or a drift check has another one, such as € after $, the answer says so; nothing is converted.
 
 "Clean this table" finds such dates and offers the step. A file with a few letters cut in half is still read: those places show as � and are counted in a note. In JSON, a field inside a field becomes a column such as `snippet.title`.
 
@@ -514,7 +509,7 @@ Yes gives the column the use Group or Time. No is remembered, also for next mont
 
 ```python
 p.related_rows("visits")["questions"]
-p.roles("visits", customer_id="group")  # yes
+p.roles("visits", customer_id="group")   # yes
 p.independent("visits", ["customer_id"])  # no
 ```
 
@@ -722,10 +717,10 @@ p.predict(run, "new.csv", "out.csv", output="both")  # adds one probability colu
 The answers stand for the average or for the middle (`--answer average` or `middle`). On a logarithm a model finds the middle, and sums of its answers come out a quarter or more too low. For the average, Ithax-ML adds a correction that it learns from training rows the model had not seen. That is the usual choice when you choose by RMSE or R²; for other scores it is the middle, which has the smaller typical error. Learning the correction takes up to six times as long. It is uncertain with fewer than 100 rows, or when a few values hold most of the sum, and the run then says so.
 
 ```python
-p.look_at_target()  # is there a long tail, and which scales fit?
-p.train("ridge", target_scale="log")  # average for RMSE
+p.look_at_target()                                            # is there a long tail, and which scales fit?
+p.train("ridge", target_scale="log")                          # average for RMSE
 p.train("ridge", target_scale={"scale": "log", "answer": "middle"})
-p.train("lightgbm", grid={"target.scale": ["none", "log"]})  # try both
+p.train("lightgbm", grid={"target.scale": ["none", "log"]})   # try both
 ```
 
 Counts and amounts with many zeros do better with the goals `poisson` and `tweedie`, which work with ratios already. A support vector machine aims near the middle by itself, so for RMSE and R² its answers get the same kind of correction. `log_target=True` is the older setting: the logarithm of 1 + the value, answering with the middle. Forecasts still use it. The metrics `rmsle` and `mape` measure relative errors.
@@ -839,9 +834,7 @@ With a column of weights, such as survey weights, trees and networks follow the 
 **Made-up rows (SMOTE).** Instead of weights, a model can learn from invented rows of the rare outcome, each between a real one and one of its nearest neighbours:
 
 ```python
-p.train(
-    "lightgbm", smote=True, beside=["weights"]
-)  # as many as of the most common outcome, and once with weights
+p.train("lightgbm", smote=True, beside=["weights"])  # as many as of the most common outcome, and once with weights
 p.train("lightgbm", smote={"neighbours": 5, "share": 0.5})  # half as many
 ```
 
@@ -861,7 +854,7 @@ This helps most with a rare outcome, and takes ten times as long. The models are
 p.train("lightgbm", directions={"price": "down", "stock": "up"})
 ```
 
-While all other inputs stay the same, the answer then never moves the other way as the column grows. A blank is not part of that promise. It works with LightGBM, XGBoost and the random forest, for numbers and for two outcomes. With LightGBM it does not work when the model aims for the middle, for errors in percent or for a level; XGBoost can do that. A column with a direction cannot be put in groups or become part of a product, a component or a group of rows. In the browser it is "One direction per column" on the Model page, and on the command line `--direction price=down`.
+While all other inputs stay the same, the answer then never moves the other way as the column grows. A blank is not part of that promise, and when blanks of another column are estimated from this one, rows with such a blank are not either; the run then says so. A column with a direction is never left out as a copy of another. In a random forest each split then chooses from all columns. It works with LightGBM, XGBoost and the random forest, for numbers and for two outcomes. Boosted trees usually lose less by a direction than a forest. With LightGBM it does not work when the model aims for the middle, for errors in percent or for a level; XGBoost can do that. A column with a direction cannot be put in groups or become part of a product, a component or a group of rows. In the browser it is "One direction per column" on the Model page, and on the command line `--direction price=down`.
 
 A column cannot be given a weight: trees only ask "above or below", so it would change almost nothing. Leave a column out, give it a direction, or weigh rows.
 
@@ -1174,9 +1167,7 @@ Blanks stay as rows, unless you tick "Leave out rows where all of them are blank
 ```python
 p.reshape("study")  # lists the numbered columns
 p.reshape("study", save="visits", families=["weight", "pain"], counter="visit")
-p.reshape(
-    "visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"]
-)
+p.reshape("visits", save="study_again", way="columns", row=["patient_id"], names="visit", values=["weight", "pain"])
 ```
 
 ```
@@ -1203,7 +1194,7 @@ p.combine("log", "lab", dated="sampled_at", delay="2 hours", back_of={"ph": "1 h
 p.combine("lab", "log", repeats="summary", known_by="sampled_at", back="1 hour")
 p.combine("log", "weather", on=[], repeats="latest")
 On the command line: `ithax-ml combine log lab --in-time latest --back "8 hours"`. The other choices are `nearest`, `period --until ended_at` and `before`, and `--time-only` leaves the ID out.
-**Summaries of the time before.** Each row gets a figure over the rows of the other table that were known by then: number of rows, average, total, lowest, highest, median, spread, how many different, most common, and `last`, the most recent value. A row with a date and nothing before it gets the number 0 and a blank average. A row without a date gets blanks, because nobody can say what was known then. The page says how many rows of the other table count for no row at all.
+**Summaries of the time before.** Each row gets a figure over the rows of the other table that came before it, not at the same moment: number of rows, average, total, lowest, highest, median, spread, how many different, most common, and `last`, the most recent value. A row with a date and nothing before it gets the number 0 and a blank average. A row without a date gets blanks, because nobody can say what was known then. The page says how many rows of the other table count for no row at all.
 
 ```
 p.combine("patients", "visits", repeats="summary", known_by="admitted", dated="visited", back="90 days",
