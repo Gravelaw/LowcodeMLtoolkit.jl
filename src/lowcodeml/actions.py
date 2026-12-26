@@ -327,9 +327,9 @@ def drift_check(
     if isinstance(source, dict):
         if rename:
             raise PipelineError(originals.OWN_NAMES, "usage")
-        rows = originals.rows_of(store, folder, source, options)
-    else:
-        rows = registry.rows_for(store, scorer, source, options, rename)
+        with originals.rows_of(store, folder, source, options) as (lf, said):
+            return registry.drift(scorer, baseline, lf, **limits, unusual=said["unusual"])
+    rows = registry.rows_for(store, scorer, source, options, rename)
     with rows as lf:
         return registry.drift(scorer, baseline, lf, **limits)
 

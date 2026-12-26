@@ -110,17 +110,84 @@ def combine(recipe: dict, files: dict[str, Path], out: Path) -> None:
             raise PipelineError(f"The tables could not be put together: {text}", "sql") from error
 
 
-def put_together(recipe: dict, tables: dict[str, pl.LazyFrame | Path], folder: Path) -> Path:
+def unmatched(recipe: dict, files: dict[str, Path], together: Path, rows: int) -> dict[str, int]:
+    """How many of the `rows` of the first table found nothing in each of the others: those that look the same when the
+    other table is empty."""
+    out, folder = {}, together.parent
+    for at, name in enumerate(files):
+        if name == recipe["first"]:
+            continue
+        empty, without = folder / f"empty-{at}.parquet", folder / f"without-{at}.parquet"
+        pl.read_parquet(files[name], n_rows=0, glob=False).write_parquet(empty)
+        combine(recipe, {**files, name: empty}, without)
+        with duckdb.connect(":memory:") as connection:
+            both, alone = (f"read_parquet({as_text(p)})" for p in (together, without))
+            after, left = (
+                connection.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in (both, alone)
+            )
+            if not left:  # the query keeps only rows with a match
+                out[name] = max(rows - after, 0)
+                continue
+            same = " AND ".join(
+                f"a.{quoted(c)} IS NOT DISTINCT FROM b.{quoted(c)}" for c in recipe["columns"]
+            )
+            out[name] = connection.execute(
+                f"SELECT count(*) FROM {both} a SEMI JOIN {alone} b ON {same}"
+            ).fetchone()[0]
+    return out
+
+
+def match_words(recipe: dict, now: dict[str, int], rows: int) -> dict[str, str]:
+    """A sentence for each table in which clearly more rows find nothing than at training. Refuses when none finds
+    anything and that cannot be chance: the columns that connect the tables are then written in another way."""
+    out, first = {}, recipe["first"]
+    for name, count in now.items():
+        before, of = recipe.get("unmatched", {}).get(name, (0, 0))
+        if not rows or not of:
+            continue
+        usual, share = (before + 1) / (of + 2), count / rows
+        if count >= rows and usual**rows < 0.01:
+            raise PipelineError(
+                f"No row of {first} finds anything in {name}. At training {1 - before / of:.0%} of them did. Look whether "
+                "the columns that connect the two are written in the same way: 12 is not 0000012.",
+                "sources",
+            )
+        chance = (usual * (1 - usual) * (1 / rows + 1 / of)) ** 0.5
+        if share - usual > max(0.05, 3 * chance):
+            out[name] = (
+                f"{count:,} of {rows:,} rows of {first} find nothing in {name}: {share:.0%}, and at training "
+                f"{before / of:.0%}."
+            )
+    return out
+
+
+def sign_words(recipe: dict, name: str, lf: pl.LazyFrame) -> dict[str, str]:
+    """Columns of one table with a currency or percent sign that they did not have at training."""
+    table = recipe["tables"][name]
+    learned = {c: s for c, s in table.get("signs", {}).items() if c in lf.collect_schema()}
+    return core.sign_words(lf, {"inputs": table["types"], "signs": learned})
+
+
+def put_together(
+    recipe: dict, tables: dict[str, pl.LazyFrame | Path], folder: Path, said: dict[str, str] | None = None
+) -> Path:
     """The rows for the model as a Parquet file in `folder`, from new rows of the original tables. A path is a table
-    that is ready."""
-    files = {}
+    that is ready. `said` gets what is unusual about the new rows: a sentence for a column or a table."""
+    files, rows = {}, 0
     for at, name in enumerate(recipe["tables"]):
         given = tables[name]
         if not isinstance(given, Path):
             path = folder / f"table-{at}.parquet"
-            read_table(name, given, recipe).write_parquet(path)
+            df = read_table(name, given, recipe)
+            df.write_parquet(path)
+            if name == recipe["first"]:
+                rows = df.height
+            if said is not None:
+                said |= sign_words(recipe, name, given)
             given = path
         files[name] = given
     out = folder / "together.parquet"
     combine(recipe, files, out)
+    if said is not None:
+        said |= match_words(recipe, unmatched(recipe, files, out, rows), rows)
     return out

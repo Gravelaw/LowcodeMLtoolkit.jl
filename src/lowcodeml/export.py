@@ -225,10 +225,11 @@ names = HERE / "names.json"
 if names.is_file():
     groups = json.loads(names.read_text(encoding="utf-8"))
     fitted["spec"]["group_names"] = {key: str(value["name"]) for key, value in groups.items()}
+said = {}
 try:
     tables = {name: pipeline.scan(path, recipe["tables"][name]["dialect"]) for name, path in given.items()}
     with tempfile.TemporaryDirectory() as folder:
-        rows = pipeline.scan(sources.put_together(recipe, tables, Path(folder)))
+        rows = pipeline.scan(sources.put_together(recipe, tables, Path(folder), said))
         if fitted["spec"]["task"] == "forecasting":
             import portable_forecast as forecasting
 
@@ -240,6 +241,8 @@ try:
 except pipeline.PipelineError as error:
     sys.exit(str(error))
 pipeline.write_csv(predictions, HERE / "new-predictions.csv")
+for sentence in said.values():
+    print(sentence)
 print(f"new-predictions.csv: {predictions.height} rows")
 '''
 
@@ -390,7 +393,9 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
     behind = ""
     if (out / "sources.sql").is_file():
         recipe = read_json(out / originals.FILE)
-        behind = TABLES.format(files=" ".join(f"{name}={name}.csv" for name in recipe["tables"]))
+        behind = TABLES.format(
+            files=" ".join(f'"{n}={n}.csv"' if " " in n else f"{n}={n}.csv" for n in recipe["tables"])
+        )
     script = PATTERN_SCRIPT if pattern else FORECAST_SCRIPT if forecasts else RUN_SCRIPT
     (out / "run.py").write_text(script.format(**names), encoding="utf-8", newline="\n")
     (out / "README.md").write_text(

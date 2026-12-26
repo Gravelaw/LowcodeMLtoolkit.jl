@@ -569,7 +569,14 @@ def open_source(source: Path, folder: Path, options: dict) -> tuple[pl.LazyFrame
             "sha256": core.sha256_file(source),
         }
     if source.suffix.lower() == ".parquet" and source.is_file() and not options.get("sql"):
-        return core.scan(source), {"name": source.name, "sha256": core.sha256_file(source)}
+        lf = core.scan(source)
+        try:
+            lf.collect_schema()
+        except (pl.exceptions.PolarsError, OSError) as error:
+            raise PipelineError(
+                f"{source.name} is not a Parquet file, or it is damaged.", "unreadable"
+            ) from error
+        return lf, {"name": source.name, "sha256": core.sha256_file(source)}
     defaults = {"sheet": None, "header_row": 1, "separator": None, "encoding": None, "sql": None}
     options = {k: v for k, v in options.items() if v is not None}
     copy, meta = tables._copy_in(source, folder, {**defaults, **options})

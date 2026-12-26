@@ -27,6 +27,7 @@ from .project import Store, digest, read_json, write_json
 FILE = "sources.json"
 OWN_NAMES = "With the original tables, every column needs the name it had. Rename it in the file."
 TRIED = 200  # rows of the first table that are put together whole and in two halves
+SAMPLE = 2000  # rows of the first table that tell how many usually find nothing in the others
 
 
 # ---- at training
@@ -115,6 +116,7 @@ def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
             "file": one["source"]["name"],
             "sha256": one["source"]["sha256"],
             "imported": one.get("imported"),
+            "signs": _signs(store, one, steps),
             "dialect": {k: v for k, v in one["dialect"].items() if k in ("separator", "quote")},
         }
     first = first_table(query, list(parts))
@@ -142,6 +144,16 @@ def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
 
 def _types(meta: dict, entry: dict) -> dict[str, str]:
     return {**meta["types"], **{c: t for c, t in entry["types"].items() if c in meta["types"]}}
+
+
+def _signs(store: Store, meta: dict, steps: list[dict]) -> dict[str, list[str]]:
+    """The signs of the amounts in a table, such as €, to notice another one in a new file."""
+    columns, known = core.amount_columns({"inputs": meta["types"], "steps": steps}), meta.get("signs", {})
+    rest = [c for c in columns if c not in known]
+    found = (
+        core.signs_of(core.scan(tables.source_file(store, meta["id"]), meta["dialect"]), rest) if rest else {}
+    )
+    return {c: known.get(c, found.get(c)) for c in columns}
 
 
 def _version(store: Store, name: str, was: str) -> dict | None:
@@ -239,6 +251,19 @@ def _try(
                 "must be put together first, all at once.",
                 "sources",
             )
+    # How many rows usually find nothing in another table, from rows of the whole table.
+    some = imported(first).gather_every(max(1, versions[first]["rows"] // SAMPLE)).collect().drop(ROW)
+    given = {**ready, first: some.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64)).lazy()}
+    with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
+        files, work = {}, Path(folder)
+        for at, (name, rows_of_it) in enumerate(given.items()):
+            files[name] = rows_of_it
+            if not isinstance(rows_of_it, Path):
+                files[name] = work / f"table-{at}.parquet"
+                ps.read_table(name, rows_of_it, recipe).write_parquet(files[name])
+        ps.combine(recipe, files, work / "together.parquet")
+        missed = ps.unmatched(recipe, files, work / "together.parquet", some.height)
+    recipe = {**recipe, "unmatched": {n: [count, some.height] for n, count in missed.items()}}
     if spare:
         less = {**recipe, "spare": spare}
         try:
@@ -300,10 +325,10 @@ def recipe_of(folder: Path) -> dict:
 @contextmanager
 def rows_of(
     store: Store | None, folder: Path, given: dict[str, str | Path], options: dict | None = None
-) -> Iterator[pl.LazyFrame]:
-    """The rows for a model, put together from new rows of the original tables."""
+) -> Iterator[tuple[pl.LazyFrame, dict]]:
+    """The rows for a model, put together from new rows of the original tables, and what is said about them."""
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
-        yield open_originals(store, folder, given, options)(Path(work))[0]
+        yield open_originals(store, folder, given, options)(Path(work))
 
 
 def open_originals(
@@ -339,7 +364,9 @@ def open_originals(
                 (work / f"in-{at}").mkdir()
                 found[name], origin = open_source(Path(table), work / f"in-{at}", options or {})
             sources[name] = {"name": origin["name"], "sha256": origin["sha256"]}
-        together = ps.put_together(recipe, found, work)
+        unusual: dict[str, str] = {}
+        together = ps.put_together(recipe, found, work, unusual)
+        notes += unusual.values()
         first = recipe["first"]
         before = found[first].select(pl.len()).collect().item()
         after = pl.scan_parquet(together, glob=False).select(pl.len()).collect().item()
@@ -354,6 +381,7 @@ def open_originals(
             "sha256": digest(sources, 64) if len(sources) > 1 else sources[first]["sha256"],
             "sources": sources,
             "notes": notes,
+            "unusual": unusual,
             "learned": sources[first]["sha256"] == recipe["tables"][first]["sha256"],
         }
         return core.scan(together), said

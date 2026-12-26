@@ -621,7 +621,7 @@ ithax-ml score --model ill@production --table patients=patients_may.csv --table 
 ithax-ml score --model ill@production --inbox arrivals --out results
 ```
 
-With `--inbox` it waits for subfolders of `arrivals` that hold a file for each table, such as `may/patients.csv` and `may/visits.csv`, and scores each once. If a file changes, that folder is scored again. `--once` stops when nothing is left. `ithax-ml drift` takes `--table` too.
+With `--inbox` it waits for subfolders of `arrivals` that hold a file for each table, such as `may/patients.csv` and `may/visits.csv`, and scores each once. The files must have stayed the same for 10 seconds, so that none is read while it is being copied (`--settle` changes that). If a file changes, that folder is scored again. `--once` stops when nothing is left. `ithax-ml drift` takes `--table` too.
 
 At training, 200 rows of the first table are put together once as a whole and once in two halves. If a row then gets other values, as with a rank or an average over all rows, this way of predicting is refused and the run says why. It is also refused when one of the tables was itself made from others, or changed after they were put together. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
 

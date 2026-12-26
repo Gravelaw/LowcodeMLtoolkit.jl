@@ -239,6 +239,7 @@ def test_a_packed_model_and_the_command(clinic, tmp_path, monkeypatch, capsys):
         new_files(inbox / day) if inbox.is_dir() else (inbox.mkdir(), new_files(inbox / day))
     (inbox / "tuesday" / "visits.csv").unlink()  # still to come
     asked = ["score", "--model", str(pack), "--inbox", str(inbox), "--out", "results", "--once"]
+    asked += ["--settle", "0"]
     assert main(asked) == 0
     assert [p.name for p in (away / "results").glob("*.csv")] == ["monday.csv"]
     same(tmp_path / "a.csv", away / "results" / "monday.csv")
@@ -247,6 +248,74 @@ def test_a_packed_model_and_the_command(clinic, tmp_path, monkeypatch, capsys):
     assert main(asked) == 0
     assert (away / "results" / "tuesday.csv").is_file()
     assert (away / "results" / "monday.csv").stat().st_mtime_ns == before
+    capsys.readouterr()
+
+    # A folder that cannot be read is named, and the ones after it are scored.
+    (inbox / "broken").mkdir()
+    (inbox / "broken" / "patients.parquet").write_text("id,age\n1,2\n")
+    (inbox / "broken" / "visits.csv").write_bytes((inbox / "monday" / "visits.csv").read_bytes())
+    new_files(inbox / "double")
+    (inbox / "double" / "patients.txt").write_bytes((inbox / "double" / "patients.csv").read_bytes())
+    assert main([*asked, "--output", "probability"]) == 3
+    told = capsys.readouterr().err
+    assert "patients.parquet is not a Parquet file" in told and "patients.csv and patients.txt" in told
+    assert "Traceback" not in told
+    # Something else was asked for, so the earlier files do not count.
+    assert pl.read_csv(away / "results" / "monday.csv")["ill"].dtype == pl.Float64
+    line = ["score", "--model", str(pack), "--in", str(inbox / "broken" / "patients.parquet")]
+    assert main([*line, "--table", f"visits={files['visits']}", "--out", "d.csv"]) == 3
+    assert "is not a Parquet file" in capsys.readouterr().err
+
+
+def test_ids_that_match_nothing_are_noticed(clinic, tmp_path):
+    run = combined(clinic).train("logistic")
+    clinic.register(run, "ill")
+    recipe = json.loads((clinic.store.path / "runs" / run["id"] / "sources.json").read_text())
+    missed, of = recipe["unmatched"]["visits"]
+    people, seen = pl.read_csv(tmp_path / "patients.csv"), pl.read_csv(tmp_path / "visits.csv")
+    kept = set(seen.filter(pl.col("pain") > 0)["id"])
+    assert (missed, of) == (sum(i not in kept for i in people["id"]), 300)
+
+    files = new_files(tmp_path / "new")
+    assert not [n for n in clinic.predict(run, files, tmp_path / "a.csv")["notes"] if "find nothing" in n]
+    visited = pl.read_csv(files["visits"])
+    visited.filter(pl.col("id") < 1040).write_csv(files["visits"])
+    notes = clinic.predict(run, files, tmp_path / "a.csv")["notes"]
+    assert any("of 80 rows of patients find nothing in visits" in n for n in notes), notes
+    checked = clinic.drift("ill@1", files, min_rows=50)
+    assert any(c["column"] == "visits" and c["status"] == "alert" for c in checked["columns"])
+
+    visited.with_columns(pl.col("id") + 1_000_000).write_csv(files["visits"])
+    with pytest.raises(PipelineError, match="No row of patients finds anything in visits"):
+        clinic.predict(run, files, tmp_path / "b.csv")
+    # One new person without a visit is nothing strange when some had none before.
+    pl.read_csv(files["patients"]).head(1).write_csv(files["patients"])
+    recipe["unmatched"]["visits"] = [90, 300]
+    from lowcodeml import portable_sources as ps
+
+    assert ps.match_words(recipe, {"visits": 1}, 1) == {}
+
+
+def test_another_currency_in_an_original_table_is_said(tmp_path):
+    p = lc.create(tmp_path / "work" / "clinic", task="classification")
+    people = patients(300).with_columns(income=pl.format("€{}", pl.int_range(300, 600)))
+    people.write_csv(tmp_path / "patients.csv")
+    visits(people["id"]).write_csv(tmp_path / "visits.csv")
+    p.add(tmp_path / "patients.csv")
+    p.add(tmp_path / "visits.csv")
+    run = combined(p).train("logistic")
+    p.register(run, "ill")
+    assert not any("€" in n for n in p.predict(run, {"patients": "patients"}, tmp_path / "a.csv")["notes"])
+    people.with_columns(pl.col("income").str.replace("€", "$", literal=True)).write_csv(tmp_path / "us.csv")
+    files = {"patients": tmp_path / "us.csv", "visits": tmp_path / "visits.csv"}
+    said = "income has values with $; the model learned from only €"
+    assert any(said in n for n in p.predict(run, files, tmp_path / "b.csv")["notes"])
+    row = next(c for c in p.drift("ill@1", files, min_rows=50)["columns"] if c["column"] == "income")
+    assert row["status"] == "alert" and said in row["note"]
+    p.export(run, tmp_path / "out")
+    line = [sys.executable, "predict.py", *(f"{n}={f}" for n, f in files.items())]
+    done = subprocess.run(line, cwd=tmp_path / "out", capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0 and said in done.stdout, done.stdout + done.stderr
 
 
 def test_an_export_predicts_on_its_own(clinic, tmp_path):

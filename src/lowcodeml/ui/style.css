@@ -181,6 +181,7 @@ textarea {
   border-radius: var(--radius-8);
 }
 select {
+  max-width: 100%; /* a long name of a column does not make the page wider */
   padding-right: var(--space-32); /* room for the arrow */
   appearance: none;
   background-image: var(--chevron);

@@ -509,6 +509,7 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
     show = page.get_by_label("Show", exact=True)
     for option in show.locator("option").all_text_contents():
         show.select_option(label=option)
+    show.select_option(label="Products that were added")
     expect(page.get_by_role("figure", name="Products that were added")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Report").click()
     expect(page.get_by_role("heading", name="income before")).to_be_visible()
@@ -1733,7 +1734,7 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     step(page, "Prepare for models")
     click("Scale, fill, encode…")
     page.get_by_label("Automatic").check()
-    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    page.get_by_role("dialog").get_by_role("button", name="Save", exact=True).click()
     expect(page.get_by_text("The training rows decide what each column needs.")).to_be_visible()
     p.split("players")
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
@@ -1810,10 +1811,10 @@ def test_what_was_saved_is_shown_and_can_be_undone(page, workbench, tmp_path):
     dialog.get_by_role("radio", name="A file").check()
     dialog.get_by_label("Name", exact=True).fill("for excel")
     click("Save", dialog)
-    expect(dialog).to_contain_text(str(p.store.path / "exports" / "for excel.csv"))
+    expect(dialog).to_contain_text(str(p.store.path / "exports" / "for excel.xlsx"))
     with page.expect_download() as download:
         click("Download", dialog)
-    assert download.value.suggested_filename == "for excel.csv"
+    assert download.value.suggested_filename == "for excel.xlsx"
     click("Close", dialog)
 
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()

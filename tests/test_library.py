@@ -108,6 +108,9 @@ def test_a_damaged_file_is_named_and_hides_no_other(user_folder):
     odd.write_text(odd.read_text(encoding="utf-8").replace("age * 2", "age * 7"), encoding="utf-8")
     found = {e["name"]: e for e in library.saved("fixes")}
     assert "damaged" not in found["Good"] and found["Bad"]["damaged"]
+    (user_folder / "fixes" / "Bad" / "0001.json").write_text("[]")  # readable, and no saved thing
+    found = {s["name"]: s for s in library.saved("fixes")}
+    assert "damaged" not in found["Good"] and "is damaged" in found["Bad"]["why"]
     assert "changed outside the app" in found["Odd"]["why"]
 
 

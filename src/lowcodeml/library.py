@@ -63,7 +63,7 @@ def append(home: Path, name: str, entry: dict, same: tuple[str, ...]) -> dict:
         found = versions(home / name)
         if found:
             last = read_json(home / name / f"{found[-1]:04d}.json")
-            if all(last.get(k) == entry.get(k) for k in same):
+            if isinstance(last, dict) and all(last.get(k) == entry.get(k) for k in same):
                 return {**last, "unchanged": True}
         entry = {"name": name, "version": _last(home / name) + 1, "created": now(), **entry}
         (home / name).mkdir(exist_ok=True)
@@ -93,9 +93,12 @@ def read(home: Path, ref: str, what: str, others: list[str]) -> dict:
         )
     path = home / name / f"{version or found[-1]:04d}.json"
     try:
-        return read_json(path)
+        entry = read_json(path)
     except ValueError as error:
         raise PipelineError(f"The file of {name} is damaged: {path}.") from error
+    if not isinstance(entry, dict):
+        raise PipelineError(f"The file of {name} is damaged: {path}.")
+    return entry
 
 
 def forget(home: Path, name: str) -> None:

@@ -984,13 +984,16 @@ def drift(
     warn: float = 0.1,
     alert: float = 0.25,
     min_rows: int = MIN_DRIFT_ROWS,
+    unusual: dict[str, str] | None = None,
 ) -> dict:
     """Compare new rows with the training data. Small samples are refused, because PSI is noisy there.
 
+    `unusual` holds what putting the original tables together found: a sentence per column or table.
     A forecaster is checked on its accuracy instead: dates always move on, so their shift means nothing.
     """
     if scorer.forecasts:
         return forecasting.accuracy_check(scorer, baseline, lf)
+    unusual = unusual or {}
     raw = core.cast_table(lf, core.read_inputs(scorer.spec)).collect()
     if raw.height < min_rows:
         return {
@@ -1007,13 +1010,13 @@ def drift(
         for c, shape in baseline["columns"].items()
         if c != ids
     ]
-    for column, said in core.sign_words(lf, scorer.spec).items():
+    for column, said in {**unusual, **core.sign_words(lf, scorer.spec)}.items():
         row = next((c for c in columns if c["column"] == column), None)
-        if row is None:  # only the steps read it, so its shape is not known
+        if row is None:  # only the steps or the original tables have it, so its shape is not known
             row = {
                 "column": column,
                 "missing_before": None,
-                "missing_now": raw[column].null_count() / raw.height,
+                "missing_now": raw[column].null_count() / raw.height if column in raw.columns else None,
             }
             columns.append(row | {"psi": None, "status": "alert", "note": said})
         else:

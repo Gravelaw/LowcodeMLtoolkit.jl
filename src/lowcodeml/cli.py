@@ -15,6 +15,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -919,6 +920,13 @@ def build_parser() -> argparse.ArgumentParser:
         "one once; --out is then a folder",
     )
     p.add_argument("--once", action="store_true", help="with --inbox: score what is there, then stop")
+    p.add_argument(
+        "--settle",
+        type=float,
+        default=10,
+        metavar="SECONDS",
+        help="with --inbox: how long the files of a folder must stay the same before they are read (default 10)",
+    )
     p.add_argument("--out", required=True, help=".csv or .parquet file")
     p.add_argument("--output", choices=["label", "probability", "both"], default="label")
     p.add_argument("--contract", help="example of the expected output file")
@@ -1533,8 +1541,8 @@ def _drift_of_bundle(path: Path, args: argparse.Namespace) -> dict:
     if args.tables:
         from .originals import rows_of
 
-        with rows_of(None, bundle.folder, dict(args.tables), _file_options(args)) as lf:
-            return drift(bundle.scorer, bundle.baseline, lf, **_drift_limits(args))
+        with rows_of(None, bundle.folder, dict(args.tables), _file_options(args)) as (lf, said):
+            return drift(bundle.scorer, bundle.baseline, lf, **_drift_limits(args), unusual=said["unusual"])
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
         lf, _ = open_source(Path(args.source), Path(work), _file_options(args))
         lf = as_learned(lf, dict(args.rename), core.read_inputs(bundle.scorer.spec))
@@ -1824,6 +1832,10 @@ def _score_tables(args: argparse.Namespace, given: dict[str, str], out: Path, ru
 
 def _score_inbox(args: argparse.Namespace) -> tuple[Any, int]:
     """Score every subfolder that holds a file for each table, once. A folder whose files change is scored again."""
+    import duckdb
+    import polars as pl
+
+    from .originals import recipe_of
     from .portable import sha256_file
 
     inbox, out = Path(args.inbox), Path(args.out)
@@ -1833,13 +1845,29 @@ def _score_inbox(args: argparse.Namespace) -> tuple[Any, int]:
         raise PipelineError(
             "With --inbox, --out is a folder: each subfolder gets a file with its name.", "usage"
         )
-    names = list(_tables_of(args)["tables"])
+    scorer, _bundle = _scorer(args)  # an unpacked file is there as long as the bundle
+    names = list(recipe_of(scorer.folder)["tables"])
+    asked = {"model_sha256": scorer.sha256, "output": args.output, "reasons": args.reasons}
+    asked |= {"with_ids": args.with_ids, "names_sha256": scorer.names_sha256}
     fixed, seen, done, scored, failed = dict(args.tables), {}, {}, [], []
 
     def files_of(folder: Path) -> dict[str, Path] | None:
-        found = {p.stem.casefold(): p for p in sorted(folder.iterdir()) if p.is_file() and p.name[0] != "."}
-        given = {n: Path(fixed[n]) if n in fixed else found.get(n.casefold()) for n in names}
-        return None if None in given.values() else given
+        found: dict[str, list[Path]] = {}
+        for path in sorted(folder.iterdir()):
+            if path.is_file() and path.name[0] != ".":
+                found.setdefault(path.stem.casefold(), []).append(path)
+        given = {n: [Path(fixed[n])] if n in fixed else found.get(n.casefold(), []) for n in names}
+        if not all(given.values()):
+            return None
+        if several := [[p.name for p in paths] for paths in given.values() if len(paths) > 1]:
+            if folder.name not in failed:
+                refuse(folder, f"{' and '.join(several[0])} are for the same table. Leave one of them.")
+            return None
+        return {n: paths[0] for n, paths in given.items()}
+
+    def refuse(folder: Path, why: object) -> None:
+        failed.append(folder.name)
+        print(f"{folder.name}: {why}", file=sys.stderr)
 
     def look(folder: Path) -> bool:
         """Whether something still has to be waited for: files that are being copied."""
@@ -1848,22 +1876,28 @@ def _score_inbox(args: argparse.Namespace) -> tuple[Any, int]:
         now = {n: (p.stat().st_size, p.stat().st_mtime_ns) for n, p in given.items()}
         if done.get(folder) == now:
             return False
-        if seen.get(folder) != now:
-            seen[folder] = now
+        if seen.get(folder, (None,))[0] != now:
+            seen[folder] = now, time.monotonic()
+        rest = min(time.time() - max(changed for _, changed in now.values()) / 1e9, 1e9)
+        if max(rest, time.monotonic() - seen[folder][1]) < args.settle:
             return True
         done[folder] = now
         target = out / f"{folder.name}.csv"
         manifest = target.with_name(f"{target.name}.manifest.json")
         if target.is_file() and manifest.is_file():
-            before = json.loads(manifest.read_text(encoding="utf-8")).get("sources", {})
-            if {n: s["sha256"] for n, s in before.items()} == {n: sha256_file(p) for n, p in given.items()}:
+            before = json.loads(manifest.read_text(encoding="utf-8"))
+            files = {n: s["sha256"] for n, s in before.get("sources", {}).items()}
+            if all(before.get(k) == v for k, v in asked.items()) and files == {
+                n: sha256_file(p) for n, p in given.items()
+            }:
                 return False
         try:
             result = _score_tables(args, {n: str(p) for n, p in given.items()}, target, None)
-        except PipelineError as error:
-            failed.append(folder.name)
-            print(f"{folder.name}: {error}", file=sys.stderr)
+        except (PipelineError, pl.exceptions.PolarsError, duckdb.Error, OSError) as error:
+            refuse(folder, str(error).splitlines()[0])  # the other folders are scored all the same
             return False
+        for note in result["notes"]:
+            print(f"{folder.name}: {note}", file=sys.stderr)
         scored.append({"folder": folder.name, "rows": result["rows"], "path": result["path"]})
         print(f"{folder.name}: {result['rows']:,} predictions in {result['path']}", file=sys.stderr)
         return False
@@ -2384,7 +2418,7 @@ def show(result: Any) -> str:
             [
                 f"{result['status'].upper()}: {result['rows']:,} rows",
                 *(
-                    f"  {c['status']:8} {c['column']:24} PSI {c['psi'] if c['psi'] is None else round(c['psi'], 3)}  missing {c['missing_now']:.1%}"
+                    f"  {c['status']:8} {c['column']:24} PSI {c['psi'] if c['psi'] is None else round(c['psi'], 3)}  missing {'-' if c['missing_now'] is None else format(c['missing_now'], '.1%')}"
                     + (f"  {c['note']}" if c.get("note") else "")
                     for c in rows
                 ),
