@@ -869,7 +869,7 @@ def _projects_and_data(app: Server) -> None:
         folder: Annotated[str, Field(description="Name of a folder from list_projects")],
         path: Annotated[str, Field(description="Subfolder, relative to that folder")] = "",
     ) -> dict:
-        """Data files that can be imported: CSV, TSV, Excel, JSON, Parquet, SQLite and DuckDB, also as .gz and .zip."""
+        """Data files that can be imported: CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS and Stata, also as .gz and .zip."""
         return workspace.list(folder, path)
 
     @app.tool("Look at a file before it is imported", reads=True)
@@ -930,6 +930,10 @@ def _projects_and_data(app: Server) -> None:
         skip_below: Annotated[
             int | None, Field(description="Rows below the names that hold no data, such as units")
         ] = None,
+        missing_codes: Annotated[
+            Literal["blank", "keep"] | None,
+            Field(description="Codes that an SPSS file marks as missing: blank if left out"),
+        ] = None,
         types: FileTypes = None,
         separator: str | None = None,
         encoding: str | None = None,
@@ -954,6 +958,7 @@ def _projects_and_data(app: Server) -> None:
         path = str(app.file(project, folder, file))
         options = {"like": like, "sheet": sheet, "header_row": header_row, "separator": separator}
         options |= {"name_rows": name_rows, "skip_below": skip_below, "types": types or None}
+        options["missing_codes"] = missing_codes
         options |= {"short_lines": short_lines, "long_lines": long_lines}
         options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(

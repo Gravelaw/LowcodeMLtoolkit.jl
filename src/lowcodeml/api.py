@@ -71,6 +71,7 @@ from .project import (
     slow_drive,
 )
 from .serve import STOP_SECONDS
+from .statfiles import CATALOG
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = parts.data_files() | parts.PACKED
@@ -333,6 +334,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
             "codes": {n: t["codes"] for n, t in manifest["tables"].items() if "codes" in t},
+            "titles": {n: t["titles"] for n, t in manifest["tables"].items() if "titles" in t},
             "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
             "split": split,
@@ -432,8 +434,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.post("/api/projects/{project}/uploads", status_code=201)
     async def upload(project: str, name: str, request: Request) -> dict:
         store = workspace.store(project)
-        if Path(name).suffix.lower() not in DATA_FILES or name != Path(name.replace("\\", "/")).name:
-            raise PipelineError("Use a CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB file.", "unsupported")
+        if (
+            Path(name).suffix.lower() not in DATA_FILES | {CATALOG}
+            or name != Path(name.replace("\\", "/")).name
+        ):
+            raise PipelineError(
+                "Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file.",
+                "unsupported",
+            )
         key = uuid.uuid4().hex
         folder = store.path / ".tmp" / f"upload-{key}"
         folder.mkdir(parents=True)
@@ -628,6 +636,8 @@ def _settings(run: dict) -> dict:
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
+    if "catalog" in params:
+        params = {**params, "catalog": _catalog(workspace, store, params["catalog"])}
     if key := params.pop("upload", None):
         folder = store.path / ".tmp" / f"upload-{key}"
         files = list(folder.iterdir()) if str(key).isalnum() and folder.is_dir() else []
@@ -642,6 +652,17 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     if any(c in file for c in "*?[") or not path.is_file():
         raise PipelineError("Choose one file.", "not_found")
     return {**params, "path": str(path)}
+
+
+def _catalog(workspace: Workspace, store: Store, given: dict | None) -> str | None:
+    """The file with the names for the codes of a SAS file. The browser names an upload or an approved folder, no path."""
+    if given is None:
+        return None
+    if not isinstance(given, dict):
+        raise PipelineError("catalog can only be a path on the command line.", "forbidden")
+    return _import_source(workspace, store, {k: given[k] for k in ("upload", "root", "file") if k in given})[
+        "path"
+    ]
 
 
 def _import_sources(workspace: Workspace, store: Store, params: dict) -> dict:
@@ -663,6 +684,8 @@ def _import_sources(workspace: Workspace, store: Store, params: dict) -> dict:
     for one in wanted[: parts.MOST_FILES]:
         found = _import_source(workspace, store, {k: one[k] for k in ("upload", "root", "file") if k in one})
         kept = {k: one[k] for k in ("sheet", "settings") if one.get(k)}
+        if "catalog" in (own := kept.get("settings", {})):
+            kept["settings"] = {**own, "catalog": _catalog(workspace, store, own["catalog"])}
         sources.append({"path": found["path"], **kept})
     names = list(dict.fromkeys(Path(s["path"]).name for s in sources))
     return {**params, "sources": sources, "source": names[0] if len(names) == 1 else f"{len(names)} files"}

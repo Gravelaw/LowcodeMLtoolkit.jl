@@ -23,7 +23,7 @@ from pathlib import Path
 
 import polars as pl
 
-from . import locked, own_code, reading, renames
+from . import locked, own_code, reading, renames, statfiles
 from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
@@ -74,6 +74,8 @@ def import_table(
     sql: str | None = None,
     short_lines: str | None = None,
     long_lines: str | None = None,
+    missing_codes: str | None = None,
+    catalog: str | Path | None = None,
     types: dict[str, str] | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
@@ -89,6 +91,10 @@ def import_table(
     units. `quote` is the sign around values, or "none"; with `escape`, a backslash stands before a quote that belongs
     to the value. Lines that begin with `comment` are left out. Lines with too few values are kept or left out
     (`short_lines`: "keep" or "leave_out"), those with too many can only be left out (`long_lines`).
+
+    A file from SAS, SPSS or Stata brings texts for its columns and names for its codes. Codes that it marks as missing
+    become blanks, or stay numbers with `missing_codes` = "keep". `catalog` is the .sas7bcat file with the names of a SAS
+    file; one that lies beside it as formats.sas7bcat, or with the same name, is found.
 
     `types` are types chosen for columns, by their names in the file. "leave_out" keeps the column out of use.
 
@@ -112,6 +118,8 @@ def import_table(
         "sql": sql,
         "short_lines": short_lines,
         "long_lines": long_lines,
+        "missing_codes": missing_codes,
+        "catalog": str(catalog) if catalog else None,
     }
     reading.check_settings(given)
     settings = {**(settings_like(store, like, path) if like else {}), **_said(given)}
@@ -195,7 +203,10 @@ def add_table(
         work = Path(folder) / "table"
         work.mkdir()
         source, meta = fetch(work)
-        meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
+        kept = {
+            k: v for k, v in options.items() if v is not None and k != "catalog"
+        }  # a place on this computer
+        meta |= {"imported": now(), "options": kept}
         try:
             progress("Counting the rows")
             lf = core.scan(source, meta["dialect"])
@@ -248,6 +259,7 @@ def add_table(
             message = f"The file could not be read: {_first_line(error)}."
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"], meta["first_rows"]
+        meta.pop("count", None)
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
         made_from = [
             meta["source"][k] for k in ("inputs", "origins", "copied", "rows_sha256") if k in meta["source"]
@@ -284,6 +296,16 @@ def add_table(
     more = {"replaced": replaced, "now_outdated": now_outdated(store, name)}
     if chosen:
         more["types"] = meta["types"] | chosen
+    if names := meta["source"].get("codes"):
+        from . import codes
+
+        called, said = names_now(store, name), meta["source"].get("titles", {})
+        ready = {called.get(c, c): {"names": n, "title": said.get(c, "")} for c, n in names.items()}
+        found = codes.take(store, name, ready, only_new=True)
+        meta["notes"] += [
+            f"{c}: names for its codes, {len(e['names'])} in all." for c, e in found["codes"].items()
+        ]
+        meta["notes"] += [f"No names for the codes of {o['column']}: {o['why']}" for o in found["left_out"]]
     return {"table": name, **meta, **more}
 
 
@@ -626,16 +648,22 @@ def _name_table(
         there = renames.there(entry["steps"], meta["types"])
         if names := {c: n for c, n in old.get("codes", {}).items() if c in there}:
             entry["codes"] = names
+        if titles := {c: t for c, t in old.get("titles", {}).items() if c in there}:
+            entry["titles"] = titles
         entry |= _measures_kept(old.get("measures", {}), there)
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
         if names := {c: n for c, n in defaults.get("codes", {}).items() if c in meta["types"]}:
             entry["codes"] = names
+        if titles := {c: t for c, t in defaults.get("titles", {}).items() if c in meta["types"]}:
+            entry["titles"] = titles
         entry |= _measures_kept(defaults.get("measures", {}), meta["types"])
     entry["types"] |= {c: t for c, t in (chosen or {}).items() if c not in own}
     now = core.names_after(entry["steps"], meta["types"])
     entry["roles"] = {**entry["roles"], **{now[c]: "ignore" for c in unused or ()}}
+    if titles := meta["source"].get("titles"):
+        entry["titles"] = {**entry.get("titles", {}), **{now[c]: t for c, t in titles.items()}}
     if held:
         entry["locked"] = held
     manifest["tables"][name] = entry
@@ -766,16 +794,46 @@ def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent)
         return _copy_json(real, work, options, path, progress)
     if suffix in EXCEL_FILES:
         return _copy_excel(real, work, options, path, progress)
+    if suffix in statfiles.PROGRAMS:
+        return _copy_statistics(real, work, options, path, progress)
+    if suffix == statfiles.CATALOG:
+        raise PipelineError(
+            f"{path.name} holds only names for codes. Add the .sas7bdat file, and give this one as its catalog.",
+            "unsupported",
+        )
     if suffix in DATABASE_FILES:
         from .parts import is_duckdb
 
         progress("Reading the database")
         return (_copy_duckdb if is_duckdb(real) else _copy_sqlite)(real, work, options, path)
     raise PipelineError(
-        f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, JSON, Parquet, SQLite "
-        "or DuckDB, also packed as .gz or .zip.",
+        f"Files of type '{suffix or path.name}' are not supported. Use CSV, TSV, Excel, JSON, Parquet, SQLite, "
+        "DuckDB, SAS, SPSS or Stata, also packed as .gz or .zip.",
         "unsupported",
     )
+
+
+def _copy_statistics(
+    source: Path, work: Path, options: dict, original: Path, progress: Progress
+) -> tuple[Path, dict]:
+    catalog = Path(options["catalog"]) if options.get("catalog") else None
+    if catalog is not None and not catalog.is_file():
+        raise PipelineError(f"File not found: {catalog}", "not_found")
+    if catalog is None and original.suffix.lower() == ".sas7bdat":
+        beside = (original.with_suffix(statfiles.CATALOG), original.with_name(f"formats{statfiles.CATALOG}"))
+        home = original.resolve().parent
+        catalog = next((p for p in beside if p.is_file() and p.resolve().parent == home), None)
+    raw = source
+    sha, size = "", source.stat().st_size
+    if not options.get("rows"):
+        raw = work / "original"
+        sha, size = _copy(source, raw, progress)
+    found = statfiles.read(raw, original.name, work / "source.parquet", options, catalog, progress)
+    notes = found["notes"] + ([f"Names for codes come from {catalog.name}."] if catalog else [])
+    meta = new_meta(original.name, sha, size, {}, notes)
+    meta["source"] |= {k: found[k] for k in ("titles", "codes") if found[k]}
+    meta["count"] = found["count"]
+    return work / "source.parquet", meta
 
 
 def _head_of_parquet(source: Path, target: Path, rows: int) -> None:
@@ -2469,7 +2527,7 @@ def save_copy(
     # Labels stay labels, also when they are written as numbers. The file knows all other types.
     labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in columns}
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
-    defaults["codes"] = entry.get("codes", {})
+    defaults["codes"], defaults["titles"] = entry.get("codes", {}), entry.get("titles", {})
     defaults["measures"] = entry.get("measures", {})
     made = add_table(store, name, fetch, options={}, defaults=defaults, progress=progress)
     if entry.get("prep"):
@@ -2489,6 +2547,8 @@ def _restore(entry: dict, columns: list[str]) -> None:
     if "columns" in entry.get("prep", {}):
         entry["prep"]["columns"] = {c: s for c, s in entry["prep"]["columns"].items() if c in columns}
     codes, measures = entry.pop("codes", {}), entry.pop("measures", {})
+    if titles := {c: t for c, t in entry.pop("titles", {}).items() if c in columns}:
+        entry["titles"] = titles
     if names := {c: n for c, n in codes.items() if c in columns}:
         entry["codes"] = names
     entry |= _measures_kept(measures, columns)

@@ -182,6 +182,14 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help="a backslash before a quote belongs to the value",
         )
+        group.add_argument(
+            "--missing-codes",
+            choices=("blank", "keep"),
+            help="codes that an SPSS file marks as missing: make them blank (usual) or keep them",
+        )
+        group.add_argument(
+            "--catalog", metavar="FILE", help="the .sas7bcat file with the names of a SAS file"
+        )
         group.add_argument("--comment", metavar="SIGN", help="leave out lines that begin with this sign")
         group.add_argument("--sql", help="query to read from a SQLite or DuckDB file")
 
@@ -2704,7 +2712,9 @@ def show_look(seen: dict) -> str:
     for column in seen["columns"]:
         values = [r[column["name"]] for r in seen["rows"][:3]]
         shown = [str(v["raw"]) if isinstance(v, dict) else "blank" if v is None else str(v) for v in values]
-        lines.append(f"  {column['name']:{width}}  {column['type']:12}  {' | '.join(v[:30] for v in shown)}")
+        about = f"  ({column['title']})" if "title" in column else ""
+        said = " | ".join(v[:30] for v in shown)
+        lines.append(f"  {column['name']:{width}}  {column['type']:12}  {said}{about}")
     lines += [
         f"does not fit: {c}, {f['count']:,} of {f['of']:,} values, such as {f['examples'][0]['value']}"
         for c, f in seen["misfits"].items()

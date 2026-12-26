@@ -19,7 +19,7 @@ SEPARATORS = {",": "comma", ";": "semicolon", "\t": "tab", "|": "vertical bar"}
 MORE_SEPARATORS = {" ": "space"}  # only when somebody says so, because every text has some
 # Settings of a file, and what they are when nobody says otherwise. The ones that are not here come from the file.
 SETTINGS = ("sheet", "header_row", "name_rows", "separator", "encoding", "quote", "escape", "comment")
-SETTINGS += ("skip_below", "sql", "short_lines", "long_lines")
+SETTINGS += ("skip_below", "sql", "short_lines", "long_lines", "missing_codes", "catalog")
 QUOTES = ('"', "'", "none")
 ENCODINGS = {
     "utf-8": "UTF-8",
@@ -47,6 +47,8 @@ def check_settings(options: dict) -> None:
             raise PipelineError(
                 f"Unknown choice '{options[given]}' for uneven lines. Use: {' or '.join(allowed)}."
             )
+    if options.get("missing_codes") not in (None, "blank", "keep"):
+        raise PipelineError("missing_codes is blank or keep: what happens to codes that mean no answer.")
     if (quote := options.get("quote")) is not None and quote not in QUOTES:
         raise PipelineError(f"Unknown quote sign '{quote}'. Use: {' or '.join(QUOTES)}.")
     for name in ("separator", "comment"):

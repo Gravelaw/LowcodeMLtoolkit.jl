@@ -1,9 +1,9 @@
 // Adding data: choose one or several files, look into them, name the tables, and add them one after another or as one.
-import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, problem, select, size, start, tell, tick, toast, url } from "./core.js";
+import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 import { canAsk, partsOf, preview } from "./pages-look.js";
 
-const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb,.gz,.zip".split(",");
+const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb,.sav,.zsav,.por,.sas7bdat,.xpt,.dta,.gz,.zip".split(",");
 const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
 const ICONS = { xlsx: "table", xls: "table", xlsm: "table", xlsb: "table", ods: "table", parquet: "stack", sqlite: "data", sqlite3: "data", db: "data", duckdb: "data", ddb: "data", zip: "stack" };
 const iconOf = (kind) => ICONS[kind] ?? "sheet";
@@ -50,16 +50,31 @@ export function addData(app) {
         draw();
       },
     });
+    if (catalog && file.view.kind === "sas7bdat") file.view.chosen.catalog = catalog.source;
     files.push(file);
     open ??= file;
     queue = queue.then(() => files.includes(file) && file.view.settled());
   }
   const followed = (file) => like.value || (names.includes(file.name.value.trim()) ? file.name.value.trim() : null);
+  /** SAS keeps names for codes in a file of their own. It is no table, but goes with the SAS files. */
+  let catalog = null;
+  async function addCatalog(file) {
+    const sent = await upload(project, file, () => {});
+    if (!sent) return;
+    catalog = { key: sent.upload, source: { upload: sent.upload } };
+    for (const f of files) if (f.view.kind === "sas7bdat") f.view.answer({ catalog: catalog.source });
+    note.replaceChildren(h("p", null, `${file.name} gives the names for the codes of the SAS files.`));
+  }
+  const isCatalog = (name) => name.toLowerCase().endsWith(".sas7bcat");
   function addFiles(chosen) {
     if (running) return;
-    const wrong = [...chosen].filter((f) => !usable(f.name)).map((f) => f.name);
+    const names_ = [...chosen].find((f) => isCatalog(f.name));
+    if (names_) addCatalog(names_).catch((error) => note.replaceChildren(problem(error)));
+    chosen = [...chosen].filter((f) => f !== names_);
+    if (!chosen.length) return;
+    const wrong = chosen.filter((f) => !usable(f.name)).map((f) => f.name);
     for (const f of chosen) if (usable(f.name)) add(`${f.name}/${f.size}/${f.lastModified}`, { upload: f }, f.name, f.size);
-    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, gz or zip files. For a folder, open it and choose the files in it.`)] : []));
+    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS, Stata, gz or zip files. For a folder, open it and choose the files in it.`)] : []));
     if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }
@@ -213,7 +228,7 @@ export function addData(app) {
     folder.draw();
   }
 
-  const picker = h("input", { type: "file", multiple: true, hidden: true, accept: KINDS.join(","), "aria-label": "Choose files", onchange: () => {
+  const picker = h("input", { type: "file", multiple: true, hidden: true, accept: [...KINDS, ".sas7bcat"].join(","), "aria-label": "Choose files", onchange: () => {
     addFiles([...picker.files]);
     picker.value = ""; // the list below says what is chosen, and the same file can be chosen again
   } });
@@ -230,7 +245,7 @@ export function addData(app) {
     for (const n of drop.children) if (n !== pasteBox && n !== picker) n.hidden = on;
     (on ? paste : ways.lastElementChild).focus();
   }
-  const drop = h("div", { class: "drop" }, icon("upload", 36), h("b", null, "Drop files here"), ways, picker, pasteBox, h("small", null, "CSV, TSV, Excel, Parquet, SQLite or DuckDB, also packed as zip or gz. You see each file before it is added."));
+  const drop = h("div", { class: "drop" }, icon("upload", 36), h("b", null, "Drop files here"), ways, picker, pasteBox, h("small", null, "CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata, also packed as zip or gz. You see each file before it is added."));
   const last = before; // opening the dialog begins at the files of this computer and forgets it
   const folder = places(app, drop, {
     find: (root, path) => files.find((f) => f.key === `${root}:${path}`),
@@ -386,6 +401,7 @@ export function addData(app) {
     else if (stopped) toast(count ? `Stopped. ${count}.` : `Cancelled: Add ${files[0].label}.`, false, at);
     else toast(added.length > 1 ? (replaced ? `${outcome(added, replaced)}.` : `${added.length} tables were added.`) : `${replaced ? "Replaced" : "Added"} ${added[0].table}.${old(added) ? ` ${old(added)}` : ""}`, false, at);
     for (const f of files) if (!f.done) forget(f);
+    if (catalog) forget({ view: {}, source: catalog.source });
     if (added.length && app.id === project) !names.length && location.hash === here ? app.reload() : app.menu();
   }
 
@@ -433,6 +449,7 @@ export function addData(app) {
     addFiles([...e.dataTransfer.files]);
   });
   box.addEventListener("close", () => {
+    if (!running && catalog) forget({ view: {}, source: catalog.source });
     if (!running) for (const f of files) if (!f.done) forget(f);
     if (running || leaving || !results.length || location.hash !== here) return;
     files.every((f) => f.done) ? app.go("data", { table: results[0].result.table }) : app.reload();
@@ -485,7 +502,7 @@ function places(app, own, chosen) {
     const bare = wanted || all ? [] : folders.filter((e) => e.data === false), rest = folders.filter((e) => !bare.includes(e));
     const scrolled = list.scrollTop, focused = list.contains(document.activeElement) ? document.activeElement.value : null;
     list.replaceChildren(...rest.map(folderRow), ...files.map(fileRow),
-      ...(rest.length + files.length ? [] : [h("li", { class: "nothing" }, wanted ? "Nothing here has this name." : "No data files here. The app reads CSV, TSV, Excel, JSON, Parquet, SQLite and DuckDB files.")]));
+      ...(rest.length + files.length ? [] : [h("li", { class: "nothing" }, wanted ? "Nothing here has this name." : "No data files here. The app reads CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS and Stata files.")]));
     list.scrollTop = scrolled;
     if (focused) [...list.querySelectorAll("button, input")].find((n) => n.value === focused)?.focus();
     const open_ = files.map((e) => [inside(e.name), e]).filter(([at]) => !chosen.find(shown.root, at));

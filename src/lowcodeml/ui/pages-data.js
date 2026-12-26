@@ -5,7 +5,7 @@ import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
-import { mayName, namesOf, openNames, openNamesFile } from "./pages-codes.js";
+import { mayName, namesOf, openNames, openNamesFile, saidOf, titleOf } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
 import { reshapePage } from "./pages-reshape.js";
 import { cleanPage, openClean } from "./pages-quality.js";
@@ -386,7 +386,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     const known = app.view.known_before[name]?.columns ?? []; // may have been answered since the columns were measured
     for (const w of [...(profile?.warnings ?? []), ...[...foundIn(app, name).values()].flat()]) if (w.kind !== "answer" || !known.includes(w.column)) found.set(w.column, [...(found.get(w.column) ?? []), w]);
     const wanted = find.value.toLowerCase();
-    const rows = all.filter((c) => c.column.toLowerCase().includes(wanted) && (!only.checked || found.has(c.column)));
+    const rows = all.filter((c) => (c.column.toLowerCase().includes(wanted) || titleOf(app, name, c.column)?.toLowerCase().includes(wanted)) && (!only.checked || found.has(c.column)));
     const fact = (c, read) => (facts.has(c.column) ? read(facts.get(c.column)) : profile ? "–" : measuring.has(key) ? h("i", null, "…") : ""); // dots only while the numbers are on their way
     const value = (read) => (c) => (facts.has(c.column) ? read(facts.get(c.column)) : null);
     lines = table([
@@ -400,7 +400,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       { key: "column", label: "Column", sort: true, head: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
-      }, "text", { "aria-expanded": String(open.has(c.column)) })), findingWords(found.get(c.column) ?? [])] },
+      }, "text", { "aria-expanded": String(open.has(c.column)) })), saidOf(app, name, c.column), findingWords(found.get(c.column) ?? [])] },
       { key: "type", label: "Type", render: (c) => c.type ? [select([...typeOptions, ...(["text", "category"].includes(now(c).type) ? [["units", "Numbers with units…"]] : [])], now(c).type, (type) => {
         if (type !== "units") edit(c, { type });
         type === "units" ? openClean(app, name, [c.column], "units") : again(c);

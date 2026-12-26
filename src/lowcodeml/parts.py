@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 import polars as pl
 
-from . import data, reading
+from . import data, reading, statfiles
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Progress, Store, digest, silent, size_words
@@ -41,7 +41,8 @@ class Part(NamedTuple):
 
 
 def data_files() -> set[str]:
-    return data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
+    kinds = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES
+    return kinds | set(statfiles.PROGRAMS) | {".parquet"}
 
 
 # ---- packed files
@@ -489,6 +490,13 @@ def _under_each_other(
     sha = next(iter(shas)) if len(shas) == 1 else digest([[f["name"], f["sha256"]] for f in files], 64)
     meta = data.new_meta(source, sha, size, {}, notes)
     meta["source"] |= {"files": files, "origins": {s: [] for s in sorted(shas)}}
+    for kind in ("titles", "codes"):  # what the files say about their columns, where they agree
+        told: dict[str, list] = {}
+        for r in read:
+            for column, what in r.meta["source"].get(kind, {}).items():
+                told.setdefault(same.get(column, column), []).append(what)
+        if agreed := {c: w[0] for c, w in told.items() if all(one == w[0] for one in w)}:
+            meta["source"][kind] = agreed
     return work / "source.parquet", meta
 
 

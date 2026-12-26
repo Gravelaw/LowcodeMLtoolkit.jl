@@ -235,6 +235,9 @@ def keep_result(
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if came_from is None:
             defaults["codes"] = _codes(store, names, result, kept)
+            said = [store.table_entry(n).get("titles", {}) for n in names]
+            same = {c: {t[c] for t in said if c in t} for c in kept}
+            defaults["titles"] = {c: t.pop() for c, t in same.items() if len(t) == 1}
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if made_up := _guessed(store, names, kept, came_from or {}):

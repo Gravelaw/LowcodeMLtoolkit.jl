@@ -832,6 +832,15 @@ details[open] > summary::before {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* What a column says about itself, such as the question of a survey. */
+.said {
+  display: block;
+  max-width: 32ch;
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .kinds td {
   min-width: 118px;
 }

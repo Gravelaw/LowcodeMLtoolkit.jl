@@ -108,6 +108,8 @@ p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
 | Title rows above the header | `header_row=3` |
 | Names in two rows, such as 2023 above Q1 | `name_rows=2` |
 | A row with units below the names | `skip_below=1` |
+| Codes that an SPSS file marks as missing stay numbers | `missing_codes="keep"` |
+| Names for the codes of a SAS file are in a file of their own | `catalog="names.sas7bcat"` |
 | Another separator, quote or comment sign | `separator="|"`, `quote="'"`, `comment="#"` |
 | One sheet of a workbook, table of a database or file in a zip | `sheet="March"` |
 | Prices such as `$1,200.50` | column type `amount` |
@@ -1252,7 +1254,9 @@ p.origin("ready", "average_lab")
 
 Lines that are left out are kept beside the import, in `left_out.csv`.
 
-**Read more than CSV.** Excel, JSON, Parquet, partitioned Parquet folders, SQLite and DuckDB files work. For a database with more than one table, give the query. SQLite files use SQLite's SQL. Lengths of time in Excel, such as 26:30, are read as hours: 26.5. Empty lines in a CSV file are passed over, and the notes of the table say how many.
+**Files from SAS, SPSS and Stata.** `.sas7bdat`, `.xpt`, `.sav`, `.zsav`, `.por` and `.dta` are added like any other file. The text of a column, such as "How satisfied are you?", stands under its name, and names for codes ("1 = low") come along: charts show the names, and every calculation keeps the codes. Codes that an SPSS file marks as missing become blanks, and so do the letters that SAS and Stata write in place of a number. The notes count them: "q1: 1 answer marked as missing (99 = refused)". SAS keeps names for codes in a `.sas7bcat` file. Choose it together with the SAS files; one that lies in the same folder as `formats.sas7bcat`, or under the name of the data file, is found without that. An SPSS portable file (`.por`) can also hold names, and an `.xpt` file never does. When next month's file comes, names that you gave yourself stay.
+
+**Read more than CSV.** Excel, JSON, Parquet, partitioned Parquet folders, SQLite and DuckDB files work, and so do files from SAS, SPSS and Stata. For a database with more than one table, give the query. SQLite files use SQLite's SQL. Lengths of time in Excel, such as 26:30, are read as hours: 26.5. Empty lines in a CSV file are passed over, and the notes of the table say how many.
 
 ```
 ithax-ml add shop.db --name orders --sql "SELECT o.id, c.region, o.total FROM orders o JOIN customers c ON c.id = o.customer"

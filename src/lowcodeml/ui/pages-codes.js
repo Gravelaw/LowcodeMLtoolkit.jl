@@ -5,6 +5,11 @@ import { openClean } from "./pages-quality.js";
 /** The names of a column, from code to name, or undefined. */
 export const namesOf = (app, name, column) => app.view.codes?.[name]?.[column]?.names;
 
+/** What a column says about itself, such as the question of a survey, or undefined. */
+export const titleOf = (app, name, column) => app.view.codes?.[name]?.[column]?.title || app.view.titles?.[name]?.[column] || undefined;
+/** The same as small words below the name of a column. */
+export const saidOf = (app, name, column) => ((title) => title && h("small", { class: "said", title }, title))(titleOf(app, name, column));
+
 /** Whether a column can hold codes. `f` are its facts. The server has the last word. */
 export const mayName = (app, name, f) => (namesOf(app, name, f.name) || (f.unique > 1 && f.unique <= 200 && f.type !== "number")) && ["integer", "category", "text"].includes(f.type) && app.view.tables[name].roles[f.name] !== "id" && !namesRows(f.name);
 

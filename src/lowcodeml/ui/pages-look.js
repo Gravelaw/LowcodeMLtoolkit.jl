@@ -6,7 +6,7 @@ const LETTERS = [["utf-8", "UTF-8"], ["cp1252", "Western European"], ["cp1250", 
 const wordFor = (list, value) => (list.find(([v]) => v === value)?.[1] ?? String(value)).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase());
 const letters = (code) => LETTERS.find(([v]) => v === code)?.[1] ?? code;
 const COLUMNS = 100; // more names than this make the lists slow, and nobody reads them here
-const TEXT = ["csv", "tsv", "txt"], BOOKS = ["xlsx", "xls", "xlsm", "xlsb", "ods"], DATABASES = ["sqlite", "sqlite3", "db", "duckdb", "ddb"];
+const TEXT = ["csv", "tsv", "txt"], BOOKS = ["xlsx", "xls", "xlsm", "xlsb", "ods"], STATISTICS = ["sav", "zsav", "por", "sas7bdat", "xpt", "dta"], DATABASES = ["sqlite", "sqlite3", "db", "duckdb", "ddb"];
 const kindOf = (label) => label.toLowerCase().replace(/\.gz$/, "").split(".").at(-1);
 /** What the parts of a file are called. */
 export const partsOf = (label) => (BOOKS.includes(kindOf(label)) ? "sheet" : DATABASES.includes(kindOf(label)) ? "table" : "file");
@@ -177,8 +177,8 @@ export function preview(file, app, project, around) {
 
   function settings() {
     const inner = kind === "zip" ? kindOf(shown ?? view.seen?.settings.sheet?.value ?? "") : kind;
-    const how = view.seen?.settings ?? {}, text = TEXT.includes(inner), book = BOOKS.includes(inner), db = DATABASES.includes(inner);
-    if (!text && !book && !db) return null;
+    const how = view.seen?.settings ?? {}, text = TEXT.includes(inner), book = BOOKS.includes(inner), db = DATABASES.includes(inner), statistics = STATISTICS.includes(inner);
+    if (!text && !book && !db && !statistics) return null;
     const set = (key, value) => {
       if (value === "" || value == null) delete view.chosen[key];
       else view.chosen[key] = value;
@@ -198,7 +198,10 @@ export function preview(file, app, project, around) {
     } });
     sql.value = view.chosen.sql ?? "";
     const others = around.others().filter((o) => o.kind === kind), mine = ["header_row", "name_rows", "skip_below", "separator", "encoding", "quote", "comment", "short_lines", "long_lines"].filter((k) => view.chosen[k] != null);
-    const one = fold("Settings of the file", ...(db ? [field("Read with an SQL query instead", sql, "Leave this empty to choose tables above.")] : [
+    const one = fold("Settings of the file", ...(db ? [field("Read with an SQL query instead", sql, "Leave this empty to choose tables above.")] : statistics ? [
+      pick("missing_codes", 'Codes that mean "no answer"', [["blank", "Make them blank"], ["keep", "Keep them as codes"]], "Make them blank"),
+      inner === "sas7bdat" && h("p", null, h("small", null, how.catalog ? "The names for codes come from the .sas7bcat file." : "SAS keeps the names for codes in a .sas7bcat file. Choose it too, and they come along.")),
+    ].filter(Boolean) : [
       number("header_row", "Row with the column names", "0 means that the file has no names."),
       field("The names stand in", select([["", "One row"], ["2", "Two rows, joined"]], view.chosen.name_rows === 2 || how.name_rows?.value === 2 ? "2" : "", (v) => set("name_rows", v ? 2 : 1), { "data-key": "name_rows" })),
       number("skip_below", "Rows below the names that are no data", "For example a row with units."),
@@ -223,7 +226,7 @@ export function preview(file, app, project, around) {
   function rowsNode() {
     const seen = view.seen, all = Object.keys(app.info.types), columns = seen.columns.slice(0, COLUMNS);
     const numeric = (t) => ["integer", "number", "amount", "amount_comma"].includes(t);
-    const box = table(columns.map((c) => ({ key: c.name, num: numeric(c.type), render: (r) => (r[c.name]?.raw != null ? h("span", { class: "bad" }, String(r[c.name].raw)) : typeof r[c.name] === "boolean" ? (r[c.name] ? "yes" : "no") : r[c.name] == null ? "" : String(r[c.name])) })), seen.rows, { label: `First rows of ${shown ?? label}` });
+    const box = table(columns.map((c) => ({ key: c.name, num: numeric(c.type), render: (r) => (r[c.name]?.raw != null ? h("span", { class: "bad" }, String(r[c.name].raw)) : typeof r[c.name] === "boolean" ? (r[c.name] ? "yes" : "no") : r[c.name] == null ? "" : c.names?.[r[c.name]] ? `${c.names[r[c.name]]} (${r[c.name]})` : String(r[c.name])) })), seen.rows, { label: `First rows of ${shown ?? label}` });
     const kinds = columns.map((c) => {
       const mine = view.types[c.name] != null;
       return h("td", { class: mine ? "changed" : "" }, select([...all.map((t) => [t, typeWords(t)]), ["leave_out", "leave out"]], c.type, (t) => {
@@ -232,6 +235,8 @@ export function preview(file, app, project, around) {
         return view.read();
       }, { "aria-label": `Type of ${c.name}`, "data-key": `type ${c.name}` }));
     });
+    const heads = box.querySelectorAll("thead th");
+    columns.forEach((c, i) => c.title && heads[i].append(h("small", { class: "said", title: c.title }, c.title)));
     box.querySelector("thead").append(h("tr", { class: "kinds" }, kinds));
     return box;
   }

@@ -542,7 +542,7 @@ def _defaults(store: Store, found: dict) -> dict:
     A column that was made a category stays one, even if its labels look like numbers. Roles come from the
     first table, except an identifier that is no longer different on every row.
     """
-    types, roles, codes = {}, {}, {}
+    types, roles, codes, titles = {}, {}, {}, {}
     for column, (table, source) in found["came_from"].items():
         kind = data.table_types(store, table).get(source)
         if kind in ("category", "text"):
@@ -552,10 +552,12 @@ def _defaults(store: Store, found: dict) -> dict:
             roles[column] = role
         if names := store.table_entry(table).get("codes", {}).get(source):
             codes[column] = names
+        if title := store.table_entry(table).get("titles", {}).get(source):
+            titles[column] = title
     if found["recipe"]["how"] == "rows":
         together, _ = _names_under(store, found["recipe"]["tables"])
         codes = {c: together[c.lower()] for c in found["came_from"] if c.lower() in together}
-    return {"types": types, "roles": roles, "codes": codes}
+    return {"types": types, "roles": roles, "codes": codes, "titles": titles}
 
 
 def _twice(store: Store, names: list[str]) -> list[str]:

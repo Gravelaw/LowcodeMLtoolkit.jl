@@ -118,7 +118,10 @@ def _shown(
     used = {**found, **chosen}
     misfits = core.cast_failures(frame.lazy(), {c: t for c, t in chosen.items() if t != found[c]}, 3)
     first = frame.head(SHOWN)
-    if part.suffix.lower() in data.DATABASE_FILES:
+    titles, codes = (meta["source"].get(k, {}) for k in ("titles", "codes"))
+    if "count" in meta:
+        count, exact = meta["count"], True
+    elif part.suffix.lower() in data.DATABASE_FILES:
         count, exact = (frame.height, True) if frame.height < MOST_ROWS else (None, False)
     elif source.suffix == ".parquet":
         rows = pl.scan_parquet(path, glob=False) if path.suffix.lower() == ".parquet" else lf
@@ -137,7 +140,10 @@ def _shown(
         "rows_in_file": count,
         "exact": exact,
         "columns": [
-            {"name": c, "type": data.LEAVE_OUT if c in unused else used[c], "found": found[c]} for c in names
+            {"name": c, "type": data.LEAVE_OUT if c in unused else used[c], "found": found[c]}
+            | ({"title": titles[c]} if c in titles else {})
+            | ({"names": codes[c]} if c in codes else {})
+            for c in names
         ],
         "rows": _cells(first, used),
         "misfits": {c: {**f, "of": frame.height} for c, f in misfits.items()},
