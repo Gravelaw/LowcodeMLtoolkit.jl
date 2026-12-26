@@ -20,7 +20,7 @@ CI runs the same two commands on Linux and Windows, with Python 3.11 and 3.13.
 
 - **`portable.py` and `portable_forecast.py` import nothing else from lowcodeml.** They are copied into every run and every export. A change there must keep old exports meaningful, because each run keeps its own copy.
 - **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
-- **Preparation learns from training rows only.** Table steps learn nothing from the data.
+- **Preparation learns from training rows only.** Table steps learn nothing from the data. `fill` with an average is the one exception, and only a project without models may use it.
 - **SQL only reads.** Every query goes through `sql._check`. Add to its lists only what cannot write a file, open one or run hidden SQL.
 - **An assistant never says yes for the user.** An MCP tool that cannot be undone asks through `ask`, and gets no argument that skips it. A new action for the workbench usually needs a tool too.
 - **No pickle.** Models are JSON or booster text.
@@ -66,6 +66,7 @@ The rules for the screens, and where they come from, are in [docs/design.md](doc
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
+| `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
 | `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |
 | `ui/pages-sql.js` | "Query with SQL": `builder.js` has the choices, `pad.js` the text field, `sql-text.js` where names land, suggestions and layout |

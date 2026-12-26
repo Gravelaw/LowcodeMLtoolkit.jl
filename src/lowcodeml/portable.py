@@ -526,6 +526,11 @@ def step_columns(step: dict) -> set[str] | None:
     return set(step.get("columns", [])) if op != "python" else None
 
 
+def reads_neighbours(step: dict) -> bool:
+    """Whether the values of a row depend on the other rows that come with it, also when new rows are scored."""
+    return step["op"] == "fill" and step.get("how") in NEIGHBOURS
+
+
 def changes(step: dict) -> set[str]:
     """Columns that already exist and get other values from a step."""
     if step["op"] not in VALUE_STEPS and step["op"] != "replace":
@@ -597,7 +602,7 @@ def _fill_from_rows(df: pl.DataFrame, step: dict) -> pl.DataFrame:
     if order and not (_is_numeric(df.schema[order]) or df.schema[order].is_temporal()):
         raise PipelineError(f"'{order}' holds text. The order needs a column with dates or numbers.")
     for name in step["columns"]:
-        if how in ("mean", "median", "between") and not _is_numeric(df.schema[name]):
+        if how in ("mean", "median", "between") and not df.schema[name].is_numeric():
             raise PipelineError(f"'{name}' does not hold numbers. Use forward, backward or common for it.")
     placed = pl.all_horizontal(pl.col(c).is_not_null() for c in [*within, order or _PLACE])
     keep_apart = [*(pl.col(c) for c in within), placed.alias("__placed")]

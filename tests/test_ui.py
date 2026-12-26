@@ -2237,36 +2237,35 @@ def test_a_filled_dialog_is_not_lost_and_keeps_the_keyboard(page, workbench, csv
     def click(name, place=dialog):
         place.get_by_role("button", name=name, exact=True).first.click()
 
-    # Back asks once, like Escape, and stays on the page.
+    # A filled form is still there after a look at another page.
+    main, panel = page.locator("#main"), page.locator(".panel")
     click("Clean this table", page)
-    click("Write a formula…")
-    dialog.get_by_label("New column").fill("twice")
+    click("Write a formula…", panel)
+    panel.get_by_label("New column").fill("twice")
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    expect(panel.get_by_label("New column")).to_have_count(0)
     page.go_back()
-    expect(dialog.locator("#toasts")).to_contain_text("is not saved")
-    assert "/held/" in page.url
-    expect(dialog.get_by_label("New column")).to_have_value("twice")
-    dialog.get_by_label("New column").fill("twice")
-    click("Close")
-    expect(dialog.locator("#toasts")).to_contain_text("Press Close again")
-    expect(dialog.get_by_label("New column")).to_have_value("twice")
+    expect(panel.get_by_label("New column")).to_have_value("twice")
 
-    # A formula with text says so. A save is busy at once, and afterwards the keyboard is on the title.
-    dialog.get_by_label("Formula", exact=True).fill("city * 2")
-    click("Show what changes")
-    expect(dialog.get_by_role("alert")).to_contain_text("number(city)")
-    dialog.get_by_label("Formula", exact=True).fill("age * 2")
-    click("Show what changes")
-    expect(dialog.locator(".spoken")).to_contain_text("The new column has a value in")
+    # A formula with text says so. A save is busy at once, and afterwards the page says what was saved.
+    panel.get_by_label("Formula", exact=True).fill("city * 2")
+    click("Show what changes", panel)
+    expect(panel.get_by_role("alert")).to_contain_text("number(city)")
+    panel.get_by_label("Formula", exact=True).fill("age * 2")
+    click("Show what changes", panel)
+    expect(page.locator("#spoken")).to_contain_text("The new column has a value in")
+    expect(panel.get_by_role("button", name="Save this fix")).to_be_focused()
     held = []
     page.route("**/actions/steps", lambda route: held.append(route))
-    click("Save this fix")
-    expect(dialog.get_by_role("button", name="Save this fix")).to_be_disabled()
-    expect(dialog.locator(".saved")).to_contain_text("Saving…")
+    click("Save this fix", panel)
+    expect(panel.get_by_role("button", name="Save this fix")).to_be_disabled()
+    expect(page.locator(".clean-state")).to_contain_text("Saving…")
     held[0].continue_()
-    expect(dialog.locator(".saved")).to_contain_text("Saved in people as fix 1")
-    expect(dialog.get_by_role("heading", name="Clean people")).to_be_focused()
-    page.keyboard.press("Escape")
-    expect(dialog).to_have_count(0)
+    expect(page.locator(".clean-state")).to_contain_text("Saved in people as fix 1")
+    expect(page.locator("#spoken")).to_contain_text("Saved in people as fix 1")
+    assert page.evaluate("document.activeElement !== document.body")
+    page.unroute("**/actions/steps")
+    main.get_by_role("link", name="Back to people").click()
 
     # Each step of the target dialog begins at its name, and Close says what is not saved.
     click("Change target or columns…", page)
@@ -2452,18 +2451,20 @@ def test_what_is_found_is_named_before_test_rows_and_fixed_in_all_columns(page, 
 
     def clean(search):
         page.goto(page.url.split("?")[0] + "?table=trial")
+        expect(page.get_by_role("button", name="Clean this table")).to_be_visible()
         page.get_by_label("Find column").fill(search)
         page.get_by_role("button", name="Select all shown").click()
         page.get_by_role("button", name="Clean the selected columns").click()
-        panel.get_by_role("button", name="Turn wrong values into blanks…").click()
 
-    clean("seen")
-    expect(panel.locator(".notice")).to_contain_text("seen cannot get this fix")
-    panel.get_by_role("button", name="← All fixes").click()
+    clean("seen")  # true or false: a fix for numbers is not offered
+    expect(panel.get_by_role("button", name="Turn wrong values into blanks…")).to_have_count(0)
     panel.get_by_role("button", name="Put numbers into groups…").click()
     # Not another column that nobody chose.
     expect(panel.locator("label", has_text="Column").locator("select").first).to_have_value("")
     clean("QOL")
+    page.get_by_label("Tick seen", exact=True).check()
+    panel.get_by_role("button", name="Turn wrong values into blanks…").click()
+    expect(panel.locator(".notice")).to_contain_text("seen cannot get this fix")
     panel.get_by_label("Values that mean 'not known'").fill("-9")
     panel.get_by_role("button", name="Show what changes").click()
     expect(panel.locator(".lead")).to_have_text("60 values in QOL (6 columns) would change. No row is lost.")
@@ -2808,3 +2809,77 @@ def test_only_the_step_that_is_still_to_do_is_open(page, workbench, tmp_path):
     page.reload()
     expect(heads.nth(2)).to_contain_text("left, 40 aside")
     expect(bodies).to_have_count(0)  # everything is done, so the table has the room
+
+
+def test_a_visit_table_is_cleaned_beside_its_quality(page, workbench, tmp_path):
+    """99 is found where it stands apart, and blanks are carried over per patient, all on one page."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rows = range(120)
+    pl.DataFrame(
+        {
+            "PATIENT_ID": [f"P{i // 4}" for i in rows],
+            "day": [3 - i % 4 for i in rows],  # the last visit comes first
+            "grade": [99 if i % 15 == 0 else 1 + i % 4 for i in rows],
+            "age": [28 + i % 72 for i in rows],
+            "weight": [None if i % 4 == 1 else 60 + i // 4 for i in rows],
+        }
+    ).write_csv(tmp_path / "visits.csv")
+    p = lc.create(tmp_path / "projects" / "study", task="analysis")
+    p.add(tmp_path / "visits.csv")
+    panel, state = page.locator(".panel"), page.locator(".clean-state")
+
+    def click(name):
+        page.get_by_role("button", name=name).first.click()
+
+    page.goto(workbench)
+    page.get_by_role("link", name="study").first.click()
+    click("Clean this table")
+    line = page.get_by_role("row").filter(has=page.get_by_label("Tick weight", exact=True))
+    expect(line).to_contain_text("25.0%")
+    expect(page.get_by_role("row").filter(has=page.get_by_label("Tick grade"))).to_contain_text("not known")
+
+    click("Turn wrong values into blanks…")
+    panel.get_by_label("Values that mean 'not known'").fill("99")
+    expect(panel).to_contain_text("99 is in 2 columns")
+    expect(panel).to_contain_text("it lies among the other values, so it can be a real one")
+    click("Tick the 1 where it stands apart")
+    expect(page.get_by_label("Tick grade", exact=True)).to_be_checked()
+    expect(page.get_by_label("Tick age", exact=True)).not_to_be_checked()
+    click("Show what changes")
+    expect(panel.locator(".lead")).to_have_text("8 values in grade would change. No row is lost.")
+    click("Save this fix")
+    expect(state).to_contain_text("Saved in visits as fix 1.")
+
+    click("Clear")
+    page.get_by_label("Tick weight", exact=True).check()
+    expect(panel.get_by_role("button", name="Fill blanks by statistics…")).to_be_visible()
+    click("Fill from the row before or after…")
+    # Whose rows they are and which comes first are filled in, because nobody may get the weight of somebody else.
+    expect(panel.get_by_label("Separately for each")).to_have_value("PATIENT_ID")
+    expect(panel.get_by_label("Which row comes first")).to_have_value("day")
+    click("Show what changes")
+    expect(panel.locator(".lead")).to_contain_text("30 values in weight would change. No row is lost.")
+    click("Save this fix")
+    expect(state).to_contain_text("Saved in visits as fix 2.")
+    assert p.store.table_entry("visits")["steps"][1] == {
+        "op": "fill",
+        "columns": ["weight"],
+        "how": "forward",
+        "within": ["PATIENT_ID"],
+        "order": "day",
+    }
+    assert p.frame("visits")["weight"].to_list() == [60 + i // 4 for i in rows]
+    state.get_by_role("button", name="Undo the last fix").click()
+    expect(state).to_contain_text("Undone.")
+    expect(line).to_contain_text("25.0%")
+
+    # In a project that only explores, an average can go into the table itself.
+    click("← All fixes")
+    click("Fill blanks by statistics…")
+    page.get_by_label("Tick weight", exact=True).check()
+    panel.get_by_role("radio", name="The middle").check()
+    click("Show what changes")
+    expect(panel.locator(".lead")).to_contain_text("30 values in weight would change.")
+    assert not problems

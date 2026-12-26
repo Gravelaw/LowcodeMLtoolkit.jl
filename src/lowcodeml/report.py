@@ -30,7 +30,11 @@ def step_words(step: dict) -> str:
         more = f" and {len(pairs) - 3} more" if len(pairs) > 3 else ""
         return f"in {listed or step['column']}, replace {', '.join(pairs[:3])}{more}"
     if op == "fill" and step.get("how"):
-        ways = {"forward": "the last known value", "backward": "the next known value", "between": "a straight line"}
+        ways = {
+            "forward": "the last known value",
+            "backward": "the next known value",
+            "between": "a straight line",
+        }
         ways |= {"mean": "the average", "median": "the middle value", "common": "the most common value"}
         within, order = ", ".join(step.get("within", [])), step.get("order")
         said = f"fill blanks in {listed} with {ways[step['how']]}"

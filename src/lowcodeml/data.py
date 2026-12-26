@@ -1058,8 +1058,10 @@ def step_kind(step: dict) -> str:
         "derive": lambda: f"new column {step['name']}" + (f" from {columns}" if columns else ""),
         "filter": lambda: f"keep rows by a rule on {columns}",
         "replace": lambda: f"replace values in {columns}",
-        "fill": lambda: f"fill blanks in {', '.join(sorted(step['columns']))}"
-        + (f" ({step['how']})" if step.get("how") else ""),
+        "fill": lambda: (
+            f"fill blanks in {', '.join(sorted(step['columns']))}"
+            + (f" ({step['how']})" if step.get("how") else "")
+        ),
         "blank": lambda: f"make values blank in {columns}",
         "tidy": lambda: f"tidy the text in {columns}",
         "drop_missing": lambda: f"remove rows with a blank in {columns}",

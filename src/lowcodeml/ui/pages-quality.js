@@ -17,6 +17,8 @@ const stateOf = (app, name) => {
   if (!states.has(key)) states.set(key, { ticked: new Set(), open: new Set(), order: {}, find: "", show: "", together: true, tab: "columns", said: "", asked: null });
   return states.get(key);
 };
+/** Whether a fix was filled in and not saved. It stays while somebody visits other pages, but not when the tab closes. */
+export const unsavedFix = () => [...states.values()].some((s) => s.typed);
 /** Open the page, with these columns ticked if there are any. */
 export function openClean(app, name, columns = []) {
   Object.assign(stateOf(app, name), { asked: columns, tab: "columns" });
@@ -50,7 +52,7 @@ function cleaning(app, name, mine) {
   const tabs = h("div", { class: "switch", role: "group", "aria-label": "Show" }), { node: stage, say } = progress(), measuring = h("div", { class: "measuring" }, stage);
   const node = split([state, body], [evidence, h("section", null, h("header", null, tabs, measuring), pane)]);
   const { ticked } = mine;
-  let context, profile, facts = new Map(), stop = null, words = mine.said, fix = null, suggested = "", hits = null, called = "", followers = [], blanksDrawn = null, trouble = null;
+  let context, profile, facts = new Map(), stop = null, words = mine.said, fix = null, suggested = "", hits = null, called = "", followers = [], blanksDrawn = null, trouble = null, looking = false, again = false;
   mine.said = "";
 
   // ---- what is saved, always in sight
@@ -78,6 +80,7 @@ function cleaning(app, name, mine) {
       return app.reload();
     }
     mine.said = said;
+    mine.typed = false;
     await app.reload();
     return tell(said);
   }
@@ -176,6 +179,7 @@ function cleaning(app, name, mine) {
     stop = null;
     const had = fix || hits;
     [fix, suggested, hits, followers] = [null, "", null, []];
+    mine.typed = false;
     evidence.replaceChildren();
     if (had) drawList();
   }
@@ -229,7 +233,7 @@ function cleaning(app, name, mine) {
       const seen = await app.run("preview_step", { table: name, step }, fix.title, { always: true, say: (text, cancel, share) => {
         stop = text ? cancel : null;
         saying(text, cancel, share);
-      } });
+      } }).finally(look);
       if (!seen || now !== asked) return undefined;
       const [lead, ...proof] = effect(app, name, step, seen), shares = percents(info).filter((c) => step.formula?.includes(c)), said = h("div", { role: "alert" }), had = go.contains(document.activeElement);
       const save = button("Save this fix", async () => {
@@ -255,7 +259,10 @@ function cleaning(app, name, mine) {
       evidence.replaceChildren();
       main.hidden = false;
     };
-    entry.addEventListener("input", clear);
+    entry.addEventListener("input", () => {
+      mine.typed = true;
+      clear();
+    });
     entry.addEventListener("change", clear);
     view(fix.title, unfit.length > 0 && notice("warn", unfitWords(unfit)), entry);
     drawList();
@@ -533,18 +540,27 @@ function cleaning(app, name, mine) {
     for (const c of [...ticked]) if (!(c in kinds)) ticked.delete(c); // it is gone since
     begin();
     show(mine.tab);
+    look();
+  }
+  /** Go on with measuring. It makes way for a job that somebody asked for, so it is asked again after each of them. */
+  function look() {
+    again = looking; // the one at work may be about to stop
+    if (looking || !context || lastLook(app, name)) return;
+    looking = true;
+    trouble = null;
+    measuring.replaceChildren(stage);
     work().catch((error) => {
       trouble = error;
       measuring.replaceChildren(problem(error));
       if (["found", "blanks"].includes(mine.tab)) show(mine.tab);
+    }).finally(() => {
+      looking = false;
+      if (again && node.isConnected) look();
     });
   }
   /** Measure the columns, then look through their values. Both are kept, so a second visit is immediate. */
   async function work() {
-    const cut = (what) => measuring.replaceChildren(h("p", null, `${what} was stopped. `, button("Go on", () => {
-      measuring.replaceChildren(stage);
-      return work();
-    }, "text")));
+    const cut = (what) => measuring.replaceChildren(h("p", null, `${what} was stopped. `, button("Go on", look, "text")));
     const measured = await factsOf(app, name, say);
     if (!measured) return cut("Measuring");
     profile = measured;
@@ -578,5 +594,6 @@ function cleaning(app, name, mine) {
       show(mine.tab);
     }
     drawState();
+    look();
   } };
 }

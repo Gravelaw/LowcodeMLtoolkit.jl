@@ -335,8 +335,14 @@ def find_values(store: Store, table: str, values: list) -> dict:
     ends = {i: (seen[f"{i} low"], seen[f"{i} high"]) for i in held if seen.get(f"{i} low") is not None}
     away = {}  # how far the nearest of these values lies from all the others, and how far those are apart
     for i, (low, high) in ends.items():
-        value, low, high = pl.col(names[i]).filter(hits[i]).to_physical(), *(_physical(e) for e in (low, high))
-        away[i] = pl.max_horizontal(low - value, value - high).min().cast(pl.Float64).alias(f"{i}"), high - low
+        value, low, high = (
+            pl.col(names[i]).filter(hits[i]).to_physical(),
+            *(_physical(e) for e in (low, high)),
+        )
+        away[i] = (
+            pl.max_horizontal(low - value, value - high).min().cast(pl.Float64).alias(f"{i}"),
+            high - low,
+        )
     nearest = lf.select([e for e, _ in away.values()]).collect(engine="streaming").row(0) if away else ()
     apart = {i: gap > max(wide, 1) for (i, (_, wide)), gap in zip(away.items(), nearest, strict=True)}
     out = []
@@ -553,7 +559,8 @@ def _codes_beside_a_scale(name: str, values: pl.Series) -> list[dict]:
     example points with a penalty, so `_per_family` keeps this only when several numbered columns have it."""
     if not _family(name) or values.min() not in SCALE_CODES:
         return []
-    is_code = values.is_in(SCALE_CODES)
+    values = values.cast(pl.Float64)  # averages have decimals, and polars compares only within one type
+    is_code = values.is_in([float(c) for c in SCALE_CODES])
     rest, rows = values.filter(~is_code), int(is_code.sum())
     if rest.len() < 10 or rows < FEWEST_CODES:
         return []

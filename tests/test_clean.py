@@ -347,6 +347,21 @@ def test_a_cleaned_table_shows_its_fixes_after_a_split_too(messy):
     assert mine in space._old_copies(store, store.manifest())
 
 
+def test_averages_beside_a_scale_do_not_stop_the_search(tmp_path):
+    """The average of a patient whose answers are all -9 is -9.0, beside averages such as 2.5."""
+    rows = range(80)
+    data_ = {f"average_Q{k}": [-9.0 if i % 16 == 0 else (i + k) % 9 / 2 for i in rows] for k in range(1, 5)}
+    data_ |= {
+        f"most_common_Q{k}": [-9.0 if i % 16 == 0 else float((i + k) % 5) for i in rows] for k in range(1, 5)
+    }
+    pl.DataFrame(data_).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv")
+    (found,) = [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "unknown"]
+    assert found["columns"] == [f"most_common_Q{k}" for k in range(1, 5)]
+    assert found["steps"][0]["values"] == [-9]
+
+
 def test_a_copy_keeps_the_fixes_and_the_first_table_can_go_back(messy, tmp_path):
     store = messy.store
     messy.types("t", speed="number", accept_blanks=True)
