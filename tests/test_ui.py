@@ -1883,6 +1883,36 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     assert not problems
 
 
+def test_the_keyboard_stays_in_the_menu_while_a_page_opens(page, workbench, csv, tmp_path):
+    """The heading takes the focus of a page that opened, but not from somebody who went on in the menu meanwhile."""
+    p = lc.create(tmp_path / "projects" / "demo", task="classification")
+    p.add(csv)
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    p.train("logistic")
+    p.train("baseline")
+    page.add_init_script(
+        """const real = window.fetch;
+        window.fetch = async (to, options) => {
+          if (/compare$/.test(to)) await new Promise((done) => setTimeout(done, 1500));
+          return real(to, options);
+        };"""
+    )
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/demo/data")
+    pages = page.get_by_role("navigation", name="Pages")
+    pages.get_by_role("link", name="Model").click()
+    uses = page.locator("[data-table=people] .uses")
+    expect(page.locator("#top")).to_have_attribute("data-page", "model")
+    uses.press("Escape")  # which only takes the focus there
+    title = page.get_by_role("heading", name="Model", level=1)
+    expect(title).to_be_visible()
+    expect(uses).to_be_focused()
+    pages.get_by_role("link", name="Data").click()
+    pages.get_by_role("link", name="Model").click()
+    expect(title).to_be_focused()
+
+
 def test_the_menu_says_what_uses_each_table(page, workbench, csv, tmp_path):
     """The open table on each page, what uses the others, and which was made from which."""
     problems = []

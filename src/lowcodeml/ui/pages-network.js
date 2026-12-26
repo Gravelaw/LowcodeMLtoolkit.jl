@@ -109,7 +109,7 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
       shut();
       app.reload();
       toast(`${n.name} is deleted.`);
-    }, "main"), closer("Cancel")]);
+    }, "delete"), closer("Cancel")]);
     return close;
   };
   const forget = (b) => dialog(`Delete the block ${b.name}?`, h("p", null, "Networks that use it keep their own copy and go on working. You can no longer put it into new ones, in any project."), [(shut) => button("Delete", async () => {
@@ -117,7 +117,7 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
     shut();
     app.reload();
     toast(`${b.name} is deleted.`);
-  }, "main"), closer("Cancel")]);
+  }, "delete"), closer("Cancel")]);
   return {
     title: "Networks", heading: "Build a neural network", about: "Put blocks together, connect them with arrows, and train the result like every other model.",
     actions: [h("a", { href: app.address("model") }, "Back to the models")],
