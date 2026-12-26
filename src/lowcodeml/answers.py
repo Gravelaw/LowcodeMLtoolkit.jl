@@ -6,6 +6,7 @@ import numpy as np
 import polars as pl
 
 from . import portable as core
+from . import portable_network
 
 BLOCK_CELLS = 10_000_000  # cells of the model matrix that are answered at once
 
@@ -48,7 +49,12 @@ class Answers:
 
     def _said(self, part: _Part, x: np.ndarray) -> np.ndarray:
         model = part.model
-        values = _network(model, x) if model["kind"] == "network" else core.predict_model(model, x)
+        if model["kind"] == "network":
+            values = _network(model, x)
+        elif model["kind"] == "graph":
+            values = portable_network.predict(model, x, quick=True)
+        else:
+            values = core.predict_model(model, x)
         if not core.is_multiclass(self.spec):
             return values
         out = np.zeros((len(x), len(self.spec["classes"])))
