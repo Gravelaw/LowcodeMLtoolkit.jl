@@ -1372,6 +1372,8 @@ ithax-ml refresh orders
 
 ClickHouse needs no package. With `pip install "lowcodeml[databases]"` passwords can be kept in the password store of the system. In Python it is `project.add("shop:public.orders")` and `project.update("orders")`.
 
+**What arrives.** Whole numbers, decimals, dates and yes/no keep their type. A text stays a text, also when it looks like a number: `1.10` and `1.1` are two codes. If you want to calculate with it, choose another type afterwards. Texts such as `N/A`, `NULL` or `-` count as blanks, as in files, and a note says how many. Dates outside of the years 1 to 9999 become blanks, with a note. When the names of two columns differ only in capitals, the second gets a number, such as `ID_2`.
+
 **Passwords.** A password never stands in a project, a report, an export or a command line. The app looks for it in this order, for a connection named *my shop*:
 
 1. A file named in the variable `ITHAX_ML_PASSWORD_FILE_MY_SHOP`. The app warns if others on the computer can read that file. A Docker secret named `ithax_ml_password_my_shop` works too.
@@ -1395,7 +1397,7 @@ A pipeline copies its tables from the database again, reads its files and folder
 2. Open it and choose **Keep this table up to date…** in its first step. The dialog lists what each run does. If a table has a column that looks like an id, it offers the rule that ids are not repeated.
 3. Press **Update** on the page of the pipeline whenever you want the rows of now.
 
-A run stops when a rule with the level *stop* is broken, or when fewer than half of the last rows come. The page names the rule and shows the rows. **Use these rows anyway…** needs a reason, which stays in the list of runs. The last three versions are kept, and **Use an earlier version…** takes all tables of the pipeline back together. Models and their test rows stay as they were made.
+A run stops when a rule with the level *stop* is broken, or when fewer than half of the last rows come. The page names the rule and shows the rows. **Use these rows anyway…** needs a reason, which stays in the list of runs. The last three versions are kept, and **Use an earlier version…** takes all tables of the pipeline back together. Models and their test rows stay as they were made, because the test rows are set aside in a copy of the table. The finished table itself always has every row.
 
 ```
 ithax-ml pipeline make orders_ready --name "daily orders"
@@ -1404,9 +1406,9 @@ ithax-ml pipeline status "daily orders"
 ithax-ml pipeline back "daily orders"
 ```
 
-**A folder that fills up.** Add the folder as one table, and make a pipeline for the finished table. Each run looks for new and changed files, by their content, and the list of runs names them. While a program still writes a file, the run changes nothing: a schedule tries again after 1, 5 and 15 minutes, and you can press **Update** later. A single file that is gone, such as a list you added once, keeps its rows, and the run says so. A folder that is gone stops the run.
+**A folder that fills up.** Add the folder as one table, and make a pipeline for the finished table. Each run looks for new and changed files, by their content, and the list of runs names them. A new file is watched for three seconds. While a program still writes it, the run changes nothing: a schedule tries again after 1, 5 and 15 minutes, and you can press **Update** later. A single file that is gone, such as a list you added once, keeps its rows, and the run says so. A folder that is gone stops the run.
 
-**Copy only what changed.** For a large table, open **Settings…** and choose the column that says when a row last changed. Each run then asks for the rows of the last day before the newest one, and compares the list of ids. So rows that came late are found, and rows that were deleted go here, too. Everything is copied again once a week, because a value that changed without its time can't be seen in any other way. So a column that names each row is needed; without one, choose to copy everything. **Copy everything now** does it at once.
+**Copy only what changed.** For a large table, open **Settings…** and choose the column that says when a row last changed, and the column that names each row. Each run then asks for the rows of the last day before the newest one, and compares the list of ids. So rows that came late or whose time went back are found, and rows that were deleted go here, too. Everything is copied again once a week, because a value that changed while its time stayed the same can't be seen in any other way. If no column names each row, copy everything each time. **Copy everything now** does it at once.
 
 ```
 ithax-ml pipeline change "daily orders" --changed-only orders=updated_at --id orders=id
