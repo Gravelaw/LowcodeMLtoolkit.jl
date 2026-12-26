@@ -335,7 +335,38 @@ Prep = Annotated[
 ]
 
 
-class Link(BaseModel):
+class InTime(BaseModel):
+    """Settings that say which rows belong together in time, and which blanks are filled."""
+
+    fill: Annotated[
+        list[str] | None,
+        Field(
+            description="Columns that both tables have: fill the blanks of the first, never change its values"
+        ),
+    ] = None
+    known_by: Annotated[
+        str | None, Field(description="In time: the moment of each row of the first table")
+    ] = None
+    dated: Annotated[
+        str | None,
+        Field(description="In time: when a row of the other table was known, or its period starts"),
+    ] = None
+    until: Annotated[str | None, Field(description="With period: the column with its end")] = None
+    same_day: Annotated[bool, Field(description="Days without a time count on the day itself")] = False
+    back: Annotated[
+        str | float | None,
+        Field(description="How old a value may be, or how much time a summary covers, such as '8 hours'"),
+    ] = None
+    back_of: Annotated[
+        dict[str, str | float] | None, Field(description="Limits like `back` for single columns")
+    ] = None
+    delay: Annotated[
+        str | float | None, Field(description="How long after `dated` a value was known. Ask the user")
+    ] = None
+    age: Annotated[bool, Field(description="Add a column that says how old the value is")] = True
+
+
+class Link(InTime):
     """How one added table, or several of one kind, is matched."""
 
     tables: Annotated[
@@ -349,7 +380,10 @@ class Link(BaseModel):
         Field(description="Pairs of columns: [[column of `to`, column of these tables]]"),
     ] = None
     keep: Annotated[Literal["all", "matching"], Field(description="As in the recipe")] = "all"
-    repeats: Annotated[Literal["summary", "each"] | None, Field(description="As in the recipe")] = None
+    repeats: Annotated[
+        Literal["summary", "each", "latest", "nearest", "period"] | None,
+        Field(description="As in the recipe"),
+    ] = None
     measures: Annotated[dict[str, list[str]] | None, Field(description="As in the recipe")] = None
     columns: Annotated[list[str] | None, Field(description="As in the recipe")] = None
     loose: Annotated[bool, Field(description="As in the recipe")] = False
@@ -358,7 +392,7 @@ class Link(BaseModel):
     ] = False
 
 
-class Recipe(BaseModel):
+class Recipe(InTime):
     """How to put tables together."""
 
     how: Annotated[
@@ -376,14 +410,20 @@ class Recipe(BaseModel):
     ] = []
     on: Annotated[
         list[list[str]] | None,
-        Field(description="Pairs of columns to match: [[column of base, column of other]]"),
+        Field(
+            description="Pairs of columns to match: [[column of base, column of other]]. Empty: by time alone"
+        ),
     ] = None
     keep: Annotated[
         Literal["all", "matching"], Field(description="matching leaves out rows of base without a match")
     ] = "all"
     repeats: Annotated[
-        Literal["summary", "each"] | None,
-        Field(description="Several rows for one match: summarize them, or repeat the row of base for each"),
+        Literal["summary", "each", "latest", "nearest", "period"] | None,
+        Field(
+            description="Several rows for one match. summary: summarize them, with known_by and dated only the time before "
+            "each row. each: repeat the row of base. latest: the last one known by then. nearest: also looks ahead, so "
+            "not for a model that has to answer at that moment. period: the one whose period the row falls into"
+        ),
     ] = None
     measures: Annotated[
         dict[str, list[str]] | None,

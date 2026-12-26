@@ -62,19 +62,44 @@ class Project:
         return save_query(self.store, sql, name, like, **options)
 
     def combine(
-        self, base: str, tables: str | list[str], save: str | None = None, on: Any = None, **options: Any
+        self,
+        base: str,
+        tables: str | list[str],
+        save: str | None = None,
+        on: Any = None,
+        like: str | None = None,
+        **options: Any,
     ) -> dict:
         """Add columns of other tables to the rows of `base`. Shows what would match, or keeps it with `save`.
 
         `on` is a column, a list of columns, or {column of base: column of the other}. Left out, it is suggested.
-        Options: keep ("all", "matching"), repeats ("summary", "each"), measures, columns, loose, and alike=True
-        for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
-        sets those one by one, see `combine.check`. Without `save`, sample chooses the rows of the preview:
+        Options: keep ("all", "matching"), repeats ("summary", "each"), measures, columns, loose, fill (columns that
+        both have, whose blanks are filled), and alike=True for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
+        sets those one by one, see `combine.check`.
+
+        In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
+        back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
+        summarizes only the time before each row. on=[] matches by time alone.
+
+        `like` takes all settings from a saved combination, for new tables of the same kind: base and tables stand
+        for those that it was made from, in the same order. Without `save`, sample chooses the rows of the preview:
         {"rows": 500}, {"rows": 500, "how": "random"} or {"column": "name", "values": ["Ann", "Bo"]}.
         """
         from . import combine
 
         others = [tables] if isinstance(tables, str) else tables
+        if like:
+            sample = {k: options.pop(k) for k in ("sample",) if k in options}
+            if on is not None or options:
+                raise PipelineError(
+                    "With like, the settings come from the saved table. Leave out the others."
+                )
+            recipe = combine.again(self.store, like, base, others)
+            return (
+                combine.save(self.store, save, **recipe, **sample)
+                if save
+                else combine.check(self.store, **recipe, **sample)
+            )
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 

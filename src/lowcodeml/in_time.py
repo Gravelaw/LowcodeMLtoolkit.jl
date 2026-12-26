@@ -1,0 +1,606 @@
+"""Rows that belong together in time: the last one known by then, the nearest, the period around a row, or a summary
+of the time before it.
+
+Either table can be recorded every second, once a week or at no fixed interval at all. Nothing here counts steps: rows
+are compared by their moments, within each match. The links of `combine.py` use this, and what comes out is a piece of
+their query.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from typing import TYPE_CHECKING
+
+from .portable import PipelineError
+from .sql import quoted
+
+if TYPE_CHECKING:
+    from .combine import _Link
+
+ONE = ("latest", "nearest", "period")  # ways that give each row one row of the other table
+SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age")
+ORIGINAL = dict.fromkeys(SETTINGS) | {"same_day": False, "age": True}
+NR = '"__nr"'  # no column of a table can start with two underscores
+# Compared pairs that a summary may need. A second log over a year and a lab value per hour, each with the 8 hours
+# before it, is 500 million.
+MOST_PAIRS = 1_000_000_000
+# Of several dates, the one that says when a result was there, not when the sample was taken.
+_REPORTED = re.compile(
+    r"result|report|releas|avail|known|done|complet|approv|finish|receiv|valid|analy", re.I
+)
+_END = re.compile(
+    r"(^|[^a-z])(end|ended|until|stop|stopped|finish|finished|to)([^a-z]|$)|end(date|time)?$|EN(DTC|DT|DY)$",
+    re.I,
+)
+_SPAN = re.compile(r"\s*(\d+(?:\.\d+)?)\s*(second|minute|hour|day|week)s?\s*", re.I)
+_SECONDS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800}
+_ROUND = [n * _SECONDS[u] for u, steps in (
+    ("second", (1, 2, 5, 10, 15, 30)), ("minute", (1, 2, 5, 10, 15, 30)), ("hour", (1, 2, 4, 8, 12)),
+    ("day", (1, 2, 3)), ("week", (1, 2, 4, 8, 13, 26, 52)),
+) for n in steps]  # fmt: skip
+
+
+def listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def few(names: list[str]) -> str:
+    return listed(names if len(names) < 6 else [*names[:4], f"{len(names) - 4} more"])
+
+
+def counted(n: int, word: str = "row") -> str:
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+def checked(repeats: str | None, given: dict) -> dict:
+    """The settings of time as they were given, or why they make no sense. Which columns exist is checked later."""
+    if unknown := given.keys() - ORIGINAL.keys():
+        raise PipelineError(f"Unknown setting: {', '.join(sorted(unknown))}.")
+    out = ORIGINAL | {k: v for k, v in given.items() if v is not None}
+    asked = [k for k in SETTINGS if k != "age" and out[k]]
+    if repeats == "each" and asked:
+        raise PipelineError(f"{listed(asked)} cannot be used with repeats='each', which takes every row.")
+    if out["until"] and repeats != "period":
+        raise PipelineError("until is the end of a period, so it belongs to repeats='period'.")
+    if repeats == "summary" and asked and not (out["known_by"] or out["dated"]):
+        raise PipelineError("To summarize only the time before each row, say known_by and dated too.")
+    if repeats in ("nearest", "period") and (out["delay"] or (repeats == "period" and out["back"])):
+        raise PipelineError(f"repeats='{repeats}' has no {'delay' if out['delay'] else 'back'}.")
+    if out["back_of"] and repeats not in (None, "latest", "nearest"):
+        raise PipelineError("back_of belongs to repeats='latest' or 'nearest'.")
+    spans = [("back", out["back"]), ("delay", out["delay"]), *(out["back_of"] or {}).items()]
+    for name, span in spans:
+        if isinstance(span, str) and not _SPAN.fullmatch(span):
+            raise PipelineError(
+                f"'{span}' is no length of time. Write it like '30 minutes', '8 hours' or '90 days'."
+            )
+        if isinstance(span, int | float) and not (math.isfinite(span) and span >= 0):
+            raise PipelineError(f"{name} cannot be below 0.")
+    return out
+
+
+def used(recipe: dict) -> bool:
+    return recipe["repeats"] in ONE or bool(recipe["repeats"] == "summary" and recipe["known_by"])
+
+
+def length(span: str | float | None, dates: bool) -> float | None:
+    """In seconds. A bare number is in days beside dates, and in the unit of the column beside numbers."""
+    if span is None:
+        return None
+    if isinstance(span, str):
+        if not dates:
+            raise PipelineError(f"'{span}' needs dates. Beside numbers, give a number in the same unit.")
+        number, unit = _SPAN.fullmatch(span).groups()
+        return float(number) * _SECONDS[unit.lower()]
+    return span * 86400 if dates else span
+
+
+def in_words(span: str | float, dates: bool) -> str:
+    """90 as "90 days", and "8 hours" as it is."""
+    if isinstance(span, str) or not dates:
+        return span if isinstance(span, str) else f"{span:g}"
+    return f"{span:g} day{'' if span == 1 else 's'}"
+
+
+def rough(seconds: float) -> str:
+    """How long something is, in the largest unit that fits."""
+    unit = next((u for u in ("week", "day", "hour", "minute") if seconds >= 1.95 * _SECONDS[u]), "second")
+    number = round(seconds / _SECONDS[unit], 1 if seconds < 10 * _SECONDS[unit] else 0)
+    return f"{number:g} {unit}{'' if number == 1 else 's'}"
+
+
+def rounded(seconds: float) -> str:
+    """The next usual length that is not shorter, such as 8 hours."""
+    return rough(next((n for n in _ROUND if n >= seconds * 0.999), seconds))
+
+
+class InTime:
+    """When the rows of a link belong together."""
+
+    def __init__(self, link: _Link):
+        self.link, self.recipe = link, link.recipe
+        self.how = self.recipe["repeats"]
+        recipe, mine, theirs = self.recipe, *self.moments(link)
+        ends = [c for c in theirs if _END.search(c)]
+        if self.how == "period":
+            # A period starts at its other date.
+            theirs = [c for c in link.other.dates if c in theirs and c not in ends and c != recipe["until"]]
+        for key, found, side in (
+            ("known_by", mine, link.table),
+            ("dated", theirs, link.other),
+            ("until", ends, link.other),
+        ):
+            if key == "until" and self.how != "period":
+                continue
+            if recipe[key] is None:
+                if not found:
+                    what = "end of the period" if key == "until" else "date that says when"
+                    raise PipelineError(
+                        f"{side.label} has no {what}. Choose the column with {key}. If it is a date written as text, give "
+                        "it the type date on the Data page first.",
+                        "column_missing",
+                    )
+                recipe[key] = found[0]
+            elif recipe[key] not in side.kinds:
+                raise PipelineError(f"{side.label} has no column named '{recipe[key]}'.", "column_missing")
+        columns = [(link.table, recipe["known_by"]), (link.other, recipe["dated"])]
+        if self.how == "period":
+            columns.append((link.other, recipe["until"]))
+        kinds = {side.kinds[c] for side, c in columns}
+        if len(kinds) > 1 or not kinds <= {"date", "number"}:
+            said = listed([f"{c} is {side.kinds[c]}" for side, c in columns])
+            raise PipelineError(
+                f"{said}. To say what came first, all have to be dates, or numbers that count up."
+            )
+        self.dates = kinds == {"date"}
+        self.day_here, self.day_there = (self.dates and side.only_days(c) for side, c in columns[:2])
+        self.by_day = (
+            self.day_here
+            or self.day_there
+            or (self.dates and self.how == "period" and link.other.only_days(recipe["until"]))
+        )
+        if not self.by_day or self.how in ("nearest", "period"):
+            recipe["same_day"] = False
+        self.back, self.delay = length(recipe["back"], self.dates), length(recipe["delay"], self.dates) or 0
+        if self.how == "summary" and self.back == 0:
+            raise PipelineError("The time before each row has to be longer than 0.")
+        if self.by_day and self.back is not None and self.back % 86400:
+            raise PipelineError(
+                "Only days can be compared here, because a date has no time. Give back in whole days."
+            )
+        self.own_back = {c: length(v, self.dates) for c, v in (recipe["back_of"] or {}).items()}
+        if gone := [c for c in self.own_back if c not in link.right]:
+            raise PipelineError(f"{link.other.label} has no column named '{gone[0]}'.", "column_missing")
+        self.facts: dict = {}
+        self.gappy: set[str] = set()  # columns with blanks. There, the last value before goes on
+        if self.how == "latest":
+            rest = [c for c in link.right if c not in self.not_added()]
+            if rest:
+                ask = ", ".join(f"count({quoted(c)}) < count(*)" for c in rest)
+                blank = link.db.execute(f"SELECT {ask} FROM {link.from_other()}").fetchall()[0]
+                self.gappy = {c for c, is_blank in zip(rest, blank, strict=True) if is_blank}
+
+    @staticmethod
+    def moments(link: _Link) -> tuple[list[str], list[str]]:
+        """The dates of both tables that can say when, the likeliest first."""
+        taken = {c for pair in link.recipe["on"] or [] for c in pair}
+        mine = sorted((c for c in link.table.dates if c not in taken), key=link.table.dates.get)
+        theirs = [c for c in link.other.dates if c not in taken]
+        return mine, sorted(theirs, key=lambda c: (not _REPORTED.search(c), bool(_END.search(c))))
+
+    def not_added(self) -> set[str]:
+        """Columns that only say what belongs together."""
+        return {b for _, b in self.recipe["on"]} | {self.recipe["dated"], self.recipe["until"]}
+
+    # -- pieces of the query. `first` and `joined` are the names of the two sides
+
+    def _moment(self, value: str) -> str:
+        return f"CAST({value} AS TIMESTAMP)" if self.dates else value
+
+    def _span(self, seconds: float) -> str:
+        return f"to_microseconds({round(seconds * 1e6)})" if self.dates else repr(seconds)
+
+    def _now(self, first: str) -> str:
+        now = self._moment(f"{first}.{quoted(self.recipe['known_by'])}")
+        return f"date_trunc('day', {now})" if self.by_day and not self.day_here else now
+
+    def _then(self, value: str) -> str:
+        """The moment of the other table, as a day if days are compared."""
+        then = self._moment(value)
+        return f"date_trunc('day', {then})" if self.by_day and not self.day_there else then
+
+    def _known(self, value: str) -> str:
+        """The moment from which a row of the other table counts."""
+        if self.how in ("nearest", "period"):
+            return self._then(value)
+        known = self._moment(value) + (f" + {self._span(self.delay)}" if self.delay else "")
+        if self.by_day:
+            known = f"date_trunc('day', {known})" + ("" if self.recipe["same_day"] else " + INTERVAL 1 DAY")
+        return known
+
+    def candidates(self, source: str) -> str:
+        """The rows of the other table that can be found, one for each moment."""
+        keys, dated = self.link.keys(1), quoted(self.recipe["dated"])
+        then = self._then(dated)
+        lines = [f"{k} AS key{i}" for i, k in enumerate(keys, 1)]
+        lines += [f"{self._known(dated)} AS known", f"{then} AS dated"]
+        if self.how == "period":
+            lines.append(f"{self._then_end()} AS until")
+        carried = False
+        for i, c in enumerate(self.link.taken()):
+            if c in self.gappy:
+                carried = True
+                lines.append(f"last_value({quoted(c)} IGNORE NULLS) OVER earlier AS v{i}")
+                lines.append(
+                    f"last_value(CASE WHEN {quoted(c)} IS NOT NULL THEN {then} END IGNORE NULLS) OVER earlier AS d{i}"
+                )
+            else:
+                lines.append(f"{quoted(c)} AS v{i}")
+        by, order = ", ".join(keys), f"{self._moment(dated)}"
+        there = " AND ".join(f"{k} IS NOT NULL" for k in [*keys, dated])
+        window = f"\n  WINDOW earlier AS (PARTITION BY {by} ORDER BY {order}, {NR} ROWS UNBOUNDED PRECEDING)"
+        return (
+            "SELECT\n    "
+            + ",\n    ".join(lines)
+            + f"\n  FROM {source}\n  WHERE {there}{window if carried else ''}\n"
+            f"  QUALIFY row_number() OVER (PARTITION BY {by}, {self._known(dated)} ORDER BY {order} DESC, {NR} DESC) = 1"
+        )
+
+    def _then_end(self) -> str:
+        until = self._moment(quoted(self.recipe["until"]))
+        return f"date_trunc('day', {until})" if self.by_day else until
+
+    @staticmethod
+    def _after(joined: str) -> str:
+        return f'{joined[:-1]}_after"'
+
+    def join(self, first: str, joined: str) -> str:
+        """Neither a row without a match nor one without a date is lost here."""
+        same = " AND ".join(f"{a} = %s.key{i}" for i, a in enumerate(self.link.keys(0, f"{first}."), 1))
+        now, after = self._now(first), self._after(joined)
+        out = f"ASOF LEFT JOIN {joined} ON {same.replace('%s', joined)} AND {now} >= {joined}.known"
+        if self.how == "nearest":
+            same = same.replace("%s", after)
+            out += f"\nASOF LEFT JOIN {joined} AS {after} ON {same} AND {now} <= {after}.known"
+        return out
+
+    def _one(self, name: str, first: str, joined: str) -> str:
+        """A value of the row that was found. Of two that are equally near, the earlier one."""
+        if self.how != "nearest":
+            return f"{joined}.{name}"
+        after, now = self._after(joined), self._now(first)
+        nearer = f"{now} - {joined}.dated <= {after}.dated - {now}"
+        return f"CASE WHEN {after}.known IS NULL OR {nearer} THEN {joined}.{name} ELSE {after}.{name} END"
+
+    def _near(self, dated: str, first: str, back: float | None) -> str | None:
+        """Whether a moment is not too long ago, or not too far away."""
+        now = self._now(first)
+        if self.how == "period":
+            until = self._one("until", first, "%s").replace("%s", dated)
+            return f"({until} IS NULL OR {now} <= {until})"
+        if back is None:
+            return None
+        near = f"{now} <= {dated} + {self._span(back)}"
+        return f"{near} AND {now} >= {dated} - {self._span(back)}" if self.how == "nearest" else near
+
+    def _limit(self, column: str | None) -> float | None:
+        return self.own_back.get(column, self.back)
+
+    def reached(self, first: str, joined: str) -> str:
+        """Whether a row has found one."""
+        limits = [self.back, *(self._limit(c) for c in self.own_back)]
+        back = None if None in limits else max(limits)
+        dated = joined if self.how == "period" else f"({self._one('dated', first, joined)})"
+        near = self._near(dated, first, back)
+        return f"{self._one('known', first, joined)} IS NOT NULL" + (f" AND {near}" if near else "")
+
+    def value(self, column: str | None, first: str, joined: str) -> str:
+        """What a row gets in one new column. No column: how old the found row is."""
+        own = self._one("dated", first, joined)
+        if column is None:
+            now = self._now(first)
+            value = f"{now} - ({own})"
+            if self.dates:
+                unit, parts = ("day", "") if self.by_day else ("millisecond", " / 3600000.0")
+                value = f"date_diff('{unit}', {own}, {now}){parts}"
+        else:
+            i = self.link.taken().index(column)
+            value = self._one(f"v{i}", first, joined)
+            own = f"{joined}.d{i}" if column in self.gappy else own
+        near = self._near(joined if self.how == "period" else f"({own})", first, self._limit(column))
+        return f"CASE WHEN {near} THEN {value} END" if near else value
+
+    def age_name(self) -> str:
+        unit = "days" if self.by_day else "hours" if self.dates else self.recipe["known_by"]
+        return f"{unit}_since_{self.link.other.ending}"
+
+    def parts(self, name: str) -> list[str]:
+        """The pieces that `join` needs, for a query outside of the finished one."""
+        source = f'"of_{name}"'
+        return [f"{source} AS ({self.link.other.numbered()})", f'"{name}" AS ({self.candidates(source)})']
+
+    def rows_found(self, source: str) -> str:
+        """The numbers of the rows of `source` that find something."""
+        first = f'"first" AS (SELECT row_number() OVER () AS {NR}, * FROM {source})'
+        if self.how == "summary":
+            before = self.before('"first"', self.link.from_other(), added=[])
+            return f"WITH {first}, found AS ({before}) SELECT nr FROM found"
+        one, joined = '"first"', '"found"'
+        parts = ", ".join([first, *self.parts("found")])
+        return f"WITH {parts} SELECT {NR} AS nr FROM {one} {self.join(one, joined)} WHERE {self.reached(one, joined)}"
+
+    # -- a summary of the time before each row
+
+    def _bucket(self, moment: str) -> str:
+        """Rows that are at most `back` apart are in the same stretch of time, or in the next one. So only a few rows
+        have to be compared, however long the log is."""
+        if self.back is None:
+            return "0"
+        value = f"epoch_us({moment}) / {self.back * 1e6!r}" if self.dates else f"({moment}) / {self.back!r}"
+        return f"CAST(floor({value}) AS BIGINT)"
+
+    def before(self, first: str, source: str, added: list | None = None) -> str:
+        """One line for each row of the first table that has something in the time before it."""
+        link, dated = self.link, quoted(self.recipe["dated"])
+        keys = " AND ".join(
+            f"{a} = {b}" for a, b in zip(link.keys(0, f"{first}."), link.keys(1, "o."), strict=True)
+        )
+        now, then = self._now(first), self._then(f"o.{dated}")
+        shifts = "" if self.back is None else f", unnest([0, 1]) AS {quoted('__s')}"
+        when = [keys, f"{now} >= {self._known(f'o.{dated}')}"]
+        if self.back is not None:
+            when.append(f"{self._bucket(now)} = {self._bucket(then)} + o.{quoted('__s')}")
+            # Eight hours are the moments after 6:00 up to 14:00. Without the day itself, 90 days are the 90 before it.
+            apart = "<=" if self.by_day and not self.recipe["same_day"] else "<"
+            when.append(f"{now} {apart} {then} + {self._span(self.back)}")
+        lines = [f"{first}.{NR} AS nr"]
+        for i, (_, column, measure) in enumerate(link.added if added is None else added):
+            lines.append(
+                f"{'count(*)' if column is None else link.calculated(column, measure, 'o.')} AS v{i}"
+            )
+        return (
+            "SELECT\n    " + ",\n    ".join(lines) + f"\n  FROM {first}\n  JOIN (SELECT *{shifts} FROM {source}) o\n    ON "
+            + "\n    AND ".join(when) + f"\n  GROUP BY {first}.{NR}"
+        )  # fmt: skip
+
+    def pairs(self) -> int:
+        """How many pairs of rows a summary compares, counted without making them."""
+        link, dated = self.link, quoted(self.recipe["dated"])
+        ks = ", ".join(f"k{i}" for i in range(len(link.pairs)))
+        sides = [
+            f"(SELECT {', '.join(f'{k} AS k{i}' for i, k in enumerate(keys))}, {self._bucket(moment)} AS b, count(*) AS n "
+            f"FROM {source} l GROUP BY ALL)"
+            for keys, moment, source in (
+                (link.keys(0, "l."), self._now("l"), link.table.source),
+                (link.keys(1, "l."), self._then(f"l.{dated}"), link.from_other()),
+            )
+        ]
+        times = "1" if self.back is None else "2"
+        return link.db.execute(
+            f"SELECT coalesce(sum(l.n::HUGEINT * r.n), 0)::HUGEINT * {times} FROM {sides[0]} l JOIN {sides[1]} r USING ({ks}, b)"
+        ).fetchall()[0][0]
+
+    # -- the facts
+
+    def gaps(self, table, column: str, keys: list[str], only: str | None = None) -> dict | None:
+        """How far apart the moments of one match usually are. Nothing says that they come regularly."""
+        moment = self._moment(quoted(column))
+        value = f"epoch({moment})" if self.dates else moment
+        where = " AND ".join(
+            f"{x} IS NOT NULL" for x in [*keys, quoted(column), *([quoted(only)] if only else [])]
+        )
+        source = table.source if table is self.link.table else self.link.from_other()
+        usual, long, n = self.link.db.execute(
+            f"SELECT median(gap), quantile_cont(gap, 0.9), count(gap) FROM (SELECT m - lag(m) OVER (PARTITION BY "
+            f"{', '.join(f'k{i}' for i in range(len(keys)))} ORDER BY m) AS gap FROM (SELECT DISTINCT "
+            f"{', '.join(f'{k} AS k{i}' for i, k in enumerate(keys))}, {value} AS m FROM {source} WHERE {where}))"
+        ).fetchall()[0]
+        if not n:
+            return None
+        out = {"usual": float(usual), "long": float(long)}
+        if self.dates:
+            out |= {
+                "words": [rough(usual), rough(long)],
+                "suggest": rounded(max(long, 86400 if self.by_day else 0)),
+            }
+        else:
+            out |= {"words": [f"{usual:g}", f"{long:g}"], "suggest": math.ceil(long)}
+        return out
+
+    def suggest_back(self) -> None:
+        """For a summary: the usual time between two rows of the first table."""
+        if found := self.gaps(self.link.table, self.recipe["known_by"], self.link.keys(0)):
+            self.recipe["back"] = self._usual(found)
+            self.back = length(self.recipe["back"], self.dates)
+
+    def _usual(self, gaps: dict) -> str | int:
+        return (
+            rounded(max(gaps["usual"], 86400 if self.by_day else 1))
+            if self.dates
+            else max(1, math.ceil(gaps["usual"]))
+        )
+
+    def look(self) -> None:
+        """What each row gets, or why it gets nothing."""
+        link, db = self.link, self.link.db
+        left, key = link.facts["left"], link.keys(0, "l.")
+        blank = " OR ".join(f"{k} IS NULL" for k in key)
+        same = " AND ".join(f"{k} = n.k{i}" for i, k in enumerate(key))
+        none = f"l.{quoted(self.recipe['known_by'])} IS NULL"
+        case = f"CASE WHEN {blank} THEN 'blank' WHEN n.n IS NULL THEN 'alone' WHEN {none} THEN 'undated' "
+        if self.how == "summary":
+            if (pairs := self.pairs()) > MOST_PAIRS:
+                raise PipelineError(
+                    f"This would compare {pairs:,} pairs of rows. Choose a shorter time before each row, or match on one "
+                    "more column.",
+                    "too_large",
+                )
+            numbered = f"SELECT row_number() OVER () AS {NR}, * FROM {link.table.source}"
+            source = f"WITH l AS ({numbered}), b AS ({self.before('l', link.from_other(), added=[])})"
+            case += "WHEN b.nr IS NULL THEN 'early' ELSE 'matched' END"
+            gaps = self.gaps(link.table, self.recipe["known_by"], link.keys(0))
+            self.facts["gaps"] = gaps and gaps | {"suggest": self._usual(gaps)}
+            joins, more = f"LEFT JOIN b ON b.nr = l.{NR}", "NULL, NULL"
+        else:
+            found = '"a"'
+            source = f"WITH l AS (SELECT * FROM {link.table.source}), {', '.join(self.parts('a'))}"
+            case += (
+                f"WHEN {self._one('known', 'l', found)} IS NULL THEN 'early' WHEN {self.reached('l', found)} "
+                "THEN 'matched' ELSE 'old' END"
+            )
+            joins, dated = self.join("l", found), self._one("dated", "l", found)
+            gaps = self.gaps(link.other, self.recipe["dated"], link.keys(1))
+            self.facts["gaps"] = gaps
+            long = gaps and length(gaps["suggest"], self.dates)
+            old = f"count(*) FILTER ({self._now('l')} > ({dated}) + {self._span(long)})" if long else "NULL"
+            more = f"{old}, count(*) FILTER ({self._now('l')} < ({dated}))"
+        counts = {
+            what: rest
+            for what, *rest in db.execute(
+                f"{source} SELECT {case} AS what, count(*), {more} FROM l {joins} LEFT JOIN {link.counts()} n ON {same} "
+                "GROUP BY what"
+            ).fetchall()
+        }
+        left["shared"] = left["matched"]
+        for what in ("matched", "early", "old", "undated", "alone", "blank"):
+            left[what] = counts.get(what, [0])[0]
+        _, self.facts["older"], self.facts["ahead"] = counts.get("matched", [0, 0, 0])
+        lost = f"count(*) - count({quoted(self.recipe['dated'])})"
+        self.facts["undated"] = db.execute(f"SELECT {lost} FROM {link.from_other()}").fetchall()[0][0]
+        if self.how == "period":
+            self.facts["overlaps"] = self._overlaps()
+        if self.how == "latest":
+            self.facts["gaps_of"] = {
+                c: gaps
+                for c in [c for c in link.taken() if c in self.gappy][:30]
+                if (gaps := self.gaps(link.other, self.recipe["dated"], link.keys(1), c))
+            }
+
+    def _overlaps(self) -> int:
+        by, dated = ", ".join(self.link.keys(1)), quoted(self.recipe["dated"])
+        until = f"coalesce({self._then_end()}, {'TIMESTAMP ' if self.dates else ''}'infinity')"
+        there = " AND ".join(f"{k} IS NOT NULL" for k in [*self.link.keys(1), dated])
+        return self.link.db.execute(
+            f"SELECT count(*) FROM (SELECT {self._then(dated)} < max({until}) OVER (PARTITION BY {by} ORDER BY "
+            f"{self._then(dated)} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS early FROM {self.link.from_other()} "
+            f"WHERE {there}) WHERE early"
+        ).fetchall()[0][0]
+
+    # -- in words
+
+    def rule(self) -> str:
+        """Which row of the other table counts, for somebody who has to prepare new rows in the same way."""
+        recipe, known_by = self.recipe, self.recipe["known_by"]
+        back = None if recipe["back"] is None else in_words(recipe["back"], self.dates)
+        after = (
+            f", {in_words(recipe['delay'], self.dates)} after {recipe['dated']}" if recipe["delay"] else ""
+        )
+        if self.by_day and self.how in ("latest", "summary"):
+            after += f", {'also on' if recipe['same_day'] else 'not on'} the day itself"
+        return {
+            "latest": f"the last one by {recipe['dated']} that was known at {known_by}{after}",
+            "nearest": f"the one whose {recipe['dated']} is nearest to {known_by}",
+            "period": f"the one with {known_by} between {recipe['dated']} and {recipe['until']}",
+            "summary": f"by {recipe['dated']}, "
+            + (f"in the {back} before {known_by}" if back else f"up to {known_by}")
+            + after,
+        }[self.how] + (
+            f", at most {back} {'away' if self.how == 'nearest' else 'old'}"
+            if back and self.how != "summary"
+            else ""
+        )
+
+    def _same(self) -> str:
+        return f" with the same {listed([a for a, _ in self.recipe['on']])}" if self.recipe["on"] else ""
+
+    def sentence(self) -> str:
+        left, recipe, other = self.link.facts["left"], self.recipe, self.link.other.label
+        key = listed([a for a, _ in recipe["on"]]) if recipe["on"] else None
+        within = in_words(recipe["back"], self.dates) if recipe["back"] is not None else None
+        gets = {
+            "latest": f"the last row of {other}{self._same()} that was known by then",
+            "nearest": f"the row of {other}{self._same()} that is nearest in time",
+            "period": f"the row of {other}{self._same()} whose period they fall into",
+            "summary": f"a summary of the rows of {other}{self._same()} "
+            + (f"in the {within} before" if within else "known by then"),
+        }[self.how]
+        everybody = left["matched"] == left["rows"]
+        who = "All" if everybody else f"{left['matched']:,} of the"
+        out = f"{who} {counted(left['rows'])} of {self.link.base} get {gets}."
+        first = f"first one of their {key}" if key else "first one"
+        why = [
+            (left["early"], {
+                "summary": f"have nothing in {other} in that time", "nearest": "have none near them",
+            }.get(self.how, f"come before the {first}")),
+            (left["old"], "fall between two periods" if self.how == "period" else
+             f"have only one that is more than {within or 'the limit'} {'away' if self.how == 'nearest' else 'old'}"),
+            (left["alone"], f"have a {key} that is not in {other}"),
+            (left["blank"], f"have no {key}"),
+            (left["undated"], f"have no {recipe['known_by']}"),
+        ]  # fmt: skip
+        if why := [f"{n:,} {text}" for n, text in why if n]:
+            out += (
+                f" {'These stay blank' if recipe['keep'] == 'all' else 'These are left out'}: {listed(why)}."
+            )
+        return out
+
+    def later(self) -> str | None:
+        """Why a model must not learn from this, if it has to answer at the moment of each row."""
+        if self.how == "nearest" and self.facts["ahead"]:
+            return (
+                f"{counted(self.facts['ahead'])} of {self.link.base} get a value of {self.link.other.label} from after "
+                "their own time, because it is the nearest."
+            )
+        return None
+
+    def notes(self) -> list[str]:
+        recipe, facts, other = self.recipe, self.facts, self.link.other.label
+        dated, known_by, out = recipe["dated"], recipe["known_by"], []
+        others = [c for c in self.moments(self.link)[1] if c not in (dated, recipe["until"])]
+        told = bool(_REPORTED.search(dated))  # the name says that the value was there by then
+        if self.how in ("latest", "summary") and others and not told:
+            out.append(
+                f"A row of {other} counts from {dated}. It also has {few(others)}. Choose the date on which the value was "
+                "there, not the one on which a sample was taken."
+            )
+        elif self.how == "latest" and not told and not recipe["delay"] and self.dates:
+            out.append(
+                f"A row of {other} counts from {dated}. If that is when a sample was taken and the result came later, say "
+                "how much later. Otherwise rows get a value that nobody knew yet."
+            )
+        if self.how == "period":
+            out.append(
+                f"Every row of a period gets the same values. If some of them were only known at {recipe['until']}, a model "
+                "that has to answer earlier cannot use them."
+            )
+            if facts["overlaps"]:
+                out.append(
+                    f"{counted(facts['overlaps'], 'period')} of {other} {'starts' if facts['overlaps'] == 1 else 'start'} "
+                    "before an earlier one has ended. There, only the one that started last counts."
+                )
+        if self.by_day and self.how in ("latest", "summary"):
+            days = [c for c, day in ((known_by, self.day_here), (dated, self.day_there)) if day]
+            then = (
+                "A row counts from the start of its own day, also where it came later that day."
+                if recipe["same_day"]
+                else "A row counts from the day after."
+            )
+            out.append(
+                f"{listed(days)} {'has' if len(days) == 1 else 'have'} no time of day, so days are compared. {then}"
+            )
+        if facts["undated"]:
+            out.append(f"{counted(facts['undated'])} of {other} have no {dated}, so they are left out.")
+        if carried := [c for c in self.link.taken() if c in self.gappy]:
+            out.append(
+                f"{few(carried)} {'has' if len(carried) == 1 else 'have'} blanks in {other}. There, the last value before goes on."
+            )
+        gaps = facts.get("gaps")
+        if self.how == "latest" and gaps and facts["older"] and recipe["back"] is None:
+            usual, long = gaps["words"]
+            out.append(
+                f"Rows of {other} usually come {usual} apart, and 9 of 10 within {long}. {counted(facts['older'])} of "
+                f"{self.link.base} would get one that is older than {in_words(gaps['suggest'], self.dates)}. You can set how "
+                "old a value may be."
+            )
+        return out
