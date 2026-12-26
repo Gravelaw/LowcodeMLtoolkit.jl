@@ -435,7 +435,9 @@ def sold(shops=2, days=140, plan=7):
         )
         day = [dt.date(2024, 1, 1) + dt.timedelta(days=int(d)) for d in t]
         known = [round(v, 1) if d < days else None for d, v in enumerate(value.tolist())]
-        parts.append(pl.DataFrame({"day": day, "shop": f"s{i}", "promo": promo, "sales": known}))
+        parts.append(
+            pl.DataFrame({"day": day, "shop": f"s{i}", "area": "Coast", "promo": promo, "sales": known})
+        )
     return pl.concat(parts)  # fmt: skip
 
 
@@ -471,7 +473,7 @@ def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch):
         shop = lc.create(folder / "shop", task="forecasting")
         shop.add(folder / "sold.csv")
         shop.roles("sold", sales="target", day="time", shop="group", promo="ahead")
-        shop.split("sold", horizon=7, folds=3, events={"2024-03-31": "Easter"})
+        shop.split("sold", horizon=7, folds=3, events={"2024-03-31": "Easter"}, levels=["area"])
         walked[model] = walk_forecast(shop, model, folder)
     assert all(seen == walked["baseline"] for seen in walked.values())
 

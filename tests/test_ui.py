@@ -5292,6 +5292,33 @@ def test_cells_with_several_answers_and_dates_are_asked_about(page, workbench, t
     assert not problems, problems
 
 
+def test_totals_beside_the_series(page, workbench, tmp_path):
+    """Choose what to add up by, see how good the totals are, and forecast one."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    regions = shops().with_columns(
+        pl.col("shop").replace_strict({"Rome": "South"}, default="Other").alias("region")
+    )
+    p = start_forecast(tmp_path / "projects", regions)
+    page.goto(workbench)
+    page.get_by_role("link", name="p", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_text("Totals that add up", exact=True).click()
+    page.get_by_role("group", name="Also show totals by").get_by_label("region").check()
+    page.get_by_role("button", name="Set aside").click()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("figure", name="How good the totals are")).to_contain_text("By region")
+    page.get_by_label("Series", exact=True).select_option("region: South")
+    expect(page.get_by_role("figure", name="sales, region: South: forecast")).to_be_visible()
+    assert p.runs()[-1]["curves"]["levels"][2]["level"] == "region"
+    page.get_by_role("link", name="Forecast", exact=True).click()
+    page.get_by_role("button", name="Forecast", exact=True).click()
+    page.get_by_label("Series", exact=True).select_option("All together")
+    expect(page.get_by_role("figure", name="Forecast of sales, All together")).to_be_visible()
+    assert not problems, problems
+
+
 def test_networks_forecast_from_the_model_page(page, workbench, tmp_path, torch):
     """The ready-made network, then a drawn one: chosen, checked against the columns of the forecast, and trained."""
     problems = []

@@ -590,6 +590,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     group.add_argument("--before-events", type=int, default=0, help="count this many days before each")
     group.add_argument("--after-events", type=int, default=0, help="count this many days after each")
+    group.add_argument(
+        "--levels", type=_names, metavar="a,b", help="also show totals by these columns, such as region,shop"
+    )
 
     p = command("prepare", "Show what preparation settings would do to each column, without training")
     p.add_argument("model", choices=[m for m in MODELS if m != "baseline"])
@@ -1354,7 +1357,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             "gaps",
             "season",
         )
-        names += ("step", "delay", "level", "before_events", "after_events", "move_fills")
+        names += ("step", "delay", "level", "before_events", "after_events", "levels", "move_fills")
         options = {k: getattr(args, k) for k in names}
         if args.events:
             options["events"] = Path(args.events).read_text(encoding="utf-8-sig")

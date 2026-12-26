@@ -32,6 +32,8 @@ MAX_CELLS = 50_000_000
 MAX_TRAINING_ROWS = 300_000
 FARTHEST = 10  # an answer further from the recent level than this many units is not learned
 MAX_SEASON = 10_080  # periods, a week of minutes
+MOST_PARTS = 50_000  # series that can be added up to totals
+ALL = "all"  # the name of the total of every series
 MOST_LABELS = 20  # labels of a known column that count on their own; the others count as one
 CHANGES = 6  # a learned model needs starts by which the series has changed this often
 
@@ -417,7 +419,30 @@ def build_panel(df: pl.DataFrame, settings: dict, target: str) -> dict:
     panel = {"names": names, "first": first, "y": y, "blank": unknown}
     if settings.get("known"):
         panel["known"] = _known_values(others, panel, settings)
+    if settings.get("levels"):
+        panel["levels"] = _level_values(df, names, settings)
     return fill_gaps(panel, settings)
+
+
+def _level_values(df: pl.DataFrame, names: list[str], settings: dict) -> dict[str, list[str]]:
+    """For each column to add up by, where each series belongs. Every series counts once, so it has one place."""
+    group, out = settings["group"], {}
+    for column in settings["levels"]:
+        rows = df.select(
+            pl.col(group).cast(pl.String).alias(SERIES), pl.col(column).cast(pl.String).alias("v")
+        )
+        found = rows.drop_nulls().unique().sort(SERIES, "v").group_by(SERIES, maintain_order=True).agg("v")
+        twice = found.filter(pl.col("v").list.len() > 1)
+        if twice.height:
+            raise PipelineError(
+                f"'{twice[SERIES][0]}' lies in more than one {column}: {', '.join(twice['v'][0][:3])}. It would count "
+                f"twice, so there are no totals by '{column}'. Give each place a series of its own, such as "
+                f"{column} and {group} joined in one column.",
+                "two_places",
+            )
+        place = dict(found.with_columns(pl.col("v").list.first()).iter_rows())
+        out[column] = [place.get(name, "") for name in names]
+    return out
 
 
 def _known_values(rows: pl.DataFrame, panel: dict, settings: dict) -> dict[str, dict]:
@@ -478,6 +503,8 @@ def some(panel: dict, series: np.ndarray) -> dict:
     out = {**panel, "names": [panel["names"][i] for i in series], "y": panel["y"][series]}
     if "known" in panel:
         out["known"] = {c: {**e, "x": e["x"][series]} for c, e in panel["known"].items()}
+    if "levels" in panel:
+        out["levels"] = {c: [values[i] for i in series] for c, values in panel["levels"].items()}
     return out
 
 
@@ -1949,6 +1976,98 @@ def with_range(fitted: dict, panel: dict, values: np.ndarray) -> tuple[np.ndarra
     return low, high
 
 
+# ---------------------------------------------------------------- totals of series that add up
+
+
+def totals_of(panel: dict) -> list[tuple[str, str, np.ndarray]]:
+    """Every total: the column it is by, its value, and the places of its series. The first is that of all series."""
+    if "levels" not in panel:
+        return []
+    out = [(ALL, ALL, np.arange(len(panel["names"])))]
+    for column, values in panel["levels"].items():
+        places: dict[str, list[int]] = {}
+        for i, value in enumerate(values):
+            places.setdefault(value, []).append(i)
+        out += [(column, _words(value), np.array(places[value])) for value in sorted(places)]
+    return out
+
+
+def total_name(level: str, value: str) -> str:
+    return "All together" if level == ALL else f"{level}: {value}"
+
+
+def add_up(values: np.ndarray, groups: list) -> np.ndarray:
+    """One line per total. Parts without a value do not count, and where no part has one, neither has the total."""
+    out = np.full((len(groups), values.shape[1]), np.nan)
+    for i, (_, _, lines) in enumerate(groups):
+        part = values[lines]
+        known = ~np.isnan(part)
+        out[i] = np.where(known.any(axis=0), np.where(known, part, 0.0).sum(axis=0), np.nan)
+    return out
+
+
+def total_history(panel: dict, settings: dict, groups: list) -> np.ndarray:
+    """The past of the totals. A gap within a part counts with the last known value, or a missing report would look
+    like a fall. A part that ended long ago no longer counts."""
+    y = panel["y"]
+    known, at = ~np.isnan(y), np.arange(y.shape[1])
+    if not y.shape[1]:
+        return np.full((len(groups), 0), np.nan)
+    latest = np.maximum.accumulate(np.where(known, at, -1), axis=1)
+    filled = np.where(latest >= 0, np.take_along_axis(y, np.maximum(latest, 0), axis=1), np.nan)
+    end = latest[:, -1:]
+    if y.shape[1] - 1 - end.max(initial=-1) < y.shape[1]:
+        gone = y.shape[1] - 1 - end >= max(int(settings["horizon"]), settings["season"])
+        filled = np.where(gone & (at > end), np.nan, filled)
+    return add_up(filled, groups)
+
+
+def total_tests(panel: dict, settings: dict, tested: dict) -> dict:
+    """The backtest of the totals, from that of the parts: arrays of (window, total, step).
+
+    The errors come from the parts of which both the forecast and the real value are known, and at least half of them
+    must be. In `actual` the other parts count as forecast, so that it can stand beside the whole forecast."""
+    groups, out = totals_of(panel), {k: [] for k in ("actual", "predicted", "errors", "unit")}
+    for actual, predicted, origin in zip(
+        tested["actual"], tested["predicted"], tested["origins"], strict=True
+    ):
+        made = add_up(predicted, groups)
+        gap = add_up(predicted - actual, groups)
+        both = add_up((np.isfinite(predicted) & np.isfinite(actual)).astype(float), groups)
+        parts = add_up(np.isfinite(predicted).astype(float), groups)
+        gap = np.where(both >= 0.5 * parts, gap, np.nan)
+        unit = usual_change(total_history(cut(panel, origin), settings, groups), settings["season"])
+        unit = np.repeat(unit[:, None], made.shape[1], 1)
+        for name, values in zip(out, (made - gap, made, gap / unit, unit), strict=True):
+            out[name].append(values)
+    return {name: np.stack(values) for name, values in out.items()}
+
+
+def total_widths(panel: dict, settings: dict, tested: dict) -> dict[str, list[float] | None]:
+    """The width of the range for each level, from the errors of its own totals. The ends of the ranges of the parts
+    cannot be added up: some parts are too high while others are too low."""
+    errors, groups = total_tests(panel, settings, tested)["errors"], totals_of(panel)
+    horizon, out = errors.shape[-1], {}
+    for level in dict.fromkeys(g[0] for g in groups):
+        mine = [i for i, g in enumerate(groups) if g[0] == level]
+        out[level] = range_widths(errors[:, mine].reshape(-1, horizon), settings.get("level", LEVEL))
+    return out
+
+
+def total_forecast(fitted: dict, panel: dict, values: np.ndarray) -> dict:
+    """The totals of a forecast, with their ranges. `values` holds that of the parts."""
+    settings, groups = fitted["spec"]["split"], totals_of(panel)
+    history, made = total_history(panel, settings, groups), add_up(values, groups)
+    half = np.full(made.shape, np.nan)
+    for i, (level, _, _) in enumerate(groups):
+        if (widths := fitted["totals"].get(level)) is not None:
+            half[i] = widths
+    half *= usual_change(history, settings["season"])[:, None]
+    low, high, never = made - half, made + half, _never_negative(history)
+    low[never] = np.maximum(low[never], 0.0)
+    return {"groups": groups, "history": history, "predicted": made, "low": low, "high": high}
+
+
 def forecast_metrics(
     actual: np.ndarray, predicted: np.ndarray, unit: np.ndarray, own: dict | None = None
 ) -> dict[str, float]:
@@ -2026,6 +2145,8 @@ def fit_final(panel: dict, spec: dict, tested: dict, on_series=None) -> dict:
     fitted = fit_forecaster(known, spec, on_series)
     errors = tested["errors"]
     fitted["range"] = range_widths(errors.reshape(-1, errors.shape[-1]), settings.get("level", LEVEL))
+    if settings.get("levels"):
+        fitted["totals"] = total_widths(panel, settings, tested)
     return fitted
 
 
@@ -2171,7 +2292,7 @@ def _used_notes(forms: list[dict], several: bool) -> list[str]:
 def forecast_rows(
     fitted: dict, df: pl.DataFrame, plan: dict | None = None, whole: bool = True
 ) -> tuple[pl.DataFrame, dict, list[str]]:
-    """The forecast for prepared rows: one row per series and period. Also the panel, and notes.
+    """The forecast for prepared rows: one row per series and period, then the totals. Also the panel, and notes.
 
     Columns known ahead need rows for the periods to forecast, with a blank target. `plan` gives them another value,
     the same for all periods and series. Without `whole` a plan with holes is no reason to refuse."""
@@ -2208,7 +2329,22 @@ def forecast_rows(
     columns.append(pl.Series(target, values.ravel()))
     if fitted.get("range") is not None:
         columns += [pl.Series(f"{target}_low", low.ravel()), pl.Series(f"{target}_high", high.ravel())]
-    return pl.DataFrame(columns), panel, notes
+    out = pl.DataFrame(columns)
+    if count and settings.get("levels"):
+        found = total_forecast(fitted, panel, values)
+        kinds = [group] * count + [level for level, _, _ in found["groups"]]
+        more = {
+            settings["time"]: period_dates(np.tile(ahead, len(found["groups"])), settings),
+            group: np.repeat(np.array([value for _, value, _ in found["groups"]], dtype=object), horizon),
+            target: found["predicted"].ravel(),
+            f"{target}_low": found["low"].ravel(),
+            f"{target}_high": found["high"].ravel(),
+        }
+        out = pl.concat([out, pl.DataFrame({c: more[c] for c in out.columns}, schema=out.schema)])
+        out.insert_column(
+            1, pl.Series(f"{target}_level", np.repeat(np.array(kinds, dtype=object), horizon), pl.String)
+        )
+    return out, panel, notes
 
 
 def blank_values(panel: dict, settings: dict) -> list[str]:

@@ -90,6 +90,7 @@ def make_split(
     events: str | dict | list | None = None,
     before_events: int = 0,
     after_events: int = 0,
+    levels: str | list[str] | None = None,
     move_fills: bool = False,
 ) -> dict:
     """Set test rows aside and assign the others to folds. The two parts are written to separate files.
@@ -99,7 +100,8 @@ def make_split(
     after the one before. `every` is the length of a period and is found from the dates. `combine` (sum, mean or last)
     joins several rows of one period. `season` counts its periods, or those of two seasons: [24, 168]. `delay` is how many periods late the data arrives, and `level` the share of values
     that the range around a forecast should hold. `events` are holidays and other special days, each with a date and a
-    name, and `before_events` and `after_events` count days around them.
+    name, and `before_events` and `after_events` count days around them. `levels` are columns
+    such as a region and a shop: totals are shown by each, and of all series.
     `ended_by` is for the time until something happens: the values of the event column after which it cannot happen any
     more. They are remembered for the table.
     A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
@@ -127,6 +129,7 @@ def make_split(
     ahead = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps, "season": season}
     ahead |= {"step": step, "delay": delay or None, "level": level, "events": events or None}
     ahead |= {"before_events": before_events or None, "after_events": after_events or None}
+    ahead |= {"levels": levels or None}
     if task == "forecasting":
         if strategy not in (None, "horizon"):
             raise PipelineError(
@@ -205,7 +208,12 @@ def make_split(
         *(by_role[r] for r in ("group", "time") if r in by_role),
     }
     known = {c: r for c, r in roles.items() if r in KNOWN_WHEN} if task == "forecasting" else {}
-    df = pl.read_parquet(view, columns=[ROW, *deciding, *known], glob=False)
+    if task == "forecasting":
+        ahead["levels"] = forecasting.check_levels(
+            levels, list(pl.read_parquet_schema(view)), by_role, combine
+        )
+        deciding |= set(ahead["levels"])
+    df = pl.read_parquet(view, columns=[ROW, *deciding, *(c for c in known if c not in deciding)], glob=False)
     before = df.height
     names = outcomes.names_of(store, table)
     if names:
@@ -2975,6 +2983,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         rows, result = split["rows"]["test"], found["scores"]
         entry["in_range"] = found["in_range"]
         entry |= {"totals": found["totals"]} if found["totals"] else {}
+        entry |= {"levels": found["levels"]} if "levels" in found else {}
         predicted = None
     else:
         test = pl.read_parquet(tables.split_file(store, run["split"], "test"), glob=False)

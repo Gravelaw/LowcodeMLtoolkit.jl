@@ -188,7 +188,7 @@ _RUN_PARTS = [
     "suspects",
 ]
 _RUN_CUT = ("result.map", "result.scores", "explanation.rows")
-_CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level")
+_CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level", "levels")
 
 
 def _best_mean(run: dict) -> float:
@@ -2147,6 +2147,12 @@ def _models(app: Server) -> None:
         ] = None,
         before_events: Annotated[int | None, Field(description="Forecasting: days before each event")] = None,
         after_events: Annotated[int | None, Field(description="Forecasting: days after each event")] = None,
+        levels: Annotated[
+            list[str] | None,
+            Field(
+                description="Forecasting: also show totals by these columns, such as region and shop, and of all series"
+            ),
+        ] = None,
         move_fills: Annotated[
             bool | None,
             Field(
@@ -2162,7 +2168,7 @@ def _models(app: Server) -> None:
         options |= {"move_fills": move_fills, "ended_by": ended_by}
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
         time_options |= {"step": step, "delay": delay, "level": level, "events": events}
-        time_options |= {"before_events": before_events, "after_events": after_events}
+        time_options |= {"before_events": before_events, "after_events": after_events, "levels": levels}
         return await app.job(
             ctx, project, "split", table=table, seed=seed, season=season, **options, **time_options
         )

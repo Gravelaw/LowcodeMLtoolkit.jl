@@ -12,6 +12,7 @@ import re
 import shutil
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -74,6 +75,8 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     settings["season"] = season
     if known := options.get("known"):
         settings["known"] = known
+    if levels := options.get("levels"):
+        settings["levels"] = levels
     panel = pf.build_panel(df, settings, target)
     for column, where in pf.changing(panel):
         raise PipelineError(
@@ -127,6 +130,10 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
             )
         settings["second_season"] = longer
     settings |= {"horizon": horizon, "folds": folds, "step": step, "delay": delay}
+    if levels and len(y) > pf.MOST_PARTS:
+        raise PipelineError(
+            f"{len(y):,} series are too many to add up. Totals work for {pf.MOST_PARTS:,} at most."
+        )
     settings |= {"test_size": horizon / periods if locked else 0, "last": pf.last_period(panel)}
     settings["level"] = _range_level(options.get("level"), len(y) * _separate(settings))
 
@@ -134,6 +141,8 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
         settings["rare"] = [few, len(y)]
     notes = pf.partial_period(df, settings) + pf.blank_values(panel, settings)
     notes += _known_warnings(df, panel, settings)
+    if levels:
+        notes += _adding_up(panel)
     if season > 1 and history < 2 * season:
         notes.append(
             f"The first window has {history} periods before it, less than two seasons of {season}. Models cannot "
@@ -158,6 +167,65 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
     if ended:
         notes.append(f"{ended:,} of {len(first):,} series have no recent values and get no forecast.")
     return settings, notes
+
+
+def check_levels(
+    levels: str | list[str] | None, columns: list[str], roles: dict, combine: str | None
+) -> list[str]:
+    """The columns to show totals by, in order."""
+    levels = [levels] if isinstance(levels, str) else list(levels or [])
+    if not levels:
+        return []
+    if "group" not in roles:
+        raise PipelineError(
+            "Totals add up several series, and this table has one. Give the column that names the series the use "
+            "'group'.",
+            "no_group",
+        )
+    for column in levels:
+        if column not in columns:
+            raise PipelineError(f"There is no column '{column}' to show totals by.", "not_found")
+        if used := next((r for r in ("target", "time", "group") if roles.get(r) == column), None):
+            why = {
+                "target": "it is what you forecast",
+                "time": "it is the date",
+                "group": "it names the series, which are the parts",
+            }[used]
+            raise PipelineError(
+                f"There are no totals by '{column}': {why}. Choose a column above it, such as a region."
+            )
+    if len(set(levels)) < len(levels):
+        raise PipelineError("A column is named twice in the totals.")
+    if combine == "mean":
+        raise PipelineError(
+            "Averages do not add up: the average of a region is not the sum of the averages of its shops. Join the rows "
+            "of a period by adding them up, or leave the totals out.",
+            "averages",
+        )
+    return levels
+
+
+def _adding_up(panel: dict) -> list[str]:
+    """What to know before series are added up."""
+    y, notes = panel["y"], []
+    known = y[~np.isnan(y)]
+    if len(known) and known.min() >= 0 and known.max() <= 1 and (known % 1 != 0).any():
+        notes.append(
+            "All values lie between 0 and 1, so they may be shares or rates. Those do not add up: the totals only make "
+            "sense for amounts."
+        )
+    first, last = np.argmax(~np.isnan(y), axis=1), y.shape[1] - 1 - np.argmax(~np.isnan(y[:, ::-1]), axis=1)
+    at = np.arange(y.shape[1])
+    if gaps := int((np.isnan(y) & (at > first[:, None]) & (at < last[:, None])).sum()):
+        notes.append(
+            f"In {gaps:,} periods a series has no value. In the totals it counts with its last known one."
+        )
+    for column, values in panel["levels"].items():
+        if blank := sum(not v for v in values):
+            notes.append(f"{blank:,} series have no '{column}'. They are added up as 'blank'.")
+        if len(set(values)) == len(values) > 1:
+            notes.append(f"Each '{column}' has one series only, so the totals by it say nothing new.")
+    return notes
 
 
 def read_seasons(given: int | str | list | None, every: str) -> tuple[int, int]:
@@ -576,7 +644,7 @@ def _columns(split: dict) -> list[str]:
     """What a forecast reads from its table."""
     settings = split["settings"]
     named = [settings["time"], split["target"], *filter(None, [settings["group"]])]
-    return [*named, *settings.get("known", {})]
+    return list(dict.fromkeys([*named, *settings.get("known", {}), *settings.get("levels", [])]))
 
 
 def _panel(store: Store, split: dict) -> dict:
@@ -623,7 +691,7 @@ def train(
     mine, notes = scores.for_training(store, metric, "forecasting", None)
     scores.check_metric(metric, "forecasting", None, mine)
     settings, target = split["settings"], split["target"]
-    needed = {target, settings["time"], *filter(None, [settings["group"]]), *settings.get("known", {})}
+    needed = set(_columns(split))
     inputs, steps = history_plan(split["steps"], needed, split["types"])
     spec = {
         "task": "forecasting",
@@ -838,6 +906,11 @@ def train(
             f"The level became {growth:.1f} times as high over this history. If it grows by a percentage, swings "
             "grow too and the range is too narrow: compare with a run on the logarithm (log_target)."
         )
+    if fitted.get("totals"):
+        added = pf.total_tests(panel, settings, tested) | {"origins": tested["origins"]}
+        sums = _total_table(panel, settings, added)
+        if few := [pf.total_name(k, "") for k, w in fitted["totals"].items() if w is None]:
+            notes.append(f"There are too few errors to give a range around the totals ({', '.join(few)}).")
     totals = _totals(tested["actual"], tested["predicted"], settings)
     if off_in_total(totals):
         notes.append(
@@ -863,6 +936,8 @@ def train(
         write_json(work / "model.json", fitted)
         oof = _window_table(panel, spec, tested)
         oof.write_parquet(work / "oof.parquet")
+        if fitted.get("totals"):
+            sums.write_parquet(work / "totals.parquet")
         write_json(
             work / "run.json",
             {
@@ -889,7 +964,8 @@ def train(
                 "tuning": against(search, best["number"], tests, spec, "horizon") if plan else None,
                 "suggested_threshold": None,
                 "explanation": explanation,
-                "curves": _curves(oof, tested, base, panel, settings),
+                "curves": _curves(oof, tested, base, panel, settings)
+                | (_total_curves(panel, added, sums, oof) if fitted.get("totals") else {}),
                 "rows": split["rows"]["dev"],
                 "test_exposed": bool(split["evaluations"]),
                 **({"learning": fitted["model"]["learning"]} if "learning" in fitted["model"] else {}),
@@ -1119,7 +1195,55 @@ def _same(one: dict, other: dict) -> bool:
 def _window_table(panel: dict, spec: dict, tested: dict) -> pl.DataFrame:
     """Every validation forecast beside the real value. The range of a window comes from the other windows,
     so checking how often it holds is a fair test."""
-    settings, errors = spec["split"], tested["errors"]
+    return _beside(panel["names"], spec["split"], tested, ~(panel["y"] < 0).any(axis=1))
+
+
+def _total_table(panel: dict, settings: dict, added: dict) -> pl.DataFrame:
+    """The same for the totals. Each level learns its range from its own errors."""
+    groups, out = pf.totals_of(panel), []
+    floor = ~(pf.total_history(panel, settings, groups) < 0).any(axis=1)
+    for level in dict.fromkeys(g[0] for g in groups):
+        mine = [i for i, g in enumerate(groups) if g[0] == level]
+        part = {k: v if k == "origins" else v[:, mine] for k, v in added.items()}
+        names = [pf.total_name(level, groups[i][1]) for i in mine]
+        out.append(_beside(names, settings, part, floor[mine]).with_columns(pl.lit(level).alias("level")))
+    return pl.concat(out)
+
+
+def _total_curves(panel: dict, added: dict, sums: pl.DataFrame, oof: pl.DataFrame) -> dict:
+    """How good the totals are, by level with the series themselves first, and one by one."""
+
+    def judged(rows: pl.DataFrame) -> pl.DataFrame:
+        actual, ranged = pl.col("actual"), pl.col("low").is_not_null()
+        return rows.filter(actual.is_not_null()).with_columns(
+            gap=(pl.col("predicted") - actual).abs(),
+            held=pl.when(ranged).then(actual.is_between("low", "high")),
+        )
+
+    look = [
+        pl.col("gap").mean().alias("mae"),
+        (pl.col("gap").sum() / pl.when(pl.col("actual").abs().sum() > 0).then(pl.col("actual").abs().sum())).alias("wape"),
+        pl.col("held").mean().alias("held"),
+        pl.len().alias("rows"),
+    ]  # fmt: skip
+    sums, parts = judged(sums), judged(oof).select(look).row(0, named=True)
+    counts = Counter(level for level, _, _ in pf.totals_of(panel))
+    by_level = {r["level"]: r for r in sums.group_by("level").agg(look).to_dicts()}
+    levels = [{"level": None, "count": len(panel["names"]), **parts}]
+    levels += [by_level[level] | {"count": n} for level, n in counts.items() if level in by_level]
+    each = sums.group_by("level", pf.SERIES, maintain_order=True).agg(
+        *look, pl.col("actual").sum().alias("size")
+    )
+    each = each.sort("size", descending=True, maintain_order=True).head(200).drop("size")
+    return {
+        "levels": levels,
+        "totals": each.rename({pf.SERIES: "series"}).to_dicts(),
+        "totals_total": sum(counts.values()),
+    }
+
+
+def _beside(names: list[str], settings: dict, tested: dict, floor: np.ndarray) -> pl.DataFrame:
+    errors = tested["errors"]
     windows, series, horizon = errors.shape
     half, blocks = np.full(errors.shape, np.nan), np.array(pf.window_blocks(settings))
     for f in range(windows):  # windows of one block hold the same values, so they cannot judge each other
@@ -1127,14 +1251,13 @@ def _window_table(panel: dict, spec: dict, tested: dict) -> pl.DataFrame:
         if (widths := pf.range_widths(others, settings.get("level", pf.LEVEL))) is not None:
             half[f] = np.array(widths) * tested["unit"][f]
     low, high = tested["predicted"] - half, tested["predicted"] + half
-    floor = ~(panel["y"] < 0).any(axis=1)
     low[:, floor] = np.maximum(low[:, floor], 0.0)
     steps = np.arange(1, horizon + 1)
     numbers = np.array(tested["origins"])[:, None] + pf.delay_of(settings) + steps
     out = pl.DataFrame(
         {
             FOLD: np.repeat(np.arange(1, windows + 1), series * horizon),
-            pf.SERIES: np.tile(np.repeat(np.array(panel["names"], dtype=object), horizon), windows).tolist(),
+            pf.SERIES: np.tile(np.repeat(np.array(names, dtype=object), horizon), windows).tolist(),
             pf.TIME: pf.period_dates(np.repeat(numbers, series, axis=0).ravel(), settings),
             pf.STEP: np.tile(steps, windows * series),
             "actual": tested["actual"].ravel(),
@@ -1310,7 +1433,7 @@ def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = No
     predicted, _ = pf.forecast(fitted, history)
     low, high = pf.with_range(fitted, history, predicted)
     known = np.isfinite(actual) & np.isfinite(low)
-    return {
+    return _tested_totals(fitted, history, actual, predicted) | {
         "names": history["names"],
         "actual": actual,
         "predicted": predicted,
@@ -1323,6 +1446,31 @@ def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = No
         "totals": _totals(actual, predicted, settings),
         "new_series": len(whole["names"]) - len(history["names"]),
     }
+
+
+def _tested_totals(fitted: dict, history: dict, actual: np.ndarray, predicted: np.ndarray) -> dict:
+    """The totals of the locked periods, with the error and the share in the range by level."""
+    if not fitted.get("totals"):
+        return {}
+    settings, made = fitted["spec"]["split"], pf.total_forecast(fitted, history, predicted)
+    here = {"actual": actual[None], "predicted": predicted[None], "origins": [pf.last_period(history)]}
+    groups, real = made["groups"], pf.total_tests(history, settings, here)["actual"][0]
+    levels = []
+    for level in dict.fromkeys(g[0] for g in groups):
+        mine = [i for i, g in enumerate(groups) if g[0] == level]
+        a, p, low, high = (v[mine] for v in (real, made["predicted"], made["low"], made["high"]))
+        known, ranged = np.isfinite(a), np.isfinite(a) & np.isfinite(low)
+        size = float(np.abs(a[known]).sum())
+        levels.append(
+            {
+                "level": level,
+                "count": len(mine),
+                "wape": float(np.abs(a - p)[known].sum() / size) if size else None,
+                "held": float(((a >= low) & (a <= high))[ranged].mean()) if ranged.any() else None,
+            }
+        )
+    names = [pf.total_name(level, value) for level, value, _ in groups]
+    return {"levels": levels, "added": {**made, "names": names, "actual": real}}
 
 
 def test_simple(store: Store, split: dict, spec: dict, own: dict | None = None) -> dict[str, float]:
@@ -1352,6 +1500,19 @@ def _pick(names: list[str], y: np.ndarray, wanted: str | None) -> tuple[int, lis
     return names.index(wanted if wanted is not None else order[0]), order[:500]
 
 
+def _chosen(panel: dict, settings: dict, wanted: str | None) -> tuple[str, np.ndarray, list[str], int | None]:
+    """The name and the past of the wanted series or total, all names to choose from with the totals first, and the
+    place among the totals if it is one."""
+    groups = pf.totals_of(panel)
+    names = [pf.total_name(level, value) for level, value, _ in groups]
+    if wanted in names and wanted not in panel["names"]:
+        at = names.index(wanted)
+        past = pf.total_history(panel, settings, groups[at : at + 1])[0]
+        return wanted, past, [*names[:500], *_pick(panel["names"], panel["y"], None)[1]], at
+    place, parts = _pick(panel["names"], panel["y"], wanted)
+    return panel["names"][place], panel["y"][place], [*names[:500], *parts], None
+
+
 def backtest_view(store: Store, run_id: str | int, series: str | None = None) -> dict:
     """One series with the forecast of every window beside what really happened. After the final evaluation
     the test window is included."""
@@ -1360,15 +1521,15 @@ def backtest_view(store: Store, run_id: str | int, series: str | None = None) ->
     run = _forecasting_run(store, run_id)
     split = get_split(store, run["split"])
     settings, panel = split["settings"], _panel(store, split)
-    place, names = _pick(panel["names"], panel["y"], series)
-    name, y = panel["names"][place], panel["y"][place]
+    name, y, names, total = _chosen(panel, settings, series)
     horizon, k = settings["horizon"], settings["folds"]
     span = horizon + pf.delay_of(settings) + settings.get("step", horizon) * (k - 1)
     shown = min(len(y), max(span + max(3 * settings["season"], 2 * horizon, 24), 60), MAX_POINTS)
     numbers = panel["first"] + np.arange(len(y))
     history = _rows(pf.period_dates(numbers[-shown:], settings), value=y[-shown:])
-    oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
-    mine = oof.filter(pl.col(pf.SERIES) == name)
+    file = "oof.parquet" if total is None else "totals.parquet"
+    oof = pl.read_parquet(store.path / "runs" / run["id"] / file, glob=False)
+    mine = oof.filter(pl.col(pf.SERIES) == name).drop("level", strict=False)
     windows = [
         {"window": int(f), "points": tables.json_rows(part.drop(FOLD, pf.SERIES))}
         for (f,), part in mine.partition_by(FOLD, as_dict=True, maintain_order=True).items()
@@ -1377,6 +1538,7 @@ def backtest_view(store: Store, run_id: str | int, series: str | None = None) ->
     if any(e["run"] == run["id"] and "scores" in e for e in split["evaluations"]):
         fitted = read_json(store.path / "runs" / get_run(store, run["id"])["id"] / "model.json")
         found = test_forecast(store, split, fitted)
+        found = found if total is None else found["added"]
         at = found["names"].index(name)
         when = pf.period_dates(pf.last_period(panel) + np.arange(1, horizon + 1), settings)
         test = _rows(when, **{c: found[c][at] for c in ("actual", "predicted", "low", "high")})
@@ -1388,6 +1550,7 @@ def backtest_view(store: Store, run_id: str | int, series: str | None = None) ->
         "target": split["target"],
         "every": settings["every"],
         "history": history,
+        "totals": len(pf.totals_of(panel)),
         "windows": windows,
         "test": test,
         "level": settings.get("level", pf.LEVEL),
@@ -1443,8 +1606,8 @@ def forecast_view(
         )
     if not panel["names"]:
         raise PipelineError("No series has recent values, so there is nothing to forecast.", "empty")
-    place, names = _pick(panel["names"], panel["y"], series)
-    name, y = panel["names"][place], panel["y"][place]
+    name, y, names, total = _chosen(panel, settings, series)
+    place = panel["names"].index(name) if total is None else len(panel["names"]) + total
     last = pf.last_period(panel)
     # Looking at a chart must not be a secret look at the locked periods.
     active = store.manifest().get("active_split")
@@ -1487,7 +1650,8 @@ def forecast_view(
         "not_shown": _rows(pf.period_dates(hidden, settings)),
         "forecast": tables.json_rows(part),
         "level": settings.get("level", pf.LEVEL),
-        "ahead": _coming(panel, scorer.spec, place),
+        "ahead": _coming(panel, scorer.spec, place) if total is None else {},
+        "totals": len(pf.totals_of(panel)),
         "plan_sha256": pf.plan_checksum(panel, scorer.spec),
         **({"plan": plan, "other": other[target][at].to_list()} if plan else {}),
         "notes": notes,

@@ -2,6 +2,7 @@
 import { aged, button, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
 import { countFits, exportRun, howItLearned, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
+import { columnPicker } from "./columns.js";
 import { TRAINING_CHOICE, networkPart, networkSection } from "./pages-network.js";
 import { fillsNote } from "./pages-target.js";
 import { testRowsNext } from "./strip.js";
@@ -31,12 +32,15 @@ export function forecastSplitForm(app, name, info, done) {
   const step = input("", { type: "number", min: 1 }), delay = input(old.delay ?? 0, { type: "number", min: 0 }), level = select([0.5, 0.6, 0.7, 0.8, 0.9, 0.95].map((l) => [l, `${pct(l, 0)} of the values`]), old.level ?? 0.8);
   const kept = old.events ?? { days: [], before: 0, after: 0 }, events = h("textarea", { rows: 4, placeholder: "2024-12-25 Christmas", value: kept.days.map((d) => d.join(" ")).join("\n") });
   const around = ["before", "after"].map((side) => input(kept[side], { type: "number", min: 0, max: 30 }));
+  // Only columns above the series can be added up by: not the target, the date or the series itself.
+  const above = [...Object.keys(info.types), ...info.derived].filter((c) => ![by.target, by.time, by.group].includes(c)), totals = by.group && above.length > 0 && columnPicker("Also show totals by", above, (old.levels ?? []).filter((c) => above.includes(c)), { hint: "Such as the region of each shop. The parts are forecast and added up, and each total gets a range of its own. The total of all series comes along." });
   return form("Set aside", async (say) => {
-    const made = await app.run("split", { table: name, horizon: wholeOrNull(horizon), every: every.value || null, combine: combine.value || null, gaps: gaps.value, folds: wholeOrNull(folds), season: season.value.trim() || null, step: wholeOrNull(step), delay: Number(delay.value || 0), level: Number(level.value) === 0.8 ? null : Number(level.value), events: events.value.trim() || null, before_events: Number(around[0].value || 0), after_events: Number(around[1].value || 0), test_size: test.checked ? 0.2 : 0, move_fills: info.fills_ahead.length > 0 }, "Set the last periods aside", { say });
+    const made = await app.run("split", { table: name, horizon: wholeOrNull(horizon), every: every.value || null, combine: combine.value || null, gaps: gaps.value, folds: wholeOrNull(folds), season: season.value.trim() || null, step: wholeOrNull(step), delay: Number(delay.value || 0), level: Number(level.value) === 0.8 ? null : Number(level.value), events: events.value.trim() || null, before_events: Number(around[0].value || 0), after_events: Number(around[1].value || 0), levels: totals ? totals.chosen : [], test_size: test.checked ? 0.2 : 0, move_fills: info.fills_ahead.length > 0 }, "Set the last periods aside", { say });
     if (made) done();
   }, fillsNote(name, info, true), field("Periods to forecast", horizon, "How far ahead you need to know. Empty: a usual length for these dates."), field("One period is", every), field("Several rows in one period", combine, by.group ? `Per "${by.group}".` : "To forecast several series, give the column that names them the use Group."), field("Periods without rows are", gaps),
   h("small", null, knownWords(Object.fromEntries(Object.entries(info.roles).filter(([, r]) => KNOWN[r])), kept.days.length) || "No other column is used. ", h("a", { href: app.address("data", { table: name, choose: "inputs" }) }, "Say which columns you know in advance")),
   fold("Holidays and events", field("One per line, with the date first", events, "Past ones, so that the model learns what they do, and those to come. Give a day the same name every year."), h("div", { class: "two" }, field("Days before each", around[0]), field("Days after each", around[1]))),
+  totals && fold("Totals that add up", totals),
   fold("More", field("How late does your data arrive?", delay, "Periods between the last known value and the first one you need. 0: at once."), field("Starts to try from", folds, "From each one, a forecast as long as yours is compared with what happened. Empty: as many as fit, up to 10."), field("Periods between two starts", step, "Empty: a little more than the forecast is long, so that not every start is at the same hour or month."), field("Periods in a season", season, "Empty: 12 for months, 7 for days, 24 and 168 for hours. 1 for none. Two seasons: 24, 168."), field("The range holds", level, "A high share needs many starts or series."), tick("Lock the last periods as a test", test)),
   h("small", null, "The test is the last periods. Every forecast knows only what came before its start."));
 }
@@ -214,9 +218,9 @@ function axis(...parts) {
 /** A list has room for the largest series. Any other one can be typed. */
 const seriesList = (r, change, first = []) => {
   const names = r.series && !r.names.includes(r.series) ? [r.series, ...r.names] : r.names, look = { width: "auto", "max-width": "100%" };
-  const said = h("small", { class: "bad", role: "alert" });
+  const said = h("small", { class: "bad", role: "alert" }), parts = r.names.length - Math.min(r.totals ?? 0, 500);
   return [select([...first, ...names], r.series ?? "", (one) => change(one), { "aria-label": "Series", style: look }),
-    r.series_total > r.names.length && [input("", { "aria-label": "Another series", placeholder: "Type another one", style: look, oninput: () => said.replaceChildren(), onchange: async (e) => {
+    r.series_total > parts && [input("", { "aria-label": "Another series", placeholder: "Type another one", style: look, oninput: () => said.replaceChildren(), onchange: async (e) => {
       const box = e.target, one = box.value.trim();
       e.stopPropagation();
       if (!one) return;
@@ -226,7 +230,7 @@ const seriesList = (r, change, first = []) => {
         said.replaceChildren(error.message);
         wrong(box, said);
       }
-    } }), said, h("small", null, `The list has the ${num(r.names.length)} largest of ${num(r.series_total)}.`)]].filter(Boolean);
+    } }), said, h("small", null, `The list has the ${num(parts)} largest of ${num(r.series_total)}.`)]].filter(Boolean);
 };
 const picker = (r, change) => r.names.length > 1 && h("div", { class: "row" }, h("span", null, "Series"), seriesList(r, change));
 
@@ -268,6 +272,12 @@ export function forecastDetail(app, run, metric) {
     const orders = (r) => (r.why ? `none: ${r.why}` : `(${r.orders.slice(0, 3).join(", ")})${r.season > 1 ? ` (${r.orders.slice(3).join(", ")}) every ${r.season}` : ""}${r.waves.length ? `, waves of ${r.waves.join(" and ")}` : ""}`);
     parts.push(["Orders of ARIMA", [table([{ key: "series", label: "Series" }, { key: "orders", label: "Orders", render: orders }, T("periods", "Periods learned from")], why.orders.slice(0, 50), { label: "Orders per series" }), h("p", null, h("small", null, "How many past values, differences and past errors are used, then the same for the season. On newer data the orders stay, and the weights are learned again."))]]);
   }
+  if (curves.levels) {
+    const title = "How good the totals are", of = (r) => (r.level == null ? `Each ${settings.group}` : r.level === "all" ? "All together" : `By ${r.level}`), tested = Object.fromEntries((mine?.levels ?? []).map((r) => [r.level, r]));
+    parts.push([title, [chart({ title, keep: keep(title, "Error of the series and of their totals, as a share of the size."), svg: bars(title, curves.levels.filter((r) => r.wape != null).map((r) => ({ label: of(r), value: 100 * r.wape })), { format: (v) => `${num(v, 3)}%` }),
+      data: { columns: [{ key: "level", label: "Level", render: of }, T("count", "How many"), T("wape", "Error", { render: (r) => pct(r.wape) }), T("held", "In the range", { render: (r) => pct(r.held, 0) }), ...(mine?.levels ? [T("test", "Error in the test", { render: (r) => pct(tested[r.level]?.wape) })] : [])], rows: curves.levels }, note: "Error as a share of the size. Totals are usually easier to forecast, because errors of the parts cancel out." }),
+      fold("Every total", table([{ key: "series", label: "Total" }, T("wape", "Error", { sort: true, render: (r) => pct(r.wape) }), T("mae", metricName("mae"), { sort: true }), T("held", "In the range", { sort: true, render: (r) => pct(r.held, 0) })], curves.totals, { label: "Every total" }), curves.totals_total > curves.totals.length && h("small", null, `The ${curves.totals.length} largest of ${num(curves.totals_total)}.`))]]);
+  }
   if (curves.series_total > 1) {
     const title = "Which series are hard", hard = curves.series.toSorted((a, b) => b.mase - a.mase);
     parts.push([title, chart({ title, tableFirst: hard.length > 25, keep: keep(title, "Average error per series, in units of its usual change."), svg: bars(title, hard.slice(0, 25).map((r) => ({ label: r.series, value: r.mase })), { format: (v) => num(v, 3) }), data: { columns: [{ key: "series", label: "Series", sort: true }, T("mase", metricName("mase"), { sort: true }), T("wape", metricName("wape"), { sort: true, render: (r) => pct(r.wape) }), T("mae", metricName("mae"), { sort: true }), T("rows", "Values")], rows: hard }, note: `Error divided by how much each series usually changes, so sizes can be compared. Below 1 means smaller than that.${curves.series_total > hard.length ? ` The ${hard.length} largest of ${num(curves.series_total)} series.` : ""}` })]);
@@ -295,7 +305,7 @@ export function forecastDetail(app, run, metric) {
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, T("coefficient", "Coefficient", { sort: true })], why.coefficients)),
     searchFound(app, run, keep),
     run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, table([T("trial", "#"), ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), T("mean", metricName(run.metric), { sort: true }), T("sd", "±")], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
-    fold("Settings, time and memory", facts([["Table", run.table], ["Date", settings.time], settings.group && ["Series", settings.group], ["Windows", `${settings.folds} of ${settings.horizon} ${unit}, ${settings.step ?? settings.horizon} apart, season of ${settings.season}${settings.second_season ? ` and ${settings.second_season}` : ""}`], (settings.known || settings.events) && ["Other columns", knownWords(settings.known ?? {}, settings.events?.days.length)], settings.delay > 0 && ["Data arrives late by", `${settings.delay} ${periodWords(settings.every, settings.delay)}`], ["Rows in one period", settings.combine ?? "one"], ["Periods without rows", settings.gaps], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, log: run.spec.log_target }, null, 1))));
+    fold("Settings, time and memory", facts([["Table", run.table], ["Date", settings.time], settings.group && ["Series", settings.group], settings.levels && ["Totals by", settings.levels.join(", ")], ["Windows", `${settings.folds} of ${settings.horizon} ${unit}, ${settings.step ?? settings.horizon} apart, season of ${settings.season}${settings.second_season ? ` and ${settings.second_season}` : ""}`], (settings.known || settings.events) && ["Other columns", knownWords(settings.known ?? {}, settings.events?.days.length)], settings.delay > 0 && ["Data arrives late by", `${settings.delay} ${periodWords(settings.every, settings.delay)}`], ["Rows in one period", settings.combine ?? "one"], ["Periods without rows", settings.gaps], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, log: run.spec.log_target }, null, 1))));
 }
 
 function backtestChart(run, r, draw, keep) {
