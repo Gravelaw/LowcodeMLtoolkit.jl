@@ -1573,7 +1573,9 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
         raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
     names = ("across", "up", "also", "colour", "panels", "summary", "kind", "where", "columns")
     chosen = {n: getattr(args, n) for n in ("order", "groups", "smoothing", "parts", "middle", "week")}
-    drawn = chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
+    drawn = chartmaker.with_unused(
+        chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
+    )
     if args.save:
         saved = chartmaker.save_chart(store, args.save, args.table, drawn["settings"])
         drawn |= {"id": saved["id"], "name": saved["name"]}

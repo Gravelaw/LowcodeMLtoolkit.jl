@@ -279,9 +279,9 @@ class Project:
         **more: Any,
     ) -> dict:
         """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options (see the guide)."""
-        from .chartmaker import chart
+        from .chartmaker import chart, with_unused
 
-        return chart(self.store, table, across, up, colour, **more)
+        return with_unused(chart(self.store, table, across, up, colour, **more))
 
     def find_kind(self, text: str) -> list[dict]:
         """Kinds of chart by their name here, in Plotly, in Seaborn or in Altair."""

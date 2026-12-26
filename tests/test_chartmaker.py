@@ -273,4 +273,8 @@ def test_an_unknown_option_is_refused(tmp_path):
     p.add(tmp_path / "t.parquet")
     with pytest.raises(PipelineError, match="Unknown option 'size'"):
         p.chart("t", "a", "b", kind="bubbles", options={"size": "third"})
-    p.chart("t", "a", options={"smoothing": 2})  # known, only not for this kind
+    drawn = p.chart("t", "a", kind="histogram", options={"smoothing": 2})
+    assert (
+        drawn["result"]["notes"][-1]
+        == "Not used: smoothing. A chart of the kind histogram has no such option."
+    )

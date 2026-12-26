@@ -1208,7 +1208,9 @@ def _questions(app: Server) -> None:
             raise PipelineError("Name a table, or a saved chart.", "usage")
         asked = {"across": across, "up": up, "colour": colour, "summary": summary, "kind": kind}
         asked |= {"also": also, "panels": panels, "options": options}
-        return app.act(project, "chart", table=table, **asked, where=where)
+        from .chartmaker import with_unused
+
+        return with_unused(app.act(project, "chart", table=table, **asked, where=where))
 
     @app.tool("List the saved charts", reads=True)
     def saved_charts(project: Project) -> dict:

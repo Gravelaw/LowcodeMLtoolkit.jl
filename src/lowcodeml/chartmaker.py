@@ -277,12 +277,24 @@ def chart(
         "kind": chosen,
         "title": KINDS[chosen].title,
         "suggested": suggested,
+        "unused": [k for k in options if k not in kept],
         "unnamed": [] if maps else _unnamed(store, table, schema, [across, s["colour"], panels], holds),
         "kinds": {k: KINDS[k].title for k in kinds},
         "settings": {"rules": RULES} | {k: v for k, v in settings.items() if v not in (None, {})},
         "made_from": tables.fingerprint(store, table),
         "result": result,
     }
+
+
+def with_unused(drawn: dict) -> dict:
+    """The same chart with a note on options that its kind does not have. Not for the page: there the settings of
+    other kinds stay on purpose, for when somebody changes the kind back."""
+    if drawn["unused"]:
+        names = " and ".join(drawn["unused"])
+        drawn["result"]["notes"].append(
+            f"Not used: {names}. A chart of the kind {drawn['kind']} has no such option."
+        )
+    return drawn
 
 
 def _unnamed(store: Store, table: str, schema: pl.Schema, items: list[str | None], holds: dict) -> list[str]:

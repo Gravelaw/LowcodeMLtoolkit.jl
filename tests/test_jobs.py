@@ -103,10 +103,7 @@ def test_both_together_stay_below_the_limit(split, monkeypatch):
     training = runner.submit(split.store, "train", long)
     wait(split.store, training, {"running"})
     small = runner.submit(split.store, "overview", {"table": next(iter(split.store.manifest()["tables"]))})
-    deadline = time.monotonic() + 30
-    while "memory" not in get_job(split.store, small["id"])["stage"]:
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+    until(lambda: "memory" in get_job(split.store, small["id"])["stage"])
     assert get_job(split.store, training["id"])["state"] == "running"
     runner.cancel(split.store, training["id"])
     assert wait(split.store, small)["state"] == "succeeded"
