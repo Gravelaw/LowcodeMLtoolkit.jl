@@ -101,7 +101,9 @@ def test_the_times_equal_a_plain_loop(tmp_path):
     assert {k: told[k] for k in wrong} == wrong
 
 
-@pytest.mark.parametrize("unit, expected", [("hours", 36.5), ("months", 2 / 30.4375), ("years", 2 / 365.25)])
+@pytest.mark.parametrize(
+    "unit, expected", [("days", 2), ("hours", 36.5), ("months", 2 / 30.4375), ("years", 2 / 365.25)]
+)
 def test_units(tmp_path, unit, expected):
     start, end = dt.datetime(2024, 3, 1, 8), dt.datetime(2024, 3, 2, 20, 30)
     end = end if unit == "hours" else dt.datetime(2024, 3, 3, 1)
@@ -111,6 +113,9 @@ def test_units(tmp_path, unit, expected):
     assert p.frame("t")[f"{unit}_watched"][0] == pytest.approx(expected)
     if unit == "hours":  # the day counts until its last minute
         assert p.frame("t")["hours_watched"][2] == pytest.approx(4 * 24 + 16, abs=0.1)
+    # The records begin on the second or third day. What happened on that day itself is in them.
+    p.watched("t", "a", "b", "2024-03-05", unit=unit, entry="2024-03-02" if unit == "hours" else "2024-03-03")
+    assert p.frame("t")[f"{unit}_at_entry"][0] == pytest.approx(16 if unit == "hours" else expected / 2)
 
 
 def test_what_is_asked_and_refused(shop, tmp_path):
@@ -141,6 +146,26 @@ def test_a_newer_file_asks_again(shop, tmp_path):
     shop.watched("customers", "joined", "left", "2025-01-01")
     assert len(shop.store.table_entry("customers")["steps"]) == 2  # in place of the old ones
     shop.survival_curves(*asked)
+
+
+def test_columns_with_new_names(shop, tmp_path):
+    """The dates and the columns made from them can get new names, before the last day is given again and after."""
+    shop.watched("customers", "joined", "left", "2025-01-01", entry="2020-01-01")
+    before = shop.survival_curves("customers", "days_watched", "has_left", at=365)["curves"][0]["at"]
+    shop.rename("customers", {"left": "gone on", "days_watched": "tenure", "days_at_entry": "from"})
+    r = shop.survival_curves("customers", "tenure", "has_left", at=365)
+    assert r["curves"][0]["at"] == before
+    r = shop.watched("customers", "joined", "gone on", "2025-01-01", entry="2020-01-01")
+    assert [r[part] for part in ("time", "event", "entry")] == ["tenure", "has_left", "from"]
+    roles = shop.store.table_entry("customers")["roles"]
+    assert (roles["tenure"], roles["has_left"], roles["gone on"]) == ("target", "event", "ignore")
+    assert shop.survival_curves("customers", "tenure", "has_left", at=365)["curves"][0]["at"] == before
+    add(shop, "customers", customers(seed=4), tmp_path)
+    with pytest.raises(PipelineError, match="Say again until when") as error:
+        shop.survival_curves("customers", "tenure", "has_left")
+    assert error.value.details[0]["end"] == "gone on"
+    shop.watched("customers", "joined", "gone on", "2025-01-01")
+    shop.survival_curves("customers", "tenure", "has_left")
 
 
 def test_other_steps_still_cannot_use_the_answer(shop):

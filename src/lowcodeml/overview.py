@@ -490,11 +490,28 @@ def in_words(amount: dict, link: dict, schema: pl.Schema) -> str:
 # ---- the findings
 
 
+def _named(kind: str, columns: list[str], target: str | None) -> str:
+    return hashlib.sha256(json.dumps([kind, sorted(columns), target]).encode()).hexdigest()[:12]
+
+
+def aside_after(aside: dict, names: dict[str, str]) -> dict:
+    """The findings of a table that were set aside, after its columns got other names. Questions keep their id: they
+    are asked again anyway when the table changes."""
+    out = {}
+    for finding, note in aside.items():
+        if "kind" in note:
+            note = note | {"columns": [names.get(c, c) for c in note["columns"]]}
+            if target := note.get("target"):
+                note["target"] = names.get(target, target)
+            finding = _named(note["kind"], note["columns"], note.get("target"))
+        out[finding] = note
+    return out
+
+
 def _finding(kind: str, group: int, columns: list[str], sentence: str, weight: float, **more: Any) -> dict:
     """One finding. `id` is the same next month, so a finding that was set aside stays aside."""
-    name = hashlib.sha256(json.dumps([kind, sorted(columns), more.get("target")]).encode()).hexdigest()[:12]
     return {
-        "id": name,
+        "id": _named(kind, columns, more.get("target")),
         "kind": kind,
         "class": group,
         "columns": columns,
@@ -1050,6 +1067,8 @@ def set_aside(
             **({} if low is None else {"low": low, "high": high}),
             "made_of": made["made_of"],
             "columns": found["columns"],
+            # A new name for one of the columns gives the finding another id.
+            **({k: found[k] for k in ("kind", "target") if found.get(k)} if "weight" in found else {}),
         }
 
     def change(manifest: dict) -> None:

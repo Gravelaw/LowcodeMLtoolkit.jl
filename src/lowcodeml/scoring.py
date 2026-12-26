@@ -18,6 +18,7 @@ from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
 from .project import now, read_json, replace, write_json
+from .renames import as_learned
 
 if TYPE_CHECKING:
     from .watch import Recorder
@@ -89,11 +90,12 @@ class Scorer:
             return pf.forecast_rows(self.fitted, frame, whole=False)[0][self.spec["target"]].to_numpy()
         return core.predict_pipeline(self.fitted, frame)[0]
 
-    def frame(self, lf: pl.LazyFrame, from_rows: bool = True) -> pl.DataFrame:
-        """The rows as the model wants them. Without `from_rows`, no blank is filled from the rows around it."""
+    def frame(self, lf: pl.LazyFrame, from_rows: bool = True, refuse_unread: bool = True) -> pl.DataFrame:
+        """The rows as the model wants them. Without `from_rows`, no blank is filled from the rows around it. Rows
+        that the model has learned from need no `refuse_unread`: what could not be read was a blank there too."""
         if self.forecasts:
             return pf.prepare_history(lf, self.spec, self.code)
-        return core.prepare_for_scoring(lf, self.spec, self.code, from_rows)
+        return core.prepare_for_scoring(lf, self.spec, self.code, from_rows, refuse_unread)
 
     def left_blank(self, frame: pl.DataFrame) -> dict[str, int]:
         """Blanks that the table steps would have filled from the rows around them, by column."""
@@ -140,9 +142,8 @@ class Scorer:
         notes += left_notes(left) + blank_notes(blanks, frame.height)
         if self.under_way:
             notes = [*self._from_here(frame, result), *notes]
-        return result, notes + self._beyond(frame) + reach_notes(
-            target, endless, far, self.fitted.get("largest")
-        )
+        notes += self._beyond(frame) + core.rule_notes(self.spec, frame)
+        return result, notes + reach_notes(target, endless, far, self.fitted.get("largest"))
 
     def _from_here(self, frame: pl.DataFrame, result: pl.DataFrame) -> list[str]:
         """What the chance of rows already under way is about, and which rows have none."""
@@ -460,6 +461,7 @@ def score_file(
     plan: dict | None = None,
     since: str | None = None,
     ahead: float | None = None,
+    rename: dict[str, str] | Callable[[list[str]], dict[str, str]] | None = None,
 ) -> dict:
     """Score a file and write predictions in one step: either the complete file appears or nothing does.
 
@@ -469,7 +471,9 @@ def score_file(
     `with_ids` puts the columns that name the rows in front, for a model without an id column. `known_rows` gets the
     checksum of the input and returns notes when the model has learned from these rows. `plan` gives columns that a
     forecast knows in advance another value. `since` is for a model of the time until something happens: the column with
-    how long each row has been there already. The answer is then the chance that it happens within the next `ahead`.
+    how long each row has been there already. The answer is then the chance that it happens within the next `ahead`. `rename` says
+    which columns the model knows under another name: {name in the file: name of the model}, or a function that gets the
+    columns.
     """
     scorer.ask(since, ahead)
     source, out = Path(source), Path(out)
@@ -487,6 +491,10 @@ def score_file(
         lf, origin = open_source(source, Path(folder), options or {})
         request = {"input_sha256": origin["sha256"], "model_sha256": scorer.sha256, "output": output}
         request["contract_sha256"] = core.sha256_file(contract) if contract else None
+        if callable(rename):
+            rename = rename(lf.collect_schema().names())
+        if rename:
+            request["read_as"] = rename
         if scorer.names_sha256:  # other names are another answer
             request["names_sha256"] = scorer.names_sha256
         if plan:
@@ -496,10 +504,12 @@ def score_file(
         if run_key and out.is_file() and manifest_path.is_file():
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
+            same = same and earlier.get("read_as") == request.get("read_as")
             same = same and earlier.get("reasons", 0) == reasons
             same = same and earlier.get("with_ids", False) == with_ids
             if same and earlier["output_sha256"] == core.sha256_file(out):
                 return {**earlier, "unchanged": True}
+        lf = as_learned(lf, rename, core.read_inputs(scorer.spec))
         frame = scorer.frame(lf)
         result, notes = scorer.table(frame, output, plan=plan)
         highest = None
@@ -510,6 +520,7 @@ def score_file(
             request["plan_sha256"] = sha
         if scorer.spec["task"] == "anomaly" and result.height:
             notes = [_flagged(scorer.spec, result, output), *notes]
+        notes = [*(f"{a} was used as {b}." for a, b in (rename or {}).items()), *notes]
         if recorder:
             both = result if output == "both" else scorer.table(frame, "both")[0]
             rows, weight = (

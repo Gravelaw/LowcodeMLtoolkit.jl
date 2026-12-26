@@ -33,6 +33,7 @@ from . import (
     __version__,
     data,
     forecasting,
+    formulas,
     patterns,
     registry,
     report,
@@ -55,6 +56,7 @@ from .portable import (
     PATTERNS,
     SCORE_FUNCTIONS,
     TYPES,
+    UNITS,
     PipelineError,
 )
 from .portable_forecast import COMBINE, EVERY, FORECASTERS, READS
@@ -257,6 +259,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "types": TYPES,
             "roles": ROLES,
             "functions": sorted(FUNCTIONS),
+            "formula_help": {n: {"example": how, "gives": what} for n, (how, what) in formulas.HELP.items()},
+            "units": {kind: list(units) for kind, units in UNITS.items()},
             "metrics": scores.METRICS,
             "group_metrics": patterns.CLEAR,
             "suits": scores.SUITS,
@@ -567,11 +571,14 @@ def _table(store: Store, name: str) -> dict:
         "counted": log
         is not None,  # otherwise the steps still have to run, and `rows` is the count before them
         "log": log or [],
+        # What fixes call otherwise than the file does: {name in the file: name now}.
+        "renamed": {c: n for c, n in data.names_now(store, name).items() if c != n},
         "original": {"rows": meta["rows"], "types": meta["types"]},
         "types": data.table_types(store, name),
         "roles": entry["roles"],
         "steps": entry["steps"],
-        "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"]),
+        "rules": entry.get("rules", []),
+        "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
         "derived": data.derived_columns(store, name),

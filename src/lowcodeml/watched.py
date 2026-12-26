@@ -55,10 +55,22 @@ def answers_of(store: Store, table: str, time: str | None = None) -> dict | None
     """What was answered about the dates of a table, if its time comes from them."""
     if table not in store.manifest()["tables"]:
         return None
-    for step in store.table_entry(table)["steps"]:
-        if step.get("watched", {}).get("start") and time in (None, step["name"]):
-            return step["watched"]
+    steps = store.table_entry(table)["steps"]
+    for i, step in enumerate(steps):
+        if step.get("watched", {}).get("start"):
+            now = core.names_after(steps[i + 1 :], [step["name"], *map(str, step["watched"].values())])
+            if time in (None, now[step["name"]]):
+                return {k: now[v] if isinstance(v, str) else v for k, v in step["watched"].items()}
     return None
+
+
+def made_of(steps: list[dict]) -> dict[str, str]:
+    """The columns that were made from dates, by the names of today: time, event and entry."""
+    return {
+        s["watched"]["part"]: core.names_after(steps[i + 1 :], [s["name"]])[s["name"]]
+        for i, s in enumerate(steps)
+        if s.get("watched")
+    }
 
 
 def still_true(store: Store, table: str, time: str) -> None:
@@ -135,11 +147,8 @@ def _formulas(schema: pl.Schema, answers: dict) -> list[tuple[str, str]]:
             day = _reference(entry) if entry in schema else f'date("{entry}")'
             since = unit.format(start, day)
             if not exact:  # what happened on the first day of the records is in them
-                since = (
-                    since.replace(")", ") - 1", 1)
-                    if " / " not in since
-                    else "(" + since.replace(") /", ") - 1) /")
-                )
+                days, slash, per = since.partition(" / ")
+                since = f"({days} - 1){slash}{per}"
             came = f"max(0, {since})"
         out.append(("entry", came))
     return out
@@ -174,6 +183,7 @@ def watched(
     entry_of = store.table_entry(table)
     before = [s for s in entry_of["steps"] if not s.get("watched")]
     old = {s["watched"]["part"]: s["name"] for s in entry_of["steps"] if s.get("watched")}
+    first = next((i for i, s in enumerate(entry_of["steps"]) if s.get("watched")), len(before))
     lf = pl.scan_parquet(tables._view(store, table, before), glob=False)
     schema = lf.collect_schema()
     _date_column(schema, start, "when it started")
@@ -206,8 +216,14 @@ def watched(
 
     answers = {"start": start, "end": end, "until": until, "unit": unit, "entry": entry or None}
     answers |= {"visits": visits, "snapshot": entry_of["snapshot"]}
-    taken = {*schema, *(s["name"] for s in before if s["op"] == "derive")}
-    called = {"time": f"{unit}_watched", "event": f"has_{end}", "entry": f"{unit}_at_entry"}
+    # Columns can have got new names since. The formulas stand before that, so they use the names of their place.
+    then = {c: c for c in schema}
+    for step in reversed(before[first:]):
+        if step["op"] == "rename":
+            earlier = {b: a for a, b in step["names"].items()}
+            then = {c: earlier.get(n, n) for c, n in then.items()}
+    taken = {*schema, *then.values(), *(s["name"] for s in before if s["op"] == "derive")}
+    called = {"time": f"{unit}_watched", "event": f"has_{then[end]}", "entry": f"{unit}_at_entry"}
     made, steps = {}, []
     for part, formula in _formulas(schema, answers):
         kept = old.get(part) if part == "event" and old.get(part) == called[part] else None
@@ -218,6 +234,9 @@ def watched(
         )
     parts = [core.compile_formula(s["formula"], schema).alias(f"__{s['watched']['part']}") for s in steps]
     df = lf.select(ROW, start, end, *([until] if until in schema else []), *parts).collect()
+    steps = [core.rename_step(s, then) for s in steps]
+    later, was = core.names_after(before[first:], made.values()), made_of(entry_of["steps"])
+    made = {part: later[name] for part, name in made.items()}
     result = _told(df, answers, latest) | made | {"steps": steps, "latest": str(latest) if latest else None}
     result["until"] = until
     if not save:
@@ -232,11 +251,21 @@ def watched(
         roles |= {made["time"]: "target", made["event"]: "event"}
     now = entry_of["roles"]
     roles = {c: r for c, r in roles.items() if now.get(c) != r}
-    if gone := [n for n in old.values() if n not in made.values()]:
-        if used := [s for s in before if s["op"] != "python" and set(gone) & (core.step_columns(s) or set())]:
-            raise PipelineError(
-                f"The step '{tables.step_kind(used[0])}' uses {', '.join(gone)}, which would go away. Undo that step first."
-            )
+    tail = before[first:]
+    if gone := [n for n in old.values() if n not in (s["name"] for s in steps)]:
+        lost, tail = set(gone), []
+        for step in before[first:]:
+            if step["op"] == "rename":  # a new name alone does not hold a column here
+                names, called_now = step["names"], {step["names"].get(n, n) for n in lost}
+                step = {**step, "names": {a: b for a, b in names.items() if a not in lost}}
+                lost = called_now
+            elif lost & (core.step_columns(step) or set()):
+                uses = ", ".join(sorted(lost & core.step_columns(step)))
+                raise PipelineError(
+                    f"The step '{tables.step_kind(step)}' uses {uses}, which would go away. Undo that step first."
+                )
+            tail += [step] if step["op"] != "rename" or step["names"] else []
+        gone = [was[part] for part, n in old.items() if n in gone]
         if any(c in now for c in gone):
             store.update(
                 lambda m: m["tables"][table].update(
@@ -245,8 +274,7 @@ def watched(
                 revision,
             )
             revision = None
-    first = next((i for i, s in enumerate(entry_of["steps"]) if s.get("watched")), len(before))
-    log = tables.set_steps(store, table, [*before[:first], *steps, *before[first:]], revision)
+    log = tables.set_steps(store, table, [*before[:first], *steps, *tail], revision)
     if roles:
         tables.set_roles(store, table, roles)
     return result | {"log": log}

@@ -60,6 +60,7 @@ SETUPS = {
     ),
     "blanks estimated, components": ("two", {"prep": {"numeric_missing": "estimate", "pca": 3}}, "random"),
     "numbers in groups": ("two", {"prep": {"bins": 5}}, "random"),
+    "columns with new names, units and rules": ("two", {}, "cleaned"),
     "scaled by quartiles": (
         "two",
         {"prep": {"scale": "robust", "categories": "target", "interactions": 2}},
@@ -208,12 +209,22 @@ def project(folder, kind, strategy, steps=None):
         "weight": {"income": "weight"},
     }.get(strategy, {})
     shop.roles("orders", **{target: "target", "id": "id"}, **role)
+    if strategy == "cleaned":
+        steps = [
+            *(steps or []),
+            {"op": "derive", "name": "pounds", "formula": "in_unit(concat(income, ' kg'), 'lb')"},
+        ]
     if steps:
         shop.steps("orders", steps)
+    if strategy == "cleaned":  # the file keeps its names, and new rows come with those
+        shop.rename("orders", {"a": "Score a", "client": "Client no", target: f"Is {target}"})
+        shop.rules("orders", [{"formula": "income > 0", "level": "stop"}, {"formula": "[Score a] < 2"}])
     if strategy == "once":
         shop.roles("orders", each_id_once=True)
     shop.split(
-        "orders", None if strategy in ("random", "weight", "once", "copies", "names") else strategy, folds=3
+        "orders",
+        None if strategy in ("random", "weight", "once", "copies", "names", "cleaned") else strategy,
+        folds=3,
     )
     if "custom_network" in SWAPS:
         shop.save_network("own", networks.template("simple"))

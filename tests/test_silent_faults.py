@@ -318,6 +318,44 @@ def test_a_sqlite_file_in_use_gives_its_newest_rows(tmp_path):
     base.close()
 
 
+@pytest.mark.parametrize(
+    ("text", "rows", "said"),
+    [
+        ("id,x\n1,2\n\n3,4\n\n\n", [(1, 2), (3, 4)], "3 empty lines were passed over, first line 3."),
+        ('id,x\n1,"a\n\nb"\n  \n3,4\n', [(1, "a\n\nb"), (3, "4")], "1 empty line was passed over, line 5."),
+        (
+            'id,x\r\n1,"a\r\n\r\nb"\r\n\r\n3,4\r\n',
+            [(1, "a\r\n\r\nb"), (3, "4")],
+            "1 empty line was passed over, line 5.",
+        ),
+        ("x\n1\n\n3\n", [(1,), (None,), (3,)], None),  # with one column it is a value that is missing
+        ("a\tb\n1\t2\n\t\n3\t4\n", [(1, 2), (None, None), (3, 4)], None),
+    ],
+)
+def test_an_empty_line_is_no_row(tmp_path, text, rows, said):
+    p = lc.create(tmp_path / "p")
+    (tmp_path / "t.csv").write_text(
+        text, encoding="utf-8", newline=""
+    )  # the same ends of lines on every system
+    meta = p.add(tmp_path / "t.csv")
+    assert p.frame("t").drop("__row").rows() == rows and meta["notes"] == ([said] if said else [])
+    assert "left_out_lines" not in meta
+
+
+def test_lengths_of_time_in_excel_are_hours(tmp_path):
+    book = openpyxl.Workbook()
+    book.active.append(["id", "worked", "at"])
+    for i in range(30):
+        book.active.append([i, None if i == 3 else dt.timedelta(hours=20 + i, minutes=30), dt.time(8, i)])
+        book.active.cell(i + 2, 2).number_format = "[h]:mm"
+    book.save(tmp_path / "b.xlsx")
+    p = lc.create(tmp_path / "p")
+    notes = p.add(tmp_path / "b.xlsx")["notes"]
+    found = p.frame("b")
+    assert found["worked"][:7].to_list() == [20.5, 21.5, 22.5, None, 24.5, 25.5, 26.5]
+    assert found["at"][0] == "08:00:00" and any(n.startswith("worked: lengths of time") for n in notes)
+
+
 def test_excel_times_errors_and_formulas(tmp_path):
     book = openpyxl.Workbook()
     book.active.append(["at", "ratio", "sum", "day"])
@@ -597,8 +635,11 @@ def test_a_column_without_values_is_no_input(tmp_path):
     assert any("'note' was left out: it has no value in any row" in n for n in run["notes"])
     p.register(run, "m")
     assert Scorer(p.store.path / "models" / "m" / "0001").records([{"x": 1.0, "late": 5}])[0]
-    p.steps("t", [{"op": "fill", "columns": ["note"], "value": "none"}])
-    assert "note" not in data.left_out(p.store, "t")
+    p.steps(
+        "t",
+        [{"op": "fill", "columns": ["note"], "value": "none"}, {"op": "rename", "names": {"size": "width"}}],
+    )
+    assert data.left_out(p.store, "t") == {"width": "empty"}
 
 
 def test_a_single_series_that_ends_early_is_named(tmp_path):

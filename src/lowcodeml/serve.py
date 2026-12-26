@@ -214,7 +214,9 @@ def create_app(
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
         keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
-        said = {"model": live.names, **{k: live.manifest[k] for k in keys}}
+        # What is checked for every row, and which rules of the table one row alone cannot be checked with.
+        rules = {k: live.scorer.spec[k] for k in ("rules", "rules_not_checked") if live.scorer.spec.get(k)}
+        said = {"model": live.names, **{k: live.manifest[k] for k in keys}, **rules}
         if asked := live.scorer.under_way:
             said |= {"inputs": read_inputs(live.scorer.spec), "under_way": asked}
         return said

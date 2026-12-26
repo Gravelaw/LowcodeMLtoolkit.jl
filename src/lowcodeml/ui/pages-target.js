@@ -45,6 +45,22 @@ export const vouched = (goal, columns, change) => (columns.length ? h("p", null,
 const ONCE = " once"; // beside the columns with weights: each ID counts once
 const knownFor = (app, name, goal) => (app.view.known_before[name]?.target === goal ? app.view.known_before[name].columns : []);
 
+/**
+ * Whether rows belong together, one question at a time, or that some are copies. `seen`: the answer of `related_rows`;
+ * yes(column, use) and no(column) save an answer, change(columns) takes one back, clean() goes to the copies.
+ */
+function rowQuestions({ questions, independent, copies }, { yes, no, change, clean }) {
+  const [q] = questions, lines = [], tools = (...all) => h("div", { class: "tools" }, all);
+  if (q) {
+    const pick = q.choices?.length > 1 && select(q.choices, q.column, () => {}, { "aria-label": "Column that says which rows are later" });
+    lines.push(h("li", { "data-does": "rows-answer", tabindex: -1 }, h("div", null, h("b", null, q.question), h("small", null, q.text)),
+      tools(pick, button(q.use === "group" ? "Yes, keep them together" : "Yes, on later rows", () => yes(pick ? pick.value : q.column, q.use)), button(q.use === "group" ? "No, these rows are independent" : "No, the order does not matter", () => no(q.column)))));
+  }
+  if (copies) lines.push(h("li", null, h("div", null, h("b", null, `${plural(copies, "row")} ${copies === 1 ? "is an exact copy" : "are exact copies"}`), h("small", null, "A copy can end up on both sides, so that a model is tested on a row it has seen.")), tools(button("Look at them", clean))));
+  if (independent.length) lines.push(h("li", null, h("p", null, `You said that the rows do not belong together by ${brief(independent)}. `, button("Change", () => change(independent), "text", { "aria-label": `Change the answer about ${brief(independent)}` }))));
+  return lines;
+}
+
 /** What setting test rows aside does to blanks that were filled from rows a model may not know, or nothing. */
 export function fillsNote(name, info, ahead = false) {
   const steps = info.fills_ahead, columns = [...new Set(steps.flatMap((s) => s.columns))], goal = targetOf(info), apart = [...new Set(steps.flatMap((s) => s.within ?? []))];
@@ -213,7 +229,7 @@ export function targetDialog(app, name, at = "target") {
       const f = facts.get(c);
       return [known.includes(c) && doubt.get(c) === DOUBTS.answer[0] ? "" : doubt.get(c), LEFT_OUT[info.left_out[c]], info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
     };
-    const now = new Set(inputsOf(info)), count = h("b", null), found = h("ul", { class: "found" });
+    const now = new Set(inputsOf(info)), count = h("b", null), found = h("ul", { class: "found" }), apart = h("ul", { class: "found" });
     const picker = picking("Columns to learn from", usable, usable.filter((c) => now.has(c)), note, () => show());
     const named = app.view.task === "classification" && !["boolean"].includes(info.types[goal]) ? await outcomeNames(app, name) : null;
     if (!here()) return;
@@ -241,7 +257,7 @@ export function targetDialog(app, name, at = "target") {
       const chosen = new Set(picker.chosen.filter((c) => c !== weight?.value));
       count.textContent = `Learn from ${num(chosen.size)} of ${plural(usable.length, "column")}`;
       next.disabled = !chosen.size;
-      const apart = usable.filter((c) => info.left_out[c] === "same rows" && !chosen.has(c)), asked = leaks.filter((w) => chosen.has(w.column) && !known.includes(w.column));
+      const beside = usable.filter((c) => info.left_out[c] === "same rows" && !chosen.has(c)), asked = leaks.filter((w) => chosen.has(w.column) && !known.includes(w.column));
       const answer = async (columns, yes) => {
         await save("known_before", { columns, known: yes });
         known = knownFor(app, name, goal);
@@ -249,7 +265,7 @@ export function targetDialog(app, name, at = "target") {
       }, said = vouched(goal, known.filter((c) => chosen.has(c)), (columns) => answer(columns, false));
       const without = (columns) => picker.set(picker.chosen.filter((c) => !columns.includes(c)));
       const left = doubts.filter(([kind]) => kind !== "answer").map(([kind, columns]) => [kind, columns.filter((c) => chosen.has(c))]).filter(([, columns]) => columns.length);
-      found.replaceChildren(...leakQuestions(goal, asked, (columns) => answer(columns, true), without), ...(said ? [h("li", null, said)] : []), ...(apart.length ? [line(`${brief(apart)}: not ticked`, `Worked out from the same rows as ${goal}. For a new row you will have neither.`)] : []), ...left.map(([kind, columns]) => line(`${brief(columns)}: ${DOUBTS[kind][0]}`, DOUBTS[kind][1], button(columns.length > 1 ? `Leave these ${columns.length} out` : "Leave it out", () => without(columns), "", { "aria-label": `Leave out ${brief(columns)}` }))),
+      found.replaceChildren(...leakQuestions(goal, asked, (columns) => answer(columns, true), without), ...(said ? [h("li", null, said)] : []), ...(beside.length ? [line(`${brief(beside)}: not ticked`, `Worked out from the same rows as ${goal}. For a new row you will have neither.`)] : []), ...left.map(([kind, columns]) => line(`${brief(columns)}: ${DOUBTS[kind][0]}`, DOUBTS[kind][1], button(columns.length > 1 ? `Leave these ${columns.length} out` : "Leave it out", () => without(columns), "", { "aria-label": `Leave out ${brief(columns)}` }))),
         ...(spread?.uneven && !weight.value ? [line(`A few values of ${spread.column} have most of the rows: up to ${num(spread.most)}, where ${num(spread.usual)} is usual`, `A model then learns mostly from those few. Or let each of the ${num(spread.ids)} count once, however many rows it has.`, button("Count each once", () => {
           weight.value = ONCE;
           show();
@@ -257,11 +273,40 @@ export function targetDialog(app, name, at = "target") {
         ...(codes.length ? [line(`${plural(codes.length, "column")} may hold codes: ${brief(codes)}`, "Whole numbers with few different values. A model reads them as amounts, so 3 is more than 2. That is wrong when 1, 2 and 3 stand for names.", button("Choose which are codes…", () => labels(body, codes, facts, async () => roles(change()))))] : []));
       found.hidden = !found.children.length;
     }
-    body.replaceChildren(h("p", null, "A model learns ", h("b", null, survival ? `how long until ${jobs.find((c) => info.roles[c] === "event") ?? "it happens"}` : goal), " from the columns you tick. Keep those you will also have for new rows."), named?.node ?? "", found, picker.node,
+    body.replaceChildren(h("p", null, "A model learns ", h("b", null, survival ? `how long until ${jobs.find((c) => info.roles[c] === "event") ?? "it happens"}` : goal), " from the columns you tick. Keep those you will also have for new rows."), named?.node ?? "", found, apart, picker.node,
       ...(weight ? [field("Does each row stand for a different number of people or cases?", weight, `Such as a survey weight. Models and scores then count the rows by it, and it is no input.${spread ? "" : " To let each ID count once, give the column with the IDs the use Group first."}${hint && !weighed ? ` ${hint} may be one.` : ""} A column for how important a row is does not fit here.`)] : []),
       ...(jobs.length ? [h("small", null, `Not in the list: ${jobs.map((c) => `${c} (${OTHER_JOBS[info.roles[c]]})`).join(", ")}.`)] : []), node(count), outdates());
     show();
     tell(count.textContent); // it took a moment
+    const { node: looking, say: told } = progress();
+    apart.append(h("li", null, looking));
+    const related = await app.run("related_rows", { table: name }, "Rows that belong together", { always: true, say: told }).catch(() => null);
+    if (!here()) return;
+    const draw = () => {
+      apart.replaceChildren(...(related ? rowQuestions(related, {
+        yes: async (column, use) => {
+          await store();
+          await save("roles", { roles: { [column]: use } });
+          go("inputs");
+        },
+        no: async (column) => {
+          await save("independent", { columns: [column] });
+          Object.assign(related, { questions: related.questions.slice(1), independent: [...related.independent, column] });
+          draw();
+        },
+        change: async (columns) => {
+          await store();
+          await save("independent", { columns, independent: false });
+          go("inputs");
+        },
+        clean: () => {
+          close();
+          location.hash = app.address("data", { table: name, view: "clean", show: "found" });
+        },
+      }) : []));
+      apart.hidden = !apart.children.length;
+    };
+    draw();
   }
 
   /** Tick the number columns that are really names, and turn them into categories in one go. */

@@ -65,6 +65,9 @@ def step_words(step: dict) -> str:
     if op == "tidy":
         case = {"lower": "small letters", "upper": "large letters", "title": "first letter large"}
         return f"tidy the text in {listed}" + (f" ({case[step['case']]})" if step.get("case") in case else "")
+    if op == "rename":
+        pairs = [f"{a} to {b}" for a, b in step["names"].items()]
+        return f"rename {', '.join(pairs[:3])}" + (f" and {len(pairs) - 3} more" if len(pairs) > 3 else "")
     if op == "drop_missing":
         return f"remove rows with a blank in {listed}"
     if op == "dedupe":
@@ -91,6 +94,8 @@ def made_from(store: Store, finding: dict) -> dict | None:
         out[name] |= file_of(data.table_meta(store, name))
         if blank := made_blank(store, name):
             out[name]["made_blank"] = blank
+        if told := _told(store, name, finding):
+            out[name]["came_from"] = told
     return out or None
 
 
@@ -107,8 +112,19 @@ def file_words(was: dict) -> str:
 
 def made_blank(store: Store, table: str) -> dict[str, int]:
     """Columns whose values were accepted as blanks at the import and still are, with how many."""
-    types, compared = data.table_types(store, table), data.table_meta(store, table).get("compared", {})
+    types, compared = data.file_types(store, table), data.table_meta(store, table).get("compared", {})
     return {c: f["count"] for c, f in compared.get("misfits", {}).items() if types.get(c) == f["type"]}
+
+
+def _told(store: Store, table: str, finding: dict) -> list[str]:
+    """Where the columns of a result come from, for those that were not simply in the file of the table."""
+    from .origin import origins
+
+    words = set(re.findall(r"\w+", " ".join(str(finding.get(k) or "") for k in ("title", "text", "code"))))
+    found = origins(store, table)
+    return [
+        o["sentence"] for c, o in found.items() if len(o["path"]) > 1 and set(re.findall(r"\w+", c)) <= words
+    ][:10]
 
 
 def _of_run(store: Store, run_id: str) -> dict:

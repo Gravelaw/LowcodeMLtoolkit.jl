@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from . import data as tables
 from . import portable as core
 from . import portable_forecast as pf
 from . import registry
@@ -177,6 +178,8 @@ class Recorder:
             raw = pl.concat(
                 [core.cast_table(i[1].lazy(), core.read_inputs(self.scorer.spec)).collect() for i in items]
             )
+            if set(self.baseline["columns"]) - set(raw.columns):  # not in models from before this was kept
+                raw = registry.as_read(raw, self.scorer.spec)
             weight = None
             if any(core.WEIGHT in i[1].columns for i in items):
                 parts = [
@@ -290,6 +293,8 @@ def outcomes_of(
         return _outcome_lines(keys, pl.Series("a", panel["y"][row, step]))
     key, actual = key or spec.get("id") or "prediction_id", actual or spec["target"]
     schema = lf.collect_schema()
+    in_file = core.names_before(spec["steps"], schema)  # the next file can have the names it always had
+    key, actual = (c if c in schema else in_file.get(c, c) for c in (key, actual))
     missing = [c for c in (key, actual) if c not in schema]
     if missing:
         raise PipelineError(
@@ -297,7 +302,8 @@ def outcomes_of(
             f"Name the columns with key and actual. Found: {', '.join(c for c in schema if c != ROW)}.",
             "column_missing",
         )
-    kind = spec["inputs"][spec["id"]] if spec.get("id") else "text"
+    known = tables.types_after(spec["steps"], spec["inputs"])
+    kind = known.get(spec["id"], "text") if spec.get("id") else "text"
     frame = lf.select(
         core.cast_expr(key, kind, schema[key]).alias("key"),
         core.clean_text(actual).alias("text"),
@@ -387,7 +393,8 @@ def add_outcomes(
                 "outcomes, use a column as identifier and train again, or ask over HTTP, where answers get an id."
             )
         raise PipelineError(text, "empty")
-    with registry.open_rows(store, source, options) as lf:
+    wanted = [key or scorer.spec.get("id"), actual or scorer.spec["target"], *core.read_inputs(scorer.spec)]
+    with registry.open_rows(store, source, options, filter(None, wanted)) as lf:
         lines = outcomes_of(scorer, lf, key, actual, strange := {})
     known = lines.join(answers.select("k").unique(), on="k", how="semi")
     if not known.height:

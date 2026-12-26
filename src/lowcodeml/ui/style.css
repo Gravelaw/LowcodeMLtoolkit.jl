@@ -2802,6 +2802,14 @@ dialog.large {
 }
 /* The menu becomes a bar at the top. Its tables show on the Data page only, as one line that moves sideways. */
 @media (width < 1000px) {
+  /* The list comes first, and what can be done with it waits at the lower edge. */
+  .split.list-first > .panel {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    max-height: 70vh;
+    overflow: auto;
+  }
   .dashboard {
     grid-template-columns: minmax(0, 1fr);
   }

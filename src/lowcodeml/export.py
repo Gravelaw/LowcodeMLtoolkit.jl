@@ -9,6 +9,7 @@ from pathlib import Path
 from . import data as tables
 from . import portable as core
 from . import portable_network as pn
+from . import renames
 from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
@@ -70,6 +71,10 @@ if plan["score"]:
         spec = fitted["spec"]
     new_rows = pipeline.load_for_scoring(HERE / "data" / plan["score"]["file"], plan["score"]["dialect"], spec, code)
     predictions, _ = pipeline.predictions_table(fitted, new_rows, plan["score"]["output"])
+    for note in pipeline.rule_notes(spec, new_rows):
+        print(f"warning: {{note}}")
+    for left in spec.get("rules_not_checked", []):
+        print(f"not checked: {{left['rule']}}, because {{left['why']}}")
     names = plan["score"]["columns"]
     predictions = predictions.rename(names["rename"]).select(names["order"])
     checksum = pipeline.write_csv(predictions, HERE / "predictions.csv")
@@ -205,7 +210,15 @@ It ends with exit code 0 only if everything matches the original run.
 | {engine} | the functions they use, exactly as they were when the run was trained |
 | `pipeline.json` | types, steps, features, settings and expected results |
 | `checksums.json` | SHA-256 of every file in this folder |
-"""
+{origins}"""
+
+
+def _origins(spec: dict, split: dict) -> str:
+    """Inputs that were made before they were in the table. This folder holds the result, not how it was made."""
+    made = {c: t for c, t in split.get("came_from", {}).items() if c in spec["inputs"]}
+    if not made:
+        return ""
+    return "\n## Where the inputs came from\n\n" + "".join(f"- `{c}`: {t}\n" for c, t in made.items())
 
 
 def export_run(
@@ -303,9 +316,16 @@ def _build(
             ahead=ahead,
         )
         (out / "predictions.csv.manifest.json").unlink()
+        dialect = score_meta["dialect"]
+        if names := result.get("read_as"):  # this folder knows the names of the model only
+            rows = core.scan(out / "data" / score_name, dialect).drop(core.ROW).rename(names)
+            rows.sink_parquet(out / "data" / "score.new")
+            (out / "data" / score_name).unlink()
+            score_name, dialect = "score.parquet", {}
+            (out / "data" / "score.new").rename(out / "data" / score_name)
         plan["score"] = {
             "file": score_name,
-            "dialect": score_meta["dialect"],
+            "dialect": dialect,
             "output": output,
             **({"under_way": scorer.under_way} if scorer.under_way else {}),
             "columns": {"rename": result["renamed"], "order": result["columns"]},
@@ -326,7 +346,9 @@ def _build(
     names["engine"] = " and ".join(f"`{name}`" for name in engine)
     script = PATTERN_SCRIPT if pattern else FORECAST_SCRIPT if forecasts else RUN_SCRIPT
     (out / "run.py").write_text(script.format(**names), encoding="utf-8", newline="\n")
-    (out / "README.md").write_text(README.format(**names, what=what), encoding="utf-8", newline="\n")
+    (out / "README.md").write_text(
+        README.format(**names, what=what, origins=_origins(spec, split)), encoding="utf-8", newline="\n"
+    )
     (out / "pyproject.toml").write_text(_pyproject(run), encoding="utf-8", newline="\n")
     files = sorted(p for p in out.rglob("*") if p.is_file())
     write_json(out / "checksums.json", {p.relative_to(out).as_posix(): core.sha256_file(p) for p in files})
@@ -348,6 +370,7 @@ def score_table_file(
     plan=None,
     since=None,
     ahead=None,
+    rename=None,
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
     meta = tables.table_meta(store, table)
@@ -364,6 +387,7 @@ def score_table_file(
         "since": since,
         "ahead": ahead,
         "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
+        "rename": renames.for_model(store, table, core.read_inputs(scorer.spec), rename),
     }
     return score_file(scorer, source, out, **chosen, options=options)
 

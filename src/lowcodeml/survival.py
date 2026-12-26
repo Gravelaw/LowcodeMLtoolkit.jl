@@ -46,6 +46,7 @@ from .watched import (
     late_rows,
     latest_date,
     left_early,
+    made_of,
     same_pace,
     still_true,
     visits_question,
@@ -189,8 +190,7 @@ def entry_of(store: Store, table: str, time: str, entry: str | None) -> str | No
     """The column with the time at which each row came into view. When the time was made from dates, its answers know.
     An empty name asks for none."""
     if entry is None and answers_of(store, table, time):
-        steps = store.table_entry(table)["steps"]
-        return next((s["name"] for s in steps if s.get("watched", {}).get("part") == "entry"), None)
+        return made_of(store.table_entry(table)["steps"]).get("entry")
     return entry or None
 
 

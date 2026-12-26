@@ -3,10 +3,18 @@ import { button, closer, dialog, field, form, h, input, madeDates, notice, num, 
 
 const ENDS = /(^|_|\b)(end|ended|left|leave|churn|died|death|fail|failed|closed?|stop|stopped|cancel|relapse|progress)/i, STARTS = /start|begin|began|join|sign|admi|open|built|birth|from|since|enrol|install/i, SEEN = /last|seen|visit|contact|follow/i;
 const datesOf = (info) => [...new Set([...madeDates(info), ...Object.keys(info.types).filter((c) => info.types[c].startsWith("date"))])];
+/** What a column of step `at` is called today. */
+const nameNow = (info, at, name) => info.steps.slice(at + 1).reduce((n, s) => (s.op === "rename" ? s.names[n] ?? n : n), name);
 /** What was answered about the dates of a table before, or nothing. */
-export const answersOf = (info) => info.steps.find((s) => s.watched?.start)?.watched;
+export const answersOf = (info) => {
+  const at = info.steps.findIndex((s) => s.watched?.start);
+  return at < 0 ? undefined : Object.fromEntries(Object.entries(info.steps[at].watched).map(([k, v]) => [k, nameNow(info, at, v)]));
+};
 /** The column that a part of the answers made: "time", "event" or "entry". */
-export const madeOf = (info, part) => info.steps.find((s) => s.watched?.part === part)?.name;
+export const madeOf = (info, part) => {
+  const at = info.steps.findIndex((s) => s.watched?.part === part);
+  return at < 0 ? undefined : nameNow(info, at, info.steps[at].name);
+};
 
 /** The link that opens the questions, or nothing when the table has no two dates. `done` runs once the columns are there. */
 export const datesLink = (app, name, done, words = "My table has dates instead…") => {
