@@ -11,10 +11,10 @@ from typing import Any
 
 import polars as pl
 
-from . import charts, cluster, explore
+from . import amounts, charts, cluster, explore, shapes
 from . import data as tables
 from .chartkinds import DATE, KINDS, LABEL, NUMBER, find_kind, fitting
-from .portable import PipelineError
+from .portable import ROW, PipelineError, rename_in_formula
 from .project import Store, file_lock, now, read_json, write_json
 from .stats import show
 
@@ -22,6 +22,8 @@ RULES = 1  # raise it when the rules below suggest another kind for the same col
 MANY_ROWS = 20_000  # from here on points hide each other
 MANY_LABELS = 6
 FEW_NUMBERS = 12  # whole numbers with so few different values are codes, such as a phase or a grade
+# What can be drawn of a yes or no: its share.
+YES_NO = ("bars", "line", "averages", "beside", "stacked", "share", "heatmap", "slope", "gaps", "lollipop")
 SAID = {
     "sum": "total",
     "mean": "average",
@@ -30,14 +32,40 @@ SAID = {
     "max": "highest value",
     "unique": "number of different values",
 }
-SETTINGS = ("kind", "across", "up", "colour", "summary", "where", "columns", "options")
+SETTINGS = ("kind", "across", "up", "also", "colour", "panels", "summary", "where", "columns", "options")
+MAPS = ("together", "groups", "matrix")  # they take a list of columns
 MOST = 30
-ORDERED = ("bars", "beside", "stacked", "share", "box", "steps", "averages")  # they take `order` and `groups`
+ORDERED = (
+    "bars",
+    "beside",
+    "stacked",
+    "share",
+    "box",
+    "steps",
+    "strip",
+    "swarm",
+    "averages",
+    "gaps",
+    "lollipop",
+    "lean",
+)  # they take `order` and `groups`
+PANELS = 12
+# Kinds whose panels can be compared. The labels of the others would stand in another order in each panel.
+IN_PANELS = (
+    "line", "bars", "beside", "stacked", "share", "histogram", "curve", "cumulative", "box", "averages", "scatter",
+    "trend", "smooth", "density", "hexagons", "contours",
+)  # fmt: skip
 OPTIONS: dict[str, tuple[str, ...]] = {
     "histogram": ("bars", "height"),
     "averages": ("shows", "order", "groups"),
     "together": ("method",),
-} | {kind: ("order", "groups") for kind in ORDERED if kind != "averages"}
+    "area": ("parts",),
+    "calendar": ("week",),
+    "lean": ("middle", "order", "groups"),
+    "curve": ("smoothing",),
+    "violin": ("smoothing", "order", "groups"),
+    "ridges": ("smoothing", "order", "groups"),
+} | {kind: ("order", "groups") for kind in ORDERED if kind not in ("averages", "lean")}
 
 __all__ = ["chart", "delete_chart", "find_kind", "open_chart", "save_chart", "saved_charts"]
 
@@ -64,8 +92,20 @@ def _holds(lf: pl.LazyFrame, schema: pl.Schema, column: str) -> str:
     return NUMBER
 
 
+def _another_number(store: Store, table: str, schema: pl.Schema, taken: tuple) -> str | None:
+    """The first number that could be the size of a bubble or the second of two dots."""
+    roles = store.table_entry(table)["roles"]
+    for name, dtype in schema.items():
+        plain = name not in taken and name != ROW and roles.get(name) not in ("id", "ignore", "weight")
+        if plain and dtype.is_numeric() and not tables.names_rows(name):
+            return name
+    return None
+
+
 def _suggest(lf: pl.LazyFrame, s: dict, holds: dict, kinds: list[str]) -> str:
     across, up, colour = holds["across"], holds["up"], holds["colour"]
+    if s["also"] and (fits := next((k for k in ("bubbles", "gaps") if k in kinds), None)):
+        return fits
     if across == LABEL and colour:
         lf = explore.with_parts(lf, [s["across"], s["colour"]])
         sizes = lf.select(
@@ -92,13 +132,17 @@ def chart(
     where: str | None = None,
     columns: list[str] | None = None,
     options: dict[str, Any] | None = None,
+    also: str | None = None,
+    panels: str | None = None,
     loose: bool = False,
 ) -> dict:
     """The chart that fits these columns, or one of the `kind` you name, as numbers and a sentence.
 
     `across` is a label, a number, or a date with a period such as `signup:month`. `up` is a number; without it rows
     are counted. `summary` (sum, mean, median, min, max, unique) makes one figure per group. `colour` splits by a
-    label. With `loose`, a kind that does not fit gives way to the suggested one instead of being refused.
+    label. `also` is a second number: the size of a bubble, or the other one of two dots. `panels` draws the same
+    chart again for each of up to 12 values of a label, all with the same axes. With `loose`, a kind that does not
+    fit gives way to the suggested one instead of being refused.
     The answer has `settings`, which draw the same chart again, and `result`, the numbers of that kind.
     """
     if kind is not None and kind not in KINDS:
@@ -108,14 +152,24 @@ def chart(
     if summary not in (None, *(k for k in explore.AGGREGATES if k != "rows")):
         raise PipelineError(f"Unknown summary '{summary}'. Use one of: {', '.join(explore.AGGREGATES)}.")
     options = {k: v for k, v in (options or {}).items() if v is not None}
-    s = {"across": across, "up": up, "colour": colour, "summary": summary if up else None}
+    axes = options.pop("axes", "same")
+    if axes not in ("same", "own"):
+        raise PipelineError("axes must be same or own.")
+    s = {"across": across, "up": up, "colour": colour, "summary": summary if up else None, "also": also}
     lf, _ = explore.filtered(store, table, where)
     schema = lf.collect_schema()
-    maps = kind in ("together", "groups")
+    maps = kind in MAPS
     if not maps and across is None:
         if up is None:
             raise PipelineError("Choose a column to draw.", "column_missing")
         s |= {"across": up, "up": None, "summary": None}
+    if maps:
+        panels = None
+    if panels:
+        if panels not in schema or _holds(lf, schema, panels) != LABEL:
+            raise PipelineError(f"'{panels}' is not a label of this table, so it cannot make panels.")
+        if panels in s.values() or panels == (across or "").rpartition(":")[0]:
+            raise PipelineError("Choose another column for the panels than those of the chart.")
     holds = {k: _holds(lf, schema, s[k]) if s[k] and not maps else None for k in ("across", "up", "colour")}
     if holds["across"] == DATE and s["across"] in schema:
         s["across"] += ":fit"
@@ -127,12 +181,20 @@ def chart(
         ):
             raise PipelineError(f"'{s['up']}' is not a number, so it cannot be drawn upwards.")
         holds["up"] = NUMBER
+    if s["also"] and not maps:
+        if s["also"] not in schema or not schema[s["also"]].is_numeric():
+            raise PipelineError(f"'{s['also']}' is not a number of this table. Choose a number.")
+        if not s["up"] or s["also"] in (s["across"], s["up"]):
+            raise PipelineError("The second number needs another one beside it, under Up.")
     if not maps and s["colour"] and s["colour"] in (s["across"], s["up"]):
         raise PipelineError("Choose another column for the colours.")
     if not maps and s["across"] == s["up"]:
         raise PipelineError("Choose two different columns.")
     if holds["colour"] == DATE:
         raise PipelineError("Colours are for labels. Put the date across.")
+    other = None
+    if holds["up"] == NUMBER and not s["also"]:
+        other = _another_number(store, table, schema, (s["across"], s["up"]))
     yes_no = bool(s["up"]) and schema.get(s["up"]) == pl.Boolean
     if holds["across"] == NUMBER and s["up"] and (summary or yes_no):
         holds["across"] = LABEL  # one figure for each number, such as an average per age
@@ -150,7 +212,20 @@ def chart(
     ):
         kinds.append("histogram")  # few whole numbers: labels, or a number after all
     if yes_no:
-        kinds = [k for k in kinds if k not in ("box", "steps", "scatter", "density", "hexagons")]
+        kinds = [k for k in kinds if k in YES_NO]
+        kinds = kinds if s["colour"] else [k for k in kinds if k != "gaps"]
+    if "lean" in kinds and kind != "lean":  # a scale has few answers, and one with 20 labels is none
+        answers = explore.with_parts(lf, [s["colour"]]).select(pl.col(s["colour"]).drop_nulls().n_unique())
+        if not 2 <= answers.collect().item() <= amounts.ANSWERS:
+            kinds.remove("lean")
+    if panels:
+        if kind and kind not in IN_PANELS and not loose:
+            raise PipelineError(f"{KINDS[kind].title}: this cannot be drawn in panels. Use another kind.")
+        kinds = [k for k in kinds if k in IN_PANELS]
+        if not kinds:
+            raise PipelineError("These columns cannot be drawn in panels.")
+    if not (s["also"] or other):  # nothing for the size of a bubble or for a second dot
+        kinds = [k for k in kinds if k != "bubbles" and (k != "gaps" or s["colour"])]
     suggested = None if maps else _suggest(lf, s, holds, kinds)
     if suggested not in kinds and kinds:
         suggested = kinds[0]
@@ -159,15 +234,25 @@ def chart(
             raise PipelineError(f"{KINDS[kind].title}: this needs {KINDS[kind].needs}.")
         kind = None
     chosen = kind or suggested
-    if chosen == "box" or chosen == "steps":
+    if chosen in ("box", "steps", *shapes.LANES):
         s["summary"] = None
-    if chosen == "averages" or (chosen in ("line", "bars") and s["up"] and not s["summary"]):
+    if chosen == "bubbles" or (chosen == "gaps" and not s["colour"]):
+        s["also"] = s["also"] or other
+    else:
+        s["also"] = None
+    one_each = ("line", "bars", "lollipop", "slope", "gaps", "calendar")
+    if chosen == "averages" or (chosen in one_each and s["up"] and not s["summary"]):
         s["summary"] = "mean"
     kept = {k: options[k] for k in OPTIONS.get(chosen, ()) if k in options}
     order, most = _arrangement(kept)
     result = _draw(store, table, chosen, s, where, columns, kept, turn=kind is None)
     _arrange(result, order, most)
     result.setdefault("notes", [])
+    if panels:
+        result |= _panels(store, table, lf, panels, chosen, s, where, kept, result)
+        if axes == "own":
+            kept["axes"] = axes
+            result["notes"].insert(0, "Each panel has axes of its own, so compare shapes and not lengths.")
     if "sentence" not in result:
         result["sentence"] = _sentence(chosen, result)
     for item in (s["across"], s["colour"]):
@@ -180,9 +265,10 @@ def chart(
         result["notes"] = [about, *result.get("notes", [])]
     if chosen == "beside":  # the label with few values got the colours
         s |= {"across": result["by"], "colour": result["split"]}
-    if holds["across"] == DATE:
+    if holds["across"] == DATE and "by" in result:
         s["across"] = result["by"][0] if isinstance(result["by"], list) else result["by"]
-    settings = {"kind": chosen, **s, "where": where, "columns": columns if maps else None, "options": kept}
+    settings = {"kind": chosen, **s, "panels": panels, "where": where}
+    settings |= {"columns": columns if maps else None, "options": kept}
     return {
         "table": table,
         "kind": chosen,
@@ -193,6 +279,138 @@ def chart(
         "made_from": tables.fingerprint(store, table),
         "result": result,
     }
+
+
+def _panels(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    panels: str,
+    kind: str,
+    s: dict,
+    where: str | None,
+    options: dict,
+    whole: dict,
+) -> dict:
+    """The same chart for the largest groups of `panels`. What the whole table shows decides which labels are drawn and
+    in which order, so that the same place means the same in every panel."""
+    from .dashboards import condition
+
+    sizes = lf.group_by(panels).agg(n=pl.len()).collect(engine="streaming")
+    ranked = sizes.sort(["n", panels], descending=[True, False], nulls_last=True)
+    shown = ranked.head(PANELS)
+    if explore.has_order(shown.schema[panels]):
+        shown = shown.sort(panels, nulls_last=True)
+    limits = [f"({where})"] if where else []
+    drawn_labels = _colours(whole, kind)
+    if s["colour"] and drawn_labels is not None:
+        if kind in ("stacked", "share") and whole["rest"]:
+            raise PipelineError(
+                f"In panels a stack needs a colour with at most {charts.SERIES} values, and {s['colour']} has more."
+            )
+        if explore.part_of(s["colour"], lf.collect_schema()) is None:
+            limits.append(f"({condition(lf, {'column': s['colour'], 'values': drawn_labels})})")
+    across = whole["by"][0] if isinstance(whole.get("by"), list) else s["across"]
+    # Beside each other the label with few values may have got the colours. The panels keep that.
+    own = s | ({"across": whole["by"], "colour": whole["split"]} if kind == "beside" else {"across": across})
+    out, empty = [], []
+    for name, rows in zip(charts._names(shown[panels]), shown["n"], strict=True):
+        only = " and ".join([*limits, f"({condition(lf, {'column': panels, 'values': [name]})})"])
+        try:
+            one = _draw(store, table, kind, own, only, None, options, turn=False, like=whole)
+        except PipelineError as error:
+            if error.code != "empty":
+                raise
+            empty.append(name)
+            continue
+        said = one["sentence"] if "sentence" in one else _sentence(kind, one)
+        _same_places(one, whole, kind)
+        for part in ("doubt", "sentence"):
+            one.pop(part, None)
+        out.append({"name": name, "rows": rows, "sentence": said, "result": one})
+    if not out:
+        raise PipelineError(f"No value of {panels} has rows to draw.", "empty")
+    if "most" in whole and kind in (
+        "density",
+        "hexagons",
+    ):  # one strength of colour for the same number of rows
+        fullest = max(one["result"]["most"] for one in out)
+        for one in out:
+            one["result"]["fullest"] = fullest
+    notes = list(whole["notes"])
+    if ranked.height > PANELS:
+        notes.append(f"Drawn are the {PANELS} largest of {ranked.height:,} values of {panels}.")
+    if drawn_labels and (whole.get("left_out_count") or whole.get("rest")):
+        notes.append(f"The panels show {', '.join(drawn_labels)} of {s['colour']}.")
+    if empty:
+        notes.append(f"Nothing to draw for {panels} = {', '.join(empty)}.")
+    return {"panels": out, "panels_of": panels, "notes": notes}
+
+
+def _colours(whole: dict, kind: str) -> list[str] | None:
+    """The labels that have a colour in the chart of all rows, as they are named there."""
+    if kind == "line":
+        return [_named(one["name"]) for one in whole["lines"]] if "lines" in whole else None
+    if "series" in whole:
+        return [n for n in whole["series"] if n != charts.REST]
+    if kind in ("histogram", "curve", "cumulative") and whole.get("by"):
+        return [g["name"] for g in whole["groups"]]
+    return None
+
+
+def _named(value: Any) -> str:
+    return (
+        {True: "yes", False: "no", None: charts.BLANK}.get(value, str(value))
+        if not isinstance(value, float)
+        else show(value)
+    )
+
+
+def _same_places(one: dict, whole: dict, kind: str) -> None:
+    """Give a panel the periods or labels of the whole chart, also those without rows."""
+    if kind == "line":
+        one["places"], one["unfinished"] = whole["places"], whole["unfinished"]
+        if "lines" in whole:
+            known = {_named(line["name"]): line for line in one.get("lines", [])}
+            one["lines"] = [known.get(_named(w["name"]), w | {"rows": []}) for w in whole["lines"]]
+            one["left_out"], one["left_out_count"] = [], 0
+        return
+    if kind in ("histogram", "curve", "cumulative"):  # a group keeps its colour
+        if whole.get("by"):
+            known = {g["name"]: g for g in one["groups"]}
+            empty = {"rows": 0, "points": [], "marks": [], "counts": [0] * len(one.get("counts", []))}
+            one["groups"] = [known.get(g["name"], empty | {"name": g["name"]}) for g in whole["groups"]]
+        return
+    if kind == "bars":
+        if whole.get("ordered_by_time") or whole.get("ordered_by_number"):
+            return
+        [by], counts = whole["by"], one["measure"] == "rows"
+        known = {row[by]: row for row in one["rows"]}
+        none = {k: None for k in whole["rows"][0]} | {"rows": 0} | ({one["measure"]: 0} if counts else {})
+        one["rows"] = [known.get(row[by], none | {by: row[by]}) for row in whole["rows"][:MOST]]
+        return
+    if (
+        kind in ("beside", "stacked", "share", "box", "averages")
+        and whole.get("by")
+        and not whole.get("timed")
+    ):
+        if (
+            "series" in one
+        ):  # the colours in the order of the whole chart, also those this group does not have
+            wanted = [n for n in whole["series"] if n != charts.REST]
+            held = [one["series"].index(n) if n in one["series"] else None for n in wanted]
+            for group in one["groups"]:
+                for part in ("values", "rows"):
+                    lost = 0 if part == "rows" else None
+                    group[part] = [lost if i is None else group[part][i] for i in held]
+            one["series"] = wanted
+        known = {g["name"]: g for g in one["groups"]}
+        count = len(one.get("series", []))
+        none = {
+            "box": charts._NO_ROWS,
+            "averages": {"start": None, "rows": 0, **dict.fromkeys(("mean", "sd", "low", "high"))},
+        }.get(kind, {"values": [None] * count, "rows": [0] * count, "total": 0})
+        one["groups"] = [known.get(g["name"], none | {"name": g["name"]}) for g in whole["groups"]]
 
 
 def _arrangement(options: dict) -> tuple[str, int]:
@@ -333,8 +551,9 @@ def _draw(
     columns: list | None,
     options: dict,
     turn: bool,
+    like: dict | None = None,
 ) -> dict:
-    across, up, colour, summary = (s[k] for k in ("across", "up", "colour", "summary"))
+    across, up, colour, summary, also = (s[k] for k in ("across", "up", "colour", "summary", "also"))
     figure = {"how": summary or "rows", "value": up if summary else None, "where": where}
     if kind in ("line", "bars"):
         by = [across, *([colour] if colour else [])]
@@ -342,20 +561,54 @@ def _draw(
     if kind in charts.FORMS:
         turned = turn and kind == "beside"
         return charts.grouped_bars(store, table, across, colour, **figure, form=kind, turn=turned)
+    if kind == "area":
+        share = options.get("parts") == "share"
+        return amounts.area(store, table, across, colour, share=share, **figure)
+    if kind == "slope":
+        return amounts.slope(store, table, across, colour, **figure)
+    if kind in ("gaps", "lollipop"):
+        one = kind == "lollipop"
+        return amounts.gaps(
+            store, table, across, split=None if also else colour, also=also, one=one, **figure
+        )
+    if kind == "lean":
+        return amounts.lean(store, table, across, colour, middle=options.get("middle"), **figure)
+    if kind == "calendar":
+        return amounts.calendar(store, table, across, week=options.get("week", "monday"), **figure)
+    if kind == "treemap":
+        return amounts.treemap(store, table, across, colour, **figure)
+    if kind == "bubbles":
+        return amounts.bubbles(store, table, across, up, also, colour=colour, where=where)
+    if kind == "matrix":
+        return amounts.matrix(store, table, columns, where=where)
     if kind == "heatmap":
         return charts.crossing(store, table, across, colour, **figure)
     if kind == "histogram":
-        return charts.histogram(store, table, across, by=colour, where=where, bars=options.get("bars"))
+        return charts.histogram(
+            store, table, across, by=colour, where=where, bars=options.get("bars"), like=like
+        )
     if kind in ("box", "steps"):
         number, by = (up, across) if up else (across, None)
         return charts.boxes(store, table, number, by, steps=kind == "steps", where=where)
+    if kind == "curve":
+        return shapes.curves(store, table, across, by=colour, where=where, **options)
+    if kind == "cumulative":
+        return shapes.cumulative(store, table, across, by=colour, where=where)
+    if kind in shapes.LANES:
+        number, by = (up, across) if up else (across, None)
+        smoothing = options.get("smoothing")
+        return shapes.lanes(store, table, number, by, form=kind, smoothing=smoothing, where=where)
+    if kind in ("trend", "smooth"):
+        return shapes.trend(store, table, across, up, smooth=kind == "smooth", where=where)
+    if kind == "contours":
+        return shapes.contours(store, table, across, up, where=where)
     if kind == "averages":
         return charts.averages(store, table, up, across, where=where, shows=options.get("shows", "range"))
     if kind == "scatter":
         return explore.scatter(store, table, across, up, color=colour, where=where)
     if kind in ("density", "hexagons"):
         form = "hexagons" if kind == "hexagons" else "squares"
-        return charts.density(store, table, across, up, form=form, where=where)
+        return charts.density(store, table, across, up, form=form, where=where, like=like)
     if kind == "groups":
         if not across:
             raise PipelineError("Choose the column that makes the groups.", "column_missing")
@@ -416,6 +669,40 @@ def save_chart(
         return [one if c["id"] == id else c for c in items]
 
     return one | {"revision": _change(store, revision, change)["revision"]}
+
+
+def renamed(settings: dict, names: dict[str, str]) -> dict:
+    """The settings of a chart after columns of its table got other names."""
+
+    def name(column: str) -> str:
+        if column in names:
+            return names[column]
+        plain, _, part = column.rpartition(":")  # such as signup:month
+        return f"{names[plain]}:{part}" if plain in names else column
+
+    out = {
+        k: name(v) if k in ("across", "up", "also", "colour", "panels") and v else v
+        for k, v in settings.items()
+    }
+    if out.get("columns"):
+        out["columns"] = [name(c) for c in out["columns"]]
+    if out.get("where"):
+        out["where"] = rename_in_formula(out["where"], names)
+    return out
+
+
+def follow_names(store: Store, table: str, names: dict[str, str]) -> None:
+    """Let the saved charts of a table use the new names of its columns."""
+    if any(
+        renamed(c["settings"], names) != c["settings"] for c in _read(store)["charts"] if c["table"] == table
+    ):
+
+        def change(items: list[dict]) -> list[dict]:
+            return [
+                c | {"settings": renamed(c["settings"], names)} if c["table"] == table else c for c in items
+            ]
+
+        _change(store, None, change)
 
 
 def _find(store: Store, chart: str) -> dict:

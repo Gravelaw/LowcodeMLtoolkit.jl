@@ -11,7 +11,7 @@ export async function spacePage(app) {
   const picked = new Set(safe.map((i) => i.id)), bar = h("div", { class: "row" });
   const draw = () => {
     const chosen = found.items.filter((i) => picked.has(i.id));
-    bar.replaceChildren(button("Delete for good…", () => confirm(app, chosen), "main", { disabled: !chosen.length }),
+    bar.replaceChildren(button("Delete for good…", () => confirm(app, chosen), "", { disabled: !chosen.length }),
       h("span", { role: "status" }, chosen.length ? `${plural(chosen.length, "item")}, ${size(chosen.reduce((sum, i) => sum + i.bytes, 0))}` : "Nothing selected"));
   };
   const items = (rows, label) => table([
@@ -31,12 +31,14 @@ export async function spacePage(app) {
 function confirm(app, chosen) {
   const losses = chosen.filter((i) => i.loses), sure = checkbox(false, { required: true });
   const total = size(chosen.reduce((sum, i) => sum + i.bytes, 0));
-  const { close } = dialog(`Delete ${total} for good?`, form("Delete for good", async (say) => {
+  const asked = form("Delete for good", async (say) => {
     const result = await app.run("free_space", { items: chosen.map((i) => i.id), accept_losses: losses.length > 0 }, "Free up disk space", { say, at: app.address("data", { view: "space" }) });
     close();
     if (!result) return;
     toast(`Freed ${size(result.freed)}.${result.still_open.length ? ` Still open in another program, so not deleted: ${result.still_open.join(", ")}.` : ""}`, result.still_open.length > 0);
     app.reload();
   }, h("p", null, "This cannot be undone."), list(chosen.map((i) => `${i.title}, ${size(i.bytes)}`)),
-  losses.length > 0 && [notice("warn", "Some of this is still needed.", list(losses.map((i) => `${i.title}: ${i.loses}`))), tick("I understand what is lost", sure)]), [closer("Cancel")]);
+  losses.length > 0 && [notice("warn", "Some of this is still needed.", list(losses.map((i) => `${i.title}: ${i.loses}`))), tick("I understand what is lost", sure)]);
+  asked.querySelector(".main").classList.add("delete");
+  const { close } = dialog(`Delete ${total} for good?`, asked, [closer("Cancel")]);
 }

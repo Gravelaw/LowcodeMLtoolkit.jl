@@ -70,6 +70,7 @@ class FileSource:
     @staticmethod
     def _look(handle: BinaryIO) -> tuple[str, tuple[int, int]]:
         """What tells a file from another one that later has its name: its first line, and its number on the drive."""
+        handle.seek(0)
         line, facts = handle.readline(1 << 20), os.fstat(handle.fileno())
         return (core.hashlib.sha256(line).hexdigest() if line.endswith(b"\n") else ""), (
             facts.st_dev,
@@ -77,16 +78,11 @@ class FileSource:
         )
 
     def poll(self, max_rows: int, max_wait: float) -> list[Record]:
-        deadline, records = time.monotonic() + max_wait, []
+        deadline, records, sure = time.monotonic() + max_wait, [], 0
         if not self.path.is_file():
             raise PipelineError(f"{self.name} was moved or deleted while it was read. Scoring stopped.")
         with open(self.path, "rb") as handle:
-            first, file = self._look(handle)
-            if file != self._file or (self._first and first != self._first):
-                raise self._replaced("while it was read, so scoring stopped before the first new row")
-            self._first = first
-            if os.fstat(handle.fileno()).st_size < self.position:
-                raise PipelineError(f"{self.name} became shorter. Scoring stopped so that no row is missed.")
+            self._same(handle)
             handle.seek(self.position)
             while len(records) < max_rows:
                 start = handle.tell()
@@ -95,13 +91,38 @@ class FileSource:
                 if line.endswith(b"\n"):
                     records.append(Record(start, handle.tell(), line.rstrip(b"\r\n")))
                     continue
-                handle.seek(start)  # nothing new, or a line that is still being written
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(min(0.05, max_wait))
+                if not self._still(handle, records, sure):
+                    break
+                sure = len(records)
+                handle.seek(start)  # nothing new, or a line that is still being written
+            # What was read since the last look may come from a file that was written over this one.
+            self._still(handle, records, sure)
         if records:
             self.position = records[-1].next
         return records
+
+    def _same(self, handle: BinaryIO) -> None:
+        """Stop when this is not the file that was read so far."""
+        first, file = self._look(handle)
+        if file != self._file or (self._first and first != self._first):
+            raise self._replaced("while it was read, so scoring stopped before the first new row")
+        self._first = first
+        if os.fstat(handle.fileno()).st_size < self.position:
+            raise PipelineError(f"{self.name} became shorter. Scoring stopped so that no row is missed.")
+
+    def _still(self, handle: BinaryIO, records: list[Record], sure: int) -> bool:
+        """Whether it still is the same file. If not, only the `sure` rows from before stay, and without any it stops."""
+        try:
+            self._same(handle)
+        except PipelineError:
+            del records[sure:]
+            if not records:
+                raise
+            return False
+        return True
 
     def commit(self, position: int) -> None:
         self._first = self._first or self._fingerprint()[0]

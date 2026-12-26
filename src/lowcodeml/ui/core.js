@@ -21,7 +21,7 @@ function fill(node, props, children) {
 }
 
 /** Columns with values that were accepted as blanks, because they did not fit the type of the table before. A new type brings them back. */
-export const madeBlank = (info) => Object.entries(info.compared?.misfits ?? {}).filter(([c, f]) => (info.types[c] ?? f.type) === f.type).map(([c]) => c);
+export const madeBlank = (info) => Object.entries(info.compared?.misfits ?? {}).map(([c, f]) => [info.renamed[c] ?? c, f]).filter(([c, f]) => (info.types[c] ?? f.type) === f.type).map(([c]) => c);
 /** Whether a column called this, such as customer_id, only tells rows apart, unlike an amount such as different_customer_id. `names_rows` in data.py asks the same. */
 const WORDS_IN_ID = /(paid|valid|covid|grid|acid|void|solid|liquid|fluid|humid|rapid|hybrid|android|steroid|centroid|thyroid)$|^(aid|bid|did|hid|kid|lid|mid|rid|arid|avid|laid|maid|raid|said|skid|braid|plaid|rigid|vivid|lipid|timid|squid|orchid|pyramid|plasmid|sigmoid|opioid|asteroid|medicaid)$/;
 const inSmall = (column) => ((word) => Boolean(word) && !WORDS_IN_ID.test(word))(column.match(/(?:^|[^A-Za-z])([a-z]+id)$/)?.[1]);
@@ -490,10 +490,10 @@ export function choice(legend, options, value, onchange) {
 let choices = 0;
 /**
  * The actions of a part that are seldom needed, behind one button "More". A head shows three buttons at most, and the
- * others stand in here (docs/design-system). Use buttons and links as for `section`.
+ * others stand in here. Use buttons and links as for `section`.
  */
 export function more(...items) {
-  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, "More", h("span", { class: "arrow", "aria-hidden": "true" }));
+  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, h("span", { class: "word" }, "More"), h("span", { class: "arrow", "aria-hidden": "true" }));
   const menu = h("div", { id, popover: "auto", class: "menu of-actions" }, items);
   const place = () => beneath(menu, opener);
   menu.addEventListener("toggle", (e) => {
@@ -948,7 +948,7 @@ export function save(content, name) {
 // ---- background jobs
 
 /** Jobs that a page starts by itself. */
-export const QUIET = new Set(["profile", "suggest_cleaning"]);
+export const QUIET = new Set(["profile", "suggest_cleaning", "related_rows", "overview"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 /** Whether a job tries several settings, so that it can end early with the best so far. */
 const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.model === "auto");
@@ -1027,6 +1027,6 @@ export async function upload(project, file, say) {
 }
 export async function start(project, kind, params, title, say) { // the job keeps its title, for when the page is loaded again
   // Measuring and looking for problems only fill in what can be read, so they make way for work the person asked for.
-  if (!QUIET.has(kind)) for (const j of jobs.going.values()) if (j.quiet) j.cancel().catch(() => {});
+  if (!QUIET.has(kind)) for (const j of jobs.going.values()) if (j.quiet && j.kind !== "overview") j.cancel().catch(() => {});
   return asking(project, async () => follow(project, await post(`projects/${url(project)}/jobs`, { kind, params, title }), title, say));
 }

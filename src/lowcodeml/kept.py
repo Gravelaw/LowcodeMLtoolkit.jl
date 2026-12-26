@@ -25,6 +25,10 @@ class Kept:
 
     def add(self, entry: dict, model: str, loss: float) -> None:
         line = {"trial": entry["trial"], "model": model, "params": entry["params"], "prep": entry.get("prep")}
+        if "target.scale" in (line["prep"] or {}):  # a setting of its own when it is used again
+            line["prep"] = {k: v for k, v in line["prep"].items() if k != "target.scale"}
+            if (scale := entry["prep"]["target.scale"]) != "none":
+                line["target_scale"] = scale
         line |= {"mean": entry["mean"], "sd": entry["sd"], "loss": loss}
         new = not self.path.exists()
         self.path.parent.mkdir(parents=True, exist_ok=True)

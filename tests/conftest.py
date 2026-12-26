@@ -2,12 +2,29 @@
 
 import importlib.util
 import os
+import time
 
 import numpy as np
 import polars as pl
 import pytest
 
 import lowcodeml as lc
+
+# How long a test waits for something that goes on by itself: a job, a saved table, words on a page. Waiting ends
+# as soon as it is there, so only a test that fails takes this long. The checks run on slow, busy computers, so
+# give no single wait a limit of its own.
+PATIENCE = 120  # seconds
+# How long a stopped process may still be there. Short on purpose: one that was not stopped also ends, only later.
+GONE = 30
+
+
+def until(reached, what="what the test waits for"):
+    """Ask again and again until the answer is something, and return it. `what` is the text of the failure."""
+    end = time.monotonic() + PATIENCE
+    while not (answer := reached()):
+        assert time.monotonic() < end, f"{what}: not after {PATIENCE} seconds"
+        time.sleep(0.05)
+    return answer
 
 
 def people(rows: int = 400, seed: int = 0) -> pl.DataFrame:

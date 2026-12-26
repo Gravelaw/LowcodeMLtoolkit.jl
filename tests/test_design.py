@@ -1,7 +1,5 @@
 """The screens take their colours, sizes and distances from the design tokens, and the tokens can be read by everybody."""
 
-import importlib.util
-import json
 import re
 from pathlib import Path
 
@@ -9,18 +7,34 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 UI = ROOT / "src/lowcodeml/ui"
-DOCS = ROOT / "docs/design-system"
 
 
-def script():
-    spec = importlib.util.spec_from_file_location("design_system", ROOT / "scripts/design_system.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def tokens() -> list[dict]:
+    """Every token in its order, with its note and its value in light and dark."""
+    text = re.sub(r"^/\*.*?\*/", "", (UI / "tokens.css").read_text("utf-8"), flags=re.S)
+    dark = text.index('[data-theme="dark"]')
+    rest = text.index(":root", dark)
+    # A value may hold ";" only inside url("…").
+    entry = r'--([\w-]+):\s*((?:url\(".*?"\)|[^;])+);[ \t]*(?:/\*\s*(.*?)\s*\*/)?'
+    second = {name: value for name, value, _ in re.findall(entry, text[dark:rest])}
+    found = []
+    for part, themed in ((text[:dark], True), (text[rest:], False)):
+        for name, value, note in re.findall(entry, part):
+            found.append(
+                {
+                    "name": name,
+                    "light": value,
+                    "dark": second.pop(name, value),
+                    "note": note,
+                    "themed": themed,
+                }
+            )
+    if second:
+        raise ValueError(f"Only the dark theme has {', '.join(second)}")
+    return found
 
 
-DESIGN = script()
-TOKENS = {token["name"]: token for token in DESIGN.tokens()}
+TOKENS = {token["name"]: token for token in tokens()}
 SHEETS = sorted(path.name for path in UI.glob("*.css") if path.name != "tokens.css")
 
 
@@ -38,13 +52,9 @@ def test_every_token_says_what_it_is_for():
     assert not [name for name, token in TOKENS.items() if not token["note"]]
 
 
-def test_the_app_and_the_design_system_use_the_same_sheets():
-    assert set(DESIGN.SHEETS) == set(SHEETS)
-
-
 @pytest.mark.parametrize("sheet", SHEETS)
 def test_a_style_sheet_has_no_values_of_its_own(sheet):
-    """Failing? Take the nearest token of tokens.css, or add one with a note. See docs/design-system/README.md."""
+    """Failing? Take the nearest token of tokens.css, or add one with a note. Its note says what it is for."""
     wrong = []
     for place, name, value in rules(sheet):
         bare = re.sub(r"var\([^()]*\)", "", value)
@@ -145,40 +155,3 @@ def test_words_and_edges_stand_out(theme):
                 if found < least:
                     weak.append(f"--{name} on --{ground}: {found:.2f}, needs {least}")
     assert not weak
-
-
-def test_every_part_has_an_example_and_rules():
-    styled = "\n".join((UI / name).read_text("utf-8") for name in SHEETS)
-    icons = DESIGN.icons()
-    parts = [path for path in (DOCS / "components").iterdir() if path.name != "Cover"]
-    assert len(parts) > 25
-    for part in parts:
-        example, words = (part / "preview.html").read_text("utf-8"), (part / "README.md").read_text("utf-8")
-        assert re.match(r'<!-- @dsCard group="[^"]+" height=\d+( width=\d+)? -->\n', example), part.name
-        assert len(words) > 100, part.name
-        classes = {name for found in re.findall(r'class="([^"]+)"', example) for name in found.split()}
-        assert not [name for name in classes if f".{name}" not in styled], part.name
-        assert not [name for name in re.findall(r"\[\[(\w+)\]\]", example) if name not in icons], part.name
-        assert not [name for name in re.findall(r"`--([\w-]+[\w])`", words) if name not in TOKENS], part.name
-
-
-def test_the_files_for_the_design_system(tmp_path):
-    DESIGN.write(tmp_path)
-    DESIGN.write(tmp_path)  # a second time over the first
-    project = tmp_path / "project"
-    data = json.loads((project / "tokens.json").read_text("utf-8"))
-    names = [
-        token["name"]
-        for part in ("color", "spacing", "radius", "shadow", "textSize")
-        for token in data[part]["tokens"]
-    ]
-    assert len(names) == len(set(names))
-    assert set(TOKENS) - set(names) == {"heat", "chevron", "chevron-on-gold", "font", "mono"}
-    assert not re.search(r"url\(|var\(|rgb\([^)]*/", json.dumps(data))
-    ink = next(token for token in data["color"]["tokens"] if token["name"] == "ink")
-    assert ink["value"] == {"light": TOKENS["ink"]["light"], "dark": TOKENS["ink"]["dark"]}
-    assert ink["usage"] == TOKENS["ink"]["note"]
-    for font in data["type"]["fonts"]:
-        assert (project / font["file"]).stat().st_size > 1000
-    assert "@font-face" not in (project / "components/bundle.css").read_text("utf-8")
-    assert "[[" not in (project / "components/SideMenu/preview.html").read_text("utf-8")

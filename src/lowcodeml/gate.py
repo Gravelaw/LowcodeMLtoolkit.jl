@@ -779,6 +779,18 @@ def _chart(gate: Gate, asked: dict, result: dict) -> dict:
     return {**result, "result": _CHARTS[kind](gate, asked, result["result"])}
 
 
+def _rules(gate: Gate, asked: dict, result: dict) -> dict:
+    """A rule that only a few rows break stays on the list, without their number."""
+    least = gate.judge.smallest
+
+    def line(one: dict) -> dict:
+        few = isinstance(one.get("rows"), int) and 0 < one["rows"] < least
+        gate.held += few
+        return {**one, "rows": f"fewer than {least}"} if few else one
+
+    return {**result, "rules": [line(one) for one in result["rules"]]} if "rules" in result else result
+
+
 def _without(*keys: str) -> Callable:
     """Leave these parts out wherever they stand."""
 
@@ -839,6 +851,9 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "describe_project": _count,
     "set_table_steps": _count,
     "try_combine": _count,
+    "save_reshape": _count,
+    "check_rules": _rules,
+    "set_table_rules": _rules,
     "summarize": _summary,
     "describe_groups": _overview,
     "relate_columns": _cross,
@@ -855,5 +870,6 @@ OF_VALUES = {
     *("profile_table", "summarize", "chart", "value_spread", "averages", "grouped_bars", "explain_change"),
     *("describe_groups", "compare_groups", "relate_columns", "regression", "survival_curves"),
     *("survival_factors", "clustermap", "time_pattern", "month_filters", "suggest_fills", "suggest_cleaning"),
+    *("overview", "compare_visits", "check_rules", "similar_spellings"),
     *("preview_table_step", "find_groups", "find_unusual", "split_data", "forecast", "check_drift"),
 }

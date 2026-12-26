@@ -1,9 +1,12 @@
 """Every row lands in exactly one place, and groups and time are respected."""
 
+import time
+
 import numpy as np
 import polars as pl
 import pytest
 
+import lowcodeml as lc
 from lowcodeml import PipelineError
 from lowcodeml import data as tables
 from lowcodeml import portable as core
@@ -111,3 +114,105 @@ def test_group_and_time_together_are_warned_about(project):
     project.roles("people", branch="group", day="time")
     assert "'day'" in project.split("people")["warnings"][0]
     assert "'branch'" in project.split("people", "time")["warnings"][0]
+
+
+def _grouped(seed, groups=60, holders=12, size=None):
+    """Customers with several rows each, of whom only some have the rare outcome, in some of their rows."""
+    rng = np.random.default_rng(seed)
+    sizes = size if size is not None else rng.integers(2, 12, groups)
+    who = np.repeat(np.arange(groups), sizes)
+    yes = (who < holders) & (rng.random(len(who)) < 0.5)
+    yes[np.unique(who, return_index=True)[1][:holders]] = True
+    return pl.DataFrame({"who": who, "y": np.where(yes, "yes", "no")}).sample(
+        fraction=1, shuffle=True, seed=1
+    )
+
+
+def _settings(seed=1, folds=5, test_size=0.2, **more):
+    return {"strategy": "group", "group": "who", "folds": folds, "test_size": test_size, "seed": seed, **more}
+
+
+def test_every_part_of_a_group_split_gets_the_rare_outcome():
+    for seed in range(50):
+        df = _grouped(seed)
+        parts_ = core.assign_folds(df, _settings(seed, balanced=True), "y")
+        seen = df.with_columns(part=pl.Series(parts_))
+        assert seen.group_by("who").agg(pl.col("part").n_unique())["part"].max() == 1
+        with_yes = seen.filter(pl.col("y") == "yes")["part"].unique().sort().to_list()
+        assert with_yes == [-1, 0, 1, 2, 3, 4]
+        assert abs((parts_ == core.TEST).mean() - 0.2) < 0.05
+        assert np.ptp(np.bincount(parts_[parts_ >= 0])) < 0.05 * df.height
+
+
+def test_balanced_groups_follow_the_seed():
+    df = _grouped(3)
+    drawn = [core.assign_folds(df, _settings(s, balanced=True), "y") for s in (1, 1, 2, 3)]
+    assert (drawn[0] == drawn[1]).all() and (drawn[0] != drawn[2]).any() and (drawn[2] != drawn[3]).any()
+
+
+def test_a_split_from_before_groups_were_balanced_is_repeated():
+    df = _grouped(5).sort("who", "y")
+    drawn = core.assign_folds(df, _settings(7), "y")
+    assert (
+        core.folds_checksum(np.arange(df.height), drawn)
+        == "123411fe5439808fc40b62cf4ba3f423d925f493ce2f266a034578ce711a56aa"
+    )
+
+
+@pytest.mark.parametrize("test_size", [0, 0.2])
+def test_groups_of_any_size_fill_every_part(test_size):
+    """One huge group, exactly as many groups as parts, and training rows that are split once more."""
+    for sizes in ([500, 3, 2, 2, 2, 1], [5] * 6, [40, 30, 20, 10, 5, 5, 1, 1]):
+        df = _grouped(1, len(sizes), 3, np.array(sizes))
+        drawn = core.assign_folds(df, _settings(4, test_size=test_size, balanced=True), "y")
+        assert set(drawn.tolist()) == set(range(-1 if test_size else 0, 5))
+        assert (drawn == core.TEST).mean() < 0.3
+
+
+def test_many_small_groups_are_placed_fast_and_evenly():
+    df = _grouped(2, 200_000, 4_000, np.full(200_000, 2))
+    begin = time.perf_counter()
+    drawn = core.assign_folds(df, _settings(balanced=True), "y")
+    assert time.perf_counter() - begin < 5
+    counts = (
+        df.with_columns(part=pl.Series(drawn)).filter(pl.col("y") == "yes")["part"].value_counts()["count"]
+    )
+    assert drawn.max() == 4 and counts.max() < 1.4 * counts.min()
+
+
+def test_an_outcome_of_few_groups_is_kept_for_learning():
+    df = _grouped(1).with_columns(y=pl.when(pl.col("who") == 3).then(pl.lit("odd")).otherwise("y"))
+    for seed in range(20):
+        drawn = core.assign_folds(df, _settings(seed, balanced=True), "y")
+        assert "odd" not in df.filter(pl.Series(drawn == core.TEST))["y"].to_list()
+
+
+@pytest.fixture
+def customers(tmp_path):
+    def make(df, **roles):
+        df.write_csv(tmp_path / "c.csv")
+        p = lc.create(tmp_path / f"p{len(list(tmp_path.iterdir()))}", task="classification")
+        p.add(tmp_path / "c.csv", "c")
+        p.roles("c", y="target", **roles)
+        return p
+
+    return make
+
+
+def test_the_split_keeps_the_outcomes_of_each_part(customers):
+    df = _grouped(4)
+    split = customers(df, who="group").split("c")
+    assert split["settings"]["balanced"] is True and not split["warnings"]
+    table = np.array([split["outcome_rows"]["test"], *split["outcome_rows"]["folds"]])
+    assert table.sum() == df.height and table[:, 1].sum() == (df["y"] == "yes").sum() and table.min() > 0
+
+
+def test_parts_without_an_outcome_are_named_or_refused(customers):
+    df = _grouped(4, holders=2)
+    said = customers(df, who="group").split("c")["warnings"]
+    assert any("Use fewer folds" in w for w in said) and any("in the test rows" in w for w in said)
+    late = pl.DataFrame(
+        {"day": range(100), "x": [i % 7 for i in range(100)], "y": ["no"] * 90 + ["yes"] * 10}
+    )
+    with pytest.raises(PipelineError, match="hold no 'yes'"):
+        customers(late, day="time").split("c")

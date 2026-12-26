@@ -36,9 +36,32 @@ KINDS: dict[str, Kind] = {
     "histogram": Kind(
         "Histogram", "Which values are common?", "a number", "hist histplot displot distribution px.histogram bin"
     ),
+    "curve": Kind(
+        "Density curve", "Which shape have the values?", "a number",
+        "kde kdeplot rug rugplot distplot create_distplot transform_density density",
+    ),
+    "cumulative": Kind(
+        "Cumulative curve", "Which share lies below a value?", "a number", "ecdf ecdfplot px.ecdf cumulative"
+    ),
     "box": Kind("Box plot", "Where do most values lie?", "a number", "box boxplot catplot mark_boxplot px.box whisker"),
     "steps": Kind(
         "Box with many steps", "How do large groups spread?", "a number", "boxenplot boxen letter value plot"
+    ),
+    "violin": Kind(
+        "Violins", "Which shape has each group?", "a number, and a label for the groups",
+        "violin violinplot px.violin catplot",
+    ),
+    "ridges": Kind(
+        "Ridges", "How do the shapes of many groups differ?", "a number, and a label for the groups",
+        "ridgeline ridgeplot joyplot kdeplot",
+    ),
+    "strip": Kind(
+        "Rows in strips", "Where is every row?", "a number, and a label for the groups",
+        "strip stripplot px.strip jitter mark_tick",
+    ),
+    "swarm": Kind(
+        "Rows side by side", "Where is every row, and where are many?", "a number, and a label for the groups",
+        "swarm swarmplot beeswarm",
     ),
     "averages": Kind(
         "Averages with their range", "How sure is each average?", "a number, and a label or a date",
@@ -48,17 +71,54 @@ KINDS: dict[str, Kind] = {
         "Points", "Do two numbers go together?", "two numbers",
         "scatter scatterplot relplot dots mark_point mark_circle px.scatter",
     ),
+    "trend": Kind(
+        "Points with a trend line", "Which direction does it take?", "two numbers",
+        "regplot lmplot trendline trendline=ols transform_regression regression line",
+    ),
+    "smooth": Kind(
+        "Points with a smooth line", "Does the direction change?", "two numbers",
+        "lowess loess trendline=lowess transform_loess smooth",
+    ),
     "density": Kind(
         "Density grid", "Where do most rows lie?", "two numbers",
         "density_heatmap 2d histogram histogram2d hist2d px.density_heatmap mark_rect",
     ),
     "hexagons": Kind("Hexagons", "Where do most rows lie?", "two numbers", "hexbin hexbin_mapbox create_hexbin"),
+    "contours": Kind(
+        "Contour lines", "Where are the hills?", "two numbers",
+        "contour density_contour px.density_contour contourf kdeplot",
+    ),
     "heatmap": Kind(
         "Heatmap", "Which pair stands out?", "two labels", "heatmap imshow px.imshow cross table crosstab matrix"
     ),
     "together": Kind(
         "Columns that move together", "Which columns are alike?", "several columns",
         "clustermap correlation matrix corr dendrogram create_dendrogram",
+    ),
+    "area": Kind(
+        "Area", "What makes up the total over time?", "a date, and rows or a total",
+        "area px.area mark_area stackplot stackgroup",
+    ),
+    "slope": Kind("Slope", "Who rose and who fell?", "a date and a label", "slope slopegraph pointplot"),
+    "gaps": Kind(
+        "Two dots with their distance", "How far apart are two values?",
+        "a label, and a second label or two numbers", "dumbbell ranged dot plot connected dot plot",
+    ),
+    "lollipop": Kind(
+        "Dots on a line from zero", "How large is each of many groups?", "a label", "lollipop dot plot stem"
+    ),
+    "lean": Kind(
+        "Answers around a middle", "How do answers lean?", "a label, and answers on a scale",
+        "likert diverging bars",
+    ),
+    "bubbles": Kind(
+        "Bubbles", "Do three numbers go together?", "three numbers", "bubble size scatter with size"
+    ),
+    "calendar": Kind("Calendar", "Which days stand out?", "a date", "calendar weather heatmap calmap"),
+    "treemap": Kind("Treemap", "Which parts are large?", "a label, and rows or a total", "treemap px.treemap"),
+    "matrix": Kind(
+        "Every pair of numbers", "Which pairs are worth a look?", "three to five numbers",
+        "scatter matrix pairplot pairgrid splom scatter_matrix px.scatter_matrix",
     ),
     "groups": Kind(
         "Groups compared on many columns", "Which groups are alike?", "a label and several columns",
@@ -68,21 +128,7 @@ KINDS: dict[str, Kind] = {
 
 # Kinds that come later: what to use until then.
 LATER: dict[str, tuple[str, str]] = {
-    "Violin or ridgeline": ("violin violinplot ridgeline ridgeplot joyplot px.violin", "box"),
-    "Strip or swarm": ("strip stripplot swarm swarmplot beeswarm px.strip jitter", "box"),
-    "Cumulative curve": ("ecdf ecdfplot px.ecdf cumulative", "histogram"),
-    "Density curve": ("kde kdeplot rug rugplot distplot create_distplot transform_density", "histogram"),
-    "Contour lines": ("contour density_contour px.density_contour contourf", "density"),
-    "Small multiples": ("facet facetgrid facet_row facet_col small multiples trellis row column", "beside"),
-    "Trend line": ("regplot lmplot trendline residplot lowess loess transform_regression", "scatter"),
-    "Area": ("area px.area mark_area stackplot stackgroup", "line"),
-    "Slope": ("slope slopegraph", "line"),
-    "Dumbbell or lollipop": ("dumbbell lollipop dot plot stem ranged dot plot", "averages"),
-    "Diverging bars": ("likert diverging bars", "share"),
-    "Scatter matrix": ("pairplot pairgrid splom scatter_matrix px.scatter_matrix", "together"),
-    "Bubble": ("bubble size", "scatter"),
-    "Calendar": ("calendar weather heatmap", "line"),
-    "Treemap": ("treemap px.treemap", "bars"),
+    "Distance from the line": ("residplot", "trend"),
     "Waterfall": ("waterfall", "bars"),
     "Funnel": ("funnel px.funnel", "bars"),
     "Pyramid": ("pyramid population pyramid", "beside"),
@@ -114,6 +160,15 @@ LEFT_OUT: dict[str, tuple[str, str, str]] = {
     "Streamgraph": ("streamgraph stream graph", "it has no base line", "line"),
     "Ternary and physics": ("ternary smith carpet quiver streamline", "it is made for physics", "scatter"),
     "Network graph": ("network graph node link force directed", "it cannot be read when it is large", "together"),
+}  # fmt: skip
+
+
+# What is no kind of its own but a setting of the others: where to find it.
+SETTINGS: dict[str, tuple[str, str, str]] = {
+    "Small multiples": (
+        "facet facetgrid facet_row facet_col small multiples trellis row column", "bars",
+        "Choose a column under “A chart for each”. It works with most kinds.",
+    ),
 }  # fmt: skip
 
 
@@ -155,6 +210,8 @@ def find_kind(text: str) -> list[dict]:
     for title, (names, reason, instead) in LEFT_OUT.items():
         why = f"Left out, because {reason}. Instead: {KINDS[instead].title.lower()}."
         found.append((_fit(asked, title, names), 0, {"kind": instead, "title": title, "why": why}))
+    for title, (names, kind, why) in SETTINGS.items():
+        found.append((_fit(asked, title, names), 0, {"kind": kind, "title": title, "why": why}))
     best = sorted((f for f in found if f[0]), key=lambda f: (-f[0], -f[1]))
     exact = [f for f in best if f[0] == 3]
     return [one for *_, one in (exact or best)[:6]]
@@ -163,14 +220,29 @@ def find_kind(text: str) -> list[dict]:
 def fitting(across: str | None, up: str | None, colour: str | None, summary: str | None) -> list[str]:
     """The kinds that these columns can be drawn as. Each argument is what a column holds: number, label or date."""
     adds_up = up is None or summary == "sum"
+    if across == DATE and colour:
+        return ["line", *(["area"] if adds_up else []), "slope"]
     if across == DATE:
-        return ["line", *(["bars", *(["averages"] if up else [])] if not colour else [])]
+        return ["line", "bars", *(["averages"] if up else []), *(["area"] if adds_up else []), "calendar"]
     if across == LABEL and colour:
-        return ["beside", *(["stacked", "share"] if adds_up else []), "heatmap"]
+        whole = ["stacked", "share", "lean", "treemap"] if adds_up else []
+        return ["beside", *whole, "gaps", "heatmap"]
     if across == LABEL:
-        return ["bars", *(["box", "steps", "averages"] if up == NUMBER else [])]
+        return [
+            "bars",
+            *(["box", "steps", "violin", "ridges", "strip", "swarm", "averages"] if up == NUMBER else []),
+            *(["gaps"] if up else []),
+            "lollipop",
+            *(["treemap"] if adds_up else []),
+        ]
     if across == NUMBER and up:
-        return ["scatter", *(["density", "hexagons"] if not colour else [])]
+        alone = ["trend", "smooth", "density", "hexagons", "contours"]
+        return ["scatter", *(alone if not colour else []), "bubbles"]
     if across == NUMBER:
-        return ["histogram", *(["box", "steps", "bars"] if not colour else [])]
+        return [
+            "histogram",
+            "curve",
+            "cumulative",
+            *(["box", "steps", "strip", "swarm", "bars"] if not colour else []),
+        ]
     return []

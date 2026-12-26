@@ -24,6 +24,27 @@ SWAPS = [TREE, "custom_network"]
 T = {"project": "demo", "table": "staff"}
 P = {"project": "demo"}
 CITY = {"across": "city"}
+RULES = [
+    {"column": "income", "max": 900_000},
+    {"formula": "age > 22"},
+    {"column": "email", "pattern": "[a-w]+@.*"},
+    {"unique": ["patient"]},
+    {"column": "city", "allowed": ["Oslo", "Rome", "Lima"]},
+]
+LONG = {"table": "staff", "families": {"score": ["age", "days"]}, "counter": "visit"}
+WIDE = {"table": "staff", "way": "columns", "row": ["left"], "names": "city", "values": ["income"]}
+VISITS = {"outcome": "score", "patient": "id", "arm": "left", "visit": "visit"}
+CONTRACT = """
+[columns.income]
+type = "number"
+max = 1000
+[columns.city]
+type = "category"
+allowed = ["Oslo"]
+[[rules]]
+column = "age"
+max = 30
+"""
 RIGHT = [
     ("list_projects", {}),
     ("describe_project", P),
@@ -31,6 +52,23 @@ RIGHT = [
     ("profile_table", T),
     ("suggest_cleaning", T),
     ("suggest_fills", T),
+    ("overview", T),
+    ("overview", {**T, "understand": "income"}),
+    ("name_outcomes", T),
+    ("similar_spellings", {**T, "column": "city"}),
+    ("similar_spellings", {**T, "column": "email"}),
+    ("rename_columns", {**T, "tidy": True, "save": False}),
+    ("column_origin", {**T, "column": "income"}),
+    ("check_formula", {**T, "formula": "income / age"}),
+    ("check_formula", {**T, "formula": "note"}),
+    ("check_rules", {**T, "rules": RULES}),
+    ("set_table_rules", {**T, "rules": RULES}),
+    ("check_rules", T),
+    ("try_reshape", {**P, "shape": LONG}),
+    ("try_reshape", {**P, "shape": {**WIDE, "summary": "highest"}}),
+    ("save_reshape", {**P, "shape": LONG, "table": "long"}),
+    ("compare_visits", {**P, "table": "long", **VISITS}),
+    ("check_file", {**P, "folder": "shared", "file": "staff.csv", "contract": CONTRACT}),
     ("preview_table_step", {**T, "step": {"op": "filter", "formula": "age > 30"}}),
     ("preview_table_step", {**T, "step": {"op": "replace", "column": "city", "values": {"Rome": "Roma"}}}),
     ("set_table_steps", {**T, "steps": []}),
@@ -254,12 +292,15 @@ async def test_no_answer_holds_a_planted_text(answers):
             "rollback_model",
             "add_outcomes",
             "describe_groups",
+            "name_outcomes",
         ),
     }
     assert next(e for t, e, _ in right if t == "chart") is False
     summary = next(json.loads(x) for t, _, x in right if t == "summarize" and "mean of income" in x)
     assert len(summary["rows"]) == 2  # the rare city, and one more so that it cannot be worked out
     assert "not_sent" in summary
+    [rule, *_] = json.loads(next(x for t, _, x in right if t == "check_rules"))["rules"]
+    assert (rule["broken"], rule["rows"]) == (True, "fewer than 5")
 
 
 async def test_errors_say_what_would_be_right(answers):

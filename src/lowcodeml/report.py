@@ -63,6 +63,9 @@ def step_words(step: dict) -> str:
     if op == "tidy":
         case = {"lower": "small letters", "upper": "large letters", "title": "first letter large"}
         return f"tidy the text in {listed}" + (f" ({case[step['case']]})" if step.get("case") in case else "")
+    if op == "rename":
+        pairs = [f"{a} to {b}" for a, b in step["names"].items()]
+        return f"rename {', '.join(pairs[:3])}" + (f" and {len(pairs) - 3} more" if len(pairs) > 3 else "")
     if op == "drop_missing":
         return f"remove rows with a blank in {listed}"
     if op == "dedupe":
@@ -89,6 +92,8 @@ def made_from(store: Store, finding: dict) -> dict | None:
         out[name] |= file_of(data.table_meta(store, name))
         if blank := made_blank(store, name):
             out[name]["made_blank"] = blank
+        if told := _told(store, name, finding):
+            out[name]["came_from"] = told
     return out or None
 
 
@@ -105,8 +110,19 @@ def file_words(was: dict) -> str:
 
 def made_blank(store: Store, table: str) -> dict[str, int]:
     """Columns whose values were accepted as blanks at the import and still are, with how many."""
-    types, compared = data.table_types(store, table), data.table_meta(store, table).get("compared", {})
+    types, compared = data.file_types(store, table), data.table_meta(store, table).get("compared", {})
     return {c: f["count"] for c, f in compared.get("misfits", {}).items() if types.get(c) == f["type"]}
+
+
+def _told(store: Store, table: str, finding: dict) -> list[str]:
+    """Where the columns of a result come from, for those that were not simply in the file of the table."""
+    from .origin import origins
+
+    words = set(re.findall(r"\w+", " ".join(str(finding.get(k) or "") for k in ("title", "text", "code"))))
+    found = origins(store, table)
+    return [
+        o["sentence"] for c, o in found.items() if len(o["path"]) > 1 and set(re.findall(r"\w+", c)) <= words
+    ][:10]
 
 
 def _of_run(store: Store, run_id: str) -> dict:
@@ -205,6 +221,7 @@ def keep_finding(
     finding = {
         k: v for k, v in finding.items() if k not in ("changed", "said", "about")
     }  # said anew each time, never stored
+    finding = _only_shown(finding)
     # One that comes back with its date was kept before: what it was made from is not how the tables are now.
     if "created" not in finding:
         if "request" not in finding and (asked := _asked(finding)):
@@ -227,6 +244,15 @@ def keep_finding(
         return items if again else [*items, new]
 
     return {**_change(store, change), "again": again}
+
+
+def _only_shown(finding: dict) -> dict:
+    """Without what the page keeps in its rows beside the columns that it shows, such as every point of a drawing."""
+    out = {**finding, **({"more": [_only_shown(p) for p in finding["more"]]} if finding.get("more") else {})}
+    if out.get("columns") and out.get("rows"):
+        keys = {c["key"] for c in out["columns"]}
+        out["rows"] = [{k: v for k, v in row.items() if k in keys} for row in out["rows"]]
+    return out
 
 
 def _asked(finding: dict) -> dict | None:
@@ -372,6 +398,7 @@ REPORTED = {
     "explain_change": "explain_change",
     "describe_groups": "describe_groups",
     "compare_groups": "compare_groups",
+    "compare_visits": "compare_visits",
     "relate_columns": "relate_columns",
     "regression": "regression",
     "survival_curves": "survival_curves",

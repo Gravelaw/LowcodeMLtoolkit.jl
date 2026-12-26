@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from . import data as tables
 from . import portable as core
 from . import portable_forecast as pf
 from . import registry
@@ -175,8 +176,10 @@ class Recorder:
             lines.append(self._answers(day, stamp, result, keys, rows))
         if items and not self.scorer.forecasts:  # dates and values of a history always move on
             raw = pl.concat(
-                [core.cast_table(i[1].lazy(), self.scorer.spec["inputs"]).collect() for i in items]
+                [core.cast_table(i[1].lazy(), core.read_inputs(self.scorer.spec)).collect() for i in items]
             )
+            if set(self.baseline["columns"]) - set(raw.columns):  # not in models from before this was kept
+                raw = registry.as_read(raw, self.scorer.spec)
             weight = None
             if any(core.WEIGHT in i[1].columns for i in items):
                 parts = [
@@ -269,9 +272,16 @@ def _add_up(total: dict, name: str, new: dict) -> None:
 
 
 def outcomes_of(
-    scorer: Scorer, lf: pl.LazyFrame, key: str | None = None, actual: str | None = None
+    scorer: Scorer,
+    lf: pl.LazyFrame,
+    key: str | None = None,
+    actual: str | None = None,
+    strange: dict[str, int] | None = None,
 ) -> pl.DataFrame:
-    """Rows with what really happened, as checksums of their ids and outcomes in the form of the answers."""
+    """Rows with what really happened, as checksums of their ids and outcomes in the form of the answers.
+
+    Outcomes that the model does not know are counted in `strange`, and the other rows are used. Without it, or when
+    nothing else is left, they are refused."""
     spec = scorer.spec
     if scorer.forecasts:
         panel = pf.build_panel(scorer.frame(lf), spec["split"], spec["target"])
@@ -283,6 +293,8 @@ def outcomes_of(
         return _outcome_lines(keys, pl.Series("a", panel["y"][row, step]))
     key, actual = key or spec.get("id") or "prediction_id", actual or spec["target"]
     schema = lf.collect_schema()
+    in_file = core.names_before(spec["steps"], schema)  # the next file can have the names it always had
+    key, actual = (c if c in schema else in_file.get(c, c) for c in (key, actual))
     missing = [c for c in (key, actual) if c not in schema]
     if missing:
         raise PipelineError(
@@ -290,7 +302,8 @@ def outcomes_of(
             f"Name the columns with key and actual. Found: {', '.join(c for c in schema if c != ROW)}.",
             "column_missing",
         )
-    kind = spec["inputs"][spec["id"]] if spec.get("id") else "text"
+    known = tables.types_after(spec["steps"], spec["inputs"])
+    kind = known.get(spec["id"], "text") if spec.get("id") else "text"
     frame = lf.select(
         core.cast_expr(key, kind, schema[key]).alias("key"),
         core.clean_text(actual).alias("text"),
@@ -302,9 +315,14 @@ def outcomes_of(
     ).collect()
     frame = frame.filter(pl.col("key").is_not_null() & pl.col("text").is_not_null())
     if spec["task"] == "classification":
+        if blank := [_as_read(old) for old, new in (spec.get("outcomes") or {}).items() if not new]:
+            frame = frame.filter(~_plainly(pl.col("text")).is_in(blank))  # these were unknown in training too
         frame = frame.with_columns(_class_numbers(frame["text"], spec).alias("a"))
     wrong = frame.filter(pl.col("a").is_null())["text"]
-    if wrong.len():
+    if strange is not None and spec["task"] == "classification" and wrong.len() < frame.height:
+        strange |= dict(wrong.value_counts(sort=True).iter_rows())
+        frame = frame.filter(pl.col("a").is_not_null())
+    elif wrong.len():
         examples = ", ".join(wrong.unique(maintain_order=True).head(3))
         expected = ", ".join(spec.get("labels") or spec["classes"] or []) or "numbers"
         raise PipelineError(
@@ -320,9 +338,23 @@ def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:
     numbers: dict[str, float] = {}
     for names in (spec["classes"], spec.get("labels") or []):
         for i, name in enumerate(names):
-            numbers.setdefault(name.strip().lower(), float(i))
-    plain = text.str.strip_chars().str.to_lowercase().str.replace(r"^(-?\d+)\.0+$", "$1")
-    return plain.replace_strict(numbers, default=None, return_dtype=pl.Float64)
+            numbers.setdefault(_as_read(name), float(i))
+    # The names in new files are often the old ones. An old name goes first, as it did in training.
+    old = {
+        _as_read(k): numbers[_as_read(v)]
+        for k, v in (spec.get("outcomes") or {}).items()
+        if _as_read(v) in numbers
+    }
+    plain = text.to_frame("t").select(_plainly(pl.col("t"))).to_series()
+    return plain.replace_strict({**numbers, **old}, default=None, return_dtype=pl.Float64)
+
+
+def _as_read(name: str) -> str:
+    return name.strip().lower()
+
+
+def _plainly(text: pl.Expr) -> pl.Expr:
+    return text.str.strip_chars().str.to_lowercase().str.replace(r"^(-?\d+)\.0+$", "$1")
 
 
 def _outcome_lines(keys: pl.Series, actual: pl.Series) -> pl.DataFrame:
@@ -361,8 +393,9 @@ def add_outcomes(
                 "outcomes, use a column as identifier and train again, or ask over HTTP, where answers get an id."
             )
         raise PipelineError(text, "empty")
-    with registry.open_rows(store, source, options) as lf:
-        lines = outcomes_of(scorer, lf, key, actual)
+    wanted = [key or scorer.spec.get("id"), actual or scorer.spec["target"], *core.read_inputs(scorer.spec)]
+    with registry.open_rows(store, source, options, filter(None, wanted)) as lf:
+        lines = outcomes_of(scorer, lf, key, actual, strange := {})
     known = lines.join(answers.select("k").unique(), on="k", how="semi")
     if not known.height:
         raise PipelineError(
@@ -372,7 +405,19 @@ def add_outcomes(
         )
     write_outcomes(folder, known)
     store.audit("outcomes added", model=model, version=scorer.version, rows=known.height)
-    return {"added": known.height, "not_answered": lines.height - known.height, "model": model}
+    out = {"added": known.height, "not_answered": lines.height - known.height, "model": model}
+    if strange:
+        out |= {"strange": strange, "note": strange_words(strange)}
+    return out
+
+
+def strange_words(strange: dict[str, int]) -> str:
+    """Names the outcomes of new rows that the model has never learned."""
+    rows, names = sum(strange.values()), ", ".join(f"{n} ({c:,})" for n, c in list(strange.items())[:5])
+    return (
+        f"{rows:,} row{'s' if rows > 1 else ''} not used, because the model does not know the outcome: {names}. "
+        "If it is another name for a known one, add it to the names of the outcomes and train again."
+    )
 
 
 def collect(store: Store, model: str, source: str | Path) -> dict:
@@ -474,8 +519,23 @@ def live_use(
             f"Called yes: {1000 * last['yes'] / last['rows']:.3g} of every 1,000 rows since {last['from']}; "
             f"you planned {1000 * share:.3g}."
         )
+    out["unit"] = _other_unit(scorer.fitted, answers)
     out["accuracy"] = _accuracy_verdict([p for p in out["periods"] if p.get("low") is not None])
     return out
+
+
+def _other_unit(fitted: dict, answers: pl.DataFrame) -> str | None:
+    """A question when the newest outcomes are ten times larger or smaller than those learned from."""
+    usual = fitted.get("usual")
+    if fitted["spec"]["task"] != "regression" or not usual:
+        return None
+    known = answers.filter(pl.col("real").is_not_null()).sort("t").tail(MIN_KNOWN)["real"]
+    middle = float(known.cast(pl.Float64).abs().median() or 0)
+    if len(known) < MIN_KNOWN or not middle or usual / 10 < middle < usual * 10:
+        return None
+    return (
+        f"Half of the newest outcomes are under {middle:,.4g}. In training it was {usual:,.4g}. Another unit?"
+    )
 
 
 def _files(folder: Path, kind: str) -> list[Path]:

@@ -2,12 +2,14 @@
 import { blob, button, closer, copyText, dialog, facts, field, fold, form, get, h, input, list, notice, num, picks, plural, problem, save, select, size, table, tick, checkbox, toast, typeWords, url, when } from "./core.js";
 import { brief } from "./columns.js";
 import { describeStep } from "./pages-clean.js";
+import { ruleWords, rulesList } from "./pages-rules.js";
 
 /** What differs from the import: steps, types that were changed and columns that are not used. */
 export function changesOf(info) {
-  const types = Object.entries(info.types).filter(([c, t]) => t !== info.original.types[c]).map(([column, now]) => ({ column, now, was: info.original.types[column] }));
+  const inFile = Object.fromEntries(Object.entries(info.renamed).map(([was, now]) => [now, was])), before = (c) => info.original.types[inFile[c] ?? c];
+  const types = Object.entries(info.types).filter(([c, t]) => t !== before(c)).map(([column, now]) => ({ column, now, was: before(column) }));
   const unused = Object.keys(info.roles).filter((c) => info.roles[c] === "ignore");
-  return { steps: info.steps, types, unused, count: info.steps.length + types.length, any: info.steps.length + types.length + unused.length > 0 };
+  return { steps: info.steps, types, unused, rules: info.rules, count: info.steps.length + types.length, any: info.steps.length + types.length + unused.length + info.rules.length > 0 };
 }
 const sizeWords = (rows, columns) => `${plural(rows, "row")}, ${plural(columns, "column")}`;
 const widthOf = (info) => Object.keys(info.types).length + info.derived.length;
@@ -30,9 +32,10 @@ export function savedWords(name, log) {
 /**
  * Everything that was changed, each with the way back. `done(words)` is called after something was undone.
  * Used on the Clean card and in the cleaning dialog, so both always say the same.
+ * `change(step, i)`: open the form of a fix that is a formula.
  */
-export function changesList(app, name, info, done) {
-  const { steps, types, unused, any } = changesOf(info), said = h("div");
+export function changesList(app, name, info, done, change) {
+  const { steps, types, unused, rules, any } = changesOf(info), said = h("div");
   if (!any) return null;
   const attempt = (work) => () => work().catch((error) => said.replaceChildren(problem(error)));
   const put = (next) => attempt(async () => {
@@ -49,6 +52,7 @@ export function changesList(app, name, info, done) {
     steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), h("div", { class: "tools" },
       i > 0 && button("Up", move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
       i < steps.length - 1 && button("Down", move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
+      change && ["derive", "filter"].includes(step.op) && button("Change…", () => change(step, i), "text", { "aria-label": `Change step ${i + 1}` }),
       button("Undo", put(steps.filter((_, n) => n !== i)), "text", { "aria-label": `Undo step ${i + 1}` }))))),
     (types.length > 0 || unused.length > 0) && h("ul", null,
       types.map(({ column, now, was }) => h("li", null, `${column} is read as ${typeWords(now)}, not ${typeWords(was)}`, h("div", { class: "tools" }, button("Undo", attempt(async () => {
@@ -58,7 +62,11 @@ export function changesList(app, name, info, done) {
       unused.length > 0 && h("li", null, h("span", { title: unused.join(", ") }, `${brief(unused)}: not used, but still in the table`), h("div", { class: "tools" }, button(unused.length > 1 ? "Use them again" : "Use it again", attempt(async () => {
         await app.act("roles", { table: name, roles: Object.fromEntries(unused.map((c) => [c, null])), revision: app.view.revision });
         await done(`Saved. ${brief(unused)} ${unused.length > 1 ? "are" : "is"} used again.`);
-      }), "text", { "aria-label": `Use ${brief(unused)} again` })))), said);
+      }), "text", { "aria-label": `Use ${brief(unused)} again` })))),
+    rulesList(rules, ruleWords, (i) => attempt(async () => {
+      await app.act("rules", { table: name, rules: rules.filter((_, n) => n !== i), revision: app.view.revision });
+      await done("Saved. The rule is gone.");
+    })), said);
 }
 
 /** Keep the table as it is now: as a second table, or as a file outside the app. */

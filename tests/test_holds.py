@@ -3,6 +3,7 @@
 
 import json
 import random
+import re
 
 import pytest
 from playwright.sync_api import expect
@@ -219,7 +220,7 @@ def test_the_page_says_what_the_file_holds_before_it_is_saved(page, workbench, s
     home = f"{workbench.split('#')[0]}#/staff"
     page.goto(workbench)
     expect(page.get_by_role("link", name="staff").first).to_be_visible()
-    page.goto(f"{home}/explore?table=staff")
+    page.goto(f"{home}/explore?table=staff&q=chart")
     for name, choice in (("Across", "income"), ("Up", "age"), ("Kind of chart", "scatter")):
         page.locator(f'label.field:has(> span:text-is("{name}")) > select').select_option(choice)
     expect(page.get_by_role("figure", name="age against income")).to_be_visible()
@@ -255,3 +256,51 @@ def test_the_page_says_what_the_file_holds_before_it_is_saved(page, workbench, s
     saved.value.save_as(tmp_path / "kept.html")
     text = (tmp_path / "kept.html").read_text("utf-8")
     assert len(planted(text)) > 500 and "9,345,674" in text
+
+
+KINDS_TO_KEEP = [
+    {"across": "branch", "up": "income", "kind": kind}
+    for kind in ("box", "steps", "violin", "ridges", "strip", "swarm", "averages", "lollipop")
+] + [
+    {"across": "income", "kind": "curve"},
+    {"across": "income", "kind": "cumulative"},
+    {"across": "income", "up": "age", "kind": "contours"},
+    {"across": "income", "up": "age", "kind": "trend"},
+    {"across": "branch", "colour": "shift", "up": "income", "summary": "mean", "kind": "gaps"},
+    {"across": "branch", "up": "income", "summary": "sum", "kind": "treemap"},
+    {"across": "shift", "up": "income", "summary": "mean", "kind": "bars", "panels": "branch"},
+    {"across": "shift", "up": "income", "kind": "box", "panels": "branch"},
+]
+
+
+def test_no_kind_of_chart_gives_away_what_is_left_out(page, workbench, staff):
+    page.goto(workbench)
+    expect(page.get_by_role("link", name="staff").first).to_be_visible()
+    for i, asked in enumerate(KINDS_TO_KEEP):
+        saved = staff.save_chart(f"c{i}", {"table": "staff", "settings": asked})
+        page.goto(f"{workbench.split('#')[0]}#/staff/explore?table=staff&chart={saved['id']}")
+        page.reload()  # so that the drawing before it cannot be taken for this one
+        chart = page.locator(".chart-box").first
+        expect(chart.get_by_role("application")).to_be_visible(timeout=60_000)
+        if asked["across"] != "branch" or "up" in asked:  # the first drawing without a saved chart
+            expect(page.get_by_role("application", name=re.compile("income"))).to_be_visible(timeout=60_000)
+        chart.get_by_role("button", name="Add to report").click()
+        expect(page.get_by_text("Added to the report.")).to_be_visible()
+        assert len(report.findings(staff.store)) == i + 1
+    kept = report.findings(staff.store)
+    assert [f["chart"]["kind"] for f in kept] == [a["kind"] for a in KINDS_TO_KEEP]
+    held = {e["id"]: e for e in holds.holds(staff.store)["entries"]}
+    for f in kept:
+        kind = f["chart"]["kind"]
+        found = held.get(f["id"], {})
+        if kind in ("strip", "swarm", "box", "steps", "trend"):
+            assert found["rows"], kind
+        if f["chart"].get("across") == "branch" or f["chart"].get("panels"):
+            assert found["groups"] or kind == "treemap", kind
+    holds.choose(staff.store, rows="hide", groups="hide")
+    for f in kept:
+        left = holds.without(f, {"rows": "hide", "groups": "hide"}, 5)
+        told = planted("<body" + json.dumps(left))
+        # The middle value of an odd number of rows is the value of one of them. Nothing else may be.
+        assert len(told) <= 9, (f["chart"], told)
+        assert not {*map(income, range(3)), *OF_ISLAND} & set(told), (f["chart"], told)

@@ -392,7 +392,7 @@ def test_moving_a_fill_keeps_what_somebody_chose_and_leaves_the_target_alone(tmp
     assert made["excluded"] == 23  # nobody knows the answer for these rows
     assert p.store.table_entry("people")["prep"] == {
         "columns": {"arm": {"label_missing": "own"}},
-        "scale": False,
+        "scale": "off",
     }
 
 

@@ -117,6 +117,8 @@ def describe_groups(
     question = f"How do the groups of {group} compare?" if group else f"What is in {table}?"
     if p_values and not wait:
         options = {"group": group, "one_row": one_row, "visit": visit and f"{visit_column} = {visit}"}
+        if not person:  # else one row stands for each of them
+            checks += stats._repeated_check(store, table, [group], where, several=True)
         checks += _p_values(
             store, table, lf, parts, options | {"where": where}, scope, figures, family or question
         )
@@ -430,7 +432,7 @@ def _heads(groups: list[dict], group: str | None, difference: bool, tested: bool
         heads.append({"key": f"g{i}", "label": f"{name} ({g['n']:,})", "num": True})
     if difference:
         heads.append({"key": "difference", "label": "standardized difference", "num": True})
-    return [*heads, {"key": "p", "label": "p", "num": True}] if tested else heads
+    return [*heads, {"key": "p", "label": "p-value", "num": True}] if tested else heads
 
 
 def _lines(parts: list[dict], figures: str) -> list[dict]:

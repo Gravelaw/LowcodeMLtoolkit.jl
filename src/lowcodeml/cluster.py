@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
+from . import links
 from . import portable as core
 from .data import names_rows
 from .explore import doubts, filtered
@@ -96,7 +98,7 @@ def _pairs(lf: pl.LazyFrame, columns: list[str], method: str, total: int) -> dic
         )
         notes.append(f"Calculated from {MAX_ROWS:,} rows picked at random, the same ones each time.")
     df = lf.select(columns).collect(engine="streaming")
-    values, rows = associations(df, method)
+    values, rows = _strengths(df) if method == "strength" else associations(df, method)
     # A column that says nothing about itself has one value only, or a label for nearly every row.
     empty = np.isnan(np.diag(values))
     if empty.any():
@@ -125,10 +127,30 @@ def _pairs(lf: pl.LazyFrame, columns: list[str], method: str, total: int) -> dic
     }
 
 
+def _strengths(df: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """The strength of every two columns as the overview measures it (links.py), and the rows with both values."""
+    ready = [links.values_of(df[c]) for c in df.columns]
+    table = links.Table([v for v, _ in ready], [number for _, number in ready], None, False)
+    there = np.array([np.isfinite(v) if number else v >= 0 for v, number in ready], dtype=float)
+    rows = (there @ there.T).astype(int)
+    out = np.full(rows.shape, np.nan)
+    for i, (values, number) in enumerate(ready):
+        different = len(np.unique(values[there[i] > 0]))
+        if rows[i, i] >= MIN_PAIR and different > 1 and (number or different <= MAX_LABELS):
+            out[i, i] = 1.0
+    fit = [i for i in range(len(ready)) if out[i, i] == 1]
+    pairs = [(i, j) for i in fit for j in fit if j < i]
+    with ThreadPoolExecutor() as pool:
+        found = pool.map(lambda pair: abs(links.measure(table, *pair).strength), pairs)
+        for (i, j), strength in zip(pairs, found, strict=True):
+            out[i, j] = out[j, i] = strength
+    return out, rows
+
+
 def associations(df: pl.DataFrame, method: str) -> tuple[np.ndarray, np.ndarray]:
     """How strongly every two columns go together, and the rows behind each number. NaN: not defined.
 
-    For `strength`: the size of Spearman's correlation for two numbers, the bias-corrected Cramér's V for
+    `strength` here is the measure that groups columns for the model page, and has its own limit: the size of Spearman's correlation for two numbers, the bias-corrected Cramér's V for
     two sets of labels, and the root of epsilon squared of the ranks (Kruskal-Wallis) for a mix.
     """
     data = []

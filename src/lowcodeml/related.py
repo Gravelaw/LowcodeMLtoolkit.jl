@@ -1,0 +1,255 @@
+"""Rows that belong together: several rows of one customer, rows in the order of time, and copies.
+
+When such rows stand on both sides of a split, a model is tested on what it has already seen. The app does not
+regroup rows by itself. It asks one question at a time, and remembers the answer.
+"""
+
+import re
+
+import numpy as np
+import polars as pl
+
+from . import data as tables
+from .portable import ROW
+from .project import Store
+
+FEWEST_VALUES = 20  # a column with fewer different values holds labels, such as a category
+FEWEST_SHARE = 0.05  # of the rows that share their value with another row
+SAMPLE = 50_000  # rows that the comparison within values looks at; the rows of one value stay together
+STEADY = 0.9  # of the spread of a column that lies between the values, not within them
+MOST_NAMES, MOST_COLUMNS = 20, 60  # columns that are looked at when no name says what a row is about
+FEWEST_MOMENTS = 10
+_THINGS = re.compile(
+    r"^(patient|subject|person|player|customer|client|user|member|student|employee|household|participant)"
+    r"([ _.-]?(no|nr|num|number|name|code|key))?$",
+    re.IGNORECASE,
+)
+_BIRTH = re.compile(r"birth|born|dob([^a-z]|$)", re.IGNORECASE)
+
+
+def related_rows(store: Store, table: str, progress=lambda stage, share=None: None) -> dict:
+    """What may put rows that belong together on both sides of a split: `questions` in the order to answer them, and
+    `copies`, the number of rows that repeat another one exactly. Only the first question needs an answer now: "Yes"
+    is a use for the column (`use`), "No" is `set_independent`."""
+    entry = store.table_entry(table)
+    roles, said = entry["roles"], entry.get("independent", [])
+    by_role = {r: c for c, r in roles.items()}
+    lf = pl.scan_parquet(tables.view_path(store, table), glob=False)
+    questions: list[dict] = []
+    if "group" not in by_role and "time" not in by_role:
+        progress("Looking for rows that belong together", 0.0)
+        questions += _repeats(store, table, lf, roles, said)
+        progress("Looking for an order in time", 0.6)
+        questions += _later(store, table, lf, roles, said)
+    progress("Looking for repeated rows", 0.8)
+    checksums = lf.select(pl.struct(pl.exclude(ROW)).hash().alias("h")).collect(engine="streaming")["h"]
+    return {
+        "table": table,
+        "questions": questions,
+        "independent": said,
+        "copies": len(checksums) - checksums.n_unique(),
+    }
+
+
+def set_independent(
+    store: Store, table: str, columns: list[str], revision: int | None = None, independent: bool = True
+) -> dict:
+    """Remember that rows with the same value of a column, or later ones by it, have nothing to do with each other, so
+    that nobody is asked again. With `independent` false that answer is taken back."""
+    tables._check_columns(
+        columns,
+        {**tables.table_types(store, table), **dict.fromkeys(tables.derived_columns(store, table), "")},
+    )
+    before = store.table_entry(table).get("independent", [])
+    now_ = (
+        list(dict.fromkeys([*before, *columns])) if independent else [c for c in before if c not in columns]
+    )
+    if now_ != before:
+        store.update(lambda m: m["tables"][table].update(independent=now_), revision)
+        words = "rows called independent" if independent else "no longer called independent"
+        store.audit(words, table=table, columns=[c for c in columns if (c in before) != independent])
+    return {"independent": now_}
+
+
+def still_open(store: Store, split: dict) -> str | None:
+    """What is wrong with the rows a model was validated on, in a sentence, or "" when nothing is. None for a split
+    that was made before anybody looked. `split` comes from `get_split`, which leaves out what was answered."""
+    if "related" not in split:
+        return None
+    entry = store.manifest()["tables"].get(split["table"], {})
+    for question in split["related"]["questions"]:
+        column = question["column"]
+        if entry.get("roles", {}).get(column) == question["use"]:
+            return f"{column} has the use {question['use']} now, but this model was checked without it. Set test rows aside again."
+        return f"Not answered: {question['question']} {question['text']}"
+    return ""
+
+
+def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list[str]) -> list[dict]:
+    """One question per column whose name says what a row is about, or else the one that most of the others follow."""
+    schema = lf.collect_schema()
+    numbers = tables.row_numbers(store, table)
+    usable = [c for c in schema if c != ROW and roles.get(c) not in ("target", "event") and c not in numbers]
+    kinds = tables.table_types(store, table)
+    named = [
+        c
+        for c in usable
+        if roles.get(c) == "id"
+        or (
+            (tables.names_rows(c) or _THINGS.match(c)) and roles.get(c) is None and kinds.get(c) != "category"
+        )
+    ]
+    words = [c for c in usable if c not in named and schema[c] == pl.String and roles.get(c) != "ignore"]
+    counts = _partners(lf, [*named, *words[:MOST_NAMES]])
+    if not counts:
+        return []
+    others = [c for c in usable if c not in counts and roles.get(c) != "ignore"][:MOST_COLUMNS]
+    found = []
+    for column, seen in counts.items():
+        found.append({"column": column, **seen, "steady": _steady(lf, column, others, schema)})
+    by_name = [f for f in found if f["column"] in named]
+    by_name.sort(key=lambda f: (roles.get(f["column"]) != "id", -len(f["steady"]), -f["different"]))
+    alike = [f for f in found if f["column"] in words and len(f["steady"]) >= 2]
+    alike.sort(key=lambda f: (-len(f["steady"]), -f["different"]))
+    return [_ask(f) for f in [*by_name, *(alike[:1] if not by_name else [])] if f["column"] not in said]
+
+
+def _ask(found: dict) -> dict:
+    column, each = found["column"], found["rows"] / found["different"]
+    held = found.pop("steady")
+    times = f"{each:.0f} rows each" if each >= 2 else f"{found['partners']:.0%} of the rows share theirs"
+    seen = f" {' and '.join(held[:2])} hardly change within one." if len(held) > 1 else ""
+    return {
+        **found,
+        "steady": held,
+        "use": "group",
+        "question": f"Keep the rows of each {column} together?",
+        "text": f"{column} repeats, {times}.{seen} If one {column} is on both sides, scores look too good.",
+    }
+
+
+def _partners(lf: pl.LazyFrame, columns: list[str]) -> dict[str, dict]:
+    """The columns where enough rows share their value with another row."""
+    if not columns:
+        return {}
+    rough = lf.select(pl.col(c).approx_n_unique().alias(c) for c in columns)
+    rough = rough.collect(engine="streaming").row(0, named=True)
+    out = {}
+    for column in columns:
+        if rough[column] < FEWEST_VALUES * 0.8:
+            continue
+        each = lf.select(pl.col(column).alias("v")).drop_nulls().group_by("v").agg(pl.len().alias("n"))
+        n = pl.col("n")
+        rows, different, shared = (
+            each.select(n.sum(), n.len().alias("d"), n.filter(n > 1).sum().alias("s"))
+            .collect(engine="streaming")
+            .row(0)
+        )
+        if different >= FEWEST_VALUES and shared >= FEWEST_SHARE * rows:
+            out[column] = {"rows": rows, "different": different, "partners": shared / rows}
+    return out
+
+
+def _steady(lf: pl.LazyFrame, column: str, others: list[str], schema: pl.Schema) -> list[str]:
+    """The columns that hold still within one value: at least 90% of their spread lies between the values."""
+    rows = lf.select(pl.len()).collect().item()
+    picked = lf.select(column, *others).filter(pl.col(column).is_not_null())
+    if rows > SAMPLE:  # whole values, never a part of the rows of one
+        picked = picked.filter(pl.col(column).hash(7) % 1000 < max(1, 1000 * SAMPLE // rows))
+    df = picked.collect(engine="streaming")
+    if df.is_empty():
+        return []
+    codes = df[column].rank("dense").to_numpy().astype(int) - 1
+    groups = int(codes.max()) + 1
+    out = []
+    for other in others:
+        values = df[other]
+        known = values.is_not_null().to_numpy()
+        n, inside = int(known.sum()), codes[known]
+        sizes = np.bincount(inside, minlength=groups)
+        free = n - int((sizes > 0).sum())  # rows beyond the first of each value
+        if free < FEWEST_VALUES:
+            continue
+        values = values.drop_nulls()
+        if values.dtype == pl.String:
+            # The chance that two rows differ: within one value, and anywhere.
+            kinds = values.rank("dense").to_numpy().astype(np.int64) - 1
+            total = 1 - float((np.bincount(kinds) / n) ** 2 @ np.ones(kinds.max() + 1))
+            pairs = np.unique(inside.astype(np.int64) * (int(kinds.max()) + 1) + kinds, return_counts=True)
+            alike = np.bincount(pairs[0] // (int(kinds.max()) + 1), pairs[1].astype(float) ** 2, groups)
+            within = (
+                float((sizes - np.divide(alike, sizes, where=sizes > 0, out=np.zeros(groups))).sum()) / free
+            )
+        else:
+            # Ranks, so that a few huge values do not make up the whole spread.
+            x = values.to_physical().cast(pl.Float64).rank().to_numpy()
+            x = x - x.mean()
+            total = float(x @ x) / max(n - 1, 1)
+            sums = np.bincount(inside, x, groups)
+            within = (float(x @ x) - float((sums**2 / np.maximum(sizes, 1)).sum())) / free
+        if np.isfinite(total) and total > 0 and within <= (1 - STEADY) * total:
+            out.append(other)
+    return out
+
+
+def _later(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list[str]) -> list[dict]:
+    """Whether a model will be used on later rows, when a date or a number says which rows are later."""
+    schema = lf.collect_schema()
+    usable = [c for c in schema if c != ROW and roles.get(c) in (None, "feature")]
+    days = [c for c in usable if schema[c].is_temporal() and schema[c] != pl.Time and not _BIRTH.search(c)]
+    if any(c in said for c in days):
+        return []  # the question was about the model, whichever date it was asked with
+    if days:
+        many = (
+            lf.select(pl.col(c).n_unique().alias(c) for c in days)
+            .collect(engine="streaming")
+            .row(0, named=True)
+        )
+        days = [c for c in days if many[c] >= FEWEST_MOMENTS]
+    if days:
+        return [_when(days[0], days, f"{days[0]} says when each row happened.")]
+    left = tables.left_out(store, table)
+    numbers = [c for c in usable if schema[c].is_numeric() and c not in left]
+    if not numbers:
+        return []
+    step = [pl.col(c).diff().alias(c) for c in numbers]
+    seen = (
+        lf.select(step)
+        .select(
+            *((pl.col(c) < 0).sum().alias(f"{c} falls") for c in numbers),
+            *((pl.col(c) > 0).sum().alias(f"{c} rises") for c in numbers),
+            pl.len().alias("rows"),
+        )
+        .collect()
+        .row(0, named=True)
+    )
+    rising = [
+        c
+        for c in numbers
+        if seen[f"{c} rises"] >= 2 * FEWEST_MOMENTS and seen[f"{c} falls"] < 0.01 * seen["rows"]
+    ]
+    if any(c in said for c in rising):
+        return []
+    return [_when(rising[0], rising, f"{rising[0]} rises with the rows, as time does.")] if rising else []
+
+
+def _when(column: str, choices: list[str], seen: str) -> dict:
+    return {
+        "column": column,
+        "choices": choices,
+        "use": "time",
+        "question": "Will the model be used on later rows?",
+        "text": f"{seen} Then the test rows should be the last ones by {column}, or scores can look too good.",
+    }
+
+
+def few_copies(store: Store, table: str, marked: str | None, asked: list[str]) -> list[str]:
+    """Columns that name each row, except for a few that are there twice."""
+    said = []
+    for column, (rows, different) in tables.repeated_names(store, table, marked).items():
+        if different >= 0.9 * rows and column not in asked:
+            said.append(
+                f"{rows - different:,} rows repeat a value of '{column}'. A copy can end up on both sides of the split, so "
+                f"scores can look too good. Remove rows with the same {column}, or give it the use Group."
+            )
+    return said

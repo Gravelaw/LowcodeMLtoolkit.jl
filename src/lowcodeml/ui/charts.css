@@ -95,9 +95,11 @@
   z-index: 4;
   max-width: 300px;
   padding: var(--space-6) var(--space-10);
-  background: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--control);
   border-radius: var(--radius-8);
-  color: var(--bg);
+  box-shadow: var(--shadow-float);
+  color: var(--ink);
   font-size: var(--text-tiny);
   overflow-wrap: anywhere;
   white-space: pre-line;
@@ -129,6 +131,14 @@
 }
 .legend .key .dot {
   margin: 0;
+}
+.legend .key .sign {
+  flex: none;
+  width: 24px;
+  height: 12px;
+}
+.legend .key[aria-pressed="false"] .sign {
+  opacity: 0.3;
 }
 .legend .key {
   display: inline-flex;
@@ -261,8 +271,9 @@
   .sideways .plot {
     min-width: 600px;
   }
-  /* A tile of a dashboard draws its chart for its own width. */
-  .dashboard .sideways .plot {
+  /* A tile of a dashboard draws its chart for its own width, and panels stand below each other. */
+  .dashboard .sideways .plot,
+  .sideways .plot.of-panels {
     min-width: 0;
   }
 }

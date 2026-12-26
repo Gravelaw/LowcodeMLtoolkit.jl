@@ -35,7 +35,10 @@ _COUNTS = {
     **dict.fromkeys(("histogram", "box", "steps", "boxes", "averages", "density", "hexagons"), ("rows",)),
     **{"groups": ("size",), "compare_groups": ("n",), "survival_curves": ("rows",)},
     "explain_change": ("rows_before", "rows_after"),
+    "gaps": ("n0", "n1"),
+    "lollipop": ("n0",),
 }
+_SEVERAL = {"explain_change", "gaps"}  # a line stands for two groups
 # Answers whose lines are about columns, terms or runs. There is no group of rows behind a single line.
 _NO_GROUPS = {
     *("relate_numbers", "relate_columns", "regression", "survival_factors", "together", "clustermap"),
@@ -64,7 +67,7 @@ _OF_SCORES = (
     {"label", "value", "p"},
 )
 _BINS = {"from", "to"}  # a class of numbers has no name; its bar stays, without the number
-_DOTS = {"box", "steps", "boxes"}  # they draw single rows beside their figures
+_DOTS = {"box", "steps", "boxes", "strip", "swarm"}  # they draw single rows beside their figures
 _ENDS = re.compile(r"^(min|max)( of .*)?$")  # the lowest and highest value are those of one row
 _ALONE = {"min", "max", "first", "last", "any_value", "arg_min", "arg_max", "mode", "list", "string_agg"}
 _CELL = re.compile(r"^([\d,]+) \(([\d.]+)%\)$")
@@ -276,10 +279,12 @@ def _look(finding: dict, part: dict) -> dict:
     if action in _NO_GROUPS or any(keys <= own and len(keys) > 1 for own in _OF_SCORES):
         return out
     counts = [k for k in _COUNTS.get(action, ()) if k in keys]
-    if counts and action != "explain_change":
+    if counts and action not in _SEVERAL:
         counts = counts[:1]
     if not counts:  # the tables of runs and of the Data page name their count "rows"
-        counts = [c["key"] for c in columns if c["key"] == "rows" or c.get("label") in ("rows", "Rows")][:1]
+        named = ("rows", "number of rows")
+        counts = [c["key"] for c in columns if c["key"] == "rows" or str(c.get("label")).lower() in named]
+        counts = counts if action in _SEVERAL else counts[:1]
     if not counts:
         return alone() if (keys and not finding.get("run")) or not _of_run(keys) else out
     out |= {
@@ -657,20 +662,20 @@ def _columns(df: pl.DataFrame) -> list[list]:
     return [[r[c] for r in lines] for c in df.columns]
 
 
+# Kinds of charts whose lines are the groups of what goes across, of the colours and of the panels.
+_OF_A_NUMBER = {"box", "steps", "violin", "ridges", "strip", "swarm"}
+_BY_COLOUR = {
+    *("line", "bars", "beside", "stacked", "share", "heatmap", "averages", "groups"),
+    *("area", "slope", "gaps", "lollipop", "lean", "calendar", "treemap"),
+    *_OF_A_NUMBER,
+}
+
+
 def _grouped_by(action: str, params: dict, settings: dict) -> list[str]:
-    if action in (
-        "line",
-        "bars",
-        "beside",
-        "stacked",
-        "share",
-        "heatmap",
-        "box",
-        "steps",
-        "averages",
-        "groups",
-    ):
-        return [k for k in (settings.get("across"), settings.get("colour")) if k]
+    if action in _BY_COLOUR:
+        numbers = action in _OF_A_NUMBER and not settings.get("up")  # then the number is what goes across
+        by = ("panels", "colour") if numbers else ("panels", "across", "colour")
+        return [settings[k] for k in by if settings.get(k)]
     if action == "summarize":
         return list(params.get("by") or [])
     one = {

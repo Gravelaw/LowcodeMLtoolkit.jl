@@ -1,6 +1,6 @@
 /* The design tokens of Ithax-ML: every colour, text size, distance, corner and shadow has its name here, and only here.
-   The note behind a token says what it is for. `scripts/design_system.py` reads this file, and tests/test_design.py
-   checks that no other style sheet brings values of its own. How to use them: docs/design-system/README.md. */
+   The note behind a token says what it is for. tests/test_design.py checks that no other
+   style sheet brings values of its own. The design system is made from this file. */
 :root,
 [data-theme="light"] {
   /* Surfaces */

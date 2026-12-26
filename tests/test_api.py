@@ -2,9 +2,9 @@
 
 import os
 import socket
-import time
 
 import pytest
+from conftest import until
 from fastapi.testclient import TestClient
 
 import lowcodeml as lc
@@ -36,12 +36,12 @@ def client(home):
 def finish(client, response) -> dict:
     assert response.status_code == 202, response.text
     url = f"/api/projects/demo/jobs/{response.json()['id']}"
-    for _ in range(1200):
+
+    def done():
         job = client.get(url).json()
-        if job["state"] not in ("queued", "running"):
-            return job
-        time.sleep(0.05)
-    raise AssertionError(job)
+        return job if job["state"] not in ("queued", "running") else None
+
+    return until(done, f"the end of {response.json()['kind']}")
 
 
 def start(client, kind, **params):

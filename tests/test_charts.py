@@ -60,10 +60,37 @@ KINDS = {
     " low: i === 7 || i > 17 ? null : (i % 5) - 1, high: i === 7 || i > 17 ? null : (i % 5) + 1})), {x: 'month', y: 'average'})",
     "hexagons": "c.densityGrid(t, {x_edges: [-0.5, 10.5], y_edges: [-1, 7], field: [1, 2], most: 80, cells: many.map((i) =>"
     " { const j = Math.floor(i / 11); return [(i % 11) + (j % 2) / 2, j, i + 1]; }).filter(([a]) => a <= 10)}, {x: 'across', y: 'up'})",
+    "areas": "c.areas(t, {places: many.map(String), series: ['--c1', '--c2', '--c-rest'].map((tone, k) => ({name: `s${k}`,"
+    " tone, values: many.map((i) => (i * (k + 1)) % 9)}))}, {x: 'day', y: 'rows'})",
+    "areaShares": "c.areas(t, {places: many.map(String), share: true, series: ['--c1', '--c2'].map((tone, k) => ({name: `s${k}`,"
+    " tone, values: many.map((i) => (i * (k + 1)) % 9)}))}, {x: 'day', y: 'Percent'})",
+    "slopes": "c.slopes(t, names.slice(0, 6).map((name, i) => ({name, values: [i, 9 - 2 * i], rows: [9, 9]})),"
+    " ['May', 'June'], {by: 'city', measure: 'sales'})",
+    "dots": "c.dots(t, names.map((name, i) => ({name, values: [i, i === 4 ? null : 9 - i], n: [9, 9]})), ['before', 'after'],"
+    " {by: 'city', measure: 'sales'})",
+    "lollipop": "c.dots(t, names.map((name, i) => ({name, values: [i - 3], n: [9]})), ['sales'], {by: 'city', measure: 'sales'})",
+    "leaning": "c.leaning(t, {answers: ['bad', 'neutral', 'good'], middle: 'neutral', groups: names.slice(0, 3).map((name, i) =>"
+    " ({name, shares: [0.2, 0.1 * i, 0.8 - 0.1 * i], rows: [20, 10 * i, 80 - 10 * i], left: 0.2, right: 0.8 - 0.1 * i}))},"
+    " {by: 'city', of: 'answer'})",
+    "bubbles": "c.bubbleChart(t, many.slice(0, 20).map((i) => ({x: i, y: (i * 7) % 11, size: 20 - i, tone: '--c1', name: `n${i}`,"
+    " tip: `bubble ${i}`})), {x: 'across', y: 'up'})",
+    "calendar": "c.calendar(t, many.map((i) => [new Date(Date.UTC(2023, 11, 1) + i * 864e5).toISOString().slice(0, 10),"
+    " i === 7 ? null : i - 5, 3]), {measure: 'sales', zero: false})",
+    "treemap": "c.treemap(t, {fields: many.slice(0, 20).map((i) => ({name: `part ${i}`, upper: `u${i % 4}`, group: i % 4,"
+    " value: 20 - i, rows: 5})), groups: ['a', 'b', 'c', 'All others'], total: 210}, {by: 'city', split: 'shop'})",
+    "matrix": "c.matrix(t, {columns: ['a', 'b', 'c'], points: many.map((i) => [i, (i * 7) % 50, 80 - i]), spread: names.slice(0, 3)"
+    ".map(() => ({edges: [0, 40, 80], counts: [5, 9], rows: 14})), pairs: [['a', 'b'], ['a', 'c'], ['b', 'c']].map(([first, second], i) =>"
+    " ({first, second, value: i ? -0.9 : null, rows: 80}))})",
+    "panels": "c.panels(t, names.slice(0, 5).map((name, k) => ({name, rows: 80, svg: c.lines(t, ['--c1', '--c2'].map((tone, j) =>"
+    " ({name: `s${j}`, tone, points: many.map((i) => ({x: i, y: i * (j + 1) + k, tip: `p${i}`}))})), {x: 'a', y: 'b'})})), {column: 'city'})",
+    "panelsOfBars": "c.panels(t, names.slice(0, 4).map((name, k) => ({name, rows: 80, svg: c.bars(t, names.map((label, i) =>"
+    " ({label, value: i + k})))})), {column: 'city'})",
+    "panelsOfPoints": "c.panels(t, names.slice(0, 3).map((name, k) => ({name, rows: 80, svg: c.scatterPlot(t, many.map((i) =>"
+    " ({x: i + 1, y: (i * 7) % 50 + k, tone: '--c1', tip: `point ${i}`})), {x: 'across', y: 'up'})})), {column: 'city'})",
     "swarm": "c.swarm(t, ['age', 'city'].map((label) => ({label, points: many.map((i) => ({x: Math.sin(i),"
     " tone: i % 2 ? '--c1' : '--c2', tip: `${label} ${i}`}))})), 'push')",
 }
-FIXED = {"shares"}  # parts of a whole: there is no axis to zoom
+FIXED = {"shares", "slopes", "leaning", "calendar", "treemap", "matrix"}  # there is no axis to zoom
 
 
 @pytest.fixture
@@ -78,7 +105,7 @@ def show(page, workbench):  # noqa: F811
     def draw(code, more="{}"):
         page.evaluate(
             """async ([code, more]) => {
-              const c = await import("/charts.js"), t = "Test chart", many = Array.from({length: 80}, (_, i) => i);
+              const c = {...await import("/charts.js"), ...await import("/charts-amounts.js"), ...await import("/charts-panels.js")}, t = "Test chart", many = Array.from({length: 80}, (_, i) => i);
               const names = many.slice(0, 12).map((i) => `column ${i}`);
               const svg = new Function("c", "t", "many", "names", `return ${code}`)(c, t, many, names);
               const extra = new Function("c", "many", `return ${more}`)(c, many);
@@ -242,6 +269,50 @@ def test_dates_on_an_axis_can_be_read_at_every_width_and_zoom(page, strict, show
     assert page.evaluate("svg.querySelectorAll('circle').length") == 0
 
 
+def test_panels_share_their_axes_and_the_keys_go_between_them(page, strict, show):  # noqa: F811
+    page.set_viewport_size({"width": 1100, "height": 860})
+    # The third panel has twice the values of the first.
+    code = """c.panels(t, ["a", "b", "c"].map((name, k) => ({name, rows: 9, svg: c.scatterPlot(t, many.slice(0, 9).map((i) =>
+      ({x: i * (k + 1) / 2, y: i, tone: '--c1', tip: `point ${i}`})), {x: 'across', y: 'up'})})), {column: 'city'OWN})"""
+    box = show(code.replace("OWN", ""))
+    ends = "svg.plot.made.axes.x && [svg.plot.made.axes.x.low, svg.plot.made.axes.x.high]"
+    low, high = page.evaluate(ends)
+    assert low <= 0 and 12 <= high < 13
+    # The same value stands at the same place in each panel.
+    at = """(x) => svg.plot.made.targets.filter((t) => t.tip.endsWith(`point ${x[t.frame === svg.plot.made.frames[0] ? 0
+      : t.frame === svg.plot.made.frames[1] ? 1 : 2]}`)).map((t) => t.x - t.frame.box[0])"""
+    places = page.evaluate(at, [6, 3, 2])
+    assert len(places) == 3 and max(places) - min(places) < 0.01
+    page.get_by_role("application").focus()
+    page.keyboard.press("ArrowRight")
+    tip = box.locator(".tip")
+    expect(tip).to_contain_text("city = a")
+    page.keyboard.press("PageDown")
+    expect(tip).to_contain_text("city = b")
+    for _ in range(12):
+        page.keyboard.press("ArrowRight")
+    expect(tip).to_contain_text("city = b")  # arrows stay in their panel
+    page.keyboard.press("PageUp")
+    expect(tip).to_contain_text("city = a")
+
+    # A drag in the second panel zooms all of them to that part.
+    frame = page.evaluate(
+        """() => { const b = svg.plot.made.frames[1].box, s = svg.getBoundingClientRect(), k = s.width / svg.viewBox.baseVal.width;
+        return [s.left + b[0] * k, s.top + b[1] * k, s.left + b[2] * k, s.top + b[3] * k]; }"""
+    )
+    middle, tall = (frame[0] + frame[2]) / 2, frame[3] - frame[1]
+    page.mouse.move(middle, frame[1] + 0.2 * tall)
+    page.mouse.down()
+    page.mouse.move(frame[2] - 4, frame[1] + 0.8 * tall, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(60)
+    now = page.evaluate(ends)
+    assert now[0] == pytest.approx((low + high) / 2, abs=0.2) and now[1] == pytest.approx(high, abs=0.5)
+
+    show(code.replace("OWN", ", own: true"))
+    assert not page.evaluate(ends)  # nothing to zoom when each has its own
+
+
 def test_area_axes_colours_and_legend(page, strict, show):  # noqa: F811
     legend = "{legend: c.legendOf([['Even', '--c2'], ['Odd', '--c1']])}"
     box = show(KINDS["scatter"], legend)
@@ -379,6 +450,7 @@ def test_a_zoom_into_a_large_table_loads_its_rows(page, workbench, tmp_path):  #
     page.goto(workbench)
     page.get_by_role("link", name="big").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Make a chart").click()
     choice = 'label.field:has(> span:text-is("{}")) > select'
     page.locator(choice.format("Across")).select_option("a")
     page.locator(choice.format("Up")).select_option("b")

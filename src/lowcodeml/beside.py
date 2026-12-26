@@ -10,10 +10,12 @@ from .portable import PipelineError
 from .project import Progress, Store
 
 TREE = "tree"
+WEIGHTS = "weights"  # the same model with weights per outcome instead of made-up rows
 
 
 def check(beside: Any, model: str) -> list[str]:
-    """`tree`: a boosted tree with its usual settings. Others are the numbers of runs, or saved networks."""
+    """`tree`: a boosted tree with its usual settings. `weights`: the same model with weights per outcome instead of
+    made-up rows. Others are the numbers of runs, or saved networks."""
     beside = [beside] if isinstance(beside, str | int) else beside or []
     if not isinstance(beside, list | tuple) or any(
         isinstance(b, bool) or not isinstance(b, str | int) for b in beside
@@ -24,7 +26,7 @@ def check(beside: Any, model: str) -> list[str]:
             "usage",
         )
     names = list(dict.fromkeys(str(b) for b in beside))
-    drawn = [n for n in names if n != TREE and not n.isdigit()]
+    drawn = [n for n in names if n not in (TREE, WEIGHTS) and not n.isdigit()]
     if drawn and model != "custom_network":
         raise PipelineError(
             f"'{drawn[0]}' is neither tree nor the number of a run. Networks can only stand beside a custom_network.",
@@ -54,7 +56,15 @@ def train(
         if name == TREE:
             own = _aim(store, model, task, params)
             own |= {"class_weight": params["class_weight"]} if "class_weight" in params else {}
-            asked.append((TREE, "lightgbm", core.check_model("lightgbm", task, own), options, None))
+            how = {**options, "directions": None} if own.get("objective") in core.LEVEL_GOALS else options
+            asked.append((TREE, "lightgbm", core.check_model("lightgbm", task, own), how, None))
+        elif name == WEIGHTS:
+            if "class_weight" not in core.model_settings(model, task):
+                raise PipelineError(
+                    f"{core.MODELS[model]['label']}: this model cannot weigh outcomes, so there is nothing to compare with."
+                )
+            own = core.check_model(model, task, {**params, "class_weight": "balanced"})
+            asked.append((WEIGHTS, model, own, {**options, "smote": None}, None))
         elif name.isdigit():
             run = training.get_model_run(store, name)
             spec = run["spec"]
@@ -64,13 +74,20 @@ def train(
             same = {k: spec[k] for k in ("prep", "features", "log_target", "seed")}
             own = core.check_model(run["model"], task, spec["params"])
             same["calibrate"] = spec.get("calibrate", "no" if task == "classification" else "auto")
-            same["learn_weight"] = spec.get("learn_weight", True)
+            same |= {"learn_weight": spec.get("learn_weight", True), "smote": spec.get("smote")}
+            same |= {"directions": spec.get("directions"), "seeds": spec.get("seeds", 1)}
+            plain = (
+                {"scale": "none", "answer": "middle"}
+                if task == "regression" and not spec["log_target"]
+                else None
+            )
+            same["target_scale"] = spec.get("target_scale") or plain
             asked.append(("run", run["model"], own, {**options, **same}, None))
         else:  # as it was drawn: a changed setting of a block is part of what is compared
             plain = {k: v for k, v in params.items() if "." not in k and k != "network"}
             whole, _, _ = networks.chosen(store, {**plain, "network": name}, None)
             whole = core.check_model("custom_network", task, whole)
-            asked.append(("network", "custom_network", whole, options, None))
+            asked.append(("network", "custom_network", whole, {**options, "seeds": 1}, None))
     runs = training.list_runs(store) if any(run is None for *_, run in asked) else []
     for kind, model, own, how, run in asked:
         if run is None:
@@ -110,7 +127,18 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         and rule == asked
         and spec.get("learn_weight", True) == how.get("learn_weight", True)
         and spec.get("handle") == how.get("handle")
+        and spec.get("smote") == how.get("smote")
+        and (spec.get("directions") or {}) == (how.get("directions") or {})
+        and spec.get("seeds", 1) == how.get("seeds", 1)
+        and _scale(spec, spec) == _scale(spec, how)
     )
+
+
+def _scale(spec: dict, how: dict) -> tuple[str, str]:
+    """The scale of the target and what the answers stand for, where that makes a difference for this model."""
+    said = how.get("target_scale") or {"scale": "none", "answer": "middle"}
+    matters = said["scale"] != "none" or core.near_the_middle(spec)
+    return said["scale"], said["answer"] if matters else "middle"
 
 
 def show(store: Store, run_id: str | int, metric: str | None = None) -> dict:

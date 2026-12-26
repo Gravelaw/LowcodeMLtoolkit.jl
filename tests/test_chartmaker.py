@@ -63,6 +63,8 @@ def project(tmp_path, frame):
         ({"across": "shop", "colour": "brand"}, "heatmap"),
         ({"across": "at:weekday", "colour": "at:hour"}, "heatmap"),
         ({"up": "amount"}, "histogram"),
+        ({"across": "amount", "up": "size", "also": "phase"}, "bubbles"),
+        ({"across": "region", "up": "amount", "also": "size"}, "gaps"),
     ],
 )
 def test_the_kind_that_is_suggested(project, columns, kind):
@@ -100,16 +102,26 @@ def test_every_name_finds_a_kind():
     # What the libraries write, with and without their own beginning.
     for name, kind in {
         "sns.boxenplot": "steps",
-        "px.strip": "box",
-        "violinplot": "box",
+        "px.strip": "strip",
+        "violinplot": "violin",
         "go.Histogram2d": "density",
         "mark_circle": "scatter",
         "hexbin": "hexagons",
         "clustermap": "together",
         "px.pie": "share",
+        "ecdfplot": "cumulative",
+        "regplot": "trend",
+        "px.density_contour": "contours",
         "px.density_heatmap": "density",
         "pointplot": "averages",
         "countplot": "bars",
+        "px.area": "area",
+        "px.treemap": "treemap",
+        "pairplot": "matrix",
+        "splom": "matrix",
+        "likert": "lean",
+        "dumbbell": "gaps",
+        "lollipop": "lollipop",
         "Kernel nonsense": None,
         "": None,
     }.items():

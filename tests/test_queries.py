@@ -1,5 +1,6 @@
 """Choices and SQL are two ways to see one query: each recipe is written, run, and read back unchanged."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import polars as pl
@@ -243,3 +244,17 @@ def test_mistakes_point_at_the_place(clinic, text, words, near, instead):
     if near:
         line = text.split("\n")[place["line"] - 1]
         assert line[place["column"] - 1 :].startswith(near)
+
+
+def test_the_values_of_several_columns_can_be_asked_at_once(tmp_path):
+    """A form asks for all its lists together. Each new one stopped the one before, whose list stayed empty."""
+    rows = 300_000
+    names = [f"c{i}" for i in range(6)]
+    p = lc.create(tmp_path / "many")
+    table = pl.DataFrame({n: pl.int_range(rows, eager=True) % (i + 2) for i, n in enumerate(names)})
+    table.write_parquet(tmp_path / "many.parquet")
+    p.add(tmp_path / "many.parquet")
+    with ThreadPoolExecutor(len(names)) as pool:
+        for _ in range(3):
+            found = list(pool.map(lambda n: queries.column_values(p.store, "many", n)["values"], names))
+            assert [len(f) for f in found] == [2, 3, 4, 5, 6, 7]

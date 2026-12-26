@@ -24,9 +24,9 @@ export function picture(svg, legend, { wide, tips = false } = {}) {
     let x = 4;
     y += 20 * text;
     for (const name of names) {
-      const words = name.lastChild.textContent, width = (26 + words.length * 6.8) * text;
+      const words = name.lastChild.textContent, sign = name.querySelector(".sign"), lead = sign ? 28 : 14, width = (lead + 12 + words.length * 6.8) * text;
       if (x > 4 && x + width > view.wide) [x, y] = [4, y + 18 * text];
-      head.push(s("circle", { cx: x + 5, cy: y - 4 * text, r: 4.5, style: { fill: ink(name.dataset.series) } }), s("text", { class: "value", x: x + 14, y }, words));
+      head.push(sign ? s("g", null, s("g", { transform: `translate(${x},${y - 4 * text - 6})` }, sign.firstChild.cloneNode(true))) : s("circle", { cx: x + 5, cy: y - 4 * text, r: 4.5, style: { fill: ink(name.dataset.series) } }), s("text", { class: "value", x: x + lead, y }, words));
       x += width;
     }
   }

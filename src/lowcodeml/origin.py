@@ -1,0 +1,356 @@
+"""Where a column comes from: back to its file through fixes, combined tables and copies, and on to what uses it.
+
+Only what the project wrote down is told. A typed query or a Python function can do anything with a column, so there the
+trail ends, and the answer says so.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+
+from . import data as tables
+from . import portable as core
+from . import portable_network as networks
+from . import renames
+from .portable import PipelineError
+from .project import Store
+from .report import step_words
+
+ANSWERS = ("target", "event")  # uses of a column that hold what a model has to find out
+FEW = 4
+
+
+def _said(names: list[str], word: str = "") -> str:
+    names = list(dict.fromkeys(names))
+    if len(names) > FEW:
+        names = [*names[: FEW - 1], f"{len(names) - FEW + 1} more{word}"]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _add(into: list, more: list) -> None:
+    into += [x for x in more if x not in into]
+
+
+@dataclass
+class _Trail:
+    """What is known about one column of one table."""
+
+    files: list[str] = field(default_factory=list)
+    path: list[dict] = field(default_factory=list)  # from the file to now
+    reads: set[tuple[str, str]] = field(default_factory=set)  # columns of tables that went into it
+    earlier: set[tuple[str, str]] = field(
+        default_factory=set
+    )  # the same, but only what was known before the row
+    unknown: list[str] = field(default_factory=list)  # why the trail ends
+    made: str | None = None  # the last thing that gave it its values, if it did not come out of a file
+    rule: str | None = None  # how "Combine tables" made it
+
+    def copy(self) -> _Trail:
+        return replace(
+            self,
+            files=[*self.files],
+            path=[*self.path],
+            reads={*self.reads},
+            earlier={*self.earlier},
+            unknown=[*self.unknown],
+        )
+
+    def also(self, other: _Trail) -> None:
+        _add(self.files, other.files)
+        _add(self.path, other.path)
+        _add(self.unknown, other.unknown)
+        self.reads |= other.reads
+        self.earlier |= other.earlier
+
+    def then(self, table: str, words: str, kind: str) -> None:
+        _add(self.path, [{"table": table, "words": words, "kind": kind}])
+
+
+class Origins:
+    """The origins of all columns of a project, each table worked out once."""
+
+    def __init__(self, store: Store):
+        self.store, self.tables = store, store.manifest()["tables"]
+        self.known: dict[str, dict[str, _Trail]] = {}
+        self.open: list[str] = []  # tables that are being worked out
+
+    def of(self, table: str) -> dict[str, _Trail]:
+        if table not in self.known:
+            self.open.append(table)
+            try:
+                self.known[table] = self._fixed(table, self._raw(table), self.tables[table]["steps"])
+            finally:
+                self.open.pop()
+        return self.known[table]
+
+    # -- one table
+
+    def _raw(self, table: str) -> dict[str, _Trail]:
+        """The columns as they are before the first fix."""
+        meta = tables.table_meta(self.store, table)
+        source, out = meta["source"], {}
+        columns = list(meta["types"])
+        copied, made = source.get("copied") or source.get("of_run"), source.get("made")
+        if copied:
+            before = self._before(table, copied["table"], copied["steps"])
+            words = (
+                f"copied from {copied['table']}"
+                if "copied" in source
+                else f"kept with the answers of run {copied['run']}"
+            )
+            for column in columns:
+                out[column] = self._from(before, copied["table"], column)
+                out[column].then(table, words, "copy")
+        elif made:
+            rules = meta["options"].get("rules", {})
+            for column in columns:
+                out[column] = self._made(table, column, made.get(column), rules.get(column))
+        elif "inputs" in source:
+            reads = _said(list(source["inputs"])) if source["inputs"] else "no table"
+            why = f"{table} was made with a typed query on {reads}, which cannot be followed column by column"
+            out = {c: _Trail(unknown=[why], made="the result of a typed query") for c in columns}
+        else:
+            files = [f["name"] for f in source.get("files", [])] or [source["name"]]
+            files = files if len(files) <= FEW else [f"{source['name']} ({len(files):,} files)"]
+            for column in columns:
+                out[column] = _Trail(
+                    [*files], [{"table": table, "words": f"{column} in {_said(files)}", "kind": "file"}]
+                )
+        for column, features in source.get("found", {}).items():
+            if column in out and not (made or "inputs" in source):
+                out[column] = self._answer(table, source, column, features)
+        for column, trail in out.items():
+            trail.reads.add((table, column))
+        return out
+
+    def _answer(self, table: str, source: dict, column: str, features: list[str]) -> _Trail:
+        """A group or a score that a run found."""
+        run, trail = source.get("of_run"), _Trail(made=f"found by {source['name']} from {_said(features)}")
+        trail.then(table, trail.made, "found")
+        if run:
+            before = self._before(table, run["table"], run["steps"])
+            for feature in features:
+                trail.also(self._from(before, run["table"], feature))
+        else:
+            trail.unknown.append(f"{table} does not say from which table its answers were found")
+        return trail
+
+    def _before(self, table: str, source: str, steps: list[dict] | None = None) -> dict[str, _Trail] | None:
+        """The columns of the table behind another one. None: it is gone, or it has since been made from this one."""
+        if source not in self.tables or source in self.open:
+            return None
+        if steps is None or steps == self.tables[source]["steps"]:
+            return self.of(source)
+        self.open.append(source)
+        try:
+            return self._fixed(source, self._raw(source), steps)
+        finally:
+            self.open.pop()
+
+    @staticmethod
+    def _from(before: dict[str, _Trail] | None, source: str, column: str) -> _Trail:
+        if before is None:
+            why = f"{source} is no longer in the project as it was then"
+        elif column not in before:
+            why = f"{source} no longer has the column {column}"
+        else:
+            return before[column].copy()
+        return _Trail(unknown=[why], reads={(source, column)})
+
+    def _made(self, table: str, column: str, made: dict | None, rule: str | None) -> _Trail:
+        if made is None:
+            return _Trail(unknown=[f"{table} does not say what {column} was made from"])
+        trail, before = None, []
+        for source, name in made["from"]:
+            if name is None:  # a number of rows belongs to the table, not to one of its columns
+                found = _Trail(self._files_of(source), reads={(source, "")})
+            else:
+                found = self._from(self._before(table, source), source, name)
+            before.append(f"{name} of {source}" if name else source)
+            trail = trail or found
+            if trail is not found:
+                trail.also(found)
+        trail = trail or _Trail()
+        if made["how"] or made.get("filled"):
+            trail.rule = (
+                rule
+                or f"{' of '.join(h.replace('_', ' ') for h in made['how'])}{f' of {_said(before)}' if before else ''}"
+            )
+            trail.made = None if made.get("filled") else trail.rule
+            trail.then(table, trail.rule, "combine")
+        elif rule:
+            trail.rule = rule
+            trail.then(table, rule, "combine")
+        elif before:
+            trail.then(table, f"taken from {_said(before)}", "combine")
+        if made.get("earlier"):
+            trail.earlier, trail.reads = trail.earlier | trail.reads, set()
+        return trail
+
+    def _files_of(self, table: str) -> list[str]:
+        if table not in self.tables or table in self.open:
+            return []
+        out: list[str] = []
+        for trail in self.of(table).values():
+            _add(out, trail.files)
+        return out
+
+    @staticmethod
+    def _fixed(table: str, columns: dict[str, _Trail], steps: list[dict]) -> dict[str, _Trail]:
+        """What the fixes of a table do to its columns."""
+        now = {c: t.copy() for c, t in columns.items()}
+        for step in steps:
+            if step["op"] == "python":
+                why = f"{step.get('function')}() in steps.py can change every column of {table}, and cannot be followed"
+                for trail in now.values():
+                    _add(trail.unknown, [why])
+                now["*"] = _Trail(unknown=[why])
+            elif step["op"] == "rename":
+                now = {step["names"].get(c, c): t for c, t in now.items()}
+                for old, new in step["names"].items():
+                    if new in now:
+                        now[new] = now[new].copy()
+                        now[new].reads.add((table, new))
+                        now[new].then(table, f"rename {old} to {new}", "fix")
+            elif step["op"] == "derive":
+                trail = _Trail(made=step["formula"], reads={(table, step["name"])})
+                for column in sorted(core.formula_columns(step["formula"])):
+                    trail.also(
+                        now.get(column) or now.get("*") or _Trail(unknown=[f"{column} is not in {table}"])
+                    )
+                trail.then(table, step_words(step), "fix")
+                now[step["name"]] = trail
+            else:
+                helpers = (core.step_columns(step) or set()) - core.changes(step)
+                for column in core.changes(step) & set(now):
+                    now[column] = now[column].copy()
+                    for helper in sorted(helpers & set(now)):
+                        now[column].reads |= now[helper].reads
+                        now[column].earlier |= now[helper].earlier
+                        _add(now[column].unknown, now[helper].unknown)
+                    now[column].then(table, step_words(core.only_for(step, {column})), "fix")
+        return now
+
+    # -- the target
+
+    def target_of(self, table: str) -> list[str]:
+        return [c for c, r in self.tables[table]["roles"].items() if r in ANSWERS]
+
+    def answers(self, table: str) -> set[tuple[str, str]]:
+        """The target of this table, by all names it has had, and those of the other tables."""
+        out = {(t, c) for t in self.tables for c in self.target_of(t)}
+        for column in self.target_of(table):
+            if trail := self.of(table).get(
+                column
+            ):  # only as long as it is the same column, not what it was worked out from
+                out |= trail.reads if trail.made is None else set()
+        return out
+
+
+def _sentence(column: str, trail: _Trail) -> str:
+    steps = [
+        p for p in trail.path if p["kind"] == "fix" and p["words"] != f"new column {column} = {trail.made}"
+    ]
+    what = trail.made or trail.rule
+    if trail.files:
+        out = f"{column}: {f'{what}. ' if what else ''}From {_said(trail.files, ' files')}"
+    else:
+        out = f"{column}: {what or 'nobody knows from where'}"
+    if steps:
+        out += f", after {_said([chr(39) + p['words'] + chr(39) for p in steps], ' fixes')}"
+    if trail.unknown:
+        out += f". The rest is not known: {_said(trail.unknown, ' reasons')}"
+    return out + "."
+
+
+def origins(store: Store, table: str) -> dict[str, dict]:
+    """In one sentence for each column of a table, where it comes from."""
+    return _origins(Origins(store), table)
+
+
+def _origins(all_: Origins, table: str) -> dict[str, dict]:
+    if table not in all_.tables:
+        all_.store.table_entry(table)  # says which tables there are
+    answers, mine = all_.answers(table), set(all_.target_of(table))
+    out = {}
+    for column, trail in all_.of(table).items():
+        if column == "*":
+            continue
+        now = trail.reads & answers if column not in mine else set()
+        read = sorted(now or (trail.earlier & answers if column not in mine else set()))
+        out[column] = {
+            "sentence": _sentence(column, trail),
+            "files": trail.files,
+            "path": trail.path,
+            "rule": trail.rule,
+            "unknown": trail.unknown,
+            "reads_target": _said([f"{c} of {t}" for t, c in read]) if read else None,
+            "only_earlier": bool(read) and not now,
+        }
+    return out
+
+
+def for_inputs(store: Store, table: str, inputs: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """How the inputs of a model were made before they were in its table, for whoever prepares new rows, and warnings
+    about those that hold the answer. The fixes of the table itself go along with the model."""
+    all_ = Origins(store)
+    called = tables.names_now(store, table)
+    raw = {called.get(c, c): t for c, t in all_._raw(table).items()}
+    answers, in_file = all_.answers(table), {n: c for c, n in called.items()}
+    made = {
+        in_file[c]: raw[c].rule
+        if raw[c].rule and not any(p["kind"] == "fix" for p in raw[c].path)
+        else _sentence(c, raw[c])[len(c) + 2 : -1]
+        for c in inputs
+        if c in raw and (raw[c].rule or raw[c].made or any(p["kind"] == "fix" for p in raw[c].path))
+    }
+    now, mine, warnings = all_.of(table), all_.target_of(table), {}
+    for column in inputs:
+        if column in now and column not in mine and (read := sorted(now[column].reads & answers)):
+            said = _said([f"{c} of {t}" for t, c in read])
+            warnings[column] = (
+                f"'{column}' was made from the target ({said}), so it can give the answer away. Give it the use Not used, "
+                "or make it only from what was known by then."
+            )
+    return made, warnings
+
+
+def origin(store: Store, table: str, column: str) -> dict:
+    """Where a column comes from, and what was made with it: other columns, runs and models."""
+    from . import registry, training  # they use this module too
+
+    all_ = Origins(store)
+    found = _origins(all_, table)
+    if column not in found:
+        raise PipelineError(f"{table} has no column named '{column}'.", "column_missing")
+    made = [
+        {"table": other, "column": name}
+        for other in all_.tables
+        for name, trail in all_.of(other).items()
+        if name != "*" and (table, column) in trail.reads | trail.earlier and (other, name) != (table, column)
+    ]
+    ours = {(table, column), *((m["table"], m["column"]) for m in made)}
+    runs, by_run = [], {}
+    tables = store.manifest()["tables"]
+    for run in training.list_runs(store):
+        spec = run["spec"]
+        # A run keeps the names it learned, and a column can have a new one since.
+        older = renames.older_names(store, run["table"]) if run["table"] in tables else {}
+        learned = spec.get("inputs", spec.get("features", []))
+        then = core.names_after(spec.get("steps", []), learned)  # inputs have the names of the file
+        inputs = [c for c in learned if (run["table"], older.get(then.get(c, c), then.get(c, c))) in ours]
+        target = (run["table"], older.get(spec.get("target"), spec.get("target")))
+        if not inputs and target not in ours:
+            continue
+        graph = networks.reads(spec)["columns"] if spec.get("networks") else set()
+        about = {"run": run["id"], "table": run["table"], "label": run.get("label"), "inputs": sorted(inputs)}
+        about |= {"target": target in ours, "blocks": sorted(graph & set(inputs))}
+        runs.append(about)
+        by_run[run["id"]] = about
+    models = [
+        {"model": m["name"], "version": v["version"], "live": v["production"], "run": v["run"]}
+        for m in registry.list_models(store)
+        for v in m["versions"]
+        if v["run"] in by_run
+    ]
+    return {"table": table, "column": column, **found[column], "made": made, "runs": runs, "models": models}

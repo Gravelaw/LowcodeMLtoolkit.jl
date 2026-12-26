@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import polars as pl
 import pytest
+from conftest import PATIENCE
 from fastapi.testclient import TestClient
 
 import lowcodeml as lc
@@ -404,7 +405,9 @@ def test_an_export_repeats_the_run_and_the_forecast(sales, tmp_path):
     assert "portable_forecast.py" in made["files"]
     # -I and another folder: nothing of lowcodeml can be picked up by accident
     code = f"import sys, runpy; sys.path[0:0] = [{str(out)!r}]; sys.modules['lowcodeml'] = None; runpy.run_path({str(out / 'run.py')!r}, run_name='__main__')"
-    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120)
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=PATIENCE
+    )
     assert done.returncode == 0, done.stdout + done.stderr
     assert "identical to the original" in done.stdout
     assert json.loads((out / "pipeline.json").read_text("utf-8"))["spec"]["split"]["horizon"] == 4

@@ -51,7 +51,7 @@ def _rows(
     roles = store.table_entry(table)["roles"]
     id_column = next((c for c, r in roles.items() if r == "id" and c in schema), None)
     checks = []
-    for found, used_for in tables.found_columns(tables.table_meta(store, table)).items():
+    for found, used_for in tables.found_columns(store, table).items():
         if found in columns and (again := [c for c in columns if c in used_for]):
             text = (
                 f"'{found}' was worked out from {', '.join(again)}, so they go together by construction. The "
@@ -152,16 +152,19 @@ def _copied_check(store: Store, table: str, columns: list[str], where: str | Non
     return []
 
 
-def _repeated_check(store: Store, table: str, columns: list[str], where: str | None) -> list[dict]:
+def _repeated_check(
+    store: Store, table: str, columns: list[str], where: str | None, *, several: bool = False
+) -> list[dict]:
     """Several rows about one order, video or person are not separate answers, and a test counts them as such. Worst is
-    a number that belongs to the order and is the same in every line of it. `columns` are those of the test."""
+    a number that belongs to the order and is the same in every line of it. `columns` are those of the test. With `several` tests at once it is not said which number
+    is the same."""
     lf, _ = filtered(store, table, where)
     roles = store.table_entry(table)["roles"]
     # A column with the role id or group has been looked at before.
     keys = [
         c
         for c in lf.collect_schema()
-        if tables.names_rows(c) and c not in columns and roles.get(c) not in ("id", "group")
+        if tables.names_things(c) and c not in columns and roles.get(c) not in ("id", "group")
     ][:4]
     worst: tuple[float, list[dict]] = (1.0, [])
     for key in keys:
@@ -177,7 +180,7 @@ def _repeated_check(store: Store, table: str, columns: list[str], where: str | N
         if not different or different >= 0.95 * rows:
             continue
         few = f"{rows:,} rows have only {different:,} different values of {key}"
-        if found["__same"]:
+        if found["__same"] and not several:
             text = (
                 f"{columns[0]} is the same in all rows with one {key}, and {few}. The test counts them as {rows:,} "
                 f"separate answers, so its p-value is too small. Test a table with one row per {key} instead."
@@ -193,11 +196,21 @@ def _repeated_check(store: Store, table: str, columns: list[str], where: str | N
     return worst[1]
 
 
+def _range_of_mean(values: np.ndarray) -> dict:
+    """The 95% range of an average, as the chart of averages has it: t times SD divided by the root of the rows."""
+    n, mean = len(values), float(values.mean())
+    if n < 2:
+        return {"low": None, "high": None}
+    reach = float(scipy.stats.t.ppf(0.975, n - 1) * values.std(ddof=1) / math.sqrt(n))
+    return {"low": mean - reach, "high": mean + reach}
+
+
 def _describe(values: np.ndarray) -> dict:
     return {
         "n": len(values),
         "mean": float(values.mean()),
         "sd": float(values.std(ddof=1)),
+        **_range_of_mean(values),
         "median": float(np.median(values)),
     }
 
@@ -1369,6 +1382,11 @@ def _record(store: Store, table: str, result: dict, variables: dict, family: str
             handle.write(("\n" if torn else "") + json.dumps(entry, ensure_ascii=False) + "\n")
         log = _entries(store)
     result["number"], result["repeat_of"] = entry["number"], log[-1]["repeat_of"]
+    from . import overview  # it uses this file
+
+    asked = [variables.get(k) for k in ("first", "second", "value", "group") if variables.get(k)]
+    if len(asked) == 2 and (seen := overview.same_rows(store, table, *asked)):
+        result["checks"].append(_check("same rows", False, seen))
     different = sum(e["repeat_of"] is None and e["p"] is not None for e in log)
     if different >= 5 and result["p"] is not None:
         text = f"{different} different tests were run in this project. Expect about 1 in 20 to look unusual by chance; see the test log for adjusted p-values."
