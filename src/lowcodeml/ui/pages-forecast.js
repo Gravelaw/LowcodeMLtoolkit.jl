@@ -74,7 +74,7 @@ export function forecastTrainForm(app, now, old) {
   const settingsOf = (key, front = "") => {
     const choices = all[key].choices ?? {}, old = front ? spec?.model === "average" : key === spec?.model;
     return Object.entries(all[key].params).map(([p, standard]) => {
-      const value = (old && spec.params[front + p]) ?? standard;
+      const value = (old ? spec.params[front + p] : null) ?? standard;
       return [p, choices[p] ? select(choices[p].map((c) => [c, WORDS[c] ?? c]), value) : p === "orders" ? input(value) : typeof standard === "string" ? select(AUTO, value) : input(value), typeof standard === "string"];
     });
   };
