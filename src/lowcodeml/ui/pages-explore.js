@@ -5,6 +5,7 @@ import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
 import { trendForm } from "./pages-forecast.js";
 import { bars, chart, curve, heatmap, intervals, legendOf, line, padded, picture, scatterPlot, timeline } from "./charts.js";
+import { barsForm, boxForm, doubt, gridForm, HOW, sentence, spreadForm, twoLabels, whereField } from "./pages-charts.js";
 import { whatStays } from "./pages-saved.js";
 import { curvesForm, soonerForm } from "./pages-survival.js";
 import { patternForm } from "./pages-patterns.js";
@@ -12,7 +13,7 @@ import { patternForm } from "./pages-patterns.js";
 const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
 const DATES = new Set(["date", "date_dmy", "date_mdy", "datetime"]);
 const QUESTIONS = {
-  chart: ["Summarize and chart", chartForm, "Totals, averages and counts, or two numbers against each other."],
+  chart: ["Summarize and chart", chartForm, "Counts, totals and averages, how a number is spread, and how two columns go together."],
   pattern: ["Is there a trend or a season?", trendForm, "What a number does over time, and what repeats."],
   groups: ["Is a difference real?", groupsForm, "Tests whether groups differ, or whether it may be chance."],
   relate: ["Do two things go together?", relateForm, "Tests whether two columns are linked."],
@@ -83,16 +84,12 @@ function columnsOf(app, info) {
     labels: target(last([...typed.filter((c) => ["category", "boolean"].includes(kind(c))), ...typed.filter((c) => kind(c) === "integer"), ...info.derived, ...typed.filter((c) => number(c) && kind(c) !== "integer")])),
   };
 }
-const whereField = () => {
-  const box = input("", { class: "mono", placeholder: 'country == "NO" and age > 18' });
-  return [() => box.value.trim() || null, field("Only rows where", box)];
-};
 
 // ---- charts
 
 function chartForm({ app, name, columns, holder }) {
   const options = h("div");
-  const kinds = { summary: summaryForm, scatter: scatterForm, together: togetherForm, groups: groupMapForm };
+  const kinds = { summary: summaryForm, spread: spreadForm, boxes: boxForm, bars: barsForm, scatter: scatterForm, grid: gridForm, together: togetherForm, groups: groupMapForm };
   let latest = 0; // shared by all kinds, so a slow answer never replaces a chart chosen after it
   const show = (kind) => {
     const [draw, ...fields] = kinds[kind](app, name, columns);
@@ -114,17 +111,26 @@ function chartForm({ app, name, columns, holder }) {
     redraw();
   };
   show("summary");
-  return h("div", { class: "form" }, field("Show", select([["summary", "One number per group or period"], ["scatter", "Two numbers against each other"], ["together", "Clustermap of columns"], ["groups", "Clustermap of groups"]], "summary", show)), options);
+  const all = [
+    ["summary", "One number per group or period", "Bars, or a line over time."],
+    ["spread", "How a number is spread", "Histogram: how many rows have which values."],
+    ["boxes", "A number in each group", "Box plot: the middle, the usual range and unusual values."],
+    ["bars", "Two labels together", "Bars beside each other, stacked, or as shares of 100%."],
+    ["scatter", "Two numbers, row by row", "Scatter chart: each point is a row."],
+    ["grid", "Where most rows lie", "Density grid: two numbers in a large table."],
+    ["together", "Columns that move together", "Clustermap of columns."],
+    ["groups", "Groups compared on many columns", "Clustermap of groups."],
+  ];
+  const kind = field("Show", select(all.map(([key, words]) => [key, words]), "summary", (key) => { hint(key); show(key); }), all[0][2]);
+  const hint = (key) => (kind.querySelector("small").textContent = all.find(([k]) => k === key)[2]);
+  return h("div", { class: "form" }, kind, options);
 }
 
-const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Median", min: "Lowest", max: "Highest", unique: "Different values" };
-const sentence = (text) => text[0].toUpperCase() + text.slice(1);
 const byWords = (g) => g.replace(/:(\w+)$/, " by $1");
 const byTitle = (g) => g.replace(/^(.*):(\w+)$/, (_, name, period) => (name.toLowerCase() === period ? name : `${period} of ${name}`));
 const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** The start of a period as its name: Sep 2022, Q3 2022 or 2022. */
 const periodWords = (day, period) => ({ month: () => `${MONTH[day.slice(5, 7) - 1]} ${day.slice(0, 4)}`, quarter: () => `Q${Math.ceil(day.slice(5, 7) / 3)} ${day.slice(0, 4)}`, year: () => day.slice(0, 4) })[period]?.() ?? day;
-const doubt = (app, name, r) => r.doubt && notice("warn", r.doubt, button("Clean this table", () => openClean(app, name)));
 function summaryForm(app, name, columns) {
   const groups = [...columns.dates.flatMap((d) => ["month", "week", "day", "quarter", "year"].map((p) => `${d}:${p}`)), ...columns.labels];
   const pairs = groups.map((g) => [g, byWords(g)]);
@@ -136,11 +142,15 @@ function summaryForm(app, name, columns) {
   const draw = async () => {
     const plain = how.value === "rows";
     which.hidden = plain;
+    // Two labels get one bar per pair, with both names on the chart. With many of both, all pairs are listed instead.
+    const labels = chosen && then.value && then.value !== by.value && ![by, then].some((box) => columns.dates.some((d) => box.value === d || box.value.startsWith(`${d}:`)));
+    const pairs = labels && (await twoLabels(app, name, { by: by.value, split: then.value, how: how.value, value: plain ? null : value.value, where: where() }, true));
+    if (pairs) return pairs;
     const r = await app.act("summarize", { table: name, by: [chosen ? by.value : `${columns.dates[0]}:fit`, then.value].filter(Boolean), how: how.value, value: plain ? null : value.value, where: where(), chart: true });
     if (!chosen) by.value = r.by[0];
     const measure = plain ? "Number of rows" : `${HOW[how.value]} of ${value.value}`, title = `${measure} by ${r.by.map(byTitle).join(" and ")}`;
     const word = (v) => (v === true ? "yes" : v === false ? "no" : v ?? "(blank)"), tipOf = (row) => `${num(row[r.measure])}${plain ? "" : `\n${num(row.rows)} rows`}`;
-    const rows = r.rows.map((row) => ({ label: r.by.map((b) => (b.includes(":") && row[b] ? periodWords(row[b], b.split(":").at(-1)) : word(row[b]))).join(", "), value: row[r.measure], tip: tipOf(row) }));
+    const rows = r.rows.map((row) => ({ label: r.by.map((b) => (b.includes(":") && row[b] ? periodWords(row[b], b.split(":").at(-1)) : `${r.by.length > 1 ? `${b} ` : ""}${word(row[b])}`)).join(", "), value: row[r.measure], tip: tipOf(row) }));
     const data = { columns: r.columns.map((key) => ({ key, num: typeof r.rows[0]?.[key] === "number" })), rows: r.rows, total: r.groups };
     const said = [...r.notes], many = r.places?.length > 1, time = r.by.find((b) => b.includes(":")), open = (i) => (i === 0 && r.unfinished.includes("first")) || (i === r.places.length - 1 && r.unfinished.includes("last"));
     const loose = r.places && r.rows.filter((row) => row[time] == null).reduce((n, row) => n + row.rows, 0);
@@ -195,7 +205,7 @@ function scatterForm(app, name, columns) {
     const scope = `${sentence(r.scope.note)}. ${r.note}.`;
     return [section(title, h("a", { href: app.address("explore", { table: name, q: "relate", a: r.x, b: r.y }) }, "Test whether they go together"), doubt(app, name, r),
       chart({ title, legend, detail, svg: scatterPlot(title, points, { x: r.x, y: r.y }), data: { columns: [...new Set([r.x, r.y, r.color])].filter(Boolean).map((key) => ({ key, num: key !== r.color })), rows: r.points.slice(0, 500) },
-        note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}`, keep: (extra) => app.keep({ title, table: name, text: "Each point is one row.", scope: r.scope.note, notes: [r.doubt].filter(Boolean), image: extra.image, note: extra.note }) }))];
+        note: `${scope}${r.points.length > 500 ? " The table shows the first 500 points." : ""}${r.usable >= 20000 ? " For so many rows, “Where most rows lie” under Show counts all of them." : ""}`, keep: (extra) => app.keep({ title, table: name, text: "Each point is one row.", scope: r.scope.note, notes: [r.doubt].filter(Boolean), image: extra.image, note: extra.note }) }))];
   };
   return [draw, field("Across", x), field("Up", y), field("Colour by", tint), fold("Options", whereBox)];
 }
@@ -257,7 +267,7 @@ function groupMapForm(app, name, columns) {
 // ---- questions
 
 function groupsForm({ app, name, columns, ...rest }) {
-  const value = select(columns.values, columns.values.find((c) => c !== columns.labels[0])), group = select(columns.labels, columns.labels.find((c) => c !== value.value));
+  const { a, b } = app.query, value = select(columns.values, columns.values.includes(a) ? a : columns.values.find((c) => c !== columns.labels[0])), group = select(columns.labels, columns.labels.includes(b) ? b : columns.labels.find((c) => c !== value.value));
   const only = input(""), pair = select([["", "Different subjects"], ...columns.all.map((c) => [c, `Same subjects, matched by ${c}`])], "");
   const method = select([["mean", "Averages (Welch)"], ["rank", "Typical values, by rank"]], "mean"), smallest = input("", { type: "number", step: "any", min: 0 }), [where, whereBox] = whereField();
   return form("Test", async () => {

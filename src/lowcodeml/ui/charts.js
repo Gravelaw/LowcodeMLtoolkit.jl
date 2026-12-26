@@ -259,11 +259,11 @@ export function histogram(title, given, name, small = false, from = Infinity) {
       counts.map((c, i) => c > 0 && s("rect", { x: i * wide + 0.5, y: 33 - (c / top) * 32, width: Math.max(wide - 1, 0.6), height: Math.max((c / top) * 32, 1), style: color("--c1") })));
   }
   return plot(title, (view) => {
-    const { edges, counts } = merged(given.edges, given.counts, view.join), n = counts.length, dated = typeof edges[0] === "string", toneOf = (i) => (edges[i] >= from ? "--c2" : "--c1"), known = given.known && merged(given.edges, given.known, view.join).counts;
+    const now = view.points ?? given, { edges, counts } = merged(now.edges, now.counts, view.join), n = counts.length, dated = typeof edges[0] === "string", toneOf = (i) => (edges[i] >= from ? "--c2" : "--c1"), known = given.known && merged(given.edges, given.known, view.join).counts;
     const ends = dated ? [] : binEnds(edges);
     const place = (i) => (dated ? i : edges[i]), shown = (i) => counts[i] > 0 && seen(view, toneOf(i));
     const highest = ([a, b]) => Math.max(1, ...counts.filter((_, i) => shown(i) && place(i + 1) > a && place(i) < b));
-    const { x, y, box, height, parts, most, t } = frame(view, dated ? [0, n] : [edges[0], edges[n]], [0, highest([-Infinity, Infinity])], 250, { x: name, y: "Rows" }, { names: dated ? edges : null, least: { y: 1 }, yOf: (part) => [0, highest(part)] });
+    const { x, y, box, height, parts, most, t } = frame(view, dated ? [0, n] : [given.edges[0], given.edges.at(-1)], [0, highest([-Infinity, Infinity])], 250, { x: name, y: "Rows" }, { names: dated ? edges : null, least: { y: 1 }, yOf: (part) => [0, highest(part)] });
     const targets = [], floor = y.log ? box[3] : Math.min(box[3], y(0));
     const marks = counts.map((c, i) => {
       const a = x(place(i)), b = x(place(i + 1));
@@ -468,6 +468,131 @@ export const swarm = (title, lanes, label, { zero = true } = {}) => plot(title, 
       zero && x.low <= 0 && x.high >= 0 && s("path", { class: "axis", d: `M${x(0)},0V${bottom}` }),
       lanes.map((lane, i) => s("text", { x: left - 8, y: i * step + step / 2 + 4, "text-anchor": "end" }, clip(lane.label, 24))), dots,
       references(view, { x }, box), s("text", { class: "name", x: (left + wide - 12) / 2, y: height - 6, "text-anchor": "middle" }, x.words)],
+  };
+});
+
+/** How a line of a second or third group differs from the first one, besides its colour. */
+const DASHES = ["", "7 4", "2 3"];
+/**
+ * The outlines of two or three groups in the same classes. groups: [{name, tone, rows, counts}]. The height is the share
+ * of each group, or with `counted` its number of rows. Like `histogram` it can be given finer classes after a zoom.
+ */
+export const outlines = (title, given, name, { counted = false } = {}) => plot(title, (view) => {
+  const { edges, groups } = view.points ?? given, whole = [given.edges[0], given.edges.at(-1)], ends = binEnds(edges), size = view.size ?? 1;
+  const seenGroups = groups.map((g, i) => ({ ...g, dash: DASHES[i] })).filter((g) => seen(view, g.tone)), high = (g, i) => (counted ? g.counts[i] : (100 * g.counts[i]) / g.rows);
+  const highest = ([a, b]) => Math.max(0, ...seenGroups.flatMap((g) => g.counts.map((_, i) => (edges[i + 1] > a && edges[i] < b ? high(g, i) : 0)))) * 1.04 || 1;
+  const { x, y, box, height, parts, most } = frame(view, whole, [0, highest(whole)], 300, { x: name, y: counted ? "Rows" : "Percent of each group" }, { yOf: (part) => [0, highest(part)] });
+  const targets = ends.map((span, i) => {
+    const from = Math.max(box[0], x(edges[i])), to = Math.min(box[2], x(edges[i + 1]));
+    return { box: [from, box[1], to - from, box[3] - box[1]], row: 0, tone: "--c1", tip: [[...new Set(span)].map((v) => num(v)).join(" to "), ...seenGroups.map((g) => `${g.name}: ${pct(g.counts[i] / g.rows)}, ${num(g.counts[i])} rows`)].join("\n") };
+  }).filter((t) => t.box[2] > 0);
+  targets.forEach((t, col) => (t.col = col));
+  return {
+    height, box, axes: { x, y }, targets, fills: true, can: { size: true, tall: true }, cut: y.low > 0,
+    marks: [parts, inside([box[0], box[1] - 2, box[2], box[3] + 1], seenGroups.map((g) => {
+      const top = g.counts.map((_, i) => `V${y(high(g, i))}H${x(edges[i + 1])}`).join(""), path = `M${x(edges[0])},${y(0)}${top}V${y(0)}`;
+      return [s("path", { d: `${path}z`, style: color(g.tone), "fill-opacity": 0.12 }), s("path", { d: path, fill: "none", style: { stroke: ink(g.tone) }, "stroke-width": 2 * size, "stroke-dasharray": g.dash || null, "stroke-linejoin": "round" })];
+    })), most],
+  };
+});
+
+/**
+ * A box per group: the middle half, the middle value and lines to the last value that is not unusual.
+ * groups: [{name, rows, q1, median, q3, low, high, few, points: [[value, unusual]]}]. A group with `few` rows has no box.
+ */
+export const boxPlot = (title, groups, label, { by = "" } = {}) => plot(title, (view) => {
+  const t = view.text ?? 1, wide = view.wide ?? 640, size = view.size ?? 1, head = (by ? 20 : 4) * t;
+  const list = ORDERS[view.order] ? groups.map((g) => ({ ...g, label: g.name, value: g.median })).sort(ORDERS[view.order]) : groups;
+  const step = Math.max((list.some((g) => g.points.length > 1) ? 44 : 34) * t, view.tall ? (view.tall - 42 * t - head) / list.length : 0), bottom = head + list.length * step, height = bottom + 42 * t;
+  const left = Math.min(220, 16 + longest([by, ...groups.map((g) => g.name)], 26) * LETTER) * t, right = wide - 16, box = [left, head, right, bottom], targets = [];
+  const whole = padded(groups.flatMap((g) => [g.min, g.max]), 0.03);
+  const x = Object.assign(axis(...(view.x ?? whole), left, right), { whole, kind: "number", words: view.xLabel ?? label });
+  const drawn = list.map((g, i) => {
+    const middle = head + (i + 0.5) * step, thick = Math.min(26 * t, step * 0.46), top = middle - thick / 2;
+    const place = (v) => Math.max(left, Math.min(right, x(v))), summary = `${by ? `${by} = ` : ""}${g.name} (${num(g.rows)} rows)`;
+    targets.push({ box: [0, middle - step / 2, wide, step], at: [place(g.median), middle], row: i, col: 0, id: `box ${g.name}`, tone: "--c1",
+      tip: g.few ? `${summary}\nmiddle value ${num(g.median)}\ntoo few rows for a box` : `${summary}\nmiddle value ${num(g.median)}\nmiddle half ${num(g.q1)} to ${num(g.q3)}\nlines from ${num(g.low)} to ${num(g.high)}\n${g.beyond ? `${num(g.beyond)} beyond the lines` : "none beyond the lines"}` });
+    // Rows with the same value would hide each other, so dots go up and down a little, in the same way each time.
+    const dots = g.points.map(([v, unusual], k) => (v < x.low || v > x.high ? null : { x: x(v), y: middle + (g.few || !g.all_points ? 0 : (((k * 7) % 11) - 5) / 10) * thick, unusual, v })).filter(Boolean);
+    return [
+      !g.few && [
+        s("path", { d: `M${x(g.low)},${middle}H${x(g.q1)}M${x(g.q3)},${middle}H${x(g.high)}M${x(g.low)},${middle - thick / 4}v${thick / 2}M${x(g.high)},${middle - thick / 4}v${thick / 2}`, fill: "none", style: { stroke: ink("--c1") }, "stroke-width": 1.5 * size }),
+        s("rect", { x: x(g.q1), y: top, width: Math.max(1, x(g.q3) - x(g.q1)), height: thick, rx: 4, style: { ...color("--c1"), stroke: ink("--c1") }, "fill-opacity": 0.22, "stroke-width": 1.5 * size })],
+      dots.map((d) => (d.unusual ? s("circle", { cx: d.x, cy: d.y, r: 3.2 * size, fill: "none", style: { stroke: ink("--c1") }, "stroke-width": 1.4 }) : s("circle", { cx: d.x, cy: d.y, r: 2.2 * size, style: color("--c1"), "fill-opacity": 0.6 }))),
+      !g.few && s("path", { d: `M${x(g.median)},${top}v${thick}`, style: { stroke: "var(--ink)" }, "stroke-width": 2.5 * size }),
+    ];
+  });
+  return {
+    height, box, targets, axes: { x }, tones: [["Boxes", "--c1"]], can: { order: groups.length > 1, size: true, tall: true },
+    marks: [ticks(x, 5).map((v) => [view.grid !== false && s("path", { class: "grid", d: `M${x(v)},${head}V${bottom}` }), s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, short(v))]),
+      by && s("text", { class: "name", x: 4, y: 12 * t }, clip(by, 26)),
+      list.map((g, i) => s("text", { x: left - 10, y: head + (i + 0.5) * step + 4 * t, "text-anchor": "end" }, clip(g.name, 26))),
+      inside([left - 4, head, right + 4, bottom], drawn), references(view, { x }, box), s("text", { class: "name", x: (left + right) / 2, y: height - 6, "text-anchor": "middle" }, x.words)],
+  };
+});
+
+/**
+ * One bar per pair of two labels. groups: [{name, values, rows, total}], with a value for each of `series` = [{name, tone}].
+ * `form`: "beside", "stacked" or "share", where each bar is 100%. `by` names the groups, beside the axis.
+ */
+export const grouped = (title, groups, series, { by, measure, form = "beside" }) => plot(title, (view) => {
+  const t = view.text ?? 1, wide = view.wide ?? 640, beside = form === "beside", share = form === "share", kept = series.map((one, k) => ({ ...one, k })).filter((one) => seen(view, one.tone));
+  const sum = (g) => kept.reduce((all, one) => all + (g.values[one.k] ?? 0), 0);
+  const list = ORDERS[view.order] ? groups.map((g) => ({ ...g, label: g.name, value: share ? (g.values[0] ?? 0) / g.total : beside ? Math.max(...kept.map((one) => g.values[one.k] ?? -Infinity)) : sum(g) })).sort(ORDERS[view.order]) : groups;
+  const head = 20 * t, thick = (beside ? 17 : 24) * t, gap = 2, room = beside ? 16 * t : 12 * t, step = Math.max((beside ? kept.length || 1 : 1) * (thick + gap) + room, view.tall ? (view.tall - head - 42 * t) / list.length : 0), bottom = head + list.length * step, height = bottom + 42 * t;
+  const left = Math.min(220, 16 + longest([by, ...groups.map((g) => g.name)], 26) * LETTER) * t, ends = beside ? groups.flatMap((g) => g.values.slice(0, series.length)).filter((v) => v != null) : groups.map((g) => (share ? 1 : g.total));
+  const whole = [Math.min(0, ...ends), Math.max(0, ...ends) || 1], cut = view.x ?? whole, from = left + (whole[0] < 0 ? 58 * t : 0), to = wide - (share ? 24 : 70) * t, box = [from, head, to, bottom], targets = [];
+  const x = Object.assign(axis(...cut, from, to), { whole, kind: "number", words: view.xLabel ?? (share ? `Share of the ${measure}` : measure) }), held = (v) => x(Math.max(cut[0], Math.min(cut[1], v))), base = held(0);
+  const tall = beside ? Math.min(26 * t, (step - room) / (kept.length || 1) - gap) : Math.min(40 * t, step - room);
+  const said = (g, one) => { const v = g.values[one.k], part = !beside && g.total ? ` (${pct(v / g.total)})` : ""; return `${by} = ${g.name}\n${one.full ?? one.name}: ${v == null ? "no rows" : num(v)}${v == null ? "" : part}${one.unit === "rows" || v == null ? "" : `\n${num(g.rows[one.k])} rows`}`; };
+  const marks = list.map((g, i) => {
+    const top = head + i * step + (step - (beside ? kept.length * (tall + gap) - gap : tall)) / 2;
+    let at = 0;
+    const own = kept.map((one, j) => {
+      const v = g.values[one.k], y = beside ? top + j * (tall + gap) : top;
+      if (beside) {
+        const end = held(v ?? 0), size = Math.abs(end - base), text = v == null ? "–" : short(v);
+        targets.push({ box: [left, y - 1, wide - left, tall + gap], at: [end, y + tall / 2], tip: said(g, one), tone: one.tone, row: i, col: j });
+        return [size > 0 && s("path", { d: barPath(Math.min(base, end), y, Math.max(size, 1), tall, end < base ? "left" : "right"), style: color(one.tone) }),
+          view.values !== false && s("text", { class: "value", x: v < 0 ? end - 5 : Math.max(end, base) + 5, y: y + tall / 2 + 4 * t, "text-anchor": v < 0 ? "end" : "start" }, text)];
+      }
+      if (!v || !g.total) return null;
+      const part = share ? v / g.total : v, a = held(at), b = held((at += part)), width = b - a - gap;
+      if (b - a <= 0) return null;
+      targets.push({ box: [a, y, Math.max(b - a, 1), tall], tip: said(g, one), tone: one.tone, row: i, col: j });
+      const text = share ? pct(part, 0) : short(v), plate = (text.length * LETTER + 8) * t;
+      return [s("rect", { x: a, y, width: Math.max(width, 0.75), height: tall, rx: Math.min(2, Math.max(width, 0) / 2), style: color(one.tone) }),
+        view.values !== false && width > plate + 4 && [s("rect", { x: a + (width - plate) / 2, y: y + tall / 2 - 8 * t, width: plate, height: 16 * t, rx: 4, style: { fill: "var(--bg)" } }), s("text", { class: "value", x: a + width / 2, y: y + tall / 2 + 4 * t, "text-anchor": "middle" }, text)]];
+    });
+    const total = !beside && !share && view.values !== false && s("text", { class: "value", x: held(sum(g)) + 5, y: top + tall / 2 + 4 * t }, short(sum(g)));
+    return [s("text", { x: left - 10, y: head + (i + 0.5) * step + 4 * t, "text-anchor": "end" }, clip(g.name, 26)), own, total];
+  });
+  return {
+    height, box, targets, axes: { x }, cut: cut[0] > 0 || cut[1] < 0, can: { values: true, order: groups.length > 1, tall: true },
+    marks: [ticks(x, 5).map((v) => [view.grid !== false && s("path", { class: "grid", d: `M${x(v)},${head}V${bottom}` }), s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, share ? pct(v, 0) : short(v))]),
+      s("text", { class: "name", x: 4, y: 12 * t }, clip(by, 26)), marks, s("path", { class: "axis", d: `M${base},${head}V${bottom}` }), references(view, { x }, box),
+      s("text", { class: "name", x: (from + to) / 2, y: height - 6, "text-anchor": "middle" }, x.words)],
+  };
+});
+
+/**
+ * Where most rows lie: a grid whose fields are stronger for more rows. given: {x_edges, y_edges, cells: [[i, j, n]], most}.
+ * The strength follows the logarithm. After a zoom the chart can be given a finer grid of that part.
+ */
+export const densityGrid = (title, given, labels) => plot(title, (view) => {
+  const { x_edges: across, y_edges: up, cells: fields } = view.points ?? given, t = view.text ?? 1, most = Math.max(...fields.map((f) => f[2]), 1), strength = (n) => 0.12 + (0.88 * Math.log(n)) / (Math.log(most) || 1);
+  const made = frame(view, [given.x_edges[0], given.x_edges.at(-1)], [given.y_edges[0], given.y_edges.at(-1)], 400, labels), { x, y, box, parts, within } = made;
+  const spans = [binEnds(across), binEnds(up)].map((all) => all.map((ends) => [...new Set(ends)].map((v) => num(v)).join(" to "))), targets = [], shade = (n) => ({ fill: ink("--c1"), "fill-opacity": `calc(${strength(n).toFixed(3)} * var(--heat))` });
+  const marks = fields.map(([i, j, n]) => {
+    const [a, b, top, bottom] = [x(across[i]), x(across[i + 1]), y(up[j + 1]), y(up[j])];
+    if (within((a + b) / 2, (top + bottom) / 2)) targets.push({ box: [a, top, b - a, bottom - top], tip: `${num(n)} row${n === 1 ? "" : "s"}\n${labels.x}: ${spans[0][i]}\n${labels.y}: ${spans[1][j]}`, tone: "--c1", row: up.length - j, col: i });
+    return s("rect", { x: a, y: top, width: Math.max(b - a - 0.5, 0.5), height: Math.max(bottom - top - 0.5, 0.5), style: shade(n) });
+  });
+  const foot = made.height + 26 * t, steps = 9, wide = 16;
+  return {
+    height: foot, box, targets, axes: { x, y }, tones: [["Fields", "--c1"]], can: { tall: true },
+    marks: [parts, inside(box, marks), Array.from({ length: steps }, (_, k) => s("rect", { x: box[0] + k * wide, y: foot - 22 * t, width: wide, height: 10, style: shade(Math.exp((Math.log(most) * k) / (steps - 1))) })),
+      s("text", { x: box[0], y: foot - 1 }, "1 row"), s("text", { x: box[0] + steps * wide + 8, y: foot - 22 * t + 9 }, `${short(most)} rows in the fullest field`), made.most],
   };
 });
 
