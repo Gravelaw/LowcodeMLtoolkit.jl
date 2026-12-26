@@ -1008,7 +1008,18 @@ A name stands for one question: a run that predicts something else needs a new n
 
 **What is running goes along with production.** `serve` and `stream` started with `--model survival` or `--model survival@production` change to the new version within seconds after a promotion or a roll back. No answer is lost: the old version answers until the new one is opened and checked. When it cannot be opened, the old one goes on, the service says so in its window, and `/health` has `could_not_open_version`. Started with `--model survival@3` or a packaged file, they never change. Every answer names its version. Because a promotion reaches everybody who sends rows, `check` also says when the new version needs a column that the live one does not. `ithax-ml model rollback survival --from 3` does nothing when version 3 is not in production any more.
 
-**Move a model.** `ithax-ml model package survival@production --out survival.lcml` writes one file. On the other machine, `ithax-ml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. LightGBM models are also checked line by line before LightGBM reads them. Still, open models only from people you trust: XGBoost models do not get that check. A model with its own `steps.py` runs only with `--allow-code`.
+**Move a model.** `ithax-ml model package survival@production --out survival.lcml` writes one file. In another project, press "Add a model file…" on Deploy under Versions, or run `ithax-ml model add survival.lcml`. It becomes the next version there and does not go live by itself. The final evaluation and the training rows stay behind, so `check` says "not known" for what needs them, and you decide with `--waive`. Adding the same file twice changes nothing.
+
+`ithax-ml model verify survival.lcml` checks every checksum and 20 rows with known answers. Models are JSON or booster text, never pickle. LightGBM models are also checked line by line before LightGBM reads them. Still, open models only from people you trust: XGBoost models do not get that check. A model with its own `steps.py` runs only with `--allow-code`.
+
+**Take a version out of use.** When a version must not answer any more, choose More > "Take out of use…" on Deploy, or:
+
+```
+ithax-ml model withdraw survival@3 --by you --reason "wrong prices in the training file"
+ithax-ml model putback survival@3 --by you --reason "prices were right"
+```
+
+Services and streams that use this project stop answering with it within seconds. The service answers with error 503 and the code `withdrawn`, and `/health` answers 503 too. It still takes outcomes, because what happened stays true. A stream stops and keeps its place. No other version takes over by itself: promote or roll back, and what is running goes along. Packaged files elsewhere are not reached. "Free up disk space" can delete the files of a version that is not live. Its number is never used again.
 
 **Score in batch.**
 
@@ -1036,6 +1047,8 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 
 There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `ITHAX_ML_API_KEY`. `ithax-ml model dockerfile --model churn.lcml` prints a Dockerfile that installs what this model needs, such as XGBoost.
 
+**Keep it running.** A service that you start by hand ends with its window. Under Deploy > Use, "Always, on this computer" shows a file for Linux (systemd) or Windows (a scheduled task or a WinSW service) that starts the model with the computer and again after a fault. The commands to install it and to take it away stand below. Ithax-ML only writes the text, because installing needs an administrator. The same from `ithax-ml model autostart survival`, with `--stream` for a stream.
+
 **Check drift.** `ithax-ml drift --model survival --in new.csv` compares new rows with the training rows. It needs 1,000 rows, because smaller samples give false alarms. Change that with `--min-rows`. With fewer rows there is no verdict, and the command still ends with code 0. `--model survival.lcml` checks with a packaged model, without its project.
 
 **Watch a model in use.** Add `--watch` to `serve`, `stream` or `score`. The model then keeps a record in its project, and Deploy shows it on the tab Watch:
@@ -1053,9 +1066,9 @@ ithax-ml live --model survival@production --outcomes what_happened.csv
 - *No id column?* Each answer of the service and the stream comes with a prediction id. Send it back with the outcome, and name the columns with `--key` and `--actual`. A scored file needs an id column.
 - *Forecasts.* Add the history again once it holds the new periods. Each forecast is compared with what happened. There is no drift.
 - *After a change of version.* Each version has its own record, also when a running service changed. Outcomes sent to the service count for the version that gave the answer. With `--watch use/`, each further version writes to a folder inside, such as `use/0004`.
-- *Another computer.* A packaged model writes to a folder: `--watch use/`. Bring it in with `ithax-ml live --model survival@1 --collect use/`. Doing it twice does no harm.
+- *Another computer.* A packaged model writes to a folder: `--watch use/`. Bring it in with `ithax-ml live --model survival@1 --collect use/`. Copy the file `use.secret.json` that lies beside it as well. Doing it twice does no harm.
 
-The record holds counts, the answers, the outcomes and checksums of ids, not the values of new rows. "Free up disk space" can delete it. `ithax-ml live` ends with code 5 on an alert.
+The record holds counts, the answers, the outcomes and checksums of ids, not the values of new rows. The checksums need a secret, so who has only the record cannot try out ids to find a person. The secret is `live-secrets.json` in the project folder: do not send it along with a record. When it is lost, later outcomes no longer find the older rows. Under "How long is it kept?" you set after how many days the record is deleted; `ithax-ml live --model survival --forget 90` does it once. "Free up disk space" can delete all of it. `ithax-ml live` ends with code 5 on an alert.
 
 **Follow a stream.** `ithax-ml stream` ends with its totals. `unseen_values` counts, per column, the labels that the model never saw in training, and blanks where training had none: a rising number means that the source changed. The HTTP service counts the same under `/metrics`.
 
@@ -1257,6 +1270,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 ```
 
 - From a file, delivery is *at least once*. After a crash the last batch may appear twice. Drop duplicates by `source` and `offset`.
+- For a source that starts a new file every day or hour, give a pattern in quotes: `--in "events-*.jsonl"`. The files are read in the order of their names, where `events-9` comes before `events-10`. A file counts as finished when a later one exists. Rows that are written to it after that are not read, and a warning says so.
 - From standard input there is no replay, so delivery is best effort.
 - Each record is answered on its own. If the table fills blanks from the row before or after, this is left out here, and the blanks are counted, because the answer would depend on where a batch ends. For records that are a history in order, add `--fill-from-batch`. Over HTTP it is `"fill_from_rows": true`. A file is always filled.
 - Records that cannot be scored go to `scored.jsonl.rejects.jsonl` with the reason and the original bytes.
