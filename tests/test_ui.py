@@ -799,6 +799,99 @@ def test_the_width_of_the_panes_is_set_and_stays(page, workbench, csv, tmp_path)
     assert width("#top") == 240
 
 
+def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, tmp_path):
+    """Diagrams, charts, tables and the drawing of a network: by dragging, with the keys, and kept."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "tall", task="classification")
+    p.add(csv)
+    p.add(csv, name="other")
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    base = workbench.split("#")[0]
+    page.goto(workbench)
+    expect(page.get_by_role("link", name="tall").first).to_be_visible()
+
+    def edge(name):
+        found = page.get_by_role("separator", name=name)
+        expect(found).to_be_visible(timeout=30_000)
+        return found
+
+    def drag(name, down):
+        edge(name).scroll_into_view_if_needed()
+        box = edge(name).bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x, y + down / 2)
+        page.mouse.move(x, y + down)
+        page.mouse.up()
+
+    def height(place):
+        return round(page.locator(place).first.evaluate("(n) => n.getBoundingClientRect().height"))
+
+    # A table: lower, a little higher with a key, the same after a reload, and back with a double click.
+    rows, name = "#main .scroll", "Height of Rows of people"
+    page.goto(f"{base}#/tall/data?table=people&view=rows")
+    edge(name)
+    usual = height(rows)
+    drag(name, -200)
+    assert height(rows) == usual - 200
+    edge(name).press("ArrowDown")
+    assert height(rows) == usual - 184
+    expect(edge(name)).to_have_attribute("aria-valuenow", str(usual - 184))
+    page.reload()
+    edge(name)
+    expect(page.locator(rows)).to_have_css("height", f"{usual - 184}px")
+
+    # Full screen: turning a page draws the part again and stays there.
+    page.get_by_role("button", name="Full screen").click()
+    page.wait_for_function("document.fullscreenElement")
+    page.get_by_role("button", name="Next").click()
+    expect(page.get_by_role("heading", name="Rows 101 to 200")).to_be_visible()
+    assert page.evaluate("Boolean(document.fullscreenElement)") and height(rows) > usual - 184
+    page.get_by_role("button", name="Leave full screen").click()
+    page.wait_for_function("!document.fullscreenElement")
+    assert height(rows) == usual - 184
+    edge(name).dblclick()
+    assert height(rows) == usual
+
+    # A chart is drawn anew at its height, and keeps it for another column.
+    page.goto(f"{base}#/tall/explore?table=people")
+    chart = page.locator(".lower-edge:visible").first
+    expect(chart).to_be_visible()
+    before = height(".chart-box .plot")
+    drag(chart.get_attribute("aria-label"), 150)
+    assert abs(height(".chart-box .plot") - before - 150) <= 3
+    page.reload()
+    expect(chart).to_be_visible()
+    assert abs(height(".chart-box .plot") - before - 150) <= 3
+
+    page.goto(f"{base}#/tall/data?view=combine")
+    page.get_by_role("checkbox", name=re.compile("^other")).check()
+    edge("Height of the diagram")
+    before = height(".sideways-board")
+    drag("Height of the diagram", 90)
+    assert height(".sideways-board") == before + 90
+
+    # The network builder: both side panes and the drawing.
+    page.goto(f"{base}#/tall/model?view=network&from=empty")
+    edge("Width of the blocks").press("ArrowRight")
+    edge("Width of the settings").press("ArrowLeft")
+    widths = "[...document.querySelectorAll('.net-list, .net-side')].map((n) => n.offsetWidth)"
+    assert page.evaluate(widths) == [212, 302]
+    edge("Height of the drawing").press("Home")
+    assert height(".net-canvas") == 260
+    page.locator(".net-tools").get_by_role("button", name="Full screen").click()
+    page.wait_for_function("document.fullscreenElement")
+    assert height(".net-canvas") > 500
+    page.locator(".net-tools").get_by_role("button", name="Leave full screen").click()
+    page.wait_for_function("!document.fullscreenElement")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert not problems
+
+
 def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
     """Cancel stops the files that wait. With the dialog closed the import goes on, into the same project."""
     p, other = (lc.create(tmp_path / "projects" / name) for name in ("one", "two"))

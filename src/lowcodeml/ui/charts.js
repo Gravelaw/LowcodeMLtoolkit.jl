@@ -122,7 +122,7 @@ export const bars = (title, rows, { format = (v) => num(v) } = {}) => plot(title
       marks, s("path", { class: "axis", d: `M${base},0V${bottom}` }), references(view, { x }, box)],
     targets, box, axes: { x }, cut: cut[0] > 0 || cut[1] < 0,
     tones: ends.some((v) => v < 0) && !rows.some((r) => r.tone) ? [["Above zero", "--c1"], ["Below zero", "--c2"]] : [["Bars", toneOf(rows[0] ?? {})]],
-    can: { values: true, order: rows.length > 1, first: rows.length > 5 ? rows.length : 0, tall: true },
+    can: { values: true, order: rows.length > 1, first: rows.length > 5 ? rows.length : 0, tall: true, least: Math.round(head + list.length * 28 * t + 8 + foot) },
   };
 });
 
@@ -463,7 +463,7 @@ export const swarm = (title, lanes, label, { zero = true } = {}) => plot(title, 
     return placed.map((p) => s("circle", { cx: p.x, cy: p.y, r: 2.6 * size, style: color(p.tone) }));
   });
   return {
-    height, box, targets, axes: { x }, can: { size: true, tall: true },
+    height, box, targets, axes: { x }, can: { size: true, tall: true, least: Math.round((lanes.length * 32 + 46) * t) },
     marks: [ticks(x, 5).map((v) => [view.grid !== false && s("path", { class: "grid", d: `M${x(v)},0V${bottom}` }), s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, short(v))]),
       zero && x.low <= 0 && x.high >= 0 && s("path", { class: "axis", d: `M${x(0)},0V${bottom}` }),
       lanes.map((lane, i) => s("text", { x: left - 8, y: i * step + step / 2 + 4, "text-anchor": "end" }, clip(lane.label, 24))), dots,

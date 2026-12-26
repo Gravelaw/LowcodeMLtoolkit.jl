@@ -244,6 +244,8 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 260 | The menu says in words, below each table, what uses it, and only where something does | With `train`, `train cleaned` and `train cleaned cleaned` nobody could see which one the model learns from | Icons or coloured dots, which have to be learned; a page of its own with a map of the tables | Owner's request, 2026-12-26 |
 | 261 | A table stands below the one it was made from, one step in at most | A long chain in a narrow menu would leave no room for the names. The words "from train cleaned" say the rest | A tree of any depth; the order in which the tables were added | Owner's request, 2026-12-26 |
 | 262 | A copy remembers which table it was copied from, also when an earlier copy has the same rows | Two copies with the same rows shared one record, so the second named the wrong table. They now take up disk space twice | Keeping the record apart from the files | Found while building 261 |
+| 263 | Large panes are made higher by their lower edge and open on the full screen. They cannot be moved or put side by side | Their order follows the steps of the work, and a page that everybody arranges cannot be explained in a guide | Free layout with panes to drag about | Owner's request, 2026-12-26 |
+| 264 | "Full screen" is a word and shows only where a part has a large table or diagram | An icon alone has to be guessed, and a small table gains nothing | An icon on every part | Owner's request, 2026-12-26 |
 
 ## Dropped from the old project
 

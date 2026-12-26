@@ -1,6 +1,6 @@
 // How the charts are used: read a value, zoom, move, change axes and colours, with mouse, touch or keys.
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
-import { beneath, button, copyTable, field, fold, h, input, num, s, save, select, table, tick, toast } from "./core.js";
+import { beneath, button, copyTable, field, fold, h, heightOf, input, lowerEdge, num, s, save, select, table, tick, toast } from "./core.js";
 import { centre, idOf, ink, short } from "./chart-plot.js";
 import { copyPicture, csv, picture, png } from "./chart-file.js";
 
@@ -62,7 +62,14 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const tip = h("div", { class: "tip", hidden: true }), said = h("div", { class: "unseen", role: "status" });
   const over = s("g", { class: "over" });
   const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything. The same numbers are under Table.` }, svg);
-  const viewBox = h("div", null, legend, stage, tip);
+  // On Explore a chart keeps its height when other columns are chosen.
+  const name = () => ((q) => (location.hash.split("/")[2]?.startsWith("explore") ? `chart ${q.get("q") ?? ""}` : title))(new URLSearchParams(location.hash.split("?")[1]));
+  view.tall = heightOf(name());
+  const lower = lowerEdge(title, { name, now: () => Math.round(svg.getBoundingClientRect().height), least: () => made.can?.least ?? 160, most: () => 1600, set: (size) => {
+    view.tall = size ?? undefined;
+    draw();
+  } });
+  const viewBox = h("div", null, legend, stage, lower, tip);
   // Thousands of rows take a while to draw, so they wait until somebody asks for the table.
   const numbers = h("div", { class: "form" }), fillNumbers = () => numbers.firstChild || numbers.append(...[table(data.columns, data.rows.slice(0, ROWS), { label: `Numbers behind ${title}` }),
     data.rows.length > ROWS && h("p", null, h("small", null, `The first ${num(ROWS)} of ${num(data.rows.length)} rows. Copy and Download give all of them.`))].filter(Boolean));
@@ -92,6 +99,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     drawn = { x: view.x, y: view.y };
     svg.append(over);
     over.replaceChildren();
+    lower.hidden = !made.can?.tall;
     whole.disabled = !zoomed();
     closer.disabled = further.disabled = !made.axes.x && !made.axes.y;
     state.textContent = [view.said, made.cut && "An axis is cut off, so the length of the bars does not show their size."].filter(Boolean).join(" ");
@@ -412,7 +420,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   box.addEventListener("fullscreenchange", () => {
     const full = document.fullscreenElement === box;
     larger.textContent = full ? "Leave full screen" : "Full screen";
-    view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (tools.getBoundingClientRect().bottom - box.getBoundingClientRect().top - svg.clientHeight) - 24) : undefined;
+    view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (tools.getBoundingClientRect().bottom - box.getBoundingClientRect().top - svg.clientHeight) - 24) : heightOf(name());
     draw();
   });
   // Drawn at the size it has on the page, so letters keep their size. Small changes, such as a scroll bar, do not count.

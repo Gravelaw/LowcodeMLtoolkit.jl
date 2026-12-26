@@ -1,6 +1,6 @@
 // The network builder: blocks at the left, the drawing in the middle, the settings of the chosen block at the right.
 // Also the part of the Model page that trains a network, and the picture of one in a run.
-import { button, checkbox, checks, choice, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, picks, plural, problem, section, select, table, tell, tick, toast, url, when } from "./core.js";
+import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, input, list, lowerEdge, notice, num, picks, plural, problem, section, select, table, tell, tick, toast, url, when } from "./core.js";
 import { bars, chart } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
@@ -672,6 +672,8 @@ function builder(app, state) {
   }
 
   let page = app;
+  const high = (size) => (size ? root.style.setProperty("--tall", `${size}px`) : root.style.removeProperty("--tall"));
+  const lower = lowerEdge("the drawing", { name: () => "drawing", now: () => board.node.offsetHeight, least: () => 260, most: () => 1600, set: high });
   const root = h("div", { class: "form", onkeydown: (e) => {
     const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey, key = e.key.toLowerCase(), typing = e.target.matches("input, select, textarea");
     if (key === "escape" && side.contains(e.target) && picked.size) {
@@ -685,9 +687,11 @@ function builder(app, state) {
     if (!act) return;
     e.preventDefault();
     Promise.resolve(act()).catch((error) => toast(error.message, true));
-  } }, h("div", { class: "net-builder" }, palette,
-    h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.arrange), board.tools), board.hint, board.node, status), side), below);
+  } }, h("div", { class: "net-builder", "data-whole": "true" }, palette, paneEdge("Width of the blocks", "blocks", { pane: () => palette, least: 150, usual: 196, most: () => Math.max(150, Math.min(400, Math.round(root.clientWidth * 0.3))) }),
+    paneEdge("Width of the settings", "block", { pane: () => side, least: 240, usual: 286, most: () => Math.max(240, Math.min(560, Math.round(root.clientWidth * 0.4))), turned: true }),
+    h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.arrange, fullScreen()), board.tools), board.hint, board.node, lower, status), side), below);
 
+  high(heightOf("drawing"));
   const me = {
     state, node: root, heading, actions, changed, version,
     /** The page is opened, perhaps again: use what the app knows now. */
