@@ -401,7 +401,9 @@ def test_the_loss_is_chosen_in_the_answer_and_seen_on_the_drawing_and_the_run(bu
     loss.select_option("focal")
     expect(answer).to_contain_text("learns by focal loss")
     side.get_by_label("Focus on the hard rows").fill("1.5")
+    side.get_by_label("Members, networks that learn side by side").fill("3")
     page.keyboard.press("Tab")
+    expect(answer).to_contain_text("3 members, focal loss")
     expect(page.locator(".net-state")).to_contain_text("Ready to train.")
     page.get_by_role("button", name="Save", exact=True).click()
     dialog = page.get_by_role("dialog")
@@ -412,6 +414,7 @@ def test_the_loss_is_chosen_in_the_answer_and_seen_on_the_drawing_and_the_run(bu
     assert run["network"]["loss"] == {"loss": "focal", "focus": 1.5}
     page.goto(page.url.split("/model")[0] + f"/model?run={run['id']}")
     expect(page.get_by_text("It learned with this loss: focal loss with a focus of 1.5.")).to_be_visible()
+    expect(page.get_by_text("Its answer is the average of 3 members.")).to_be_visible()
 
 
 def test_what_a_model_aims_for_stays_when_a_network_takes_its_place(page, workbench, csv, tmp_path):  # noqa: F811
