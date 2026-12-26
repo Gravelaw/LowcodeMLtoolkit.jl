@@ -207,7 +207,7 @@ class InTime:
         link, found = self.link, set()
         if self.delay or not columns or not link.targets:
             return found
-        names = [f"k{i}" for i in range(len(link.pairs))]
+        names = [f"__k{i}" for i in range(len(link.pairs))]
         same = ", ".join(names)
         number = "CASE WHEN isfinite(TRY_CAST(__v AS DOUBLE)) THEN TRY_CAST(__v AS DOUBLE) END"
         sides = [
