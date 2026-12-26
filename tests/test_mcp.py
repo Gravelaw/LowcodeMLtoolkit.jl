@@ -177,6 +177,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         added = await call("add_outcomes", project="demo", model="churn@1", table="people")
         assert added["added"] == 2000
         assert (await call("model_in_use", project="demo", model="churn@1"))["accuracy"]["known"] == 2000
+        told = await call("outcomes_arrive", project="demo", model="churn", silence="no", after=14)
+        assert told == {"arrive": "all", "silence": "no", "after": 14}
+        assert "no news means that it did not happen" in asked.pop()
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 3
