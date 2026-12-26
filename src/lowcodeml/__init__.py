@@ -145,6 +145,19 @@ class Project:
 
         return suggest(self.store, table)
 
+    def overview(self, table: str, understand: str | None = None) -> dict:
+        """What is in a table: at most eight findings, how sure each one is and where it leads, and the facts of every
+        column. `understand` names the column whose links come first."""
+        from .overview import overview
+
+        return overview(self.store, table, understand)
+
+    def set_aside(self, table: str, finding: str, understand: str | None = None, aside: bool = True) -> dict:
+        """Leave a finding, by its id, out of the overview of a table. `aside=False` takes that back."""
+        from .overview import set_aside
+
+        return set_aside(self.store, table, finding, understand, aside)
+
     def find_values(self, table: str, values: list) -> dict:
         """Which columns hold any of these values, such as 99, and whether it lies outside all their other values."""
         from .clean import find_values

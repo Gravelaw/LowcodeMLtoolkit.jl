@@ -102,7 +102,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     expect(page.locator(".savebar")).to_have_count(0)
 
     go("Explore")
-    take(page, "Question", "Is a difference real?")
+    page.get_by_role("link", name="Is a difference real?").click()
     field("Number").select_option("income")
     click("Test")
     expect(page.locator(".lead")).to_contain_text("left = no averages")
@@ -371,7 +371,7 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
     page.goto(workbench)
     page.get_by_role("link", name="p", exact=True).first.click()
     go("Explore")
-    take(page, "Question", "Is there a trend or a season?")
+    page.get_by_role("link", name="Is there a trend or a season?").click()
     expect(page.locator(".lead")).to_contain_text("highest at April")
     expect(page.get_by_role("figure", name="How sales goes with its own past")).to_be_visible()
     page.get_by_label("Series", exact=True).last.select_option("Oslo")
@@ -411,7 +411,7 @@ def test_a_pattern_in_bursts_offers_a_longer_period(page, workbench, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="p", exact=True).first.click()
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
-    take(page, "Question", "Is there a trend or a season?")
+    page.get_by_role("link", name="Is there a trend or a season?").click()
     expect(page.get_by_text("each period is one week here")).to_be_visible()
     period = page.locator('label.field:has(> span:text-is("One period is")) > select')
     period.select_option("15 minutes")
@@ -554,7 +554,7 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     page.goto(workbench)
     page.get_by_role("link", name="shop").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
-    take(page, "Question", "Which rows are alike?")
+    page.get_by_role("link", name="Which rows are alike?").click()
     page.get_by_role("button", name="Find groups").click()
     expect(page.get_by_role("figure", name="Map of the rows")).to_be_visible(timeout=60_000)
     expect(page.get_by_role("figure", name="How many groups?")).to_be_visible()
@@ -764,6 +764,7 @@ def test_the_width_of_the_panes_is_set_and_stays(page, workbench, csv, tmp_path)
     page.goto(workbench)
     page.get_by_role("link", name="wide").first.click()
     page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Make a chart").click()
     menu, settings = (
         page.get_by_role("separator", name=f"Width of the {what}") for what in ("menu", "settings")
     )
@@ -868,7 +869,7 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
     assert height(rows) == usual
 
     # A chart is drawn anew at its height, and keeps it for another column.
-    page.goto(f"{base}#/tall/explore?table=people")
+    page.goto(f"{base}#/tall/explore?table=people&q=chart")
     chart = page.locator(".lower-edge:visible").first
     expect(chart).to_be_visible()
 
@@ -2390,7 +2391,7 @@ def test_scores_that_a_model_can_learn_for(page, workbench, tmp_path):
     assert made["classes"]["gold"] == 9 and made["pairs"] == {"gold": {"silver": 2}}
 
     goto("alike", "Explore")
-    take(page, "Question", "Which rows are alike?")
+    page.get_by_role("link", name="Which rows are alike?").click()
     choose("Clearest by", "davies_bouldin")
     page.get_by_role("button", name="Find groups").click()
     figure = page.get_by_role("figure", name="How many groups?")
@@ -2481,7 +2482,7 @@ def test_the_words_for_the_report_stay_after_a_visit_to_another_page(page, workb
     p.add(tmp_path / "t.csv")
     page.goto(workbench)
     home = f"{page.url.split('#')[0]}#/words"
-    page.goto(f"{home}/explore?table=t")
+    page.goto(f"{home}/explore?table=t&q=chart")
     page.get_by_role("button", name="Add to report").first.click()
     expect(page.locator("#toasts")).to_contain_text("Added to the report")
     page.goto(f"{home}/report")
@@ -2960,7 +2961,7 @@ def test_explore_draws_time_whole_and_marks_an_older_answer(page, workbench, tmp
     p.add(tmp_path / "sales.parquet")
     page.goto(workbench)
     home = f"{page.url.split('#')[0]}#/whole/explore?table=sales"
-    page.goto(home)
+    page.goto(f"{home}&q=chart")
     answer = page.locator(".says").first
     expect(answer.get_by_role("heading", name="Number of rows")).to_be_visible()  # never a total by itself
     page.locator(".panel").get_by_label("Colour").select_option("channel")
@@ -2998,7 +2999,7 @@ def test_everyday_charts_on_explore(page, workbench, tmp_path):
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: problems.append(str(e)))
     page.goto(workbench)
-    page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t")
+    page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t&q=chart")
     says, panel = page.locator(".says").first, page.locator(".panel").first
     lead = says.locator(".lead")
 
@@ -3036,7 +3037,7 @@ def test_everyday_charts_on_explore(page, workbench, tmp_path):
     expect(says).to_contain_text("pressure")
     expect(page.get_by_role("heading", name="Average pressure by arm")).to_be_visible()
 
-    page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t")
+    page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t&q=chart")
     take_field("Up", "")
     take_field("Colour", "study")
     take_field("Kind of chart", "share")
@@ -3068,7 +3069,7 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
         page.locator("main").get_by_role("button", name="Add to report").first.click()
         expect(page.get_by_role("link", name=name)).to_be_visible()
 
-    page.goto(f"{home}/explore?table=t")
+    page.goto(f"{home}/explore?table=t&q=chart")
     page.get_by_role("button", name="Zoom in").first.click()
     page.locator(".chart-box").first.get_by_role("button", name="Add to report").dblclick()
     expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
@@ -3138,7 +3139,7 @@ def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, w
     lc.create(tmp_path / "projects" / "years").add(tmp_path / "t.parquet")
     page.goto(workbench)
     home = f"{page.url.split('#')[0]}#/years"
-    page.goto(f"{home}/explore?table=t")
+    page.goto(f"{home}/explore?table=t&q=chart")
     page.locator('label.field:has(> span:text-is("Up")) > select').select_option("score")
     page.locator('label.field:has(> span:text-is("Summary")) > select').select_option("mean")
     expect(page.locator(".says .notice")).to_contain_text("score is 999 in 8 rows")
@@ -3446,7 +3447,7 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.get_by_role("link", name="trial", exact=True).first.click()
     page.get_by_role("navigation").get_by_role("link", name="patients").click()
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
-    take(page, "Question", "How long until it happens?")
+    page.get_by_role("link", name="How long until it happens?").click()
     page.get_by_label("How long each row was watched").select_option("days")
     page.get_by_label("Column that says if it had happened").select_option("progressed")
     page.get_by_label("Compare groups of").select_option("arm")
@@ -3620,7 +3621,7 @@ def test_averages_many_steps_hexagons_and_swap_on_explore(page, workbench, tmp_p
     problems = []
     page.on("pageerror", lambda e: problems.append(str(e)))
     page.goto(workbench)
-    page.goto(f"{page.url.split('#')[0]}#/more/explore?table=t")
+    page.goto(f"{page.url.split('#')[0]}#/more/explore?table=t&q=chart")
     says, panel = page.locator(".says").first, page.locator(".panel").first
 
     def choice(name):
@@ -3671,7 +3672,7 @@ def test_a_chart_is_made_found_saved_and_opened_again(page, workbench, tmp_path)
     problems = []
     page.on("pageerror", lambda e: problems.append(str(e)))
     page.goto(workbench)
-    page.goto(f"{page.url.split('#')[0]}#/maker/explore?table=t")
+    page.goto(f"{page.url.split('#')[0]}#/maker/explore?table=t&q=chart")
     says, panel = page.locator(".says").first, page.locator(".panel").first
     lead = says.locator(".lead")
 
@@ -3738,7 +3739,7 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     problems = []
     page.on("pageerror", lambda e: problems.append(str(e)))
     page.goto(workbench)
-    page.goto(f"{page.url.split('#')[0]}#/shapes/explore?table=t")
+    page.goto(f"{page.url.split('#')[0]}#/shapes/explore?table=t&q=chart")
     panel, stage = page.locator(".panel").first, page.locator(".says .stage-plot").first
     lead, tip = page.locator(".says .lead"), page.locator(".says .tip").first
 
@@ -3825,7 +3826,7 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
         page.keyboard.press("Enter")
 
     # A chart that is on the page goes to a new dashboard.
-    page.goto(f"{home}?table=t")
+    page.goto(f"{home}?table=t&q=chart")
     press("button", "Add to dashboard")
     page.get_by_role("dialog").get_by_label("Name of the new dashboard").fill("Trial")
     page.keyboard.press("Enter")

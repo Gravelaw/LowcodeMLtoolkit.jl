@@ -176,11 +176,21 @@ def _repeated_check(store: Store, table: str, value: str, group: str, where: str
     return []
 
 
+def _range_of_mean(values: np.ndarray) -> dict:
+    """The 95% range of an average, as the chart of averages has it: t times SD divided by the root of the rows."""
+    n, mean = len(values), float(values.mean())
+    if n < 2:
+        return {"low": None, "high": None}
+    reach = float(scipy.stats.t.ppf(0.975, n - 1) * values.std(ddof=1) / math.sqrt(n))
+    return {"low": mean - reach, "high": mean + reach}
+
+
 def _describe(values: np.ndarray) -> dict:
     return {
         "n": len(values),
         "mean": float(values.mean()),
         "sd": float(values.std(ddof=1)),
+        **_range_of_mean(values),
         "median": float(np.median(values)),
     }
 
@@ -1330,6 +1340,11 @@ def _record(store: Store, table: str, result: dict, variables: dict, family: str
             handle.write(("\n" if torn else "") + json.dumps(entry, ensure_ascii=False) + "\n")
         log = _entries(store)
     result["number"], result["repeat_of"] = entry["number"], log[-1]["repeat_of"]
+    from . import overview  # it uses this file
+
+    asked = [variables.get(k) for k in ("first", "second", "value", "group") if variables.get(k)]
+    if len(asked) == 2 and (seen := overview.same_rows(store, table, *asked)):
+        result["checks"].append(_check("same rows", False, seen))
     different = sum(e["repeat_of"] is None and e["p"] is not None for e in log)
     if different >= 5 and result["p"] is not None:
         text = f"{different} different tests were run in this project. Expect about 1 in 20 to look unusual by chance; see the test log for adjusted p-values."

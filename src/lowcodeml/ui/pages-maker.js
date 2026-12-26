@@ -209,6 +209,10 @@ export function makerForm({ app, name, columns, holder }) {
       const { charts: placed } = await app.act("saved_dashboard", { name: board }).catch(() => ({ charts: [] })), old = placed.find((c) => c.id === piece);
       if (old?.table === name) fill({ settings: old.settings });
     }
+    // A link from the overview names what to draw.
+    const { kind: called, across: there, up: high, colour: tone, summary } = app.query, known = (box, c) => [...box.options].some((o) => o.value === c);
+    if (!one && !piece && there && known(across, there.replace(/:\w+$/, ""))) fill({ settings: { kind: called ?? "", across: there, up: high && known(up, high) ? high : "", colour: tone && known(colour, tone) ? tone : "", summary: summary ?? "" } });
+    else if (!one && !piece && called) return use(called);
     await redraw();
   };
   fit("bars");

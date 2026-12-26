@@ -267,6 +267,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("clean", "Show what may need cleaning, with a ready step for each finding")
     p.add_argument("table")
 
+    p = command("overview", "What stands out in a table, and where to look next")
+    p.add_argument("table")
+    p.add_argument("--understand", metavar="COLUMN", help="show first what goes with this column")
+    p.add_argument("--all", action="store_true", help="show all findings, not only the first five")
+
     p = command("fills", "Suggest how models should fill the blanks of each column, and why")
     p.add_argument("table")
 
@@ -863,6 +868,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.disk_space(), 0
     if name == "clean":
         return project.suggest_cleaning(args.table), 0
+    if name == "overview":
+        return project.overview(args.table, args.understand) | {"all": args.all}, 0
     if name == "fills":
         return project.suggest_fills(args.table), 0
     if name == "profile":
@@ -1479,6 +1486,8 @@ def show(result: Any) -> str:
         return show_groups(result)
     if "visit_covariance" in result:
         return show_visits(result)
+    if "maybe_codes" in result and "findings" in result:
+        return show_overview(result)
     if "column_tree" in result:
         return show_clustermap(result)
     if "start_prediction" in result and "features" in result:
@@ -1619,6 +1628,22 @@ def show_visits(result: dict) -> str:
         lines.append(f"  {v['visit'][:24]:24} {v['estimate']:+10.4g}  ({low:.4g} to {high:.4g}){mark}")
     checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
     return "\n".join([*lines, "", result["method"], *checks, result["scope"]["note"]])
+
+
+def show_overview(result: dict) -> str:
+    found = result["findings"] if result["all"] else result["findings"][:5]
+    head = f"What stands out in {result['table']}"
+    lines = [head + (f", with a look at {result['understand']}" if result["understand"] else "")]
+    for number, f in enumerate(found, 1):
+        lines.append(f"{number}. {f['sentence']}")
+        if f.get("hint"):
+            lines.append(f"   {f['word']}: {f['hint']}")
+    lines += [result["nothing"]] if result["nothing"] else []
+    if len(found) < len(result["findings"]):
+        lines.append(f"{len(result['findings']) - len(found)} more with --all.")
+    if result["asleep"]:
+        lines.append(f"Set test rows aside, then see what goes with {result['target']}.")
+    return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["scope"]["note"]])
 
 
 def show_clustermap(result: dict) -> str:

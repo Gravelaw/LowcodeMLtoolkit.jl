@@ -379,6 +379,7 @@ def test_a_zoom_into_a_large_table_loads_its_rows(page, workbench, tmp_path):  #
     page.goto(workbench)
     page.get_by_role("link", name="big").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Make a chart").click()
     choice = 'label.field:has(> span:text-is("{}")) > select'
     page.locator(choice.format("Across")).select_option("a")
     page.locator(choice.format("Up")).select_option("b")

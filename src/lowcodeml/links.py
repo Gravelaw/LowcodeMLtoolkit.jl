@@ -12,7 +12,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
+import polars as pl
 import scipy
+
+from . import portable as core
+from .stats import words
 
 LIMIT = 0.1  # the smallest strength that is worth a word
 CLEAR = 0.3
@@ -26,6 +30,7 @@ CAREFUL = 0.8  # how alike the rows of a person are is only an estimate
 WIDER = 1.03  # the spread of a rank correlation against that of a plain one
 BENDS = 20_000  # rows that decide whether a link is curved
 PARTS = 10
+OUTCOMES = 20  # whole numbers with more different values than this are amounts
 LABELS = 50  # a column with more is closer to a name
 
 
@@ -66,6 +71,16 @@ class Table:
 
 
 # ---- building blocks
+
+
+def values_of(column: pl.Series) -> tuple[np.ndarray, bool]:
+    """A column as this file wants it, and whether it is a number. Dates are numbers, yes and no are labels."""
+    if column.dtype.is_temporal():
+        return core._as_float(column.to_physical()), True
+    if core._is_numeric(column.dtype) and column.dtype != pl.Boolean:
+        return core._as_float(column), True
+    codes = words(column).rank("dense").cast(pl.Int64) - 1
+    return codes.fill_null(-1).to_numpy(), False
 
 
 def ranks(values: np.ndarray) -> np.ndarray:
@@ -614,6 +629,19 @@ def with_outcomes(table: Table, outcome: np.ndarray) -> list[Link]:
     """The link of every column with labels to predict, such as yes and no. Every outcome weighs the same in the
     strength, or a rare yes would look weak; the p-value uses plain counts. `outcome` holds codes, -1 for blanks."""
     return [_per_column(table, i, outcome, outcome >= 0, _outcome) for i in range(len(table.columns))]
+
+
+def with_target(table: Table, target: pl.Series) -> list[Link]:
+    """Every column of the table against a target: classes, a few whole numbers as classes, or a number."""
+    values, number = values_of(target)
+    if number and (target.dtype.is_float() or target.n_unique() > OUTCOMES):
+        whole = Table([*table.columns, values], [*table.numbers, True], table.people, table.in_order)
+        return [measure(whole, i, len(table.columns)) for i in range(len(table.columns))]
+    if number:
+        values = words(target).rank("dense").cast(pl.Int64).fill_null(0).to_numpy() - 1
+    if values.max(initial=-1) >= LABELS:
+        return [NOTHING] * len(table.columns)
+    return with_outcomes(table, values)
 
 
 def with_event(table: Table, time: np.ndarray, happened: np.ndarray) -> list[Link]:

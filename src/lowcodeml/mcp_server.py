@@ -223,6 +223,7 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     ),
     "query": rows_view,
     "profile": lambda r: prune(r, "columns.*.histogram"),
+    "overview": lambda r: prune(r, "columns", "links", "with", "findings.*.weight", "findings.*.amounts"),
     "split": lambda r: {
         k: r[k]
         for k in ("id", "table", "target", "event", "labels", "settings", "rows", "excluded", "warnings")
@@ -795,6 +796,20 @@ def _projects_and_data(app: Server) -> None:
         text. `steps` go to set_table_steps, `types` and `roles` to set_columns. Ask the user before fixing. A
         finding without any of these is a question for the user. `limits` says what the search cannot see."""
         return await app.job(ctx, project, "suggest_cleaning", table=table)
+
+    @app.tool("Overview of a table", reads=True)
+    async def overview(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        understand: Annotated[
+            str | None, Field(description="Column of interest, whose links come first")
+        ] = None,
+    ) -> dict:
+        """What stands out in a table: at most eight findings, each with its id, how sure it is and next steps with
+        exact settings. Links are what goes together, not causes. A test of a listed link on the same rows does
+        not confirm it. Start here with a table nobody has looked at."""
+        return await app.job(ctx, project, "overview", table=table, understand=understand)
 
     @app.tool("Suggest how to fill blanks", reads=True)
     async def suggest_fills(project: Project, table: Table, ctx: Context) -> dict:

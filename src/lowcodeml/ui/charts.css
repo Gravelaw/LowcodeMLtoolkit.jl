@@ -130,6 +130,14 @@
 .legend .key .dot {
   margin: 0;
 }
+.legend .key .sign {
+  flex: none;
+  width: 24px;
+  height: 12px;
+}
+.legend .key[aria-pressed="false"] .sign {
+  opacity: 0.3;
+}
 .legend .key {
   display: inline-flex;
   gap: var(--space-6);

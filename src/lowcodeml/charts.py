@@ -13,7 +13,19 @@ import scipy
 
 from . import data as tables
 from .cluster import _tree
-from .explore import AGGREGATES, PARTS, _fitting, _key, doubts, filtered, has_order, period_name, with_parts
+from .explore import (
+    AGGREGATES,
+    PARTS,
+    WEEKDAYS,
+    _fitting,
+    _key,
+    doubts,
+    filtered,
+    has_order,
+    part_of,
+    period_name,
+    with_parts,
+)
 from .portable import ROW, PipelineError
 from .project import Store
 from .stats import show, words
@@ -158,6 +170,17 @@ def _series(sizes: pl.DataFrame, column: str) -> tuple[pl.Series, list[str], lis
     return top[column], _names(top[column]), _names(others[column])
 
 
+def _places(item: str | None, schema: pl.Schema) -> list | None:
+    """All 24 hours or seven weekdays, when that is what `item` asks for, so that one without rows keeps its place."""
+    part = part_of(item, schema)
+    return {"hour": list(range(24)), "weekday": list(WEEKDAYS)}.get(part)
+
+
+def _every(values: list, places: list | None) -> list:
+    """The labels to draw. A part of a date that never comes up is among them, and a blank goes last."""
+    return [*places, *(v for v in values if v is None)] if places else values
+
+
 def _left_out(names: list[str], rows: int) -> dict:
     return {"left_out": names[:12], "left_out_count": len(names), "left_out_rows": rows}
 
@@ -247,6 +270,17 @@ def _by_group(df: pl.DataFrame, column: str, by: str, values: np.ndarray, edges:
     }
 
 
+_NO_ROWS = {
+    "rows": 0,
+    **dict.fromkeys(("min", "q1", "median", "q3", "max", "mean", "low", "high")),
+    "beyond": 0,
+    "few": True,
+    "all_points": False,
+    "points": [],
+    "steps": [],
+}
+
+
 def boxes(
     store: Store,
     table: str,
@@ -265,6 +299,7 @@ def boxes(
     left on either side, and no lines. Their number is log2(n) - 3, so the last one still rests on several rows.
     """
     lf, scope = filtered(store, table, where)
+    plain = lf.collect_schema()
     lf = with_parts(lf, [by])
     schema = lf.collect_schema()
     _number(schema, column)
@@ -273,6 +308,11 @@ def boxes(
     label = pl.col(_label(schema, by)) if by else pl.lit("All rows")
     rows = lf.filter(_finite(schema, column)).select(value=pl.col(column).cast(pl.Float64), label=label)
     out, used, others, room = _boxes(rows, steps)
+    if out and (places := _places(by, plain)):
+        known = {g["name"]: g for g in out}
+        out = [known.get(str(p), _NO_ROWS | {"name": str(p)}) for p in places] + [
+            g for g in out if g["name"] == BLANK
+        ]
     if not out:
         raise PipelineError(f"{column} has no values in these rows.", "empty")
     notes = [
@@ -290,7 +330,7 @@ def boxes(
         )
     if any(g["all_points"] for g in out):
         notes.append(f"In groups of up to {room} rows each dot is a row.")
-    if any(g["few"] for g in out):
+    if any(g["few"] and g["rows"] for g in out):
         notes.append(f"Groups with fewer than {SMALL} rows have no box, only their rows.")
     if any(g["beyond"] > room for g in out):
         notes.append(f"At most {room} of the unusual values are drawn per group.")
@@ -470,6 +510,7 @@ def grouped_bars(
             "Put the bars beside each other, or choose the number of rows or the total."
         )
     lf, scope = filtered(store, table, where)
+    dates = lf.collect_schema()
     lf = with_parts(lf, [by, split])
     schema = lf.collect_schema()
     _label(schema, by), _label(schema, split)
@@ -514,7 +555,8 @@ def grouped_bars(
     found = {(a, p): (f, n) for a, p, f, n in cells.select("a", "part", "figure", "rows").iter_rows()}
     series = [*names, *([REST] if whole else [])]
     groups = []
-    for a, name in zip(shown["a"], _names(shown["a"]), strict=True):
+    for a in _every(shown["a"].to_list(), _places(by, dates)):
+        name = _names(pl.Series([a], dtype=shown.schema["a"]))[0]
         one = [found.get((a, p)) for p in range(len(series))]
         total = sum(f for f, _ in filter(None, one) if f is not None) if adds_up else None
         groups.append(
@@ -621,6 +663,7 @@ def crossing(
     """One figure for each pair of two labels as a table of cells: the 40 largest values of each label."""
     r = grouped_bars(store, table, by, split, how=how, value=value, where=where)
     lf, scope = filtered(store, table, where)
+    dates = lf.collect_schema()
     lf = with_parts(lf, [by, split])
     column = {"rows": pl.len(), **({how: AGGREGATES[how](pl.col(value))} if how != "rows" else {})}
     df = (
@@ -636,7 +679,8 @@ def crossing(
         own = has_order(shown.schema[key])  # months, hours and ages stay in their order
         shown = shown.sort(key, nulls_last=True) if own else shown
         keeps.append(own)
-        sides.append(shown[key])
+        labels = _every(shown[key].to_list(), _places(name, dates))
+        sides.append(pl.Series(key, labels, dtype=shown.schema[key]))
         if sizes.height > CELLS:
             notes.append(
                 f"Drawn are the {CELLS} largest of {sizes.height:,} values of {name}. The table has them all."
@@ -683,6 +727,7 @@ def averages(
     if shows not in ("range", "spread"):
         raise PipelineError("shows must be range or spread.")
     lf, scope = filtered(store, table, where)
+    dates = lf.collect_schema()
     lf = with_parts(lf, [by])
     schema = lf.collect_schema()
     share = schema.get(value) == pl.Boolean
@@ -730,6 +775,12 @@ def averages(
         | dict(zip(("low", "high"), _reach(line, share, shows), strict=True))
         for name, line in zip(names, shown.iter_rows(named=True), strict=True)
     ]
+    known_groups = groups
+    if places := _places(by, dates):
+        at = {g["name"]: g for g in groups}
+        none = {"start": None, "rows": 0, **dict.fromkeys(("mean", "sd", "low", "high"))}
+        groups = [at.get(str(p), {"name": str(p)} | none) for p in places]
+        groups += [g for g in known_groups if g["name"] == BLANK]
     figure = "share of yes" if share else "average"
     if shows == "range":
         kind = (
@@ -767,7 +818,7 @@ def averages(
         "overall": overall,
         "used": used,
         "blank": scope["total"] - used,
-        "sentence": _average_sentence(value, by, groups, share, dated),
+        "sentence": _average_sentence(value, by, known_groups, share, dated),
         "notes": notes,
         "scope": scope,
         "doubt": doubts(lf, [value, *([by] if not dated else [])]),

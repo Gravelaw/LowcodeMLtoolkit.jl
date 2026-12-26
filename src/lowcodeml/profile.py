@@ -260,46 +260,31 @@ def _told_apart(values: np.ndarray, outcome: np.ndarray) -> float:
     return float(max(share, 1 - share))
 
 
-def _explained(labels: pl.Series, goal: np.ndarray) -> float:
-    """Share of the variation of `goal` that the averages per label explain."""
-    means = pl.DataFrame({"k": labels, "y": goal}).with_columns(pl.col("y").mean().over("k").alias("m"))
-    whole = float(np.var(goal))
-    return float(np.var(means["m"].to_numpy())) / whole if whole else 0.0
-
-
 def _relations(
     lf: pl.LazyFrame, schema: pl.Schema, target: str, total: int, event: str | None = None
 ) -> list[dict]:
-    """How strongly each column goes with the target, on a 0 to 1 scale. With an `event`, the goal is whether it
-    happened sooner or later than usual, because a time that was cut short is not the real one."""
+    """How strongly each column goes with the target, on the scale of the overview (links.py). With an `event`, the
+    goal is whether it happened sooner or later than usual, because a time that was cut short is not the real one."""
+    from . import links
+
     both = [target, event] if event in schema else [target]
     names = [c for c in schema if c not in (ROW, *both)]
     df = _sampled(lf, [*both, *names], total).drop_nulls(both)
-    if df.height < 10:
+    if df.height < links.FEWEST:
         return []
-    goal, out = _target_numbers(df[target]), []
+    ready = [links.values_of(df[c]) for c in names]
+    table = links.Table([v for v, _ in ready], [number for _, number in ready], names=names)
     if len(both) == 2 and core._is_numeric(df[target].dtype):
         value = tables.event_values(df[event])[-1]
-        spec = {"task": "survival", "target": target, "event": {"column": event, "value": value}}
-        goal = core.learning_signal(core.real_values(df, spec))[:, None]
-    for name in names:
-        column = df[name]
-        present = column.is_not_null().to_numpy()
-        if core._is_numeric(column.dtype):
-            value, method = (
-                _strength(core._as_float(column.filter(present)), goal[present]),
-                "rank correlation",
-            )
-        else:
-            if column.n_unique() > 0.5 * df.height:
-                continue
-            labels = column.cast(pl.String).fill_null("(missing)")
-            levels = labels.n_unique()
-            explained = max(_explained(labels, g) for g in goal.T)
-            # Remove the share that random labels would explain, so columns with many labels gain nothing.
-            adjusted = max(0.0, 1 - (1 - explained) * (df.height - 1) / max(df.height - levels, 1))
-            value, method = float(np.sqrt(adjusted)), "correlation ratio"
-        out.append({"column": name, "strength": value, "method": method})
+        happened = (df[event].cast(pl.String) == value).cast(pl.Float64).to_numpy()
+        found = links.with_event(table, core._as_float(df[target]), happened)
+    else:
+        found = links.with_target(table, df[target])
+    out = [
+        {"column": name, "strength": abs(link.strength), "form": link.form}
+        for name, (values, number), link in zip(names, ready, found, strict=True)
+        if (number or values.max(initial=0) < links.LABELS) and not np.isnan(link.strength)
+    ]
     return sorted(out, key=lambda r: -r["strength"])
 
 

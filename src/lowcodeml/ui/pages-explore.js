@@ -8,6 +8,7 @@ import { csv } from "./chart-file.js";
 import { bars, boxPlot, chart, intervals, legendOf, picture, scatterPlot, timeline } from "./charts.js";
 import { sentence, whereField } from "./pages-charts.js";
 import { makerForm } from "./pages-maker.js";
+import { overviewPart } from "./pages-overview.js";
 import { boardsPage, boardTabs } from "./pages-boards.js";
 import { whatStays } from "./pages-saved.js";
 import { curvesForm, soonerForm } from "./pages-survival.js";
@@ -35,7 +36,8 @@ export async function explorePage(app) {
   if (!names.length) return { ...page, body: empty("Nothing to explore yet", h("p", null, h("a", { href: app.address("data") }, "Add a data file"), " first. Then you can chart it and test it here.")) };
   if (app.query.view === "dashboards") return boardsPage(app, page);
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
-  const q = QUESTIONS[app.query.q] ? app.query.q : "chart";
+  const q = QUESTIONS[app.query.q] ? app.query.q : app.query.chart || app.query.board ? "chart" : null;
+  if (!q) return overview(app, page, names, name);
   const questions = Object.entries(QUESTIONS).map(([key, [text, , hint]]) => [key, text, hint]);
   const make = () => {
     const holder = h("div", { class: "says" }), log = h("div"), context = { app, name, columns: columnsOf(app, app.view.tables[name]), holder, log: () => testLog(app, log) };
@@ -57,7 +59,7 @@ export async function explorePage(app) {
     return { form: asked, holder, log };
   };
   // Groups and unusual rows are stored as runs, and the address says which one to show.
-  const { form: asked, holder, log } = ["alike", "unusual"].includes(q) ? make() : kept(["explore", app.id, app.view.task, app.view.split?.id, name, app.view.tables[name], q, app.query.chart, app.query.board, app.query.piece], make);
+  const { form: asked, holder, log } = ["alike", "unusual"].includes(q) ? make() : kept(["explore", app.id, app.view.task, app.view.split?.id, name, app.view.tables[name], q, app.query.chart, app.query.board, app.query.piece, app.query.kind, app.query.across, app.query.up, app.query.colour], make);
   testLog(app, log);
   const { outdated } = app.view.tables[name];
   return {
@@ -65,10 +67,25 @@ export async function explorePage(app) {
     about: `Ask ${name} a question. The answer comes in plain words, with a chart.`,
     table: name,
     actions: [
+      h("a", { href: app.address("explore", { table: name }) }, `Overview of ${name}`),
       names.length > 1 && h("label", { class: "beside" }, h("span", null, "Table"), select(names, name, (n) => app.go("explore", { q, table: n }))),
       button([icon("clean"), "Clean this table"], () => openClean(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
     ],
     body: [boardTabs(app, "questions"), outdated.length > 0 && notice("warn", [`${name} is out of date: ${outdated.join(", ")} changed after it was made. `, h("a", { href: app.address("data", { table: name }) }, "Update it"), "."]), split([choice("Question", questions, q, (key) => app.go("explore", { table: name, q: key })).node, asked], [holder, log, whatStays(app, name)])],
+  };
+}
+
+/** The first view: what stands out in the table, and every question. */
+function overview(app, page, names, name) {
+  const info = app.view.tables[name], columns = columnsOf(app, info);
+  return {
+    ...page,
+    table: name,
+    actions: [
+      names.length > 1 && h("label", { class: "beside" }, h("span", null, "Table"), select(names, name, (n) => app.go("explore", { table: n }))),
+      button([icon("clean"), "Clean this table"], () => openClean(app, name), "", { title: "Blanks, odd values or mixed spellings" }),
+    ],
+    body: [boardTabs(app, "questions"), overviewPart(app, name, columns.dates).node, whatStays(app, name)],
   };
 }
 
@@ -168,11 +185,10 @@ function groupsForm({ app, name, columns, ...rest }) {
     } else {
       const title = `Average ${value.value} by ${group.value}`;
       const drawn = r.groups.map((g) => {
-        const margin = (1.96 * g.sd) / Math.sqrt(g.n);
-        return { label: `${group.value} = ${g.group}`, estimate: g.mean, interval: [g.mean - margin, g.mean + margin], tip: `Average ${num(g.mean)}\nabout ${num(g.mean - margin)} to ${num(g.mean + margin)}\n${num(g.n)} rows` };
+        return { label: `${group.value} = ${g.group}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: `Average ${num(g.mean)}\n${g.low == null ? "one row, no range" : `${num(g.low)} to ${num(g.high)}`}\n${num(g.n)} rows` };
       });
       const middle = drawn.reduce((sum, d) => sum + d.estimate, 0) / drawn.length;
-      figures.push({ title, data, svg: intervals(title, drawn, { zero: middle, label: `Average ${value.value}. The dashed line is the mean of the groups.` }), note: "The lines are approximate 95% ranges for each average." });
+      figures.push({ title, data, svg: intervals(title, drawn, { zero: middle, label: `Average ${value.value}. The dashed line is the mean of the groups.` }), note: "The lines are the 95% ranges of each average." });
     }
     if (r.pairs?.length && "chance" in r.pairs[0] && r.p != null) {
       const rows = r.pairs.map((p) => ({ label: `${p.first} above ${p.second}`, estimate: p.chance, interval: p.interval, low: p.interval?.[0], high: p.interval?.[1], p: p.p, tip: p.interval ? `${pct(p.chance)}\n${pct(p.interval[0])} to ${pct(p.interval[1])}` : `${pct(p.chance)}\nThe groups do not overlap` }));
@@ -249,7 +265,7 @@ function without(choices, box) {
 }
 
 function changeForm({ app, name, columns, holder, log }) {
-  const value = select(columns.values, columns.values[0]), how = select([["sum", "The total"], ["mean", "The average"]], "sum");
+  const { a } = app.query, value = select(columns.values, columns.values.includes(a) ? a : columns.values[0]), how = select([["sum", "The total"], ["mean", "The average"]], a ? "mean" : "sum");
   const before = input("", { class: "mono" }), after = input("", { class: "mono" });
   before.placeholder = after.placeholder = 'period == "2024"';
   const months = h("div", { class: "form" }), own = fold("Other periods", field("Before: rows where", before), field("After: rows where", after));
