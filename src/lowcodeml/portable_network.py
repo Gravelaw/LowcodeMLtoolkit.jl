@@ -67,6 +67,10 @@ _LOSS = {
     "extreme_from": {"standard": 1.0, "low": 0.1, "high": 10.0, "when": {"loss": ["huber"]}},
     "focus": {"standard": 2.0, "low": 0.1, "high": 5.0, "when": {"loss": ["focal"]}},
 }
+# Several members: small networks in one drawing. They share every weight but two kinds. Each has its own factor for every
+# number that a start block gives ("apart"), and an answer of its own, and the answers are averaged. The method is the
+# small form of TabM (Gorishniy and others, 2025).
+_MEMBERS = {"standard": 1, "low": 1, "high": 64, "whole": True}
 # takes: the fewest and the most arrows into a block. None: any number.
 BLOCKS: dict[str, dict] = {
     "input": {
@@ -193,7 +197,14 @@ BLOCKS: dict[str, dict] = {
         "group": "end",
         "takes": (1, 1),
         "about": "The prediction, and the loss: what the network learns to get right. Its size follows from the target.",
-        "settings": {**_LOSS, "bias": _YES, "start": _START, "penalty": _TIMES, "speed": _FASTER},
+        "settings": {
+            **_LOSS,
+            "members": _MEMBERS,
+            "bias": _YES,
+            "start": _START,
+            "penalty": _TIMES,
+            "speed": _FASTER,
+        },
     },
     "custom": {
         "label": "Your block",
@@ -571,15 +582,25 @@ def fixed(step: dict) -> set[str]:
     return out
 
 
+def members_of(steps: list[dict]) -> int:
+    """How many networks learn side by side in this drawing."""
+    return steps[-1]["settings"].get("members", 1) if steps and steps[-1]["kind"] == "output" else 1
+
+
 def shape_words(shape: tuple[int, ...]) -> str:
     return f"{shape[0]:,}" if len(shape) == 1 else f"{shape[0]:,} lines of {shape[1]:,}"
 
 
 def measure(
-    steps: list[dict], inputs: list[dict], outputs: int, known: dict[str, tuple[int, ...]] | None = None
+    steps: list[dict],
+    inputs: list[dict],
+    outputs: int,
+    known: dict[str, tuple[int, ...]] | None = None,
+    members: int | None = None,
 ) -> list[dict]:
     """Every step with the size of what comes in and goes out, and the sizes of its weights. `known` holds the
     sizes of sources that are not among these steps."""
+    members = members or members_of(steps)
     shapes: dict[str, tuple[int, ...]] = dict(known or {})
     out, total = [], 0
     for step in steps:
@@ -615,6 +636,8 @@ def measure(
                     }[s["numbers"]]
                 weights |= {f"table{i}": (one["levels"], d) for i, one in enumerate(labels)}
                 shape = (m + len(labels), d)
+            if members > 1:
+                weights["apart"] = (members, *shape)
         elif kind in ("dense", "output"):
             units = outputs if kind == "output" else s["units"] or first[-1]
             if kind == "output" and len(first) == 2:
@@ -622,7 +645,8 @@ def measure(
                 raise _Bad(
                     node, f"The answer needs one row of numbers, but {shape_words(first)} come in.", fix
                 )
-            weights = {"weights": (first[-1], units), "shift": (units,)}
+            each = (members,) if kind == "output" and members > 1 else ()
+            weights = {"weights": (*each, first[-1], units), "shift": (*each, units)}
             shape = (*first[:-1], units)
         elif kind == "attention":
             if len(first) != 2:
@@ -932,7 +956,7 @@ def fit(
         core._check_goal(aim["loss"], y)
     total = sum(s["count"] for s in steps)
     batch = int(params["batch_size"]) or max(32, min(1024, len(y) // 50))
-    device, reason = _device(str(params["device"]), total * min(batch, len(y)))
+    device, reason = _device(str(params["device"]), total * min(batch, len(y)) * members_of(steps))
     before = torch.get_num_threads()
     torch.set_num_threads(1)  # folds run side by side, and their number would change the last digits
     try:
@@ -964,13 +988,7 @@ def fit(
         step["weights"] = {name: _pack(value) for name, value in own.items()}
     return {
         "kind": "graph",
-        "link": "softmax"
-        if classes > 1
-        else "logit"
-        if classify
-        else "log"
-        if aim["loss"] in core.LOG_OBJECTIVES
-        else "identity",
+        "link": _link(classes, classify, aim["loss"]),
         "loss": aim,
         "width": x.shape[1],
         "steps": kept,
@@ -1036,15 +1054,20 @@ def _start_weights(torch: Any, steps: list[dict], seed: int) -> list[dict]:
         for name, shape in step["weights"].items():
             if name in ("scale", "spread"):
                 value = torch.ones(shape)
+            elif name == "apart":  # one draw for each line; signs keep plain columns on their scale
+                value = torch.randn(shape[:-1] if len(shape) == 3 else shape, generator=dice)
+                value = value[..., None].expand(shape).clone() if len(shape) == 3 else value
+                if step["kind"] == "input":
+                    value = torch.where(value < 0, -1.0, 1.0)
             elif name in still or (name.endswith("shift") and step["kind"] != "tokens"):
                 value = torch.zeros(shape)
             elif start != "auto":
-                spread = {"he": 2 / shape[0], "glorot": 2 / sum(shape)}[start]
+                spread = {"he": 2 / shape[-2], "glorot": 2 / sum(shape[-2:])}[start]
                 value = torch.randn(shape, generator=dice) * math.sqrt(spread)
             else:
                 gain = _GAINS.get(bends[step["id"]], 1.0) if step["kind"] == "dense" else 1.0
                 small = 0.1 if step["kind"] == "output" else 1.0
-                wide = shape[0] if step["kind"] in ("dense", "output", "attention") else shape[-1]
+                wide = shape[-2] if step["kind"] in ("dense", "output", "attention") else shape[-1]
                 spread = small * math.sqrt(gain / wide)
                 if name == "waves":
                     spread = step["settings"]["frequency"]
@@ -1098,7 +1121,8 @@ def _open_ends(real: Any) -> tuple[np.ndarray, np.ndarray]:
 def _forward(
     torch: Any, steps: list[dict], weights: list[dict], x: Any, learning: bool, dice: Any = None
 ) -> Any:
-    """What the network says about these rows, before the link."""
+    """What the network says about these rows, before the link. With several members, the rows come once for each of
+    them, one after the other: row 1 for all members, then row 2."""
     f, made = torch.nn.functional, {}
     for step, w in zip(steps, weights, strict=True):
         kind, s, got = step["kind"], step["settings"], [made[i] for i in step["from"]]
@@ -1133,6 +1157,11 @@ def _forward(
                         lines.append(numbers[:, :, None] * w["weights"] + w["shift"])
                 lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]
                 v = torch.cat(lines, dim=1)
+            if "apart" in w:
+                v = (v.reshape(-1, *w["apart"].shape) * w["apart"]).flatten(0, 1)
+        elif kind == "output" and w["weights"].dim() == 3:
+            v = v.reshape(-1, *w["weights"].shape[:2])
+            v = (torch.einsum("nmd,mdo->nmo", v, w["weights"]) + w["shift"]).flatten(0, 1)
         elif kind in ("dense", "output"):
             v = _bend(torch, v @ w["weights"] + w["shift"], s.get("activation", "none"), s.get("slope"))
         elif kind == "activation":
@@ -1182,6 +1211,18 @@ def _forward(
     return v
 
 
+def _together(torch: Any, said: Any, members: int, link: str) -> Any:
+    """One answer from those of all members, before the link. The average is taken behind it: of chances or amounts."""
+    if members == 1:
+        return said
+    f, each = torch.nn.functional, said.reshape(-1, members, said.shape[1])
+    if link == "softmax":
+        return torch.logsumexp(f.log_softmax(each, -1), 1) - math.log(members)
+    if link == "logit":
+        return torch.logsumexp(f.logsigmoid(each), 1) - torch.logsumexp(f.logsigmoid(-each), 1)
+    return torch.logsumexp(each, 1) - math.log(members) if link == "log" else each.mean(1)
+
+
 def _enough_rows(steps: list[dict], rows: int) -> None:
     """Normalize compares the rows of a step with each other. With a single one it would give nothing but zeros."""
     for step in steps:
@@ -1212,6 +1253,12 @@ def _begins(goal: str, y: np.ndarray) -> tuple[float, float]:
     return _usual_range(y) if goal == "huber" else core._middle(y)
 
 
+def _link(classes: int, classify: bool, loss: str) -> str:
+    if classify:
+        return "softmax" if classes > 1 else "logit"
+    return "log" if loss in core.LOG_OBJECTIVES else "identity"
+
+
 def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round):
     params, classify, seed = spec["params"], spec["task"] == "classification", spec["seed"]
     aim, f = loss_of(spec), torch.nn.functional
@@ -1232,6 +1279,7 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
     level, extreme, focus = (aim.get(k, 0.0) for k in ("level", "extreme_from", "focus"))
     power = core.TWEEDIE_POWER
     limit = float(params["gradient_limit"]) or math.inf
+    members, link = members_of(steps), _link(classes, classify, goal)
 
     def loss(said: Any, at: Any) -> Any:
         """The mean error of these rows, in what the network tries to get right."""
@@ -1271,10 +1319,10 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
         for step, own in zip(steps, weights, strict=True):
             s = step["settings"]
             for name, value in own.items():
-                if name in fixed(step) or s.get("learns") == "no":
+                if name in fixed(step) or (s.get("learns") == "no" and name != "apart"):
                     continue
-                large = name in ("weights", "ask") or step["kind"] == "embedding"
-                key = (s.get("penalty", 0.0) if large else 0.0, s["speed"])
+                large = name in ("weights", "ask") or (step["kind"] == "embedding" and name != "apart")
+                key = (s.get("penalty", 0.0) if large else 0.0, s.get("speed", 1.0))
                 parts.setdefault(key, []).append(value.requires_grad_(True))
         groups = [
             {"params": own, "weight_decay": float(params["weight_decay"]) * penalty, "speed": speed}
@@ -1297,12 +1345,14 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
         lengths = []
         for group in mover.param_groups:
             group["lr"] = float(params["learning_rate"]) * share * group["speed"]
-        mixed = places[torch.randperm(len(places), generator=order).to(device)]
+        # Each member learns from the same rows in an order of its own.
+        orders = [torch.randperm(len(places), generator=order) for _ in range(members)]
+        mixed = places[(orders[0] if members == 1 else torch.stack(orders, 1)).to(device)]
         ends = list(range(0, len(mixed), batch))
         if len(ends) > 1 and len(mixed) - ends[-1] < max(2, batch // 4):
             ends.pop()  # a very small last part would pull the network around, and says nothing to Normalize
         for a, b in itertools.zip_longest(ends, ends[1:]):
-            at = mixed[a:b]
+            at = mixed[a:b].flatten()
             wrong = loss(_forward(torch, steps, weights, rows[at], True, dice), at)
             mover.zero_grad(set_to_none=True)
             wrong.backward()
@@ -1311,12 +1361,13 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             mover.step()
         return lengths
 
+    def say(weights: list[dict], at: Any) -> Any:
+        said = _forward(torch, steps, weights, rows[at.repeat_interleave(members)], False)
+        return _together(torch, said, members, link)
+
     def error(weights: list[dict], places: Any) -> float:
         with torch.no_grad():
-            parts = [
-                (len(at), loss(_forward(torch, steps, weights, rows[at], False), at))
-                for at in places.split(8192)
-            ]
+            parts = [(len(at), loss(say(weights, at), at)) for at in places.split(max(256, 8192 // members))]
             return float(sum(n * v for n, v in parts) / len(places))
 
     learn, check = (torch.as_tensor(np.flatnonzero(m), device=device) for m in inner(5)[-1])
@@ -1436,6 +1487,9 @@ def check(model: dict, width: int | None, outputs: int) -> None:
     if width is not None and model["width"] != width:
         raise ValueError("the network does not fit the prepared columns")
     known: dict[str, tuple] = {}
+    members = members_of(model["steps"])
+    if not isinstance(members, int) or not 1 <= members <= _MEMBERS["high"]:
+        raise ValueError("the number of members is not a number from 1 to 64")
     for step, own in zip(model["steps"], _weights(model), strict=True):
         if (
             step["kind"] not in BLOCKS
@@ -1452,7 +1506,7 @@ def check(model: dict, width: int | None, outputs: int) -> None:
         try:
             settings = settings_of({"id": "x", "kind": step["kind"], "settings": step["settings"]})
             settings |= {} if step["from"] else {"columns": "all"}
-            [again] = measure([{**step, "settings": settings}], inputs, outputs, known)
+            [again] = measure([{**step, "settings": settings}], inputs, outputs, known, members)
         except _Bad as bad:
             raise ValueError(str(bad)) from None
         if {k: tuple(v.shape) for k, v in own.items()} != again["weights"] or list(again["out"]) != step[
@@ -1527,6 +1581,11 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
                         lines.append(numbers[:, :, None] * w["weights"] + w["shift"])
                 lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]
                 v = np.concatenate(lines, axis=1)
+            if "apart" in w:
+                v = (v[:, None] * w["apart"]).reshape(-1, *v.shape[1:])
+        elif kind == "output" and w["weights"].ndim == 3:
+            each = v.reshape(-1, len(w["weights"]), 1, v.shape[1])
+            v = (each @ w["weights"])[:, :, 0] + w["shift"]
         elif kind in ("dense", "output"):
             v = _bent(
                 _times(v, w["weights"], quick) + w["shift"], s.get("activation", "none"), s.get("slope")
@@ -1573,13 +1632,21 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
     return v
 
 
+def _averaged(said: np.ndarray, link: str) -> np.ndarray:
+    """The answers of the members, (rows, members, outputs), as one per row."""
+    if said.ndim == 2:
+        return core._linked(said, link)
+    out = core._linked(said.reshape(-1, said.shape[2]), link)
+    return out.reshape(said.shape).mean(axis=1)
+
+
 def predict(model: dict, x: np.ndarray, quick: bool = False) -> np.ndarray:
     """One number per row, or one chance per class. With `quick` the last digits can depend on the other rows."""
     from threadpoolctl import threadpool_limits
 
     steps, weights = _filled(model["steps"]), _weights(model)
     x = np.ascontiguousarray(x, dtype=np.float64)
-    widest = max(math.prod(s["out"]) for s in steps)
+    widest = max(math.prod(s["out"]) for s in steps) * members_of(steps)
     size = max(1, min(4096, 4_000_000 // widest))
     parts = [x[i : i + size] for i in range(0, max(len(x), 1), size)]
     with threadpool_limits(1):
@@ -1588,5 +1655,5 @@ def predict(model: dict, x: np.ndarray, quick: bool = False) -> np.ndarray:
                 said = list(pool.map(lambda part: _say(steps, weights, part, quick), parts))
         else:
             said = [_say(steps, weights, part, quick) for part in parts]
-    out = core._linked(np.concatenate(said), model["link"])
+    out = _averaged(np.concatenate(said), model["link"])
     return out if model["link"] == "softmax" else out[:, 0]
