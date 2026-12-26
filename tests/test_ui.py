@@ -4229,14 +4229,15 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
         panel.locator(f'label.field:has(> span:text-is("{name}")) select').select_option(value)
 
     def redrawn(old):
-        changed = "(old) => document.querySelector('.says .stage-plot svg')?.innerHTML !== old"
+        # A new chart is a new drawing. The old one also changes when it takes the width of the page.
+        changed = "(old) => ![old, null].includes(document.querySelector('.says .stage-plot svg'))"
         page.wait_for_function(changed, arg=old)
 
     choose("Across", "size")
     choose("Kind of chart", "curve")
     expect(stage).to_contain_text("Density")
     expect(lead).to_contain_text("Half of the values lie between")
-    before = stage.locator("svg").inner_html()
+    before = stage.locator("svg").element_handle()
     panel.get_by_text("Options", exact=True).click()
     choose("Smoothing", "0.5")
     redrawn(before)
@@ -4251,7 +4252,7 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     choose("Across", "city")
     choose("Up", "price")
     for kind in ("violin", "ridges", "strip", "swarm"):
-        before = stage.locator("svg").inner_html()
+        before = stage.locator("svg").element_handle()
         choose("Kind of chart", kind)
         redrawn(before)
         expect(lead).to_contain_text("The middle value of price")
@@ -4264,7 +4265,7 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
             places = np.array(dots)
             apart = np.hypot(*(places[:, None] - places[None]).transpose(2, 0, 1)) + 99 * np.eye(len(places))
             assert len(places) == 400 and apart.min() >= 5.2
-    before = stage.locator("svg").inner_html()
+    before = stage.locator("svg").element_handle()
     choose("Kind of chart", "ridges")
     redrawn(before)
     stage.focus()
