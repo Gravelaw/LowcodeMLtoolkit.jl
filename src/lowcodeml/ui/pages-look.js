@@ -236,7 +236,7 @@ export function preview(file, app, project, around) {
       }, { "aria-label": `Type of ${c.name}`, "data-key": `type ${c.name}` }));
     });
     const heads = box.querySelectorAll("thead th");
-    columns.forEach((c, i) => c.title && heads[i].append(h("small", { class: "said", title: c.title }, c.title)));
+    columns.forEach((c, i) => c.title && heads[i].append(h("small", { class: "said" }, c.title)));
     box.querySelector("thead").append(h("tr", { class: "kinds" }, kinds));
     return box;
   }

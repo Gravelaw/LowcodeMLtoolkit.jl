@@ -121,15 +121,13 @@ def describe_groups(
     question = f"How do the groups of {group} compare?" if group else f"What is in {table}?"
     if p_values and not wait:
         options = {"group": group, "one_row": one_row, "visit": visit and f"{visit_column} = {visit}"}
-        if not person:  # else one row stands for each of them
-            checks += stats._repeated_check(store, table, [group], where, several=True)
+        if not person:  # nobody said which rows belong together, but a name may show it
+            for check in stats._repeated_check(store, table, [group], where, several=True):
+                more = " Or give that column the use Group, and choose here which row counts for each."
+                checks.append(check | {"detail": check["detail"] + more})
         checks += _p_values(
             store, table, lf, parts, options | {"where": where}, scope, figures, family or question
         )
-        if not person:  # nobody said which rows belong together, but a name may show it
-            for check in stats._repeated_check(store, table, [group], where):
-                more = " Or give that column the use Group, and choose here which row counts for each."
-                checks.append(check | {"detail": check["detail"] + more})
     checks += _small(parts, groups)
     used = sum(g["n"] for g in groups)
     if used != scope["total"]:

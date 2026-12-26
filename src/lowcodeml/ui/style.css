@@ -836,10 +836,9 @@ details[open] > summary::before {
 .said {
   display: block;
   max-width: 32ch;
-  overflow: hidden;
   font-weight: 400;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .kinds td {
   min-width: 118px;
