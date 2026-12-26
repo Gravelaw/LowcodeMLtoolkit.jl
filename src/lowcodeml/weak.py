@@ -19,6 +19,7 @@ import polars as pl
 
 from . import data, scores, training
 from . import portable as core
+from .describe import person_of
 from .portable import FOLD, ROW, PipelineError
 from .project import Progress, Store, now, read_json, silent, write_json
 from .words import num, pct, plural
@@ -158,11 +159,17 @@ class _Rows:
         self.error = self.loss(self.actual, self.x)
 
     def _clusters(self, run: dict) -> np.ndarray | None:
-        """Rows that were kept together by the split stay in one half."""
+        """Rows of one person stay in one half and count together: those that the split kept together, and else those
+        with the same value in a column that says whose rows they are."""
         how = training.get_split(self.store, run["split"])["settings"]
-        if how["strategy"] != "group":
-            return None
-        names = [how["group"]] if isinstance(how["group"], str) else list(how["group"])
+        if how["strategy"] == "group":
+            names = [how["group"]] if isinstance(how["group"], str) else list(how["group"])
+        else:
+            entry = self.store.manifest()["tables"].get(run["table"], {"roles": {}})
+            person = person_of(pl.scan_parquet(self.path, glob=False), entry["roles"], None)
+            if not person:
+                return None
+            names = [person]
         rows = pl.read_parquet(self.path, columns=names, glob=False)
         codes = rows.select(pl.struct(names).rank("dense")).to_series().to_numpy().astype(np.int64) - 1
         return codes if self.at is None else codes[self.at.to_numpy()]
@@ -235,6 +242,14 @@ class _Rows:
     def much(self, rows: np.ndarray) -> np.ndarray | None:
         return None if self.weight is None else self.weight[rows]
 
+    def telling(self, codes: np.ndarray, rows: np.ndarray, count: int) -> np.ndarray:
+        """How many equal rows would tell as much as those of each code: with uneven weights, a few rows decide."""
+        if self.weight is None:
+            return np.bincount(codes, minlength=count)
+        weight = self.weight[rows]
+        total, squares = (np.bincount(codes, weights=w, minlength=count) for w in (weight, weight**2))
+        return np.divide(total**2, squares, out=np.zeros(count), where=squares > 0)
+
     def simple(self, rows: np.ndarray) -> Any:
         """The best single answer for these rows, in the form of `self.x`."""
         actual, weight = self.actual[rows], self.much(rows)
@@ -301,10 +316,12 @@ def _rank(rows: _Rows, columns: list[str], smallest: int, progress: Progress) ->
         progress(f"Looking at the groups of {column}", 0.9 * i / len(columns))
         codes, names = rows.codes(column)
         inside = codes >= 0
-        counts = [
-            np.bincount(codes[inside & half], minlength=len(names)) for half in (rows.first, rows.second)
-        ]
-        for code in np.flatnonzero((counts[0] >= smallest) & (counts[1] >= smallest)):
+        counts, telling = [], []
+        for half in (rows.first, rows.second):
+            at = inside & half
+            counts.append(np.bincount(codes[at], minlength=len(names)))
+            telling.append(rows.telling(codes[at], np.flatnonzero(at), len(names)))
+        for code in np.flatnonzero((telling[0] >= smallest) & (telling[1] >= smallest)):
             member = codes == code
             if member.all():
                 continue
@@ -331,7 +348,7 @@ def _enough_outcomes(rows: _Rows, *halves: np.ndarray) -> bool:
     if rows.kind != "chance":
         return True
     for half in halves:
-        held = np.bincount(rows.actual[half])
+        held = rows.telling(rows.actual[half], half, int(rows.actual[half].max()) + 1)
         if (held >= OUTCOMES).sum() < 2:
             return False
     return True
@@ -451,8 +468,10 @@ def _holm(p: list[float]) -> list[float]:
 
 
 def _above_zero(rows: _Rows, values: np.ndarray, at: np.ndarray) -> float:
-    """The chance (one-sided p-value) of an average this far above 0 when it is 0. Rows of one group of the split
-    count as one."""
+    """The chance (one-sided p-value) of an average this far above 0 when it is 0. Rows of one person count as one.
+
+    When a few rows decide the average, because they weigh much or are far off, the range is as wide as so few rows
+    make it: the degrees of freedom count how many parts the spread rests on."""
     from scipy.stats import t
 
     weight = np.ones(len(at)) if rows.weight is None else rows.weight[at]
@@ -463,10 +482,12 @@ def _above_zero(rows: _Rows, values: np.ndarray, at: np.ndarray) -> float:
     count = len(parts)
     if count < OUTCOMES:
         return 1.0
-    error = float(np.sqrt(count / (count - 1) * (parts**2).sum())) / weight.sum()
+    squares = parts**2
+    error = float(np.sqrt(count / (count - 1) * squares.sum())) / weight.sum()
     if error == 0:
         return 0.0 if mean > 1e-12 else 1.0
-    return float(t.sf(mean / error, count - 1))
+    deciding = float(squares.sum() ** 2 / (squares**2).sum())
+    return float(t.sf(mean / error, deciding - 1)) if deciding > 2 else 1.0
 
 
 def _turned(x: np.ndarray, how: tuple[Any, float]) -> np.ndarray:

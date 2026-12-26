@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -1337,7 +1337,7 @@ def train(
                 **({"scaled_target": fitted["model"]["target"]} if "target" in fitted["model"] else {}),
                 "folds": best["scores"],
                 "baseline": baseline,
-                **({"simple_guess": guesses} if (guesses := _guesses(task, baseline)) else {}),
+                **({"simple_guess": guesses} if (guesses := _guesses(spec, baseline)) else {}),
                 "trials": trials,
                 "best_trial": best["number"],
                 "beside": linked,
@@ -2257,25 +2257,83 @@ def _rescore(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray, 
 def _baseline_scores(df: pl.DataFrame, spec: dict, pick: Callable | None, own: dict) -> list[dict]:
     """The simple guess on the same folds: the average, or for some scores of numbers another single number, see
     `GUESSES`. It gets its own best threshold when the model got one."""
-    spec = {**spec, "features": [], "model": "baseline", "params": {}, "prep": {}, "log_target": False}
+    spec = _simple_spec(spec)
     found, oof, actual, _ = core.cross_validate(df, spec, own=own)
     if pick:
         used, weight = ~np.isnan(oof), core.row_weights(df, spec)
         at = pick(actual[used], oof[used], None if weight is None else weight[used])
         found = _rescore(df, {**spec, "threshold": at}, actual, oof, own)
-    if (
-        spec["task"] == "regression"
-    ):  # the average is a poor guess for some scores, which would flatter every model
+    if spec["task"] in ("regression", "classification"):
+        # The average is a poor guess for some scores, which would flatter every model.
         weight = core.row_weights(df, spec)
         for scored, (train, valid) in zip(
             found, core.fold_masks(df[FOLD].to_numpy(), spec["split"]), strict=True
         ):
             much, mine = (None if weight is None else weight[rows] for rows in (train, valid))
-            for metric in [m for m in scored if m in GUESSES]:
-                if (value := best_guess(metric, actual[train], much)) is not None:
-                    said = np.full(int(valid.sum()), value)
-                    scored |= _only(metric, actual[valid], said, mine)
+            for metric in _guessed(spec, scored):
+                if (value := single_answer(metric, spec, own, actual[train], much)) is not None:
+                    said = _for_all(value, int(valid.sum()))
+                    scored |= _only(metric, actual[valid], said, mine, spec, own)
     return found
+
+
+def _simple_spec(spec: dict) -> dict:
+    """The settings of the simple guess. It counts the rows as the scores do, also when the model learned without the
+    weights."""
+    plain = {"features": [], "model": "baseline", "params": {}, "prep": {}, "log_target": False}
+    return {**spec, **plain, "learn_weight": True}
+
+
+def _guessed(spec: dict, scored: Iterable[str]) -> list[str]:
+    """The scores whose simple guess is not the average: those of `GUESSES` and those that the user made."""
+    known = GUESSES if spec["task"] == "regression" else {}
+    return [m for m in scored if m in known or m in (spec.get("metrics") or {})]
+
+
+def _for_all(value: Any, rows: int) -> np.ndarray:
+    return np.full(rows, value) if np.ndim(value) == 0 else np.tile(value, (rows, 1))
+
+
+def single_answer(
+    metric: str, spec: dict, own: dict, actual: np.ndarray, weight: np.ndarray | None = None
+) -> Any:
+    """The one answer for every row that does best by a score. None: the average does, or nothing is known.
+
+    For a score of the user's own, likely answers are tried: with outcomes, the shares and each outcome for sure, and
+    with numbers, the average and numbers between the lowest and the highest."""
+    definition = (spec.get("metrics") or {}).get(metric)
+    numbers = spec["task"] == "regression"
+    if definition is None:
+        return best_guess(metric, actual, weight) if numbers else None
+    if numbers and definition["kind"] == "costs":
+        low, high = (definition["costs"][k] for k in ("too_low", "too_high"))
+        return _level(actual, low / (low + high), weight)
+    if metric not in own:
+        return None
+    if numbers:
+        tries = [np.average(actual, weights=weight), *(_level(actual, i / 20, weight) for i in range(21))]
+    elif core.is_multiclass(spec):
+        count = len(spec["classes"])
+        shares = np.bincount(actual.astype(int), weights=weight, minlength=count)
+        tries = [shares / shares.sum(), *np.eye(count)]
+    else:
+        tries = [np.average(actual, weights=weight), 0.0, 1.0]
+    if len(actual) > GUESS_ROWS:
+        step = len(actual) // GUESS_ROWS + 1
+        actual, weight = actual[::step], None if weight is None else weight[::step]
+    best, least = None, np.inf
+    for one in tries:
+        found = _only(metric, actual, _for_all(one, len(actual)), weight, spec, own).get(metric)
+        if found is not None and (loss := core.loss(metric, found, spec)) < least:
+            best, least = one, loss
+    return best
+
+
+GUESS_ROWS = 20_000  # rows are enough to tell which single answer is the best by a score of the user's own
+
+
+def _level(actual: np.ndarray, at: float, weight: np.ndarray | None) -> float:
+    return float(np.quantile(actual, at)) if weight is None else core.weighted_level(actual, weight, at)
 
 
 # The best single number for a score, where that is not the average.
@@ -2289,7 +2347,7 @@ def best_guess(metric: str, actual: np.ndarray, weight: np.ndarray | None = None
     """The one number that does best by a score when it is the answer for every row. None: the average does."""
 
     def level(at: float, much: np.ndarray | None) -> float:
-        return float(np.quantile(actual, at)) if much is None else core.weighted_level(actual, much, at)
+        return _level(actual, at, much)
 
     if metric in ("mae", "median_ae"):
         return level(0.5, weight)
@@ -2304,8 +2362,16 @@ def best_guess(metric: str, actual: np.ndarray, weight: np.ndarray | None = None
     return None
 
 
-def _only(metric: str, actual: np.ndarray, said: np.ndarray, weight: np.ndarray | None) -> dict[str, float]:
-    found = core.score_metrics(actual, said, "regression", only=metric, weight=weight)
+def _only(
+    metric: str,
+    actual: np.ndarray,
+    said: np.ndarray,
+    weight: np.ndarray | None,
+    spec: dict,
+    own: dict,
+) -> dict[str, float]:
+    asked = {"only": metric, "own": own, "weight": weight}
+    found = core.score_metrics(actual, said, spec["task"], spec["threshold"], **asked)
     return {metric: found[metric]} if metric in found else {}
 
 
@@ -2349,9 +2415,12 @@ def _own_settings(trials: list[dict]) -> list[dict]:
     return out
 
 
-def _guesses(task: str, scored: dict) -> dict[str, str]:
+def _guesses(spec: dict, scored: Iterable[str]) -> dict[str, str]:
     """For which scores the simple guess is not the average. Older runs do not have this, and took the average."""
-    return {m: way for m, way in GUESSES.items() if m in scored} if task == "regression" else {}
+    if spec["task"] not in ("regression", "classification"):
+        return {}
+    usual = "best" if spec["task"] == "regression" else "answer"
+    return {m: GUESSES.get(m, usual) for m in _guessed(spec, scored)}
 
 
 def _beats(summary: dict, baseline: dict, metric: str, spec: dict) -> bool:
@@ -2439,7 +2508,7 @@ def _no_better(metric: str, spec: dict, summary: dict, trees: int | None = None)
     same = (
         "giving every row the same curve"
         if core.is_survival(spec)
-        else f"always predicting {simplest(spec['task'], _guesses(spec['task'], {metric}).get(metric))}"
+        else f"always predicting {simplest(spec['task'], _guesses(spec, {metric}).get(metric))}"
     )
     text = f"By {score_words(metric, spec)}, this model is not better than {same}."
     order = summary.get("roc_auc")
@@ -2839,6 +2908,8 @@ def compare(store: Store, run_ids: list[str | int], metric: str | None = None) -
             f"These runs do not have the score '{metric}' yet. Work it out with: ithax-ml metric score",
             "not_scored",
         )
+    if said := scores.other_times(metric, [r for r in runs if metric in r["summary"]]):
+        raise PipelineError(said, "other_times")
     if not scores.same_meaning(metric, *(r for r in runs if metric in r["summary"])):
         raise PipelineError(
             f"'{metric}' was worked out with different definitions for these runs. Score them again first: open the "
@@ -3063,7 +3134,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
     }
     with contextlib.suppress(PipelineError):  # the score itself must not get lost for it
         entry["simple"], guess = _simple_answers(store, run, split, own)
-        if guesses := _guesses(run["task"], entry["simple"]):
+        if guesses := _guesses(spec, entry["simple"]):
             entry["simple_guess"] = guesses
         entry["range"] = (
             _one_window(run, entry)
@@ -3099,7 +3170,7 @@ def simple_on_test(store: Store, run: dict, split: dict, own: dict | None = None
 def _simple_answers(store: Store, run: dict, split: dict, own: dict | None) -> tuple[dict, dict | None]:
     """The scores of the simple guess on the test rows, and its answers there. A forecast has one window to compare."""
     own = scores.scorers(store, run["spec"], run["id"]) if own is None else own
-    spec = {**run["spec"], "features": [], "model": "baseline", "params": {}, "prep": {}, "log_target": False}
+    spec = _simple_spec(run["spec"])
     if spec["task"] == "forecasting":
         return forecasting.test_simple(store, split, spec, own), None
     wanted = [FOLD, *core.answer_columns(spec), *_weight_column(spec)]
@@ -3115,12 +3186,12 @@ def _simple_answers(store: Store, run: dict, split: dict, own: dict | None) -> t
     said, actual = core.predict_pipeline(fitted, test)[0], core.real_values(test, spec)
     asked = {"own": own, "times": spec.get("times"), "weight": core.row_weights(test, spec)}
     found = core.score_metrics(actual, said, spec["task"], spec["threshold"], **asked)
-    if spec["task"] == "regression":
+    if spec["task"] in ("regression", "classification"):
         known, much = core.real_values(dev, spec), core.row_weights(dev, spec)
-        for metric in [m for m in found if m in GUESSES]:
-            if (value := best_guess(metric, known, much)) is not None:
-                one = np.full(test.height, value)
-                found |= _only(metric, actual, one, asked["weight"])
+        for metric in _guessed(spec, found):
+            if (value := single_answer(metric, spec, own, known, much)) is not None:
+                one = _for_all(value, test.height)
+                found |= _only(metric, actual, one, asked["weight"], spec, own)
                 said = one if metric == run["metric"] else said
     return found, {"answers": said, "threshold": spec["threshold"]}
 
@@ -3128,7 +3199,11 @@ def _simple_answers(store: Store, run: dict, split: dict, own: dict | None) -> t
 def simplest(task: str, way: str | None = None) -> str:
     """What the simple guess is, in the words of the task. `way`: see `GUESSES`."""
     said = {"forecasting": "repeating the last season", "survival": "the same curve for every row"}
-    ways = {"middle": "the middle value", "best": "the best single number"}
+    ways = {
+        "middle": "the middle value",
+        "best": "the best single number",
+        "answer": "the best single answer",
+    }
     return said.get(task) or ways.get(way or "", "the average")
 
 

@@ -1843,7 +1843,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
         options = {"to": args.to, "expected": args.expected}
         done = registry.rollback(store, args.model, by=args.by, reason=args.reason, **options)
         return done, 0
-    return {"file": str(registry.package(registry.resolve(store, args.model), args.out))}, 0
+    return {"file": str(registry.package(registry.resolve(store, args.model), args.out, store))}, 0
 
 
 def _scorer(args: argparse.Namespace):

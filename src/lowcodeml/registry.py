@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import shutil
@@ -421,15 +422,35 @@ def _read_manifest(folder: Path) -> dict:
     return manifest
 
 
-def package(folder: Path, out: str | Path) -> Path:
-    """Write a bundle as one .lcml file (a zip) that can be moved to another machine."""
+def package(folder: Path, out: str | Path, store: Store | None = None) -> Path:
+    """Write a bundle as one .lcml file (a zip) that can be moved to another machine. Its card has the answers and the
+    test of today; the version in the project stays as it was registered."""
     verify(folder)
-    out = Path(out)
+    out, manifest = Path(out), _read_manifest(folder)
+    text = _card_now(store, folder, manifest).encode()
+    changed: dict[str, bytes] = {}
+    if text != (folder / "CARD.md").read_bytes():
+        files = {**manifest["files"], "CARD.md": hashlib.sha256(text).hexdigest()}
+        new = {**manifest, "files": files}
+        if (uses := card.uses_of(folder, manifest)) is not None:
+            new["uses"] = uses
+        changed = {"CARD.md": text, "manifest.json": json.dumps(new, ensure_ascii=False, indent=1).encode()}
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in sorted([*_read_manifest(folder)["files"], "manifest.json"]):
-            archive.write(folder / name, name)
+        for name in sorted([*manifest["files"], "manifest.json"]):
+            if name in changed:
+                archive.writestr(name, changed[name])
+            else:
+                archive.write(folder / name, name)
     return out
+
+
+def _card_now(store: Store | None, folder: Path, manifest: dict) -> str:
+    """The card of a version with what was answered and tested since."""
+    text = (folder / "CARD.md").read_bytes().decode("utf-8")
+    if store and manifest["test"] is None and manifest["lineage"]["split"]:
+        text = card.with_test(text, _later_look(store, manifest))
+    return card.with_uses(text, card.uses_of(folder, manifest))
 
 
 class OpenBundle:
@@ -573,11 +594,15 @@ def _live_since(history: list[dict]) -> dict | None:
 
 def _later_test(store: Store, manifest: dict) -> dict | None:
     """The score on the test rows when the run got it after it was registered. The version itself never changes."""
+    return (_later_look(store, manifest) or {}).get("scores")
+
+
+def _later_look(store: Store, manifest: dict) -> dict | None:
     try:
         looks = get_split(store, manifest["lineage"]["split"])["evaluations"]
     except PipelineError:
         return None  # the split was made elsewhere or is gone
-    return next((e["scores"] for e in looks if e["run"] == manifest["run"] and "scores" in e), None)
+    return next((e for e in looks if e["run"] == manifest["run"] and "scores" in e), None)
 
 
 def gates(store: Store, name: str, version: int) -> list[dict]:
@@ -628,7 +653,11 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     if found := rare.all_the_same(run):
         check("the answers are not nearly all the same", not found[0], found[1])
     if mine is not None:
-        _beats_on_test(store, run, mine, named, simple, check)
+        # A run from before may have been tested later, against a harder guess than in its validation.
+        way = mine.get("simple_guess", {}).get(metric)
+        _beats_on_test(
+            store, run, mine, named, simplest(run["task"], way) if "simple" in mine else simple, check
+        )
     current = _pointer(folder.parent)["production"]
     if current and current != version:
         check("not worse than production", *_beside_live(store, name, version, current, manifest))
@@ -1098,13 +1127,12 @@ def model_card(store: Store, model: str, **answers: str | None) -> dict:
     if any(v is not None for v in answers.values()):
         card.complete(store, folder, manifest, answers)
     uses = card.uses_of(folder, manifest)
-    text = (folder / "CARD.md").read_text(encoding="utf-8")
     return {
         "model": manifest["name"],
         "version": int(folder.name),
         "run": manifest["run"],
         "uses": uses or dict.fromkeys(card.USES, ""),
-        "text": card.with_uses(text, uses),
+        "text": _card_now(store, folder, manifest),
     }
 
 
@@ -1158,7 +1186,12 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
     ]
     source = tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"]
     of = next(
-        (f"{v['model']}@{v['version']}" for v in versions if v["version"] == record.get("model_version")),
+        (
+            f"{v['model']}@{v['version']}"
+            for v in versions
+            if (v["model"], v["version"])
+            == (record.get("model_name") or v["model"], record.get("model_version"))
+        ),
         None,
     )
     same = (

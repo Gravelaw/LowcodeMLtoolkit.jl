@@ -110,3 +110,15 @@ def test_every_door(split, capsys):
     assert [m["title"] for m in kept["more"]] == ["What differs", "Errors in common"]
     with pytest.raises(PipelineError, match="Two runs can stand"):
         finding_of(split.store, "compare_runs", {"runs": ["1", "2", "1"], "detail": True})
+
+
+def test_survival_runs_for_other_times_get_no_verdict(trial):  # noqa: F811
+    one, two = trial.train("cox", at=600), trial.train("cox", at=300)
+    found = trial.side_by_side(one, two, metric="brier_by_time")
+    assert not found["comparable"] and "one time" in found["sentence"] and found["agreement"] is None
+    [line] = [s for s in found["settings"] if s["setting"] == "Chances for the time"]
+    assert (line["first"], line["second"], line["same"]) == ("600", "300", False)
+    with pytest.raises(PipelineError, match="one time"):
+        trial.compare(one, two, metric="auc_by_time")
+    found = trial.side_by_side(one, two, metric="concordance")
+    assert found["comparable"] and "auc_by_time" not in {s["metric"] for s in found["scores"]}

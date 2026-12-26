@@ -117,7 +117,14 @@ def side_by_side(
     if one["task"] != other["task"]:
         raise PipelineError("These runs answer different kinds of questions, so nothing can be compared.")
     metric = metric or one["metric"]
-    found = training.compare(store, [other["id"], one["id"]], metric)
+    if apart := scores.other_times(metric, [r for r in (one, other) if metric in r["summary"]]):
+        found = {
+            "higher_is_better": higher_is_better(metric, one["spec"]),
+            "comparable": False,
+            "message": apart,
+        }
+    else:
+        found = training.compare(store, [other["id"], one["id"]], metric)
     about = [_about(r) for r in (one, other)]
     out = {
         "runs": about,
@@ -283,6 +290,8 @@ def _learning(one: dict, other: dict, add: Any) -> None:
         said = _SCALES.get(own.get("scale", "none"), "as it is")
         return said + (f", answering with the {own['answer']}" if own.get("answer") else "")
 
+    if is_survival(a):
+        add("Chances for the time", a["times"][0], b["times"][0], _value)
     if one["task"] == "regression":
         add("Learn the target as", scale(a), scale(b))
     if one["task"] == "classification":
@@ -292,6 +301,8 @@ def _learning(one: dict, other: dict, add: Any) -> None:
             add("Yes from a chance of", *(round(s["threshold"], 6) for s in (a, b)), lambda v: f"{v:.1%}")
         if any(s.get("smote") for s in (a, b)):
             add("Made-up rows (SMOTE)", a.get("smote"), b.get("smote"), _made_up)
+    if a.get("weight") != b.get("weight"):
+        add("Weight of each row", *(s.get("weight") or "none" for s in (a, b)))
     if a.get("weight") or b.get("weight"):
         add("Learned with the weights", *(s.get("learn_weight", True) for s in (a, b)), _value)
     if a.get("directions") or b.get("directions"):

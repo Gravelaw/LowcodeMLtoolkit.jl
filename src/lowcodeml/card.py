@@ -71,6 +71,17 @@ def lines(uses: dict[str, str]) -> list[str]:
     return ["## What it is for", "", *said, ""]
 
 
+def with_test(text: str, tested: dict | None) -> str:
+    """The card of a version whose run was scored on the test rows after it was registered. `tested`: that evaluation."""
+    if not tested or "| Final test | not done |" not in text:
+        return text
+    said = ", ".join(f"{k} {v:.4g}" for k, v in tested["scores"].items())
+    new = [f"| Final test, after it was registered | {said} |"]
+    if words := (tested.get("range") or {}).get("words"):
+        new.append(f"| Final test, in words | {words} |")
+    return text.replace("| Final test | not done |", "\n".join(new), 1)
+
+
 def with_uses(text: str, uses: dict[str, str] | None) -> str:
     """The card of a version with the answers as they are now."""
     if uses is None:

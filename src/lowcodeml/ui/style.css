@@ -524,6 +524,10 @@ form,
   display: flex;
   gap: var(--space-8);
   align-items: center;
+  max-width: 100%;
+}
+.tools > label > select {
+  min-width: 0;
 }
 .stage {
   display: flex;

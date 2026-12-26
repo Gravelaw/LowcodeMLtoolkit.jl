@@ -14,7 +14,7 @@ export const GOAL = { drawn: "As drawn, in the Answer block", squared: "The aver
 /** The simplest answer that every model has to beat. */
 export const simplest = (task, way) => ({ forecasting: "repeating the last season", survival: "giving every row the same curve" })[task] ?? `always predicting ${guessed(way)}`;
 /** The single number that is the simple guess. `way`: what a run holds in `simple_guess` for a score, nothing for the average. */
-export const guessed = (way) => ({ middle: "the middle value", best: "the best single number" })[way] ?? "the average";
+export const guessed = (way) => ({ middle: "the middle value", best: "the best single number", answer: "the best single answer" })[way] ?? "the average";
 export const metricName = (m) => METRIC[m]?.[0] ?? m;
 /** `own` is the definition of a score of the user's own, such as run.spec.metrics[name]. */
 export const higher = (m, own) => (own ? own.better === "higher" : HIGHER.has(m));

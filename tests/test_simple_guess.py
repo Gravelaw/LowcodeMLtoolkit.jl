@@ -88,3 +88,69 @@ def test_older_runs_keep_the_average(sales):
     del old["simple_guess"]
     path.write_text(core.json.dumps(old))
     assert "Always guessing the average is" in sales.summary(run)["text"]
+
+
+def test_costs_are_compared_with_the_cheapest_single_answer(sales):
+    """Being too low costs nine times as much, so the best single number is far above the average."""
+    sales.add_metric("late", costs={"too_low": 9, "too_high": 1})
+    params = {"objective": "quantile", "quantile": 0.9, "n_estimators": 3}
+    run = sales.train("lightgbm", metric="late", params=params)
+    df = pl.read_parquet(sales.store.path / "splits" / run["split"] / "dev.parquet")
+    y, folds = df["y"].to_numpy(), df["__fold"].to_numpy()
+
+    def cost(real, said):
+        return np.where(real > said, 9 * (real - said), said - real).mean()
+
+    by_hand = [cost(y[folds == f], np.quantile(y[folds != f], 0.9)) for f in np.unique(folds)]
+    assert run["baseline"]["late"]["mean"] == pytest.approx(np.mean(by_hand))
+    assert run["simple_guess"]["late"] == "best"
+    test = sales.final_evaluation(run, by="Ada")
+    held = pl.read_parquet(sales.store.path / "splits" / run["split"] / "test.parquet")["y"].to_numpy()
+    assert test["simple"]["late"] == pytest.approx(cost(held, np.quantile(y, 0.9)))
+    assert test["range"]["verdict"] != "passed"
+
+
+def test_a_formula_gets_its_best_single_answer_too(sales):
+    sales.add_metric("far", formula="mean(abs(actual - predicted) > 20)")
+    run = sales.train("ridge", metric="far")
+    df = pl.read_parquet(sales.store.path / "splits" / run["split"] / "dev.parquet")
+    y, folds = df["y"].to_numpy(), df["__fold"].to_numpy()
+    average = np.mean([(np.abs(y[folds == f] - y[folds != f].mean()) > 20).mean() for f in np.unique(folds)])
+    assert run["baseline"]["far"]["mean"] < average
+
+
+def test_costs_of_yes_and_no_and_of_three_classes(tmp_path):
+    rng = np.random.default_rng(5)
+    y = rng.random(800) < 0.29
+    three = np.where(rng.random(800) < 0.6, "a", np.where(rng.random(800) < 0.5, "b", "c"))
+    pl.DataFrame({"x": rng.normal(size=800), "y": y, "three": three}).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "t", task="classification")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target", three="ignore")
+    p.split("t")
+    p.add_metric("money", costs={"missed": 9, "false_alarm": 1})
+    run = p.train("logistic", metric="money", threshold=0.5)
+    assert run["baseline"]["money"]["mean"] == pytest.approx((~y).mean(), abs=0.02)  # always yes
+    assert run["simple_guess"] == {"money": "answer"}
+    assert "the best single answer" in p.summary(run)["text"]
+    tested = p.final_evaluation(run, by="Ada")
+    assert tested["range"]["verdict"] != "passed"
+
+    p.roles("t", y="ignore", three="target")
+    p.split("t")
+    p.add_metric("price", costs={"classes": {"c": 50}})
+    run = p.train("logistic", metric="price")
+    assert run["baseline"]["price"]["mean"] == pytest.approx((three != "c").mean(), abs=0.02)
+
+
+def test_a_model_that_learned_without_the_weights_is_scored_with_them(tmp_path):
+    rng = np.random.default_rng(6)
+    y = np.exp(rng.normal(3, 0.8, 600))
+    pl.DataFrame({"x": rng.normal(size=600), "w": y, "y": y}).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "t", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target", w="weight")
+    p.split("t")
+    plain, weighted = p.train("ridge", learn_weight=False), p.train("ridge")
+    assert plain["baseline"]["rmse"]["mean"] == pytest.approx(weighted["baseline"]["rmse"]["mean"])
+    assert plain["baseline"]["rmse"]["mean"] < plain["summary"]["rmse"]["mean"]

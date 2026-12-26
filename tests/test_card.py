@@ -82,3 +82,29 @@ def test_a_prediction_file_leads_back_to_its_run(split, capsys):
         split.lineage("out.csv")
     with pytest.raises(PipelineError, match="There is no file"):
         split.lineage("gone.csv")
+
+
+def test_a_file_is_traced_to_the_name_that_scored_it(split):
+    from lowcodeml.actions import run_action
+
+    run = split.train("logistic")
+    for name in ("churn", "aaa"):
+        for _ in range(2):
+            split.register(run, name)
+    run_action(split.store, "score", {"model": "churn@2", "source": "people", "name": "out.csv"})
+    assert "(churn@2)" in split.lineage("out.csv")["sentence"]
+
+
+def test_the_card_that_leaves_the_project_has_later_answers_and_tests(split, tmp_path):
+    run = split.train("logistic")
+    split.register(run, "m")
+    kept = (registry.version_folder(split.store, "m", 1) / "CARD.md").read_bytes()
+    split.model_card("m@1", contact="Ada")
+    split.final_evaluation(run, by="Ada")
+    assert "Final test, after it was registered" in split.model_card("m@1")["text"]
+    file = registry.package(registry.resolve(split.store, "m@1"), tmp_path / "m.lcml", split.store)
+    bundle = registry.OpenBundle(file)
+    text = (bundle.folder / "CARD.md").read_text(encoding="utf-8")
+    assert "Whom to ask: Ada" in text and "not done" not in text
+    assert registry.verify(bundle.folder)["golden_rows"]
+    assert (registry.version_folder(split.store, "m", 1) / "CARD.md").read_bytes() == kept

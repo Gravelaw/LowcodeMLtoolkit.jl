@@ -16,7 +16,7 @@ class Rows(weak._Rows):
 
     def __init__(self, spec, actual, said, columns, seed, cluster=None):
         self.spec, self.actual, self.count, self.table = spec, actual, len(actual), columns
-        self.weight, self.cluster = None, cluster
+        self.weight, self.cluster = columns.get("__weight"), cluster
         self.prepare(said, seed)
 
     def codes(self, name):
@@ -29,6 +29,9 @@ def look(kind, rows, seed):
     x, small = rng.normal(size=rows), rng.random(rows) < 0.1
     columns = {f"other_{i}": (rng.integers(0, 5, rows), list("12345")) for i in range(8)}
     columns["g"] = (small.astype(int), ["a", "b"])
+    uneven = np.exp(1.5 * rng.normal(size=rows)) if kind == "uneven" else None
+    if kind == "uneven":
+        columns["__weight"] = uneven / uneven.mean()
     if kind.startswith("number"):
         actual = np.where(small & (kind == "number_reversed"), -x, x)
         actual = actual + rng.normal(size=rows) * np.where(small & (kind == "number_harder"), 3, 1)
@@ -37,13 +40,17 @@ def look(kind, rows, seed):
         aim = {"objective": "absolute"} if kind == "number_middle" else {}
         found = Rows({"task": "regression", "model": "ridge", "params": aim}, actual, x, columns, seed)
     else:
-        share = np.where(small, 0.3, 0.05) if kind == "perfect" else np.full(rows, 0.3)
+        share = (
+            np.where(small, 0.3, 0.05)
+            if kind == "perfect"
+            else np.full(rows, 0.05 if kind == "uneven" else 0.3)
+        )
         usual = np.log(share / (1 - share))
         said = usual + x
         real = {"reversed": np.where(small, usual - x, said), "shift": said + small}.get(kind, said)
         actual = (rng.random(rows) < 1 / (1 + np.exp(-real))).astype(int)
         found = Rows({"task": "classification"}, actual, 1 / (1 + np.exp(-said)), columns, seed)
-    worst, _ = weak._rank(found, list(columns), 50, lambda *_: None)
+    worst, _ = weak._rank(found, [c for c in columns if c != "__weight"], 50, lambda *_: None)
     weak._judge(found, worst)
     return {f"{g['column']}={g['value']}" for g in worst if g["weak"]}
 
@@ -52,6 +59,7 @@ def look(kind, rows, seed):
     ("kind", "rows", "times", "least", "wrong"),
     [
         ("perfect", 3000, 100, 0, 0.05),
+        ("uneven", 3000, 200, 0, 0.05),
         ("reversed", 3000, 40, 0.9, 0.1),
         ("shift", 10_000, 30, 0.8, 0.1),
         ("number", 3000, 100, 0, 0.05),
@@ -181,3 +189,19 @@ def test_it_says_how_small_a_mistake_could_have_been_found():
     said = weak.findable_words({"findable": {"rows": 200, "shift": 0.8}})
     assert "(200 rows)" in said and "off by 0.8" in said and "A smaller one is found less often" in said
     assert "not even very large" in weak.findable_words({"findable": {"rows": 60, "shift": None}})
+
+
+def test_rows_of_one_person_stay_in_one_half_without_a_group_split(tmp_path):
+    rng = np.random.default_rng(4)
+    who = np.repeat(np.arange(120), 5)
+    pl.DataFrame(
+        {"who": [f"p{i}" for i in who], "x": rng.normal(size=600), "y": rng.normal(size=600)}
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "t", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", who="id", y="target")
+    p.split("t", "random")
+    run = p.train("ridge")
+    rows = weak._Rows(p.store, run, 0)
+    assert rows.cluster is not None and len(np.unique(rows.cluster)) <= 120
+    assert all(len(np.unique(rows.first[rows.cluster == c])) == 1 for c in np.unique(rows.cluster))

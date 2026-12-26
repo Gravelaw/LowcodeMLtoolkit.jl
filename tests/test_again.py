@@ -7,7 +7,19 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import again, chartmaker, dashboards, data, figures, report, several, space, sql, stats, training
+from lowcodeml import (
+    again,
+    chartmaker,
+    dashboards,
+    data,
+    figures,
+    report,
+    several,
+    space,
+    sql,
+    stats,
+    training,
+)
 from lowcodeml.portable import PipelineError
 from lowcodeml.words import p_text
 
@@ -73,9 +85,7 @@ def project(files, name, sales="sales.csv", last=FEB, before=JAN, task="analysis
 
 
 def numbers(p):
-    return [
-        {n["name"]: n["said"] for n in figures.of_result(f, p_text)} for f in report.findings(p.store)
-    ]
+    return [{n["name"]: n["said"] for n in figures.of_result(f, p_text)} for f in report.findings(p.store)]
 
 
 def rows(p, table):
@@ -113,8 +123,8 @@ def test_next_month_is_the_same_as_a_project_made_by_hand(files):
     ]
     several.open_report(p.store, "first")
     assert numbers(p) == old
-    assert [t["table"] for t in out["tables"]][0] == "sales" and {t["table"] for t in out["tables"]} == {*TABLES}
-    assert [r["place"] for r in out["results"]] == [1, 2, 3, 4, 5] or [r["place"] for r in out["results"]] == [1, 2, 3, 4]
+    assert out["tables"][0]["table"] == "sales" and {t["table"] for t in out["tables"]} == {*TABLES}
+    assert [r["place"] for r in out["results"]] == [1, 2, 3, 4, 5]
     assert any("was" in line for r in out["results"] for line in r["lines"])
     assert ("Feb 2026", "Mar 2026") in {(m["was"], m["now"]) for m in out["moved"]}
     assert any(JAN in line for line in out["fixed"])
@@ -169,7 +179,7 @@ def test_a_missing_column_stops_it(files):
     before = p.store.manifest()
     found = again.look(p.store, "sales", files / "short.csv")
     assert found["missing"] == ["product"]
-    with pytest.raises(PipelineError, match="full could not be made again.*Nothing was changed"):
+    with pytest.raises(PipelineError, match=r"full could not be made again.*Nothing was changed"):
         again.again(p.store, "sales", files / "short.csv")
     pl.read_csv(files / "march.csv").drop("amount").write_csv(files / "short.csv")
     with pytest.raises(PipelineError, match="no column amount"):
@@ -190,7 +200,9 @@ def test_look_changes_nothing_and_lists_what_hangs_on_the_table(files):
         "most": "SQL table",
         "kept": "copy",
     }
-    assert [t["table"] for t in hangs["tables"]].index("totals") < [t["table"] for t in hangs["tables"]].index("most")
+    assert [t["table"] for t in hangs["tables"]].index("totals") < [
+        t["table"] for t in hangs["tables"]
+    ].index("most")
     assert hangs["charts"] == ["Last month"] and len(hangs["results"]) == 5
     assert p.store.manifest() == before and {f.name for f in (p.store.path / "data").iterdir()} == there
 
@@ -205,7 +217,11 @@ def test_filters_of_saved_charts_and_dashboards_move_with_the_last_month(files):
     assert where == {"Last month": MAR, "January": JAN}
     [chart] = dashboards.saved_dashboard(p.store, "Board")["charts"]
     assert chart["settings"]["where"] == MAR
-    assert {m["what"] for m in out["moved"]} >= {"The chart Last month", "The dashboard Board", "The fix of kept"}
+    assert {m["what"] for m in out["moved"]} >= {
+        "The chart Last month",
+        "The dashboard Board",
+        "The fix of kept",
+    }
 
 
 def test_test_rows_and_runs(files):
@@ -227,7 +243,9 @@ def test_test_rows_and_runs(files):
     assert len(training.list_runs(p.store)) == 1
 
     (files / "again").mkdir()
-    pl.concat([pl.read_csv(files / "march.csv"), pl.read_csv(files / "sales.csv").head(50)]).write_csv(files / "april.csv")
+    pl.concat([pl.read_csv(files / "march.csv"), pl.read_csv(files / "sales.csv").head(50)]).write_csv(
+        files / "april.csv"
+    )
     p.train("ridge")
     out = again.again(p.store, "sales", files / "april.csv", runs=True, title="April")
     [made] = out["runs"]
@@ -248,7 +266,10 @@ def test_without_a_file_only_what_is_out_of_date(files):
 
 def test_what_was_made_from_others_takes_no_file(files):
     p = project(files, "one")
-    with pytest.raises(PipelineError, match="full was not read from a file, it is a combination.*products and sales|products, sales"):
+    with pytest.raises(
+        PipelineError,
+        match=r"full was not read from a file, it is a combination.*products.*sales",
+    ):
         again.again(p.store, "full", files / "march.csv")
     with data.contextlib.suppress(PipelineError), again.held(p.store.path / ".pipeline.lock", "busy"):
         with pytest.raises(PipelineError, match="being updated"):

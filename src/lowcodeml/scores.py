@@ -614,7 +614,27 @@ def with_later(store: Store, run: dict) -> dict:
 
 def same_meaning(metric: str, *runs: dict) -> bool:
     """Whether a score was worked out in one way for all these runs."""
+    if other_times(metric, list(runs)):
+        return False
     return len({digest((r["spec"].get("metrics") or {}).get(metric)) for r in runs}) == 1
+
+
+# Scores of survival models that are about the chosen time.
+BY_TIME = ("auc_by_time", "brier_by_time")
+
+
+def other_times(metric: str, runs: list[dict]) -> str | None:
+    """Why these runs cannot be compared by a score that is about one time, when each has another."""
+    if metric not in BY_TIME:
+        return None
+    times = {r["id"]: r["spec"]["times"][0] for r in runs}
+    if len(set(times.values())) < 2:
+        return None
+    each = ", ".join(f"run {k} for {num(v)}" for k, v in times.items())
+    return (
+        f"{name_of(metric)} is about one time, and these runs were scored for different ones: {each}. The later or "
+        "earlier time alone changes it. Compare them by the concordance, or train one of them again for the same time."
+    )
 
 
 def from_oof(oof: pl.DataFrame, spec: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -679,7 +699,7 @@ def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: P
             for r in folds
         ]
         base = _simple_scores(store, run, asked, own)
-        guesses = _guesses(run["task"], base)
+        guesses = _guesses(asked, base)
         later = {
             name: {
                 "definition": new.get(name),
