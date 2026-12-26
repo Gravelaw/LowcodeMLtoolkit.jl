@@ -516,6 +516,7 @@ form,
   flex-wrap: wrap;
   gap: var(--space-8) var(--space-14);
   align-items: center;
+  max-width: 100%;
 }
 .tools {
   color: var(--soft);

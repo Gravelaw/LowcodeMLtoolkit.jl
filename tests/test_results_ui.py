@@ -63,6 +63,9 @@ def test_two_runs_side_by_side(page, opened, shop):  # noqa: F811
     part.get_by_role("button", name="Add to report").click()
     expect(page.get_by_text("Added to the report.")).to_be_visible()
     picture(page, "pair-kinds")
+    page.set_viewport_size({"width": 360, "height": 780})  # a long name of a model does not widen the page
+    page.wait_for_function("document.documentElement.scrollWidth <= 360")
+    page.set_viewport_size({"width": 1360, "height": 860})
     opened("report")
     expect(main.get_by_text("Runs 0002 and 0003 side by side").first).to_be_visible()
     picture(page, "pair-report")
