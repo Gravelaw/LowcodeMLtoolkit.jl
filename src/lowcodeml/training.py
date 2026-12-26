@@ -25,6 +25,7 @@ from . import (
     folds,
     forecasting,
     kept,
+    measures,
     networks,
     notes,
     own_code,
@@ -850,7 +851,7 @@ def train(
     if features:
         with contextlib.suppress(PipelineError):  # a table can have only columns that must be chosen by hand
             unticked = [c for c in feature_choice(store, split)[0] if c not in chosen]
-    notes += left_out
+    notes += left_out + measures.warning(store, split["table"], [*chosen, split["target"]])
     if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
         notes.append(f"Used the preparation saved for '{split['table']}'.")
     prep = core.check_prep(prep_settings(prep), chosen)

@@ -339,7 +339,7 @@ export function foundIn(app, name) {
   }
   return each;
 }
-export const CARD_WORDS = { spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text", dates: "dates or times to put right" };
+export const CARD_WORDS = { spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text", "beyond the limit": "results beyond the limit of measurement", dates: "dates or times to put right" };
 /** What was found in a few words, or nothing. Blanks and columns without content are told elsewhere on the page. */
 export const foundWords = (app, name) => (foundParts(app, name).length ? `Found: ${foundParts(app, name).join(", ")}.` : "");
 export function foundParts(app, name) {

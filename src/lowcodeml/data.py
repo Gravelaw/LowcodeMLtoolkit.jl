@@ -240,6 +240,12 @@ def _mixed_words(column: str, marks: list[str]) -> str:
     )
 
 
+def _measures_kept(measures: dict[str, str | bool], columns: dict) -> dict:
+    """What was said about several measures in one column, as far as a new version of the table, or a copy, has the columns."""
+    kept = {c: by for c, by in measures.items() if c in columns and (not by or by in columns)}
+    return {"measures": kept} if kept else {}
+
+
 def _layout(store: Store, model: str, present: set[str]) -> dict[str, list[str]]:
     """Columns that only one of the two has. Refuses when a step needs one that is missing."""
     old = store.manifest()["tables"].get(model)
@@ -480,11 +486,13 @@ def _name_table(
         # The types from before may have changed, so names stay only with columns that are still there.
         if names := {c: n for c, n in old.get("codes", {}).items() if c in meta["types"]}:
             entry["codes"] = names
+        entry |= _measures_kept(old.get("measures", {}), meta["types"])
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
         if names := {c: n for c, n in defaults.get("codes", {}).items() if c in meta["types"]}:
             entry["codes"] = names
+        entry |= _measures_kept(defaults.get("measures", {}), meta["types"])
     manifest["tables"][name] = entry
     if before and before["snapshot"] != snapshot:
         unlock(manifest, name)  # a split belongs to the exact data it was made from
@@ -1624,6 +1632,23 @@ def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[
     return found
 
 
+def person_of(store: Store, table: str, lf: pl.LazyFrame) -> str | None:
+    """The column whose rows belong together: by its use, or the likeliest by its name and values."""
+    roles, schema = store.table_entry(table)["roles"], lf.collect_schema()
+    for wanted in ("group", "id"):
+        for column in [c for c, r in roles.items() if r == wanted and c in schema]:
+            count, different = (
+                lf.select(pl.col(column).count(), pl.col(column).drop_nulls().n_unique().alias("u"))
+                .collect(engine="streaming")
+                .row(0)
+            )
+            if different < count:
+                return column
+    # Nearly all different means copies of rows, and copies are a finding of their own.
+    several = {c: rows / k for c, (rows, k) in repeated_names(store, table).items() if k <= rows / 3}
+    return max(several, key=several.get, default=None)
+
+
 def left_out(store: Store, table: str, target: str | None = None) -> dict[str, str]:
     """Columns that are no input of a model unless somebody chooses them (role "feature"), and why: "names rows",
     when both the name and the number of values say so, "row number", or "same rows" when they were summarised from the rows that the target was summarised from."""
@@ -1960,6 +1985,7 @@ def save_copy(
     labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in columns}
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
     defaults["codes"] = entry.get("codes", {})
+    defaults["measures"] = entry.get("measures", {})
     made = add_table(store, name, fetch, options={}, defaults=defaults, progress=progress)
     if entry.get("prep"):
         store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))

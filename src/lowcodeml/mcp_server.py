@@ -918,6 +918,13 @@ def _projects_and_data(app: Server) -> None:
         not_known_before: Annotated[
             list[str] | None, Field(description="Take that answer back, so that it is asked again")
         ] = None,
+        measures: Annotated[
+            dict[str, str | bool | None] | None,
+            Field(
+                description='A column that holds something else for each label of another: {"value": "test"}. false: it '
+                "is one measure. null takes the answer back. Ask the user"
+            ),
+        ] = None,
     ) -> dict:
         """Say what columns hold and what they are for. The result lists all types and roles. The user is asked first
         when `known_before` or `accept_blanks` is used."""
@@ -932,6 +939,8 @@ def _projects_and_data(app: Server) -> None:
             out |= lost
         if roles:
             run_action(store, "roles", {"table": table, "roles": roles})
+        if measures:
+            out |= app.act(project, "measures", table=table, columns=measures)
         if known_before:
             out |= app.act(project, "known_before", table=table, columns=known_before, by=by)
         if not_known_before:

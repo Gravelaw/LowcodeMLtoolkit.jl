@@ -167,6 +167,15 @@ ithax-ml names trial --from codes.csv
 project.names("trial", phase={2: "Phase II", 3: "Phase III"})
 ```
 
+**Several measures in one column.** Laboratories often send one row per test: `value` is glucose in one row and sodium in the next. The overview notices this and asks, for example, "Is value something else for each test?". After Yes, every test has its own smallest, median and largest value, results that were entered twice with different numbers are listed by name, and the mixed column is compared with nothing. After No, the question does not come again. A model that uses the mixed column says so in its notes. The app looks for another test of the same person at the same visit or date. Without a visit or date it cannot tell a repeat from a second visit, so it lists none.
+
+Results such as `<12` are below the limit of measurement. On Clean you can leave them as text, make them blank, or use the limit as the number. The last way makes two new columns: the number, and one that marks the rows at the limit.
+
+```
+ithax-ml measures lab value=test    # value=no for one measure
+project.measures("lab", value="test")
+```
+
 A model keeps the names it was trained with. `/v1/schema` lists them, and `/v1/predict` adds a `label` beside the code only when a request asks for it with `"labels": true`, so programs that read the answers today go on as before.
 
 **One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points.

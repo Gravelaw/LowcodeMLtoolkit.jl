@@ -314,6 +314,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
             "codes": {n: t["codes"] for n, t in manifest["tables"].items() if "codes" in t},
+            "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),

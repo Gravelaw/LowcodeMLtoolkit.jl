@@ -137,6 +137,16 @@ class Project:
             codes.set_names(self.store, table, columns)
         return out | {"codes": codes.codes_of(self.store, table)}
 
+    def measures(self, table: str, **columns: str | bool | None) -> dict:
+        """Say that a column holds something else for each label of another: `measures("lab", value="test")`. Then each
+        test is described by itself. False says that it is one measure, None takes the answer back. Without columns it
+        answers what was said, and the facts of each measure with the results that were entered twice."""
+        from . import measures
+
+        if columns:
+            measures.set_measures(self.store, table, columns)
+        return measures.facts(self.store, table)
+
     def steps(self, table: str, steps: list[dict]) -> list[dict]:
         """Set the table steps. Returns the row count before and after each one."""
         from .data import set_steps

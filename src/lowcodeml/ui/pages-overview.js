@@ -180,6 +180,25 @@ function linksPart(app, name, r) {
   r.looked.found > best.length && h("p", null, h("small", null, `The ${best.length} strongest of ${num(r.looked.found)}.`)));
 }
 
+/** Several measures in one column: each by itself, because together their numbers say nothing. */
+function measuresPart(app, name, r, make) {
+  return (r.measures ?? []).map((m) => section(`${m.column}, one measure per ${m.by}`, null, table([
+    { key: "label", label: m.by, head: true },
+    { key: "rows", label: "Rows", num: true, render: (p) => num(p.rows) },
+    { key: "min", label: "Smallest", num: true, render: (p) => (p.min == null ? "–" : short(p.min)) },
+    { key: "low", label: "Middle half", num: true, render: (p) => (p.low == null ? "–" : `${short(p.low)} to ${short(p.high)}`) },
+    { key: "median", label: "Median", num: true, render: (p) => (p.median == null ? "–" : short(p.median)) },
+    { key: "max", label: "Largest", num: true, render: (p) => (p.max == null ? "–" : short(p.max)) },
+    m.unit && { key: "units", label: "Unit", render: (p) => p.units.join(", ") },
+    m.parts.some((p) => p.beyond) && { key: "beyond", label: "Beyond the limit", num: true, render: (p) => num(p.beyond ?? 0) },
+  ].filter(Boolean), m.parts, { label: `${m.column} for each ${m.by}` }),
+  m.repeats.length > 0 && fold(`Entered twice (${num(m.repeated)})`, h("ul", null, m.repeats.map((one) => h("li", null, one.text))), m.repeated > m.repeats.length && h("small", null, `The first ${m.repeats.length}.`)),
+  h("div", { class: "row" }, h("a", { href: app.address("explore", { table: name, q: "chart", across: m.column, panels: m.by }) }, `A chart for each ${m.by}`), button("It is one measure", async () => {
+    await app.act("measures", { table: name, columns: { [m.column]: false } });
+    make();
+  }, "text"))));
+}
+
 /** The page: the questions at the left, what the table holds at the right. */
 export function overviewPart(app, name, dates) {
   const key = JSON.stringify([app.id, name]), find = findBox(key), wanted = app.query.understand || null, holder = h("div", { class: "says" }), { node: stage, say } = progress(), id = JSON.stringify([key, wanted]);
@@ -200,7 +219,7 @@ export function overviewPart(app, name, dates) {
   const show = (r, ...above) => {
     const at = document.activeElement, card_ = at?.closest?.(".finding"), place = card_ ? [...card_.querySelectorAll("a, button")].indexOf(at) : -1;
     columns.update(r);
-    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show)], [linksPart(app, name, r)]);
+    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show)], [...measuresPart(app, name, r, make), linksPart(app, name, r)]);
     // The keyboard stays where it was when the exact numbers replace the first ones.
     if (card_) holder.querySelector(`[data-id="${card_.dataset.id}"]`)?.querySelectorAll("a, button")[place]?.focus();
   };

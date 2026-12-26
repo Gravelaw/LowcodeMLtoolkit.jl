@@ -453,6 +453,11 @@ function cleaning(app, name, mine) {
         await saving(() => app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision }));
         await changed(`Saved. ${item.columns[0]} is now a number.`);
       }));
+      // Several ways and none is right for everybody, so each has its own button. Leaving it as text is no step.
+      if (item.choices) return line(item.text, item.why, item.choices.map((c) => button(c.text, async () => {
+        await saving(() => (c.types ? app.act("types", { table: name, types: c.types, accept_blanks: true, revision: app.view.revision }) : app.act("steps", { table: name, steps: [...app.view.tables[name].steps, ...c.steps], revision: app.view.revision })));
+        await changed(`Saved. ${c.types ? `${item.columns[0]} is now a number.` : `New columns: ${c.steps.map((one) => one.name).join(" and ")}.`}`);
+      }, "", { "aria-label": `${c.text}: ${item.columns[0]}` })));
       if (item.kind === "perhaps the same") return line(item.text, item.why, button("Replace…", () => edit("replace", { columns: item.columns }), "", { "aria-label": `Replace values in ${item.columns[0]}` }));
       if (!item.roles) return line(item.text, item.why);
       const { columns } = item, many = columns.length > 1;

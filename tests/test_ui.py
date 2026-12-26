@@ -4393,6 +4393,42 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     assert not problems
 
 
+def test_several_measures_in_one_column(page, workbench, tmp_path):
+    rng, rows = np.random.default_rng(4), []
+    for patient in range(1, 61):
+        for visit in (1, 2, 3):
+            for test, middle in (("glucose", 5.5), ("sodium", 140), ("platelets", 250)):
+                rows.append((patient, visit, test, round(float(rng.normal(middle, middle / 20)), 2)))
+    rows.append((8, 2, "glucose", 9.99))
+    lab = pl.DataFrame(rows, ["patient_id", "visit", "test", "value"], orient="row")
+    crp = [f"{v:.1f}" for v in rng.uniform(12, 60, 500)] + ["<12"] * 41
+    lab.with_columns(crp=pl.Series(crp)).write_csv(tmp_path / "lab.csv")
+    lc.create(tmp_path / "projects" / "labs", task="analysis").add(tmp_path / "lab.csv")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/labs/explore?table=lab")
+    expect(page.get_by_text("Is value something else for each test?")).to_be_visible()
+    page.get_by_role("button", name="Yes, one measure per test").click()
+    facts = page.locator("section").filter(
+        has=page.get_by_role("heading", name="value, one measure per test")
+    )
+    expect(facts.get_by_role("row")).to_have_count(4)
+    expect(page.get_by_text("Is value something else for each test?")).to_have_count(0)
+    facts.get_by_text("Entered twice (1)").click()
+    expect(facts.get_by_text("patient_id 8, visit 2, glucose: 2 different results.")).to_be_visible()
+    facts.get_by_role("link", name="A chart for each test").click()
+    expect(page.locator(".stage-plot svg").first).to_be_visible()
+    page.go_back()
+    facts.get_by_role("button", name="It is one measure").click()
+    expect(facts).to_have_count(0)
+
+    page.goto(f"{page.url.split('#')[0]}#/labs/data?table=lab&view=clean&show=found")
+    page.get_by_role("button", name="Use the limit and mark it: crp").click()
+    expect(page.get_by_text("New columns: crp_number and crp_below_limit.").first).to_be_visible()
+    assert not problems
+
+
 def test_codes_get_names(page, workbench, tmp_path):
     rng = np.random.default_rng(4)
     pl.DataFrame(
