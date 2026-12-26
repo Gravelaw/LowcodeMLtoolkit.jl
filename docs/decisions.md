@@ -234,6 +234,8 @@ On 2026-12-24 a council of 14 agent roles reviewed the draft design: nine engine
 | 239 | A boosted tree with usual settings is trained beside each network, unless one was trained in the same way before. In Python, on the command line and for assistants it is asked for | On tables a tree is often as good, and people should see that without having to think of it | Only advice to train one | Akshay's approval of the spec, 2026-12-26 |
 | 240 | The version before is trained as it was drawn, with the present settings of the training | The change of the drawing is then all that differs | Taking its latest run, whatever its settings were | Same work |
 | 241 | A run that won a search is never called clearly better on the folds that chose it, for all kinds of models | The best of many tries is partly luck, and the range does not know that | A wider range; a second set of folds, which small tables cannot spare | Same work |
+| 257 | A table with blanks filled from all rows does not stop a project from getting a purpose. The fill is undone, and given to the preparation, when test rows are set aside from that table | One filled table, needed or not, refused all four purposes, and the buttons seemed dead | Refusing, with a better message; undoing the fills in all tables at once, which would change results of tables that no model uses | Akshay's report, 2026-12-26 |
+| 258 | A table made from a filled one remembers which columns were filled from all rows. Models of it get a warning, not a refusal | The values are part of its rows, so nothing can be undone there, and for some tables there is no way back | Refusing such tables; saying nothing | Same work |
 
 ## Dropped from the old project
 

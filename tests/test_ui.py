@@ -15,6 +15,7 @@ import polars as pl
 import pytest
 from conftest import people
 from playwright.sync_api import Error, expect, sync_playwright
+from test_fill import filled_study
 from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
@@ -3166,3 +3167,50 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible(timeout=30_000)
     assert not problems, problems
+
+
+def test_from_a_filled_table_to_a_model(page, workbench, tmp_path):
+    """A project that explored, with blanks filled from all rows, can go on to predict."""
+    (tmp_path / "projects").mkdir(exist_ok=True)
+    p = filled_study(tmp_path)
+    p.save_copy("people", "cleaned")
+    shutil.move(tmp_path / "study", tmp_path / "projects" / "study")
+    page.goto(workbench)
+    page.get_by_role("link", name="study", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("button", name="An outcome or a category").click()
+    expect(page.get_by_role("heading", name="Which table holds the answer?")).to_be_visible()
+    expect(page.locator("#main .acts a").first).to_be_focused()
+    expect(page.get_by_text("cleaned: blanks were filled from all rows")).to_be_visible()
+
+    # The copy cannot undo the fill, so its dialog leads to the table before it.
+    page.locator("#main").get_by_role("link", name="cleaned").click()
+    box = page.get_by_role("dialog")
+    expect(box.get_by_text("Blanks in age and arm were filled from all rows")).to_be_visible()
+    box.get_by_role("button", name="Use people instead").click()
+    box = page.get_by_role("dialog", name="Choose what to predict from people")
+    expect(box.get_by_text("were filled from all rows")).to_have_count(0)
+    box.get_by_role("radio", name="ill").check()
+    box.get_by_role("button", name="Next").click()
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_text("“Set aside” undoes this fill in people")).to_be_visible()
+    box.get_by_role("button", name="Set aside").click()
+    expect(page.get_by_text("test rows, locked").first).to_be_visible()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+
+
+def test_a_refused_purpose_is_explained_beside_the_buttons(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "trial")
+    patients().write_csv(tmp_path / "patients.csv")
+    p.add(tmp_path / "patients.csv")
+    p.roles("patients", days="target", progressed="event")
+    p.steps("patients", [{"op": "derive", "name": "copy", "formula": "progressed"}])
+    page.goto(workbench)
+    page.get_by_role("link", name="trial", exact=True).first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_role("button", name="How long until something happens").click()
+    expect(
+        page.locator("#main").get_by_role("alert").get_by_text("uses the target 'progressed'")
+    ).to_be_visible()

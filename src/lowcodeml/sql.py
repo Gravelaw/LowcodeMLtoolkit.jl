@@ -214,6 +214,8 @@ def keep_result(
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
+        if made_up := _guessed(store, names, kept, came_from or {}):
+            meta["source"]["guessed"] = made_up
         if store.manifest()["task"] != "analysis" and names:
             meta["notes"] += warnings or []
         return result, meta
@@ -295,6 +297,20 @@ def _still_found(
             if source == table and name in found:
                 made = found[name]
                 out[column] = sorted({*made, *(c for c, (_, old) in came_from.items() if old in made)})
+    return out
+
+
+def _guessed(
+    store: Store, names: list[str], kept: list[str], came_from: dict[str, tuple[str, str]]
+) -> dict[str, str]:
+    """Kept columns whose blanks were filled from all rows of the table they come from, and with what."""
+    out = {}
+    for table in names:
+        filled = tables.guessed(store, table, steps=True)
+        for column in kept:
+            source, name = came_from.get(column, (table, column))
+            if source == table and name in filled:
+                out[column] = filled[name]
     return out
 
 

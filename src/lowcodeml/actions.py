@@ -64,7 +64,7 @@ def set_task(store: Store, task: str) -> dict:
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
             for entry in manifest["tables"].values():
-                data.check_steps(entry["steps"], entry["roles"], task)
+                data.check_steps(entry["steps"], entry["roles"], task, kept=entry["steps"])
             manifest["task"] = task
             manifest.pop("active_split", None)
 

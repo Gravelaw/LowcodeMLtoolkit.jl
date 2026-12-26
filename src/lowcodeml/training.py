@@ -54,12 +54,15 @@ def make_split(
     combine: str | None = None,
     gaps: str = "missing",
     season: int | None = None,
+    move_fills: bool = False,
 ) -> dict:
     """Set test rows aside and assign the others to folds. The two parts are written to separate files.
 
-    The last five options are for forecasting projects. There the test is the last `horizon` periods, unless
+    Horizon, every, combine, gaps and season are for forecasting projects. There the test is the last `horizon` periods, unless
     `test_size` is 0, and each fold is a window of the same length before it. `every` is the length of a
     period and is found from the dates. `combine` (sum, mean or last) joins several rows of one period.
+    A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
+    steps and gives the same way of filling to the preparation, which learns from training rows only.
     """
     manifest = store.manifest()
     task = manifest["task"]
@@ -105,6 +108,22 @@ def make_split(
     if strategy == "stratified" and default != "stratified":
         raise PipelineError("A stratified split needs a classification target.")
 
+    if fills := tables.fills_ahead(store.table_entry(table)["steps"], task):
+        if not move_fills:
+            columns = ", ".join(dict.fromkeys(c for s in fills for c in s["columns"]))
+            raise PipelineError(
+                f"Blanks in {columns} are filled from rows that a model may not know, such as the test rows, which "
+                "makes it look better than it is. Move this to the preparation, which learns from training rows only. "
+                f'In Python: p.split("{table}", move_fills=True). On the command line: --move-fills.',
+                "fills",
+            )
+        tables.move_fills(store, table)
+    unused = {c for c, r in roles.items() if r == "ignore"}
+    if made_up := [c for c in tables.guessed(store, table) if c not in unused]:
+        warnings.append(
+            f"Blanks in {_few(made_up)} were filled from all rows before '{table}' was made, so also from its test "
+            "rows. Scores can look too good. Better use the table without that fill and let the preparation do it."
+        )
     warnings += tables.outdated_note(store, table)
     if strategy != "horizon":
         warnings += _repeated_ids(store, table, by_role, strategy)
@@ -197,6 +216,11 @@ def make_split(
         "split created", split=split_id, table=table, checksum=checksum, test_rows=record["rows"]["test"]
     )
     return get_split(store, split_id)
+
+
+def _few(columns: list[str]) -> str:
+    more = len(columns) - 5
+    return ", ".join(columns[:5]) + (f" and {more} more" if more > 0 else "")
 
 
 def _repeated_ids(store: Store, table: str, by_role: dict[str, str], strategy: str) -> list[str]:
