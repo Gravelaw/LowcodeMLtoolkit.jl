@@ -77,6 +77,14 @@ def _prep(args: argparse.Namespace) -> dict | None:
     return prep or None
 
 
+def _span(text: str | None) -> str | float | None:
+    """A length of time in words, or a bare number."""
+    try:
+        return None if text is None else float(text)
+    except ValueError:
+        return text
+
+
 def _pair(text: str) -> tuple[str, str]:
     key, equals, value = text.partition("=")
     if not equals or not key:
@@ -185,6 +193,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="how to summarize a column when several rows match",
     )
     p.add_argument("--ignore-case", action="store_true", help="ignore capitals and spaces when matching")
+    p.add_argument(
+        "--in-time",
+        choices=["latest", "nearest", "period", "before"],
+        help="which rows count: the last one known by then, the nearest, the period around the row, or a summary "
+        "of the time before it",
+    )
+    p.add_argument("--time-only", action="store_true", help="match by time alone, without another column")
+    p.add_argument("--known-by", metavar="COLUMN", help="the moment of each row of the first table")
+    p.add_argument(
+        "--dated", metavar="COLUMN", help="the moment of the rows to add, or the start of a period"
+    )
+    p.add_argument("--until", metavar="COLUMN", help="the end of a period")
+    p.add_argument("--back", metavar="LENGTH", help='how old a value may be, such as "8 hours"')
+    p.add_argument(
+        "--back-of",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="column=LENGTH",
+        help="how old the values of this column may be",
+    )
+    p.add_argument("--delay", metavar="LENGTH", help="how long after its moment a value was known")
+    p.add_argument("--same-day", action="store_true", help="days without a time count on the day itself")
+    p.add_argument(
+        "--fill", action="append", metavar="COLUMN", help="fill the blanks of a column that both tables have"
+    )
+    p.add_argument("--like", metavar="TABLE", help="do it as for this saved table, with new tables")
     p.add_argument(
         "--alike",
         action="store_true",
@@ -722,8 +757,47 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 "measures": {c: m.split(",") for c, m in args.measure} or None,
                 "loose": args.ignore_case,
                 "alike": args.alike or None,
+                "fill": args.fill,
             }
-        elif args.on or args.matching or args.every_row or args.measure or args.ignore_case or args.alike:
+            time = {k: _span(getattr(args, k)) for k in ("back", "delay")}
+            time |= {k: getattr(args, k) for k in ("known_by", "dated", "until")} | {
+                "same_day": args.same_day
+            }
+            time["back_of"] = {c: _span(v) for c, v in args.back_of} or None
+            if args.in_time:
+                recipe["repeats"] = "summary" if args.in_time == "before" else args.in_time
+            if args.time_only:
+                recipe["on"] = []
+                recipe["repeats"] = recipe["repeats"] or "latest"
+            asked = {k: v for k, v in time.items() if v}
+            if args.like:
+                others = [v for k, v in recipe.items() if k not in ("base", "tables", "keep")]
+                if any(others) or asked or args.matching or args.time_only:
+                    raise PipelineError(
+                        "With --like, the settings come from the saved table. Leave out the others.", "usage"
+                    )
+                recipe = combine.again(store, args.like, args.tables[0], args.tables[1:])
+            else:
+                recipe |= asked
+        elif (
+            args.on
+            or args.matching
+            or args.every_row
+            or args.measure
+            or args.ignore_case
+            or args.alike
+            or args.in_time
+            or args.time_only
+            or args.known_by
+            or args.dated
+            or args.until
+            or args.back
+            or args.back_of
+            or args.delay
+            or args.same_day
+            or args.like
+            or args.fill
+        ):
             raise PipelineError("--stack only takes tables, --save and the rows of the preview.", "usage")
         if args.random and args.where:
             raise PipelineError("Choose either --random or --where.", "usage")

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import numpy as np
 import polars as pl
@@ -126,7 +127,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     expect(page.get_by_role("figure", name="Rows with the same reasons")).to_be_visible()
     field("Show").select_option("dots")
     click("Show the largest errors")
-    page.get_by_label("Largest errors").get_by_role("button").first.click()
+    page.get_by_role("region", name="Largest errors").get_by_role("button").first.click()
     expect(page.locator(".lead", has_text="Chance of")).to_contain_text('Chance of "yes" for id')
     field("Column").select_option("age")
     expect(page.get_by_role("figure", name="How age changes the prediction")).to_be_visible()
@@ -293,7 +294,7 @@ def test_a_target_with_three_classes(page, workbench, tmp_path):
     page.get_by_text("Coefficients", exact=True).click()
     expect(page.get_by_role("columnheader", name="Class").last).to_be_visible()
     page.get_by_role("button", name="Show the largest errors").click()
-    errors = page.get_by_label("Largest errors")
+    errors = page.get_by_role("region", name="Largest errors")
     expect(errors).to_contain_text("Chance given to the real one")
     page.locator('label.field:has(> span:text-is("Class to explain")) > select').select_option("gold")
     errors.get_by_role("button").first.click()
@@ -798,6 +799,126 @@ def test_the_width_of_the_panes_is_set_and_stays(page, workbench, csv, tmp_path)
     expect(page.get_by_role("button", name="Fold the menu")).to_be_visible()
     menu.dblclick()
     assert width("#top") == 240
+
+
+def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, tmp_path):
+    """Diagrams, charts, tables and the drawing of a network: by dragging, with the keys, and kept."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "tall", task="classification")
+    p.add(csv)
+    p.add(csv, name="other")
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    base = workbench.split("#")[0]
+    page.goto(workbench)
+    expect(page.get_by_role("link", name="tall").first).to_be_visible()
+
+    def edge(name):
+        found = page.get_by_role("separator", name=name)
+        expect(found).to_be_visible(timeout=30_000)
+        return found
+
+    def drag(name, down):
+        edge(name).scroll_into_view_if_needed()
+        box = edge(name).bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x, y + down / 2)
+        page.mouse.move(x, y + down)
+        page.mouse.up()
+
+    def height(place):
+        return round(page.locator(place).first.evaluate("(n) => n.getBoundingClientRect().height"))
+
+    # A table: lower, a little higher with a key, the same after a reload, and back with a double click.
+    rows, name = "#main .scroll", "Height of Rows of people"
+    page.goto(f"{base}#/tall/data?table=people&view=rows")
+    edge(name)
+    usual = height(rows)
+    drag(name, -200)
+    assert height(rows) == usual - 200
+    edge(name).press("ArrowDown")
+    assert height(rows) == usual - 184
+    expect(edge(name)).to_have_attribute("aria-valuenow", str(usual - 184))
+    page.reload()
+    edge(name)
+    expect(page.locator(rows)).to_have_css("height", f"{usual - 184}px")
+    expect(edge(name)).to_have_attribute("aria-valuenow", str(usual - 184))  # also without the focus
+
+    # Full screen: turning a page draws the part again and stays there.
+    page.get_by_role("button", name="Full screen").click()
+    expect(page.locator(":fullscreen")).to_have_count(1)
+    page.get_by_role("button", name="Next").click()
+    expect(page.get_by_role("heading", name="Rows 101 to 200")).to_be_visible()
+    assert page.evaluate("Boolean(document.fullscreenElement)") and height(rows) > usual - 184
+    page.get_by_role("button", name="Leave full screen").click()
+    expect(page.locator(":fullscreen")).to_have_count(0)
+    assert height(rows) == usual - 184
+    edge(name).dblclick()
+    assert height(rows) == usual
+    edge(name).press("Home")
+    assert height(rows) == 160  # its heading and three rows
+    edge(name).press("End")
+    assert height(rows) <= 2 * page.evaluate("innerHeight")
+    edge(name).press("Enter")
+    assert height(rows) == usual
+
+    # A chart is drawn anew at its height, and keeps it for another column.
+    page.goto(f"{base}#/tall/explore?table=people")
+    chart = page.locator(".lower-edge:visible").first
+    expect(chart).to_be_visible()
+
+    # First drawn at a usual width and then once more at the width it has on the page.
+    def drawn():
+        wide = "(n) => Math.abs(n.viewBox.baseVal.width - n.clientWidth)"
+        end = time.monotonic() + 20
+        while page.locator(".chart-box .plot").first.evaluate(wide) >= 16:
+            assert time.monotonic() < end
+            page.wait_for_timeout(50)
+
+    drawn()
+    before = height(".chart-box .plot")
+    drag(chart.get_attribute("aria-label"), 150)
+    assert abs(height(".chart-box .plot") - before - 150) <= 3
+    page.reload()
+    expect(chart).to_be_visible()
+    drawn()
+    assert abs(height(".chart-box .plot") - before - 150) <= 3
+
+    page.goto(f"{base}#/tall/data?view=combine")
+    page.get_by_role("checkbox", name=re.compile("^other")).check()
+    edge("Height of the diagram")
+    before = height(".sideways-board")
+    drag("Height of the diagram", 90)
+    assert height(".sideways-board") == before + 90
+
+    # The network builder: both side panes and the drawing.
+    page.goto(f"{base}#/tall/model?view=network&from=empty")
+    edge("Width of the blocks").press("ArrowRight")
+    edge("Width of the settings").press("ArrowLeft")
+    widths = "[...document.querySelectorAll('.net-list, .net-side')].map((n) => n.offsetWidth)"
+    assert page.evaluate(widths) == [212, 302]
+    edge("Height of the drawing").press("Home")
+    assert height(".net-canvas") == 260
+    page.locator(".net-tools").get_by_role("button", name="Full screen").click()
+    expect(page.locator(":fullscreen")).to_have_count(1)
+    assert height(".net-canvas") > 500
+    page.locator(".net-tools").get_by_role("button", name="Leave full screen").click()
+    expect(page.locator(":fullscreen")).to_have_count(0)
+    page.set_viewport_size({"width": 360, "height": 760})
+    for view in (
+        "data?table=people&view=rows",
+        "data?view=combine",
+        "explore",
+        "model?view=network&from=empty",
+    ):
+        page.goto(f"{base}#/tall/{view}")
+        expect(page.locator(".lower-edge:visible").first).to_be_visible(timeout=30_000)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
+    assert not problems
 
 
 def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
@@ -1659,6 +1780,123 @@ def test_weak_settings_stop_early(page, workbench, tmp_path):
     expect(page.get_by_text("stopped at 0.")).to_have_count(2)
     expect(page.get_by_label("Save time")).to_be_checked()  # the form keeps the settings of the run
     assert not problems
+
+
+def test_the_menu_says_what_uses_each_table(page, workbench, csv, tmp_path):
+    """The open table on each page, what uses the others, and which was made from which."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "uses", task="classification")
+    for name in ("people", "other"):
+        p.add(csv, name=name)
+    p.save_copy("people", "people cleaned")
+    p.save_copy("people cleaned", "people cleaned twice")
+    p.save_query("SELECT a.* FROM people a JOIN other b USING (id)", "both")
+    p.roles("people cleaned", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people cleaned")
+    run = p.train("logistic")
+    p.register(run["id"], "leavers")
+    (p.store.path / "models" / "leavers" / "production.json").write_text(
+        '{"production": 1, "previous": [], "history": []}'
+    )
+    page.goto(workbench)
+    base = workbench.split("#")[0]
+    menu = page.get_by_role("navigation", name="Tables")
+    lines = menu.locator("[data-table]")
+
+    def line(name):
+        return menu.locator(f"[data-table='{name}']")
+
+    # Each table stands below the one it was made from.
+    page.goto(f"{base}#/uses/data?table=other")
+    expect(menu.locator("[aria-current=page]")).to_contain_text("other")
+    names = lines.evaluate_all("(all) => all.map((n) => n.dataset.table)")
+    assert names == ["people", "people cleaned", "people cleaned twice", "other", "both"]
+    assert menu.locator(".inside").count() == 2
+    expect(line("other").locator(".uses")).to_have_text("Explore")
+    expect(line("people").locator(".uses")).to_have_count(0)
+    expect(line("people cleaned").locator(".uses")).to_have_text("Model, test rows, live model")
+    expect(line("people cleaned twice").locator(".uses")).to_have_text("From people cleaned")
+    expect(line("both").locator(".uses")).to_have_text(re.compile("From (people, other|other, people)"))
+
+    # The Model page works with another table than the one that was looked at last.
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Model").click()
+    expect(menu.locator("[aria-current]")).to_have_count(1)
+    expect(menu.locator("[aria-current]")).to_contain_text("people cleaned")
+    more = line("people cleaned").get_by_role("button", name="What uses people cleaned")
+    more.press("Enter")
+    told = page.get_by_role("group", name="What uses people cleaned")
+    expect(told).to_contain_text("New models learn from it and predict left")
+    expect(told).to_contain_text("The live model leavers learned from it")
+    expect(told).to_contain_text("Used to make people cleaned twice")
+    expect(more).to_have_attribute("aria-expanded", "true")
+    page.keyboard.press("Tab")
+    expect(told.get_by_role("link").first).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(told).to_be_hidden()
+    more.click()
+    told.get_by_role("link", name="Made from people").click()
+    expect(page.get_by_role("heading", name="people", level=1)).to_be_visible()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Report").click()
+    expect(menu.locator("[aria-current]")).to_have_count(0)
+    assert not problems
+
+
+def test_the_menu_says_which_table_is_being_worked_on(page, workbench, csv, tmp_path):
+    """In words, for every table of a job and for one that is still to come, also in the folded menu."""
+    p = lc.create(tmp_path / "projects" / "busy", task="classification")
+    for name in ("people", "other"):
+        p.add(csv, name=name)
+    p.roles("people", left="target", id="id", branch="ignore", day="ignore")
+    p.split("people")
+    page.goto(workbench)
+    page.goto(f"{workbench.split('#')[0]}#/busy/report")
+    menu = page.get_by_role("navigation", name="Tables")
+    expect(menu.get_by_role("link", name="people")).to_be_visible()
+
+    def go_on(*jobs):
+        page.evaluate(
+            """async (all) => {
+                const { jobs } = await import("./core.js");
+                jobs.going.clear();
+                all.forEach((job, i) => jobs.going.set(String(i), { title: job.kind, stage: "", project: "busy", running: true, cancel() {}, ...job }));
+                jobs.changed();
+            }""",
+            list(jobs),
+        )
+
+    def said():
+        return menu.locator("[data-table]").evaluate_all(
+            "(all) => all.map((n) => [n.dataset.table, n.querySelector('small').textContent])"
+        )
+
+    before = said()
+    go_on(
+        {"kind": "train", "params": {}, "share": 0.4},
+        {"kind": "import", "params": {"name": "new"}, "running": False},
+    )
+    assert said() == [["people", "Training"], before[1], ["new", "Waiting"]]
+    assert menu.locator(".busy .done-share").first.evaluate("(n) => n.style.width") == "40%"
+    go_on(
+        {
+            "kind": "save_combine",
+            "params": {"base": "people", "links": [{"tables": ["other"]}], "name": "all"},
+        }
+    )
+    assert said() == [["people", "Combining"], ["other", "Combining"], ["all", "Combining"]]
+    go_on({"kind": "query", "params": {"sql": 'SELECT people FROM "other"'}})
+    assert said() == [before[0], ["other", "Querying"]]
+    go_on({"kind": "train", "params": {}, "project": "elsewhere"})
+    assert said() == before
+
+    page.keyboard.press("Control+b")
+    go_on({"kind": "suggest_cleaning", "params": {"table": "other"}, "share": None})
+    page.get_by_role("button", name="Tables, working on other").click()
+    expect(page.locator("#tables")).to_contain_text("other Checking")
+    go_on()
+    expect(page.get_by_role("button", name="Tables", exact=True)).to_be_visible()
+    expect(page.locator("#tables")).not_to_contain_text("Checking")
 
 
 def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv):
@@ -2845,6 +3083,20 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     add("Report (2)")
 
     page.goto(f"{home}/report")
+    # The title is saved on the way to the summary. That save is slow, and must not undo the next one.
+    page.evaluate(
+        """() => {
+            const send = fetch;
+            let slow = true;
+            window.fetch = async (to, how) => {
+                if (slow && how?.method === "PUT" && String(to).endsWith("/report")) {
+                    slow = false;
+                    await new Promise((done) => setTimeout(done, 400));
+                }
+                return send(to, how);
+            };
+        }"""
+    )
     page.get_by_label("Title").fill("Arms compared")
     page.get_by_label("Summary").fill("No arm stands out")
     comment = page.get_by_label("Your comment").first

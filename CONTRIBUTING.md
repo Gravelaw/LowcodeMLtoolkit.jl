@@ -58,6 +58,7 @@ How a screen looks is decided by the design system. Read [docs/design-system/REA
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
+| `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
 | `chartmaker.py` | the chart builder: which kind fits which columns, and saved charts |

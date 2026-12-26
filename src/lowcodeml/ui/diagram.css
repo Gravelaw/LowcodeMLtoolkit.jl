@@ -1,6 +1,9 @@
 /* The diagram of Combine tables: boxes in lanes from left to right, and lines over them. */
 .sideways-board {
-  max-height: none;
+  display: flex;
+  flex-direction: column;
+  min-height: var(--pane-height, 0);
+  max-height: var(--pane-height, none);
   padding: var(--space-4) var(--space-2) var(--space-10);
 }
 .board-hint {

@@ -4,7 +4,8 @@
 }
 .pad-text {
   display: grid;
-  max-height: 46vh;
+  min-height: var(--pane-height, 0);
+  max-height: var(--pane-height, 46vh);
   overflow: auto;
   background: var(--bg);
   border: 1px solid var(--control);
