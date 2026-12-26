@@ -146,6 +146,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--like", help="with --save: reuse types, roles and steps of this table")
     p.add_argument("--limit", type=int, default=20, help="rows to show, up to 1000 (default: 20)")
 
+    p = command("chart", "The numbers of a chart that fits the columns you name, or a saved chart")
+    p.add_argument("table", nargs="?", help="the table; leave it out with --open or --list")
+    p.add_argument("--across", metavar="COLUMN", help="a label, a number, or a date such as signup:month")
+    p.add_argument("--up", metavar="COLUMN", help="a number (default: the number of rows)")
+    p.add_argument("--colour", "--color", metavar="COLUMN", help="split by this label")
+    p.add_argument("--summary", choices=("sum", "mean", "median", "min", "max", "unique"))
+    p.add_argument("--kind", help="another kind than the suggested one, such as averages or share")
+    p.add_argument("--columns", nargs="+", metavar="COLUMN", help="for the kinds together and groups")
+    p.add_argument("--where", metavar="FILTER", help='only these rows, such as "age > 18"')
+    p.add_argument("--order", choices=("size", "name"), help="order of the groups (default: size)")
+    p.add_argument("--groups", type=int, metavar="N", help="draw at most N groups (default and most: 30)")
+    p.add_argument("--find", metavar="NAME", help="find a kind by its name in Plotly, Seaborn or Altair")
+    p.add_argument("--save", metavar="NAME", help="save the settings of this chart under a name")
+    p.add_argument("--open", metavar="NAME", help="draw a saved chart from the table as it is now")
+    p.add_argument("--list", action="store_true", help="list the saved charts")
+
     p = command("combine", "Put tables together: add columns from another table, or stack rows")
     p.add_argument("tables", nargs="+", metavar="table", help="the table to start from, then what to add")
     p.add_argument("--stack", action="store_true", help="put the tables under each other instead")
@@ -716,6 +732,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.like:
             raise PipelineError("--like only works together with --save.", "usage")
         return sql.query(store, text, args.limit), 0
+    if name == "chart":
+        return _run_chart(store, args), 0
     if name == "combine":
         from . import combine
 
@@ -1208,12 +1226,53 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     return added
 
 
+def _run_chart(store: Store, args: argparse.Namespace) -> Any:
+    from . import chartmaker
+
+    if args.find:
+        return chartmaker.find_kind(args.find)
+    if args.list:
+        return chartmaker.saved_charts(store)["charts"]
+    if args.open:
+        return chartmaker.open_chart(store, args.open)
+    if not args.table:
+        raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
+    names = ("across", "up", "colour", "summary", "kind", "where", "columns")
+    chosen = {"order": args.order, "groups": args.groups}
+    drawn = chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
+    if args.save:
+        saved = chartmaker.save_chart(store, args.save, args.table, drawn["settings"])
+        drawn |= {"id": saved["id"], "name": saved["name"]}
+    return drawn
+
+
+def show_chart(drawn: dict) -> str:
+    """A chart in words: its kind, its sentence and its first lines. A browser draws the picture."""
+    r = drawn["result"]
+    others = [title for kind, title in drawn["kinds"].items() if kind != drawn["kind"]]
+    lines = [f"{drawn['title']}: {r['sentence']}"]
+    rows = r.get("rows")
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+        lines += ["", *("  ".join(f"{k}={v}" for k, v in row.items()) for row in rows[:20])]
+        lines += [f"... {len(rows) - 20:,} more"] if len(rows) > 20 else []
+    elif isinstance(r.get("groups"), list):
+        keys = ("name", "rows", "values", "low", "q1", "median", "q3", "mean", "high")
+        lines += ["", *("  ".join(f"{k}={g[k]}" for k in keys if k in g) for g in r["groups"])]
+    lines += ["", f"note: {r['scope']['note']}", *(f"note: {n}" for n in r["notes"])]
+    lines += [f"note: {r['doubt']}"] if r.get("doubt") else []
+    lines += [f"other kinds: {', '.join(others)}"] if others else []
+    lines += [f"saved as {drawn['name']}"] if drawn.get("name") else []
+    return "\n".join(lines)
+
+
 def show(result: Any) -> str:
     """Short text for people. `--json` prints everything."""
     if isinstance(result, str):
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "made_from" in result and "suggested" in result:
+        return show_chart(result)
     if "own" in result and "metrics" in result:
         return show_metrics(result)
     if "about" in result and "summary" not in result:
@@ -1652,6 +1711,11 @@ def show_line(item: Any) -> str:
     if "imported" in item and "types" in item:
         head = f"{item['table']}: {item['rows']:,} rows, {len(item['columns'])} columns"
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
+    if "why" in item and "kind" in item:
+        return f"{item['title']} ({item['kind']}): {item['why']}"
+    if "settings" in item and "saved" in item:
+        gone = "  (its table is gone)" if item["table_gone"] else ""
+        return f"{item['name']}: {item['settings']['kind']} of {item['table']}{gone}"
     if "gate" in item:
         return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
     if "versions" in item:

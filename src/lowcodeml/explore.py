@@ -27,6 +27,8 @@ AGGREGATES = {
     "unique": lambda c: c.drop_nulls().n_unique(),
 }
 PERIODS = {"day": "1d", "week": "1w", "month": "1mo", "quarter": "1q", "year": "1y"}
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+PARTS = {"hour": 24, "weekday": 7}  # what comes round again, and how many there are
 MAX_POINTS = 2000
 MAX_PLACES = 20_000  # periods or groups in one chart
 USEFUL = 8  # so few periods make a chart over time worth reading
@@ -58,6 +60,49 @@ def _key(item: str, schema: pl.Schema) -> tuple[str, pl.Expr]:
             raise PipelineError(f"'{name}' is not a date, so it cannot be grouped by {period}.")
         return item, pl.col(name).dt.truncate(PERIODS[period]).cast(pl.Date).alias(item)
     raise PipelineError(f"No column named '{item}'.", "column_missing")
+
+
+def part_of(item: str | None, schema: pl.Schema) -> str | None:
+    """`hour` or `weekday` when an item such as `signup:weekday` asks for a part of a date."""
+    name, _, part = (item or "").rpartition(":")
+    return part if item not in schema and name in schema and part in PARTS else None
+
+
+def with_parts(lf: pl.LazyFrame, items: list[str | None]) -> pl.LazyFrame:
+    """The rows with a column for each `signup:hour` and `signup:weekday` among these items."""
+    schema, new = lf.collect_schema(), []
+    for item in dict.fromkeys(items):
+        part = part_of(item, schema)
+        if not part:
+            continue
+        name = item.rpartition(":")[0]
+        if not schema[name].is_temporal():
+            raise PipelineError(f"'{name}' is not a date, so it cannot be grouped by {part}.")
+        if part == "hour":
+            if schema[name] == pl.Date:
+                raise PipelineError(f"'{name}' has no time of day, so it cannot be grouped by hour.")
+            new.append(pl.col(name).dt.hour().alias(item))
+        else:
+            day = (pl.col(name).dt.weekday() - 1).replace_strict(
+                dict(enumerate(WEEKDAYS)), return_dtype=pl.Enum(WEEKDAYS)
+            )
+            new.append(day.alias(item))
+    return lf.with_columns(new) if new else lf
+
+
+def has_order(dtype: pl.DataType) -> bool:
+    """Whether labels of this type stand in an order of their own: numbers, hours and weekdays."""
+    return dtype.is_numeric() or isinstance(dtype, pl.Enum)
+
+
+def _whole_weeks(lf: pl.LazyFrame, item: str) -> str | None:
+    day = pl.col(item.rpartition(":")[0]).cast(pl.Date)
+    first, last = lf.select(day.min().alias("a"), day.max().alias("b")).collect().row(0)
+    if first is None or ((last - first).days + 1) % 7 == 0:
+        return None
+    return (
+        f"{first} to {last} is not a whole number of weeks, so some weekdays come up once more than others."
+    )
 
 
 def doubts(lf: pl.LazyFrame, columns: list[str]) -> str | None:
@@ -164,11 +209,14 @@ def summarize(
 
     With `chart` nothing of a time series is cut off: there is room for every period, a longer period is taken when
     there are too many, and a date with a second column also gives `lines`, one for each of the largest groups.
-    A date written as `signup:fit` then gets the month, or the week or the day when there are few months.
+    `signup:hour` and `signup:weekday` put the same hours or weekdays of all dates together.
+    A date written as `signup:fit` gets the month, or the week or the day when there are few months.
     """
     if how not in AGGREGATES:
         raise PipelineError(f"Unknown summary '{how}'. Use one of: {', '.join(AGGREGATES)}.")
     lf, scope = filtered(store, table, where)
+    tables_only = lf.collect_schema()
+    lf = with_parts(lf, by)
     schema = lf.collect_schema()
     if not 1 <= len(by) <= 3:
         raise PipelineError("Group by one to three columns.")
@@ -192,7 +240,7 @@ def summarize(
     dated = [b for b in by if b not in schema]
     timed = bool(dated) or schema[by[0]].is_temporal()
     # A number that is not an id has an order of its own, such as an age.
-    counted = len(by) == 1 and not timed and schema[by[0]].is_numeric()
+    counted = len(by) == 1 and not timed and has_order(schema[by[0]])
     if counted and tables.names_rows(by[0]):
         counted = _is_scale(df, by[0])
     if counted and df.height > limit:
@@ -204,6 +252,9 @@ def summarize(
         descending=[False] * len(order) if ordered else [True] + [False] * len(keys),
         nulls_last=True,
     )
+    round_again = part_of(by[0], tables_only) if len(by) == 1 else None
+    if chart and round_again:
+        df = _every_place(df, by[0], round_again, name if how == "rows" else None)
     total = (
         lf.select(AGGREGATES[how](pl.col(value or ROW))).collect().item() if how != "rows" else scope["total"]
     )
@@ -226,12 +277,28 @@ def summarize(
         out["unfinished"] = list(ends)
         if chart:
             out |= _lines(df, dated[0], next((b for b in by if b != dated[0]), None), name, how)
+    weekday = next((b for b in by if part_of(b, tables_only) == "weekday"), None)
+    if weekday and how in ("rows", "sum") and (text := _whole_weeks(lf, weekday)):
+        notes.append(text)
     if df.height > limit:
         which = "first" if ordered else "highest"
         notes.append(f"These are the {limit:,} {which} of {df.height:,} groups.")
     if text := doubts(lf, [c for c in (value if how != "rows" else None, *by) if c]):
         out["doubt"] = text
     return out | {"notes": notes}
+
+
+def _every_place(df: pl.DataFrame, item: str, part: str, counted: str | None) -> pl.DataFrame:
+    """All 24 hours or seven weekdays, also those without rows."""
+    values = WEEKDAYS if part == "weekday" else range(PARTS[part])
+    every = pl.DataFrame({item: pl.Series(values, dtype=df.schema[item])})
+    blank = df.filter(pl.col(item).is_null())
+    full = every.join(df, on=item, how="left", maintain_order="left").with_columns(
+        pl.col("rows").fill_null(0)
+    )
+    if counted is None:
+        full = full.with_columns(pl.col("missing").fill_null(0))
+    return pl.concat([full.select(df.columns), blank]) if blank.height else full.select(df.columns)
 
 
 def _spans(lf: pl.LazyFrame, column: str, period: str) -> list[tuple]:
