@@ -58,7 +58,12 @@ def _search(args: argparse.Namespace) -> dict | None:
         space[name] = (
             {"from": _value(low), "to": _value(high)} if dots else [_value(v) for v in text.split(",")]
         )
-    wanted = {"trials": args.trials, "minutes": args.minutes, "models": args.models}
+    wanted = {
+        "trials": args.trials,
+        "minutes": args.minutes,
+        "trial_seconds": args.trial_seconds,
+        "models": args.models,
+    }
     wanted |= {"space": space or None, "stack": args.stack or None}
     wanted = {k: v for k, v in wanted.items() if v is not None}
     return wanted if wanted or args.search or args.model == "auto" else None
@@ -315,7 +320,12 @@ def build_parser() -> argparse.ArgumentParser:
     hunt = p.add_argument_group("search", "try settings that the app picks, and learn from each trial")
     hunt.add_argument("--search", action="store_true", help="search; the options below and `auto` do so too")
     hunt.add_argument("--trials", type=int, help="at most this many (default: 40, or 60 with auto)")
-    hunt.add_argument("--minutes", type=float, help="start no new trial after this time")
+    hunt.add_argument(
+        "--minutes", type=float, help="when the model has to be ready; trials that still run are stopped"
+    )
+    hunt.add_argument(
+        "--trial-seconds", type=float, help="stop a trial whose folds together take longer than this"
+    )
     hunt.add_argument(
         "--range",
         action="append",

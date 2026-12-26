@@ -115,6 +115,7 @@ class Plan:
     models: list[str]
     trials: int
     minutes: float | None
+    trial_seconds: float | None  # what all folds of one trial may take together
     space: dict[str, dict]  # per model, with settings of the preparation as "prep.name"
     fixed: dict  # settings of the model that stay
     stack: bool
@@ -136,7 +137,7 @@ def plan(
         raise PipelineError(
             'search must be settings by name, such as {"trials": 40, "minutes": 10}.', "usage"
         )
-    known = {"trials", "minutes", "space", "models", "stack"}
+    known = {"trials", "minutes", "trial_seconds", "space", "models", "stack"}
     if unknown := set(search) - known:
         raise PipelineError(
             f"A search has no setting {', '.join(sorted(unknown))}. Use: {', '.join(sorted(known))}.", "usage"
@@ -144,6 +145,15 @@ def plan(
     auto, params, minutes = model == "auto", dict(params or {}), search.get("minutes")
     if minutes is not None and (not _number(minutes) or not 0 < minutes <= 7 * 24 * 60):
         raise PipelineError("minutes must be a number above 0, at most one week.", "usage")
+    each = search.get("trial_seconds")
+    if each is not None and (not _number(each) or not 1 <= each <= 7 * 24 * 3600):
+        raise PipelineError("trial_seconds must be a number of at least 1.", "usage")
+    if each is not None and task == "forecasting":
+        raise PipelineError(
+            "Forecasts are trained one after the other and cannot be stopped in the middle, so there is no limit for "
+            "one trial. Use minutes: no new trial starts after them.",
+            "usage",
+        )
     trials = search.get("trials")
     if trials is None:
         trials = MAX_TRIALS if minutes else USUAL_TRIALS_AUTO if auto else USUAL_TRIALS
@@ -178,7 +188,7 @@ def plan(
         for name, place in space.items():  # every choice and both ends of every range must be allowed
             for value in place if isinstance(place, list) else place[:2]:
                 _checked(model, task, params | {name: value})
-        return Plan([model], int(trials), minutes, {model: space | ways}, params, False, False)
+        return Plan([model], int(trials), minutes, each, {model: space | ways}, params, False, False)
 
     if params or own:
         raise PipelineError(
@@ -205,7 +215,7 @@ def plan(
             f"Trying {len(names)} kinds of models takes at least {len(names)} trials.", "usage"
         )
     space = {m: usual_space(m, task) | ways for m in names}
-    return Plan(names, int(trials), minutes, space, {}, bool(search.get("stack")), True)
+    return Plan(names, int(trials), minutes, each, space, {}, bool(search.get("stack")), True)
 
 
 def _number(value: Any) -> bool:
@@ -286,6 +296,7 @@ class Search:
         optuna.logging.set_verbosity(optuna.logging.WARNING)
         self.plan, self.standards, self.prep = plan, standards, prep
         self.began, self.count, self.ended = time.monotonic(), 0, "trials"
+        self.unfinished = 0  # trials that were running when the time was up
         self.aside = 0.0  # seconds of the time limit that are kept for what comes after the trials
         self.stages = math.ceil(math.log2(len(plan.models))) + 1
         self.stage = 0
@@ -308,7 +319,7 @@ class Search:
             return []
         if not self.count:  # the standard settings of every kind come first, so there is something to beat
             first = [self._standard(kind) for kind in self.kinds]
-            if len(first) > 1 or self.plan.minutes:
+            if len(first) > 1 or self.plan.minutes or self.plan.trial_seconds:
                 return first
             return first + self._more(self.kinds, min(ROUND, self.plan.trials) - 1)
         room = min(ROUND, self.plan.trials - self.count)
@@ -339,6 +350,7 @@ class Search:
         for kind in self.kinds:
             kind.trials = [t for t in kind.trials if all(t is not gone for gone in trials)]
         self.count -= len(trials)
+        self.unfinished = len(trials)
         self.ended = "minutes"
 
     def never(self) -> list[_Kind]:
@@ -445,8 +457,16 @@ class Search:
 
     # ---- learning
 
-    def tell(self, trial: Trial, loss: float | None, first: float | None = None, problem: str | None = None):
-        """How a trial did. Without `loss` it was stopped, after scoring `first` on one fold, or it failed."""
+    def tell(
+        self,
+        trial: Trial,
+        loss: float | None,
+        first: float | None = None,
+        problem: str | None = None,
+        slow: bool = False,
+    ):
+        """How a trial did. Without `loss` it was stopped, after scoring `first` on one fold or because it was too
+        `slow`, or it failed."""
         import optuna
 
         kind = next(k for k in self.kinds if k.model == trial.model)
@@ -458,6 +478,8 @@ class Search:
             kind.study.tell(trial.asked, loss)
         elif first is not None:
             trial.asked.report(first, 0)
+            kind.study.tell(trial.asked, state=optuna.trial.TrialState.PRUNED)
+        elif slow:  # without any score it ranks last, so the search looks elsewhere
             kind.study.tell(trial.asked, state=optuna.trial.TrialState.PRUNED)
         else:
             kind.study.tell(trial.asked, state=optuna.trial.TrialState.FAIL)
@@ -515,8 +537,14 @@ class Search:
         ]
         return {
             "auto": self.plan.auto,
-            "asked": {"trials": self.plan.trials, "minutes": self.plan.minutes, "stack": self.plan.stack},
+            "asked": {
+                "trials": self.plan.trials,
+                "minutes": self.plan.minutes,
+                "trial_seconds": self.plan.trial_seconds,
+                "stack": self.plan.stack,
+            },
             "ended": self.ended,
+            "unfinished": self.unfinished,
             "space": {m: {k: shown(v) for k, v in s.items()} for m, s in self.plan.space.items()},
             "kinds": kinds,
             "weights": self.weights(winner) if winner in self.plan.models else [],
@@ -525,8 +553,14 @@ class Search:
     def words(self) -> str | None:
         """Why the search ended, for the notes of a run. Nothing to say when it did all trials it was asked for."""
         return {
-            "minutes": f"The search ended after {self.count} trials, because the time was up. With a time limit, "
-            "another computer may try more or fewer.",
+            "minutes": f"The search ended after {self.count} trial{'' if self.count == 1 else 's'}, because the time was up. "
+            + (
+                f"{self.unfinished} more {'was' if self.unfinished == 1 else 'were'} stopped in the middle and "
+                f"{'does' if self.unfinished == 1 else 'do'} not count. "
+                if self.unfinished
+                else ""
+            )
+            + "With a time limit, another computer may try more or fewer.",
             "all": f"The search ended after {self.count} trials: nothing new was left to try.",
             "stopped": f"The search was ended by hand after {self.count} trials.",
         }.get(self.ended)

@@ -1542,6 +1542,14 @@ class _Hunt:
             return out
 
         largest = [self.spec_of(t) for t in search.largest()]
+        limit = None
+        if self.plan.minutes or self.plan.trial_seconds:
+            # One model has to be finished, or there would be nothing to show for the time.
+            limit = folds.Limit(
+                lambda: judge.best is not None and search.time_left() <= 0,
+                lambda: judge.best is not None,
+                self.plan.trial_seconds,
+            )
 
         def work() -> Iterator[dict]:
             return folds.run_folds(
@@ -1555,8 +1563,7 @@ class _Hunt:
                 feed,
                 lambda: (search.left() * k, largest),
                 True,
-                # One model has to be finished, or there would be nothing to show for the time.
-                lambda: judge.best is not None and search.time_left() <= 0,
+                limit,
             )
 
         trials: list[tuning.Trial] = []
@@ -1589,7 +1596,8 @@ class _Hunt:
         if judge.best is None:
             raise next(e["error"] for e in self.entries.values() if "error" in e)
         stopped = sum("first_fold" in e for e in self.entries.values())
-        failed = [e for e in self.entries.values() if "error" in e]
+        slow = sum("slow" in e for e in self.entries.values())
+        failed = [e for e in self.entries.values() if "error" in e and "slow" not in e]
         if said := search.words():
             self.notes.append(said)
         if never := [core.MODELS[t.model]["label"].partition(" (")[0] for t in search.never()]:
@@ -1597,6 +1605,14 @@ class _Hunt:
         if stopped:
             self.notes.append(
                 f"{stopped} of {len(self.entries)} trials stopped after their first fold, which was worse than any fold of the best trial then."
+            )
+        if slow:
+            self.notes.append(
+                f"{slow} of {len(self.entries)} trials were stopped, because they took longer than {self.plan.trial_seconds:g} seconds."
+            )
+        if limit and not limit.held:
+            self.notes.append(
+                "The limit is only approximate: a trial that ran when its time was up was finished first, because the memory left no room to train in a process of its own."
             )
         if failed:
             self.notes.append(
@@ -1637,7 +1653,7 @@ class _Hunt:
             if stack
             else self.entries[self.judge.best["number"] - 1]["seconds"] / self.count
         )
-        return min(1.25 * fits, self.plan.minutes * 30)
+        return min(1.5 * fits, self.plan.minutes * 30)
 
     def _reserve(self) -> None:
         """Keep some of the time for the last fit, and for the stack before it."""
@@ -1683,9 +1699,12 @@ class _Hunt:
     def _failed(self, trial: tuning.Trial, entry: dict, error: Exception) -> None:
         if trial.standard and not self.plan.auto:  # the user should hear at once that this model does not fit
             raise error
+        slow = isinstance(error, folds.TrialTimeError)
+        if slow:
+            entry |= {"slow": True, "seconds": self.plan.trial_seconds}
         self.entries[trial.number] = {**entry, "problem": str(error), "error": error}
         if trial.model != "stack":
-            self.search.tell(trial, None, problem=str(error))
+            self.search.tell(trial, None, problem=str(error), slow=slow)
 
     def _score(self, trial: tuning.Trial, spec: dict, results: Iterator[dict], progress: Progress) -> None:
         self._say(progress, trial, 0)

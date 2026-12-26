@@ -195,7 +195,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     drawWays();
   });
   drawWays();
-  const ways = fold("One direction per column", h("small", null, "For what you know to be true, such as: a higher price never sells more. While all other inputs stay the same, the answer then never moves the other way."), field("Which column", addWay), wayRows);
+  const ways = fold("One direction per column", h("small", null, "For what you know to be true, such as: a higher price never sells more. While all other inputs stay the same, the answer then never moves the other way."), field("Column of numbers", addWay), wayRows);
   if (Object.keys(directions).length) ways.open = true;
   const directed = task !== "survival" && !several && steady.length > 0;
   // Made-up rows keep their settings while the model changes.
@@ -380,7 +380,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     survival.within.addEventListener("change", grouped);
     grouped();
   }
-  const scaled = task === "regression" && targetScale(app, now, spec, triedPreps(old)["target.scale"]);
+  const scaled = task === "regression" ? targetScale(app, now, spec, triedPreps(old)["target.scale"]) : null;
   const prep = prepForm(app.info.prep, spec?.prep ?? info.prep, usable, async () => {
     const title = "Preparation preview", shown = h("p", { role: "status" }, "Looking at the training rows…"), { box } = dialog(title, h("div", { class: "form" }, shown));
     try {

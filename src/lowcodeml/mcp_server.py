@@ -1564,7 +1564,9 @@ def _models(app: Server) -> None:
             dict[str, Any] | None,
             Field(
                 description="Find good settings instead of naming them; learns from each trial. {} for the usual "
-                'search, or limits such as {"trials": 40, "minutes": 10}. "space" tries only what it names: '
+                'search, or limits such as {"trials": 40, "minutes": 10, "trial_seconds": 60}. The model is '
+                "ready after the minutes, except that the first trial and the last training are never cut short; a "
+                'trial that takes longer than trial_seconds is stopped. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
                 '"models" (a list) and "stack" (true: try the best ones together)'
             ),

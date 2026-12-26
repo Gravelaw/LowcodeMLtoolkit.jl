@@ -76,7 +76,12 @@ def train(
             same["calibrate"] = spec.get("calibrate", "no" if task == "classification" else "auto")
             same |= {"learn_weight": spec.get("learn_weight", True), "smote": spec.get("smote")}
             same["directions"] = spec.get("directions")
-            same["target_scale"] = spec.get("target_scale") or {"scale": "none", "answer": "middle"}
+            plain = (
+                {"scale": "none", "answer": "middle"}
+                if task == "regression" and not spec["log_target"]
+                else None
+            )
+            same["target_scale"] = spec.get("target_scale") or plain
             asked.append(("run", run["model"], own, {**options, **same}, None))
         else:  # as it was drawn: a changed setting of a block is part of what is compared
             plain = {k: v for k, v in params.items() if "." not in k and k != "network"}

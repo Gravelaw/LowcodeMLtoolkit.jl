@@ -3147,10 +3147,13 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.get_by_label("Trials, at most").fill("10")
     page.get_by_text("Where to look").click()
     page.get_by_role("textbox", name="Leaves per tree: to").fill("40")
+    page.get_by_text("A limit for each trial", exact=True).click()
+    page.get_by_label("Seconds for one trial, at most").fill("30")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible(timeout=60_000)
     run = p.runs()[-1]
     assert run["tuning"]["space"]["lightgbm"]["num_leaves"] == {"from": 4, "to": 40}
+    assert run["tuning"]["asked"]["trial_seconds"] == 30 and run["tuning"]["asked"]["minutes"] == 10
     expect(page.get_by_role("figure", name="Which settings mattered")).to_be_visible()
 
     page.get_by_label("Trials, at most").fill("200")
@@ -3359,7 +3362,7 @@ def test_a_direction_per_column_from_the_form(page, workbench, tmp_path):
     take(page, "Model", "LightGBM")
     ways.click()
     form.locator("details", has_text="a higher price never sells more").get_by_label(
-        "Which column"
+        "Column of numbers"
     ).select_option("price")
     form.locator("label", has_text=re.compile("^priceOnly upOnly down$")).locator("select").select_option(
         "down"
