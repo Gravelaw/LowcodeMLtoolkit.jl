@@ -31,8 +31,11 @@ jobs:
           enable-cache: true
       # --locked fails when uv.lock does not match pyproject.toml. The gpu extra is not installed.
       - run: uv sync --locked
+      # Training a drawn network needs PyTorch. The build without CUDA is a tenth of the size.
+      - run: uv pip install "torch>=2.6" --index-url https://download.pytorch.org/whl/cpu
       - run: uv run --no-sync ruff check
       - run: uv run --no-sync playwright install chromium --only-shell
       - run: uv run --no-sync pytest
         env:
           LOWCODEML_NEED_BROWSER: "1"
+          LOWCODEML_NEED_TORCH: "1"

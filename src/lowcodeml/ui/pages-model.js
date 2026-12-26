@@ -5,13 +5,14 @@ import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-fo
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { inputsOf, leakQuestions, vouched } from "./pages-target.js";
 import { waiting } from "./pages-data.js";
+import { TRAINING, TRAINING_CHOICE, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
 import { testRowsNext } from "./strip.js";
 import { searchForm, searchResult, withAuto } from "./tuning.js";
 import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction, higher, levelPart, lossOf, makeScore, manageScores, metricName, scoreText, scoreWords, thresholdPart } from "./scores.js";
 
 const CHOICE = {
-  cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", ...GOAL,
+  cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", ...TRAINING_CHOICE, ...GOAL,
 };
 /** Whether a run does better than always the average, or than repeating the last season. `r`: a run, or its line in the list of runs. */
 export const beatsSimple = (r) => {
@@ -37,6 +38,7 @@ export const remember = (box) => localStorage.setItem("person", box.value);
 
 export async function modelPage(app) {
   const { view } = app, { runs } = view, now = view.split, page = { title: "Model" };
+  if (app.query.view === "network") return networkPage(app);
   if (view.task === "analysis") {
     const tables = Object.keys(view.tables), start = (task) => async () => {
       await app.act("task", { task });
@@ -55,13 +57,14 @@ export async function modelPage(app) {
   const open = waiting(app, name);
   if (open) left.unshift(notice("warn", `${plural(open, "change")} in ${name} ${open === 1 ? "is" : "are"} not saved, so models do not use ${open === 1 ? "it" : "them"} yet. `, h("a", { href: app.address("data", { table: name }) }, "Go to the columns")));
   const about = `${view.task === "forecasting" ? "Forecasting" : "Predicting"} ${now?.target ?? target(name)} in ${name}`;
+  if (["classification", "regression"].includes(view.task)) page.actions = [h("a", { href: app.address("model", { view: "network" }) }, "Build a neural network")];
   return { ...page, about, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : empty(now ? "Train your first model" : "First, set test rows aside", h("p", null, now ? `No runs yet. Start with the simplest model; ${view.task === "forecasting" ? "repeating the last season" : "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`))) };
 }
 
 /** The settings of a new run stay as they were left while somebody looks at other runs or pages. `old`: a run to copy them from. */
 function settingsForm(app, now, old) {
   const calmer = old && app.query.calmer ? old.calmer : null, wanted = old ? `${old.id}${calmer ? ", calmer" : ""}` : null;
-  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, calmer, (run) => (part.of = run.id))) });
+  const info = app.view.tables[now.table], make = () => ({ of: wanted, chose: app.query.choose, network: app.query.network, node: h("div", { class: "form" }, now.settings.strategy === "horizon" ? forecastTrainForm(app, now, old) : trainForm(app, now, info, old, calmer, (run) => (part.of = run.id))) });
   const key = ["train", app.id, now.id, app.view.task, info];
   let part = kept(key, make);
   if (old && part.of !== wanted) {
@@ -72,6 +75,9 @@ function settingsForm(app, now, old) {
   // The user's own scores can be made, changed and removed beside the form.
   part.node.querySelector(".choose")?.again(part.chose === app.query.choose ? null : app.query.choose);
   part.chose = app.query.choose;
+  // The builder leads here with a network. The rest of the form stays as it was.
+  if (app.query.network && part.network !== app.query.network) part.node.querySelector("form").network?.(app.query.network);
+  part.network = app.query.network ?? null;
   return part.node;
 }
 
@@ -115,12 +121,12 @@ async function outcomes(app, name, info, box) {
 export const SETTINGS = {
   alpha: "Penalty for large weights", reg_lambda: "Penalty for large weights", C: "Freedom to fit the rows", max_iter: "Steps, at most", n_estimators: "Trees", max_depth: "Depth, -1 for any", num_leaves: "Leaves per tree", min_child_samples: "Rows per leaf, at least",
   colsample_bynode: "Share of columns per split", colsample_bytree: "Share of columns per tree", subsample: "Share of rows per tree", kernel: "Shape of the border", gamma: "Reach of one row", layers: "Layers", units: "Units per layer",
-  learning_rate: "Size of a step", max_epochs: "Rounds, at most", device: "Runs on", combine: "Weights",
+  learning_rate: "Size of a step", max_epochs: "Rounds, at most", device: "Runs on", combine: "Weights", ...TRAINING,
 };
 
 const WHY = {
   linear: "A straight line through the data.", ridge: "A straight line that copes with many columns. A good first model.", logistic: "Simple and fast. A good first model.",
-  random_forest: "Many small trees that vote.", svm: "For smaller tables with curved patterns.", neural_network: "For many rows and curved patterns.", lightgbm: "Often the strongest on tables.", glm: "For counts and amounts that are never below 0.", quantile: "Predicts a low or high level instead of the average.", stack: "Combines the models you pick.",
+  random_forest: "Many small trees that vote.", svm: "For smaller tables with curved patterns.", neural_network: "For many rows and curved patterns.", custom_network: "You put the layers together, or begin with a ready-made one.", lightgbm: "Often the strongest on tables.", glm: "For counts and amounts that are never below 0.", quantile: "Predicts a low or high level instead of the average.", stack: "Combines the models you pick.",
 };
 
 /** `calmer`: values to try instead of those of `old`, whose chances are too bold. */
@@ -148,7 +154,7 @@ function trainForm(app, now, info, old, calmer, done) {
     features.addEventListener("change", say);
     say();
   }
-  let read = () => ({}), setter = null;
+  let read = () => ({}), setter = null, ask = () => {}, wantedNetwork = app.query.network;
   const value = (text, standard) => {
     const v = Number(text);
     if (text.trim() !== "" && !Number.isNaN(v)) return v;
@@ -158,7 +164,7 @@ function trainForm(app, now, info, old, calmer, done) {
   /** The settings of one model. In a stack, the names get the model in front, such as "svm.C", and other goals than the average are left out: the shares would not add up. */
   const settings = (key, front = "") => {
     const { choices } = app.info.models[key], all = front ? app.info.models[key].params : paramsOf(app.info.models[key], task), old = spec?.model === (front ? "stack" : key) ? spec.params : {};
-    const boxes = Object.entries(all).filter(([p]) => p !== "models").map(([p, standard]) => {
+    const boxes = Object.entries(all).filter(([p]) => p !== "models" && p !== "network").map(([p, standard]) => {
       const now = calmer?.[p]?.join(", ") ?? old[front + p] ?? standard;
       return [p, choices[p] ? select(choices[p].map((c) => [c, CHOICE[c] ?? c]), now) : input(now), standard];
     });
@@ -182,6 +188,7 @@ function trainForm(app, now, info, old, calmer, done) {
   let recount = () => {};
   const tip = h("div", { class: "form" }, h("small", null, "Several values, such as 0.03, 0.1, try every combination."), tick("Save time: only the best third of the combinations goes on after the first fold (from 10,000 rows)", stopWeak));
   const show = (key) => {
+    ask = () => {};
     if (key === "auto") {
       setter = null;
       metric.say();
@@ -193,11 +200,19 @@ function trainForm(app, now, info, old, calmer, done) {
       return;
     }
     const own = settings(key);
+    if (key === "custom_network") {
+      setter = own.boxes;
+      metric.say();
+      const part = networkPart(app, { own, tip, stops, old, wanted: wantedNetwork, task, changed: () => recount(), solve: (change) => prep.apply(change), now: () => ({ features: features.chosen, prep: prep.read(), ...(task === "regression" ? { log_target: logTarget.checked } : {}) }) });
+      read = part.read;
+      ask = part.again;
+      return holder.replaceChildren(part.node);
+    }
     setter = key === "stack" ? null : own.boxes;
     metric.say();
     queueMicrotask(() => recount());
     if (key === "stack") {
-      const parts = models.filter(([k]) => !["baseline", "stack"].includes(k));
+      const parts = models.filter(([k]) => !["baseline", "stack", "custom_network"].includes(k));
       const usual = app.info.models.stack.params.models, chosen = (spec?.model === "stack" ? spec.params.models : usual).filter((k) => parts.some(([p]) => p === k));
       const mix = checks("Models to combine", parts.map(([k, m]) => [k, m.label]), chosen, "They work best when they are of different kinds.");
       const members = parts.map(([k, m]) => ({ key: k, own: settings(k, `${k}.`), label: m.label }));
@@ -261,7 +276,7 @@ function trainForm(app, now, info, old, calmer, done) {
     },
   });
   threshold.addEventListener("change", () => (chosenFor.hidden = threshold.value !== "best"));
-  const first = spec && app.info.models[spec.model] ? spec.model : task === "classification" ? "logistic" : "ridge";
+  const first = app.query.network ? "custom_network" : spec && app.info.models[spec.model] ? spec.model : task === "classification" ? "logistic" : "ridge";
   const model = choice("Model", withAuto(models.map((m) => modelPick(m, WHY))), first, show);
   show(first);
   metric.refresh();
@@ -291,6 +306,17 @@ function trainForm(app, now, info, old, calmer, done) {
   }, model.node, holder, metric.node, chosenFor, h("details", null, h("summary", null, count), h("div", { class: "folded" }, features)), differs,
   prep.node, tries.node,
   fold("More", field("Name of this run", name), several ? null : task === "classification" ? field("Say yes", threshold, "With two outcomes, the model gives a chance. This is where yes begins.") : tick("Predict the logarithm (for amounts with a long tail)", logTarget), field("Seed", seed)));
+  asForm.network = (name) => {
+    wantedNetwork = name;
+    model.value = "custom_network";
+  };
+  // Whether a network of one's own is ready depends on the inputs and the preparation.
+  let soon = null;
+  const later = () => {
+    clearTimeout(soon);
+    soon = setTimeout(() => ask(), 400);
+  };
+  for (const part of [features, prep.node, logTarget]) part.addEventListener("change", later);
   recount = countFits(asForm, now.settings.folds, () => ({ ...read().grid, ...(model.value === "baseline" ? {} : tries.grid(prep.read())) }), () => read().search?.trials);
   return [h("h2", null, "New run"), old && h("small", null, `Settings copied from run ${old.id}${calmer ? `, with values that make its chances less bold: ${Object.entries(calmer).map(([p, v]) => `${SETTINGS[p].toLowerCase()} ${v.join(", ")}`).join("; ")}` : ""}.`), asForm];
 }
@@ -425,7 +451,7 @@ function detail(app, run) {
   const learned = run.model !== "baseline", many = learned && manyRows(app, run, keep), one = learned && oneRow(app, run, keep), column = learned && oneColumn(app, run, keep);
   const figures = h("div", { class: "pair" }, parts.filter(Boolean).map(([title, what]) => h("div", { class: "form" }, h("h3", null, title), Array.isArray(what) ? what : chart({ title, ...what }))));
   const fair = names.length > 0 && h("div", { class: "form" }, h("div", { class: "row" }, h("h3", null, "Is it equally good for everyone? Scores by"), by), groups);
-  const found = searchFound(app, run, keep);
+  const found = searchFound(app, run, keep), net = run.network && networkSection(app, run);
   return h("section", { "data-run": run.id },
     h("header", null, h("h2", null, `Run ${run.id}, ${run.label}`), h("div", { class: "tools" },
       !mine && rows.rows.test > 0 && button("Score test rows…", () => scoreTest(app, run, rows), testRowsNext(app, run) ? "main" : "", { "data-does": "test" }), button("Register…", () => register(app, run), "", { "data-does": "register" }), button("Export…", () => exportRun(app, run)),
@@ -436,8 +462,8 @@ function detail(app, run) {
     mine && h("div", { class: "form" }, h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }], Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     allScores(run, "Always the average"),
-    jumps([["What the search found", found], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
-    found, figures, fair,
+    jumps([["What the search found", found], ["The network", net], ["What it relies on, how right it is", figures], ["For everyone?", fair], ["What drives the predictions", many], ["One row", one], ["One column", column]]),
+    found, net, figures, fair,
     run.model !== "baseline" && h("div", { class: "pair" }, many, measures(app, run)),
     run.model !== "baseline" && h("div", { class: "pair" }, one, column),
     run.members && run.members.map((m) => fold(`How the columns were prepared for: ${m.label}`, prepResult(m.preparation, run.spec.target, keepPrep(app, run.table, `${m.label}, in run ${run.id}`, "All rows the final model learned from", run.id)))),
@@ -500,7 +526,7 @@ function whatDiffers(run, other) {
   if (more.length) out.push(`with ${some(more)}`);
   if (run.model === other.model) {
     const keys = [...new Set([...Object.keys(a.params), ...Object.keys(b.params)])].filter((k) => !same(a.params[k], b.params[k]));
-    out.push(...keys.slice(0, 3).map((k) => `${(SETTINGS[k] ?? SETTING[k] ?? k).split(",")[0].toLowerCase()} ${CHOICE[a.params[k]] ?? String(a.params[k])}`), ...(keys.length > 3 ? [`${keys.length - 3} more settings`] : []));
+    out.push(...keys.slice(0, 3).map((k) => `${(SETTINGS[k] ?? SETTING[k] ?? k).split(",")[0].toLowerCase()} ${k in a.params ? CHOICE[a.params[k]] ?? a.params[k] : "as drawn"}`), ...(keys.length > 3 ? [`${keys.length - 3} more settings`] : []));
   }
   if (!same(a.prep, b.prep)) out.push("the preparation");
   if (a.log_target !== b.log_target) out.push(a.log_target ? "the logarithm" : "no logarithm");
@@ -522,7 +548,7 @@ const tellsApart = ({ roles, types }, c) => roles[c] === "id" || (!roles[c] && (
 export function searchFound(app, run, keep) {
   if (!run.tuning) return false;
   const models = run.task === "forecasting" ? app.info.forecasters : app.info.models;
-  const setting = (name) => (name.startsWith("prep.") ? `Preparation: ${name.slice(5).replaceAll("_", " ")}` : name.includes(".") ? `${setting(name.split(".")[1])} (${models[name.split(".")[0]].label.split(" (")[0]})` : (SETTINGS[name] ?? name).split(",")[0]);
+  const setting = (name) => (run.network && !name.startsWith("prep.") ? networkSetting(app, run.network.graph, name) : name.startsWith("prep.") ? `Preparation: ${name.slice(5).replaceAll("_", " ")}` : name.includes(".") ? `${setting(name.split(".")[1])} (${models[name.split(".")[0]].label.split(" (")[0]})` : (SETTINGS[name] ?? name).split(",")[0]);
   return h("div", { class: "form" }, h("h3", null, `What the search found in ${plural(run.trials.length, "trial")}`), searchResult(run, keep, { label: (m) => models[m]?.label.split(" (")[0] ?? m, setting }));
 }
 
@@ -562,11 +588,11 @@ function stackParts(run, keep) {
 }
 
 /** The error of a neural network, round by round. */
-function learningPart({ training, validation, best, error }, keep) {
-  const title = "How the network learned", y = error === "log_loss" ? "Log loss" : "Squared error (scaled target)";
+function learningPart({ training, validation, best, error, refitted }, keep) {
+  const title = "How the network learned", y = { log_loss: "Log loss", absolute_error: "Absolute error (scaled target)", quantile_error: "Error of the level (scaled target)" }[error] ?? "Squared error (scaled target)";
   const line = (name, tone, values) => ({ name, tone, points: values.map((v, i) => ({ x: i + 1, y: v, tip: `round ${i + 1}: ${num(v, 3)}` })) });
   const series = [line("Rows it learned from", "--c1", training), line("Rows left out", "--c2", validation)];
-  const text = `The network stops learning after round ${best}, where the error on left-out rows is lowest. After that it only learns its own rows by heart. A wide gap between the lines means too few rows, or too large a network.`;
+  const text = `The network stops learning after round ${best}, where the error on left-out rows is lowest. After that it only learns its own rows by heart. A wide gap between the lines means too few rows, or too large a network.${refitted ? " At the end it learned once more from all rows, for as many rounds." : ""}`;
   return [title, { keep: keep(title, text, "Part of the training rows was left out to watch the error"), svg: lines(title, series, { x: "Rounds through the training rows", y }, { x: best, text: `stopped at ${best}` }), legend: legendOf(series.map((one) => [one.name, one.tone])),
     data: { columns: [{ key: "round", label: "Round", num: true }, { key: "training", label: "Rows it learned from", num: true }, { key: "validation", label: "Rows left out", num: true }], rows: training.map((v, i) => ({ round: i + 1, training: v, validation: validation[i] })) }, note: text }];
 }

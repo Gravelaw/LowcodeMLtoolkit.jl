@@ -61,6 +61,12 @@ WAIT = 45  # seconds one call may take. Some apps give up on a call after a minu
 MOST_CODE = 6_000  # characters of a metrics.py that a question can show
 LARGEST = 24_000  # characters in one answer, about 8,000 tokens
 
+GRAPH = (
+    'Blocks and arrows: {"nodes": [{"id": "dense_1", "kind": "dense", "settings": {"units": 64}}, ...], "edges": '
+    '[["input_1", "dense_1"], ...]}. Starts with input, embedding or tokens, ends with one output. A block of the user\'s '
+    'own is {"kind": "custom", "block": its name}. See network_options'
+)
+
 INSTRUCTIONS = """\
 Ithax-ML works on tables on the user's computer: import, explore, test, train, explain, forecast, deploy.
 
@@ -1320,6 +1326,43 @@ def _models(app: Server) -> None:
     ) -> dict:
         """What preparation settings would do to each column. Nothing is trained."""
         return await app.job(ctx, project, "preview_prep", model=model, prep=prep, features=features)
+
+    @app.tool("List networks and their parts", reads=True)
+    def network_options(project: Project) -> dict:
+        """What a network of the user's own can be made of: saved networks, ready-made ones to start from, blocks and
+        their settings. Train one with train_model: model custom_network, params {"network": name}."""
+        found = app.act(project, "networks")
+        parts = {
+            k: {"about": p["about"], "takes": p["takes"], "settings": p["settings"]}
+            for k, p in found["parts"].items()
+            if p["group"] != "inside"
+        }
+        blocks = [{k: b[k] for k in ("name", "about", "built_in")} for b in found["blocks"]]
+        return {**found, "parts": parts, "blocks": blocks}
+
+    @app.tool("Check a network", reads=True)
+    def check_network(
+        project: Project,
+        network: Annotated[str | None, Field(description="A saved one, as name or name@version")] = None,
+        graph: Annotated[dict[str, Any] | None, Field(description=GRAPH)] = None,
+    ) -> dict:
+        """The size of every layer, problems with a change that solves them, and what the preparation should do.
+        Nothing is trained or saved. Give network or graph."""
+        if (network is None) == (graph is None):
+            raise PipelineError("Give either network or graph.", "usage")
+        said = app.act(project, "check_network", network=network, graph=graph)
+        return {k: said[k] for k in ("ready", "weights", "problems", "layers", "ranges", "pytorch")}
+
+    @app.tool("Save a network")
+    def save_network(
+        project: Project,
+        name: str,
+        graph: Annotated[dict[str, Any], Field(description=GRAPH)],
+        note: Annotated[str, Field(description="What is new in this version")] = "",
+    ) -> dict:
+        """Keep a network as the next version of this name. Earlier versions stay. Check it first."""
+        made = app.act(project, "save_network", name=name, graph=graph, note=note)
+        return {k: made[k] for k in ("name", "version", "versions")}
 
     @app.tool("Train a model")
     async def train_model(

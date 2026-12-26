@@ -16,9 +16,14 @@ from .project import Store, file_lock, now, read_json, write_json
 FILES = ("steps.py", "metrics.py")
 
 
-def _list_file() -> Path:
+def home_folder() -> Path:
+    """Where the app keeps what belongs to this user and not to one project."""
     home = os.environ.get("ITHAX_ML_HOME")
-    return (Path(home) if home else Path.home() / ".ithax-ml") / "allowed-code.json"
+    return Path(home) if home else Path.home() / ".ithax-ml"
+
+
+def _list_file() -> Path:
+    return home_folder() / "allowed-code.json"
 
 
 def allowed() -> dict[str, dict]:

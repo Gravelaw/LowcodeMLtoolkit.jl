@@ -1,0 +1,1250 @@
+"""Networks that somebody drew: checking them, training them with PyTorch, and answering without it.
+
+RULE: the same as for portable.py, which is the only file this one may use. Both are stored with every run of a
+drawn network and copied unchanged into its export.
+
+A drawing is plain data: blocks with settings, and arrows between them. A block of the user's own holds a drawing
+itself. Before anything is calculated, all of them are taken apart into `steps`: one simple operation after another,
+each naming the steps it reads from. The checks, the training and the answers all follow this one list, so the
+picture, the numbers beside it and the trained model can never disagree.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import itertools
+import math
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
+from typing import Any
+
+import numpy as np
+
+try:
+    from . import portable as core
+except ImportError:  # in an export both files stand on their own
+    import portable as core
+
+PipelineError = core.PipelineError
+FORMAT = 1
+MAX_BLOCKS = 200  # on one canvas
+MAX_STEPS = 1000  # after blocks of one's own are taken apart
+MAX_WEIGHTS = 20_000_000
+MAX_DEPTH = 5  # a block in a block in a block …
+REFIT_ROWS = 50_000  # with fewer rows, the left-out ones are worth learning from as well
+CARD_WORK = 50_000_000  # weights times rows in one step, from which a graphics card is worth its overhead
+MANY_LINES = 100
+WAVES = 8  # sine waves per number, for `numbers: waves`
+
+_COLUMNS = {"standard": "all", "columns": True}
+_SIZE = {"standard": 64, "low": 0, "high": 4096, "whole": True}
+ACTIVATIONS = ["relu", "gelu", "silu", "selu", "leaky_relu", "tanh", "sigmoid", "none"]
+# takes: the fewest and the most arrows into a block. None: any number.
+BLOCKS: dict[str, dict] = {
+    "input": {
+        "label": "Columns",
+        "group": "start",
+        "takes": (0, 0),
+        "about": "The columns of your table. A label becomes one 0 or 1 per value.",
+        "settings": {"columns": _COLUMNS},
+    },
+    "embedding": {
+        "label": "Labels as numbers",
+        "group": "start",
+        "takes": (0, 0),
+        "about": "Learns a few numbers for each label, so that labels that act alike get similar ones. Good for "
+        "columns with many labels. Known as an embedding.",
+        "settings": {
+            "columns": {"standard": "labels", "columns": True},
+            "size": {"standard": 0, "low": 0, "high": 512, "whole": True},  # 0: from the number of labels
+        },
+    },
+    "tokens": {
+        "label": "One line per column",
+        "group": "start",
+        "takes": (0, 0),
+        "about": "Turns every column into a line of learned numbers, so that Attention can compare columns.",
+        "settings": {
+            "columns": _COLUMNS,
+            "size": {"standard": 32, "low": 1, "high": 512, "whole": True},
+            "numbers": {"standard": "straight", "choices": ["straight", "waves"]},
+        },
+    },
+    "dense": {
+        "label": "Dense",
+        "group": "layer",
+        "takes": (1, 1),
+        "about": "Every unit looks at everything that comes in. The usual layer.",
+        "settings": {
+            "units": _SIZE,  # 0: as many as come in
+            "activation": {"standard": "relu", "choices": ACTIVATIONS},
+        },
+    },
+    "attention": {
+        "label": "Attention",
+        "group": "layer",
+        "takes": (1, 1),
+        "about": "Each line looks at all the others and takes what it needs from them. Needs lines, such as those "
+        "from One line per column.",
+        "settings": {"heads": {"standard": 4, "low": 1, "high": 32, "whole": True}},
+    },
+    "activation": {
+        "label": "Activation",
+        "group": "shape",
+        "takes": (1, 1),
+        "about": "Bends the numbers, so that the network can learn curves. Dense brings one of its own.",
+        "settings": {"kind": {"standard": "relu", "choices": ACTIVATIONS[:-1]}},
+    },
+    "normalize": {
+        "label": "Normalize",
+        "group": "shape",
+        "takes": (1, 1),
+        "about": "Keeps the numbers on one scale, which makes deep networks learn faster.",
+        "settings": {"over": {"standard": "batch", "choices": ["batch", "layer"]}},
+    },
+    "dropout": {
+        "label": "Dropout",
+        "group": "shape",
+        "takes": (1, 1),
+        "about": "Ignores some numbers at random while learning, so that the network does not learn rows by heart.",
+        "settings": {"rate": {"standard": 0.2, "low": 0.0, "high": 0.9}},
+    },
+    "join": {
+        "label": "Join",
+        "group": "path",
+        "takes": (2, None),
+        "about": "Brings several paths together: side by side, added up or multiplied.",
+        "settings": {"how": {"standard": "beside", "choices": ["beside", "add", "multiply"]}},
+    },
+    "pool": {
+        "label": "Lines to one",
+        "group": "path",
+        "takes": (1, 1),
+        "about": "Turns lines back into one row of numbers: their average, the largest, or all of them.",
+        "settings": {"how": {"standard": "average", "choices": ["average", "largest", "all"]}},
+    },
+    "output": {
+        "label": "Answer",
+        "group": "end",
+        "takes": (1, 1),
+        "about": "The prediction. Its size follows from the target.",
+        "settings": {},
+    },
+    "custom": {
+        "label": "Your block",
+        "group": "own",
+        "takes": (1, 1),
+        "about": "Several blocks that were saved as one.",
+        "settings": {"repeat": {"standard": 1, "low": 1, "high": 20, "whole": True}},
+    },
+    "entry": {
+        "label": "What comes in",
+        "group": "inside",
+        "takes": (0, 0),
+        "about": "What the block is given.",
+        "settings": {},
+    },
+    "exit": {
+        "label": "What goes out",
+        "group": "inside",
+        "takes": (1, 1),
+        "about": "What the block gives on.",
+        "settings": {},
+    },
+}
+
+
+# ---------------------------------------------------------------- the drawing
+
+
+class _Bad(Exception):
+    """Something in a drawing that has to change. `fix` is a change that would do."""
+
+    def __init__(self, node: str | None, text: str, fix: dict | None = None):
+        super().__init__(text)
+        self.problem = {"node": node, "level": "error", "text": text, **({"fix": fix} if fix else {})}
+
+
+def name_of(node: dict, blocks: dict | None = None) -> str:
+    """What a person calls a block."""
+    if node.get("label"):
+        return node["label"]
+    if node["kind"] == "custom" and blocks and node.get("block") in blocks:
+        return blocks[node["block"]]["name"]
+    number = node["id"].rpartition("_")[2]
+    return BLOCKS[node["kind"]]["label"] + (f" {number}" if number.isdigit() else "")
+
+
+def settings_of(node: dict) -> dict:
+    """The settings of a block with the usual values filled in. Refuses unknown ones and values that make no sense."""
+    known, given = BLOCKS[node["kind"]]["settings"], node.get("settings") or {}
+    if not isinstance(given, dict) or (unknown := set(given) - set(known)):
+        names = ", ".join(sorted(map(str, unknown))) if isinstance(given, dict) else "like this"
+        raise _Bad(
+            node["id"], f"{name_of(node)} has no setting {names}. Settings: {', '.join(known) or 'none'}."
+        )
+    out = {}
+    for key, rule in known.items():
+        value = given.get(key, rule["standard"])
+        if "choices" in rule:
+            right, words = value in rule["choices"], f"one of: {', '.join(rule['choices'])}"
+        elif rule.get("columns"):
+            several = isinstance(value, list) and value and all(isinstance(c, str) for c in value)
+            right, words = (
+                value in ("all", "numbers", "labels") or several,
+                "all, numbers, labels or column names",
+            )
+        else:
+            number = isinstance(value, int | float) and not isinstance(value, bool)
+            whole = rule.get("whole")
+            right = number and rule["low"] <= value <= rule["high"] and (not whole or value == int(value))
+            words = f"a {'whole ' if whole else ''}number from {rule['low']:g} to {rule['high']:g}"
+            value = int(value) if right and whole else value
+        if not right:
+            raise _Bad(node["id"], f"{name_of(node)}: {key} must be {words}.")
+        out[key] = value
+    return out
+
+
+def _structure(graph: Any, inside: bool) -> tuple[dict[str, dict], dict[str, list[str]]]:
+    """The blocks by id, and what each of them reads from, in the order of the arrows."""
+    if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list) or not graph["nodes"]:
+        raise _Bad(None, "The network has no blocks yet.")
+    if len(graph["nodes"]) > MAX_BLOCKS:
+        raise _Bad(
+            None, f"A network has at most {MAX_BLOCKS} blocks. Save parts of it as blocks of your own."
+        )
+    nodes: dict[str, dict] = {}
+    allowed = set(BLOCKS) - ({"input", "embedding", "tokens", "output"} if inside else {"entry", "exit"})
+    for node in graph["nodes"]:
+        key, kind = (node.get("id"), node.get("kind")) if isinstance(node, dict) else (None, None)
+        plain = isinstance(key, str) and key.replace("_", "").isalnum() and key.isascii() and len(key) <= 40
+        if not plain or kind not in BLOCKS:
+            raise _Bad(None, f"A block is damaged: id {key!r}, kind {kind!r}.")
+        if key in nodes:
+            raise _Bad(key, f"Two blocks have the id {key}.")
+        if kind not in allowed:
+            where = "inside a block of your own" if inside else "in a network"
+            raise _Bad(key, f"{name_of(node)} cannot be used {where}.")
+        nodes[key] = node
+    sources: dict[str, list[str]] = {key: [] for key in nodes}
+    for edge in graph.get("edges") or []:
+        if not isinstance(edge, list | tuple) or len(edge) != 2 or any(e not in nodes for e in edge):
+            raise _Bad(None, f"An arrow is damaged: {edge!r}.")
+        if edge[0] not in sources[edge[1]]:
+            sources[edge[1]].append(edge[0])
+    end, start = ("exit", "entry") if inside else ("output", None)
+    for kind in filter(None, (end, start)):
+        found = [n for n in nodes.values() if n["kind"] == kind]
+        if len(found) != 1:
+            words = BLOCKS[kind]["label"]
+            fix = {"do": "add", "kind": kind, "words": "Add it"} if not found else None
+            raise _Bad(
+                found[1]["id"] if found else None,
+                f"There are {len(found)} blocks '{words}', but only one is possible."
+                if found
+                else f"The block '{words}' is missing.",
+                fix,
+            )
+    return nodes, sources
+
+
+def _in_order(nodes: dict[str, dict], sources: dict[str, list[str]]) -> list[str]:
+    """The blocks that lead to the end, each after those it reads from."""
+    end = next(k for k, n in nodes.items() if n["kind"] in ("output", "exit"))
+    order: list[str] = []
+    state: dict[str, int] = {}
+    todo = [(end, iter(sources[end]))]
+    state[end] = 1
+    while todo:
+        key, rest = todo[-1]
+        for source in rest:
+            if state.get(source) == 1:
+                raise _Bad(key, f"The arrows go round in a circle through {name_of(nodes[key])}. Remove one.")
+            if source not in state:
+                state[source] = 1
+                todo.append((source, iter(sources[source])))
+                break
+        else:
+            state[key] = 2
+            order.append(key)
+            todo.pop()
+    return order
+
+
+def _count_arrows(node: dict, got: int, blocks: dict) -> None:
+    least, most = BLOCKS[node["kind"]]["takes"]
+    name = name_of(node, blocks)
+    if got < least:
+        text = (
+            f"{name} has nothing coming in."
+            if got == 0
+            else f"{name} needs at least {least} arrows coming in."
+        )
+        raise _Bad(node["id"], f"{text} Draw an arrow to it.")
+    if most is not None and got > most:
+        if most == 0:
+            raise _Bad(node["id"], f"{name} is a beginning, so no arrow can lead to it.")
+        fix = {"do": "join", "node": node["id"], "words": "Add a Join"}
+        raise _Bad(
+            node["id"], f"{name} takes one arrow, but {got} lead to it. Bring them together with a Join.", fix
+        )
+
+
+def take_apart(graph: dict) -> list[dict]:
+    """The steps of a drawing: {id, kind, settings, from, node}. `node` is the block on the canvas it belongs to.
+    Blocks that do not lead to the answer are left out."""
+    if isinstance(graph, dict) and graph.get("format", FORMAT) != FORMAT:
+        raise _Bad(None, "This network was made by a newer version of Ithax-ML.")
+    blocks = graph.get("blocks") or {} if isinstance(graph, dict) else {}
+    steps: list[dict] = []
+
+    def walk(part: dict, front: str, entry: str | None, top: str | None, changed: dict, depth: int) -> str:
+        """Add the steps of one drawing and return the id of the last one."""
+        nodes, sources = _structure(part, inside=top is not None)
+        for key in changed:
+            if key.partition(".")[0] not in nodes:
+                raise _Bad(
+                    top, f"There is no block {key.partition('.')[0]} inside {name_of(whole[top], blocks)}."
+                )
+        made: dict[str, str] = {}
+        for key in _in_order(nodes, sources):
+            node = nodes[key]
+            own = {k.partition(".")[2]: v for k, v in changed.items() if k.partition(".")[0] == key}
+            _count_arrows(node, len(sources[key]), blocks)
+            reads = [made[s] for s in sources[key]]
+            if node["kind"] == "entry":
+                made[key] = entry
+                continue
+            if node["kind"] == "exit":
+                made[key] = reads[0]
+                continue
+            if node["kind"] == "custom":
+                inner = blocks.get(node.get("block"))
+                if not isinstance(inner, dict):
+                    raise _Bad(top or key, f"What is inside {name_of(node, blocks)} is missing.")
+                if depth >= MAX_DEPTH:
+                    raise _Bad(top or key, f"Blocks can be nested at most {MAX_DEPTH} deep.")
+                direct = {k: v for k, v in own.items() if "." not in k}
+                deeper = {**(node.get("set") or {}), **{k: v for k, v in own.items() if "." in k}}
+                times = settings_of({**node, "settings": {**(node.get("settings") or {}), **direct}})[
+                    "repeat"
+                ]
+                last = reads[0]
+                for i in range(times):
+                    name = f"{front}{key}" + (f"#{i + 1}" if times > 1 else "")
+                    last = walk(inner, f"{name}.", last, top or key, deeper, depth + 1)
+                made[key] = last
+                continue
+            settings = settings_of({**node, "settings": {**(node.get("settings") or {}), **own}})
+            step = {
+                "id": front + key,
+                "kind": node["kind"],
+                "settings": settings,
+                "from": reads,
+                "node": top or key,
+            }
+            steps.append(step)
+            if len(steps) > MAX_STEPS:
+                raise _Bad(top or key, f"The network has more than {MAX_STEPS} steps.")
+            made[key] = step["id"]
+        return made[key]
+
+    whole = (
+        {n["id"]: n for n in graph["nodes"] if isinstance(n, dict) and "id" in n}
+        if isinstance(graph, dict) and isinstance(graph.get("nodes"), list)
+        else {}
+    )
+    walk(graph, "", None, None, {}, 0)
+    return steps
+
+
+def with_settings(graph: dict, changes: dict[str, Any]) -> dict:
+    """The same drawing with other values for some settings, named `block.setting`, such as `dense_1.units`. In a
+    block of one's own the inner block comes in between: `residual_1.dense_1.units`."""
+    nodes = {
+        n["id"]: {**n, "settings": dict(n.get("settings") or {}), "set": dict(n.get("set") or {})}
+        for n in graph["nodes"]
+    }
+    known = set(tunable(graph))
+    for name, value in changes.items():
+        if name not in known:
+            some = ", ".join(sorted(known)[:12])
+            raise PipelineError(f"This network has no setting '{name}'. Settings: {some}.")
+        key, _, rest = name.partition(".")
+        nodes[key]["set" if "." in rest else "settings"][rest] = value
+    changed = {**graph, "nodes": [{k: v for k, v in n.items() if k != "set" or v} for n in nodes.values()]}
+    with plainly():
+        take_apart(changed)
+    return changed
+
+
+def tunable(graph: dict) -> dict[str, dict]:
+    """Every setting that can be changed from outside the drawing: its rule, its present value and what to call it."""
+    blocks, out = graph.get("blocks") or {}, {}
+
+    def look(nodes: list[dict], front: str, words: str, changed: dict, depth: int) -> None:
+        for node in nodes:
+            name = f"{words}{name_of(node, blocks)}"
+            for key, rule in BLOCKS[node["kind"]]["settings"].items():
+                if rule.get("columns"):
+                    continue
+                at = f"{node['id']}.{key}"
+                value = changed.get(at, (node.get("settings") or {}).get(key, rule["standard"]))
+                out[front + at] = {
+                    **rule,
+                    "value": value,
+                    "block": name,
+                    "setting": key,
+                    "node": (front + at).partition(".")[0],
+                }
+            if node["kind"] == "custom" and node.get("block") in blocks and depth < MAX_DEPTH:
+                own = {
+                    k[len(node["id"]) + 1 :]: v for k, v in changed.items() if k.startswith(f"{node['id']}.")
+                }
+                inner = {**(node.get("set") or {}), **{k: v for k, v in own.items() if "." in k}}
+                look(blocks[node["block"]]["nodes"], f"{front}{node['id']}.", f"{name}, ", inner, depth + 1)
+
+    look(graph["nodes"], "", "", {}, 0)
+    return out
+
+
+@contextlib.contextmanager
+def plainly() -> Iterator[None]:
+    """Problems of a drawing as errors that the user can read."""
+    try:
+        yield
+    except _Bad as bad:
+        raise PipelineError(str(bad), "network", [bad.problem]) from None
+
+
+# ---------------------------------------------------------------- sizes
+
+
+def matrix_inputs(state: list[dict]) -> list[dict]:
+    """The columns of the matrix, as the first blocks see them. A label column is one place with a code in it."""
+    out, place = [], 0
+    for entry in state:
+        names = core.prep_names([entry])
+        if entry["kind"] == "codes":
+            codes = [
+                *range(2, len(entry["levels"]) + 2),
+                *([0] if entry["other"] else []),
+                *([1] if entry["missing"] else []),
+            ]
+            out.append(
+                {
+                    "name": entry["name"],
+                    "of": [entry["name"]],
+                    "label": True,
+                    "at": place,
+                    "codes": codes,
+                    "levels": len(entry["levels"]) + 2,
+                }
+            )
+            place += 1
+            continue
+        for name in names:
+            out.append({"name": name, "of": entry.get("of") or [entry["name"]], "label": False, "at": place})
+            place += 1
+    return out
+
+
+def _chosen(step: dict, inputs: list[dict]) -> list[dict]:
+    """The places in the matrix that a first block reads."""
+    wanted, kind = step["settings"]["columns"], step["kind"]
+    if isinstance(wanted, list):
+        found = [i for i in inputs if set(i["of"]) & set(wanted)]
+        known = {c for i in inputs for c in i["of"]}
+        if lacking := [c for c in wanted if c not in known]:
+            raise _Bad(
+                step["node"],
+                f"This block reads {', '.join(lacking)}, which is not among the inputs of the model.",
+            )
+    else:
+        found = [i for i in inputs if wanted == "all" or i["label"] == (wanted == "labels")]
+    if kind == "embedding":
+        found = [i for i in found if i["label"]]
+    if not found:
+        what = {"labels": "columns with labels", "numbers": "columns with numbers"}.get(
+            "labels" if kind == "embedding" else str(wanted), "columns"
+        )
+        fix = {"do": "remove", "node": step["node"], "words": "Remove the block"}
+        raise _Bad(
+            step["node"], f"There are no {what} among the inputs, so this block has nothing to read.", fix
+        )
+    return found
+
+
+def usual_size(levels: int) -> int:
+    """How many learned numbers a column with this many labels gets when nobody says."""
+    return max(1, min(50, round(1.6 * levels**0.56)))
+
+
+def shape_words(shape: tuple[int, ...]) -> str:
+    return f"{shape[0]:,}" if len(shape) == 1 else f"{shape[0]:,} lines of {shape[1]:,}"
+
+
+def measure(
+    steps: list[dict], inputs: list[dict], outputs: int, known: dict[str, tuple[int, ...]] | None = None
+) -> list[dict]:
+    """Every step with the size of what comes in and goes out, and the sizes of its weights. `known` holds the
+    sizes of sources that are not among these steps."""
+    shapes: dict[str, tuple[int, ...]] = dict(known or {})
+    out, total = [], 0
+    for step in steps:
+        kind, s, node = step["kind"], step["settings"], step["node"]
+        got = [shapes[f] for f in step["from"]]
+        reads: dict = {}
+        weights: dict[str, tuple[int, ...]] = {}
+        first = got[0] if got else ()
+        if kind in ("input", "embedding", "tokens"):
+            found = _chosen(step, inputs)
+            numbers = [i["at"] for i in found if not i["label"]]
+            labels = [{k: i[k] for k in ("name", "at", "codes", "levels")} for i in found if i["label"]]
+            reads = {"numbers": numbers, "labels": labels}
+            if kind == "input":
+                shape = (len(numbers) + sum(len(i["codes"]) for i in labels),)
+                if shape[0] == 0:
+                    raise _Bad(node, "This block has nothing to read.")
+            elif kind == "embedding":
+                sizes = [s["size"] or usual_size(len(i["codes"])) for i in labels]
+                weights = {
+                    f"table{i}": (one["levels"], size)
+                    for i, (one, size) in enumerate(zip(labels, sizes, strict=True))
+                }
+                shape = (sum(sizes),)
+            else:
+                m, d = len(numbers), s["size"]
+                if m:
+                    weights = {"shift": (m, d)}
+                    weights |= (
+                        {"weights": (m, d)}
+                        if s["numbers"] == "straight"
+                        else {"waves": (m, WAVES), "weights": (m, 2 * WAVES, d)}
+                    )
+                weights |= {f"table{i}": (one["levels"], d) for i, one in enumerate(labels)}
+                shape = (m + len(labels), d)
+        elif kind in ("dense", "output"):
+            units = outputs if kind == "output" else s["units"] or first[-1]
+            if kind == "output" and len(first) == 2:
+                fix = {"do": "before", "node": node, "kind": "pool", "words": "Add Lines to one"}
+                raise _Bad(
+                    node, f"The answer needs one row of numbers, but {shape_words(first)} come in.", fix
+                )
+            weights = {"weights": (first[-1], units), "shift": (units,)}
+            shape = (*first[:-1], units)
+        elif kind == "attention":
+            if len(first) != 2:
+                raise _Bad(
+                    node,
+                    f"Attention compares lines, but one row of {shape_words(first)} numbers comes in. Start with One line per column.",
+                )
+            d, heads = first[1], s["heads"]
+            if d % heads:
+                near = max(h for h in range(1, heads + 1) if d % h == 0)
+                fix = {
+                    "do": "set",
+                    "node": node,
+                    "step": step["id"],
+                    "setting": "heads",
+                    "value": near,
+                    "words": f"Use {near}",
+                }
+                raise _Bad(node, f"The size of a line, {d}, must be a multiple of the heads, {heads}.", fix)
+            weights = {"ask": (d, 3 * d), "ask_shift": (3 * d,), "weights": (d, d), "shift": (d,)}
+            shape = first
+        elif kind == "normalize":
+            weights = {"scale": (first[-1],), "shift": (first[-1],)}
+            weights |= {"mean": (first[-1],), "spread": (first[-1],)} if s["over"] == "batch" else {}
+            shape = first
+        elif kind == "join":
+            if len({len(g) for g in got}) > 1 or (len(first) == 2 and len({g[0] for g in got}) > 1):
+                raise _Bad(
+                    node, f"These paths do not fit together: {' and '.join(shape_words(g) for g in got)}."
+                )
+            if s["how"] == "beside":
+                shape = (*first[:-1], sum(g[-1] for g in got))
+            else:
+                if len(set(got)) > 1:
+                    fix = {
+                        "do": "set",
+                        "node": node,
+                        "step": step["id"],
+                        "setting": "how",
+                        "value": "beside",
+                        "words": "Put them side by side",
+                    }
+                    word = "added up" if s["how"] == "add" else "multiplied"
+                    raise _Bad(
+                        node,
+                        f"Only paths of the same size can be {word}. These have {' and '.join(shape_words(g) for g in got)}.",
+                        fix,
+                    )
+                shape = first
+        elif kind == "pool":
+            if len(first) != 2:
+                fix = {"do": "remove", "node": node, "words": "Remove the block"}
+                raise _Bad(
+                    node, "One row of numbers comes in already, so there are no lines to bring together.", fix
+                )
+            shape = (first[0] * first[1],) if s["how"] == "all" else (first[1],)
+        else:  # activation, dropout
+            shape = first
+        shapes[step["id"]] = shape
+        count = sum(math.prod(w) for name, w in weights.items() if name not in ("mean", "spread"))
+        total += count
+        if total > MAX_WEIGHTS:
+            raise _Bad(node, f"The network has more than {MAX_WEIGHTS:,} weights. Make its layers smaller.")
+        out.append(
+            {
+                **step,
+                "in": [list(g) for g in got],
+                "out": list(shape),
+                "weights": weights,
+                "count": count,
+                **({"reads": reads} if reads else {}),
+            }
+        )
+    return out
+
+
+def inspect(graph: dict, inputs: list[dict], outputs: int = 1, rows: int | None = None) -> dict:
+    """What there is to say about a drawing before it is trained: {steps, problems, weights}. An error among the
+    problems means that it cannot be trained as it is."""
+    try:
+        steps = take_apart(graph)
+        measured = measure(steps, inputs, outputs)
+    except _Bad as bad:
+        return {"ready": False, "steps": [], "weights": 0, "problems": [bad.problem]}
+    total = sum(s["count"] for s in measured)
+    return {
+        "ready": True,
+        "steps": measured,
+        "weights": total,
+        "problems": _advice(graph, measured, total, rows),
+    }
+
+
+def inspect_block(block: dict, blocks: dict, entry: tuple[int, ...] = (64,)) -> dict:
+    """The same for the drawing of one block, when it is given something of the size `entry`."""
+    try:
+        tail = {"id": "answer", "kind": "output"}
+        around = {
+            "nodes": [
+                {"id": "start", "kind": "input"},
+                {"id": "own", "kind": "custom", "block": "this"},
+                tail,
+            ],
+            "edges": [["start", "own"], ["own", "answer"]],
+            "blocks": {**blocks, "this": block},
+        }
+        steps = [
+            {
+                **s,
+                "id": s["id"].removeprefix("own."),
+                "from": ["entry" if f == "start" else f.removeprefix("own.") for f in s["from"]],
+            }
+            for s in take_apart(around)
+            if s["id"] not in ("start", "answer")
+        ]
+        steps = [{**s, "node": s["id"].partition(".")[0].partition("#")[0]} for s in steps]
+        measured = measure(steps, [], 1, {"entry": entry})
+    except _Bad as bad:
+        return {"ready": False, "steps": [], "weights": 0, "problems": [bad.problem]}
+    return {"ready": True, "steps": measured, "weights": sum(s["count"] for s in measured), "problems": []}
+
+
+def _advice(graph: dict, steps: list[dict], total: int, rows: int | None) -> list[dict]:
+    """What would be unwise, though it works."""
+    found = []
+
+    def say(node: str | None, text: str, fix: dict | None = None) -> None:
+        found.append({"node": node, "level": "warn", "text": text, **({"fix": fix} if fix else {})})
+
+    by_id, used = {s["id"]: s for s in steps}, {s["node"] for s in steps}
+    for node in graph["nodes"]:
+        if node["id"] not in used and node["kind"] != "custom":
+            name = name_of(node, graph.get("blocks"))
+            say(
+                node["id"],
+                f"{name} does not lead to the answer, so it is left out.",
+                {"do": "remove", "node": node["id"], "words": "Remove it"},
+            )
+    for step in steps:
+        before = [by_id[f] for f in step["from"] if f in by_id]
+        if step["kind"] == "output" and before and before[0]["kind"] == "dropout":
+            say(
+                before[0]["node"],
+                "Dropout right before the answer makes it jump around while learning. Put it before the last layer.",
+            )
+        straight = [b for b in before if b["kind"] == "dense" and b["settings"]["activation"] == "none"]
+        if step["kind"] == "dense" and straight and step["settings"]["activation"] == "none":
+            say(
+                step["node"],
+                "Two straight layers in a row can do no more than one. Give the first an activation.",
+            )
+        if step["kind"] == "attention" and before and before[0]["out"][0] > MANY_LINES:
+            wide = before[0]["out"][0]
+            if not any("compares" in p["text"] for p in found):
+                say(
+                    step["node"],
+                    f"Attention compares {wide} lines with each other, which takes long. Choose fewer columns, or let "
+                    "One line per column read only the most important ones.",
+                )
+    calms = any(s["kind"] == "dropout" and s["settings"]["rate"] > 0 for s in steps)
+    if rows and total > 10 * rows:
+        more = "" if calms else ", or add Dropout"
+        say(
+            None,
+            f"{total:,} weights learn from {rows:,} rows. A network this large can learn the rows by heart. Make the layers smaller{more}.",
+        )
+    return found
+
+
+# ---------------------------------------------------------------- learning
+
+
+def installed() -> str | None:
+    """None when PyTorch is there, otherwise what to do."""
+    import importlib.util
+
+    if importlib.util.find_spec("torch"):
+        return None
+    return f"Training a network of your own needs PyTorch, which is not installed. {_how_to_install()}"
+
+
+def _how_to_install() -> str:
+    if not __package__:  # an export
+        return "Install it with: pip install torch"
+    return (
+        "Install the app once more with it, in the folder where you did that before: "
+        'uv tool install --torch-backend auto "./LowcodeMLtoolkit.jl[networks]"'
+    )
+
+
+def probe_card() -> str | None:
+    """None when PyTorch can calculate on an NVIDIA card, otherwise the reason it can't."""
+    if why := installed():
+        return why
+    import torch
+
+    if not torch.backends.cuda.is_built():
+        return f"This PyTorch was installed without support for graphics cards. {_how_to_install()}"
+    try:
+        if not torch.cuda.is_available():
+            return "No usable NVIDIA GPU was found."
+        (torch.ones(8, 8, device="cuda") @ torch.ones(8, 8, device="cuda")).sum().item()
+    except (RuntimeError, AssertionError) as error:
+        return f"A test on the GPU failed: {str(error).splitlines()[0][:200]}"
+    return None
+
+
+def _device(wanted: str, work: float) -> tuple[str, str | None]:
+    if wanted == "cpu":
+        return "cpu", None
+    if wanted == "auto" and work < CARD_WORK:
+        return "cpu", "For a network and table of this size, the CPU is about as fast."
+    reason = probe_card()
+    if reason and wanted == "cuda":
+        raise PipelineError(f"GPU training was required but is not possible. {reason}", "gpu_unavailable")
+    return ("cpu", reason) if reason else ("cuda", None)
+
+
+# Who wants to know how the learning goes: called with "learning" or "again", the round, the most rounds and the error.
+WATCHER: ContextVar[Callable[[str, int, int, float], None] | None] = ContextVar("watcher", default=None)
+
+
+@contextlib.contextmanager
+def watched_by(watcher: Callable[[str, int, int, float], None] | None) -> Iterator[None]:
+    token = WATCHER.set(watcher)
+    try:
+        yield
+    finally:
+        WATCHER.reset(token)
+
+
+def graph_of(spec: dict) -> dict:
+    """The drawing a run was trained with, with the settings of this trial."""
+    params, drawn = spec["params"], spec["networks"]
+    return with_settings(drawn[params["network"]], {k: v for k, v in params.items() if "." in k})
+
+
+def fit(
+    spec: dict,
+    x: np.ndarray,
+    y: np.ndarray,
+    state: list[dict],
+    classes: int = 1,
+    inner: Any = None,
+    weight: np.ndarray | None = None,
+) -> dict:
+    """Train a drawn network and return it as plain data.
+
+    It first learns with some training rows left out, which follow the split, and watches the error on those. The
+    round with the lowest error counts. With few rows the network then learns again from all of them, for as many
+    rounds; with many it stays as it was in the best round."""
+    if why := installed():
+        raise PipelineError(why, "missing_package")
+    import torch
+
+    params, classify, on_round = spec["params"], spec["task"] == "classification", WATCHER.get()
+    with plainly():
+        steps = measure(take_apart(graph_of(spec)), matrix_inputs(state), max(1, classes) if classify else 1)
+    total = sum(s["count"] for s in steps)
+    batch = int(params["batch_size"]) or max(32, min(1024, len(y) // 50))
+    device, reason = _device(str(params["device"]), total * min(batch, len(y)))
+    before = torch.get_num_threads()
+    torch.set_num_threads(1)  # folds run side by side, and their number would change the last digits
+    try:
+        try:
+            weights, curve = _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round)
+        except torch.cuda.OutOfMemoryError as error:
+            if params["device"] == "cuda":
+                raise PipelineError(
+                    "The graphics card has too little memory. Use a smaller batch_size.", "gpu_memory"
+                ) from error
+            device, reason = "cpu", "The graphics card has too little memory."
+            weights, curve = _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round)
+    finally:
+        torch.set_num_threads(before)
+    notes = (
+        [f"Trained on the CPU instead of the GPU. {reason}"] if reason and params["device"] == "cuda" else []
+    )
+    if curve["best"] == int(params["max_epochs"]):
+        notes.append("The error was still falling at the last round. Raise max_epochs.")
+    kept = [
+        {k: s[k] for k in ("id", "kind", "settings", "from", "node", "out", "reads") if k in s} for s in steps
+    ]
+    for step, own in zip(kept, weights, strict=True):
+        step["weights"] = {name: _pack(value) for name, value in own.items()}
+    return {
+        "kind": "graph",
+        "link": "softmax" if classes > 1 else "logit" if classify else "identity",
+        "width": x.shape[1],
+        "steps": kept,
+        "count": total,
+        "learning": curve,
+        "device": {"requested": params["device"], "actual": device, "reason": reason},
+        "notes": notes,
+    }
+
+
+def _start_weights(torch: Any, steps: list[dict], seed: int) -> list[dict]:
+    """First values. How large they are follows from the activation behind them, so that signals keep their size."""
+    dice = torch.Generator().manual_seed(seed % 2**63)
+    gains = {"relu": 2.0, "gelu": 2.0, "silu": 2.0, "leaky_relu": 2.0}
+    out = []
+    for step in steps:
+        own = {}
+        for name, shape in step["weights"].items():
+            if name in ("scale", "spread"):
+                value = torch.ones(shape)
+            elif name in ("shift", "ask_shift", "mean") and step["kind"] != "tokens":
+                value = torch.zeros(shape)
+            else:
+                gain = gains.get(step["settings"].get("activation"), 1.0)
+                small = 0.1 if step["kind"] == "output" else 1.0
+                wide = shape[0] if step["kind"] in ("dense", "output", "attention") else shape[-1]
+                spread = small * math.sqrt(gain / wide)
+                if name == "waves":
+                    spread = 0.5  # cycles per spread of the column
+                value = torch.randn(shape, generator=dice) * spread
+                if name.startswith("table"):  # a label that was never there stays at zero
+                    label = step["reads"]["labels"][int(name[5:])]
+                    never = [c for c in range(label["levels"]) if c not in label["codes"]]
+                    value[never] = 0
+            own[name] = value
+        out.append(own)
+    return out
+
+
+def _bend(torch: Any, x: Any, kind: str) -> Any:
+    f = torch.nn.functional
+    ways = {
+        "relu": f.relu,
+        "gelu": lambda v: f.gelu(v, approximate="tanh"),
+        "silu": f.silu,
+        "selu": f.selu,
+        "leaky_relu": f.leaky_relu,
+        "tanh": torch.tanh,
+        "sigmoid": torch.sigmoid,
+        "none": lambda v: v,
+    }
+    return ways[kind](x)
+
+
+def _forward(
+    torch: Any, steps: list[dict], weights: list[dict], x: Any, learning: bool, dice: Any = None
+) -> Any:
+    """What the network says about these rows, before the link."""
+    f, made = torch.nn.functional, {}
+    for step, w in zip(steps, weights, strict=True):
+        kind, s, got = step["kind"], step["settings"], [made[i] for i in step["from"]]
+        v = got[0] if got else None
+        if kind in ("input", "embedding", "tokens"):
+            numbers, labels = x[:, step["reads"]["numbers"]], step["reads"]["labels"]
+            codes = [x[:, one["at"]].long() for one in labels]
+            if kind == "input":
+                hot = [
+                    (x[:, one["at"], None] == torch.tensor(one["codes"], device=x.device)).to(x.dtype)
+                    for one in labels
+                ]
+                v = torch.cat([numbers, *hot], dim=1)
+            elif kind == "embedding":
+                v = torch.cat([w[f"table{i}"][code] for i, code in enumerate(codes)], dim=1)
+            else:
+                lines = []
+                if numbers.shape[1]:
+                    if "waves" in w:
+                        turns = 2 * math.pi * numbers[:, :, None] * w["waves"]
+                        wave = torch.cat([torch.sin(turns), torch.cos(turns)], dim=2)
+                        lines.append((wave[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
+                    else:
+                        lines.append(numbers[:, :, None] * w["weights"] + w["shift"])
+                lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]
+                v = torch.cat(lines, dim=1)
+        elif kind in ("dense", "output"):
+            v = _bend(torch, v @ w["weights"] + w["shift"], s.get("activation", "none"))
+        elif kind == "activation":
+            v = _bend(torch, v, s["kind"])
+        elif kind == "dropout":
+            if learning and s["rate"]:
+                keep = torch.rand(v.shape, generator=dice, device=v.device) >= s["rate"]
+                v = v * keep / (1 - s["rate"])
+        elif kind == "normalize":
+            if s["over"] == "layer":
+                mean, spread = v.mean(-1, keepdim=True), v.var(-1, keepdim=True, unbiased=False)
+            elif learning:
+                over = tuple(range(v.dim() - 1))
+                mean, spread = v.mean(over), v.var(over, unbiased=False)
+                with torch.no_grad():
+                    w["mean"].lerp_(mean, 0.1)
+                    w["spread"].lerp_(spread, 0.1)
+            else:
+                mean, spread = w["mean"], w["spread"]
+            v = (v - mean) / torch.sqrt(spread + 1e-5) * w["scale"] + w["shift"]
+        elif kind == "attention":
+            n, t, d = v.shape
+            asked = (
+                (v @ w["ask"] + w["ask_shift"])
+                .reshape(n, t, 3, s["heads"], d // s["heads"])
+                .permute(2, 0, 3, 1, 4)
+            )
+            seen = f.scaled_dot_product_attention(asked[0], asked[1], asked[2])
+            v = seen.transpose(1, 2).reshape(n, t, d) @ w["weights"] + w["shift"]
+        elif kind == "join":
+            if s["how"] == "beside":
+                v = torch.cat(got, dim=-1)
+            else:
+                for other in got[1:]:
+                    v = v + other if s["how"] == "add" else v * other
+        elif kind == "pool":
+            v = v.mean(1) if s["how"] == "average" else v.amax(1) if s["how"] == "largest" else v.flatten(1)
+        made[step["id"]] = v
+    return v
+
+
+def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_round):
+    params, classify, seed = spec["params"], spec["task"] == "classification", spec["seed"]
+    goal, f = params.get("objective", "squared"), torch.nn.functional
+    center, spread = (0.0, 1.0) if classify else core._middle(y)
+    rows = torch.as_tensor(np.ascontiguousarray(x, dtype=np.float32), device=device)
+    if classes > 1:
+        target = torch.as_tensor(y.astype(np.int64), device=device)
+    else:
+        target = torch.as_tensor(((y - center) / spread).astype(np.float32), device=device)
+    counts = None if weight is None else torch.as_tensor(weight.astype(np.float32), device=device)
+    level = float(params.get("quantile", 0.5))
+
+    def loss(said: Any, at: Any) -> Any:
+        """The mean error of these rows, in what the network tries to get right."""
+        truth = target[at]
+        if classes > 1:
+            each = f.cross_entropy(said, truth, reduction="none")
+        elif classify:
+            each = f.binary_cross_entropy_with_logits(said[:, 0], truth, reduction="none")
+        else:
+            gap = truth - said[:, 0]
+            if goal == "quantile":
+                each = torch.maximum(level * gap, (level - 1) * gap)
+            else:
+                each = gap.abs() if goal == "absolute" else gap * gap
+        return (each if counts is None else each * counts[at]).mean()
+
+    def begin() -> tuple[list[dict], Any, Any, Any]:
+        weights = [{k: v.to(device) for k, v in own.items()} for own in _start_weights(torch, steps, seed)]
+        fixed = ("mean", "spread")
+        shrink = [v for own in weights for k, v in own.items() if k in ("weights", "ask")]
+        others = [v for own in weights for k, v in own.items() if k not in ("weights", "ask", *fixed)]
+        for value in shrink + others:
+            value.requires_grad_(True)
+        groups = [
+            {"params": shrink, "weight_decay": float(params["weight_decay"])},
+            {"params": others, "weight_decay": 0.0},
+        ]
+        rate = float(params["learning_rate"])
+        if params["optimizer"] == "sgd":
+            mover = torch.optim.SGD([g for g in groups if g["params"]], lr=rate, momentum=0.9, nesterov=True)
+        else:
+            mover = torch.optim.AdamW([g for g in groups if g["params"]], lr=rate)
+        order = torch.Generator().manual_seed((seed + 1) % 2**63)
+        dice = torch.Generator(device=device).manual_seed((seed + 2) % 2**63)
+        return weights, mover, order, dice
+
+    def one_round(run: tuple, places: Any, share: float) -> None:
+        weights, mover, order, dice = run
+        for group in mover.param_groups:
+            group["lr"] = float(params["learning_rate"]) * share
+        mixed = places[torch.randperm(len(places), generator=order).to(device)]
+        ends = list(range(0, len(mixed), batch))
+        if len(ends) > 1 and len(mixed) - ends[-1] < max(2, batch // 4):
+            ends.pop()  # a very small last part would pull the network around, and says nothing to Normalize
+        for a, b in itertools.zip_longest(ends, ends[1:]):
+            at = mixed[a:b]
+            wrong = loss(_forward(torch, steps, weights, rows[at], True, dice), at)
+            mover.zero_grad(set_to_none=True)
+            wrong.backward()
+            torch.nn.utils.clip_grad_norm_([p for g in mover.param_groups for p in g["params"]], 1.0)
+            mover.step()
+
+    def error(weights: list[dict], places: Any) -> float:
+        with torch.no_grad():
+            parts = [
+                (len(at), loss(_forward(torch, steps, weights, rows[at], False), at))
+                for at in places.split(8192)
+            ]
+            return float(sum(n * v for n, v in parts) / len(places))
+
+    learn, check = (torch.as_tensor(np.flatnonzero(m), device=device) for m in inner(5)[-1])
+    some = learn if len(learn) <= 20_000 else learn[:: len(learn) // 20_000]
+    rounds, patience = int(params["max_epochs"]), int(params["patience"])
+    curve: dict[str, Any] = {"training": [], "validation": []}
+    run, shares, share, best, calm = begin(), [], 1.0, 0, 0
+    kept: list[dict] = []
+    for done in range(1, rounds + 1):
+        if params["schedule"] == "falling":
+            share = 0.5 * (1 + math.cos(math.pi * (done - 1) / rounds))
+        shares.append(share)
+        one_round(run, learn, share)
+        curve["training"].append(error(run[0], some))
+        curve["validation"].append(error(run[0], check))
+        now = curve["validation"][-1]
+        if not math.isfinite(now) or not math.isfinite(curve["training"][-1]):
+            curve["training"].pop()
+            curve["validation"].pop()
+            break
+        if on_round:
+            on_round("learning", done, rounds, now)
+        if not best or now < curve["validation"][best - 1]:
+            best, calm = done, 0
+            kept = [{k: v.detach().clone() for k, v in own.items()} for own in run[0]]
+            continue
+        calm += 1
+        if params["schedule"] == "careful" and calm % max(2, patience // 3) == 0:
+            share /= 2  # smaller steps when the error no longer falls
+        if done - best >= patience:
+            break
+    if not best:
+        raise PipelineError(
+            "The network did not settle. Lower learning_rate, or scale the numbers.", "network"
+        )
+    again = params["refit"] == "yes" or (params["refit"] == "auto" and len(y) < REFIT_ROWS)
+    if again:
+        run, every = begin(), torch.arange(len(y), device=device)
+        for done, share in enumerate(shares[:best], 1):
+            one_round(run, every, share)
+            if on_round:
+                on_round("again", done, best, curve["validation"][best - 1])
+        kept = [{k: v.detach() for k, v in own.items()} for own in run[0]]
+    names = {"squared": "squared_error", "absolute": "absolute_error", "quantile": "quantile_error"}
+    curve |= {"best": best, "error": "log_loss" if classify else names[goal], "refitted": again}
+    out = [{k: v.cpu().numpy().astype(np.float32) for k, v in own.items()} for own in kept]
+    if not classify:
+        out[-1] = {
+            "weights": out[-1]["weights"] * np.float32(spread),
+            "shift": (out[-1]["shift"].astype(np.float64) * spread + center),
+        }
+    if not all(np.isfinite(v).all() for own in out for v in own.values()):
+        raise PipelineError(
+            "The network did not settle. Lower learning_rate, or scale the numbers.", "network"
+        )
+    return out, curve
+
+
+# ---------------------------------------------------------------- answering, with NumPy alone
+
+
+def _pack(value: np.ndarray) -> dict:
+    """Numbers as text without any loss. A list of digits would be three times as long."""
+    kind = "f8" if value.dtype == np.float64 else "f4"
+    data = base64.b64encode(np.ascontiguousarray(value, dtype=f"<{kind}").tobytes()).decode()
+    return {"shape": list(value.shape), "type": kind, "data": data}
+
+
+def _unpack(packed: dict) -> np.ndarray:
+    if packed["type"] not in ("f4", "f8"):
+        raise ValueError("weights of an unknown type")
+    data = base64.b64decode(packed["data"], validate=True)
+    return np.frombuffer(data, dtype=f"<{packed['type']}").reshape(packed["shape"]).astype(np.float64)
+
+
+_READ: dict[tuple, list[dict]] = {}
+
+
+def _weights(model: dict) -> list[dict]:
+    """The weights of each step, read once and then kept."""
+    key = tuple(p["data"] for s in model["steps"] for p in s["weights"].values())
+    found = _READ.get(key)
+    if found is None:
+        found = [{k: _unpack(v) for k, v in s["weights"].items()} for s in model["steps"]]
+        if len(_READ) > 8:
+            _READ.clear()
+        _READ[key] = found
+    return found
+
+
+def check(model: dict, width: int | None, outputs: int) -> None:
+    """Refuse a stored network whose parts do not fit together. Raises ValueError."""
+    if width is not None and model["width"] != width:
+        raise ValueError("the network does not fit the prepared columns")
+    known: dict[str, tuple] = {}
+    for step, own in zip(model["steps"], _weights(model), strict=True):
+        if (
+            step["kind"] not in BLOCKS
+            or step["kind"] in ("custom", "entry", "exit")
+            or any(f not in known for f in step["from"])
+        ):
+            raise ValueError(f"step {step['id']} is unknown or reads from a later one")
+        reads = step.get("reads") or {"numbers": [], "labels": []}
+        places = [*reads["numbers"], *(one["at"] for one in reads["labels"])]
+        if any(not isinstance(p, int) or not 0 <= p < model["width"] for p in places):
+            raise ValueError(f"step {step['id']} reads a column that is not there")
+        inputs = [{"name": "", "of": [""], "label": False, "at": p} for p in reads["numbers"]]
+        inputs += [{**one, "of": [""], "label": True} for one in reads["labels"]]
+        sizes = {} if step["from"] else {"settings": {**step["settings"], "columns": "all"}}
+        try:
+            settings_of({"id": "x", "kind": step["kind"], "settings": step["settings"]})
+            [again] = measure([{**step, **sizes}], inputs, outputs, known)
+        except _Bad as bad:
+            raise ValueError(str(bad)) from None
+        if {k: tuple(v.shape) for k, v in own.items()} != again["weights"] or list(again["out"]) != step[
+            "out"
+        ]:
+            raise ValueError(f"the weights of {step['id']} have the wrong size")
+        if not all(np.isfinite(v).all() for v in own.values()):
+            raise ValueError(f"the weights of {step['id']} hold a value that is not a number")
+        known[step["id"]] = tuple(step["out"])
+    if not model["steps"] or model["steps"][-1]["kind"] != "output":
+        raise ValueError("the network has no answer")
+
+
+def _bent(x: np.ndarray, kind: str) -> np.ndarray:
+    with np.errstate(over="ignore"):
+        if kind == "relu":
+            return np.maximum(x, 0.0)
+        if kind == "gelu":
+            return 0.5 * x * (1 + np.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * x * x * x)))
+        if kind == "silu":
+            return x / (1 + np.exp(-x))
+        if kind == "selu":
+            return 1.0507009873554805 * np.where(x > 0, x, 1.6732632423543772 * np.expm1(np.minimum(x, 0)))
+        if kind == "leaky_relu":
+            return np.where(x > 0, x, 0.01 * x)
+        if kind == "tanh":
+            return np.tanh(x)
+        return 1 / (1 + np.exp(-x)) if kind == "sigmoid" else x
+
+
+def _times(x: np.ndarray, weights: np.ndarray, quick: bool) -> np.ndarray:
+    """`x @ weights`. Not `quick`: every row is multiplied on its own, so it gets the same answer alone or among
+    millions."""
+    return x @ weights if quick or x.ndim > 2 else (x[:, None, :] @ weights)[:, 0]
+
+
+def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> np.ndarray:
+    """The same as `_forward`, step by step, for rows that nothing is learned from."""
+    made: dict[str, np.ndarray] = {}
+    for step, w in zip(steps, weights, strict=True):
+        kind, s, got = step["kind"], step["settings"], [made[i] for i in step["from"]]
+        v = got[0] if got else x
+        if kind in ("input", "embedding", "tokens"):
+            numbers, labels = x[:, step["reads"]["numbers"]], step["reads"]["labels"]
+            codes = [x[:, one["at"]].astype(np.int64) for one in labels]
+            if kind == "input":
+                hot = [(x[:, one["at"], None] == np.array(one["codes"])).astype(np.float64) for one in labels]
+                v = np.concatenate([numbers, *hot], axis=1)
+            elif kind == "embedding":
+                v = np.concatenate([w[f"table{i}"][code] for i, code in enumerate(codes)], axis=1)
+            else:
+                lines = []
+                if numbers.shape[1]:
+                    if "waves" in w:
+                        turns = 2 * math.pi * numbers[:, :, None] * w["waves"]
+                        wave = np.concatenate([np.sin(turns), np.cos(turns)], axis=2)
+                        lines.append((wave[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
+                    else:
+                        lines.append(numbers[:, :, None] * w["weights"] + w["shift"])
+                lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]
+                v = np.concatenate(lines, axis=1)
+        elif kind in ("dense", "output"):
+            v = _bent(_times(v, w["weights"], quick) + w["shift"], s.get("activation", "none"))
+        elif kind == "activation":
+            v = _bent(v, s["kind"])
+        elif kind == "normalize":
+            if s["over"] == "layer":
+                mean, spread = v.mean(-1, keepdims=True), v.var(-1, keepdims=True)
+            else:
+                mean, spread = w["mean"], w["spread"]
+            v = (v - mean) / np.sqrt(spread + 1e-5) * w["scale"] + w["shift"]
+        elif kind == "attention":
+            n, t, d = v.shape
+            size = d // s["heads"]
+            asked = (
+                (v @ w["ask"] + w["ask_shift"]).reshape(n, t, 3, s["heads"], size).transpose(2, 0, 3, 1, 4)
+            )
+            asked = np.ascontiguousarray(asked)
+            near = asked[0] @ asked[1].swapaxes(-1, -2) / math.sqrt(size)
+            near = np.exp(near - near.max(axis=-1, keepdims=True))
+            near /= near.sum(axis=-1, keepdims=True)
+            v = (
+                np.ascontiguousarray((near @ asked[2]).transpose(0, 2, 1, 3)).reshape(n, t, d) @ w["weights"]
+                + w["shift"]
+            )
+        elif kind == "join":
+            if s["how"] == "beside":
+                v = np.concatenate(got, axis=-1)
+            else:
+                for other in got[1:]:
+                    v = v + other if s["how"] == "add" else v * other
+        elif kind == "pool":
+            v = (
+                v.mean(axis=1)
+                if s["how"] == "average"
+                else v.max(axis=1)
+                if s["how"] == "largest"
+                else v.reshape(len(v), -1)
+            )
+        made[step["id"]] = v
+    return v
+
+
+def predict(model: dict, x: np.ndarray, quick: bool = False) -> np.ndarray:
+    """One number per row, or one chance per class. With `quick` the last digits can depend on the other rows."""
+    from threadpoolctl import threadpool_limits
+
+    steps, weights = model["steps"], _weights(model)
+    x = np.ascontiguousarray(x, dtype=np.float64)
+    widest = max(math.prod(s["out"]) for s in steps)
+    size = max(1, min(4096, 4_000_000 // widest))
+    parts = [x[i : i + size] for i in range(0, max(len(x), 1), size)]
+    with threadpool_limits(1):
+        if len(parts) > 4:
+            with ThreadPoolExecutor(core.asking_threads()) as pool:
+                said = list(pool.map(lambda part: _say(steps, weights, part, quick), parts))
+        else:
+            said = [_say(steps, weights, part, quick) for part in parts]
+    out = core._linked(np.concatenate(said), model["link"])
+    return out if model["link"] == "softmax" else out[:, 0]

@@ -206,7 +206,7 @@ def test_target_inputs_and_test_rows_in_a_wide_table(page, workbench, tmp_path):
     box.get_by_role("button", name="Choose which are codes…").click()
     box.get_by_role("checkbox", name="code").check()
     box.get_by_role("button", name="Treat as codes").click()
-    expect(box).to_contain_text("1 column may hold codes: level")
+    expect(box).to_contain_text("1 column may hold codes: level", timeout=30_000)  # measured anew, in three jobs
     expect(box).to_contain_text("Learn from 57 of 59 columns")  # what was left out stays out
     info = lc.open(tmp_path / "projects" / "trial").store.table_entry("wide")
     assert info["roles"] == {"outcome": "target", "after": "ignore", "same": "ignore"}

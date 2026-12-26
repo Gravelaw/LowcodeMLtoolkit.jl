@@ -25,6 +25,8 @@ The app was called lowcodeml before. Projects, saved models and `.lcml` files fr
 
 To train on an NVIDIA GPU with XGBoost, install the extra: `uv tool install "./LowcodeMLtoolkit.jl[gpu]"`. Then run `ithax-ml gpu`. It does a small real fit and tells you if the GPU was used. With the setting `device: auto`, XGBoost uses the GPU from about 100,000 rows to learn from, because the CPU is faster on smaller tables.
 
+To train neural networks that you draw yourself, install the extra `networks`, which brings PyTorch: `uv tool install --torch-backend auto "./LowcodeMLtoolkit.jl[networks]"`. `--torch-backend auto` makes uv choose the build that fits your graphics card, or the smaller one for the processor. Drawing and checking networks, and predicting with a trained one, work without PyTorch.
+
 ## Five-minute start: command line
 
 ```
@@ -43,7 +45,7 @@ ithax-ml train lightgbm --grid max_depth=2,4 --grid n_estimators=100,200
 ithax-ml compare 1 2
 ```
 
-The models are linear, ridge and logistic regression, random forest, support vector machine, neural network, boosted trees (LightGBM, XGBoost), and a stack that combines the ones you pick.
+The models are linear, ridge and logistic regression, random forest, support vector machine, neural network, boosted trees (LightGBM, XGBoost), and a stack that combines the ones you pick. You can also [draw a neural network yourself](docs/guide.md#draw-a-neural-network): blocks on a canvas, connected with arrows.
 
 Not sure which model or settings to take? `ithax-ml train auto --minutes 10` searches over the kinds of models and their settings, and says what it gained.
 

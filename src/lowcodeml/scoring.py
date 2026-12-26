@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code
+from . import own_code, portable_network
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
@@ -183,6 +183,8 @@ def _check_model(model: dict, width: int | None) -> None:
             _finite(layer["start"], (size,))
         if not model["layers"] or size != (len(seen) if many else 1):
             raise ValueError("the last layer does not fit the answer")
+    elif kind == "graph":
+        portable_network.check(model, width, len(seen) if many else 1)
     elif kind == "random_forest":
         count = len(seen) if many else 1
         if not isinstance(model["trees"], int) or model["trees"] < 1 or len(model["texts"]) != count:

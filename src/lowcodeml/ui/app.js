@@ -10,6 +10,7 @@ import { deployPage } from "./pages-deploy.js";
 import { reportPage, unsavedWords } from "./pages-report.js";
 import { queryDone, unsavedQuery } from "./pages-sql.js";
 import { unsavedCombination } from "./pages-combine.js";
+import { unsavedNetwork } from "./pages-network.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
 const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months" };
@@ -407,7 +408,7 @@ async function projectPage() {
   const gpu = h("span", null, button("Check", async () => {
     gpu.textContent = "Checking…";
     const found = await get("gpu");
-    gpu.textContent = found.usable ? "NVIDIA GPU works" : found.reason;
+    gpu.textContent = `XGBoost: ${found.usable ? "the NVIDIA GPU works" : found.reason} Networks of your own: ${found.networks ?? "the NVIDIA GPU works."}`;
   }, "text"));
   const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k.replaceAll("_", " ")}: ${Array.isArray(v) ? v.join("; ") : v}`).join(", ") }));
   return {
@@ -430,7 +431,7 @@ async function projectPage() {
   };
 }
 
-addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedWords()) && e.preventDefault());
+addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
 addEventListener("hashchange", () => {
   if (location.hash.startsWith("#token=")) return location.reload(); // the address of a new start, pasted into this tab
   if (returning && location.hash === here.hash) return void (returning = false);
