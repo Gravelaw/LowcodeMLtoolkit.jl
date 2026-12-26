@@ -223,6 +223,8 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared, or Fisher for small 2 by 2 tables |
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
+| How long until something happens? | `p.survival_curves("patients", "days", "died", group="arm")` | Kaplan-Meier curves, log-rank test, hazard ratio for two groups |
+| What makes it happen sooner, others held equal? | `p.survival_factors("patients", "days", "died", ["age", "arm"])` | Cox regression with Efron's ties. Add `within="hospital"` to compare only inside each hospital |
 | Rows come in clusters? | add `cluster="ward"` to `regression` | cluster-robust errors |
 
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
@@ -500,6 +502,49 @@ p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 **In use.** Give the model a history and it forecasts what follows: `ithax-ml score --model demand@production --in sales.csv --out next.csv`. Over HTTP, the rows you send are that history. `ithax-ml drift` works differently for a forecaster: it forecasts the last periods of the new rows from the rows before them, and compares the error with validation. Streams, reasons per row and output contracts do not apply.
 
 On the command line: `ithax-ml pattern sales units day --group shop`, `ithax-ml split sales --horizon 8 --every week --combine sum`, `ithax-ml train ets` and `ithax-ml backtest 1 --series Rome`.
+
+## Time until something happens
+
+Use this when the question is "how long until?": until a customer leaves, a machine fails or a disease gets worse. For some rows it has not happened yet. They still count, until the end of the time they were watched. Two columns say this: the **time** each row was watched, and the **event**, whether it had happened by then.
+
+```python
+import lowcodeml as lc
+
+p = lc.create("trial", task="survival")
+p.add("patients.csv", "patients")
+p.survival_curves("patients", "days", "worse", group="arm")  # no model needed
+
+p.roles("patients", days="target", worse="event", patient="id")
+p.split("patients", positive="yes")  # the value of `worse` that means it happened
+a = p.train("cox", at=365, within="study")
+b = p.train("lightgbm", at=365, within="study")
+p.compare(a, b)
+p.final_evaluation(a)
+p.predict(a, "new.csv", "risk.csv", output="both")
+```
+
+In the app, choose "Predict how long until something happens" as the purpose, then the two columns in "Choose what to predict".
+
+- **`at`** is the time that chances are about, such as "within 365 days". Without it, the app takes the time by which it had happened in half of the cases.
+- **`within`** compares only rows that share a value, such as patients of one study. The score is then worked out per study and averaged.
+
+| Model | What it does |
+| --- | --- |
+| `baseline` | gives every row the same curve; always scored next to the others |
+| `cox` | says how much each column speeds it up. A good first model |
+| `lightgbm`, `xgboost` | trees that learn from the same likelihood, for curved patterns |
+| `stack` | combines them |
+
+**Read the scores.** The concordance is the share of pairs of rows where the model names the one where it happens first: 0.5 is guessing, 1 is perfect. It says nothing about the chances. For those, see the Brier score, which must be below that of one curve for all, and the charts of what was said beside what happened.
+
+**Predictions** are a risk (2 is twice as often as for the average row), the chance that it has happened by `at`, and the time by which it is more likely than not. That time is blank when the chance stays below one half.
+
+- A column that is only known later, such as the number of visits, gives the answer away. The app asks about columns that go with the outcome too well.
+- When something else can make the event impossible, such as death before a relapse, the chances come out too high.
+- A hazard ratio is an average over time. When the check says that an effect changes, look at the curves.
+- Not here: several kinds of events, columns that change over time, random survival forests and parametric models.
+
+On the command line: `ithax-ml survival patients days worse --by arm`, `ithax-ml survival patients days worse --factors age,arm`, `ithax-ml split patients --positive yes` and `ithax-ml train cox --at 365 --within study`.
 
 ## MLOps engineer
 

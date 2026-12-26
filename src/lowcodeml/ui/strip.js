@@ -19,6 +19,7 @@ export function nextStep(app, shown) {
   const table = view.split?.table ?? [shown, ...names].find((t) => Object.values(view.tables[t]?.roles ?? {}).includes("target"));
   if (!table) return ["Choose what to predict", app.address("data", { table: shown ?? names[0], choose: "target" })];
   if (view.task === "forecasting" && !Object.values(view.tables[table]?.roles ?? {}).includes("time")) return ["Choose the date column", app.address("data", { table, choose: "inputs" }), { table }];
+  if (view.task === "survival" && !Object.values(view.tables[table]?.roles ?? {}).includes("event")) return ["Choose the column that says if it happened", app.address("data", { table, choose: "target" }), { table }];
   const step = (words, does, run, said, calmer) => [words, app.address("model", { run, ...(calmer ? { reuse: 1, calmer: 1 } : {}) }), { table, does, run, said, calmer }];
   if (!view.split || view.split.stale) return cleanFirst(app, table) ?? step("Set test rows aside", "split");
   const runs = view.runs.filter((r) => r.split === view.split.id && r.model !== "baseline");
@@ -37,7 +38,7 @@ export function nextStep(app, shown) {
   if (!view.models.length && !sound.some(beatsSimple)) {
     // The best of them, not the latest: a worse one after it would lead away from the way out.
     const bolds = sound.filter((r) => tooBold(r) && Object.keys(r.calmer).length), bold = bolds.length && bestOf(bolds), same = sound.every((r) => r.metric === latest.metric);
-    const said = `No model beats ${view.task === "forecasting" ? "repeating the last season" : "the average"}${same ? ` by ${scoreWords(latest.metric)}` : ""} yet.`;
+    const said = `No model beats ${{ forecasting: "repeating the last season", survival: "one curve for all rows" }[view.task] ?? "the average"}${same ? ` by ${scoreWords(latest.metric)}` : ""} yet.`;
     return bold ? step(`Correct the chances of run ${bold.id}`, "train", bold.id, said, true) : step("Try another model", "train", null, said);
   }
   const best = bestOf(sound), test = view.split.rows.test > 0, opened = view.split.evaluations;

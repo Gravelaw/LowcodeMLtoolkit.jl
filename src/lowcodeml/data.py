@@ -850,10 +850,27 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
 _NOT_YET = re.compile(r"(no|not|none|false|0|cens|alive|lost|ongoing)([^a-z]|$|ored)", re.IGNORECASE)
 
 
+MOST_EVENTS = 20  # values of a column that says if something happened
+
+
 def event_values(column: pl.Series) -> list[str]:
     """The values of a column that says if something happened. The last one is the likely "it happened", by its name."""
     values = sorted(column.drop_nulls().unique().cast(pl.String).to_list())
     return sorted(values, key=lambda v: not _NOT_YET.match(v))
+
+
+def event_choices(store: Store, table: str, column: str) -> list[str]:
+    """The values of a column that may say if something happened, with the likely "it happened" last."""
+    lf, _ = scoped_scan(store, table)
+    if column not in lf.collect_schema():
+        raise PipelineError(f"No column named '{column}'.", "column_missing")
+    values = event_values(lf.select(pl.col(column).unique()).collect().to_series())
+    if len(values) > MOST_EVENTS:
+        raise PipelineError(
+            f"'{column}' has {len(values):,} different values. A column that says if something happened has a few, such "
+            "as yes and no."
+        )
+    return values
 
 
 NOT_KNOWN = "no longer known before the outcome"

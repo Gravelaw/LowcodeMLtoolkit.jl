@@ -831,6 +831,10 @@ def factor_matrix(
         )
         if len(levels) > 30:
             raise PipelineError(f"'{f}' has {len(levels)} labels; use at most 30.")
+        if len(levels) < 2:
+            raise PipelineError(
+                f"'{f}' has the same value in all of these rows, so it cannot make a difference."
+            )
         base = given.get(f) or usual_reference(levels)
         if base not in levels:
             raise PipelineError(f"'{f}' has no label '{base}' in these rows.")

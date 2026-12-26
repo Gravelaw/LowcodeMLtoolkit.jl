@@ -76,10 +76,16 @@ def _unfit_target(fact: dict, task: str) -> str | None:
     return None
 
 
+_TIME_NAMES = re.compile(r"(days?|weeks?|months?|years?|time|duration|tenure|survival)$", re.IGNORECASE)
+
+
 def _likely_targets(facts: list[dict], task: str) -> list[dict]:
     """Columns that people often want to predict, by their name or place. A guess: the values cannot tell."""
     if task == "analysis":
         return []
+    if task == "survival":
+        times = [f["name"] for f in facts if _TIME_NAMES.search(f["name"]) and "unfit_target" not in f]
+        return [{"column": name, "why": "Its name sounds like a length of time."} for name in times[:5]]
     named = [(f, "Its name says so.") for f in facts if _TARGET_NAMES.search(f["name"])]
     last = [(f, "It is the last column, where the answer often is.") for f in facts[-1:]]
     found: dict[str, dict] = {}

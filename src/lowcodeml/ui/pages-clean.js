@@ -609,7 +609,7 @@ export function prepDialog(app, name) {
     const shown = h("p", { role: "status" }, "Looking at the training rows…");
     result.replaceChildren(shown);
     try {
-      const seen = await app.run("preview_prep", { model: app.view.task === "classification" ? "logistic" : "ridge", prep: read() }, "Preparation preview", { always: true });
+      const seen = await app.run("preview_prep", { model: { classification: "logistic", survival: "cox" }[app.view.task] ?? "ridge", prep: read() }, "Preparation preview", { always: true });
       const keep = (title, text) => (extra) => app.keep({ title, table: name, text, scope: "Rows to learn from, without the test rows", method: "Preparation preview", ...extra });
       result.replaceChildren(...(seen ? [h("h3", null, "What this does to your columns"), prepResult(seen, target, keep), h("small", null, "Shown for a linear model. Tree models skip scaling.")] : []));
       result.scrollIntoView({ block: "start" });

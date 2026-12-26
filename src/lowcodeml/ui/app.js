@@ -12,7 +12,7 @@ import { queryDone, unsavedQuery } from "./pages-sql.js";
 import { unsavedCombination } from "./pages-combine.js";
 
 const PAGES = { data: ["Data", dataPage], explore: ["Explore", explorePage], model: ["Model", modelPage], deploy: ["Deploy", deployPage], report: ["Report", reportPage] };
-const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months" };
+const TASK_WORDS = { analysis: "Answer questions about data", classification: "Predict an outcome or a category", regression: "Predict a number", forecasting: "Forecast the next days, weeks or months", survival: "Predict how long until something happens" };
 const app = { info: null, id: null, view: null, query: {}, page: null };
 
 // ---- moving around
@@ -345,15 +345,15 @@ async function resume(id) {
 /** Words people look for, and where the answer is. The last one names the purpose a project needs for it. */
 const FEATURES = [
   ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
-  ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }],
-  ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Find the best model and settings (tuning, AutoML)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Drift", "deploy", {}],
+  ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }], ["Survival curves (Kaplan-Meier, log-rank test)", "explore", { q: "howlong" }], ["Hazard ratios (Cox)", "explore", { q: "sooner" }],
+  ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Find the best model and settings (tuning, AutoML)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Survival model (Cox, boosted trees)", "model", {}, "survival"], ["Drift", "deploy", {}],
 ];
 function jump() {
   if (!app.id || document.querySelector("dialog")) return;
   const places = [
     ...(Object.keys(app.view.tables).length ? [["page", "Combine tables", app.address("data", { view: "combine" })], ["page", "Query with SQL", app.address("data", { view: "sql" })]] : []),
     ["page", "Disk space", app.address("data", { view: "space" })], ["page", "Project settings and audit log", app.address("project")],
-    ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.place(page, query)]) : []),
+    ...(Object.keys(app.view.tables).length ? FEATURES.filter(([, , , task]) => !task || (task === "model" ? ["classification", "regression", "survival"].includes(app.view.task) : app.view.task === task)).map(([name, page, query]) => ["page", name, app.place(page, query)]) : []),
     ...Object.entries(PAGES).map(([key, [label]]) => ["page", label, app.place(key)]),
     ...Object.entries(app.view.tables).flatMap(([t, info]) => [["table", t, app.address("data", { table: t })], ...[...Object.keys(info.types), ...info.derived].map((c) => ["column", `${c} in ${t}`, app.address("data", { table: t, find: c })])]),
     ...[...app.view.runs, ...app.view.patterns].map((r) => ["run", `${r.id} ${r.label}`, app.runAddress(r)]),

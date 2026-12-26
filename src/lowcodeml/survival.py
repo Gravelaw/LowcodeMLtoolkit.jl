@@ -52,6 +52,8 @@ def event_of(df: pl.DataFrame, time: str, column: str, happened: str | None) -> 
             "with a filter step."
         )
     values = tables.event_values(df[column])
+    if df[column].dtype == pl.Boolean:
+        happened = {"yes": "true", "no": "false"}.get(str(happened).lower(), happened)
     if happened is not None and str(happened) not in values:
         raise PipelineError(
             f"'{happened}' is not a value of '{column}'. Values: {', '.join(values[:10])}.", "classes"
@@ -93,6 +95,10 @@ def _load_rows(store, table, time, event, happened, more, where):
     return df, n, checks, scope, found, length, status
 
 
+def _shown(df: pl.DataFrame, event: str, found: dict) -> str:
+    return {"true": "yes", "false": "no"}[found["value"]] if df[event].dtype == pl.Boolean else found["value"]
+
+
 def _curve(name: str | None, time: np.ndarray, status: np.ndarray, ticks: np.ndarray, at: float) -> dict:
     """Kaplan-Meier with 95% ranges on the scale of log(-log), which stay between 0 and 1."""
     from statsmodels.duration.survfunc import SurvfuncRight
@@ -106,7 +112,8 @@ def _curve(name: str | None, time: np.ndarray, status: np.ndarray, ticks: np.nda
         spread = 1.96 * error / np.abs(share * np.log(share))
         low, high = share ** np.exp(spread), share ** np.exp(-spread)
     low, high = np.where(np.isfinite(low), low, share), np.where(np.isfinite(high), high, share)
-    half = [found.quantile(0.5), *found.quantile_ci(0.5)] if status.any() else [np.inf] * 3
+    with np.errstate(divide="ignore", invalid="ignore"):  # at the start nothing has happened yet
+        half = [found.quantile(0.5), *found.quantile_ci(0.5)] if status.any() else [np.inf] * 3
     place = int(np.searchsorted(moments, at, side="right")) - 1
     watched = at <= time.max()
     row = [share[place], low[place], high[place]] if place >= 0 else [1.0, 1.0, 1.0]
@@ -172,18 +179,18 @@ def survival_curves(
     """
     more = [c for c in (group, within) if c]
     if len({time, event, *more}) < 2 + len(more):
-        raise PipelineError("Choose different columns for the time, the event and the groups.")
+        raise PipelineError("Choose a different column for the time, the event and the groups.")
     if within and not group:
         raise PipelineError("Comparing within another column needs groups to compare.")
     df, n, checks, scope, found, length, status = _load_rows(store, table, time, event, happened, more, where)
-    ticks = _ticks(float(length.max()))
+    ticks, shown = _ticks(float(length.max())), _shown(df, event, found)
     if at is None:
         at = float(f"{np.median(length[status == 1]):.2g}")
     elif not 0 < at <= length.max():
         raise PipelineError(f"Choose a moment above 0 and up to {show(float(length.max()))}.")
     base = {
         "method": "Kaplan-Meier curve with Greenwood's errors, 95% ranges by log(-log)",
-        "happened": found["value"],
+        "happened": shown,
         "moments": ticks.tolist(),
         "scope": scope,
         "n": n,
@@ -193,7 +200,7 @@ def survival_curves(
     }
     variables = {
         "time": time,
-        "event": f"{event} = {found['value']}",
+        "event": f"{event} = {shown}",
         "group": group,
         "within": within,
         "where": where,
@@ -201,7 +208,7 @@ def survival_curves(
     if not group:
         one = _curve(None, length, status, ticks, at)
         result = base | {
-            "question": f"How long until {event} is {found['value']}?",
+            "question": f"How long until {event} is {shown}?",
             "estimand": f"The time by which it has happened for half of the rows, in the unit of {time}",
             "estimate": one["median"],
             "interval": one["median_interval"] if None not in one["median_interval"] else None,
@@ -226,15 +233,18 @@ def survival_curves(
     side, length, status = side.to_numpy()[keep], length[keep], status[keep]
     n["events"] = int(status.sum())
     strata = df[within].cast(pl.String).to_numpy()[keep] if within else None
-    first = usual_reference(sorted(names, key=lambda g: -counts[g])) if cut is None else names[-1]
-    names = [first, *(g for g in names if g != first)]
+    if len(names) == 2:  # the second one is compared with the first
+        first = usual_reference(sorted(names, key=lambda g: -counts[g])) if cut is None else names[-1]
+        names = [first, *(g for g in names if g != first)]
+    else:
+        names.sort(key=_in_order)
     curves = [_curve(g, length[side == g], status[side == g], ticks, at) for g in names]
     if few := [f"{c['group']} ({c['events']})" for c in curves if c["events"] < FEW]:
         text = f"It happened to few rows in {', '.join(few)}, so this is rough."
         checks.append(_check("events per group", False, text))
     chi2, p = _log_rank(length, status, side, strata)
     result = base | {
-        "question": f"Is there a difference in how long it takes until {event} is {found['value']}, by {group}?",
+        "question": f"Is there a difference in how long it takes until {event} is {shown}, by {group}?",
         "method": base["method"]
         + f". Log-rank test{f' within {within}' if within else ''}"
         + (", hazard ratio from a Cox model" if len(names) == 2 else ""),
@@ -249,7 +259,8 @@ def survival_curves(
         "curves": curves,
         "code": _curve_code(store, table, time, event, found["value"], group, names, within, where, cut),
     }
-    told = " ".join(f"{c['group']}: {_median_words(c, time, short=True)}" for c in curves[:4])
+    called = [g if cut or not _bare(g) else f"{group} {g}" for g in names]
+    halves = [_half(c) for c in curves]
     if len(names) == 2:
         fit = _cox(length, status, (side == names[1]).astype(float)[:, None], strata, [names[1]])
         term = fit["terms"][0]
@@ -257,8 +268,9 @@ def survival_curves(
         result |= {"estimate": ratio, "interval": [low, high]}
         checks += fit["checks"]
         said = (
-            f"{told} At any moment it happens {show(ratio)} times as often for {names[1]} as for {names[0]} (95% range "
-            f"{show(low)} to {show(high)}; {_p_text(p)})."
+            f"At any moment it happens {ratio:.3g} times as often for {called[1]} as for {called[0]} (95% range "
+            f"{low:.3g} to {high:.3g}; {_p_text(p)}). It has happened for half of the rows {halves[1]} for {called[1]} "
+            f"and {halves[0]} for {called[0]}."
         )
         result["sentence"] = said + _doubt([low, high], p, 1.0)
     else:
@@ -267,24 +279,37 @@ def survival_curves(
             if p is not None and p < 1 - LEVEL
             else "No clear difference between the groups"
         )
-        result["sentence"] = f"{apart} ({_p_text(p)}). {told}"
+        told = ", ".join(f"{h} for {g}" for h, g in list(zip(halves, called, strict=True))[:6])
+        result["sentence"] = f"{apart} ({_p_text(p)}). It has happened for half of the rows {told}."
     if cut:
         result["sentence"] += f" {cut}"
     return _record(store, table, result, variables, family)
 
 
-def _median_words(one: dict, time: str, short: bool = False) -> str:
+def _bare(group: str) -> bool:
+    """Whether a group is only a number or yes or no, which says nothing without the name of its column."""
+    return group in ("yes", "no") or _in_order(group)[0] == 0
+
+
+def _in_order(group: str) -> tuple:
+    """Numbers by size, then words by the alphabet."""
+    try:
+        return 0, float(group), group
+    except ValueError:
+        return 1, 0.0, group
+
+
+def _half(one: dict) -> str:
+    return "not by the end" if one["median"] is None else f"by {show(one['median'])}"
+
+
+def _median_words(one: dict, time: str) -> str:
     low, high = one["median_interval"]
     if one["median"] is None:
-        share = one["share"][-1] if one["share"] else 1.0
         return (
-            f"not half by {show(one['until'])}."
-            if short
-            else f"It has not happened for half of the rows by the end, at {time} {show(one['until'])}: "
-            f"for {share:.0%} it had not."
+            f"It has not happened for half of the rows by the end, at {time} {show(one['until'])}: for "
+            f"{one['share'][-1]:.0%} it had not."
         )
-    if short:
-        return f"half by {show(one['median'])}."
     ends = f"{show(low)} to {show(high)}" if None not in (low, high) else f"from {show(low)}" if low else None
     return f"It has happened for half of the rows by {time} {show(one['median'])}" + (
         f" (95% range {ends})." if ends else "."
@@ -398,6 +423,7 @@ def survival_factors(
     df, n, checks, scope, found, length, status = _load_rows(
         store, table, time, event, happened, [*factors, *([within] if within else [])], where
     )
+    shown = _shown(df, event, found)
     checks += _code_checks(df, factors)
     terms, x, compared = factor_matrix(df, factors, references)
     if np.linalg.matrix_rank(np.column_stack([np.ones(len(x)), x])) <= x.shape[1]:
@@ -411,11 +437,11 @@ def survival_factors(
     )
     fit = _cox(length, status, x, df[within].cast(pl.String).to_numpy() if within else None, terms)
     result = {
-        "question": f"What goes with {event} = {found['value']} happening sooner, holding the others equal?",
+        "question": f"What goes with {event} = {shown} happening sooner, holding the others equal?",
         "method": "Cox proportional hazards model, ties by Efron"
         + (f", stratified by {within}" if within else ""),
         "estimand": "Hazard ratio: how many times as often it happens at any moment, per unit of each factor",
-        "happened": found["value"],
+        "happened": shown,
         "estimate": None,
         "interval": None,
         "p": None,
@@ -424,21 +450,33 @@ def survival_factors(
         "n": n,
         "scope": scope,
         "checks": [*checks, *fit["checks"]],
-        "sentence": "Each row shows one factor with the others held equal. Above 1 it happens sooner, below 1 later."
-        + (f" Compared with: {', '.join(f'{f} = {v}' for f, v in compared.items())}." if compared else "")
-        + " These are associations, not proof of cause.",
+        "sentence": _factor_words(fit["terms"], compared),
         "code": _factor_code(
             store, table, df.schema, time, event, found["value"], factors, within, where, compared
         ),
     }
     variables = {
         "time": time,
-        "event": f"{event} = {found['value']}",
+        "event": f"{event} = {shown}",
         "factors": factors,
         "within": within,
         "where": where,
     }
     return _record(store, table, result, variables, family)
+
+
+def _factor_words(terms: list[dict], compared: dict[str, str]) -> str:
+    def named(which) -> str:
+        found = [t["term"] for t in terms if which(*t["hazard_interval"])]
+        return ", ".join(found[:8]) + (f" and {len(found) - 8} more" if len(found) > 8 else "")
+
+    sooner, later = named(lambda low, high: low > 1), named(lambda low, high: high < 1)
+    said = [f"It happens sooner with more of, or with: {sooner}."] if sooner else []
+    said += [f"It happens later with more of, or with: {later}."] if later else []
+    said = said or ["No factor clearly makes it happen sooner or later."]
+    if compared:
+        said.append(f"Labels are compared with {', '.join(f'{f} = {v}' for f, v in compared.items())}.")
+    return " ".join([*said, "The others are held equal. These are associations, not proof of cause."])
 
 
 # ---- code that repeats an answer
