@@ -22,6 +22,7 @@ from . import data, in_time, renames, sql
 from .explore import doubts
 from .portable import PipelineError
 from .project import Store
+from .similar import same_column
 from .sql import quoted
 
 HOW = ("columns", "rows")
@@ -79,6 +80,8 @@ def check(
     fill: list[str] | None = None,
     ending: str | None = None,
     same: dict | None = None,
+    rename: dict[str, dict[str, str]] | None = None,
+    read: dict[str, Any] | None = None,
     sample: dict | None = None,
     progress: Progress | None = None,
     **time: Any,
@@ -101,6 +104,10 @@ def check(
     `fill` lists columns that both tables have. Their blanks get the value of the other table, instead of a second
     column. A value that is there is never changed.
 
+    For tables under each other, `rename` gives a column of a table the name that the others use,
+    {"feb": {"Quantity": "Qty"}}, and `read` says what to do with a column that is numbers in one table and text in
+    another: {"amount": "number"} or {"amount": "text"}. A text that is no number becomes a blank, which is counted.
+
     `ending` stands in the names of new columns in place of the name of the other table.
 
     `same` pairs names that are spelled differently: {"customer": {"Acme Ltd.": "Acme Ltd"}}, a column to match on, its
@@ -116,7 +123,7 @@ def check(
     own = _link(
         store, tables, None, on, keep, repeats, measures, columns, loose, False, fill, ending, same, **time
     )
-    recipe = _by_new_names(store, _recipe(store, base, how, own, alike, links))
+    recipe = _by_new_names(store, _recipe(store, base, how, own, alike, links, rename, read))
     sample = _sample(sample)
     say("Reading the tables", None)
     with sql.workspace(store) as folder:
@@ -128,7 +135,7 @@ def check(
             found = plan.look(say)
             found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
             if how == "rows":
-                found["warnings"] += _names_under(store, plan.names)[1]
+                found["warnings"] += _names_under(store, plan.names, plan.renamed)[1]
             if how == "columns":
                 found["warnings"] += _there_already(store, plan.recipe) + _doubtful(store, plan.recipe)
             if how == "columns" and found["ready"]:
@@ -147,10 +154,10 @@ def check(
 
 def try_sample(store: Store, sample: dict, progress: Progress | None = None, **recipe) -> dict:
     """Only the preview of a finished recipe, for other rows. Nothing is counted again, so it is quick."""
-    given = {k: recipe.pop(k) for k in ("base", "how", "alike", "links") if k in recipe}
+    given = {k: recipe.pop(k) for k in ("base", "how", "alike", "links", "rename", "read") if k in recipe}
     recipe = _recipe(
         store, given.get("base"), given.get("how", "columns"), _link(store, **recipe), given.get("alike"),
-        given.get("links"),
+        given.get("links"), given.get("rename"), given.get("read"),
     )  # fmt: skip
     sample = _sample(sample)
     specs = recipe.get("links", [recipe])
@@ -319,9 +326,11 @@ def _same_names(on: list[list[str]] | None, same: dict | None) -> dict[str, dict
     return out or None
 
 
-def _recipe(store: Store, base, how, link: dict, alike, links) -> dict:
+def _recipe(store: Store, base, how, link: dict, alike, links, rename=None, read=None) -> dict:
     if how not in HOW:
         raise PipelineError(f"how must be one of: {', '.join(HOW)}.")
+    if how != "rows" and (rename or read):
+        raise PipelineError("rename and read are for tables under each other.")
     if links:
         if how == "rows" or any(v for k, v in _settings(link).items() if k not in ("keep", "loose", "age")):
             raise PipelineError(
@@ -357,6 +366,8 @@ def _recipe(store: Store, base, how, link: dict, alike, links) -> dict:
         # Empty means matched by time alone, if time is used at all. Left out means that columns are suggested.
         "on": None if link["on"] == [] and not in_time.used(link) else link["on"],
         "alike": alike,
+        **({"rename": rename} if rename else {}),
+        **({"read": read} if read else {}),
     }
 
 
@@ -440,6 +451,14 @@ def _by_new_names(store: Store, recipe: dict) -> dict:
 
     if "links" in recipe:
         return {**recipe, "links": [of_link(link) for link in recipe["links"]]}
+    if recipe.get("rename"):
+        now = {t: renames.older_names(store, t) for t in recipe["rename"] if t in recipe["tables"]}
+        return recipe | {
+            "rename": {
+                t: {now.get(t, {}).get(c, c): name for c, name in names.items()}
+                for t, names in recipe["rename"].items()
+            }
+        }
     return of_link(recipe)
 
 
@@ -555,11 +574,14 @@ def _kinds(connection: duckdb.DuckDBPyConnection, names: list[str]) -> list[list
     return groups
 
 
-def _names_under(store: Store, names: list[str]) -> tuple[dict[str, dict], list[str]]:
+def _names_under(
+    store: Store, names: list[str], renamed: dict[str, dict[str, str]] | None = None
+) -> tuple[dict[str, dict], list[str]]:
     """The names for codes of tables under each other, and a warning for each column where they contradict."""
     held: dict[str, list[tuple[str, dict]]] = {}
     for table in names:
         for column, entry in store.table_entry(table).get("codes", {}).items():
+            column = (renamed or {}).get(table, {}).get(column, column)
             held.setdefault(column.lower(), []).append((table, entry))
     out, warnings = {}, []
     for column, entries in held.items():
@@ -601,7 +623,8 @@ def _defaults(store: Store, found: dict) -> dict:
         if title := store.table_entry(table).get("titles", {}).get(source):
             titles[column] = title
     if found["recipe"]["how"] == "rows":
-        together, _ = _names_under(store, found["recipe"]["tables"])
+        recipe = found["recipe"]
+        together, _ = _names_under(store, recipe["tables"], recipe.get("rename"))
         codes = {c: together[c.lower()] for c in found["came_from"] if c.lower() in together}
     return {"types": types, "roles": roles, "codes": codes, "titles": titles}
 
@@ -744,11 +767,14 @@ def _or(names: list[str]) -> str:
 class _Rows:
     def __init__(self, connection: duckdb.DuckDBPyConnection, recipe: dict, known: set[str]):
         self.db, self.recipe, self.names = connection, recipe, recipe["tables"]
+        own = {n: connection.table(quoted(n)) for n in self.names}
+        self.renamed = self._checked_names({n: r.columns for n, r in own.items()})
         self.kinds = {
-            n: {c: _kind(t) for c, t in zip(r.columns, r.types, strict=True)}
-            for n in self.names
-            for r in [connection.table(quoted(n))]
+            n: {self.renamed.get(n, {}).get(c, c): _kind(t) for c, t in zip(r.columns, r.types, strict=True)}
+            for n, r in own.items()
         }
+        self.read = self._checked_reading()
+        self.sources = {n: self._source(n) for n in self.names}
         self.columns: dict[str, list[str]] = {}  # lower case name: the tables that have it
         self.spelled: dict[str, str] = {}
         for name in self.names:
@@ -761,7 +787,7 @@ class _Rows:
     def look(self, say: Progress) -> dict:
         say("Counting the rows", None)
         counts = {
-            n: self.db.execute(f"SELECT count(*) FROM {quoted(n)}").fetchall()[0][0] for n in self.names
+            n: self.db.execute(f"SELECT count(*) FROM {self.sources[n]}").fetchall()[0][0] for n in self.names
         }
         shared = [c for c, having in self.columns.items() if len(having) == len(self.names)]
         partly = [
@@ -775,14 +801,20 @@ class _Rows:
         ]
         total = sum(counts.values())
         self.source_of = {c: having[0] for c, having in self.columns.items()}
-        warnings = []
+        warnings, mixed = self._lost(), []
         for c, having in self.columns.items():
             kinds = {n: next(k for x, k in self.kinds[n].items() if x.lower() == c) for n in having}
             if len(set(kinds.values())) > 1:
                 self._without_values(c, having, kinds)
-            if len(set(kinds.values())) > 1:
+            if self.read.get(c) == "text":
+                continue
+            if set(kinds.values()) == {"number", "text"} and (one := self._as_numbers(c, kinds)):
+                mixed.append(one)
+            elif len(set(kinds.values())) > 1:
                 words = ", ".join(f"{k} in {n}" for n, k in kinds.items())
                 warnings.append(f"{self.spelled[c]} is not the same kind everywhere: {words}.")
+        perhaps = self._perhaps(partly)
+        warnings += [one["said"] for one in (*perhaps, *mixed)]
         ready = bool(shared)
         if not ready:
             sentence = (
@@ -805,14 +837,16 @@ class _Rows:
             "largest": max(counts.values()),
             "tables": [{"table": n, "rows": counts[n], "columns": len(self.kinds[n])} for n in self.names],
             "partly": partly,
+            "perhaps": perhaps,
+            "mixed": mixed,
             "columns": list(self.spelled.values()),
             "shared": len(shared),
             "label": _label(self.names),
             "came_from": {
-                self.spelled[c]: (n, next(x for x in self.kinds[n] if x.lower() == c))
+                self.spelled[c]: (n, self._own(n, next(x for x in self.kinds[n] if x.lower() == c)))
                 for c, n in self.source_of.items()
             },
-            "made": _from(self.db, self.names, self.spelled.values())
+            "made": _from(self.db, self.names, self.spelled.values(), self.renamed)
             | (
                 {self.source: {"from": [[n, None] for n in self.names], "how": ["name"]}}
                 if self.source
@@ -828,7 +862,9 @@ class _Rows:
             own = next(x for x in self.kinds[name] if x.lower() == column)
             if (
                 len(kinds) > 1
-                and not self.db.execute(f"SELECT count({quoted(own)}) FROM {quoted(name)}").fetchall()[0][0]
+                and not self.db.execute(f"SELECT count({quoted(own)}) FROM {self.sources[name]}").fetchall()[
+                    0
+                ][0]
             ):
                 del kinds[name]
         self.source_of[column] = next(iter(kinds))
@@ -840,7 +876,7 @@ class _Rows:
         for name in self.names:
             own = next((c for c in self.kinds[name] if column and c.lower() == column.lower()), None)
             which = _which(quoted(own), self.kinds[name][own], wanted) if own else "NULL"
-            numbered = f"SELECT row_number() OVER () AS nr, {which} AS which FROM {quoted(name)}"
+            numbered = f"SELECT row_number() OVER () AS nr, {which} AS which FROM {self.sources[name]}"
             inner[name] = (
                 f"FROM ({f'{_TURNS} FROM ({numbered}) WHERE which IS NOT NULL' if column else numbered})"
             )
@@ -861,7 +897,7 @@ class _Rows:
             left -= takes[name]
         parts = [
             f"(SELECT * EXCLUDE ({_NR}), {_words(n)} AS {quoted(self.source)} "
-            f"FROM (SELECT row_number() OVER () AS {_NR}, * FROM {quoted(n)}) "
+            f"FROM (SELECT row_number() OVER () AS {_NR}, * FROM {self.sources[n]}) "
             f"WHERE {_NR} IN (SELECT nr {inner[n]} ORDER BY {_order(sample)} LIMIT {takes[n]}) ORDER BY {_NR})"
             for n in self.names
         ]
@@ -877,21 +913,202 @@ class _Rows:
         return "\nUNION ALL BY NAME\n".join(self._parts())
 
     def _parts(self) -> list[str]:
-        return [f"SELECT *, {_words(n)} AS {quoted(self.source)}\nFROM {quoted(n)}" for n in self.names]
+        return [f"SELECT *, {_words(n)} AS {quoted(self.source)}\nFROM {self.sources[n]}" for n in self.names]
+
+    # -- columns with other names, and numbers that are text in some tables
+
+    def _checked_names(self, columns: dict[str, list[str]]) -> dict[str, dict[str, str]]:
+        out = {}
+        for table, names in (self.recipe.get("rename") or {}).items():
+            if table not in columns:
+                raise PipelineError(f"rename names '{table}', which is not one of these tables.", "not_found")
+            if gone := [c for c in names if c not in columns[table]]:
+                raise PipelineError(f"{table} has no column named '{gone[0]}'.", "column_missing")
+            now = [names.get(c, c).lower() for c in columns[table]]
+            if twice := next((names[c] for c in names if now.count(names[c].lower()) > 1), None):
+                raise PipelineError(f"{table} would have two columns named '{twice}'.", "exists")
+            out[table] = dict(names)
+        return out
+
+    def _checked_reading(self) -> dict[str, Any]:
+        """For each column "text", or the way in which its text is written in each table where it is text."""
+        out: dict[str, Any] = {}
+        for column, how in (self.recipe.get("read") or {}).items():
+            texts = {
+                n: c for n in self.names for c, k in self.kinds[n].items() if c.lower() == column.lower()
+            }
+            if not texts:
+                raise PipelineError(f"No table has a column named '{column}'.", "column_missing")
+            texts = {n: c for n, c in texts.items() if self.kinds[n][c] == "text"}
+            if how == "text":
+                out[column.lower()] = how
+                continue
+            ways = how if isinstance(how, dict) else {}
+            if (how != "number" and not ways) or (wrong := [w for w in ways.values() if w not in _WRITTEN]):
+                given = wrong[0] if ways else how
+                raise PipelineError(f"read for {column} must be number or text, not '{given}'.")
+            out[column.lower()] = {n: ways.get(n) or self._way(n, c)[0] for n, c in texts.items()}
+        if out:
+            spelled = {c.lower(): c for c in self.recipe["read"]}
+            self.recipe["read"] = {spelled[c]: how for c, how in out.items()}
+        return out
+
+    def _way(self, table: str, column: str) -> tuple[str, int, int, list[str]]:
+        """How the numbers in a text are written, how many texts there are, how many are none, and some of those."""
+        source, own = quoted(table), quoted(self._own(table, column))
+        counts = ", ".join(f"count({_number(own, way)})" for way in _WRITTEN)
+        every, *fits = self.db.execute(f"SELECT count({own}), {counts} FROM {source}").fetchall()[0]
+        way = max(zip(fits, [-i for i in range(len(fits))], _WRITTEN, strict=True))[2]
+        lost = self.db.execute(
+            f"SELECT {own}, count(*) FROM {source} WHERE {own} IS NOT NULL AND {_number(own, way)} IS NULL "
+            f"GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {EXAMPLES}"
+        ).fetchall()
+        return way, every, every - max(fits), [v for v, _ in lost]
+
+    def _own(self, table: str, column: str) -> str:
+        """The name that a column has in its table."""
+        return next((a for a, b in self.renamed.get(table, {}).items() if b == column), column)
+
+    def _source(self, table: str) -> str:
+        """The table itself, unless a column gets another name or is read as numbers."""
+        read = {
+            c: how[table]
+            for c in self.kinds[table]
+            if isinstance(how := self.read.get(c.lower()), dict) and table in how
+        }
+        names = self.renamed.get(table)
+        if not read and not names:
+            return quoted(table)
+        chosen = "*"
+        if read:
+            own = {quoted(self._own(table, c)): way for c, way in read.items()}
+            chosen += f" REPLACE ({', '.join(f'{_number(c, way)} AS {c}' for c, way in own.items())})"
+            for column in read:
+                self.kinds[table][column] = "number"
+        if names:
+            chosen += f" RENAME ({', '.join(f'{quoted(a)} AS {quoted(b)}' for a, b in names.items())})"
+        return f"(SELECT {chosen} FROM {quoted(table)})"
+
+    def _lost(self) -> list[str]:
+        """Texts that became blanks because they are no numbers."""
+        out = []
+        for column, how in self.read.items():
+            for table, way in how.items() if isinstance(how, dict) else ():
+                name = next(c for c in self.kinds[table] if c.lower() == column)
+                own = quoted(self._own(table, name))
+                rows = self.db.execute(
+                    f"SELECT {own}, count(*) FROM {quoted(table)} WHERE {own} IS NOT NULL AND {_number(own, way)} "
+                    "IS NULL GROUP BY 1 ORDER BY 2 DESC, 1"
+                ).fetchall()
+                if rows:
+                    n = sum(k for _, k in rows)
+                    out.append(
+                        f"{_count(n, 'value')} of {name} in {table} {'is' if n == 1 else 'are'} no number and "
+                        f"{'becomes a blank' if n == 1 else 'become blanks'}: {_or([v for v, _ in rows])}."
+                    )
+        return out
+
+    def _as_numbers(self, column: str, kinds: dict[str, str]) -> dict | None:
+        """What reading the texts of a column as numbers would give, for the tables where it is text."""
+        found = []
+        for table in [n for n, k in kinds.items() if k == "text"]:
+            name = next(c for c in self.kinds[table] if c.lower() == column)
+            _, every, lost, examples = self._way(table, name)
+            source = f"SELECT DISTINCT {quoted(name)} AS v FROM {self.sources[table]}"
+            shown = self.db.execute(
+                f"SELECT v FROM ({source}) WHERE v IS NOT NULL ORDER BY v LIMIT 3"
+            ).fetchall()
+            found.append(
+                {
+                    "table": table,
+                    "values": every,
+                    "lost": lost,
+                    "lost_such_as": examples,
+                    "such_as": [v for (v,) in shown],
+                }
+            )
+        if not any(f["lost"] < f["values"] for f in found):
+            return None
+        numbers, name = [n for n, k in kinds.items() if k == "number"], self.spelled[column]
+        texts = "; ".join(f"text in {f['table']}, such as {_and(f['such_as'])}" for f in found)
+        lost, every = sum(f["lost"] for f in found), sum(f["values"] for f in found)
+        none = (
+            f"{lost:,} of its {_count(every, 'text')} {'is' if lost == 1 else 'are'} no number."
+            if lost
+            else ""
+        )
+        said = f"{name} is number in {_and(numbers)} and {texts}. {none}".strip()
+        return {"column": name, "numbers_in": numbers, "text_in": found, "said": said}
+
+    def _perhaps(self, partly: list[dict]) -> list[dict]:
+        """Two columns that may be the same one: no table has both, the names are alike and the kinds fit."""
+        out = []
+        for a, b in itertools.combinations(partly, 2):
+            if set(a["in"]) & set(b["in"]) or not same_column(a["column"], b["column"]):
+                continue
+            kinds = {
+                next(k for x, k in self.kinds[n].items() if x.lower() == c["column"].lower())
+                for c in (a, b)
+                for n in c["in"]
+            }
+            if len(kinds) == 1 or kinds == {"number", "text"}:
+                keep, other = (a, b) if len(a["in"]) >= len(b["in"]) else (b, a)
+                out.append(
+                    {
+                        "column": keep["column"],
+                        "in": keep["in"],
+                        "other": other["column"],
+                        "other_in": other["in"],
+                        "said": f"Only in {_and(other['in'])}: {other['column']}. Only in {_and(keep['in'])}: "
+                        f"{keep['column']}. Are they the same?",
+                    }
+                )
+        names = [n for one in out for n in (one["column"], one["other"])]
+        return [one for one in out if names.count(one["column"]) == names.count(one["other"]) == 1]
 
 
 def _words(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
-def _from(connection: duckdb.DuckDBPyConnection, names: list[str], columns) -> dict[str, dict]:
+# How a text can hold a number, as `portable.cast_expr` reads it: 1.5, or $1,200.50, or 1.200,50.
+_WRITTEN = ("number", "amount", "amount_comma")
+_DIGITS = {
+    "number": r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$",
+    "amount": r"^[+-]?(\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?)$",
+    "amount_comma": r"^[+-]?(\d{1,3}(\.\d{3})+|\d+)(,\d+)?$",
+}
+
+
+def _number(value: str, way: str) -> str:
+    text = f"trim({value})"
+    if way != "number":
+        text = (
+            f"regexp_replace(regexp_replace({text}, '[$€£¥₹%\\s\\x{{A0}}]', '', 'g'), '^\\((.*)\\)$', '-\\1')"
+        )
+    plain = {
+        "number": text,
+        "amount": f"replace({text}, ',', '')",
+        "amount_comma": f"replace(replace({text}, '.', ''), ',', '.')",
+    }[way]
+    read = f"TRY_CAST({plain} AS DOUBLE)"
+    return f"CASE WHEN regexp_matches({text}, '{_DIGITS[way]}') AND isfinite({read}) THEN {read} END"
+
+
+def _from(
+    connection: duckdb.DuckDBPyConnection,
+    names: list[str],
+    columns,
+    renamed: dict[str, dict[str, str]] | None = None,
+) -> dict[str, dict]:
     """The table and column behind each column. With tables under each other, those of all of them."""
     out: dict[str, dict] = {c: {"from": [], "how": []} for c in columns}
     spelled = {c.lower(): c for c in out}
     for name in names:
         for column in connection.sql(f"SELECT * FROM {quoted(name)}").columns:
-            if column.lower() in spelled:
-                out[spelled[column.lower()]]["from"].append([name, column])
+            now = (renamed or {}).get(name, {}).get(column, column).lower()
+            if now in spelled:
+                out[spelled[now]]["from"].append([name, column])
     return out
 
 

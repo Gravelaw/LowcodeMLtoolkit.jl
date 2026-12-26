@@ -63,7 +63,13 @@ export function addData(app) {
     if (!sent) return;
     catalog = { key: sent.upload, source: { upload: sent.upload } };
     for (const f of files) if (f.view.kind === "sas7bdat") f.view.answer({ catalog: catalog.source });
-    note.replaceChildren(h("p", null, `${file.name} gives the names for the codes of the SAS files.`));
+    const leave = button("Leave it out", () => {
+      forget({ view: {}, source: catalog.source });
+      catalog = null;
+      for (const f of files) if (f.view.kind === "sas7bdat") f.view.answer({ catalog: null });
+      note.replaceChildren();
+    }, "text");
+    note.replaceChildren(h("p", null, `${file.name} gives the names for the codes of the SAS files. `, leave));
   }
   const isCatalog = (name) => name.toLowerCase().endsWith(".sas7bcat");
   function addFiles(chosen) {

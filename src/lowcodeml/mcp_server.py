@@ -278,7 +278,18 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "combine": lambda r: (
         {
             k: r[k]
-            for k in ("ready", "sentence", "warnings", "recipe", "rows", "left", "right", "partly")
+            for k in (
+                "ready",
+                "sentence",
+                "warnings",
+                "recipe",
+                "rows",
+                "left",
+                "right",
+                "partly",
+                "perhaps",
+                "mixed",
+            )
             if k in r
         }
         | ({"links": [_link_view(x) for x in r["links"]]} if len(r.get("links", [])) > 1 else {})
@@ -540,6 +551,19 @@ class Recipe(InTime):
         list[Link] | None,
         Field(
             description="Settings for each added table on its own. Then only base goes beside it, no tables"
+        ),
+    ] = None
+    rename: Annotated[
+        dict[str, dict[str, str]] | None,
+        Field(
+            description="With rows: {table: {its column: the name in the others}}, for the pairs in `perhaps` that the user "
+            "says are the same"
+        ),
+    ] = None
+    read: Annotated[
+        dict[str, Literal["number", "text"]] | None,
+        Field(
+            description="With rows, for the columns in `mixed`: read the texts as numbers, or keep the column as text"
         ),
     ] = None
     alike: Annotated[

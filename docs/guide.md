@@ -1157,6 +1157,8 @@ p.combine("sales", "customers", on="customer", same={"Acme Ltd.": "Acme Ltd"}, s
 
 `ithax-ml combine sales customers --suggest-names` prints the pairs, `--same "Acme Ltd.=Acme Ltd"` uses one, and `--unmatched first --save left_over` keeps the rows without a match.
 
+**Tables under each other, with other names.** Exports rename their columns. When `jan` has `Qty` and `feb` has `Quantity`, the page asks "Are they the same?", and one click makes them one column. Pairs that it does not see can be chosen under "Columns that are not in every table". When `amount` is a number in one table and text in another, such as `3,5` and `unknown`, choose "Read as numbers" or "Keep as text". A text that is no number becomes a blank, and the page counts them. In Python: `p.stack(["jan", "feb"], rename={"feb": {"Quantity": "Qty"}}, read={"amount": "number"}, save="year")`. On the command line: `ithax-ml combine jan feb --stack --rename feb.Quantity=Qty --read amount=number`.
+
 **Values written differently.** A number and a text are compared as numbers, so 7 and 007 are the same. For names, tick "Ignore capitals and spaces".
 
 On the command line, `--on nfl_id` or `--on nfl_id=player` sets the match, `--measure s=average,highest` the summaries, `--every-row` keeps all rows, and `--matching` leaves out rows without a match. Without `--save` you only see the result.

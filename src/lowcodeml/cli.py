@@ -316,6 +316,22 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="column=average,highest",
         help="how to summarize a column when several rows match",
     )
+    p.add_argument(
+        "--rename",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="TABLE.COLUMN=NAME",
+        help="with --stack: this column has the name NAME in the other tables",
+    )
+    p.add_argument(
+        "--read",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="COLUMN=number",
+        help="with --stack: numbers in one table and text in another; read as number, or keep as text",
+    )
     p.add_argument("--ignore-case", action="store_true", help="ignore capitals and spaces when matching")
     p.add_argument(
         "--same",
@@ -1181,7 +1197,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "combine":
         from . import alone, combine
 
-        recipe = {"how": "rows", "tables": args.tables}
+        recipe = {"how": "rows", "tables": args.tables, **_stacking(args)}
+        if not args.stack and (args.rename or args.read):
+            raise PipelineError("--rename and --read are for --stack.", "usage")
         if not args.stack:
             recipe = {
                 "base": args.tables[0],
@@ -1237,7 +1255,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             or args.suggest_names
             or args.unmatched
         ):
-            raise PipelineError("--stack only takes tables, --save and the rows of the preview.", "usage")
+            raise PipelineError(
+                "--stack only takes tables, --rename, --read, --save and the rows of the preview.", "usage"
+            )
         if args.random and args.where:
             raise PipelineError("Choose either --random or --where.", "usage")
         sample: dict = {"rows": args.rows, "how": "random" if args.random else None}
@@ -2464,6 +2484,17 @@ def show_combined(result: dict) -> str:
         }
         lines += ["", result["preview"]["about"], show_rows(shown)]
     return "\n".join(lines)
+
+
+def _stacking(args: argparse.Namespace) -> dict:
+    """The names and the way of reading for tables under each other."""
+    names: dict[str, dict[str, str]] = {}
+    for column, name in args.rename:
+        table = next((t for t in args.tables if column.startswith(f"{t}.")), None)
+        if table is None:
+            raise PipelineError(f"Write --rename as TABLE.COLUMN=NAME, not {column}={name}.", "usage")
+        names.setdefault(table, {})[column[len(table) + 1 :]] = name
+    return {"rename": names or None, "read": dict(args.read) or None}
 
 
 def show_nearly(result: dict) -> str:

@@ -56,6 +56,8 @@ def read(
         try:
             frame, found = reader(str(source), row_limit=wanted or AT_ONCE, row_offset=done, **more)
         except (pyreadstat.ReadstatError, pyreadstat.PyreadstatError, UnicodeDecodeError) as error:
+            if catalog is not None:
+                _check_catalog(catalog)
             hint = " Set the encoding, such as cp1252." if "encoding" in str(error).lower() else ""
             raise PipelineError(
                 f"{name} is no {PROGRAMS[suffix]} file that can be read: {error}.{hint}", "unreadable"
@@ -94,6 +96,19 @@ def read(
         "codes": {c: n for c, n in names.items() if n and c in columns},
         "notes": _said(meta, marked, keep),
     }
+
+
+def _check_catalog(catalog: Path) -> None:
+    import pyreadstat
+
+    try:
+        pyreadstat.read_sas7bcat(str(catalog))
+    except (pyreadstat.ReadstatError, pyreadstat.PyreadstatError, UnicodeDecodeError) as error:
+        raise PipelineError(
+            f"{catalog.name} is no SAS catalog that can be read: {error}. The rows can be read without it, but then codes "
+            "have no names.",
+            "unreadable",
+        ) from error
 
 
 def _all_rows(reader, source: Path, more: dict) -> int | None:

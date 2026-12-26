@@ -158,6 +158,7 @@ def test_the_command_line(shop, capsys):
 
 
 def test_two_ticks_on_the_page(page, workbench, shop):  # noqa: F811
+    page.goto(workbench)
     page.goto(f"{workbench.split('#')[0]}#/shop/data?view=combine&table=sales")
     page.get_by_label("Column of sales, match 1").select_option("customer")
     main_ = page.locator("main")

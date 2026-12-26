@@ -75,7 +75,7 @@ export function combinePage(app) {
     const fresh = { how: "columns", base, tables: [], links, sample: SAMPLE, picked: 0 };
     state = under.length > 1 || app.query.how === "rows" ? { ...fresh, how: "rows", tables: under, links: [] } : fresh;
     const made = from && tables[from].options.combine;
-    if (made) state = { ...fresh, how: made.how, base: made.base ?? base, tables: made.how === "rows" ? made.tables : [], links: linksOf(made) };
+    if (made) state = { ...fresh, how: made.how, base: made.base ?? base, tables: made.how === "rows" ? made.tables : [], links: linksOf(made), rename: made.rename, read: made.read };
     if (inUse(state).some((n) => !tables[n])) state = { ...fresh, links: [] };
     drafts.set(key, state);
   } else if (!from && app.query.table && tables[app.query.table] && state.base !== app.query.table && !state.links.length) state.base = app.query.table;
@@ -93,7 +93,12 @@ export function combinePage(app) {
   const columnsOf = (name) => [...Object.keys(tables[name].types), ...tables[name].derived].map((c) => c.toLowerCase()).sort().join("\n");
 
   const own = (name) => [...Object.keys(tables[name].types), ...tables[name].derived];
-  const recipe = () => (state.how === "rows" ? { how: "rows", tables: state.tables } : { base: state.base, links: state.links.map(({ auto, idea, ...link }) => link) });
+  /** What was said about columns of tables that are still there. */
+  const under_ = () => {
+    const rename = Object.fromEntries(Object.entries(state.rename ?? {}).filter(([n, names]) => state.tables.includes(n) && Object.keys(names).length));
+    return { ...(Object.keys(rename).length && { rename }), ...(Object.keys(state.read ?? {}).length && { read: state.read }) };
+  };
+  const recipe = () => (state.how === "rows" ? { how: "rows", tables: state.tables, ...under_() } : { base: state.base, links: state.links.map(({ auto, idea, ...link }) => link) });
   /** The link whose settings are shown, and what is known about it. */
   const chosen = () => state.links[state.picked], facts = () => found?.links?.[state.picked];
   /** What hangs on each table, so that a change can be seen. */
@@ -492,8 +497,9 @@ export function combinePage(app) {
   // ---- right: what the data says
 
   function shown() {
+    const asks = new Map(state.how === "rows" ? [...found.perhaps, ...found.mixed].map((one) => [one.said, one]) : []);
     const keep = (extra) => app.keep({ title: `Combined: ${joined(inUse(state))}`, text: found.sentence, scope: found.scope.note, notes: found.warnings, code: found.sql, query: true, ...extra });
-    const parts = [h("section", null, h("p", { class: "lead" }, found.sentence), found.warnings.map((w) => notice("warn", w, w.includes("if capitals") && button("Match them too", () => {
+    const parts = [h("section", null, h("p", { class: "lead" }, found.sentence), found.warnings.filter((w) => !asks.has(w)).map((w) => notice("warn", w, w.includes("if capitals") && button("Match them too", () => {
       change({ links: state.links.map((l, i) => (found.links[i].would_match > 0 ? { ...l, loose: true } : l)) });
       match.replaceChildren();
     }, "text"), w.includes("how old a value may be") && state.links.map((l, i) => {
@@ -506,7 +512,12 @@ export function combinePage(app) {
     if (state.how === "rows") {
       const rows = found.tables.map((t) => ({ label: t.table, value: t.rows }));
       parts.push(chart({ title: "Rows from each table", keep, svg: bars("Rows from each table", rows), data: { columns: [{ key: "label", label: "table" }, { key: "value", label: "rows", num: true }], rows } }));
-      if (found.partly.length) parts.push(fold("Columns that are not in every table", table([{ key: "column", label: "Column" }, { key: "missing", label: "Missing in", wrap: true }], found.partly.map((p) => ({ column: p.column, missing: joined(p.missing_in) })))));
+      if (asks.size) parts.splice(1, 0, section("One column or two?", null, [...asks.values()].map(question)));
+      if (found.partly.length) parts.push(fold("Columns that are not in every table", table([{ key: "column", label: "Column" }, { key: "missing", label: "Missing in", wrap: true, render: (p) => joined(p.missing_in) },
+        { key: "same", label: "Same as", render: (p) => sameAs(p) }], found.partly)));
+      const said = Object.entries(under_().rename ?? {}).flatMap(([n, names]) => Object.entries(names).map(([was, name]) => [`${was} of ${n} is ${name}`, () => change({ rename: { ...state.rename, [n]: Object.fromEntries(Object.entries(names).filter(([k]) => k !== was)) } })]));
+      said.push(...Object.entries(state.read ?? {}).map(([c, how]) => [`${c} is ${how === "text" ? "kept as text" : "read as numbers"}`, () => change({ read: Object.fromEntries(Object.entries(state.read).filter(([k]) => k !== c)) })]));
+      if (said.length) parts.push(fold(`${plural(said.length, "choice")} about columns`, said.map(([words, undo]) => h("div", { class: "row" }, h("span", null, words), button("Undo", undo, "text", { "aria-label": `Undo: ${words}` })))));
     } else if (facts()?.linked) {
       const sides = [facts().left, facts().right].map((x) => ({ ...x, off: (x.early ?? 0) + (x.old ?? 0), blank: x.blank + (x.undated ?? 0) }));
       const blank = sides.some((x) => x.blank), title = "How many rows find a match";
@@ -519,6 +530,17 @@ export function combinePage(app) {
     }
     return parts;
   }
+
+  /** Say that a column of some tables is one of the others under another name. */
+  const rename = (tables_, was, name) => change({ rename: { ...state.rename, ...Object.fromEntries(tables_.map((n) => [n, { ...state.rename?.[n], [was]: name }])) } });
+  /** Columns that may be the same one, or that are numbers here and text there. */
+  const question = (one) => (one.other
+    ? notice("warn", one.said, button(`Yes, call it ${one.column}`, () => rename(one.other_in, one.other, one.column), "text"))
+    : notice("warn", one.said, button("Read as numbers", () => change({ read: { ...state.read, [one.column]: "number" } }), "text"), button("Keep as text", () => change({ read: { ...state.read, [one.column]: "text" } }), "text")));
+  const sameAs = (p) => {
+    const free = found.partly.filter((o) => o !== p && !o.in.some((n) => p.in.includes(n))).map((o) => o.column);
+    return free.length > 0 && select([["", "Choose…"], ...free], "", (name) => name && rename(p.in, p.column, name), { "aria-label": `${p.column} is the same as` });
+  };
 
   const pair = (same) => {
     relink({ same });

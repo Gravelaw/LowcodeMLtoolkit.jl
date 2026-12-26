@@ -178,6 +178,8 @@ class Project:
     def stack(self, tables: list[str], save: str | None = None, **options: Any) -> dict:
         """Put tables with the same columns under each other. Shows the result, or keeps it with `save`.
 
+        A column with another name in one table gets that of the others with rename={"feb": {"Quantity": "Qty"}}. One
+        that is numbers here and text there is read with read={"amount": "number"}, or kept with "text".
         Without `save`, sample chooses the rows of the preview, as for `combine`.
         """
         from . import combine

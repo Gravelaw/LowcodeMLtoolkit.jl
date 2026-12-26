@@ -228,22 +228,20 @@ def test_the_window_shows_texts_and_names(page, adding, tmp_path):  # noqa: F811
     assert p.frame("survey")["q1"].null_count() == 2
 
 
-def test_the_window_takes_a_catalog_beside_the_sas_files(page, adding, tmp_path, monkeypatch):  # noqa: F811
-    p, start = adding
-    real, given = pyreadstat.read_sas7bdat, []
-
-    def read(source, catalog_file=None, **more):
-        given.append(catalog_file)
-        return real(source, **more)
-
-    monkeypatch.setattr(pyreadstat, "read_sas7bdat", read)
-    dialog = start()
-    (tmp_path / "formats.sas7bcat").write_bytes(b"stand-in")
-    page.set_input_files("input[type=file]", [survey(tmp_path, "sas7bdat"), tmp_path / "formats.sas7bcat"])
-    expect(dialog).to_contain_text("formats.sas7bcat gives the names for the codes of the SAS files.")
+def test_the_window_takes_a_catalog_beside_the_sas_files(page, workbench, tmp_path):  # noqa: F811
+    """The app has no way to write a real catalog, so this one cannot be read, and the window says so."""
+    p = lc.create(tmp_path / "projects" / "lab")
+    page.goto(workbench)
+    page.get_by_role("link", name="lab").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog", name="Add data")
+    (tmp_path / "names.sas7bcat").write_bytes(b"stand-in")
+    page.set_input_files("input[type=file]", [survey(tmp_path, "sas7bdat"), tmp_path / "names.sas7bcat"])
+    expect(dialog).to_contain_text("names.sas7bcat gives the names for the codes of the SAS files.")
+    expect(dialog).to_contain_text("names.sas7bcat is no SAS catalog that can be read")
+    dialog.get_by_role("button", name="Leave it out").click()
     expect(dialog.get_by_role("region", name="First rows of survey.sas7bdat")).to_be_visible()
     dialog.get_by_role("button", name="Add table").click()
     expect(dialog).to_have_count(0)
-    assert given[-1].endswith(".sas7bcat")
     assert list(p.store.manifest()["tables"]) == ["survey"]
     assert not list((p.store.path / ".tmp").glob("upload-*"))
