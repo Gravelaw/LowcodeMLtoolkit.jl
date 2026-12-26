@@ -47,6 +47,7 @@ from . import (
     combine,
     data,
     formulas,
+    made_up,
     notes,
     origin,
     registry,
@@ -780,6 +781,14 @@ def _projects_and_data(app: Server) -> None:
         name = check_name(name, "project name")
         Store.create(workspace.folder / name, task)
         return {"project": name, "task": task}
+
+    @app.tool("Open the practice project")
+    def practice_project() -> dict:
+        """A project with made-up customers, some of whom leave, and their orders, for a user without data of their
+        own or to show how something works. It is made on the first call and opened after that. Say that the data
+        is made up."""
+        store, made = made_up.start(workspace.folder / made_up.NAME)
+        return {"project": store.path.name, "made": made, "tables": list(store.manifest()["tables"])}
 
     def may_change_task(project: str, task: str, ctx: Context) -> Approval | Elicit[Approval]:
         split = app.locked(project)

@@ -903,6 +903,35 @@ def test_the_width_of_the_panes_is_set_and_stays(page, workbench, csv, tmp_path)
     assert width("#top") == 240
 
 
+def test_from_no_file_to_a_first_model_with_practice_data(page, workbench):
+    """One click makes the project. The app then warns about the column that is only known afterwards."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.get_by_role("button", name="Try it with practice data").click()
+    expect(page.get_by_role("heading", name="customers", level=1)).to_be_visible()
+    expect(page.get_by_text("Made-up data for practice")).to_be_visible()
+    page.get_by_role("link", name="Choose what to predict").click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("radio", name="left").check()
+    box.get_by_role("button", name="Next", exact=True).click()
+    expect(box).to_contain_text("Do you know closing_fee before left?")
+    box.get_by_role("button", name="No, leave closing_fee out").click()
+    expect(box).not_to_contain_text("Do you know closing_fee before left?")
+    box.get_by_role("button", name="Next", exact=True).click()
+    box.get_by_role("button", name=re.compile("^Set .*aside")).click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Model").click()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001, Logistic regression")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("Made-up data for practice")).to_be_visible()
+    # With a project there, the page is about the projects, and none of them is made again.
+    page.goto(f"{workbench.split('#')[0]}#/")
+    expect(page.get_by_role("link", name="practice", exact=True)).to_be_visible()
+    expect(page.get_by_text("Made-up data for practice")).to_have_count(0)
+    assert not problems
+
+
 def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, tmp_path):
     """Diagrams, charts, tables and the drawing of a network: by dragging, with the keys, and kept."""
     problems = []

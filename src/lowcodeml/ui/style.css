@@ -1471,6 +1471,12 @@ section,
   margin-top: var(--space-4);
   color: var(--soft);
 }
+/* A quiet line that stays under the title. The page has the grey of other tags, so this one is light. */
+.head .tag {
+  display: inline-block;
+  margin-top: var(--space-6);
+  background: var(--bg);
+}
 .acts {
   display: flex;
   flex-wrap: wrap;
