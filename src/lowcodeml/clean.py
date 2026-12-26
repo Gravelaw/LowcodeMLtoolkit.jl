@@ -6,6 +6,7 @@ taken back. What must be learned from many rows, such as an average to fill in, 
 
 from __future__ import annotations
 
+import contextlib
 import re
 
 import numpy as np
@@ -310,6 +311,53 @@ def count_blanks(store: Store, table: str, columns: list[str] | None = None) -> 
     return {"rows": seen["rows"], "any": seen.get("any", 0), "each": each}
 
 
+def find_values(store: Store, table: str, values: list) -> dict:
+    """The columns that hold any of these values, compared as the step `blank` does it. For numbers and dates also the
+    range of all other values: a code such as 99 lies far outside it (`apart`), a real age of 99 does not."""
+    lf, note = _rows(store, table)
+    schema = lf.collect_schema()
+    names, wanted, hits = [c for c in schema if c != ROW], [], {}
+    for i, name in enumerate(names):
+        tests = []
+        for value in values:
+            with contextlib.suppress(PipelineError):  # a word cannot be in a column of numbers
+                tests.append((pl.col(name) == core._typed(value, schema[name], name)).fill_null(False))
+        if schema[name] == pl.Boolean or not tests:
+            continue
+        hit = pl.any_horizontal(tests)
+        wanted.append(hit.sum().alias(f"{i}"))
+        if schema[name] != pl.String:
+            rest = pl.col(name).filter(~hit)
+            wanted += [rest.min().alias(f"{i} low"), rest.max().alias(f"{i} high")]
+        hits[i] = hit
+    seen = lf.select(wanted).collect(engine="streaming").row(0, named=True) if wanted else {}
+    held = [i for i in hits if seen[f"{i}"]]
+    ends = {i: (seen[f"{i} low"], seen[f"{i} high"]) for i in held if seen.get(f"{i} low") is not None}
+    away = {}  # how far the nearest of these values lies from all the others, and how far those are apart
+    for i, (low, high) in ends.items():
+        value, low, high = (
+            pl.col(names[i]).filter(hits[i]).to_physical(),
+            *(_physical(e) for e in (low, high)),
+        )
+        away[i] = (
+            pl.max_horizontal(low - value, value - high).min().cast(pl.Float64).alias(f"{i}"),
+            high - low,
+        )
+    nearest = lf.select([e for e, _ in away.values()]).collect(engine="streaming").row(0) if away else ()
+    apart = {i: gap > max(wide, 1) for (i, (_, wide)), gap in zip(away.items(), nearest, strict=True)}
+    out = []
+    for i in held:
+        out.append({"column": names[i], "rows": seen[f"{i}"]})
+        if i in ends:
+            low, high = (e if isinstance(e, int | float) else str(e) for e in ends[i])
+            out[-1] |= {"low": low, "high": high, "apart": apart[i]}
+    return {"table": table, "note": note, "columns": out}
+
+
+def _physical(value) -> float:
+    return value if isinstance(value, int | float) else pl.Series([value]).to_physical()[0]
+
+
 def _known(columns: list[str], known: list[str]) -> None:
     if absent := [c for c in columns if c not in known]:
         raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
@@ -511,7 +559,8 @@ def _codes_beside_a_scale(name: str, values: pl.Series) -> list[dict]:
     example points with a penalty, so `_per_family` keeps this only when several numbered columns have it."""
     if not _family(name) or values.min() not in SCALE_CODES:
         return []
-    is_code = values.is_in(SCALE_CODES)
+    values = values.cast(pl.Float64)  # averages have decimals, and polars compares only within one type
+    is_code = values.is_in([float(c) for c in SCALE_CODES])
     rest, rows = values.filter(~is_code), int(is_code.sum())
     if rest.len() < 10 or rows < FEWEST_CODES:
         return []
@@ -639,12 +688,16 @@ def preview_step(store: Store, table: str, step: dict) -> dict:
             differs = after[name].is_not_null()
         elif before.schema[name] == after.schema[name]:
             differs = before[name].ne_missing(after[name])
+        elif before.schema[name].is_numeric() and after.schema[name].is_numeric():  # an average has decimals
+            differs = before[name].cast(pl.Float64).ne_missing(after[name].cast(pl.Float64))
         else:
             differs = before[name].cast(pl.String).ne_missing(after[name].cast(pl.String))
         rows = int(differs.sum())
         out["changed"].append({"column": name, "rows": rows})
         if main is None or rows > most:
             main, most, places = name, rows, differs
+    if step["op"] == "fill":
+        out["still_blank"] = sum(after[c].null_count() for c in step["columns"])
     here = after.filter(places).select(*[c for c in used if c != main][:5], pl.col(main).alias("after"))
     if main in before.columns:
         here = here.with_columns(before.filter(places)[main].alias("before"))

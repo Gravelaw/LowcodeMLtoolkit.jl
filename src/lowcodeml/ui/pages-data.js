@@ -3,8 +3,9 @@ import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, 
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
-import { cleanDialog, cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
+import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
 import { combinePage } from "./pages-combine.js";
+import { cleanPage, openClean } from "./pages-quality.js";
 import { beforeAfter, changesList, changesOf, saveAsDialog, sinceImport, whereDialog } from "./pages-saved.js";
 import { spacePage } from "./pages-space.js";
 import { sqlPage } from "./pages-sql.js";
@@ -20,6 +21,7 @@ export async function dataPage(app) {
   const combine = to({ view: "combine", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("join"), "Combine tables"]), sql = to({ view: "sql", table: ["sql", "combine"].includes(app.query.view) ? null : name }, [icon("sql"), "Query with SQL"]);
   if (app.query.view === "combine") return { title: "Combine tables", about: "Put columns or rows of several tables together. Nothing is saved until you say so.", actions: sql, body: combinePage(app) };
   if (app.query.view === "sql") return { title: "Query with SQL", about: "Ask your tables anything. A query only reads, so it cannot change them.", actions: combine, body: sqlPage(app) };
+  if (app.query.view === "clean") return cleanPage(app, name);
   const count = plural(Object.keys(info.types).length + info.derived.length, "column"), things = h("div", { class: "found-line" }), inShort = h("span");
   const tabs = h("nav", { class: "tabs", "aria-label": "Show" }, to({ table: name }, count, view === "columns"), to({ table: name, view: "rows" }, "Rows", view === "rows"));
   const known = profiles.get(stateOf(app, name)), steps = made(app, name, info, things, inShort);
@@ -27,7 +29,7 @@ export async function dataPage(app) {
     const at = app.query.choose;
     delete app.query.choose;
     history.replaceState(null, "", app.address("data", app.query));
-    if (at === "clean" || app.view.task !== "analysis") setTimeout(() => document.querySelector("dialog") || (at === "clean" ? cleanDialog(app, name) : targetDialog(app, name, at)));
+    if (app.view.task !== "analysis") setTimeout(() => document.querySelector("dialog") || targetDialog(app, name, at));
   }
   /** Say on the Clean card what else was found, and name it as the next step. Large tables wait until somebody asks. */
   let asked = false, ended = false, holes = null, listed = () => {};
@@ -58,7 +60,7 @@ export async function dataPage(app) {
     if (asked) return;
     asked = true;
     if (info.rows > QUICK && !foundWords(app, name)) offer();
-    else look().catch(() => things.replaceChildren()); // the dialog looks again, and says what went wrong
+    else look().catch(() => things.replaceChildren()); // the page for cleaning looks again, and says what went wrong
   };
   /** Say on the Clean card how many columns have blanks, once they are counted. */
   const measured = (profile) => {
@@ -77,7 +79,7 @@ export async function dataPage(app) {
   return {
     title: name,
     about: `${plural(info.rows, "row")} and ${count}${sinceImport(info)}`,
-    actions: [combine, sql, button([icon("clean"), "Clean this table…"], () => cleanDialog(app, name), "main")],
+    actions: [combine, sql, button([icon("clean"), "Clean this table"], () => openClean(app, name), "main")],
     table: name,
     body: [steps.node, h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
   };
@@ -114,7 +116,7 @@ function made(app, name, info, things, inShort) {
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
       from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, said ? "Change the combination" : "Open the query"), button("Details…", where, "text")] },
     { title: "Clean", now: inShort, body: [things, any && beforeAfter(info), any && changes,
-      button("See what to clean…", () => cleanDialog(app, name), "text"),
+      h("a", { href: app.address("data", { table: name, view: "clean", show: "found" }) }, "See what to clean"),
       count > 0 && h("a", { href: app.address("data", { ...view, as: "imported" }) }, "See it as imported"),
       any && button("Save as a new table or file…", () => saveAsDialog(app, name), "text"),
       h("small", null, any ? "Saved in this project. " : "Changes are saved in this project. ", `${from.inputs || from.copied ? "The rows it was made from stay" : `${from.name} stays`} as ${from.inputs || from.copied ? "they are" : "it is"}. `, button("Where?", where, "text", { "aria-label": `Where is ${name} saved?` }))] },
@@ -294,7 +296,7 @@ export async function factsOf(app, name, say) {
 const CHANGED = { class: "changed", "aria-description": "changed, not saved" };
 /** What a column holds, at a glance. The words are in the Type column. */
 const KINDS = { category: "Ab", text: "T", boolean: "Y/N" };
-const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith("date") ? "31" : "12"));
+export const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith("date") ? "31" : "12"));
 
 /** The findings of a column under its name. Two of one kind, such as sure and likely spellings, are said once. */
 const findingWords = (findings) => [...new Set(findings.map(FINDING))].map((words, i, all) => h("small", { class: "warn", title: findings.filter((w) => FINDING(w) === words).map((w) => w.evidence).join("\n") }, words, i < all.length - 1 && ", "));
@@ -390,7 +392,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { for (const c of chosen) if (key === "role" || c.type) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
     if (document.activeElement !== find) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove();
-    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => ["feature", "ignore"].includes(k))], "role"), button("Clean…", () => cleanDialog(app, name, { columns: chosen.map((c) => c.column) }), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
+    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => ["feature", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
       : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
   }
   function drawBar() {
@@ -464,20 +466,26 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   return [h("header", null, tabs, status, top), info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), grid, bar];
 }
 
-function detail(app, p, f, warnings = [], c, edit, draw, info) {
-  const title = `${f.name} in ${p.table}`, unused = info.roles[c.column] === "ignore";
+/** The values of one column: a chart, and its facts beside it. `p`: the profile it comes from. */
+export function columnPicture(app, p, f) {
+  const title = `${f.name} in ${p.table}`;
   const keep = (extra) => app.keep({ title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
   const ends = f.histogram && binEnds(f.histogram.edges);
   const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: ends[i][0], to: ends[i][1], rows: n }))
     : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
-  return h("div", { class: "form" },
-    warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
-    h("div", { class: "row" }, button(`Clean ${f.name}…`, () => cleanDialog(app, p.table, { columns: [f.name] }))),
-    h("div", { class: "pair" },
+  return h("div", { class: "pair" },
       !rows.length ? h("p", null, "Every value is blank.") : f.histogram
         ? chart({ title, keep, svg: histogram(title, f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })
         : chart({ title, keep, svg: bars(title, rows), data: { columns: [{ key: "label", label: f.name }, { key: "value", label: "rows", num: true }], rows } }),
       facts([["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], ["Different values", num(f.unique)],
         ...(f.kind === "number" ? [["Average", num(f.mean)], ["Median", num(f.quantiles["50%"])], ["Middle half", `${num(f.quantiles["25%"])} to ${num(f.quantiles["75%"])}`], ["Spread (SD)", num(f.sd)], ["Zeros", num(f.zeros)]] : []),
-        f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]])));
+        f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]]));
+}
+
+function detail(app, p, f, warnings = [], c, edit, draw, info) {
+  const unused = info.roles[c.column] === "ignore";
+  return h("div", { class: "form" },
+    warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
+    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name]))),
+    columnPicture(app, p, f));
 }

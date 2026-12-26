@@ -1,5 +1,6 @@
 // Building blocks shared by every page: elements, requests, background jobs, tables and dialogs.
 // Text always goes in through textContent, so data can never become markup.
+import { icon } from "./icons.js";
 
 export function h(tag, props, ...children) {
   return fill(document.createElement(tag), props, children);
@@ -262,6 +263,54 @@ function setFolded(title, on) {
   folds[place()] = on ? [...others, title].slice(-40) : others;
   localStorage.setItem("folds", JSON.stringify(folds));
 }
+/**
+ * The edge of a pane, which makes it wider or narrower: by dragging, with the arrow keys, and back to the usual width with
+ * a double click. The width is remembered in this browser and stands in --menu-width or --panel-width, which `theme.js` sets
+ * before the first paint. `pane` finds the pane, `most` says how wide it may get. `shut` and `fold` are for a pane that also
+ * folds when it is made very narrow.
+ */
+export function edge(label, key, { pane, least, usual, most, shut = () => false, fold }) {
+  const width = () => Math.round(pane().getBoundingClientRect().width);
+  const say = () => {
+    const now = shut() ? 0 : width();
+    for (const [name, value] of [["valuemin", fold ? 0 : least], ["valuemax", most()], ["valuenow", now], ["valuetext", now ? `${now} pixels` : "Folded"]]) node.setAttribute(`aria-${name}`, value);
+  };
+  const set = (wanted) => {
+    const folds = Boolean(fold) && wanted < least * 0.6;
+    if (folds !== shut()) fold?.();
+    if (!folds) {
+      const next = Math.round(Math.max(least, Math.min(most(), wanted)));
+      document.documentElement.style.setProperty(`--${key}-width`, `${next}px`);
+      localStorage.setItem(`${key}-width`, next);
+    }
+    say();
+  };
+  let from = null; // where the drag began, and how wide the pane was
+  const end = () => {
+    from = null;
+    delete document.documentElement.dataset.sizing;
+  };
+  const node = h("div", { class: `edge ${key}-edge`, role: "separator", tabindex: 0, "aria-orientation": "vertical", "aria-label": label, title: "Drag to change the width. Double-click for the usual width.",
+    onfocus: say,
+    onpointerdown: (e) => {
+      if (e.button) return;
+      e.preventDefault(); // no text gets selected on the way
+      node.setPointerCapture(e.pointerId);
+      from = { x: e.clientX, width: width() };
+      document.documentElement.dataset.sizing = "";
+    },
+    onpointermove: (e) => from && e.clientX !== from.x && set(from.width + e.clientX - from.x),
+    onpointerup: end, onpointercancel: end, onlostpointercapture: end,
+    ondblclick: () => set(usual),
+    onkeydown: (e) => {
+      const now = shut() ? 0 : width();
+      const wanted = { ArrowLeft: now <= least ? 0 : now - 16, ArrowRight: now ? now + 16 : least, Home: least, End: most() }[e.key];
+      if (wanted == null || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      set(wanted);
+    } });
+  return node;
+}
 const PANEL = "*panel"; // the whole left panel, next to the titles of the parts
 /**
  * The small button that folds a part and opens it again. The styles read its state and hide what belongs to it, so a
@@ -375,24 +424,21 @@ export const modelPick = ([key, { label }], hints) => {
 /**
  * Left: what you decide. Right: what the data says. The panel stays in sight while the answer moves, and scrolls by
  * itself when it is longer than the screen. Its button, or a part with the class "stay", stays at the lower edge of
- * what can be seen of it. The line between the two folds the panel, which gives its room to the answer.
+ * what can be seen of it. The button in its heading folds the panel, which gives its room to the answer.
  */
 export function split(left, right) {
-  const panel = h("aside", { class: "panel" }, left);
-  heights.observe(panel);
-  const words = h("span"), say = () => {
-    const shut = isFolded(PANEL);
-    line.setAttribute("aria-expanded", String(!shut));
-    line.title = shut ? "Open the settings" : "Fold the settings";
-    line.setAttribute("aria-label", line.title);
-    words.textContent = shut ? "Settings" : "";
-  };
-  const line = h("button", { type: "button", class: "pane-line", onclick: () => {
-    setFolded(PANEL, !isFolded(PANEL));
+  const turn = (words, kind, name, ...more) => h("button", { type: "button", class: kind, title: words, "aria-label": words, "aria-expanded": String(kind === "pane-fold"), onclick: () => {
+    setFolded(PANEL, kind === "pane-fold");
     say();
-  } }, words);
+    (kind === "pane-fold" ? open : shut).focus({ preventScroll: true });
+  } }, icon(name), more);
+  const shut = turn("Fold the settings", "pane-fold", "menu"), open = turn("Open the settings", "pane-open", "unfold", h("span", null, "Settings"));
+  const panel = h("aside", { class: "panel" }, h("div", { class: "pane-head" }, "Settings", shut), left);
+  heights.observe(panel);
+  const size = edge("Width of the settings", "panel", { pane: () => panel, least: 260, usual: 300, most: () => Math.min(600, Math.round(panel.parentElement.clientWidth / 2)) });
+  const node = h("div", { class: "split" }, panel, open, size, h("div", { class: "says" }, right)), say = () => node.classList.toggle("shut", isFolded(PANEL));
   say();
-  return h("div", { class: "split" }, panel, line, h("div", { class: "says" }, right));
+  return node;
 }
 /** For a link that fills in the panel: it must not lead to a folded one. */
 export const openPanel = () => setFolded(PANEL, false);
@@ -674,7 +720,7 @@ const sizes = new ResizeObserver((seen) => {
  * columns: [{key, label, num, render, wrap, sort, head}]; sort: a key or a function of the row; head: this column names
  * the row, so it is read out with every other cell. Give each table a `label`, its name. `order` remembers
  * {key, down} for a table that is drawn again. With `sorting`, the rows are a part of a larger table that somebody
- * else sorts: every heading calls it with its key. The result has again(row), which draws one line anew, and
+ * else sorts: every heading calls it with its key, except those with sort: false. The result has again(row), which draws one line anew, and
  * listed(), the rows in the order they have now.
  */
 export function table(columns, rows, { picked, label, more, order = {}, sorting } = {}) {
@@ -694,7 +740,7 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
   const draw = (list) => body.replaceChildren(...(listed = list).flatMap(made));
   let first = rows;
   const heads = shown.map((c) => {
-    if (sorting) {
+    if (sorting && c.sort !== false) {
       return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(c.label ?? c.key, () => sorting(c.key)));
     }
     if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : c.label ?? c.key);

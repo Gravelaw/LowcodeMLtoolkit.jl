@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { addData } from "./pages-add.js";
@@ -7,6 +7,7 @@ import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
+import { unsavedFix } from "./pages-quality.js";
 import { reportPage, unsavedWords } from "./pages-report.js";
 import { queryDone, unsavedQuery } from "./pages-sql.js";
 import { unsavedCombination } from "./pages-combine.js";
@@ -48,7 +49,20 @@ app.menu = async () => {
 /** Where a run is shown: groups and unusual rows are answers on Explore, the others are models. */
 app.runAddress = (run) => (run.task === "clustering" || run.task === "anomaly" ? app.address("explore", { q: run.task === "clustering" ? "alike" : "unusual", table: run.table, run: run.id }) : app.address("model", { run: run.id }));
 app.home = () => `projects/${url(app.id)}`;
-app.act = (action, params) => post(`${app.home()}/actions/${action}`, params);
+// How often a table was given other values, and how many of those `app.view` knows of.
+let changes = 0, known = 0, saving = 0;
+app.act = async (action, params) => {
+  const other = ["steps", "types"].includes(action);
+  if (!other) return post(`${app.home()}/actions/${action}`, params);
+  saving++;
+  try {
+    const result = await post(`${app.home()}/actions/${action}`, params);
+    changes++;
+    return result;
+  } finally {
+    saving--;
+  }
+};
 /**
  * Run a job. Resolves with its result when the person is still on the same view, otherwise with undefined;
  * then the message in the corner links to `at`, an address or a function of the result. With `always`, the caller gets
@@ -57,9 +71,12 @@ app.act = (action, params) => post(`${app.home()}/actions/${action}`, params);
  */
 app.run = async (kind, params, title, { say, at, always, stays, words } = {}) => {
   const mine = turn;
-  const link = at ?? location.hash;
+  const link = at ?? location.hash, before = changes;
+  // Measuring belongs to the values that the page knows. Between a save and the new page it would measure others.
+  if (QUIET.has(kind) && (saving || known !== changes)) return undefined;
   try {
     const { result } = await start(app.id, kind, params, title, say);
+    if (QUIET.has(kind) && (saving || before !== changes)) return undefined;
     if (always || mine === turn) return result;
     toast(result ? words?.(result) ?? `Done: ${title}.` : `Cancelled: ${title}.`, false, !result ? null : typeof link === "function" ? link(result) : link);
     if (stays) return result;
@@ -150,12 +167,13 @@ async function show(moveFocus = true) {
     if (mine === turn) main.removeAttribute("aria-busy");
   };
   try {
-    const home = `projects/${url(id)}`;
+    const home = `projects/${url(id)}`, now = changes;
     const [info, view, runs, models, findings] = await Promise.all([get("app"), ...(id ? [home, `${home}/runs`, `${home}/models`, `${home}/findings`].map(get) : [])]);
     if (mine !== turn) return;
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
     const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
+    known = now;
     bar();
     if (id) resume(id);
     const draw = !id ? projectsPage : page === "project" ? projectPage : PAGES[page]?.[1];
@@ -230,6 +248,8 @@ function foldMenu() {
   bar();
   if (held) document.getElementById("fold-menu").focus();
 }
+document.getElementById("top").after(edge("Width of the menu", "menu", { pane: () => document.getElementById("top"), least: 200, usual: 240, most: () => Math.min(480, Math.round(innerWidth * 0.4)),
+  shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 const short = (n) => (n < 1e5 ? num(n) : n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
@@ -242,7 +262,7 @@ function bar() {
   if (id && app.query.table) app.looked = { id, name: app.query.table };
   top.replaceChildren(...[
     h("div", { class: "first" }, h("a", { class: "brand", href: "#/", "aria-label": "Ithax-ML, all projects" }, h("span", { class: "mark", "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("span", null, "Ithax-ML")),
-      button(icon("menu"), foldMenu, "side", { id: "fold-menu", "aria-label": shut ? "Open the menu" : "Fold the menu", "aria-expanded": String(!shut), "aria-keyshortcuts": "Control+B", title: `${shut ? "Open" : "Fold"} the menu (Ctrl+B)` })),
+      button(icon(shut ? "unfold" : "menu"), foldMenu, "side", { id: "fold-menu", "aria-label": shut ? "Open the menu" : "Fold the menu", "aria-expanded": String(!shut), "aria-keyshortcuts": "Control+B", title: `${shut ? "Open" : "Fold"} the menu (Ctrl+B)` })),
     id && h("div", { class: "project" }, menu("projects", [icon("folder"), h("span", null, id), " ▾"], `Project ${id}`, "side",
       link(app.address("project"), "Project settings and log", app.page === "project"),
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
@@ -345,7 +365,7 @@ async function resume(id) {
 /** Find a page, table, column or run by typing part of its name. */
 /** Words people look for, and where the answer is. The last one names the purpose a project needs for it. */
 const FEATURES = [
-  ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
+  ["Clean a table (blanks, wrong values, spellings)", "data", { view: "clean" }], ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
   ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }],
   ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Find the best model and settings (tuning, AutoML)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Drift", "deploy", {}],
 ];
@@ -429,7 +449,7 @@ async function projectPage() {
   };
 }
 
-addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
+addEventListener("beforeunload", (e) => (unsaved() || unsavedQuery() || unsavedCombination() || unsavedFix() || unsavedNetwork() || unsavedWords()) && e.preventDefault());
 addEventListener("hashchange", () => {
   if (location.hash.startsWith("#token=")) return location.reload(); // the address of a new start, pasted into this tab
   if (returning && location.hash === here.hash) return void (returning = false);
