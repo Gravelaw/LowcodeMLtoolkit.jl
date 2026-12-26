@@ -844,6 +844,7 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
     page.reload()
     edge(name)
     expect(page.locator(rows)).to_have_css("height", f"{usual - 184}px")
+    expect(edge(name)).to_have_attribute("aria-valuenow", str(usual - 184))  # also without the focus
 
     # Full screen: turning a page draws the part again and stays there.
     page.get_by_role("button", name="Full screen").click()
@@ -856,16 +857,26 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
     assert height(rows) == usual - 184
     edge(name).dblclick()
     assert height(rows) == usual
+    edge(name).press("Home")
+    assert height(rows) == 160  # its heading and three rows
+    edge(name).press("End")
+    assert height(rows) <= 2 * page.evaluate("innerHeight")
+    edge(name).press("Enter")
+    assert height(rows) == usual
 
     # A chart is drawn anew at its height, and keeps it for another column.
     page.goto(f"{base}#/tall/explore?table=people")
     chart = page.locator(".lower-edge:visible").first
     expect(chart).to_be_visible()
+    # First drawn at a usual width and then once more at the width it has on the page.
+    drawn = "() => { const plot = document.querySelector('.chart-box .plot'); return plot && Math.abs(plot.viewBox.baseVal.width - plot.clientWidth) < 16; }"
+    page.wait_for_function(drawn)
     before = height(".chart-box .plot")
     drag(chart.get_attribute("aria-label"), 150)
     assert abs(height(".chart-box .plot") - before - 150) <= 3
     page.reload()
     expect(chart).to_be_visible()
+    page.wait_for_function(drawn)
     assert abs(height(".chart-box .plot") - before - 150) <= 3
 
     page.goto(f"{base}#/tall/data?view=combine")
@@ -888,7 +899,16 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
     assert height(".net-canvas") > 500
     page.locator(".net-tools").get_by_role("button", name="Leave full screen").click()
     page.wait_for_function("!document.fullscreenElement")
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.set_viewport_size({"width": 360, "height": 760})
+    for view in (
+        "data?table=people&view=rows",
+        "data?view=combine",
+        "explore",
+        "model?view=network&from=empty",
+    ):
+        page.goto(f"{base}#/tall/{view}")
+        expect(page.locator(".lower-edge:visible").first).to_be_visible(timeout=30_000)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
     assert not problems
 
 

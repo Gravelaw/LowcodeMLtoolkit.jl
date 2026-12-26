@@ -268,8 +268,8 @@ function setFolded(title, on) {
 }
 /**
  * What can be held to make something larger or smaller: by dragging, with the arrow keys, and back to the usual size with
- * a double click. `upright` is an edge between left and right. `turned` is for a pane that lies on the other side of it.
- * now(), least() and most() are in pixels, `set` takes the wanted size, or null for the usual one.
+ * a double click or Enter. `upright` is an edge between left and right. `turned` is for a pane that lies on the other side of it.
+ * `say` is called when the size changes in another way. now(), least() and most() are in pixels, `set` takes the wanted size, or null for the usual one.
  */
 function holdable(kind, label, { upright, turned = false, folds = false, now, least, most, set, says = (size) => `${size} pixels` }) {
   const [less, larger] = upright ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"], way = turned ? -1 : 1;
@@ -286,7 +286,7 @@ function holdable(kind, label, { upright, turned = false, folds = false, now, le
     from = null;
     delete document.documentElement.dataset.sizing;
   };
-  const node = h("div", { class: `edge ${kind}`, role: "separator", tabindex: 0, "aria-orientation": upright ? "vertical" : "horizontal", "aria-label": label, title: `Drag to change the ${upright ? "width" : "height"}. Double-click for the usual ${upright ? "width" : "height"}.`,
+  const node = h("div", { class: `edge ${kind}`, role: "separator", tabindex: 0, "aria-orientation": upright ? "vertical" : "horizontal", "aria-label": label, title: `Drag to change the ${upright ? "width" : "height"}. Double-click or press Enter for the usual ${upright ? "width" : "height"}.`,
     onfocus: say,
     onpointerdown: (e) => {
       if (e.button) return;
@@ -300,6 +300,7 @@ function holdable(kind, label, { upright, turned = false, folds = false, now, le
     onpointerup: end, onpointercancel: end, onlostpointercapture: end,
     ondblclick: () => to(null),
     onkeydown: (e) => {
+      if (e.key === "Enter") return to(null);
       const size = now(), step = { [less]: -16 * way, [larger]: 16 * way }[e.key];
       const wanted = step ? (step < 0 && size <= least() ? 0 : step > 0 && !size ? least() : size + step) : { Home: least(), End: most() }[e.key];
       if (wanted == null || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -307,7 +308,9 @@ function holdable(kind, label, { upright, turned = false, folds = false, now, le
       e.stopPropagation();
       to(wanted);
     } });
-  return node;
+  // Read out with its value also by those who only pass by it.
+  new ResizeObserver(() => node.isConnected && say()).observe(node);
+  return Object.assign(node, { say });
 }
 /**
  * The edge of a pane, which makes it wider or narrower. The width is remembered in this browser and stands in --menu-width
@@ -334,8 +337,11 @@ function keepHeight(name, size) {
   tall[place()] = Object.fromEntries(Object.entries(size == null ? others : { ...others, [name]: size }).slice(-40));
   localStorage.setItem("heights", JSON.stringify(tall));
 }
+const LOW = 160; // a heading and three lines
+/** Nothing gets higher than twice the window. */
+export const highest = () => 2 * innerHeight;
 /** The lower edge of a diagram, chart or table. `set` gets the height, or null for the usual one. */
-export function lowerEdge(label, { name, now, least = () => 120, most, set }) {
+export function lowerEdge(label, { name, now, least = () => LOW, most, set }) {
   return holdable("lower-edge", `Height of ${label}`, { least, now, most, set: (wanted) => {
     const size = wanted == null ? null : Math.round(Math.max(least(), Math.min(most(), wanted)));
     keepHeight(name(), size);
@@ -349,13 +355,14 @@ const OPENS = 320; // what is lower than this has nothing to gain from an edge o
  */
 export function sizable(box, label, name = () => label, free = false) {
   const show = (size) => (size ? box.style.setProperty("--pane-height", `${size}px`) : box.style.removeProperty("--pane-height"));
-  const node = lowerEdge(label, { name, now: () => box.offsetHeight, most: () => (free ? 1200 : box.scrollHeight + box.offsetHeight - box.clientHeight), set: show });
+  const node = lowerEdge(label, { name, now: () => box.offsetHeight, most: () => Math.max(LOW, Math.min(highest(), free ? Infinity : box.scrollHeight + box.offsetHeight - box.clientHeight)), set: show });
   let first = true;
   box.append(node);
   new ResizeObserver(() => {
     if (!box.isConnected) return;
     if (first) show(heightOf(name()));
     first = false;
+    node.say();
     const high = free || box.scrollHeight > OPENS;
     node.hidden = !high && !heightOf(name());
     box.classList.toggle("large", high || box.scrollWidth > box.clientWidth + 24);

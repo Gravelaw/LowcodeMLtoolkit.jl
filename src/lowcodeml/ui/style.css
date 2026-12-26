@@ -2598,9 +2598,11 @@ dialog.large {
   }
   .tail {
     display: flex;
+    max-width: 100%;
     margin-left: auto;
   }
   .tail .side {
+    flex: none;
     width: 40px;
     padding: 0;
     justify-content: center;
@@ -2616,6 +2618,7 @@ dialog.large {
   }
   #jobs:has(.going) {
     display: flex;
+    min-width: 0;
     max-width: 220px;
     margin: 0;
     padding: var(--space-4) var(--space-10);

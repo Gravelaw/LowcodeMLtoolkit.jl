@@ -1,6 +1,6 @@
 // How the charts are used: read a value, zoom, move, change axes and colours, with mouse, touch or keys.
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
-import { beneath, button, copyTable, field, fold, h, heightOf, input, lowerEdge, num, s, save, select, table, tick, toast } from "./core.js";
+import { beneath, button, copyTable, field, fold, h, heightOf, highest, input, lowerEdge, num, s, save, select, table, tick, toast } from "./core.js";
 import { centre, idOf, ink, short } from "./chart-plot.js";
 import { copyPicture, csv, picture, png } from "./chart-file.js";
 
@@ -65,7 +65,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   // On Explore a chart keeps its height when other columns are chosen.
   const name = () => ((q) => (location.hash.split("/")[2]?.startsWith("explore") ? `chart ${q.get("q") ?? ""}` : title))(new URLSearchParams(location.hash.split("?")[1]));
   view.tall = heightOf(name());
-  const lower = lowerEdge(title, { name, now: () => Math.round(svg.getBoundingClientRect().height), least: () => made.can?.least ?? 160, most: () => 1600, set: (size) => {
+  const lower = lowerEdge(title, { name, now: () => Math.round(svg.getBoundingClientRect().height), least: () => made.can?.least ?? 160, most: () => Math.max(made.can?.least ?? 160, highest()), set: (size) => {
     view.tall = size ?? undefined;
     draw();
   } });
@@ -100,6 +100,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     svg.append(over);
     over.replaceChildren();
     lower.hidden = !made.can?.tall;
+    if (lower.isConnected) lower.say();
     whole.disabled = !zoomed();
     closer.disabled = further.disabled = !made.axes.x && !made.axes.y;
     state.textContent = [view.said, made.cut && "An axis is cut off, so the length of the bars does not show their size."].filter(Boolean).join(" ");

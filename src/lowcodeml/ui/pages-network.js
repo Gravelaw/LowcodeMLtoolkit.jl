@@ -1,6 +1,6 @@
 // The network builder: blocks at the left, the drawing in the middle, the settings of the chosen block at the right.
 // Also the part of the Model page that trains a network, and the picture of one in a run.
-import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, input, list, lowerEdge, notice, num, picks, plural, problem, section, select, table, tell, tick, toast, url, when } from "./core.js";
+import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, section, select, table, tell, tick, toast, url, when } from "./core.js";
 import { bars, chart } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
@@ -673,7 +673,7 @@ function builder(app, state) {
 
   let page = app;
   const high = (size) => (size ? root.style.setProperty("--tall", `${size}px`) : root.style.removeProperty("--tall"));
-  const lower = lowerEdge("the drawing", { name: () => "drawing", now: () => board.node.offsetHeight, least: () => 260, most: () => 1600, set: high });
+  const lower = lowerEdge("the drawing", { name: () => "drawing", now: () => board.node.offsetHeight, least: () => 260, most: () => Math.max(260, highest()), set: high });
   const root = h("div", { class: "form", onkeydown: (e) => {
     const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey, key = e.key.toLowerCase(), typing = e.target.matches("input, select, textarea");
     if (key === "escape" && side.contains(e.target) && picked.size) {
