@@ -38,7 +38,12 @@ class Project:
     # ---- data
 
     def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
-        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file."""
+        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file.
+
+        With like="sales", or under the name of a table there is, the file is compared with that table. Values that
+        do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
+        the type of the new file. True stands for all columns.
+        """
         from .data import import_table
 
         return import_table(self.store, path, name, **options)
@@ -49,11 +54,12 @@ class Project:
 
         return frame(self.store, sql)
 
-    def save_query(self, sql: str, name: str, like: str | None = None) -> dict:
-        """Keep the result of a query as a table. `like` reuses types, roles and steps of another table."""
+    def save_query(self, sql: str, name: str, like: str | None = None, **options: Any) -> dict:
+        """Keep the result of a query as a table. `like` reuses types, roles and steps of another table.
+        Options: accept_blanks and own_types, as for `add`."""
         from .sql import save_query
 
-        return save_query(self.store, sql, name, like)
+        return save_query(self.store, sql, name, like, **options)
 
     def combine(
         self, base: str, tables: str | list[str], save: str | None = None, on: Any = None, **options: Any
@@ -174,6 +180,30 @@ class Project:
         from .explore import summarize
 
         return summarize(self.store, table, [by] if isinstance(by, str) else by, **options)
+
+    def histogram(self, table: str, column: str, **options: Any) -> dict:
+        """How the values of a number are spread. Options: by, bars, where."""
+        from .charts import histogram
+
+        return histogram(self.store, table, column, **options)
+
+    def boxes(self, table: str, column: str, by: str | None = None, **options: Any) -> dict:
+        """The middle half, the middle value and the unusual values of a number, per group. Options: where."""
+        from .charts import boxes
+
+        return boxes(self.store, table, column, by, **options)
+
+    def grouped_bars(self, table: str, by: str, split: str, **options: Any) -> dict:
+        """One figure per pair of two labels. Options: how, value, form (beside, stacked, share), where."""
+        from .charts import grouped_bars
+
+        return grouped_bars(self.store, table, by, split, **options)
+
+    def density(self, table: str, x: str, y: str, **options: Any) -> dict:
+        """How many rows lie where, for two numbers. Options: where, within."""
+        from .charts import density
+
+        return density(self.store, table, x, y, **options)
 
     def explain_change(
         self, table: str, value: str, before: str, after: str, segments: list[str], **options

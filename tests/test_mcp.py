@@ -352,6 +352,10 @@ async def test_questions_and_the_report(home):
         )
         assert against["references"] == {"city": "Rome"}
         assert (await call("clustermap", **at))["pairs"]
+        spread = await call("value_spread", **at, column="income", by="city", kind="boxes")
+        assert len(spread["groups"]) == 3 and "points" not in spread["groups"][0]
+        assert (await call("value_spread", **at, column="income"))["counts"]
+        assert (await call("grouped_bars", **at, by="city", split="left", form="share"))["sentence"]
         assert (await call("time_pattern", **at, value="income", time="day", every="week"))["sentence"]
         assert len(await call("test_log", project="demo")) == 6
         groups = await call("find_groups", **at, groups=3)

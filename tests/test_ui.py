@@ -2766,6 +2766,84 @@ def test_explore_draws_time_whole_and_marks_an_older_answer(page, workbench, tmp
     expect(page.get_by_text("your earlier choices")).to_be_hidden()
 
 
+def test_everyday_charts_on_explore(page, workbench, tmp_path):
+    rng = np.random.default_rng(1)
+    n = 3000
+    arm = rng.choice(["placebo", "low", "high", "usual"], n, p=[0.4, 0.3, 0.2, 0.1])
+    table = pl.DataFrame(
+        {
+            "arm": arm,
+            "agegroup": rng.integers(1, 6, n),
+            "study": rng.choice([1, 2], n),
+            "weight": rng.normal(70, 9, n).round(1),
+            "pressure": (rng.normal(120, 12, n) - 8 * (arm == "high")).round(1),
+        }
+    )
+    table.write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "every").add(tmp_path / "t.parquet")
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t")
+    says, panel = page.locator(".says").first, page.locator(".panel").first
+    lead = says.locator(".lead")
+
+    def take_field(name, value):
+        label = panel.locator("label").filter(has=page.locator("span", has_text=re.compile(f"^{name}$")))
+        label.locator("select").select_option(value)
+
+    # Both columns are named, and all five age groups are there although only three get a colour.
+    take_field("For each", "study")
+    take_field("And each", "agegroup")
+    expect(says.get_by_role("heading", name="Number of rows by agegroup and study")).to_be_visible()
+    expect(says.locator(".legend")).to_contain_text("study = 1")
+    assert page.evaluate("document.querySelector('.says svg.plot').plot.made.targets.length") == 10
+    take_field("For each", "arm")
+    expect(says.locator("svg.plot").first).to_contain_text("arm placebo, agegroup")
+
+    take_field("Show", "spread")
+    take_field("Number", "pressure")
+    expect(lead).to_contain_text("Half of the values lie between")
+    bars = "document.querySelector('.says svg.plot').plot.made.targets.map((t) => t.tip)"
+    wide = page.evaluate(bars)
+    says.get_by_role("button", name="Zoom in").click()
+    says.get_by_role("button", name="Zoom in").click()
+    says.get_by_role("button", name="Zoom in").click()
+    expect(says.locator(".state")).to_contain_text("In this part each bar is")
+    assert not set(page.evaluate(bars)) & set(wide)
+    take_field("Split by", "arm")
+    expect(says.locator(".legend")).to_contain_text("arm = high")
+    expect(says).to_contain_text("other value of arm (usual)")
+
+    take_field("Show", "boxes")
+    take_field("Number", "pressure")
+    take_field("For each", "arm")
+    expect(lead).to_contain_text("lowest for arm = high")
+    says.get_by_role("link", name="Test whether they differ").click()
+    page.get_by_role("button", name="Test", exact=True).click()
+    expect(says).to_contain_text("pressure")
+    expect(page.get_by_role("heading", name="Average pressure by arm")).to_be_visible()
+
+    page.goto(f"{page.url.split('#')[0]}#/every/explore?table=t")
+    take_field("Show", "bars")
+    take_field("Split by", "arm")
+    take_field("For each", "arm")  # the two lists never name the same column
+    expect(says.locator(".chart-box")).to_be_visible()
+    take_field("Split by", "study")
+    take_field("Bars", "share")
+    expect(lead).to_contain_text("The share of study = 1 is highest for arm =")
+    says.get_by_role("button", name="Add to report").click()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+
+    take_field("Show", "grid")
+    expect(lead).to_contain_text("Half of the rows lie in")
+    says.get_by_role("application").focus()
+    page.keyboard.press("ArrowRight")
+    expect(says.locator(".tip")).to_contain_text("row")
+    assert not problems
+
+
 def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     lines = [f"2024-{m:02d}-{d:02d},{'abc'[d % 3]},{m * d % 17}" for m in range(1, 13) for d in range(1, 21)]
     (tmp_path / "t.csv").write_text("day,arm,score\n" + "\n".join(lines))
@@ -3194,3 +3272,35 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible(timeout=30_000)
     assert not problems, problems
+
+
+def test_a_report_with_a_title_and_a_total_is_put_right_in_a_few_clicks(page, workbench, tmp_path):
+    """The names stand in row 4 and the last row is a total: one press for each, and the sum is right."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "shop", task="analysis")
+    lines = [f"Region {i % 5},{i}.5" for i in range(50)]
+    total = f"Total,{sum(range(50)) + 25}"
+    (tmp_path / "sales.csv").write_text(
+        "\n".join(["Sales of May,", ",", "Made by hand,", "Region,Amount", *lines, total])
+    )
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    page.set_input_files("input[type=file]", tmp_path / "sales.csv")
+    dialog.get_by_role("button", name="Import", exact=True).click()
+    expect(dialog).to_contain_text("Are the names in row 4?", timeout=60_000)
+    expect(dialog.get_by_role("region", name="First rows of sales.csv")).to_contain_text("Made by hand")
+    assert not p.store.manifest()["tables"]
+    dialog.get_by_role("button", name="Yes, import from row 4").click()
+    expect(dialog).to_have_count(0, timeout=60_000)
+    assert p.frame("sales").columns[1:] == ["Region", "Amount"]
+
+    page.goto(f"{workbench.split('#')[0]}#/shop/data?table=sales&view=clean&show=found")
+    page.get_by_role("button", name="Remove this row…").click()
+    expect(page.locator(".lead")).to_have_text("1 row of 51 goes, 50 stay.", timeout=60_000)
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.get_by_text("Nothing stands out.")).to_be_visible(timeout=60_000)
+    assert p.frame("sales")["Amount"].sum() == sum(range(50)) + 25
+    assert not problems

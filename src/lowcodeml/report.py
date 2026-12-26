@@ -71,7 +71,15 @@ def made_from(store: Store, finding: dict) -> dict | None:
         rows = data.table_meta(store, name)["rows"] if log == [] else log[-1]["after"] if log else None
         steps = [step_words(s) for s in store.table_entry(name)["steps"]]
         out[name] = {"print": data.fingerprint(store, name), "steps": steps, "rows": rows}
+        if blank := made_blank(store, name):
+            out[name]["made_blank"] = blank
     return out or None
+
+
+def made_blank(store: Store, table: str) -> dict[str, int]:
+    """Columns whose values were accepted as blanks at the import and still are, with how many."""
+    types, compared = data.table_types(store, table), data.table_meta(store, table).get("compared", {})
+    return {c: f["count"] for c, f in compared.get("misfits", {}).items() if types.get(c) == f["type"]}
 
 
 def _of_run(store: Store, run_id: str) -> dict:

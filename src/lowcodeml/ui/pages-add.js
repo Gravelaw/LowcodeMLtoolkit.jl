@@ -1,5 +1,5 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
-import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, grouped, get, h, input, lostNotes, notice, num, plural, problem, select, size, start, tell, toast, upload, url } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, fitting, grouped, get, h, input, notice, num, plural, problem, select, size, start, table, tell, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 
 const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
@@ -11,7 +11,7 @@ const columnsOf = (result) => result.columns.map((c) => c.toLowerCase()).sort().
 
 export function addData(app) {
   const project = app.id, here = location.hash, names = Object.keys(app.view.tables);
-  const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "");
+  const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "", () => files.forEach(again));
   const sheet = input(""), header = input("", { type: "number", min: 0, placeholder: "1" }), sql = h("textarea", { rows: 2, class: "mono" });
   let files = [], running = false, leaving = false;
 
@@ -27,7 +27,10 @@ export function addData(app) {
   }
   function add(key, source, label, bytes) {
     if (files.some((f) => f.key === key)) return;
-    const name = input(nameFor(label), { maxlength: 64, required: true, "aria-label": `Table name for ${label}`, oninput: () => hint(file) });
+    const name = input(nameFor(label), { maxlength: 64, required: true, "aria-label": `Table name for ${label}`, oninput: () => {
+      again(file);
+      hint(file);
+    } });
     const file = { key, source, label, bytes, name, hint: h("small"), said: h("div", { class: "wide" }) };
     files.push(file);
   }
@@ -39,6 +42,11 @@ export function addData(app) {
     if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }
+  /** Another table to compare with: what was asked about the old one no longer counts. */
+  const again = (file) => {
+    if (file.fits) file.said.replaceChildren();
+    file.fits = null;
+  };
   const remove = (file) => {
     files = files.filter((f) => f !== file);
     draw();
@@ -101,20 +109,40 @@ export function addData(app) {
       if (!sent) return undefined;
       file.source = { upload: sent.upload };
     }
-    const told = { ...params, name: file.name.value, header_row: rowOf(file), short_lines: file.short?.value ?? null, long_lines: file.long?.value ?? null, ...file.source };
+    const told = { ...params, name: file.name.value, header_row: rowOf(file), short_lines: file.short?.value ?? null, long_lines: file.long?.value ?? null, ask_header: !file.header, ...file.fits?.read(), ...file.source };
     const { result } = await start(project, "import", told, `Import ${file.name.value}`, (text, ...more) => say(place ? `${place}, ${file.label}: ${text}` : text, ...more));
     return result;
   }
   function failed(file, error) {
+    file.asks = ["names_or_data", "short_lines", "long_lines"].includes(error.code);
+    file.fits = error.code === "misfits" ? fitting(error) : null;
+    if (file.fits) {
+      file.said.replaceChildren(h("div", { class: "form" }, notice("warn", `${file.label} does not fit ${like.value || file.name.value.trim()}. Nothing was imported yet. Choose what happens to these values, then import it again.`), file.fits.node));
+      return file.fits.node.querySelector("select").focus({ preventScroll: true });
+    }
+    if (error.code === "title_rows") return askHeader(file, error.details);
     const [asked] = error.details ?? [], them = asked?.lines === 1 ? "this line" : `these ${num(asked?.lines ?? 0)} lines`;
     if (error.code === "names_or_data") file.header = select([["0", "No, they are the first row of data"], ["1", "Yes, these are the names"]]);
     if (error.code === "short_lines") file.short = select([["leave_out", `Leave out ${them}`], ["keep", `Read ${them}, with blanks at the end`]]);
     if (error.code === "long_lines") file.long = select([["leave_out", `Leave out ${them}`]]);
-    if (error.code === "title_rows" && !file.header) file.header = input(1, { type: "number", min: 1 });
-    if (file.header) file.header.value = error.details?.[0]?.header_row ?? file.header.value;
     error.message = error.message.replace(/ \((?:short|long)_lines = \w+\)/g, ""); // the choice is a field below
     const named = file.header?.tagName === "SELECT" ? "Are these the names of the columns?" : `Row with the column names in ${file.label}`;
-    file.said.replaceChildren(...[problem(error), file.header && field(named, file.header), file.short && field("Lines with fewer values than names", file.short), file.long && field("Lines with too many values", file.long), (file.short || file.long || named.startsWith("Are")) && h("small", null, "Then import again.")].filter(Boolean));
+    file.said.replaceChildren(...[problem(error), file.header && field(named, file.header), file.short && field("Lines with fewer values than names", file.short), file.long && field("Lines with too many values", file.long), file.asks && h("small", null, "Then import again.")].filter(Boolean));
+    return undefined;
+  }
+  /** The names seem to stand further down: the first rows to look at, and one press for the row that looks right. */
+  function askHeader(file, [{ header_row: likely }, ...seen]) {
+    const wide = Math.max(...seen.map((r) => r.cells.length)), title = `First rows of ${file.label}`;
+    const cells = Array.from({ length: wide }, (_, i) => ({ key: `${i}`, label: `${i + 1}`, render: (r) => r.cells[i] ?? "" }));
+    file.header = input(likely, { type: "number", min: 1 });
+    const yes = button(`Yes, import from row ${likely}`, () => {
+      file.header.value = likely;
+      box.querySelector(".go > .main").click();
+    });
+    file.asks = true;
+    file.said.replaceChildren(h("div", { class: "form" }, notice("warn", `Are the names in row ${likely}? ${file.label} seems to begin with a title. Nothing was imported yet.`),
+      table([{ key: "row", label: "Row" }, ...cells], seen, { label: title, picked: (r) => r.row === likely }), h("div", { class: "row" }, yes), field(`Row with the column names in ${file.label}`, file.header, "Or type another row, then import again.")));
+    return yes.focus({ preventScroll: true });
   }
   async function importAll(say) {
     const open = files.filter((f) => !f.done);
@@ -130,13 +158,13 @@ export function addData(app) {
     let stopped = false, wrong = null;
     try {
       for (const [i, file] of open.entries()) {
-        file.said.replaceChildren();
         try {
           const result = await bring(file, params, say, open.length > 1 && `File ${i + 1} of ${open.length}`);
           if (!result) {
             stopped = true;
             break;
           }
+          file.said.replaceChildren();
           file.old = file.replaces;
           file.done = result;
           if (files.length > 1 && app.id === project) app.menu().catch(() => {}); // the import went well, whatever the menu shows
@@ -158,11 +186,12 @@ export function addData(app) {
     if (!box.open) return away(added, stopped, wrong, count, replaced);
     if (stopped) {
       if (files.length > 1) note.replaceChildren(h("p", null, `Stopped. ${count}.`));
-    } else if (wrong) throw files.length > 1 ? new ApiError({ title: `${count}. The reason is below each file that is missing. Fix it or remove the file, then import again.` }) : hushed();
+    } else if (wrong && files.length === 1 && (files[0].fits || files[0].asks)) return; // the question stands below the file
+    else if (wrong) throw files.length > 1 ? new ApiError({ title: `${count}. The reason is below each file that is missing. Fix it or remove the file, then import again.` }) : hushed();
     else if (added.length > 1) finished(added, replaced);
     else {
-      if (lost(added)) toast(lost(added), true);
-      else if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`);
+      if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`);
+      else if (added[0].compared?.says.length) toast(`Added ${added[0].table}. ${plural(added[0].compared.says.length, "difference")} from ${added[0].compared.with}, listed under File.`);
       leave("data", { table: added[0].table });
     }
   }
@@ -174,7 +203,6 @@ export function addData(app) {
     const at = added.length ? app.address("data", { table: added[0].table }, project) : null;
     if (wrong) toast(`${files.length > 1 ? `${count}. ` : ""}${wrong.message}`, true, at);
     else if (stopped) toast(files.length > 1 ? `Stopped. ${count}.` : `Cancelled: Import ${files[0].label}.`, false, at);
-    else if (lost(added)) toast(lost(added), true, at);
     else toast(added.length > 1 ? (replaced ? `${outcome(added, replaced)}.` : `${added.length} files were added.`) : `${replaced ? "Replaced" : "Added"} ${added[0].table}.${old(added) ? ` ${old(added)}` : ""}`, false, at);
     if (added.length && app.id === project) !names.length && location.hash === here ? app.reload() : app.menu();
   }
@@ -186,8 +214,6 @@ export function addData(app) {
     const tables = [...new Set(added.flatMap((r) => r.now_outdated ?? []))].filter((t) => !added.some((r) => r.table === t));
     return tables.length ? `Now out of date: ${joined(tables)}. ${tables.length === 1 ? "It still holds" : "They still hold"} the old rows until you update ${tables.length === 1 ? "it" : "them"} on the Data page.` : "";
   };
-  /** What became blank because it did not fit the types that a table already had. */
-  const lost = (added) => added.flatMap((r) => lostNotes(r.notes)).join(" ");
   function leave(page, query) {
     leaving = true;
     box.close();
@@ -199,7 +225,7 @@ export function addData(app) {
     const only = added.length === 2 ? "Both files have" : "All files have";
     box.setAttribute("aria-label", outcome(added, replaced));
     const title = h("h2", { tabindex: -1 }, outcome(added, replaced));
-    box.replaceChildren(...[title, old(added) && notice("warn", old(added)), lost(added) && notice("warn", lost(added))].filter(Boolean),
+    box.replaceChildren(...[title, old(added) && notice("warn", old(added))].filter(Boolean),
       h("ul", { class: "files" }, added.map((r) => h("li", null, button(`${r.table}, ${plural(r.rows, "row")}`, () => leave("data", { table: r.table }))))),
       ...alike.map((group) => h("div", { class: "form" }, h("p", null, `${group.length === added.length ? only : `${joined(group)} have`} the same columns, so they can become one table. The tables you added stay as they are.`),
         h("div", { class: "row" }, button("Put them under each other…", () => leave("data", { view: "combine", under: group.join(",") }), "main")))),

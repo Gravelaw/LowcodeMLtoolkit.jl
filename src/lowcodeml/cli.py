@@ -105,6 +105,15 @@ def build_parser() -> argparse.ArgumentParser:
         text = "keep a record of live use for `ithax-ml live`: in the project, or in FOLDER"
         p.add_argument("--watch", nargs="?", const=True, default=False, metavar="FOLDER", help=text)
 
+    def fit_options(p: argparse.ArgumentParser, when: str = "") -> None:
+        text = f"{when}when values of COLUMN do not fit the table before: "
+        for name, act in (
+            ("--accept-blanks", "make them blank"),
+            ("--own-type", "give it the type of the new rows"),
+        ):
+            more = " (may be given again; 'all' for every column)"
+            p.add_argument(name, action="append", default=[], metavar="COLUMN", help=text + act + more)
+
     def file_options(p: argparse.ArgumentParser) -> None:
         group = p.add_argument_group("how to read the file")
         group.add_argument("--sheet", help="Excel sheet (default: the first)")
@@ -143,13 +152,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("add", "Import CSV, Excel, JSON, Parquet, SQLite or DuckDB files, each as a table")
     p.add_argument("files", nargs="+", metavar="file")
     p.add_argument("--name", help="name of the table, for one file (default: the name of the file)")
-    p.add_argument("--like", help="reuse types, roles and steps of this table")
+    p.add_argument("--like", help="reuse types, roles and steps of this table, and compare the file with it")
+    fit_options(p)
     file_options(p)
 
     p = command("query", "Run SQL over the tables of the project")
     p.add_argument("sql", help="a SELECT, or - to read it from standard input")
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
     p.add_argument("--like", help="with --save: reuse types, roles and steps of this table")
+    fit_options(p, "with --save: ")
     p.add_argument("--limit", type=int, default=20, help="rows to show, up to 1000 (default: 20)")
 
     p = command("combine", "Put tables together: add columns from another table, or stack rows")
@@ -183,6 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--where", type=_pair, metavar="column=value,value", help="preview the rows with these values"
     )
     p.add_argument("--save", metavar="NAME", help="keep the result as a table")
+    fit_options(p, "with --save: ")
 
     p = command("types", "Show or change column types")
     p.add_argument("table")
@@ -578,6 +590,12 @@ def _file_options(args: argparse.Namespace) -> dict:
     return {k: v for k in names if (v := getattr(args, k)) is not None}
 
 
+def _fits(args: argparse.Namespace) -> dict:
+    """What to do with values that do not fit the types of the table before."""
+    given = {"accept_blanks": args.accept_blanks, "own_types": args.own_type}
+    return {k: True if v == ["all"] else v for k, v in given.items() if v}
+
+
 def _model_path(project: str, reference: str) -> Path:
     path = Path(reference)
     if path.exists() and (path.is_file() or (path / "manifest.json").is_file()):
@@ -679,9 +697,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         text = sys.stdin.read() if args.sql == "-" else args.sql
         if args.save:
-            return sql.save_query(store, text, args.save, args.like), 0
-        if args.like:
-            raise PipelineError("--like only works together with --save.", "usage")
+            return sql.save_query(store, text, args.save, args.like, **_fits(args)), 0
+        if args.like or any(_fits(args).values()):
+            raise PipelineError("--like, --accept-blanks and --own-type only work with --save.", "usage")
         return sql.query(store, text, args.limit), 0
     if name == "combine":
         from . import combine
@@ -711,7 +729,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 raise PipelineError(
                     "A saved table has all rows. Leave out --rows, --random and --where.", "usage"
                 )
-            return combine.save(store, args.save, **recipe), 0
+            return combine.save(store, args.save, **_fits(args), **recipe), 0
         return combine.check(store, **recipe, sample=sample), 0
     if name == "types":
         if args.types:
@@ -1157,7 +1175,7 @@ def _stop_signals() -> Iterator[threading.Event]:
 
 def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     """One table per file. A file that cannot be read stops the rest, and the message says how far it came."""
-    options = {"like": args.like, **_file_options(args)}
+    options = {"like": args.like, **_fits(args), **_file_options(args)}
     if len(args.files) == 1:
         return project.add(args.files[0], args.name, **options)
     if args.name:
@@ -1183,6 +1201,8 @@ def show(result: Any) -> str:
         return result
     if isinstance(result, list):
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
+    if "imported" in result and "types" in result:
+        return show_line(result)
     if "own" in result and "metrics" in result:
         return show_metrics(result)
     if "recipe" in result and "sentence" in result:
@@ -1565,6 +1585,8 @@ def show_line(item: Any) -> str:
         return f"{item['id']}  {item['label']:36} {item['metric']} {score['mean']:.4g} ± {score['sd']:.2g}"
     if "imported" in item and "types" in item:
         head = f"{item['table']}: {item['rows']:,} rows, {len(item['columns'])} columns"
+        if item.get("replaced") is not None:
+            head += f" (replaces the {item['replaced']:,} rows that were there)"
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
     if "gate" in item:
         return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
@@ -1604,9 +1626,13 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps({"error": str(error), "code": error.code, "details": error.details}, default=str)
             )
         else:
-            print(f"error: {error}", file=sys.stderr)
+            words = str(error)
+            if error.code == "misfits":  # the names of Python's settings, as this command calls them
+                words = words.replace("own_types", "--own-type").replace("accept_blanks", "--accept-blanks")
+            print(f"error: {words}", file=sys.stderr)
             for detail in error.details[:10]:
-                print("  " + ", ".join(f"{k} {v}" for k, v in detail.items()), file=sys.stderr)
+                said = {k: " | ".join(v) if k == "cells" else v for k, v in detail.items()}
+                print("  " + ", ".join(f"{k} {v}" for k, v in said.items()), file=sys.stderr)
         return code
     except MemoryError:
         print("error: not enough memory", file=sys.stderr)

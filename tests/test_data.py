@@ -284,7 +284,8 @@ TITLED = 'Report "Q1\nMade by Zoë\n\nid;price;city\n1;2;Oslo\n2;3;Rome\n3;4;Lim
 def test_title_rows_are_explained(add):
     with pytest.raises(PipelineError, match="names seem to be in row 4") as refused:
         add(TITLED)
-    assert (refused.value.code, refused.value.details) == ("title_rows", [{"header_row": 4}])
+    assert (refused.value.code, refused.value.details[0]) == ("title_rows", {"header_row": 4})
+    assert refused.value.details[4] == {"row": 4, "cells": ["id", "price", "city"]}
     assert add(TITLED, header_row=4)[1]["rows"] == 3
 
 
@@ -731,3 +732,25 @@ def test_all_rows_are_sorted_not_only_those_on_the_page(tmp_path, monkeypatch):
 def test_the_number_of_different_ids_is_an_amount():
     names = ("game_id", "different_game_id", "most_common_game_id", "different_playId", "playId")
     assert [data.names_rows(n) for n in names] == [True, False, True, False, True]
+
+
+def test_the_page_asks_where_the_names_are_before_it_imports(add, tmp_path):
+    (tmp_path / "t.csv").write_text("Report Q1;;\n;;\nmade by;Zoë;\nid;price;city\n1;2;Oslo\n2;3;Rome\n")
+    p = lc.create(tmp_path / "asks")
+    with pytest.raises(PipelineError, match=r"^The column names seem to be in row 4") as asked:
+        p.add(tmp_path / "t.csv", ask_header=True)
+    assert asked.value.details[0] == {"header_row": 4} and not p.store.manifest()["tables"]
+    assert [d["row"] for d in asked.value.details[1:]] == [1, 2, 3, 4, 5, 6]
+    assert asked.value.details[3]["cells"] == ["made by", "Zoë", ""]
+    p.add(tmp_path / "t.csv", ask_header=True, header_row=4)
+    assert p.frame("t").columns[1:] == ["id", "price", "city"]
+    # Without the question the hint comes before all other notes.
+    assert "names seem to be in row 4" in p.add(tmp_path / "t.csv", "u")["notes"][0]
+
+
+def test_names_far_down_are_among_the_rows_shown():
+    rows = [["Report"]] * 20 + [["id", "price"]] + [["1", "2"]] * 5
+    shown = data._first_rows(rows, 21)
+    assert [r["row"] for r in shown] == list(range(16, 24)) and shown[5]["cells"] == ["id", "price"]
+    # The first of these rows is row 11 of a sheet that was read from there.
+    assert [r["row"] for r in data._first_rows(rows[10:], 21, 11)] == list(range(16, 24))

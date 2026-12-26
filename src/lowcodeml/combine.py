@@ -146,8 +146,16 @@ def _shown(connection: duckdb.DuckDBPyConnection, plan: _Rows | _Columns, sample
     }
 
 
-def save(store: Store, name: str, progress: Progress | None = None, **recipe) -> dict:
-    """Keep a combination as a table. Saving again under the same name uses the tables as they are today."""
+def save(
+    store: Store,
+    name: str,
+    progress: Progress | None = None,
+    accept_blanks: bool | list[str] = False,
+    own_types: bool | list[str] = False,
+    **recipe,
+) -> dict:
+    """Keep a combination as a table. Saving again under the same name uses the tables as they are today. Values that
+    no longer fit the types from before are refused, see `data.import_table`."""
     if "sample" in recipe:
         raise PipelineError("A saved table always has all rows. Leave out the sample.")
     before = (
@@ -185,6 +193,7 @@ def save(store: Store, name: str, progress: Progress | None = None, **recipe) ->
         later=found.get("later", []),
         defaults=_defaults(store, found),
         came_from=found["came_from"],
+        fits={"accept_blanks": accept_blanks, "own_types": own_types},
     )
 
 

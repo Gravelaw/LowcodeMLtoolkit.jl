@@ -34,7 +34,7 @@ function saved(box, key, before, keep) {
 
 /** Where a result comes from: the tables as they were, the rows it used and the method. */
 function sourceOf(f) {
-  const made = Object.entries(f.made ?? {}).map(([name, { rows, steps }]) => `Table ${name}${rows == null ? "" : ` with ${plural(rows, "row")}`}, ${steps.length ? `after these steps: ${steps.join("; ")}` : "without cleaning steps"}`);
+  const made = Object.entries(f.made ?? {}).map(([name, { rows, steps, made_blank: blank = {} }]) => `Table ${name}${rows == null ? "" : ` with ${plural(rows, "row")}`}, ${steps.length ? `after these steps: ${steps.join("; ")}` : "without cleaning steps"}${Object.keys(blank).length ? `. Accepted as blanks at the import: ${Object.entries(blank).map(([c, n]) => `${c}, ${plural(n, "value")}`).join("; ")}` : ""}`);
   // "all 420 rows" says nothing new beside a table with 420 rows.
   const all = Object.entries(f.made ?? {}).flatMap(([name, { rows }]) => (rows == null ? [] : [`all ${plural(rows, "row")}`, `${name}: all ${plural(rows, "row")}`]));
   const scope = (f.scope ?? "").split("; ").filter((one) => one && !all.includes(one)).join("; ");

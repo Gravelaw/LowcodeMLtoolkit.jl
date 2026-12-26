@@ -203,7 +203,17 @@ def _link_view(link: dict) -> dict:
     return {k: link[k] for k in ("tables", "to", "linked", "sentence", "own") if k in link}
 
 
-_IMPORT_CUT = ("source.sha256", "dialect", "options", "id", "file", "columns")
+_IMPORT_CUT = (
+    "source.sha256",
+    "dialect",
+    "options",
+    "id",
+    "file",
+    "columns",
+    "signs",
+    "compared.labels",
+    "compared.misfits",
+)
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
@@ -237,6 +247,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
         k: r[k] for k in ("path", "model", "rows", "columns", "renamed", "notes") if r.get(k) is not None
     },
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
+    "boxes": lambda r: prune(r, "groups.*.points"),
+    "grouped_bars": lambda r: prune(r, "rows", "columns"),
     "compare_groups": lambda r: prune(r, "quantile_plot"),
     "regression": lambda r: prune(r, "quantile_plot", "residuals"),
     "survival_curves": lambda r: prune(
@@ -406,6 +418,21 @@ class Sample(BaseModel):
     values: Annotated[list[str] | None, Field(description="With chosen: the values to look for")] = None
 
 
+Accept = Annotated[
+    list[str] | None,
+    Field(
+        description="After a refusal: columns whose values that do not fit the table before may become blanks. "
+        "Those values are lost in the table, so ask the user"
+    ),
+]
+OwnTypes = Annotated[
+    list[str] | None,
+    Field(
+        description="After a refusal: columns that take the type of the new rows, not that of the table before"
+    ),
+]
+
+
 class Server:
     """What all tools share: the workspace, the job queue and how a function becomes a tool."""
 
@@ -550,7 +577,10 @@ def _against(store: Store, table: str) -> dict[str, str]:
 
 
 def _words(error: PipelineError) -> str:
-    details = [", ".join(f"{k} {v}" for k, v in d.items()) for d in error.details[:10]]
+    details = [
+        ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items())
+        for d in error.details[:10]
+    ]
     return "\n".join([str(error), *(f"- {one_line(d)}" for d in details)])
 
 
@@ -691,12 +721,16 @@ def _projects_and_data(app: Server) -> None:
             Field(description="CSV lines with too many values. Ask the user when the import asks"),
         ] = None,
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
-        """Copy a data file into a project as a table. Types are detected from every row; read the notes."""
+        """Copy a data file into a project as a table. Types are detected from every row; read the notes. With
+        `like` or `replace` it is compared with that table: `compared.says` lists the differences, tell the user."""
         approved(answer)
         path = str(app.file(project, folder, file))
         options = {"like": like, "sheet": sheet, "header_row": header_row, "separator": separator}
         options |= {"short_lines": short_lines, "long_lines": long_lines}
+        options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(
             ctx, project, "import", path=path, name=table, **options, encoding=encoding, sql=sql
         )
@@ -881,10 +915,13 @@ def _projects_and_data(app: Server) -> None:
         answer: Annotated[Answered, Resolve(may_save)],
         like: Annotated[str | None, Field(description="Reuse types, roles and steps of this table")] = None,
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
         """Keep the result of a query as a table that can be explored, split and trained on."""
         approved(answer)
-        return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like)
+        fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(ctx, project, "save_query", sql=sql, name=table, like=like, **fits)
 
     @app.tool("Try a combination of tables", reads=True)
     async def try_combine(
@@ -904,10 +941,13 @@ def _projects_and_data(app: Server) -> None:
         ctx: Context,
         answer: Annotated[Answered, Resolve(may_save)],
         replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
     ) -> dict:
         """Keep a combination as a table. Use try_combine first and pass on its warnings."""
         approved(answer)
-        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump())
+        fits = {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(ctx, project, "save_combine", name=table, **recipe.model_dump(), **fits)
 
     def may_remove(project: str, table: str, ctx: Context) -> Elicit[Approval]:
         app.store(project).table_entry(table)
@@ -990,6 +1030,38 @@ def _questions(app: Server) -> None:
         return rows_view(
             app.act(project, "summarize", table=table, by=by, value=value, how=how, where=where, limit=limit)
         )
+
+    @app.tool("Show how values are spread", reads=True)
+    def value_spread(
+        project: Project,
+        table: Table,
+        column: Annotated[str, Field(description="Column with numbers")],
+        by: Annotated[str | None, Field(description="Compare the groups of this column")] = None,
+        kind: Annotated[
+            Literal["histogram", "boxes"],
+            Field(description="histogram: rows per class, up to 3 groups. boxes: quartiles, up to 30 groups"),
+        ] = "histogram",
+        where: Where = None,
+    ) -> dict:
+        """How the values of a number are spread: classes of a histogram, or quartiles and unusual values per group."""
+        return app.act(project, kind, table=table, column=column, by=by, where=where)
+
+    @app.tool("Compare two labels", reads=True)
+    def grouped_bars(
+        project: Project,
+        table: Table,
+        by: Annotated[str, Field(description="Column with the groups to compare")],
+        split: Annotated[str, Field(description="Column with the parts of each group")],
+        how: Literal["rows", "sum", "mean", "median", "min", "max", "unique"] = "rows",
+        value: Annotated[str | None, Field(description="Column to summarize; not needed for rows")] = None,
+        form: Annotated[
+            Literal["beside", "stacked", "share"], Field(description="share compares parts of 100%")
+        ] = "beside",
+        where: Where = None,
+    ) -> dict:
+        """One figure for each pair of two labels, such as patients by treatment and age group."""
+        options = {"how": how, "value": value, "form": form, "where": where}
+        return app.act(project, "grouped_bars", table=table, by=by, split=split, **options)
 
     @app.tool("Get month filters", reads=True)
     def month_filters(
