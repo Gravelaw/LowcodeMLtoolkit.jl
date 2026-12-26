@@ -160,8 +160,8 @@ function storageDialog(app, stored, names) {
   const move = checkbox(true), line = h("div"), left = (form) => (form === stored.form ? stored.other_form : stored.files - stored.other_form);
   const show = (form) => line.replaceChildren(...(left(form) ? [tick(`Also convert the ${plural(left(form), "file")} stored so far. You can stop at any time and go on later.`, move)] : []));
   const chosen = picks("Store tables as", "storage", [
-    ["duckdb", names.duckdb, "Large tables take less room, and sorting them is faster."],
-    ["parquet", names.parquet, "Other data tools can open them where they are. SQL works the same here."],
+    ["duckdb", names.duckdb, "One database file for each table. Programs that use DuckDB can open them."],
+    ["parquet", names.parquet, "Most other data tools can open them. Adding and changing large tables is somewhat faster."],
   ], stored.form, show);
   const { close } = dialog("How tables are stored", form("Save", async (say) => {
     const { value } = chosen, moves = left(value) > 0 && move.checked;

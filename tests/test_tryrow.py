@@ -6,7 +6,7 @@ import polars as pl
 import pytest
 from test_summary import of_kind
 
-from lowcodeml import tryrow
+from lowcodeml import store_files, tryrow
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -54,7 +54,7 @@ def test_a_forecast_is_refused(tmp_path):
 def test_a_row_by_its_id_and_what_the_model_does_not_know(tmp_path):
     p, run = of_kind("two", tmp_path)
     split = next((p.store.path / "splits").iterdir())
-    known, locked = (pl.read_parquet(split / f"{n}.parquet") for n in ("dev", "test"))
+    known, locked = (store_files.read(split / n) for n in ("dev", "test"))
     key = run["spec"]["id"]
     mine = str(known[key][3])
     tried = p.try_row(run, {}, id=mine)
