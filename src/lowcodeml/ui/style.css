@@ -1319,6 +1319,11 @@ section,
   margin: 0;
   font-size: 0;
 }
+/* Where the panel begins with a step, its own arrow makes room for that button. */
+.pane-head + .part > .step:first-child,
+.pane-head + * > .part:first-child > .step:first-child {
+  padding-right: var(--space-32);
+}
 .pane-fold {
   width: 34px;
   min-height: 34px;
@@ -1501,6 +1506,11 @@ form > [role="alert"]:empty,
   .panel > .stay {
     bottom: calc(var(--below, 0px) - var(--space-20));
     padding-bottom: var(--space-14);
+  }
+  /* No line of the settings shows between the button and the edge of the screen. */
+  .panel form > .go,
+  .panel > .stay {
+    box-shadow: 0 var(--space-20) 0 var(--bg);
   }
 }
 .panel > .part {
