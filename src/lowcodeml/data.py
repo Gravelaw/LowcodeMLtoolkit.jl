@@ -151,7 +151,7 @@ def add_table(
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"]
         meta["notes"] += notes + _layout_notes(store, like or name, set(columns))
-        made_from = [meta["source"][k] for k in ("inputs", "origins") if k in meta["source"]]
+        made_from = [meta["source"][k] for k in ("inputs", "origins", "copied") if k in meta["source"]]
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], meta["options"], *made_from])
         meta["id"], meta["file"] = snapshot, source.name
         write_json(work / "meta.json", meta)

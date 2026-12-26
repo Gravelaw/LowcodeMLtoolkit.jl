@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, get, h, input, list, lostNotes, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, lostNotes, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -214,6 +214,7 @@ async function rowsView(app, name) {
     if (asked !== next) return; // another click came after this one
     said.textContent = order.key ? `All ${plural(page.total, "row")} are sorted by ${order.key}, ${order.down ? "highest" : "lowest"} first. Blanks are last.` : "The rows are in the order of the table.";
   }
+  holder.dataset.whole = "true"; // turning a page draws the part again
   const grid = h("div");
   async function open(offset, sorted = order) {
     const mine = ++turn, found = await get(`${app.home()}/tables/${url(name)}/rows?${new URLSearchParams({ offset, limit: many, ...(imported ? { imported } : {}), ...(sorted.key ? { sort: sorted.key, down: sorted.down } : {}) })}`);
@@ -467,7 +468,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     if (!profile) offer(`${plural(info.rows, "row")}: measuring every column takes a while.`);
     draw();
   }
-  return [h("header", null, tabs, status, top), info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), grid, bar];
+  return [h("header", null, tabs, status, top, fullScreen()), info.notes.length > 0 && fold(`${plural(info.notes.length, "note")} from the import`, list(info.notes)), grid, bar];
 }
 
 /** The values of one column: a chart, and its facts beside it. `p`: the profile it comes from. */
