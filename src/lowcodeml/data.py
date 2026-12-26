@@ -140,6 +140,8 @@ def add_table(
     `defaults` are types and roles to start with when the name is new and `like` is not used. With `ask`, names that
     look like the first row of data are a question.
     """
+    from . import counted
+
     name = check_name(name, "table name")
     if like:
         store.table_entry(like)
@@ -164,6 +166,8 @@ def add_table(
                 )
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
+            if counted.loses_people(store, name, meta):
+                meta["source"]["unsure"] = True
             comma = meta["dialect"].get("separator") == ";"  # used where the comma is the decimal mark
             progress(f"Working out the types from {meta['rows']:,} rows")
             view = work / "typed.parquet"
@@ -199,7 +203,9 @@ def add_table(
         del meta["likely_header"], meta["first_rows"]
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
         made_from = [
-            meta["source"][k] for k in ("inputs", "origins", "copied", "rows_sha256") if k in meta["source"]
+            meta["source"][k]
+            for k in ("inputs", "origins", "copied", "rows_sha256", "unsure")
+            if k in meta["source"]
         ]
         # `named` only says which columns the names meant, so it makes no other table.
         settings = {

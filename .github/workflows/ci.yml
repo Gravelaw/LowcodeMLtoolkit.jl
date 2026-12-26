@@ -87,8 +87,12 @@ jobs:
       - run: uv pip install "torch>=2.6" --index-url https://download.pytorch.org/whl/cpu
       - run: uv run --no-sync ruff check
       - run: uv run --no-sync playwright install chromium --only-shell
+      # Another program that asks the server for assistants, as tests/test_second_client.py needs it. No script of a
+      # package runs.
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix tests/second-client
       - run: uv run --no-sync pytest -p ci_parts --part ${{ matrix.part }}/3
         env:
+          LOWCODEML_NEED_INSPECTOR: "1"
           PYTHONPATH: .github
           LOWCODEML_NEED_BROWSER: "1"
           LOWCODEML_NEED_TORCH: "1"

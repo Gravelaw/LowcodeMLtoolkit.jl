@@ -17,7 +17,7 @@ from importlib import metadata
 from . import data as tables
 from . import renames
 from .portable import PipelineError, rename_in_formula
-from .project import Store, file_lock, now
+from .project import ACTOR, Store, file_lock, now
 
 HOLM, FDR = "holm", "fdr"
 SAID = {HOLM: "Holm", FDR: "false discovery rate"}
@@ -148,6 +148,8 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
             "asked": _asked.get(),
             "names": renames.names_kept(store, table),
         }
+        if actor := ACTOR.get():
+            entry["by"] = actor
         if "terms" in result:
             entry["factor_p_values"] = sum(t["term"] != "(intercept)" for t in result["terms"])
         line = json.dumps(entry, ensure_ascii=False, default=str)

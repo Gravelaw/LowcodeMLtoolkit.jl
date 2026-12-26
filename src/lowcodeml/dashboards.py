@@ -89,7 +89,9 @@ def _checked_filters(filters: list[dict]) -> list[dict]:
 def _checked_chart(store: Store, chart: dict, settle: bool) -> dict:
     settings = {k: v for k, v in chart["settings"].items() if v is not None}
     if unknown := set(settings) - {"rules", *chartmaker.SETTINGS}:
-        raise PipelineError(f"Unknown settings: {', '.join(sorted(unknown))}. A dashboard holds no numbers.")
+        raise PipelineError(
+            f"Unknown settings: {', '.join(sorted(unknown))}. A dashboard holds no numbers. Settings: {', '.join(chartmaker.SETTINGS)}."
+        )
     if chart.get("width", "half") not in WIDTHS:
         raise PipelineError("A chart is half or full width.")
     if settle:  # a new chart has to draw, and what the rules decided is saved with it
@@ -536,14 +538,22 @@ def _draw(
     return out | answer
 
 
-def in_words(shown: dict, rows: int = 20) -> dict:
-    """A dashboard to read without pictures: the sentence of each chart and its first numbers."""
+def in_words(shown: dict, rows: int = 20, how: bool = False) -> dict:
+    """A dashboard to read without pictures: the sentence of each chart and its first numbers. `how` adds the settings
+    and filters behind each, for a check of what may be shown."""
     charts_ = []
     for c in shown["charts"]:
         one = {"table": c["table"], "sentence": c.get("problem") or c.get("gone"), "notes": []}
         if "drawn" in c:
             r = c["drawn"]["result"]
             one |= {"kind": c["drawn"]["title"], "sentence": r["sentence"]}
+            if how:
+                used = [f for f in shown["filters"] if f["column"] not in c.get("not_filtered", [])]
+                one |= {
+                    "draws": c["drawn"]["kind"],
+                    "settings": c["drawn"].get("settings") or c["settings"],
+                    "filtered": used,
+                }
             one["notes"] = [r["scope"]["note"], *([r["doubt"]] if r.get("doubt") else []), *r["notes"]]
             if isinstance(r.get("rows"), list) and r["rows"] and isinstance(r["rows"][0], dict):
                 one["numbers"] = r["rows"][:rows]

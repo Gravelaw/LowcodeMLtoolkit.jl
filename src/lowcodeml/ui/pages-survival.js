@@ -1,15 +1,11 @@
 // Time until something happens: the two questions on Explore, and what a survival model says and is worth on Model.
-import { chain, field, fold, form, h, input, num, pct, pText, range, section, select, table } from "./core.js";
+import { chain, field, fold, form, h, input, num, pct, section, select, table } from "./core.js";
 import { belongs, listed, put } from "./test-log.js";
 import { columnPicker } from "./columns.js";
-import { bars, chart, curve, intervals, legendOf, lines, padded, steps } from "./charts.js";
+import { bars, chart, curve, legendOf, lines, padded, steps } from "./charts.js";
+import { NOT_YET, drawAnswer, legend, ratio } from "./drawings.js";
 
 const TONES = ["--c1", "--c2", "--c3"], REST = "--c-rest";
-const NOT_YET = "Share not yet happened";
-const ratio = (v) => (v >= 0.001 && v < 1000 ? v.toPrecision(3) : num(v, 3));
-/** Names and colours for lines: three colours, and grey for the others, which then carry their names. */
-const toned = (list) => list.map((one, i) => ({ ...one, tone: TONES[i] ?? REST }));
-const legend = (list) => legendOf([...list.slice(0, 3).map((g) => [g.name, g.tone]), ...(list.length > 3 ? [[list.length > 4 ? "Others" : list[3].name, REST]] : [])]);
 
 /** Which value of a column means that it happened. The likely one comes first. Resolves with the values. */
 export async function eventValues(app, name, column, box, chosen = null) {
@@ -57,16 +53,9 @@ export function curvesForm(context, answer) {
   show();
   return Object.assign(form("Show curves", async () => {
     const r = await app.act("survival_curves", { ...asked.read(), group: group.value || null, groups: group.value && only.value.trim() ? only.value.split(",").map((g) => g.trim()) : null, within: group.value && within.chosen.length ? within.chosen : null, at: at.value ? Number(at.value) : null, where: where(), family: family() });
-    const unit = asked.time.value, moment = r.curves.find((c) => c.at)?.at.time, title = `How long until ${asked.event.value} is ${r.happened}`;
-    const list = toned(r.curves.map((c) => ({ name: c.group ?? "All rows", until: c.until, points: [{ x: 0, y: 1, low: 1, high: 1 }, ...c.times.map((x, i) => ({ x, y: c.share[i], low: c.low[i], high: c.high[i] }))] })));
-    // Ranges of many lines would cover each other.
-    if (list.length > 3) for (const one of list) for (const p of one.points) delete p.low;
-    const half = (c) => (c.median == null ? "not by the end" : `${num(c.median)}${c.median_interval[0] != null ? ` (${num(c.median_interval[0])} to ${c.median_interval[1] == null ? "?" : num(c.median_interval[1])})` : ""}`);
-    const data = { columns: [{ key: "group", label: group.value || "Rows", head: true }, { key: "rows", label: "Rows", num: true }, { key: "events", label: "Happened", num: true }, { key: "half", label: "Half by (95% range)" }, { key: "by", label: `Happened by ${num(moment)} (95% range)` }],
-      rows: r.curves.map((c) => ({ group: c.group ?? "All rows", rows: c.rows, events: c.events, half: half(c), by: c.at ? `${pct(1 - c.at.share)} (${pct(1 - c.at.high, 0)} to ${pct(1 - c.at.low, 0)})` : "not watched so long" })) };
+    const unit = asked.time.value, drawn = drawAnswer("survival_curves", r, { ...asked.read(), group: group.value || null }), { data } = drawn;
     const watched = table([{ key: "group", label: group.value || "Rows", head: true }, ...r.moments.map((m, i) => ({ key: `m${i}`, label: num(m), num: true }))], r.curves.map((c) => ({ group: c.group ?? "All rows", ...Object.fromEntries(c.watched.map((n, i) => [`m${i}`, n])) })), { label: "Rows still watched" });
-    answer(context, r, [{ title, data, legend: group.value ? legend(list) : null, svg: steps(title, list, { x: unit, y: NOT_YET }, { at: moment != null ? { x: moment, text: num(moment) } : null, named: list.length > 4 }),
-      note: `Each line starts at 100% and drops when it happens. Rows that were only watched for a while count until then.${list.length <= 3 ? " The shade is the 95% range." : ""}` }], data,
+    answer(context, r, drawn,
     section("Rows still watched", null, watched, h("small", null, `From left to right: after so many ${unit}. Where few rows are left, a curve says little.`)),
     section("In numbers", null, table(data.columns, data.rows, { label: "In numbers" })));
   }, asked.nodes, field("Compare groups of", group), within.node, fold("Options", field("Read the curve at", at, "In the unit of the time column."), onlyField, familyBox, whereBox)), { ready: asked.ready });
@@ -80,10 +69,7 @@ export function soonerForm(context, answer) {
   without();
   return Object.assign(form("Estimate", async () => {
     const r = await app.act("survival_factors", { ...asked.read(), factors: factors.chosen, within: within.chosen.length ? within.chosen : null, references: Object.fromEntries(Object.entries(was.references ?? {}).filter(([f]) => factors.chosen.includes(f))), where: where(), family: family() });
-    const title = "How much more often it happens";
-    const data = { columns: [{ key: "term", label: "Factor", head: true }, { key: "ratio", label: "Hazard ratio (95% range)" }, { key: "p", num: true, render: (t) => pText(t.p) }, { key: "estimate", label: "logarithm", num: true }, { key: "se", label: "std. error", num: true }], rows: r.terms.map((t) => ({ ...t, ratio: `${ratio(t.hazard_ratio)} (${t.hazard_interval.map(ratio).join(" to ")})` })) };
-    answer(context, r, [{ title, tableFirst: true, data, svg: intervals(title, r.terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${ratio(t.hazard_ratio)} times as often\n${t.hazard_interval.map(ratio).join(" to ")}\np ${pText(t.p)}` })), { label: "Logarithm of the hazard ratio: right of 0 it happens sooner" }),
-      note: "A hazard ratio of 2 means twice as often at any moment, 0.5 half as often. For a number column it is about one unit more." }]);
+    answer(context, r, drawAnswer("survival_factors", r));
   }, asked.nodes, factors, fold("Options", within.node, familyBox, whereBox)), { ready: asked.ready });
 }
 

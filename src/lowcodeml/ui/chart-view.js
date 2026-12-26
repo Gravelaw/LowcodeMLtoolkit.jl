@@ -1,6 +1,6 @@
 // How the charts are used: read a value, zoom, move, change axes and colours, with mouse, touch or keys.
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
-import { beneath, button, copyTable, field, fold, h, heightOf, highest, input, lowerEdge, num, s, save, select, table, tick, toast } from "./core.js";
+import { beneath, button, copyTable, field, fold, h, heightOf, highest, input, lowerEdge, num, plural, s, save, select, table, tick, toast } from "./core.js";
 import { centre, idOf, ink, short } from "./chart-plot.js";
 import { copyPicture, csv, picture, png } from "./chart-file.js";
 
@@ -52,6 +52,14 @@ const MOUSE = [["Point", "read the values"], ["Click", "keep the value beside it
 const ROWS = 1000; // of the numbers behind a chart, in its table and in the report
 const uses = (pairs) => h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
 
+/** What a chart shows, for somebody who cannot see it. captions.py says the same in a report. */
+function describe(kind, { columns, rows, total = rows.length }) {
+  const named = (c) => (c.label === "rows" || c.label === "Rows" ? "number of rows" : c.label ?? c.key);
+  const names = columns.filter((c) => !c.num).map(named).filter(Boolean), numbers = columns.filter((c) => c.num).map(named).filter(Boolean);
+  const what = names.length && numbers.length ? `${numbers[0]} by ${names[0]}` : [...names, ...numbers].slice(0, 4).join(", ");
+  return `${kind}${what && ` of ${what}`}, ${plural(total, names.length ? "line" : "row")} of numbers.`;
+}
+
 /**
  * Wraps a drawing with its title, values on hover, table view and tools. `data` = {columns, rows}.
  * `detail` = async ({x, y}) => {points, note}: more points for the part that is shown, when only a sample was drawn.
@@ -67,6 +75,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   view.pins = [];
   view.refs = [];
   view.hidden = new Set();
+  svg.setAttribute("aria-label", describe(plot.kind, data));
   let made = plot.made, current = null, held = false, frameAsked = 0, drawn = {};
 
   const tip = h("div", { class: "tip", hidden: true }), said = h("div", { class: "unseen", role: "status" });
@@ -423,14 +432,18 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const closer = small("+", "Zoom in", () => zoom(1 / 1.4, middle())), further = small("−", "Zoom out", () => zoom(1.4, middle())), whole = small("Reset zoom", "Reset zoom: show the whole chart", everything);
   const moving = button("Move", () => moving.setAttribute("aria-pressed", String(moving.getAttribute("aria-pressed") !== "true")), "text", { "aria-pressed": "false", title: "Drag moves the chart instead of zooming into an area" });
   const zooms = Boolean(made.axes.x || made.axes.y);
-  const finding = () => ({ image: picture(svg, legend, { wide: 640, tips: true }), note: [zoomed() && shownPart(), note].filter(Boolean).join(" "), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.total ?? data.rows.length });
+  const finding = () => ({ kind: plot.kind, image: picture(svg, legend, { wide: 640, tips: true }), note: [zoomed() && shownPart(), note].filter(Boolean).join(" "), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.total ?? data.rows.length });
   const file = title.replace(/[^\w -]+/g, "").trim() || "chart";
   const image = () => picture(svg, legend);
   const menu = h("div", { class: "menu of-actions", popover: "auto" },
     button("Image (PNG)", () => png(image(), `${file}.png`)), button("Drawing (SVG)", () => { save(new Blob([image()], { type: "image/svg+xml" }), `${file}.svg`); toast("Drawing saved to your downloads."); }),
     button("Numbers (CSV)", () => { save(new Blob([csv(data)], { type: "text/csv" }), `${file}.csv`); toast("Numbers saved to your downloads."); }));
   menu.addEventListener("click", () => menu.hidePopover());
+  const holds = h("small", { role: "status" });
+  if (keep) menu.append(holds);
   const saving = button("Download", () => {
+    // Whoever saves a chart sees what goes along: a cloud of points has the values of every row.
+    if (keep && !menu.matches(":popover-open")) keep({ ...finding(), look: ({ entries: [one] }) => (holds.textContent = one ? `Holds ${[one.rows?.said, one.groups?.said].filter(Boolean).join(", and ")}.` : "") })?.catch?.(() => {});
     menu.togglePopover();
     beneath(menu, saving);
   }, "text", { "aria-haspopup": "true" });

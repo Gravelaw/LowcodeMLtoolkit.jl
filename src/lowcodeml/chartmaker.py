@@ -734,7 +734,7 @@ def save_chart(
     unknown = set(settings) - {"rules", *SETTINGS}
     if unknown:
         raise PipelineError(
-            f"Unknown settings: {', '.join(sorted(unknown))}. A saved chart holds no numbers."
+            f"Unknown settings: {', '.join(sorted(unknown))}. A saved chart holds no numbers. Settings: {', '.join(SETTINGS)}."
         )
     # It has to draw, and what it decided by itself is saved, so that new rules never change an old chart.
     fixed = draw_from(store, table, settings)["settings"]

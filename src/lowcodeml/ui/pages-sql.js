@@ -1,8 +1,9 @@
 // "Query with SQL": choices on the left write the query, the pad on the right shows it and can be typed in. Both
 // always say the same, or the page says why not. The rows below follow while somebody chooses.
 import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, post, problem, progress, section, select, split, table, tell, tick, toast, url, when } from "./core.js";
-import { bars, chart, line } from "./charts.js";
+import { chart } from "./charts.js";
 import { builder, fresh } from "./builder.js";
+import { queryChart } from "./drawings.js";
 import { diagram } from "./diagram.js";
 import { pad } from "./pad.js";
 import { columnsOf, placeColumn, placeTable, quoted, tablesIn, tidy } from "./sql-text.js";
@@ -348,13 +349,8 @@ function picture(app, sql, { rows, more, notes, note }, columns) {
   const numbers = columns.filter((c) => c.num && !namesRows(c.key)), label = columns.find((c) => !c.num);
   if (more || rows.length < 2 || rows.length > CHARTED || !numbers.length || !label || columns.length > 8 || new Set(rows.map((r) => r[label.key])).size < rows.length) return null;
   const place = h("div"), make = (name) => {
-    const title = `${name} by ${label.key}`, dates = rows.filter((r) => r[label.key] != null);
-    const points = rows.map((r) => ({ label: r[label.key] ?? "blank", value: r[name] })), inTime = dates.length > 1 && dates.every((r) => /^\d{4}-\d\d-\d\d/.test(r[label.key]));
-    const ordered = points.filter((p) => p.label !== "blank" && p.value != null).sort((a, b) => (a.label < b.label ? -1 : 1));
-    place.replaceChildren(chart({
-      title, keep: (extra) => app.keep({ title, scope: note, notes, code: sql, query: true, ...extra }), svg: inTime ? line(title, ordered, { x: label.key, y: name }) : bars(title, points),
-      data: { columns: [{ key: "label", label: label.key }, { key: "value", label: name, num: true }], rows: points },
-    }));
+    const drawn = queryChart(rows, label.key, name), { title } = drawn;
+    place.replaceChildren(chart({ ...drawn, keep: (extra) => app.keep({ title, scope: note, notes, code: sql, query: true, ...extra }) }));
   };
   make(numbers.at(-1).key);
   return h("div", { class: "form" }, numbers.length > 1 && h("div", { class: "query-chart" }, field("Chart of", select(numbers.map((c) => c.key), numbers.at(-1).key, make))), place);
