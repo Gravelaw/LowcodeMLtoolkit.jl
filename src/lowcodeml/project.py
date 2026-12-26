@@ -86,7 +86,7 @@ def write_atomic(path: Path, data: str | bytes) -> None:
     replace(temporary, path)
 
 
-def _patiently(action: Callable[[], Any]) -> Any:
+def patiently(action: Callable[[], Any]) -> Any:
     """Windows refuses to touch a file another program has open, usually for a moment only. Try for 2 s."""
     for _ in range(19):
         try:
@@ -97,7 +97,7 @@ def _patiently(action: Callable[[], Any]) -> Any:
 
 
 def replace(source: Path, target: Path) -> None:
-    _patiently(lambda: os.replace(source, target))
+    patiently(lambda: os.replace(source, target))
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -105,7 +105,7 @@ def write_json(path: Path, value: Any) -> None:
 
 
 def read_json(path: Path) -> Any:
-    return json.loads(_patiently(lambda: path.read_text(encoding="utf-8")))
+    return json.loads(patiently(lambda: path.read_text(encoding="utf-8")))
 
 
 _texts: dict[Path, tuple[tuple, str]] = {}
@@ -118,12 +118,12 @@ def read_kept(path: Path) -> str:
 
     The text is kept only once the file has been left alone for a while. Two changes in quick succession could
     otherwise look like one."""
-    found = _patiently(path.stat)
+    found = patiently(path.stat)
     mark = (found.st_mtime_ns, found.st_size, found.st_ino)
     known = _texts.get(path)
     if known and known[0] == mark:
         return known[1]
-    text = _patiently(lambda: path.read_text(encoding="utf-8"))
+    text = patiently(lambda: path.read_text(encoding="utf-8"))
     if time.time_ns() - found.st_mtime_ns > SETTLED:
         if len(_texts) >= 200:
             _texts.clear()
@@ -157,26 +157,73 @@ def append_line(path: Path, entry: dict) -> None:
 
 @contextlib.contextmanager
 def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
-    """A short lock between processes. Never hold it while computing."""
+    """A short lock between processes. Never hold it while computing.
+
+    The file is the lock. Its holder also locks it with the system, which lets go when a program ends or is killed, so
+    a file that is left behind can be taken over at once."""
     deadline = time.monotonic() + timeout
     while True:
         try:
-            handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            _lock_byte(handle)
+            os.lseek(handle, 0, os.SEEK_SET)
+            os.write(
+                handle, _HERE
+            )  # last, so that a file with this text is locked for as long as it is in use
             break
         except (FileExistsError, PermissionError):
             with contextlib.suppress(OSError):
-                if time.time() - path.stat().st_mtime > 60:  # left behind by a crash
-                    path.unlink()
-                    continue
+                if (handle := _take_over(path)) is not None:
+                    break
             if time.monotonic() > deadline:
                 raise PipelineError("The project is busy. Try again.", "locked") from None
             time.sleep(0.05)
     try:
-        os.close(handle)
         yield
     finally:
         with contextlib.suppress(OSError):
-            path.unlink()
+            if os.name != "nt":  # as in `held`
+                path.unlink()
+        os.close(handle)
+        with contextlib.suppress(OSError):
+            if os.name == "nt":
+                path.unlink()
+
+
+# Linux inside Windows counts as another computer, because the two do not see each other's locks.
+_HERE = f"{os.name} {platform.node()}".encode()
+
+
+def _lock_byte(handle: int) -> bool | None:
+    """Lock a byte far behind the text of an open file, which Windows would let nobody read. None on a drive without
+    locks."""
+    os.lseek(handle, 4096, os.SEEK_SET)
+    try:
+        _hold(handle)
+        return True
+    except (BlockingIOError, PermissionError):
+        return False
+    except OSError:
+        return None
+
+
+def _take_over(path: Path) -> int | None:
+    """The open lock file of a program that was killed. None while its holder may still be at work."""
+    handle, ours = os.open(path, os.O_RDWR), False
+    try:
+        free = _lock_byte(handle) if os.read(handle, 4096) == _HERE else None
+        # A holder that has just finished may have removed the file, and another program may have made a new one.
+        same = os.path.samestat(os.fstat(handle), os.stat(path))
+        ours = bool(free) and same
+        old = same and time.time() - os.fstat(handle).st_mtime > 60
+    finally:
+        if not ours:
+            os.close(handle)
+    if ours:
+        return handle
+    if free is None and old:  # from another computer or an older version, where only time tells
+        path.unlink()
+    return None
 
 
 @contextlib.contextmanager
