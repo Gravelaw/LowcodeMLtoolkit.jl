@@ -398,13 +398,14 @@ class Search:
         return json.dumps({k: _alike(values.get(k, usual.get(k))) for k in kind.space}, sort_keys=True)
 
     def _drop(self) -> None:
-        """Leave the weaker kinds behind when a stage is over."""
+        """Leave the weaker kinds behind when a stage is over. One without settings to try takes no place: when it leads,
+        the search goes on with the others."""
         stage = min(self.stages - 1, int(self.share * self.stages))
         if stage <= self.stage:
             return
         self.stage = stage
         stay = math.ceil(len(self.kinds) / 2**stage)
-        for kind in self.ranked()[stay:]:
+        for kind in [k for k in self.ranked() if not k.empty][stay:]:
             if kind.left_after is None:
                 kind.left_after = len(kind.trials)
 

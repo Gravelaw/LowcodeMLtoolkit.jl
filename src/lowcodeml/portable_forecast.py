@@ -1385,6 +1385,13 @@ def _learn_arima(panel: dict, spec: dict, on_series=None) -> dict:
         notes.append(
             f"{len(without):,} of {len(out):,} series have no ARIMA model and repeat their last season. For {name}, {why}."
         )
+    begins = {panel["names"][i]: panel["first"] + np.flatnonzero(~np.isnan(panel["y"][i]))[0] for i in lines}
+    if short := sum("from" in m and m["from"] > begins[name] for name, m in out.items()):
+        who = "It learned" if len(out) == 1 else f"{short:,} of {len(out):,} series learned"
+        notes.append(
+            f"{who} from the latest part of the history only: at most {MOST_HISTORY:,} periods, with at most "
+            f"{MOST_GAPS} unknown ones among them."
+        )
     if any(m.get("pooled") for m in out.values()):
         notes.append(
             "Some series are too short for a weight per holiday, so there all listed days share one."

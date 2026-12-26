@@ -505,8 +505,7 @@ def test_arima_says_what_a_column_does_and_joins_an_average(page, workbench, tmp
     expect(page.get_by_text("(0, 1, 1) (0, 1, 1) every 7")).to_be_visible()
 
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
-    page.locator("form button", has_text="Exponential smoothing").first.click()
-    page.get_by_text("Average of several models").first.click()
+    take(page, "Model", "Average of several models")
     expect(page.get_by_role("checkbox", name="ARIMA (past values and errors)")).to_be_checked()
     page.get_by_role("checkbox", name="Exponential smoothing").uncheck()
     page.get_by_role("checkbox", name="Ridge regression on past values").check()

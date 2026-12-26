@@ -812,7 +812,7 @@ Give a column with the measured weather the use `ahead` only if you will have a 
 
 **Holidays and events** need no column: `p.split("sales", horizon=14, events={"2024-12-25": "Christmas", "2025-12-25": "Christmas"}, before_events=2)`, or `--events days.txt` with a date and a name in each line. Give a day the same name every year, and list those to come too. `before_events` and `after_events` count the days around them apart.
 
-**ARIMA** finds its orders by itself, or you give them: `params={"orders": "1,1,1,0,1,1"}`, which are past values, differences and past errors, then the same for the season.
+**ARIMA** finds its orders by itself, or you give them: `params={"orders": "1,1,1,0,1,1"}`, which are past values, differences and past errors, then the same for the season. It learns from the last 5,000 periods of each series, and the run says so when there were more.
 
 - It says what a column does: "Each day with promo raises sales by 110 (99.7 to 121)." The brackets hold the true value in 95 of 100 cases if the model is right. With `log_target=True` it is a percentage.
 - A season of more than 24 periods, or two seasons at once, is drawn with waves. A season needs three repeats in the history.

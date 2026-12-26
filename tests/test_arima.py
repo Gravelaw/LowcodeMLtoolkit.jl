@@ -142,6 +142,16 @@ def test_series_that_cannot_have_a_model_are_named():
         pf.fit_forecaster(panel(holes), spec())
 
 
+def test_a_shortened_history_is_told(monkeypatch):
+    monkeypatch.setattr(pf, "MOST_HISTORY", 100)
+    begins_late = np.r_[np.full(60, np.nan), months(60)]  # nothing of it is left out
+    notes = pf.fit_forecaster(panel(months(), begins_late), spec())["model"]["notes"]
+    assert notes[0].startswith(
+        "1 of 2 series learned from the latest part of the history only: at most 100 periods"
+    )
+    assert not pf.fit_forecaster(panel(begins_late), spec())["model"]["notes"]
+
+
 def test_orders_can_be_given():
     assert pf.check_forecaster("arima", {"orders": "(1, 1, 1)"})["orders"] == "1,1,1,0,0,0"
     assert pf.check_forecaster("arima", {"orders": [1, 0, 1, 0, 1, 1]})["orders"] == "1,0,1,0,1,1"
