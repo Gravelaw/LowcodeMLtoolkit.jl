@@ -19,9 +19,9 @@ from pydantic import BaseModel, Field
 
 from .follow import Follower
 from .insight import explain_records
-from .portable import ROW, PipelineError
+from .portable import ROW, PipelineError, read_inputs
 from .scoring import FAR, NO_ANSWER
-from .watch import NO_OUTCOMES, outcomes_of, write_outcomes
+from .watch import NO_OUTCOMES, outcomes_of, strange_words, write_outcomes
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
@@ -189,12 +189,12 @@ def create_app(
             }
         )
         with follower.use() as live:
-            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual")
+            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {})
             write_outcomes(live.recorder.folder, lines)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
-                write_outcomes(folder, outcomes_of(scorer, sent.lazy(), "id", "actual"))
-        return {"received": lines.height}
+                write_outcomes(folder, outcomes_of(scorer, sent.lazy(), "id", "actual", {}))
+        return {"received": lines.height, **({"warnings": [strange_words(strange)]} if strange else {})}
 
     @app.post("/v1/explain")
     def explain(body: ExplainRequest) -> dict:
@@ -216,7 +216,7 @@ def create_app(
         keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
         said = {"model": live.names, **{k: live.manifest[k] for k in keys}}
         if asked := live.scorer.under_way:
-            said |= {"inputs": live.scorer.spec["inputs"], "under_way": asked}
+            said |= {"inputs": read_inputs(live.scorer.spec), "under_way": asked}
         return said
 
     @app.get("/health")

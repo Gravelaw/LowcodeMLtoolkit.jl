@@ -163,7 +163,7 @@ export function forecastTrainForm(app, now, old) {
     form("Train", async (say) => {
       const run = await app.run("train", { model: model.value, ...read(), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
       if (run) app.go("model", { run: run.id, reuse: 1 }, trained(run));
-    }, model.node, leaves, holder, metric.node, zeros, tick("Work with the logarithm (when swings grow with the level)", log), fold("More", field("Name of this run", name), field("Seed", seed)))];
+    }, model.node, leaves, holder, metric.node, zeros, tick("Work with the logarithm (when swings grow with the level)", log), h("small", null, "Forecasts then stand for the middle, so sums over many periods come out a little low."), fold("More", field("Name of this run", name), field("Seed", seed)))];
   recount = countFits(parts.at(-1), settings.folds, () => read().grid ?? {}, () => read().search?.trials);
   return parts;
 }

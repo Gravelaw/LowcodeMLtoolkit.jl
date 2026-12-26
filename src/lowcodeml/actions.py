@@ -33,6 +33,7 @@ from . import (
     insight,
     networks,
     notes,
+    outcomes,
     overview,
     own_code,
     patterns,
@@ -46,6 +47,7 @@ from . import (
     stats,
     summary,
     survival,
+    target,
     training,
     tryrow,
     visits,
@@ -107,7 +109,7 @@ def set_types(
 
 def set_roles(store: Store, table: str, roles: dict, revision: int | None = None) -> dict:
     data.set_roles(store, table, roles, revision)
-    return {"roles": store.table_entry(table)["roles"]}
+    return {"roles": store.table_entry(table)["roles"], "once": data.counts_once(store, table)}
 
 
 def set_steps(store: Store, table: str, steps: list, revision: int | None = None) -> dict:
@@ -287,6 +289,10 @@ IMMEDIATE: dict[str, Callable] = {
     "name_groups": patterns.name_groups,
     "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
+    "count_once": data.set_counts_once,
+    "rows_per_id": data.rows_per_id,
+    "look_at_outcomes": outcomes.look,
+    "rename_outcomes": outcomes.rename,
     "steps": set_steps,
     "prep": set_prep,
     "query_words": queries.query_words,
@@ -366,6 +372,8 @@ IMMEDIATE: dict[str, Callable] = {
     "open_block": open_block,
     "renew_block": renew_block,
     "delete_block": delete_block,
+    "look_at_target": target.look,
+    "suggest_prep": features.suggest,
     "compare": training.compare,
     "beside": beside.show,
     "slices": training.slices,

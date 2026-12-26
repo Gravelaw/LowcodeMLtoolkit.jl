@@ -200,8 +200,8 @@ def _check_prep(prep: dict | None, task: str) -> dict:
     usual = {"text": "labels", **(GROUP_PREP if task == "clustering" else {})}
     prep = core.check_prep({**usual, **(prep or {})})
     for settings in (prep, *prep["columns"].values()):
-        for name in ("categories", "text", "interactions", "select", "pca", "groups", "unusual"):
-            if settings.get(name, "labels") not in ("labels", "all", 0):
+        for name in ("categories", "text", "interactions", "select", "pca", "groups", "unusual", "dates"):
+            if settings.get(name, "labels") not in ("labels", "all", "number", 0):
                 raise PipelineError(
                     f"The preparation setting {name} only works when a model learns a target. Leave it out here."
                 )

@@ -119,11 +119,14 @@ class Project:
         set_types(self.store, table, types, accept_blanks=accept_blanks)
         return table_types(self.store, table)
 
-    def roles(self, table: str, **roles: str | None) -> dict:
-        """Say what columns are for. None takes a role away."""
-        from .data import set_roles
+    def roles(self, table: str, *, each_id_once: bool | None = None, **roles: str | None) -> dict:
+        """Say what columns are for. None takes a role away. With `each_id_once`, every ID of the group column
+        counts once in models and scores, however many rows it has."""
+        from .data import set_counts_once, set_roles
 
         set_roles(self.store, table, roles)
+        if each_id_once is not None:
+            set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
 
     def steps(self, table: str, steps: list[dict]) -> list[dict]:
@@ -473,9 +476,29 @@ class Project:
 
         return preview(self.store, model, prep, **options)
 
+    def suggest_prep(self) -> list[dict]:
+        """What the usual preparation would miss: cells with several answers, and the parts of dates. Each one says
+        which settings of `prep` help."""
+        from .features import suggest
+
+        return suggest(self.store)["suggested"]
+
+    def outcomes(self, table: str, names: dict[str, str | None] | None = None) -> dict:
+        """The outcomes of a table with their rows, and which ones may be the same. `names` renames or joins them before
+        the split: {"OSLO": "Oslo", "?": None}. None treats one as unknown; {} takes all new names back."""
+        from .outcomes import look, rename
+
+        return look(self.store, table) if names is None else rename(self.store, table, names)
+
+    def look_at_target(self, split: str | None = None) -> dict:
+        """The target of the training rows as it is and on other scales, and whether one of them may help."""
+        from .target import look
+
+        return look(self.store, split)
+
     def train(self, model: str, **options: Any) -> dict:
-        """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target,
-        threshold, handle, calibrate, learn_weight, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
+        """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target, target_scale,
+        threshold, handle, calibrate, learn_weight, smote, directions, seeds, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 
         return train(self.store, model, **options)
@@ -487,6 +510,7 @@ class Project:
         *,
         trials: int | None = None,
         minutes: float | None = None,
+        trial_seconds: float | None = None,
         space: dict[str, Any] | None = None,
         models: list[str] | None = None,
         stack: bool = False,
@@ -495,6 +519,8 @@ class Project:
         """Find good settings. With `grid`, try every combination of the values in it.
 
         Without a grid, a search picks the values and learns from each trial. `trials` and `minutes` limit it, and
+        a trial whose folds together take longer than `trial_seconds` is stopped. After `minutes` the model is ready;
+        only the first trial and the last training are never cut short.
         `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
         The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
         `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
@@ -504,6 +530,7 @@ class Project:
         wanted = {
             "trials": trials,
             "minutes": minutes,
+            "trial_seconds": trial_seconds,
             "space": space,
             "models": models,
             "stack": stack or None,

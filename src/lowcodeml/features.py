@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import calendar
+
 import numpy as np
 import polars as pl
 
@@ -20,6 +22,7 @@ def preview(
     prep: dict | str | None = None,
     features: list[str] | None = None,
     log_target: bool = False,
+    target_scale: dict | str | None = None,
     seed: int = 42,
     split_id: str | None = None,
 ) -> dict:
@@ -37,7 +40,7 @@ def preview(
     core.check_model(model, task, {})
     if model == "baseline":
         raise PipelineError("The average uses no columns, so there is nothing to prepare.")
-    chosen, notes = training.feature_choice(store, split, features)
+    chosen, notes = training.feature_choice(store, split, features, prep)
     if model == "stack":
         notes.append("In a stack every model prepares the columns in its own way. This is what an SVM gets.")
         model = "svm"
@@ -57,19 +60,25 @@ def preview(
         columns=[ROW, FOLD, *core.answer_columns(spec), *chosen],
         glob=False,
     )
-    y = core.real_values(df, spec)
+    core.check_pieces(df, chosen, spec["prep"])
+    y, learned = core.real_values(df, spec), None
+    if wanted := core.check_target_scale(target_scale) if task == "regression" else None:
+        learned = core.learn_scale(y, wanted["scale"])
+        y = core.to_scale(y, learned)
     if core.is_survival(spec):
         y = core.learning_signal(y)
-    options = {}
+    options: dict = {"later": split["settings"]["strategy"] == "time"}
     if core.is_multiclass(spec):
         seen, y = np.unique(y, return_inverse=True)
-        options = {"classes": len(seen), "outcomes": [split["classes"][int(c)] for c in seen]}
+        options |= {"classes": len(seen), "outcomes": [split["classes"][int(c)] for c in seen]}
     state = core.fit_prep(df, chosen, spec["prep"], model, None, y, seed=seed, **options)
     return {
         "model": model,
         "table": split["table"],
         "notes": notes,
-        **describe(df, {"spec": spec, "prep": state}),
+        "suggested": suggestions(df.select(chosen), spec["prep"])
+        + (suggest(store, chosen, split["id"])["suggested"] if features is None else []),
+        **describe(df, {"spec": spec, "prep": state, "target": learned}),
     }
 
 
@@ -79,6 +88,7 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
     `folds` holds the preparation of each fold. It shows whether a choice holds or changes with the rows.
     """
     spec, state = fitted["spec"], fitted["prep"]
+    learned = fitted.get("target") or (fitted.get("model") or {}).get("target")
     simple = not core.is_multiclass(spec)
     truth = core.real_values(df, {**spec, "log_target": False}) if simple else None
     outcome = (spec["labels"] or spec["classes"])[1] if simple and spec["classes"] else None
@@ -91,6 +101,9 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
         "numbers": [],
         "bins": [],
         "labels": [],
+        "dates": [],
+        "answers": [],
+        "pieces": [],
         "words": [],
         "products": [],
         "components": [],
@@ -135,7 +148,13 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
         elif kind == "bins":
             out["bins"].append({"column": name, "groups": _bins(df[name], s, truth)})
         elif kind == "target":
-            out["labels"].append(_label_averages(df[name], s, spec, out["outcome"]))
+            out["labels"].append(_label_averages(df[name], s, spec, out["outcome"], learned))
+        elif kind == "date":
+            out["dates"].append(_date_parts(df[name], s, truth))
+        elif kind == "answers":
+            out["answers"].append(_answers(df[name], s, truth))
+        elif kind == "pieces":
+            out["pieces"].append(_pieces(df[name], s))
         elif kind == "words":
             pairs = list(zip(s["words"], s["share"], strict=True))[:MAX_SHOWN]
             out["words"].append(
@@ -147,6 +166,129 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
             )
     out["numbers"].sort(key=lambda n: -abs(n["skew_before"]))
     return out
+
+
+def suggest(store: Store, known: list[str] | None = None, split_id: str | None = None) -> dict:
+    """What the usual preparation would miss in the rows to learn from: cells with several answers, and dates. Columns
+    that are `known` are passed over."""
+    from . import training
+
+    split = training.get_split(store, split_id)
+    if split["stale"]:
+        raise PipelineError("The table changed after this split was made. Create a new split.", "stale_split")
+    chosen, _ = training.feature_choice(store, split)
+    path = tables.split_file(store, split["id"], "dev")
+    types, roles = pl.read_parquet_schema(path), store.table_entry(split["table"])["roles"]
+    texts = [c for c, t in split["types"].items() if t == "text" and c in types and c not in roles]
+    times = [c for c, r in roles.items() if r == "time" and c in types]
+    asked = [
+        c for c in dict.fromkeys([*chosen, *texts, *times]) if c not in (known or [])
+    ]  # texts are left out by themselves
+    asked = [c for c in asked if types[c] in (pl.String, pl.Date) or isinstance(types[c], pl.Datetime)]
+    if split["settings"]["strategy"] == "horizon" or not asked:
+        return {"suggested": []}
+    return {"suggested": suggestions(pl.read_parquet(path, columns=asked, glob=False), core.check_prep({}))}
+
+
+def suggestions(df: pl.DataFrame, prep: dict) -> list[dict]:
+    """Per column a question and the settings that answer it with yes. A large table is judged by a sample."""
+    out = []
+    some = df[core.some_rows(df.height, SAMPLE, 0)]
+    for column in some:
+        own, name = {**prep, **prep["columns"].get(column.name, {})}, column.name
+        if column.dtype == pl.String and own["text"] in ("auto", "labels"):
+            if separator := core.find_separator(column):
+                example = column.filter(column.str.contains(separator, literal=True)).drop_nulls()[0]
+                example = " ".join(example[:60].split("\n"))
+                text = f'{name} seems to hold several answers per cell, such as "{example}". Give each answer its own column?'
+                out.append(
+                    {"column": name, "text": text, "words": "Split the answers", "prep": {"text": "answers"}}
+                )
+            elif many := _mostly_once(df[name]):
+                text = (
+                    f"{name} has {many:,} different spellings, most used once. Compare them by their pieces?"
+                )
+                out.append(
+                    {
+                        "column": name,
+                        "text": text,
+                        "words": "Use pieces of letters",
+                        "prep": {"text": "pieces"},
+                    }
+                )
+        elif (
+            isinstance(column.dtype, pl.Datetime)
+            and own.get("dates") != "parts"
+            and column.dt.hour().n_unique() > 2
+        ):
+            text = f"The model sees {name} as one long number and cannot tell morning from evening. Use its parts?"
+            words = "Use hour, weekday and month"
+            out.append({"column": name, "text": text, "words": words, "prep": {"dates": "parts"}})
+    return out
+
+
+def _mostly_once(column: pl.Series) -> int:
+    """How many different texts there are, when more than half of them occur once and they are no sentences."""
+    counts = column.drop_nulls().value_counts(name="__rows")["__rows"]
+    if len(counts) < core.MANY_TEXTS or (counts == 1).sum() <= len(counts) / 2:
+        return 0
+    return 0 if core._is_prose(column, core.MANY_LABELS) else len(counts)
+
+
+def _date_parts(column: pl.Series, s: dict, truth: np.ndarray | None) -> dict:
+    """Rows and the average outcome for each hour, weekday and month."""
+    names = {"weekday": calendar.day_abbr, "month": calendar.month_abbr[1:]}
+    parts = []
+    for part in (p["part"] for p in s["periods"]):
+        values, groups = core._date_part(column, part), []
+        for value in range(0 if part == "hour" else 1, core.PARTS[part] + (part != "hour")):
+            here = values == value
+            if rows := int(here.sum()):
+                average = float(truth[here].mean()) if truth is not None else None
+                label = f"{value}:00" if part == "hour" else names[part][value - 1]
+                groups.append({"group": label, "rows": rows, "average": average})
+        parts.append({"part": part, "groups": groups})
+    return {"column": column.name, "parts": parts}
+
+
+def _pieces(column: pl.Series, s: dict) -> dict:
+    """The most common pieces, and texts that look nearly the same to the model though they are written differently."""
+    texts = column.drop_nulls().cast(pl.String).value_counts(name="rows")
+    texts = texts.sort(["rows", column.name], descending=[True, False]).head(500)
+    x = core._piece_matrix(texts[column.name], {**s, "missing": False})[0]
+    x /= np.maximum(np.linalg.norm(x, axis=1), 1e-12)[:, None]
+    alike = np.triu(x @ x.T, 1)
+    pairs = []
+    for at in np.argsort(-alike, axis=None, kind="stable")[: 20 * MAX_SHOWN]:
+        a, b = divmod(int(at), len(x))
+        if alike[a, b] < 0.5 or len(pairs) == 10:
+            break
+        if not any({a, b} & set(p["at"]) for p in pairs):
+            pairs.append({"at": (a, b), "alike": float(alike[a, b])})
+    names, rows = texts[column.name], texts["rows"]
+    return {
+        "column": column.name,
+        "count": len(s["pieces"]),
+        "columns": s["columns"],
+        "told": s["told"],
+        "words": [{"word": w, "share": v} for w, v in zip(s["pieces"], s["share"], strict=False)][:MAX_SHOWN],
+        "alike": [
+            {"one": names[a], "other": names[b], "alike": p["alike"], "rows": int(rows[a] + rows[b])}
+            for p in pairs
+            for a, b in [p["at"]]
+        ],
+    }
+
+
+def _answers(column: pl.Series, s: dict, truth: np.ndarray | None) -> dict:
+    """How often each answer was given, and the average outcome where it was."""
+    found, rows = core._answer_matrix(column, s)[0], []
+    names = [*s["answers"], *([core.OTHER] if s["other"] else []), *([core.MISSING] if s["missing"] else [])]
+    for i, name in enumerate(names[:MAX_SHOWN]):
+        here = found[:, i] > 0
+        average = float(truth[here].mean()) if truth is not None and here.any() else None
+        rows.append({"group": name, "rows": int(here.sum()), "average": average})
+    return {"column": column.name, "count": len(s["answers"]), "groups": rows}
 
 
 def _row_groups(df: pl.DataFrame, s: dict, truth: np.ndarray | None, folds: list[list[dict]] | None) -> dict:
@@ -194,7 +336,7 @@ def _unusual_rows(df: pl.DataFrame, s: dict, truth: np.ndarray | None) -> dict:
             parts.append(
                 {"from": float(score[part].min()), "to": float(score[part].max()), "average": average}
             )
-    return {"histogram": _histogram(score), "tenths": parts, "parts": _by_share(s)}
+    return {"histogram": histogram(score), "tenths": parts, "parts": _by_share(s)}
 
 
 def _by_share(s: dict) -> list[dict]:
@@ -228,6 +370,22 @@ def _words_for(s: dict, spec: dict) -> str:
         return "each label replaced by its average target"
     if kind == "words":
         return f"{len(s['words'])} words counted"
+    if kind == "pieces":
+        shortest, longest = s["letters"]
+        size = f"{shortest}" if shortest == longest else f"{shortest} to {longest}"
+        return f"{len(s['pieces']):,} pieces of {size} letters, reduced to {s['columns']} columns"
+    if kind == "answers":
+        between = {"\n": "a line break", ",": "a comma", ";": "a semicolon", "|": "a vertical bar"}
+        said = f"{len(s['answers'])} answers, each in a column of its own, split at {between.get(s['separator'], s['separator'])}"
+        return said + (", rarer ones grouped" if s["other"] else "")
+    if kind == "date":
+        named = [p["part"] for p in s["periods"]]
+        kept = (
+            "beside the date itself"
+            if s["itself"]
+            else "without the date itself, because the split is by time"
+        )
+        return f"its {', '.join(named[:-1])}{' and ' if named[1:] else ''}{named[-1]}, {kept}"
     held = ", kept because the drawn network cannot do without it" if s.get("held") else ""
     if kind in ("onehot", "codes"):
         count = len(s["levels"]) + (s["reference"] is not None)
@@ -244,6 +402,8 @@ def _words_for(s: dict, spec: dict) -> str:
         parts.append("blanks left as they are, for the trees to place")
     elif s.get("how"):
         parts.append(_filled(s))
+    if how := {"robust": "middle and quartiles", "minmax": "lowest to highest value"}.get(s.get("scale")):
+        parts.append(f"scaled by {how}")
     if s.get("hidden"):
         parts.append("mixed into the components")
     return (", ".join(parts) or "used as it is") + held
@@ -257,7 +417,7 @@ def _filled(s: dict) -> str:
     return f"missing filled with {s['fill']:.4g}"
 
 
-def _histogram(values: np.ndarray) -> dict:
+def histogram(values: np.ndarray) -> dict:
     counts, edges = np.histogram(values, bins=min(24, max(5, int(np.sqrt(len(values))))))
     return {"edges": edges.tolist(), "counts": counts.tolist()}
 
@@ -274,8 +434,8 @@ def _before_after(column: pl.Series, s: dict) -> dict:
         "lambda": s["power"]["lambda"] if s["power"] else None,
         "skew_before": core.skewness(before),
         "skew_after": core.skewness(after),
-        "before": _histogram(before),
-        "after": _histogram(after),
+        "before": histogram(before),
+        "after": histogram(after),
     }
 
 
@@ -290,10 +450,13 @@ def _bins(column: pl.Series, s: dict, truth: np.ndarray | None) -> list[dict]:
     return out
 
 
-def _label_averages(column: pl.Series, s: dict, spec: dict, outcome: str | None) -> dict:
-    """The learned averages of the most common labels, in units of the target."""
+def _label_averages(
+    column: pl.Series, s: dict, spec: dict, outcome: str | None, target: dict | None = None
+) -> dict:
+    """The learned averages of the most common labels, in units of the target. `target` is the scale it was learned on."""
+    model = {"target": {**target, "shift": 0.0}} if target else None  # the correction is about whole answers
     values = np.array(s["values"])
-    values = values if s["outcomes"] else core.decode(values, spec)
+    values = values if s["outcomes"] else core.decode(values, spec, model)
     rows = np.bincount(core._label_codes(column, s["levels"]), minlength=len(values))
     names = [*s["levels"][:MAX_SHOWN], *([core.OTHER] if s["other"] else [])]
     places = [*range(2, len(s["levels"][:MAX_SHOWN]) + 2), *([0] if s["other"] else [])]

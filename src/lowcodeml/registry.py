@@ -23,6 +23,7 @@ from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
 from .summary import LEVELS, cautions, verdict
+from .target import words as target_words
 from .training import (
     GROUP_NAMES,
     _beats,
@@ -77,7 +78,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             told = core.row_weights(oof, {"weight": "weight" if scorer.spec.get("weight") else None})
             if not scorer.forecasts:
                 write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
-        raw = raw_inputs(store, split or run, scorer.spec["inputs"], rows)
+        raw = raw_inputs(store, split or run, core.read_inputs(scorer.spec), rows)
         write_json(work / "golden.json", _golden(scorer, raw, dev))
         baseline = make_baseline(raw.drop(ROW), answers, weight, told)
         if dev is not None and not scorer.forecasts:
@@ -99,8 +100,8 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "run": run["id"],
             "label": run["label"],
             "task": run["task"],
-            "inputs": scorer.spec["inputs"],
-            "made_by": _made_by(store, run["snapshot"], scorer.spec["inputs"]),
+            "inputs": (needed := core.read_inputs(scorer.spec)),
+            "made_by": _made_by(store, run["snapshot"], needed),
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
@@ -226,6 +227,12 @@ def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]
     return scorer.frame(frame.lazy()), notes
 
 
+def _counts(weights: dict) -> str:
+    if weights.get("once"):
+        return f"Each {weights['once']} counts once, however many rows it has"
+    return f"Each row counts by its weight in {weights['column']}"
+
+
 def _unweighted_lines(manifest: dict, line: Callable) -> list[str]:
     if not (weights := manifest.get("weights")):
         return []
@@ -268,10 +275,27 @@ def _card(
         facts = [f"- Split: {split['settings']}"]
         if weights := manifest.get("weights"):
             facts.append(
-                f"- Each row counts by its weight in {weights['column']}: {weights['rows']:,} rows, about as precise as "
+                f"- {_counts(weights)}: {weights['rows']:,} rows, about as precise as "
                 f"{weights['effective']:,.0f} equal ones"
                 + ("" if weights["learned"] else ". Only the scores use it; the model learned without")
             )
+        if ways := run["spec"].get("directions"):
+            said = ", ".join(f"{name} only {way}" for name, way in ways.items())
+            facts.append(f"- Columns that push the answer one way: {said}, while all others stay the same")
+        if many := run.get("averaged"):
+            own = f", with {', '.join(f'{n:,}' for n in many['trees'])} trees" if "trees" in many else ""
+            seeds = many["seeds"]
+            facts.append(f"- Average of {len(seeds)} models with the seeds {seeds[0]} to {seeds[-1]}{own}")
+        if said := target_words(run["spec"], run.get("scaled_target")):
+            facts.append(f"- {said}")
+        if made := run.get("made_up"):
+            named = zip(made["outcomes"], made["final"]["real"], made["final"]["made_up"], strict=True)
+            shown = [f"{m:,} made-up beside {r:,} real rows with {n}" for n, r, m in named if m][:5]
+            facts.append(f"- Learned from {'; '.join(shown)} (SMOTE). Scores and tests use real rows only")
+        how = core.scale_of({**core.DEFAULT_PREP, **(run["spec"].get("prep") or {})})
+        if how in ("robust", "minmax") and run["model"] not in core.TREES:
+            named = {"robust": "middle and quartiles", "minmax": "lowest to highest value"}[how]
+            facts.append(f"- Numbers are scaled by {named}")
         if top:
             facts.append(f"- Relies most on: {top}")
         if linked:
@@ -936,7 +960,7 @@ def drift(
     """
     if scorer.forecasts:
         return forecasting.accuracy_check(scorer, baseline, lf)
-    raw = core.cast_table(lf, scorer.spec["inputs"]).collect()
+    raw = core.cast_table(lf, core.read_inputs(scorer.spec)).collect()
     if raw.height < min_rows:
         return {
             "status": "too few rows",
@@ -948,10 +972,11 @@ def drift(
     much = None if weight is None else weight.to_numpy()
     columns = [
         _compare_shape(c, baseline["columns"][c], raw[c], warn, alert, much)
-        for c in scorer.spec["inputs"]
+        for c in core.read_inputs(scorer.spec)
         if c != ids
     ]
-    frame = core.apply_steps(raw, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
+    whole = core.with_unread(raw.lazy(), scorer.spec).collect()
+    frame = core.apply_steps(whole, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
     answers = _answers(scorer, frame)
     # Usual predictions are known twice: from the models of the folds, for rows they had not seen, and from the
     # final model, for the rows it learned from. Each alone gives false alarms: the final model steps at other

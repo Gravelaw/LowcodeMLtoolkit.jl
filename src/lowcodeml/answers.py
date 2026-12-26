@@ -20,7 +20,7 @@ class Answers:
     """
 
     def __init__(self, fitted: dict, rows: pl.DataFrame):
-        self.spec, self.rows = fitted["spec"], rows
+        self.spec, self.model, self.rows = fitted["spec"], fitted["model"], rows
         members = fitted["model"].get("members")
         self.shares = [m["share"] for m in members] if members else None
         self.parts = [_Part(p, rows) for p in core.members_of(fitted) or [fitted]]
@@ -59,11 +59,11 @@ class Answers:
 
     def _together(self, values: list[np.ndarray]) -> np.ndarray:
         if self.shares is None:
-            return core.decode(values[0], self.spec)
+            return core.decode(values[0], self.spec, self.model)
         total = 0.0
         for share, said in zip(self.shares, values, strict=True):
             total = total + share * said
-        return core.decode(total, self.spec)
+        return core.decode(total, self.spec, self.model)
 
 
 class _Part:
@@ -74,7 +74,7 @@ class _Part:
         self.x = core.apply_prep(rows, self.prep)[0]
         self.places = core.matrix_columns(self.prep)
         self.used = np.ones(self.x.shape[1], dtype=bool)
-        if self.model["kind"] in ("lightgbm", "random_forest"):
+        if self.model["kind"] == "random_forest" or self.model.get("of", self.model["kind"]) == "lightgbm":
             splits = [b.feature_importance("split") for b in core.load_boosters(self.model, self.x.shape[1])]
             self.used = np.sum(splits, axis=0) > 0
 
@@ -99,6 +99,16 @@ class _Part:
         ]
         needed = set().union(*(_reads(s, numbers) for s in entries)) - columns
         return places, entries, sorted(needed)
+
+
+def columns_read(fitted: dict) -> set[str]:
+    """Every column that a fitted model looks at, by its preparation."""
+    found: set[str] = set()
+    for part in core.members_of(fitted) or [fitted]:
+        entries = [s for s in part.get("prep") or [] if s["kind"] not in ("dropped", "empty")]
+        numbers = {s["name"]: s for s in entries if s["kind"] == "number"}
+        found |= set().union(*(_reads(s, numbers) for s in entries))
+    return found
 
 
 def _inputs(entry: dict) -> set[str]:

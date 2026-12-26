@@ -63,6 +63,7 @@ from .portable import (
     COLUMN_PREP,
     DEFAULT_PREP,
     MODELS,
+    MORE_PREP,
     PREP_CHOICES,
     PREP_LIMITS,
     SCORE_FUNCTIONS,
@@ -160,6 +161,7 @@ _RUN_PARTS = [
     "table",
     "strategy",
     "rows",
+    "made_up",
     "summary",
     "baseline",
     "trials",
@@ -200,9 +202,13 @@ def run_view(run: dict) -> dict:
             "threshold",
             "handle",
             "log_target",
+            "target_scale",
             "calibrate",
             "weight",
             "learn_weight",
+            "smote",
+            "seeds",
+            "directions",
             "seed",
         )
         if k in spec
@@ -276,7 +282,9 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
         k: r[k]
         for k in ("id", "table", "target", "event", "labels", "settings", "rows", "excluded", "warnings")
     },
-    "preview_prep": lambda r: {k: r[k] for k in ("model", "rows", "columns", "matrix_columns", "notes")},
+    "preview_prep": lambda r: {
+        k: r[k] for k in ("model", "rows", "columns", "matrix_columns", "notes", "suggested")
+    },
     "train": run_view,
     "find_groups": run_view,
     "find_unusual": run_view,
@@ -611,7 +619,13 @@ class Server:
             if now_["state"] in FINISHED:
                 error = now_.get("error") or {"message": f"The work was {now_['state']}."}
                 if found := now_.get("kept"):
-                    best = json.dumps({k: found["best"][k] for k in ("model", "params", "prep")})
+                    best = json.dumps(
+                        {
+                            k: v
+                            for k, v in found["best"].items()
+                            if k in ("model", "params", "prep", "target_scale")
+                        }
+                    )
                     error["message"] += f" {found['said']} Its settings: {best}"
                 raise PipelineError(error["message"], error.get("code", "failed"), error.get("details", []))
             if passed >= WAIT:
@@ -934,6 +948,13 @@ def _projects_and_data(app: Server) -> None:
         not_known_before: Annotated[
             list[str] | None, Field(description="Take that answer back, so that it is asked again")
         ] = None,
+        each_id_once: Annotated[
+            bool | None,
+            Field(
+                description="true: each ID of the group column counts once in models and scores, however many rows "
+                "it has. Instead of a weight column. `rows_per_id` says how uneven they are"
+            ),
+        ] = None,
     ) -> dict:
         """Say what columns hold and what they are for. The result lists all types and roles. The user is asked first
         when `known_before` or `accept_blanks` is used."""
@@ -952,7 +973,36 @@ def _projects_and_data(app: Server) -> None:
             out |= app.act(project, "known_before", table=table, columns=known_before, by=by)
         if not_known_before:
             out |= app.act(project, "known_before", table=table, columns=not_known_before, known=False)
-        return out | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
+        if each_id_once is not None:
+            run_action(store, "count_once", {"table": table, "on": each_id_once})
+        spread = data.rows_per_id(store, table) if roles or each_id_once is not None else None
+        return (
+            out
+            | {"types": data.table_types(store, table), "roles": store.table_entry(table)["roles"]}
+            | (
+                {"rows_per_id": spread, "each_id_once": bool(data.counts_once(store, table))}
+                if spread
+                else {}
+            )
+        )
+
+    @app.tool("Name the outcomes")
+    def name_outcomes(
+        project: Project,
+        table: Table,
+        names: Annotated[
+            dict[str, str | None] | None,
+            Field(
+                description='The whole list of old and new names, such as {"OSLO": "Oslo", "?": null}. The same new name '
+                "joins outcomes, null treats one as unknown, {} takes all back. Leave out to only look"
+            ),
+        ] = None,
+    ) -> dict:
+        """The outcomes of a target with categories, their rows, and which may be spellings of the same (`alike`).
+        Ask the user before joining any. New names need a new split."""
+        if names is None:
+            return app.act(project, "look_at_outcomes", table=table)
+        return app.act(project, "rename_outcomes", table=table, names=names)
 
     @app.tool("Suggest cleaning", reads=True)
     async def suggest_cleaning(project: Project, table: Table, ctx: Context) -> dict:
@@ -1868,7 +1918,7 @@ def _models(app: Server) -> None:
             models = {k: _model(m, task) for k, m in MODELS.items() if task in m["tasks"]}
             extra = {
                 "prep": {
-                    "standard": DEFAULT_PREP,
+                    "standard": {**DEFAULT_PREP, **MORE_PREP},
                     "auto": AUTO_PREP,
                     "choices": PREP_CHOICES,
                     "limits": PREP_LIMITS,
@@ -1957,7 +2007,8 @@ def _models(app: Server) -> None:
         prep: Prep = "auto",
         features: list[str] | None = None,
     ) -> dict:
-        """What preparation settings would do to each column. Nothing is trained."""
+        """What preparation settings would do to each column. Nothing is trained. `suggested` holds questions for the
+        user, such as splitting cells with several answers, with the settings for that column that say yes."""
         return await app.job(ctx, project, "preview_prep", model=model, prep=prep, features=features)
 
     @app.tool("List networks and their parts", reads=True)
@@ -2019,7 +2070,9 @@ def _models(app: Server) -> None:
             dict[str, Any] | None,
             Field(
                 description="Find good settings instead of naming them; learns from each trial. {} for the usual "
-                'search, or limits such as {"trials": 40, "minutes": 10}. "space" tries only what it names: '
+                'search, or limits such as {"trials": 40, "minutes": 10, "trial_seconds": 60}. The model is '
+                "ready after the minutes, except that the first trial and the last training are never cut short; a "
+                'trial that takes longer than trial_seconds is stopped. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
                 '"models" (a list) and "stack" (true: try the best ones together)'
             ),
@@ -2036,8 +2089,18 @@ def _models(app: Server) -> None:
             list[str] | None, Field(description="Only these columns; all usable ones if left out")
         ] = None,
         metric: str | None = None,
+        target_scale: Annotated[
+            Literal["none", "log", "both_sides", "share"] | dict[str, str] | None,
+            Field(
+                description='Learn a target of numbers on another scale; scores stay in its own units. "log" for values '
+                'above 0 with a long tail, "both_sides" with zeros or values below 0, "share" between 0 and 1. '
+                '{"scale": "log", "answer": "average"} says what the answers stand for: average (sums are right) or '
+                'middle. Try both with the grid {"target.scale": ["none", "log"]}'
+            ),
+        ] = None,
         log_target: Annotated[
-            bool | None, Field(description="For skewed positive numbers: learn the logarithm")
+            bool | None,
+            Field(description="Forecasts: learn the logarithm. For other numbers prefer target_scale"),
         ] = None,
         threshold: Annotated[
             float | Literal["best", "best_f1"] | None,
@@ -2060,6 +2123,29 @@ def _models(app: Server) -> None:
                 "when class_weight was used"
             ),
         ] = None,
+        directions: Annotated[
+            dict[str, Literal["up", "down"]] | None,
+            Field(
+                description='Columns that may push the answer only one way, such as {"price": "down"}. For lightgbm, '
+                "xgboost and random_forest. Only what the user knows to be true"
+            ),
+        ] = None,
+        smote: Annotated[
+            bool | dict[str, float] | None,
+            Field(
+                description="Add made-up rows of a rare outcome while learning: true, or {neighbours: 5, share: 1.0}. "
+                "Seldom better than class_weight or handle, so only when the user asks. Not together with class_weight"
+            ),
+        ] = None,
+        seeds: Annotated[
+            int,
+            Field(
+                description="lightgbm and xgboost: average this many models with other seeds, 1 to 20. Takes that many "
+                "times as long and helps most with a rare outcome. A search averages only its best trial",
+                ge=1,
+                le=20,
+            ),
+        ] = 1,
         learn_weight: Annotated[
             bool | None,
             Field(
@@ -2081,7 +2167,8 @@ def _models(app: Server) -> None:
             list[str] | None,
             Field(
                 description='What to compare with on the same rows, trained first if needed: "tree" (a boosted tree '
-                'with usual settings, good beside every custom_network), a run such as "0003", or a network such as '
+                'with usual settings, good beside every custom_network), "weights" (the same model with weights per '
+                'outcome, good beside smote), a run such as "0003", or a network such as '
                 '"churn@1"'
             ),
         ] = None,
@@ -2093,10 +2180,14 @@ def _models(app: Server) -> None:
         options = {"params": params, "grid": grid, "prep": prep, "features": features, "metric": metric}
         more = {
             "log_target": log_target,
+            "target_scale": target_scale,
             "threshold": threshold,
             "handle": handle,
             "calibrate": calibrate,
             "learn_weight": learn_weight,
+            "smote": smote,
+            "directions": directions,
+            "seeds": seeds,
             "seed": seed,
         }
         more["label"] = label

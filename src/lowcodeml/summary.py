@@ -11,7 +11,15 @@ import re
 from typing import Any
 
 from . import data, forecasting, scores, training
-from .portable import PATTERN_TASKS, PipelineError, as_names, higher_is_better, mean_loss, sha256_file
+from .portable import (
+    PATTERN_TASKS,
+    PipelineError,
+    as_names,
+    higher_is_better,
+    mean_loss,
+    read_inputs,
+    sha256_file,
+)
 from .project import Store
 from .report import groups_words
 from .words import listed, num, pct, plural
@@ -32,7 +40,11 @@ _KNOW = re.compile(
     r"left out: |was left out\b|^Used the preparation saved|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
-    r"^Forecasts use past values|from the latest part of the history only|^Not used: |^This model does not use |^In this average, |^Left out of the average: |values to learn from lay more than|rows are flagged, more than asked"
+    r"^Forecasts use past values|from the latest part of the history only|^Not used: |^This model does not use |^In this average, |^Left out of the average: |values to learn from lay more than|rows are flagged, more than asked|"
+    r"^The answer is yes from a chance|counts? the same\b|"
+    r"^Left out, because another|^No two columns say|^Every .+ has the same number of rows|^All weights in|"
+    r"^The trials learned with one seed|^The best model is not a boosted tree|^The first fold learned from|"
+    r"^Used [\d,]+ trees, the usual|Its chances were corrected afterwards|^Learned .+ The answers stand for the average"
 )
 
 
@@ -245,7 +257,7 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
 
 
 def _needs(run: dict) -> str:
-    text = f"{', '.join(run['spec']['inputs'])}."
+    text = f"{', '.join(read_inputs(run['spec']))}."
     if run["task"] == "forecasting" and (plan := forecasting.pf.used_ahead(run["spec"])):
         text += f" For the periods to forecast, rows with {', '.join(plan)} filled in and {run['spec']['target']} blank."
     return text

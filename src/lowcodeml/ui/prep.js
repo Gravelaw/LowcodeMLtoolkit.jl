@@ -6,37 +6,57 @@ const OUTLIERS = [["keep", "Keep as they are"], ["iqr", "Limit outliers"], ["far
 export const NUMBER_FILLS = [["auto", "What suits each column"], ["median", "Middle value (median)"], ["mean", "Average"], ["common", "Most common value"], ["estimate", "Estimate from the other columns"], ["zero", "Zero"], ["keep", "Leave missing (tree models only)"]];
 export const LABEL_FILLS = [["own", "Count as an answer of their own"], ["common", "Most common label"]];
 const TRANSFORM = [["none", "No"], ["auto", "Only skewed columns"], ["power", "Every column"]];
+const SCALE = [["standard", "Average and spread"], ["robust", "Middle and quartiles (robust)"], ["minmax", "Lowest to highest (min-max)"], ["off", "Off"]];
+/** Runs from before there was a choice hold true or false. */
+const scaleOf = (value) => (value === true ? "standard" : value === false ? "off" : value);
 const CATEGORIES = [["labels", "One column per label"], ["target", "Average target per label"], ["auto", "Average target if over 20 labels"]];
-const TEXT = [["auto", "Count words in sentences"], ["words", "Always count words"], ["labels", "Treat as labels"]];
+const TEXT = [["auto", "Count words in sentences"], ["words", "Always count words"], ["labels", "Treat as labels"], ["answers", "Several answers per cell: one column each"], ["pieces", "Pieces of letters, for typing errors and codes"], ["auto_answers", "What suits each column"]];
+const DATES = [["number", "One number"], ["parts", "Also hour, weekday and month"]];
 const BINS = [["0", "No"], ...[3, 4, 5, 8, 10].map((n) => [String(n), `${n} groups`])];
 const KEEP = [["all", "All"], ["auto", "Only columns that help"], ...[5, 10, 20, 50].map((n) => [String(n), `The best ${n}`])];
 const PCA = [["0", "No"], ["0.8", "Keep 80% of the variation"], ["0.9", "Keep 90%"], ["0.95", "Keep 95%"], ["2", "2 components"], ["3", "3 components"], ["5", "5 components"]];
 const GROUPS = [["0", "No"], ...[2, 3, 4, 5, 6, 8, 10, 15].map((n) => [String(n), `${n} groups`])];
 /** What can be tried next to the chosen setting: [setting, value, words]. */
-const TRIES = [["outliers", "far", "Limit far outliers"], ["transform", "auto", "Pull in long tails"], ["bins", 5, "Numbers in 5 groups"], ["categories", "target", "Average target per label"], ["interactions", 5, "Up to 5 products of two numbers"], ["select", "auto", "Only columns that help"], ["pca", 0.9, "Mix numbers into fewer (PCA)"], ["groups", 4, "4 groups of similar rows"], ["groups", 8, "8 groups of similar rows"], ["unusual", true, "How unusual each row is"]];
-const OWN = { numeric_missing: ["Fill missing numbers with", NUMBER_FILLS], label_missing: ["Missing labels", LABEL_FILLS], outliers: ["Extreme numbers", OUTLIERS], transform: ["Pull in long tails", TRANSFORM], bins: ["Put numbers in groups", BINS], categories: ["Labels", CATEGORIES], text: ["Text", TEXT] };
+const TRIES = [["outliers", "far", "Limit far outliers"], ["transform", "auto", "Pull in long tails"], ["scale", "robust", "Scale by middle and quartiles"], ["scale", "minmax", "Scale from lowest to highest"], ["bins", 5, "Numbers in 5 groups"], ["categories", "target", "Average target per label"], ["interactions", 5, "Up to 5 products of two numbers"], ["select", "auto", "Only columns that help"], ["pca", 0.9, "Mix numbers into fewer (PCA)"], ["groups", 4, "4 groups of similar rows"], ["groups", 8, "8 groups of similar rows"], ["unusual", true, "How unusual each row is"]];
+const OWN = { numeric_missing: ["Fill missing numbers with", NUMBER_FILLS], label_missing: ["Missing labels", LABEL_FILLS], outliers: ["Extreme numbers", OUTLIERS], transform: ["Pull in long tails", TRANSFORM], scale: ["Scale numbers by", SCALE], bins: ["Put numbers in groups", BINS], categories: ["Labels", CATEGORIES], text: ["Text", TEXT], dates: ["Dates", DATES] };
 const known = (options, value) => (options.some(([k]) => k === String(value)) ? options : [...options, [String(value), String(value)]]);
 const plain = (value) => (value !== "" && !Number.isNaN(Number(value)) ? Number(value) : value);
 
 /** The settings. `read()` gives them as the engine wants them. `preview` is called with nothing and shows their effect; without it there is no button for that. */
 export function prepForm(info, old, columns, preview) {
-  const prep = { ...info.standard, ...old }, own = structuredClone(prep.columns ?? {});
+  const all = { ...info.standard, ...old }, prep = { ...all, scale: scaleOf(all.scale) }, own = structuredClone(prep.columns ?? {});
   const choice = (options, key) => select(known(options, prep[key]), String(prep[key]));
   const boxes = {
-    numeric_missing: choice(NUMBER_FILLS, "numeric_missing"), label_missing: choice(LABEL_FILLS, "label_missing"), missing_flag: checkbox(prep.missing_flag), scale: checkbox(prep.scale), max_categories: input(prep.max_categories, { type: "number", min: 1 }),
-    outliers: choice(OUTLIERS, "outliers"), transform: choice(TRANSFORM, "transform"), bins: choice(BINS, "bins"), categories: choice(CATEGORIES, "categories"), text: choice(TEXT, "text"), max_words: input(prep.max_words, { type: "number", min: 1 }),
-    interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"), groups: choice(GROUPS, "groups"), unusual: checkbox(prep.unusual),
+    numeric_missing: choice(NUMBER_FILLS, "numeric_missing"), label_missing: choice(LABEL_FILLS, "label_missing"), missing_flag: checkbox(prep.missing_flag), scale: choice(SCALE, "scale"), max_categories: input(prep.max_categories, { type: "number", min: 1 }),
+    outliers: choice(OUTLIERS, "outliers"), transform: choice(TRANSFORM, "transform"), bins: choice(BINS, "bins"), categories: choice(CATEGORIES, "categories"), text: choice(TEXT, "text"), max_words: input(prep.max_words, { type: "number", min: 1 }), dates: choice(DATES, "dates"),
+    interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"), groups: choice(GROUPS, "groups"), unusual: checkbox(prep.unusual), copies: checkbox(prep.copies === "drop"),
+    alike: input(prep.alike, { type: "number", min: 0.8, max: 1, step: 0.01 }),
   };
+  const howAlike = field("Say the same from this share of rows on", boxes.alike, "0.98: at most 2 of 100 rows differ. For numbers it is the correlation."), more = () => (howAlike.hidden = !boxes.copies.checked);
+  boxes.copies.addEventListener("change", more);
+  more();
   const set = (values) => {
-    for (const [key, value] of Object.entries(values)) if (boxes[key]) boxes[key].type === "checkbox" ? (boxes[key].checked = value) : (boxes[key].value = String(value));
+    for (const [key, value] of Object.entries(values)) if (boxes[key]) boxes[key].type === "checkbox" ? (boxes[key].checked = value === true || value === "drop") : (boxes[key].value = String(value));
+    more();
   };
-  const read = () => ({ ...Object.fromEntries(Object.entries(boxes).map(([key, box]) => [key, box.type === "checkbox" ? box.checked : plain(box.value)])), columns: own });
-  const rows = h("div", { class: "form" });
+  const read = () => ({ ...Object.fromEntries(Object.entries(boxes).map(([key, box]) => [key, key === "copies" ? (box.checked ? "drop" : "keep") : box.type === "checkbox" ? box.checked : plain(box.value)])), columns: own });
+  const rows = h("div", { class: "form" }), hint = h("div", { class: "form" });
+  /** How the cells of one column are split. An empty field leaves it to the app. */
+  const splitting = (settings) => (settings.text === "pieces" ? [["piece_columns", "Columns made of the pieces", "More tell more names apart, above all for linear models.", 30], ["piece_from", "Letters of the shortest piece", "", 3], ["piece_to", "Letters of the longest piece", "", 4], ["max_pieces", "Pieces known", "The most common ones.", 5000]]
+    : [["separator", "What stands between the answers", "Found by itself when empty.", ""], ["max_answers", "Answers kept", "The most common ones.", 50], ["fewest", "Rows an answer needs", "", 2]]).map(([key, label, help, usual]) => {
+    const box = input(settings[key] ?? "", { ...(usual ? { type: "number", min: 1, placeholder: String(usual) } : { maxlength: 10 }) });
+    box.addEventListener("change", () => {
+      if (box.value.trim() === "") delete settings[key];
+      else settings[key] = usual ? Number(box.value) : box.value;
+    });
+    return field(label, box, help);
+  });
   const draw = () => rows.replaceChildren(...Object.entries(own).map(([name, settings]) => h("fieldset", null, h("legend", null, name),
     Object.entries(OWN).map(([key, [label, options]]) => field(label, select([["", "As for all columns"], ...options], settings[key] == null ? "" : String(settings[key]), (value) => {
       if (value === "") delete settings[key];
       else settings[key] = plain(value);
-    }))),
+      if (key === "text") draw();
+    }))), ["answers", "pieces"].includes(settings.text) && splitting(settings),
     button("Remove", () => {
       delete own[name];
       draw();
@@ -47,16 +67,17 @@ export function prepForm(info, old, columns, preview) {
     add.value = "";
     draw();
   });
+  const single = fold("Other settings for one column", field("Which column", add), rows);
   const node = fold("Preparation",
     h("div", { class: "row" }, button("Automatic", () => set({ ...info.standard, ...info.automatic }), "", { title: "Sets everything below so that the training rows decide per column" }), button("Basic", () => set(info.standard))),
     h("small", null, "Automatic lets the training rows decide for each column. You can still change every setting."),
-    field("Fill missing numbers with", boxes.numeric_missing, "What suits each column: hides known values, and takes the way that guesses them best. Tree models then get the blanks as they are."), field("Missing labels", boxes.label_missing), tick("Also mark where a value was missing", boxes.missing_flag), tick("Scale numbers (tree models ignore this)", boxes.scale),
-    field("Extreme numbers", boxes.outliers), field("Pull in long tails", boxes.transform, "Helps linear models, SVMs and neural networks. Trees do not need it."), field("Put numbers in groups", boxes.bins),
+    field("Fill missing numbers with", boxes.numeric_missing, "What suits each column: hides known values, and takes the way that guesses them best. Tree models then get the blanks as they are."), field("Missing labels", boxes.label_missing), tick("Also mark where a value was missing", boxes.missing_flag),
+    field("Extreme numbers", boxes.outliers), field("Pull in long tails", boxes.transform, "Helps linear models, SVMs and neural networks. Trees do not need it."), field("Scale numbers by", boxes.scale, "With robust, a few extreme values do not change the unit. To tame them, set limits above. Lowest to highest gives 0 to 1. Trees ignore this."), field("Put numbers in groups", boxes.bins),
     field("Labels", boxes.categories, "The average is taken over other rows, so a row never sees its own answer."), field("Labels kept per column", boxes.max_categories, "Rarer labels are grouped together."),
-    field("Text", boxes.text), field("Words kept per column", boxes.max_words),
-    field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), field("Mix numbers into components (PCA)", boxes.pca),
+    field("Text", boxes.text), field("Dates", boxes.dates, "With only one long number, a model cannot tell morning from evening. The month is used when the rows cover a year."), field("Words kept per column", boxes.max_words),
+    field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), tick("Of columns that say the same, keep one", boxes.copies), h("small", null, "Such as a country and its code. Together they share one effect, so each looks unimportant. The one with fewer blanks stays."), howAlike, field("Mix numbers into components (PCA)", boxes.pca),
     field("Tell the model which group of similar rows a row is in", boxes.groups, "The groups are learned from the training rows of each fold, without the target."), tick("Tell the model how unusual each row is", boxes.unusual),
-    fold("Other settings for one column", field("Which column", add), rows),
+    single,
     preview && [button("Show what this does", preview), h("small", null, "Learned from the training folds only.")]);
   /** Take over a few settings, as an advice names them. */
   const apply = ({ columns: single = {}, ...values }) => {
@@ -65,7 +86,20 @@ export function prepForm(info, old, columns, preview) {
     draw();
     node.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  return { node, read, apply };
+  /** Questions about single columns, each with a button that says yes. */
+  const ask = (found, use) => {
+    const open = found.filter((f) => Object.keys(f.prep).every((k) => own[f.column]?.[k] == null && String(boxes[k].value) !== String(f.prep[k]) && !(f.prep[k] === "answers" && boxes.text.value === "auto_answers")));
+    hint.replaceChildren(...open.slice(0, 3).map((f) => {
+      const line = h("div", { class: "form" }, h("small", null, f.text), button(f.words, () => {
+        use(f.column); // free text is no input until somebody says how to read it
+        apply({ columns: { [f.column]: f.prep } });
+        node.open = single.open = true;
+        line.remove();
+      }, "", { "aria-label": `${f.words}: ${f.column}` }));
+      return line;
+    }), ...(open.length > 3 ? [h("small", null, `${plural(open.length - 3, "more column")} like this.`)] : []));
+  };
+  return { node, read, apply, hint, ask };
 }
 
 /** Preparations to try beside the chosen one. `grid(prep)` gives them as the engine wants them. */
@@ -122,6 +156,19 @@ export function prepResult(prep, target, keep) {
     const pick = select(l.outcomes.map((o) => o ?? ""), l.outcomes[0] ?? "", show);
     show(l.outcomes[0]);
     return [many && field("Class", pick), spot];
+  }]);
+  const byGroup = (title, note, groups) => {
+    const known = groups.some((g) => g.average != null), name = `${title}: ${known ? typical : "rows"}`;
+    return chart({ title: name, keep: keep(name, note), svg: bars(name, groups.map((g) => ({ label: g.group, value: known ? g.average ?? 0 : g.rows, tip: `${plural(g.rows, "row")}${g.average != null ? `\n${typical} ${value(g.average)}` : ""}` })), { format: known ? value : num }),
+      data: { columns: [{ key: "group", label: title }, { key: "rows", num: true }, known && { key: "average", label: typical, num: true }].filter(Boolean), rows: groups }, note });
+  };
+  for (const a of prep.answers ?? []) views.push([`${a.column}: answers`, () => byGroup(a.column, `One cell can hold several answers. ${plural(a.count, "answer")} became a column each.`, a.groups)]);
+  for (const d of prep.dates ?? []) for (const p of d.parts) views.push([`${d.column}: ${p.part}`, () => byGroup(`${d.column}, ${p.part}`, "In the time that the table is in. Times with a zone were turned into UTC when the file was read.", p.groups)]);
+  for (const p of prep.pieces ?? []) views.push([`${p.column}: pieces of letters`, () => {
+    const title = `Pieces of letters in ${p.column}`, twins = `Written differently, nearly the same to the model: ${p.column}`;
+    return [chart({ title, keep: keep(title, "Share of texts that hold the piece."), svg: bars(title, p.words.map((r) => ({ label: r.word.replaceAll(" ", "␣"), value: r.share })), { format: (v) => pct(v) }), data: { columns: [{ key: "word", label: "Piece" }, { key: "share", num: true }], rows: p.words },
+      note: `Share of texts that hold the piece; ␣ is the edge of a word. ${plural(p.count, "piece")} became ${plural(p.columns, "column")}, which keep ${pct(p.told)} of the differences between the texts.` }),
+    p.alike.length > 0 && h("div", { class: "form" }, h("h4", null, twins), table([{ key: "one", label: "Text" }, { key: "other", label: "Nearly the same" }, { key: "alike", label: "How alike", num: true, render: (r) => pct(r.alike) }, { key: "rows", num: true }], p.alike))];
   }]);
   for (const w of prep.words) views.push([`${w.column}: words`, () => {
     const title = `Words in ${w.column}`;

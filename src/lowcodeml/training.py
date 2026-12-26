@@ -15,6 +15,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -26,6 +27,7 @@ from . import (
     kept,
     networks,
     notes,
+    outcomes,
     own_code,
     portable_network,
     rare,
@@ -34,7 +36,7 @@ from . import (
 )
 from . import data as tables
 from . import portable as core
-from .answers import Answers
+from .answers import Answers, columns_read
 from .data import MAX_CLASSES
 from .features import describe as features_used
 from .folds import PeakMemory
@@ -43,6 +45,9 @@ from .profile import suspects
 from .project import KNOWN_WHEN, Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
 from .survival import check_times, entry_of, event_of, still_true, usual_watch
+from .target import TRIED, asked_scales, on_scale, scale_of
+from .target import advice as target_advice
+from .target import words as target_words
 from .tuning import MAX_TRIALS
 from .watched import FEW_WATCHED, input_checks
 
@@ -154,16 +159,21 @@ def make_split(
         warnings += _repeated_ids(store, table, by_role, strategy) + _copied_values(
             store, table, by_role, strategy
         )
-    weight = by_role.get("weight")
-    if weight and (event or strategy == "horizon"):
+    weight, once = by_role.get("weight"), tables.counts_once(store, table)
+    if (weight or once) and (event or strategy == "horizon"):
         kind = "Models of the time until something happens" if event else "Forecasts"
-        raise PipelineError(
-            f"{kind} cannot use weights yet. Take the use 'weight' away from '{weight}' to go on without them."
+        way = (
+            f"Take the use 'weight' away from '{weight}'"
+            if weight
+            else f"Take back that each {once} counts once"
         )
+        raise PipelineError(f"{kind} cannot use weights yet. {way} to go on without them.")
     settings = {"strategy": strategy, "folds": 5 if folds is None else folds}
     settings |= {"test_size": test_size, "seed": seed}
     if strategy in ("group", "time"):
         settings[strategy] = by_role[strategy]
+    if once and strategy == "group":
+        settings["once"] = True
     view = tables.view_path(store, table)
     # Only the columns that decide membership are read here; the rows are written out as a stream below.
     deciding = {
@@ -174,6 +184,10 @@ def make_split(
     known = {c: r for c, r in roles.items() if r in KNOWN_WHEN} if task == "forecasting" else {}
     df = pl.read_parquet(view, columns=[ROW, *deciding, *known], glob=False)
     before = df.height
+    names = outcomes.names_of(store, table)
+    if names:
+        whole = core.rename_outcomes(df[target], names)
+        df = df.with_columns(whole)
     if event:
         check_times(df, target, event, positive, store, table)
     used = df[target].is_not_null() & (df[event].is_not_null() if event else True)
@@ -258,6 +272,8 @@ def make_split(
             classes,
             *([event] if event else []),
             *([{"weight": weight}] if weight else []),
+            *([{"once": once}] if once else []),
+            *([{"outcomes": names}] if names else []),
         ]
     )
     counts = np.bincount(folds_of_rows + 1, minlength=2)
@@ -274,7 +290,8 @@ def make_split(
         "code_sha256": _code_sha(store, entry["steps"]),
         "target": target,
         "event": event,
-        **({"weight": weight} if weight else {}),
+        **({"weight": weight} if weight else {"weight": f"1 / rows of {once}", "once": once} if once else {}),
+        **({"outcomes": names} if names else {}),
         **({"watched": seen} if seen else {}),
         "classes": classes,
         "labels": [labels[c] for c in classes] if classes and labels else None,
@@ -295,8 +312,17 @@ def make_split(
             every = every.gather(pl.select(pl.when(used).then(used.cum_sum() - 1)).to_series())
         # Side by side, not matched by row number: these are the rows of the same file, in the same order.
         labelled = pl.concat([pl.scan_parquet(view, glob=False), every.to_frame().lazy()], how="horizontal")
-        labelled.filter(pl.col(FOLD) != TEST).sink_parquet(work / "dev.parquet")
-        labelled.filter(pl.col(FOLD) == TEST).drop(FOLD).sink_parquet(work / "test.parquet")
+        if names:
+            order = labelled.collect_schema().names()
+            renamed = pl.concat([labelled.drop(target), whole.to_frame().lazy()], how="horizontal")
+            labelled = renamed.select(order)
+        dev, test = labelled.filter(pl.col(FOLD) != TEST), labelled.filter(pl.col(FOLD) == TEST).drop(FOLD)
+        if once:  # each part by itself: how many rows an ID has in the test is not known while learning
+            dev, test = (
+                part.with_columns(core.once_each(once).alias(record["weight"])) for part in (dev, test)
+            )
+        dev.sink_parquet(work / "dev.parquet")
+        test.sink_parquet(work / "test.parquet")
         write_json(work / "split.json", record)
 
     def lock(manifest: dict) -> None:
@@ -445,7 +471,7 @@ def _classes(column: pl.Series, positive: str | None) -> list[str]:
             "It needs at least two."
             if len(values) < 2
             else f"At most {MAX_CLASSES} classes are supported. To predict an amount, use a regression project; "
-            "otherwise join rare values in the source file."
+            "otherwise join rare outcomes: see their names."
         )
         raise PipelineError(
             f"The target has {len(values):,} different value(s) ({shown}). {advice}", "classes"
@@ -509,12 +535,22 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
     split["stale"] = entry is None or not (
         all(entry[k] == split[k] for k in ("snapshot", "steps"))
         and entry["roles"].get(split["target"]) == "target"
+        and (split.get("outcomes", {}) == outcomes.names_of(store, split["table"]))
+        and _counts_rows_as_before(store, split, entry)
         and (not split.get("event") or entry["roles"].get(split["event"]["column"]) == "event")
         and {c: r for c, r in entry["roles"].items() if r in KNOWN_WHEN} == _known_when(split)
         and _code_sha(store, split["steps"]) == split["code_sha256"]
         and tables.table_types(store, split["table"]) == split["types"]
     )
     return split
+
+
+def _counts_rows_as_before(store: Store, split: dict, entry: dict) -> bool:
+    """Whether the rows still weigh what they weighed when the split was made."""
+    once = tables.counts_once(store, split["table"])
+    if once or "once" in split:
+        return split.get("once") == once
+    return split.get("weight") == next((c for c, r in entry["roles"].items() if r == "weight"), None)
 
 
 def _same_rows(look: dict, split: dict) -> bool:
@@ -543,9 +579,10 @@ def _code_sha(store: Store, steps: list[dict]) -> str | None:
 
 
 def feature_choice(
-    store: Store, split: dict, features: list[str] | None = None
+    store: Store, split: dict, features: list[str] | None = None, prep: dict | str | None = None
 ) -> tuple[list[str], list[str]]:
-    """Columns to model with, and notes on columns that were left out."""
+    """Columns to model with, and notes on columns that were left out. Free text is left out, unless `prep`, or what
+    is kept with the table, says how to read it."""
     frame = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False)
     columns = [c for c in frame.collect_schema() if c not in (ROW, FOLD)]
     roles = store.table_entry(split["table"])["roles"]
@@ -574,9 +611,16 @@ def feature_choice(
         chosen = list(dict.fromkeys(features))
         return chosen, _found_notes([f for f in chosen if f in found])
     chosen, notes = [], []
+    how = prep_settings(prep) if prep is not None else store.table_entry(split["table"]).get("prep", {})
     for column in columns:
         role = roles.get(column)
         if column == split.get("weight"):
+            continue
+        parts = role == "time" and how.get("columns", {}).get(column, {}).get("dates") == "parts"
+        if (
+            parts and column not in answers
+        ):  # it orders the rows, and its hours and weekdays are an input all the same
+            chosen.append(column)
             continue
         if column in answers or role in ("id", "ignore", "group", "time", "target", "event", "weight"):
             continue
@@ -595,6 +639,15 @@ def feature_choice(
                 "labels, such as kinds or places, give it the type category."
             )
         if role is None and split["types"].get(column) == "text":
+            if how.get("columns", {}).get(column, {}).get("text") in ("answers", "words", "pieces"):
+                chosen.append(column)
+                continue
+            if how.get("text") == "auto_answers" and features_of_cells(store, split, column):
+                notes.append(
+                    f"'{column}' holds several answers per cell, so it is an input: one column per answer."
+                )
+                chosen.append(column)
+                continue
             notes.append(
                 f"'{column}' is free text and was left out. Give it the role 'feature' to use its words."
             )
@@ -609,6 +662,12 @@ def feature_choice(
     if not chosen:
         raise PipelineError("There are no feature columns left to train on.", "no_features")
     return chosen, notes + _found_notes([c for c in chosen if c in found])
+
+
+def features_of_cells(store: Store, split: dict, column: str) -> bool:
+    """Whether the cells of a text column clearly hold several answers each. Automatic never goes by a comma."""
+    rows = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False).select(column)
+    return core.find_separator(rows.head(20_000).collect()[column]) not in (None, ",")
 
 
 def _found_notes(columns: list[str]) -> list[str]:
@@ -628,12 +687,19 @@ def saved_prep(store: Store, table: str, chosen: list[str]) -> dict:
 
 
 def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:
-    """The settings of the model, and those of the preparation, which are written as `prep.name`."""
+    """The settings of the model, and those of the preparation, which are written as `prep.name`. The scale of the
+    target goes with them, because it too changes what every model learns from."""
     grid = grid or {}
-    prep = {k.removeprefix("prep."): v for k, v in grid.items() if k.startswith("prep.")}
+    before = {k: k == TRIED or k.startswith("prep.") for k in grid}
+    prep = {k.removeprefix("prep."): v for k, v in grid.items() if before[k]}
     if "columns" in prep:
         raise PipelineError("Settings for single columns cannot be tried in a grid.", "usage")
-    return {k: v for k, v in grid.items() if not k.startswith("prep.")} or None, prep
+    return {k: v for k, v in grid.items() if not before[k]} or None, prep
+
+
+def _tried(spec: dict) -> dict:
+    """The preparation of a trial and the scale of its target, by the names that a grid has for them."""
+    return {**core.MORE_PREP, **spec["prep"], TRIED: scale_of(spec)}
 
 
 def prep_settings(prep: dict | str | None) -> dict:
@@ -730,10 +796,14 @@ def train(
     features: list[str] | None = None,
     metric: str | None = None,
     log_target: bool = False,
+    target_scale: dict | str | None = None,
     threshold: float | str | None = None,
     handle: float | str | None = None,
     calibrate: str = "auto",
     learn_weight: bool = True,
+    smote: dict | bool | None = None,
+    directions: dict[str, str] | None = None,
+    seeds: int = 1,
     seed: int = 42,
     threads: int | None = None,
     split_id: str | None = None,
@@ -764,7 +834,22 @@ def train(
     too, as in `{"C": [0.1, 1], "prep.groups": [0, 4]}`.
 
     `calibrate` corrects the chances of a model, so that 30% happens in 30 of 100 cases: "yes", "no", or "auto" for
-    two outcomes that were weighted while the model learned (`class_weight`).
+    two outcomes that were weighted while the model learned (`class_weight`), and for trees and networks when the
+    rows of one outcome weigh more than those of another.
+
+    `smote` adds made-up rows of a rare outcome while the model learns (SMOTE): true, or settings such as
+    `{"neighbours": 5, "share": 1.0}`. Scores and tests use real rows only.
+
+    `directions` says which columns may push the answer only one way while all others stay the same, such as
+    `{"price": "down"}`. For boosted trees and the random forest.
+
+    `seeds` trains LightGBM or XGBoost so many times, with the seeds that follow `seed`, and averages the answers. It
+    takes as many times as long. A search or a grid tries its trials with one seed and averages only the best one.
+
+    `target_scale` learns a target of numbers on another scale: "log", "both_sides" of 0 or "share", or
+    `{"scale": "log", "answer": "average"}`. The answer is the average (usual for RMSE and R²) or the middle. All scores
+    stay in the units of the target. A grid tries scales as `{"target.scale": ["none", "log"]}`. The older `log_target`
+    takes the logarithm of 1 + the value and answers with the middle.
 
     When the split has a column with weights, scores count each row by its weight. `learn_weight` false makes the model
     learn as if all rows counted the same; the scores stay weighted, so both can be compared.
@@ -821,7 +906,7 @@ def train(
         if isinstance(search, dict) and not grid:
             search = {**search, **({"space": tried} if space else {})}
             if len(graphs) == 1:
-                seen = networks.look(store, features, prep, log_target, split["id"])
+                seen = networks.look(store, features, prep, log_target, split["id"], target_scale)
                 usual = networks.ranges(
                     *graphs.values(), seen["inputs"], seen["outputs"], params.get("optimizer", "adamw")
                 )
@@ -849,7 +934,13 @@ def train(
         return asked_threads or (1 if small else folds.fitting_threads(name))
 
     threads = threads_for(kinds[0])
+    smote = _check_smote(smote, task, model, trials_params, plan)
+    forecast = split["settings"]["strategy"] == "horizon"
+    fits = next((name for name in kinds if name in core.AVERAGED), kinds[0])
+    seeds = core.check_seeds(seeds, fits, "forecasting" if forecast else task)
     if split["settings"]["strategy"] == "horizon":
+        if target_scale or TRIED in prep_grid:
+            raise PipelineError("Forecasts know one other scale, the logarithm: use log_target.", "usage")
         if features or prep or prep_grid or threshold != 0.5:
             raise PipelineError(
                 "Forecasts learn from past values and the calendar. Inputs, preparation and a threshold do not apply."
@@ -874,6 +965,8 @@ def train(
             raise PipelineError(
                 f"{goal or model} already works with ratios. Use it without the log target, or another objective."
             )
+    scales = _target_scales(target_scale, task, model, metric, log_target, prep_grid, plan)
+    said_answer = isinstance(target_scale, dict) and bool(target_scale.get("answer"))
     if threshold not in RULES and not (isinstance(threshold, int | float) and 0 < threshold < 1):
         raise PipelineError('threshold must be between 0 and 1, "best", "best_f1" or "handle".')
     if calibrate not in core.CALIBRATE:
@@ -894,7 +987,12 @@ def train(
         )
     mine, left_out = scores.for_training(store, metric, task, split["classes"])
     scores.check_metric(metric, task, split["classes"], mine)
-    chosen, notes = feature_choice(store, split, features)
+    chosen, notes = feature_choice(store, split, features, prep)
+    directions = core.check_directions(directions, chosen, model, task, len(split["classes"] or []))
+    if directions and (named := [c for c in directions if split["types"].get(c) in ("category", "text")]):
+        raise PipelineError(
+            f"{named[0]} holds labels, so there is no higher or lower. Leave its direction out."
+        )
     unticked = []
     if features:
         with contextlib.suppress(PipelineError):  # a table can have only columns that must be chosen by hand
@@ -903,19 +1001,23 @@ def train(
     if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
         notes.append(f"Used the preparation saved for '{split['table']}'.")
     prep = core.check_prep(prep_settings(prep), chosen)
-    if prep_grid and model == "baseline":
+    if set(prep_grid) - {TRIED} and model == "baseline":
         raise PipelineError("The average uses no columns, so there is no preparation to try.")
-    preps = [core.check_prep(one, chosen) for one in _combinations(prep, prep_grid)]
-    for name in plan.prep if plan else ():
+    preps = [
+        (core.check_prep({k: v for k, v in one.items() if k != TRIED}, chosen), one.get(TRIED))
+        for one in _combinations(prep, prep_grid)
+    ]
+    for name in (n for n in plan.prep if n != TRIED) if plan else ():
         for value in plan.space[kinds[0]][f"prep.{name}"]:
             core.check_prep({**prep, name: value}, chosen)
     if len(preps) * len(trials_params) > MAX_TRIALS:
         raise PipelineError(
             f"The grid has {len(preps) * len(trials_params)} combinations; the limit is {MAX_TRIALS}."
         )
+    total = len(preps) * len(trials_params)
     linked = []
     if wanted_beside:
-        same = {"prep": preps[0], "features": chosen, "metric": metric, "log_target": log_target}
+        same = {"prep": preps[0][0], "features": chosen, "metric": metric, "log_target": log_target}
         same |= {
             "threshold": None if unsaid else threshold,
             "seed": seed,
@@ -923,7 +1025,8 @@ def train(
             "at": at,
             "within": within,
         }
-        same |= {"calibrate": calibrate, "handle": handle, "learn_weight": learn_weight}
+        same |= {"calibrate": calibrate, "handle": handle, "learn_weight": learn_weight, "smote": smote}
+        same |= {"directions": directions, "seeds": seeds, "target_scale": scales[0] if scales else None}
         if handle is not None:
             same["threshold"] = None
         linked = others.train(store, model, wanted_beside, split, trials_params[0], same, progress)
@@ -941,9 +1044,10 @@ def train(
     spec = {
         "task": task,
         "target": target,
-        "target_type": split["types"].get(target, "category"),
+        "target_type": _target_type(split),
         "classes": split["classes"],
         "labels": split["labels"],
+        **({"outcomes": split["outcomes"]} if split.get("outcomes") else {}),
         "id": id_column,
         "features": chosen,
         "inputs": inputs,
@@ -960,7 +1064,11 @@ def train(
         else 0.5,
         **({"handle": handle} if handle is not None else {}),
         **({"weight": split["weight"]} if split.get("weight") else {}),
+        **({"once": split["once"]} if split.get("once") else {}),
         **({"learn_weight": False} if split.get("weight") and not learn_weight else {}),
+        **({"smote": smote} if smote else {}),
+        **({"directions": directions} if directions else {}),
+        **({"seeds": seeds} if seeds > 1 and not plan and total == 1 else {}),
         "metric": metric,
         "metrics": mine,
         "split": split["settings"],
@@ -985,15 +1093,19 @@ def train(
     progress("Loading rows", None)
     # Models that split their training rows again also need the column that puts rows in order of time.
     again = event or (plan and plan.stack) or any(core.checks_itself(name) for name in kinds)
-    again = again or task == "classification"  # correcting chances splits them again too
+    again = again or scales or task == "classification"  # correcting chances splits them again too
     moment = [split["settings"]["time"]] if "time" in split["settings"] and again else []
     wanted = dict.fromkeys([ROW, FOLD, *core.answer_columns(spec), *_weight_column(spec)])
     wanted |= dict.fromkeys([*_group_column(split), *moment, *chosen])
     df = pl.read_parquet(rows, columns=list(wanted), glob=False)
+    for one, _ in preps:
+        core.check_pieces(df, chosen, one)
     if task == "regression":
         scores.check_target(metric, df[target].to_numpy())
-    k, total = split["settings"]["folds"], len(trials_params) * len(preps)
-    keep = None
+        for one in scales:
+            if why := core.misfits(df[target].cast(pl.Float64).to_numpy(), one["scale"]):
+                raise PipelineError(why)
+    k, keep = split["settings"]["folds"], None
     if plan or total > 1:
         keep = kept.Kept(store, getattr(progress, "trials", None), metric, score_words(metric, spec))
     if graphs:
@@ -1004,8 +1116,12 @@ def train(
         # it. They stand next to each other.
         trials, learned = [], defaultdict(dict)
         specs = [
-            {**spec, "prep": p, "params": core.check_model(model, task, one)}
-            for p in (() if plan else preps)
+            on_scale(
+                {**spec, "prep": p, "params": core.check_model(model, task, one)},
+                next((s for s in scales if s["scale"] == scale), scales[0] if scales else None),
+                said_answer,
+            )
+            for p, scale in (() if plan else preps)
             for one in trials_params
         ]
         took: list[float] = []
@@ -1013,7 +1129,7 @@ def train(
         judge.keep, judge.unsaid = keep, unsaid
         if plan:
             wants = stop_weak if stop_weak is not None else df.height >= SMALL_TABLE
-            hunt = _Hunt(judge, plan, spec, threads_for, k, wants, stop_weak, seed)
+            hunt = _Hunt(judge, plan, spec, threads_for, k, wants, stop_weak, seed, scales, said_answer)
             trials = hunt.run(rows, specs, cores, progress)
             notes += hunt.notes
         else:
@@ -1058,6 +1174,17 @@ def train(
                 trials = race.with_stopped(trials, prep_grid, took)
             if by_hand:
                 notes.append(f"Ended by hand after {by_hand} of {len(going)} trials.")
+        if seeds > 1 and "seeds" not in spec:
+            if judge.best["spec"]["model"] in core.AVERAGED:
+                judge.average(seeds, rows, k, cores, progress)
+                notes.append(
+                    f"The trials learned with one seed each. The best one is an average of {seeds} models."
+                )
+            else:
+                name = core.MODELS[judge.best["spec"]["model"]]["label"]
+                notes.append(
+                    f"The best model is not a boosted tree ({name}), so nothing was averaged over seeds."
+                )
         best = judge.best
         model, total = best["spec"]["model"], len(trials)
         spec, used = best["spec"], best["used"]
@@ -1071,8 +1198,13 @@ def train(
         if unsaid and spec["threshold"] is not None and core.undoes_weights(spec):
             rule = "weights"
             notes.append(
-                f"The answer is yes from a chance of {spec['threshold']:.1%}: there the weights of the outcomes "
-                "balance. Choose another limit with the threshold."
+                f"The answer is yes from a chance of {spec['threshold']:.1%}: there "
+                + (
+                    "both outcomes were seen equally often"
+                    if smote
+                    else "the weights of the outcomes balance"
+                )
+                + ". Choose another limit with the threshold."
             )
         elif rule:
             notes.append(
@@ -1090,6 +1222,8 @@ def train(
         explanation = explain(df, best["last"], best["actual"], metric, threshold=spec["threshold"], own=own)
         progress("Refitting on all development rows", None)
         fitted = core.fit_pipeline(df, spec)
+        if unread := _not_read(split, spec, fitted):
+            spec["unread"] = unread  # the fitted model holds the same settings
         parts = core.members_of(fitted)
         preparation = (
             None
@@ -1108,6 +1242,15 @@ def train(
     if spec.get("weight"):
         plain = core.summarize(_rescore(df, {**spec, "weight": None}, best["actual"], best["oof"], own))
         notes += _weight_notes(spec, plain, core.summarize(best["scores"]), judge.weight)
+    if task == "regression" and (said := target_advice(df[target].cast(pl.Float64).to_numpy(), spec, scales)):
+        notes.append(said)
+    if said := target_words(spec, fitted["model"].get("target")):
+        notes.append(said)
+    notes += _about_copies(spec, fitted)
+    notes += _about_pieces(fitted)
+    made_up = _made_up(df, spec) if smote and model != "baseline" else None
+    if made_up:
+        notes.append(_made_up_words(made_up))
     alone = {**spec, "threshold": 0.5} if rule == "weights" else spec
     baseline = core.summarize(_baseline_scores(df, alone, pick, own))
     summary = core.summarize(best["scores"])
@@ -1148,6 +1291,8 @@ def train(
                 "spec": spec,
                 "summary": summary,
                 **({"weights": _about_weights(spec, judge.weight, df.height, plain)} if plain else {}),
+                **({"made_up": made_up} if made_up else {}),
+                **({"scaled_target": fitted["model"]["target"]} if "target" in fitted["model"] else {}),
                 "folds": best["scores"],
                 "baseline": baseline,
                 "trials": trials,
@@ -1165,6 +1310,7 @@ def train(
                 "members": best["members"].report(best["actual"], used, pick, parts, own),
                 "learning": fitted["model"].get("learning"),
                 "trees": fitted["model"].get("trees") if model in ("lightgbm", "xgboost") else None,
+                **({"averaged": _averaged(fitted["model"])} if "seeds" in fitted["model"] else {}),
                 "training_advice": networks.training_advice(best["spec"], fitted["model"])
                 if graphs
                 else None,
@@ -1192,11 +1338,141 @@ def train(
     return trained(store, "model trained")
 
 
+def _averaged(model: dict) -> dict:
+    """The seeds of an average, and how many trees each of its models has, when they found that themselves."""
+    return {"seeds": model["seeds"], **({"trees": model["each"]} if "each" in model else {})}
+
+
+def _target_type(split: dict) -> str:
+    """What the answers are written as. Whole numbers that got names are not numbers any more."""
+    known = split["types"].get(split["target"], "category")
+    if known == "integer" and split.get("outcomes"):
+        numbers = all(re.fullmatch(r"-?\d+", c) for c in split["classes"])
+        return known if numbers else "category"
+    return known
+
+
+def _target_scales(
+    asked: Any, task: str, model: str, metric: str, log_target: bool, tried: dict, plan: Any
+) -> list[dict]:
+    """The scales of the target to learn on, or none when it is learned as it always was."""
+    names = tried.get(TRIED)
+    if plan and TRIED in plan.prep:
+        names = plan.space[plan.models[0]][f"prep.{TRIED}"]
+    if not asked and not names:
+        # A vector machine aims near the middle, so its sums would be too low for a score about averages.
+        usual = task == "regression" and model == "svm" and metric in ("rmse", "r2") and not log_target
+        return [{"scale": "none", "answer": "average"}] if usual else []
+    if task != "regression":
+        raise PipelineError(
+            "Another scale is for a target of numbers. Outcomes have no amounts, and for the time until something "
+            "happens only the order counts."
+        )
+    if log_target:
+        raise PipelineError("Use either log_target or target_scale, not both.")
+    if model == "baseline":
+        raise PipelineError("The average needs no scale. Choose another model.")
+    return asked_scales(asked, metric, names)
+
+
+def _check_smote(smote: Any, task: str, model: str, params: list[dict], plan: Any) -> dict | None:
+    smote = core.check_smote(smote)
+    if not smote:
+        return None
+    if task != "classification":
+        raise PipelineError("Made-up rows (SMOTE) are for a rare outcome, so the target must be an outcome.")
+    if model == "stack" or (plan and plan.stack):
+        raise PipelineError(
+            "Made-up rows do not work with a stack yet, because the chances of a stack are not corrected. Train one of "
+            "its models alone."
+        )
+    if model == "baseline":
+        raise PipelineError("The average learns nothing from made-up rows. Choose another model.")
+    asked = [v for one in params for k, v in one.items() if k.split(".")[-1] == "class_weight"]
+    for space in plan.space.values() if plan else ():
+        asked += [v for k, vs in space.items() if k.split(".")[-1] == "class_weight" for v in vs]
+    if any(v != "none" for v in asked):
+        raise PipelineError(
+            "Use either made-up rows or weights per outcome (class_weight), not both: a rare outcome would count twice."
+        )
+    return smote
+
+
+def _made_up(df: pl.DataFrame, spec: dict) -> dict:
+    """How many real and made-up rows of each outcome every fold and the final model learned from."""
+    codes, count = core.real_values(df, spec).astype(int), len(spec["classes"])
+
+    def one(rows: Any) -> dict:
+        real, made = core.smote_counts(spec, codes[rows], count)
+        return {"real": real.tolist(), "made_up": made.tolist()}
+
+    masks = core.fold_masks(df[core.FOLD].to_numpy(), spec["split"])
+    return {
+        "outcomes": spec["labels"] or spec["classes"],
+        "folds": [one(learn) for learn, _ in masks],
+        "final": one(slice(None)),
+    }
+
+
+def _made_up_words(found: dict) -> str:
+    parts = [
+        f"{found['folds'][0]['real'][i]:,} real and {made:,} made-up rows with {name}"
+        for i, (name, made) in enumerate(zip(found["outcomes"], found["folds"][0]["made_up"], strict=True))
+        if made
+    ]
+    said = "; ".join(parts[:3]) + (f"; and {len(parts) - 3} more outcomes" if len(parts) > 3 else "")
+    return f"The first fold learned from {said or 'real rows only'}. Validation and test: real rows only."
+
+
+def _not_read(split: dict, spec: dict, fitted: dict) -> list[str]:
+    """Raw columns that new rows do without, because another column says the same."""
+    twins = {
+        s["name"] for p in core.members_of(fitted) or [fitted] for s in p.get("prep") or [] if "twin" in s
+    }
+    if not (twins := twins - columns_read(fitted)):
+        return []
+    answers = [spec["target"], *([split["event"]["column"]] if split.get("event") else [])]
+    wanted = {*(c for c in spec["features"] if c not in twins), *filter(None, [spec["id"]])}
+    needed, _ = scoring_plan(split["steps"], wanted, split["types"], *answers)
+    return [c for c in spec["inputs"] if c not in needed]
+
+
+def _about_pieces(fitted: dict) -> list[str]:
+    """The model file holds parts of the texts, which whoever gives it away has to know."""
+    entries = [s for part in core.members_of(fitted) or [fitted] for s in part.get("prep") or []]
+    names = dict.fromkeys(s["name"] for s in entries if s["kind"] == "pieces")
+    if not names:
+        return []
+    return [
+        f"The model holds pieces of the texts in {', '.join(names)}, a few letters long. They can be parts of real "
+        "names, so give the model only to people who may see these texts."
+    ]
+
+
+def _about_copies(spec: dict, fitted: dict) -> list[str]:
+    """Which columns were left out because another one says the same."""
+    if spec["prep"].get("copies") != "drop":
+        return []
+    entries = {s["name"]: s for part in core.members_of(fitted) or [fitted] for s in part.get("prep") or []}
+    twins = [f"{name} {s['why']}" for name, s in entries.items() if "twin" in s]
+    said = "; ".join(twins[:5]) + (f"; and {len(twins) - 5} more" if len(twins) > 5 else "")
+    notes = [
+        f"Left out, because another column says the same: {said}. New rows do not need them."
+        if twins
+        else "No two columns say the same, so none was left out."
+    ]
+    labels = sum(s["kind"] in ("codes", "onehot", "target") or "twin" in s for s in entries.values())
+    if labels > core.MANY_COLUMNS:
+        notes.append(f"Only the first {core.MANY_COLUMNS} columns with labels were compared with each other.")
+    return notes
+
+
 def _about_weights(spec: dict, weight: np.ndarray | None, rows: int, plain: dict) -> dict:
     """What a run says about its weights: the column, if the model learned with them, how many equal rows would tell
     as much, and the scores if every row counted the same."""
     return {
         "column": spec["weight"],
+        **({"once": spec["once"]} if spec.get("once") else {}),
         "learned": spec.get("learn_weight", True),
         "rows": rows,
         "effective": rows if weight is None else round(core.effective_rows(weight), 1),
@@ -1205,12 +1481,19 @@ def _about_weights(spec: dict, weight: np.ndarray | None, rows: int, plain: dict
 
 
 def _weight_notes(spec: dict, plain: dict, summary: dict, weight: np.ndarray | None) -> list[str]:
+    if weight is None and spec.get("once"):
+        return [f"Every {spec['once']} has the same number of rows, so counting each once changes nothing."]
     if weight is None:
         return [f"All weights in '{spec['weight']}' are the same, so they change nothing."]
     metric = spec["metric"]
     said = score_words(metric, spec)
+    how = (
+        f"with each {spec['once']} counted once"
+        if spec.get("once")
+        else f"with the weights in '{spec['weight']}'"
+    )
     notes = [
-        f"{said[0].upper()}{said[1:]} {_short(summary[metric]['mean'])} with the weights in '{spec['weight']}'"
+        f"{said[0].upper()}{said[1:]} {_short(summary[metric]['mean'])} {how}"
         + (f"; {_short(plain[metric]['mean'])} if every row counts the same" if metric in plain else "")
         + f". {len(weight):,} rows, about as precise as {core.effective_rows(weight):,.0f} equal ones."
     ]
@@ -1374,6 +1657,11 @@ class _Judge:
         self.truth: np.ndarray | None = None
         self.weight = core.row_weights(df, spec)
 
+    @staticmethod
+    def _limit(spec: dict, truth: np.ndarray, much: np.ndarray | None) -> float:
+        """The limit that fits what the model learned. Weights that only the scores use have no say in it."""
+        return core.weighted_limit(spec, truth, much if spec.get("learn_weight", True) else None)
+
     def _much(self, rows: np.ndarray) -> np.ndarray | None:
         return None if self.weight is None else self.weight[rows]
 
@@ -1389,7 +1677,7 @@ class _Judge:
             spec = {**spec, "threshold": self.pick(actual[used], oof[used], self._much(used))}
             found = _rescore(self.df, spec, actual, oof, self.own)
         elif self.unsaid and core.undoes_weights(spec):
-            spec = {**spec, "threshold": core.weighted_limit(spec, actual[used], self._much(used))}
+            spec = {**spec, "threshold": self._limit(spec, actual[used], self._much(used))}
             found = _rescore(self.df, spec, actual, oof, self.own)
         summary = core.summarize(found)
         if self.metric not in summary:
@@ -1402,7 +1690,7 @@ class _Judge:
         entry = {
             "trial": number + 1,
             "params": spec["params"],
-            "prep": spec["prep"],
+            "prep": _tried(spec),
             "mean": summary[self.metric]["mean"],
             "sd": summary[self.metric]["sd"],
             **{k: summary[self.metric][k] for k in ("size",) if k in summary[self.metric]},
@@ -1411,6 +1699,21 @@ class _Judge:
         if self.keep:
             self.keep.add(entry, spec["model"], rank)
         return entry
+
+    def average(self, seeds: int, rows: Path, count: int, cores: int, progress: Progress) -> None:
+        """Put an average of several seeds in the place of the best trial, with its own scores on the folds."""
+        number, spec = self.best["number"], {**self.best["spec"], "seeds": seeds}
+        self.best = self.keep = None
+        results = folds.run_folds(rows, self.df, [spec], count, cores, self.learned, self.took)
+        with contextlib.closing(results):
+            self.score(
+                number - 1,
+                spec,
+                results,
+                lambda done, of: progress(
+                    f"Averaging {seeds} models, fold {min(done + 1, of)} of {of}", None
+                ),
+            )
 
     def first(self, spec: dict, found: dict) -> float | None:
         """The score of a trial on the first fold alone, or None when that fold does not allow it."""
@@ -1422,7 +1725,7 @@ class _Judge:
         said, much = found["answers"], self.first_much
         at = self.pick(self.truth, said, much) if self.pick else spec["threshold"]
         if self.unsaid and not self.pick and core.undoes_weights(spec):
-            at = core.weighted_limit(spec, self.truth, much)
+            at = self._limit(spec, self.truth, much)
         asked = {"only": self.metric, "own": self.own, "times": spec.get("times"), "weight": much}
         value = core.score_metrics(self.truth, said, spec["task"], at, **asked)
         return value.get(self.metric)
@@ -1468,6 +1771,8 @@ class _Hunt:
         stop: bool,
         asked_to_stop: bool | None,
         seed: int,
+        scales: list[dict],
+        said_answer: bool,
     ):
         self.judge, self.plan, self.spec, self.threads_for, self.count = judge, plan, spec, threads_for, count
         self.standards = {m: core.check_model(m, spec["task"], plan.fixed) for m in plan.models}
@@ -1476,7 +1781,17 @@ class _Hunt:
             drawn = portable_network.tunable(graphs[name])
             own = {k: drawn[k]["value"] for k in plan.space[plan.models[0]] if k in drawn}
             self.standards[plan.models[0]] |= {"network": name, **own}
-        self.search = tuning.Search(plan, self.standards, spec["prep"], seed)
+        self.scales = {s["scale"]: s for s in scales}
+        for (
+            name,
+            params,
+        ) in self.standards.items():  # a goal that does not fit is said before anything is trained
+            for one in scales:
+                on_scale({**spec, "model": name, "params": params}, one, said_answer)
+        first = scales[0]["scale"] if scales else "none"
+        self.search = tuning.Search(
+            plan, self.standards, {**core.MORE_PREP, **spec["prep"], TRIED: first}, seed
+        )
         self.entries: dict[int, dict] = {}
         self.tests: dict[int, list[dict]] = {}  # fold scores of each finished trial, by its number from 1
         self.notes: list[str] = []
@@ -1493,13 +1808,18 @@ class _Hunt:
         for name, follows in core.MODELS[trial.model].get("usual", {}).items():
             if name not in {**self.plan.fixed, **trial.params} and set(follows) & set(trial.params):
                 params = {k: v for k, v in params.items() if k != name}  # the usual value for what is tried
-        return {
-            **self.spec,
-            "model": trial.model,
-            "prep": self.spec["prep"] | trial.prep,
-            "params": core.check_model(trial.model, self.spec["task"], params),
-            "threads": self.threads_for(trial.model),
-        }
+        prep = {**self.spec["prep"], **trial.prep}
+        scale = prep.pop(TRIED, next(iter(self.scales), "none"))
+        return on_scale(
+            {
+                **self.spec,
+                "model": trial.model,
+                "prep": prep,
+                "params": core.check_model(trial.model, self.spec["task"], params),
+                "threads": self.threads_for(trial.model),
+            },
+            self.scales.get(scale),
+        )
 
     def run(self, rows: Path, specs: list[dict], cores: int, progress: Progress) -> list[dict]:
         k, search, judge = self.count, self.search, self.judge
@@ -1511,6 +1831,14 @@ class _Hunt:
             return out
 
         largest = [self.spec_of(t) for t in search.largest()]
+        limit = None
+        if self.plan.minutes or self.plan.trial_seconds:
+            # One model has to be finished, or there would be nothing to show for the time.
+            limit = folds.Limit(
+                lambda: judge.best is not None and search.time_left() <= 0,
+                lambda: judge.best is not None,
+                self.plan.trial_seconds,
+            )
 
         def work() -> Iterator[dict]:
             return folds.run_folds(
@@ -1524,8 +1852,7 @@ class _Hunt:
                 feed,
                 lambda: (search.left() * k, largest),
                 True,
-                # One model has to be finished, or there would be nothing to show for the time.
-                lambda: judge.best is not None and search.time_left() <= 0,
+                limit,
             )
 
         trials: list[tuning.Trial] = []
@@ -1558,7 +1885,8 @@ class _Hunt:
         if judge.best is None:
             raise next(e["error"] for e in self.entries.values() if "error" in e)
         stopped = sum("first_fold" in e for e in self.entries.values())
-        failed = [e for e in self.entries.values() if "error" in e]
+        slow = sum("slow" in e for e in self.entries.values())
+        failed = [e for e in self.entries.values() if "error" in e and "slow" not in e]
         if said := search.words():
             self.notes.append(said)
         if never := [core.MODELS[t.model]["label"].partition(" (")[0] for t in search.never()]:
@@ -1566,6 +1894,14 @@ class _Hunt:
         if stopped:
             self.notes.append(
                 f"{stopped} of {len(self.entries)} trials stopped after their first fold, which was worse than any fold of the best trial then."
+            )
+        if slow:
+            self.notes.append(
+                f"{slow} of {len(self.entries)} trials were stopped, because they took longer than {self.plan.trial_seconds:g} seconds."
+            )
+        if limit and not limit.held:
+            self.notes.append(
+                "The limit is only approximate: a trial that ran when its time was up was finished first, because the memory left no room to train in a process of its own."
             )
         if failed:
             self.notes.append(
@@ -1606,7 +1942,7 @@ class _Hunt:
             if stack
             else self.entries[self.judge.best["number"] - 1]["seconds"] / self.count
         )
-        return min(1.25 * fits, self.plan.minutes * 30)
+        return min(1.5 * fits, self.plan.minutes * 30)
 
     def _reserve(self) -> None:
         """Keep some of the time for the last fit, and for the stack before it."""
@@ -1636,7 +1972,7 @@ class _Hunt:
             "trial": trial.number + 1,
             "model": trial.model,
             "params": spec["params"],
-            "prep": spec["prep"],
+            "prep": _tried(spec),
         }
         entry |= {"mean": None, "sd": None, "seconds": round(self.judge.took[-1], 3)}
         if "problem" in found:
@@ -1652,9 +1988,12 @@ class _Hunt:
     def _failed(self, trial: tuning.Trial, entry: dict, error: Exception) -> None:
         if trial.standard and not self.plan.auto:  # the user should hear at once that this model does not fit
             raise error
+        slow = isinstance(error, folds.TrialTimeError)
+        if slow:
+            entry |= {"slow": True, "seconds": self.plan.trial_seconds}
         self.entries[trial.number] = {**entry, "problem": str(error), "error": error}
         if trial.model != "stack":
-            self.search.tell(trial, None, problem=str(error))
+            self.search.tell(trial, None, problem=str(error), slow=slow)
 
     def _score(self, trial: tuning.Trial, spec: dict, results: Iterator[dict], progress: Progress) -> None:
         self._say(progress, trial, 0)
@@ -1667,7 +2006,7 @@ class _Hunt:
                 "trial": trial.number + 1,
                 "model": trial.model,
                 "params": spec["params"],
-                "prep": spec["prep"],
+                "prep": _tried(spec),
             }
             self._failed(trial, {**entry, "mean": None, "sd": None, "seconds": 0.0}, error)
             return
@@ -1769,7 +2108,7 @@ class _Race:
                     {
                         "trial": i + 1,
                         "params": spec["params"],
-                        "prep": {name: spec["prep"][name] for name in tried},
+                        "prep": {name: _tried(spec)[name] for name in tried},
                         "mean": None,
                         "sd": None,
                         "seconds": round(took[i], 3),
@@ -2257,7 +2596,12 @@ def explain(
         top = [p["feature"] for p in permutation[: cluster.MAX_COLUMNS]]
         groups = [{"features": names, **shuffle(names)} for names in cluster.linked(sample.select(top))]
         out["groups"] = sorted(groups, key=lambda g: -g["importance"])
-    names = core.prep_names(fitted["prep"])
+    names = [
+        n
+        for s in fitted["prep"]
+        for n in ([f"{s['name']} (pieces)"] * s["columns"] if s["kind"] == "pieces" else [])
+        + core.prep_names([s])[s["columns"] if s["kind"] == "pieces" else 0 :]
+    ]  # one of the columns made of pieces means nothing by itself
     if "gain" in model:
         total = sum(model["gain"]) or 1.0
         gain = {}
@@ -2273,15 +2617,23 @@ def explain(
             {"term": name, "class": spec["classes"][c], "coefficient": float(weights[i, j])}
             for i, c in enumerate(model["seen"])
             for j, name in enumerate(names)
+            if not name.endswith(" (pieces)")
         ]
         out["coefficients"] = sorted(found, key=lambda r: -abs(r["coefficient"]))[:200]
-        out["scaled"] = spec["prep"]["scale"]
+        out["scaled"] = _scaled(spec)
     else:
-        pairs = sorted(zip(names, model["coef"], strict=True), key=lambda i: -abs(i[1]))
+        pairs = [p for p in zip(names, model["coef"], strict=True) if not p[0].endswith(" (pieces)")]
+        pairs.sort(key=lambda i: -abs(i[1]))
         out["coefficients"] = [{"term": n, "coefficient": c} for n, c in pairs[:200]]
         out["intercept"] = model["intercept"]
-        out["scaled"] = spec["prep"]["scale"]
+        out["scaled"] = _scaled(spec)
     return out
+
+
+def _scaled(spec: dict) -> str | None:
+    """How the numbers behind the coefficients were scaled, or nothing."""
+    how = core.scale_of({**core.DEFAULT_PREP, **spec["prep"]})
+    return None if how == "off" else how
 
 
 # ---- reading runs
