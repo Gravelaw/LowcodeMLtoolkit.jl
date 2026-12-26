@@ -1754,7 +1754,7 @@ def _run_stream(args: argparse.Namespace) -> dict:
 def _stop_signals() -> Iterator[threading.Event]:
     """An event that is set by Ctrl+C, by the signal with which systemd, Docker and others stop a program, and by a
     terminal that is closed. So the batch at hand is finished and the record of use is written. A second signal stops
-    at once."""
+    at once. A signal that was ignored from the start stays ignored: that is what nohup is for."""
     stop, before = threading.Event(), {}
     kinds = [
         s for n in ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP") if (s := getattr(signal, n, None)) is not None
@@ -1766,8 +1766,9 @@ def _stop_signals() -> Iterator[threading.Event]:
 
     if threading.current_thread() is threading.main_thread():
         for kind in kinds:
-            before[kind] = signal.getsignal(kind)
-            signal.signal(kind, asked)
+            if signal.getsignal(kind) is not signal.SIG_IGN:
+                before[kind] = signal.getsignal(kind)
+                signal.signal(kind, asked)
     try:
         yield stop
     finally:
