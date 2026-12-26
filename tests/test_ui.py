@@ -17,17 +17,23 @@ import polars as pl
 import pytest
 from conftest import PATIENCE, people, until
 from playwright.sync_api import Error, expect, sync_playwright
+from test_directions import sales
 from test_fill import filled_study
 from test_forecasting import bursts, shops
 from test_forecasting import start as start_forecast
 from test_multiclass import medals, start
+from test_outcomes import cities
+from test_parts import flights
+from test_parts import patients as ward
 from test_patterns import shoppers
+from test_pieces import makers
 from test_prep import shop
 from test_scores import amounts
 from test_survival import patients
+from test_target import amounts as long_tail
 from test_trust import rare
 from test_visits import trial
-from test_weights import drawn
+from test_weights import drawn, population
 from test_whole_rows import islands
 
 import lowcodeml as lc
@@ -482,6 +488,8 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
     page.get_by_text("Preparation", exact=True).click()
     page.get_by_role("button", name="Automatic", exact=True).click()
     expect(field("Pull in long tails").first).to_have_value("auto")
+    expect(field("Scale numbers by").first).to_have_value("standard")
+    field("Scale numbers by").first.select_option("robust")
     page.get_by_text("Other settings for one column").click()
     field("Which column").select_option("luck")
     page.get_by_role("group", name="luck").get_by_label("Put numbers in groups").select_option("4")
@@ -503,6 +511,8 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
     expect(page.get_by_role("figure", name="Products that were added")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Report").click()
     expect(page.get_by_role("heading", name="income before")).to_be_visible()
+    run = json.loads((p.store.path / "runs" / "0001" / "run.json").read_text())
+    assert run["spec"]["prep"]["scale"] == "robust"
     assert not problems
 
 
@@ -925,7 +935,7 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
         return round(page.locator(place).first.evaluate("(n) => n.getBoundingClientRect().height"))
 
     # A table: lower, a little higher with a key, the same after a reload, and back with a double click.
-    rows, name = "#main .scroll", "Height of Rows of people"
+    rows, name = "#main .scroll[aria-label='Rows of people']", "Height of Rows of people"
     page.goto(f"{base}#/tall/data?table=people&view=rows")
     edge(name)
     usual = height(rows)
@@ -1097,6 +1107,165 @@ def test_tables_are_combined_without_sql(page, workbench, tmp_path):
     expect(page.get_by_label("Query", exact=True)).to_have_value(re.compile("UNION ALL BY NAME"))
     expect(page.get_by_role("heading", name="Written by hand")).to_be_visible()
     assert not problems
+
+
+def test_numbered_columns_become_rows_and_come_back(page, workbench, tmp_path):
+    """One table is enough. The size and five rows show first, and the table is made again after a change."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "trial")
+    rows = "".join(f"p{i},{i},{i + 1},\n" for i in range(6))
+    (tmp_path / "study.csv").write_text("patient_id,pain_1,pain_2,pain_3\n" + rows + "p9,1,1,1\n")
+    p.add(tmp_path / "study.csv")
+
+    page.goto(workbench)
+    page.get_by_role("link", name="trial").first.click()
+    page.get_by_role("link", name="Combine tables").click()
+    page.get_by_role("link", name="Turn columns into rows, or back").click()
+    page.get_by_role("checkbox", name=re.compile("^pain 3 columns")).check()
+    page.get_by_label("Name for the number").fill("visit")
+    page.get_by_label("Name for the number").press("Tab")
+    expect(page.locator(".lead")).to_have_text("Each row becomes 3, one per visit. 3 columns become 1.")
+    expect(page.get_by_text("7 rows and 4 columns become 21 rows and 3 columns.")).to_be_visible()
+    page.get_by_role("checkbox", name="Leave out rows where all of them are blank").check()
+    expect(page.get_by_text("become 15 rows and 3 columns.")).to_be_visible()
+    page.get_by_role("button", name="Save as a new table").click()
+    step(page, "Reshaped table")
+    expect(page.get_by_role("link", name="Change the shape")).to_be_visible()
+    assert p.frame("study_long").columns[1:] == ["patient_id", "visit", "pain"]
+
+    p.steps("study", [{"op": "filter", "formula": "pain_1 > 0"}])
+    page.reload()
+    page.get_by_role("button", name="Update this table").click()
+    expect(page.get_by_text("Updated study_long. 13 rows now.")).to_be_visible()
+
+    page.goto(workbench.split("#")[0] + "#/trial/data?view=combine&how=reshape&table=study_long")
+    page.get_by_role("radio", name=re.compile("Make one column per value")).check()
+    page.get_by_role("combobox", name="Make one column per value of").select_option("visit")
+    page.get_by_role("group", name="What fills the new columns?").get_by_role("checkbox", name="pain").check()
+    expect(page.locator(".lead")).to_have_text("One row per patient_id, with 3 new columns.")
+    expect(
+        page.get_by_role("region", name="After").get_by_role("columnheader", name="pain_3")
+    ).to_be_visible()
+    assert not problems
+
+
+def test_units_and_dates_with_two_meanings_are_put_right(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "trial")
+    lines = [f"{50 + i % 40} {'kg' if i % 9 else 'lb'},0{i % 9 + 1}/04/2024 10:00" for i in range(60)]
+    (tmp_path / "study.csv").write_text("weight,visit\n" + "\n".join(lines) + "\n")
+    p.add(tmp_path / "study.csv")
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/trial/data?table=study&view=clean&show=found")
+    expect(page.get_by_text("weight holds numbers with units: 53 kg, 7 lb")).to_be_visible()
+    page.get_by_role("button", name="4 January 2024").click()
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.get_by_text("Undo the last fix")).to_be_visible()
+    assert str(p.frame("study")["visit_as_date"][0]) == "2024-01-04 10:00:00"
+
+    page.goto(workbench.split("#")[0] + "#/trial/data?table=study")
+    page.get_by_label("Type of weight").select_option("units")
+    expect(page.get_by_role("combobox", name="Turn everything into")).to_have_value("kg")
+    page.get_by_role("combobox", name="Turn everything into").select_option("lb")
+    page.get_by_role("button", name="Show what changes").click()
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.get_by_text("Changes (2)")).to_be_visible()
+    assert p.frame("study")["weight_in_lb"][0] == 50
+
+
+def test_a_formula_answers_while_it_is_written_and_can_be_changed(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "trial")
+    lines = [f"{1950 + i % 50}-03-1{i % 9},2024-06-{i % 28 + 1:02},{i % 7}" for i in range(60)]
+    (tmp_path / "people.csv").write_text("born,Seen on,dose\n" + "\n".join(lines) + "\n")
+    p.add(tmp_path / "people.csv")
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/trial/data?table=people&view=clean")
+    page.get_by_role("button", name="Write a formula").click()
+    page.get_by_label("New column").fill("age")
+    box, answer = page.get_by_label("Formula", exact=True), page.locator(".formula-answer")
+    box.click()
+    page.keyboard.type("years")
+    expect(page.get_by_role("option", name="years_between")).to_be_visible()
+    page.keyboard.press("Enter")
+    expect(box).to_have_value("years_between(born, [Seen on])")
+    expect(answer).to_contain_text("Gives a number")
+    expect(answer.get_by_role("cell", name="74").first).to_be_visible()
+    box.fill("years_between(bron, [Seen on])")
+    expect(answer).to_contain_text("Did you mean born?")
+    expect(page.locator(".pad .is-wrong")).to_have_text("bron")
+    box.press("End")
+    page.keyboard.type(" + ye")  # Tab leaves the box, also while names are suggested
+    expect(page.get_by_role("option").first).to_be_visible()
+    page.keyboard.press("Tab")
+    expect(box).not_to_be_focused()
+    box.fill("sum(dose)")
+    expect(answer.get_by_role("link", name="Combine tables")).to_be_visible()
+    box.fill("years_between(born, [Seen on])")
+    page.get_by_role("button", name="Show what changes").click()
+    page.get_by_role("button", name="Save this fix").click()
+    page.get_by_role("button", name="Changes (1)").click()
+    page.get_by_role("button", name="Change step 1").click()
+    expect(page.get_by_role("heading", name="Change fix 1")).to_be_visible()
+    expect(box).to_have_value("years_between(born, [Seen on])")
+    box.fill("months_between(born, [Seen on])")
+    page.get_by_role("button", name="Show what changes").click()
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.locator("b", has_text="Fix 1 of people is changed.")).to_be_visible()
+    assert p.store.table_entry("people")["steps"] == [
+        {"op": "derive", "name": "age", "formula": "months_between(born, [Seen on])"}
+    ]
+
+
+def test_a_rule_warns_and_shows_its_rows(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "trial")
+    lines = [
+        f"2024-02-{i % 28 + 1:02},{'2024-01-05' if i < 3 else '2024-03-20' if i > 5 else ''}"
+        for i in range(60)
+    ]
+    (tmp_path / "stays.csv").write_text("admitted,discharged\n" + "\n".join(lines) + "\n")
+    p.add(tmp_path / "stays.csv")
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/trial/data?table=stays&view=clean")
+    page.get_by_role("button", name="Keep or remove rows").click()
+    page.get_by_label("What to do").select_option("rule")
+    page.get_by_label("Column", exact=True).first.select_option("discharged")
+    page.get_by_label("Test", exact=True).first.select_option(">=")
+    page.get_by_label("Compare with").first.select_option("column")
+    page.get_by_role("button", name="Show what changes").click()
+    expect(page.locator("p.lead", has_text="3 of 60 rows break this.")).to_be_visible()
+    expect(page.get_by_role("cell", name="2024-01-05").first).to_be_visible()
+    page.get_by_role("button", name="Save this rule").click()
+    expect(page.get_by_text("Changes (1)")).to_be_visible()
+    assert p.store.manifest()["tables"]["stays"]["rules"] == [{"formula": "discharged >= admitted"}]
+    assert p.frame("stays").height == 60
+
+    page.goto(workbench.split("#")[0] + "#/trial/data?table=stays&view=clean&show=found")
+    expect(page.get_by_text("3 of 60 rows break the rule discharged >= admitted")).to_be_visible()
+    page.get_by_role("button", name="Show the rows").click()
+    expect(page.get_by_text("What breaks this rule")).to_be_visible()
+    page.get_by_role("button", name="Changes (1)").click()
+    page.get_by_role("button", name="Undo rule 1").click()
+    expect(page.locator("b", has_text="The rule is gone.")).to_be_visible()
+    assert "rules" not in p.store.manifest()["tables"]["stays"]
+
+
+def test_cleaning_on_a_phone_begins_with_the_columns(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "trial")
+    (tmp_path / "study.csv").write_text("city,n\n" + "Oslo,1\nOSLO,2\nRome,3\n" * 20)
+    p.add(tmp_path / "study.csv")
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/trial/data?table=study&view=clean")
+    page.get_by_role("checkbox", name="city").check()
+    assert page.get_by_role("columnheader", name=re.compile("Column")).bounding_box()["y"] < 700
+    expect(page.get_by_role("button", name="Replace values…")).to_be_hidden()
+    page.get_by_text("Choose a fix for 1 column").click()
+    page.get_by_role("button", name="Replace values…").click()
+    form = page.get_by_role("button", name="Show what changes")
+    expect(form).to_be_in_viewport()
+    page.get_by_role("button", name="← All fixes").click()
+    expect(page.get_by_text("Choose a fix for 1 column")).to_be_in_viewport()
 
 
 @pytest.fixture
@@ -1519,6 +1688,9 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     click("Clean this table")
     click(re.compile("^Found"))
     click(re.compile("^Fix: college name spells"))
+    expect(page.get_by_text("Are these the same? 1 group, none ticked.")).to_be_visible()
+    page.locator(".panel").get_by_role("checkbox", name=re.compile("OHIO")).check()
+    click("Show what changes")
     expect(page.locator(".outcome .lead")).to_have_text(
         "20 values in college name would change. No row is lost."
     )
@@ -2930,7 +3102,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     # A table without a column of the model can be chosen, to see which one is missing.
     page.get_by_role("combobox", name="Rows").select_option("renamed")
     expect(page.locator(".panel")).to_contain_text(
-        "renamed lacks income, which the model needs. Similar in this table: income_k."
+        "The model needs income. renamed has income_k, with similar values. Is it the same column?"
     )
     expect(page.get_by_role("button", name="Predict", exact=True)).to_be_disabled()
     page.get_by_role("combobox", name="Rows").select_option("more")
@@ -3597,10 +3769,13 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.get_by_label("Trials, at most").fill("10")
     page.get_by_text("Where to look").click()
     page.get_by_role("textbox", name="Leaves per tree: to").fill("40")
+    page.get_by_text("A limit for each trial", exact=True).click()
+    page.get_by_label("Seconds for one trial, at most").fill("30")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
     run = p.runs()[-1]
     assert run["tuning"]["space"]["lightgbm"]["num_leaves"] == {"from": 4, "to": 40}
+    assert run["tuning"]["asked"]["trial_seconds"] == 30 and run["tuning"]["asked"]["minutes"] == 10
     expect(page.get_by_role("figure", name="Which settings mattered")).to_be_visible()
 
     page.get_by_label("Trials, at most").fill("200")
@@ -3753,6 +3928,138 @@ def test_a_rare_outcome_from_the_target_to_the_limit(page, workbench, tmp_path):
     assert not problems, problems
 
 
+def test_made_up_rows_from_the_form_to_the_comparison(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "calls", task="classification")
+    population(6000, 1).write_csv(tmp_path / "calls.csv")
+    p.add(tmp_path / "calls.csv")
+    p.roles("calls", y="target")
+    p.split("calls", folds=3)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/calls/model'")
+    page.reload()
+    form = page.locator("#main form").first
+    take(page, "Model", "Logistic regression")
+    how, about = (
+        form.get_by_label("How much outcomes count"),
+        form.get_by_text("Adds invented rows between real ones"),
+    )
+    expect(about).to_be_hidden()
+    how.select_option("smote")
+    expect(about).to_be_visible()
+    take(page, "Model", "Neural network")  # it stays with a model that knows no weights
+    expect(how).to_have_value("smote")
+    expect(form.get_by_text("Also train it with weights instead")).to_be_hidden()
+    take(page, "Model", "Logistic regression")
+    expect(how).to_have_value("smote")
+    form.get_by_label("Rows of a rare outcome").select_option("0.5")
+    form.get_by_role("button", name="Train", exact=True).click()
+    run = page.locator("[data-run]")
+    expect(run.get_by_text("Validation and test: real rows only").first).to_be_visible()
+    expect(
+        run.get_by_text("What was changed: how much outcomes count as they come, made-up rows")
+    ).to_be_visible()
+    expect(how).to_have_value("smote")
+    expect(form.get_by_label("Rows of a rare outcome")).to_have_value("0.5")
+    assert not problems, problems
+
+
+def test_a_direction_per_column_from_the_form(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "sales", task="regression")
+    sales(500).drop("sold", "w").write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", amount="target")
+    p.split("t", folds=2)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/sales/model'")
+    form = page.locator("#main form").first
+    ways = form.get_by_text("One direction per column", exact=True)
+    expect(form.get_by_role("button", name="Train", exact=True)).to_be_visible()
+    expect(ways).to_be_hidden()  # a straight line cannot keep to it
+    take(page, "Model", "LightGBM")
+    ways.click()
+    form.locator("details", has_text="a higher price never sells more").get_by_label(
+        "Column of numbers"
+    ).select_option("price")
+    form.locator("label", has_text=re.compile("^priceOnly upOnly down$")).locator("select").select_option(
+        "down"
+    )
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    assert p.runs()[-1]["spec"]["directions"] == {"price": "down"}
+    form = page.locator("#main form").first
+    form.get_by_role("button", name="Remove the direction of price").click()
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
+    expect(page.get_by_text(re.compile("no directions|price only down")).first).to_be_visible()
+    assert not problems, problems
+
+
+def test_several_models_are_averaged_from_the_form(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "sales", task="classification")
+    sales(500).drop("amount", "w").write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", sold="target")
+    p.split("t", folds=2)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/sales/model'")
+    form = page.locator("#main form").first
+    several = form.get_by_text("Average several models", exact=True)
+    expect(form.get_by_role("button", name="Train", exact=True)).to_be_visible()
+    expect(several).to_be_hidden()  # a straight line does not depend on luck
+    take(page, "Model", "LightGBM")
+    several.click()
+    form.get_by_label("Models to average").fill("3")
+    form.get_by_label("Models to average").press("Tab")
+    expect(form.get_by_label("Share of rows per tree")).to_have_value(
+        "0.8"
+    )  # else all three would be the same
+    form.get_by_role("button", name="Train", exact=True).click()
+    run = page.locator("[data-run]")
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    assert p.runs()[-1]["averaged"]["seeds"] == [42, 43, 44]
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/average-of-seeds.png", full_page=True)
+    run.get_by_text("Settings, time and memory", exact=True).click()
+    expect(run.get_by_text("3 models, seeds 42 to 44")).to_be_visible()
+    form = page.locator("#main form").first
+    expect(form.get_by_label("Models to average")).to_have_value("3")
+    form.get_by_label("Models to average").fill("1")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
+    assert "seeds" not in p.runs()[-1]["spec"]
+    expect(page.get_by_text(re.compile("a single model|average of 3 models")).first).to_be_visible()
+    assert not problems, problems
+
+
+def test_extreme_values_are_limited_from_the_note(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "far", task="regression")
+    rng = np.random.default_rng(0)
+    amount = np.append(rng.normal(10, 2, 299), 5000.0)
+    pl.DataFrame({"amount": amount, "calm": rng.normal(size=300), "y": rng.normal(size=300)}).write_csv(
+        tmp_path / "t.csv"
+    )
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=2, test_size=0)
+    p.train("ridge")
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/far/model?run=0001'")
+    expect(page.get_by_text("One value decides the scale of amount.")).to_be_visible()
+    page.get_by_role("button", name="Limit far outliers…").click()
+    form = page.locator("#main form").first
+    form.get_by_text("Preparation", exact=True).click()
+    expect(form.get_by_label("Extreme numbers").first).to_have_value("far")
+
+
 def test_weights_of_the_rows_from_the_dialog_to_the_run(page, workbench, tmp_path):
     problems = []
     page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
@@ -3793,6 +4100,47 @@ def test_weights_of_the_rows_from_the_dialog_to_the_run(page, workbench, tmp_pat
     expect(page.get_by_text("learned without the weights").first).to_be_visible()
     made = [json.loads((p.store.path / "runs" / r / "run.json").read_text()) for r in ("0001", "0002")]
     assert [r["weights"]["learned"] for r in made] == [True, False]
+    assert not problems, problems
+
+
+def test_each_id_counts_once_from_the_dialog(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng = np.random.default_rng(0)
+    who = np.append(np.arange(60), np.zeros(400, int))
+    a = rng.normal(size=460)
+    frame = pl.DataFrame(
+        {"patient": [f"p{i}" for i in who], "a": a, "b": rng.normal(size=460), "y": a * 2 + who}
+    )
+    frame.write_csv(tmp_path / "visits.csv")
+    p = lc.create(tmp_path / "projects" / "clinic", task="regression")
+    p.add(tmp_path / "visits.csv")
+    p.roles("visits", y="target", patient="group")
+    page.goto(workbench)
+    page.get_by_role("link", name="clinic").first.click()
+    page.get_by_role("button", name="Change target or columns…").first.click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_text("A few values of patient have most of the rows")).to_be_visible()
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/each-id-once.png")
+    box.get_by_role("button", name="Count each once").click()
+    asked = box.get_by_label("Does each row stand for a different number of people or cases?")
+    expect(asked.locator("option:checked")).to_have_text("Each patient counts once")
+    expect(box.get_by_text("A few values of patient")).to_be_hidden()
+    box.get_by_role("button", name="Next").click()
+    expect(box.get_by_role("button", name="Next")).to_be_hidden()
+    assert p.store.table_entry("visits")["once"] is True
+
+    p.split("visits", folds=3)
+    page.evaluate("location.hash = '#/clinic/model'")
+    page.reload()
+    form = page.locator("#main form").first
+    form.get_by_text("More", exact=True).click()
+    expect(form.get_by_text("Each patient counts once, however many rows it has")).to_be_visible()
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_text("with each patient counted once").first).to_be_visible()
     assert not problems, problems
 
 
@@ -4238,6 +4586,24 @@ def test_a_chart_is_made_found_saved_and_opened_again(page, workbench, tmp_path)
     assert not problems
 
 
+def test_the_data_page_says_how_often_the_rare_outcome_is_in_each_part(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "shop", task="classification")
+    rows = [f"c{i // 5},{i % 7},{'yes' if i // 5 % 5 == 0 and i % 2 else 'no'}" for i in range(400)]
+    (tmp_path / "t.csv").write_text("\n".join(["customer,calls,left", *rows]))
+    p.add(tmp_path / "t.csv")
+    p.roles("t", left="target", customer="group")
+    split = p.split("t")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("button", name=re.compile("Target and test rows")).click()
+    step = page.locator("#step-3")
+    expect(step).to_contain_text(re.compile(r'"yes" is [\d.]+% of the test rows and .*fold'))
+    step.get_by_text("Rows of each outcome").click()
+    table = step.get_by_role("region", name="Rows of each outcome")
+    expect(table.get_by_role("row")).to_have_count(7)
+    expect(table).to_contain_text(str(split["outcome_rows"]["test"][0]))
+
+
 def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     rng = np.random.default_rng(5)
     n = 600
@@ -4519,3 +4885,156 @@ def test_codes_get_names(page, workbench, tmp_path):
     page.get_by_role("button", name="Save the names").click()
     expect(page.get_by_text("1 column now has names.")).to_be_visible()
     assert not problems
+
+
+def test_a_target_on_another_scale_from_the_form(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "prices", task="regression")
+    long_tail(500).drop("w").write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", price="target")
+    p.split("t", folds=2)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/prices/model'")
+    form = page.locator("#main form").first
+    expect(form.get_by_text("price has a long tail: half are under")).to_be_visible()
+    take(page, "Model", "Ridge")
+    form.get_by_role("button", name="Try both").click()
+    expect(form.get_by_text("Skewness went from")).to_be_visible()
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/scale.png")
+    form.get_by_label("Learn the target as").select_option("share")
+    expect(form.get_by_text("A share must lie between 0 and 1")).to_be_visible()
+    form.get_by_label("Learn the target as").select_option("log")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    run = p.runs()[-1]
+    assert [t["prep"]["target.scale"] for t in run["trials"]] == ["none", "log"]
+    form = page.locator("#main form").first
+    expect(form.get_by_label("Learn the target as")).to_have_value(
+        run["spec"].get("target_scale", {"scale": "none"})["scale"]
+    )
+    form.get_by_label("Learn the target as").select_option("both_sides")
+    form.get_by_text("Also train without it, and keep what is better").click()
+    form.get_by_label("The answers stand for").select_option("middle")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
+    assert p.runs()[-1]["spec"]["target_scale"] == {"scale": "both_sides", "answer": "middle"}
+    expect(
+        page.get_by_text(re.compile("answering with the (middle|average)|the target as it is")).first
+    ).to_be_visible()
+    if folder:
+        page.screenshot(path=f"{folder}/scale2.png")
+    assert not problems, problems
+
+
+def test_outcomes_are_joined_in_the_target_dialog(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "towns", task="classification")
+    cities(600).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target", id="id")
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/towns/data?table=t&choose=inputs'")
+    box = page.get_by_role("dialog")
+    expect(box.get_by_text("OSLO (", exact=False).first).to_be_visible()
+    box.get_by_role("button", name="Join OSLO with Oslo").click()
+    box.get_by_role("button", name="Join Trondhiem with Trondheim").click()
+    box.get_by_text("Names of the 6 outcomes").click()
+    box.get_by_label(re.compile(r"^bergen \(")).fill("")
+    expect(box.get_by_text("Models learn 3 outcomes.")).to_be_visible()
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/outcomes.png")
+    box.get_by_role("button", name="Next", exact=True).click()
+    expect(box.get_by_role("button", name=re.compile("Set .*aside"))).to_be_visible()
+    assert p.outcomes("t")["names"] == {"OSLO": "Oslo", "Trondhiem": "Trondheim", "bergen": ""}
+    assert p.split("t")["classes"] == ["Bergen", "Oslo", "Trondheim"]
+    assert not problems, problems
+
+
+def test_names_with_typing_errors_are_compared_by_their_pieces(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "makers", task="classification")
+    makers(1200, 0).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t", folds=3)
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/makers/model'")
+    form = page.locator("#main form").first
+    expect(form.get_by_text("most used once. Compare them by their pieces?")).to_be_visible()
+    form.get_by_role("button", name="Use pieces of letters: name").click()
+    form.get_by_label("Columns made of the pieces").fill("20")
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/pieces-form.png", full_page=True)
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    assert p.runs()[-1]["spec"]["prep"]["columns"] == {"name": {"text": "pieces", "piece_columns": 20}}
+    page.get_by_text("How the columns were prepared", exact=True).click()
+    page.get_by_label("Show", exact=True).last.select_option(label="name: pieces of letters")
+    expect(page.get_by_role("figure", name="Pieces of letters in name")).to_be_visible()
+    expect(page.get_by_text("Written differently, nearly the same to the model")).to_be_visible()
+    if folder:
+        page.screenshot(path=f"{folder}/pieces-run.png", full_page=True)
+    assert not problems, problems
+
+
+def test_columns_that_say_the_same_are_left_out_with_a_tick(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "ward", task="classification")
+    ward(800).with_columns(cents=pl.col("luck") * 100).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target", id="id")
+    p.split("t")
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/ward/model'")
+    form = page.locator("#main form").first
+    form.get_by_text("Preparation", exact=True).click()
+    share = form.get_by_label(re.compile("Say the same from"))
+    expect(share).to_be_hidden()
+    form.get_by_label("Of columns that say the same, keep one").check()
+    expect(share).to_have_value("0.98")
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/copies-form.png", full_page=True)
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    expect(page.get_by_text("cents almost the same as luck").first).to_be_visible()
+    assert p.runs()[-1]["spec"]["prep"]["copies"] == "drop"
+
+
+def test_cells_with_several_answers_and_dates_are_asked_about(page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = lc.create(tmp_path / "projects" / "ward", task="classification")
+    ward(800).with_columns(admitted=flights(800)["departure"]).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target", id="id")
+    p.split("t")
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/ward/model'")
+    form = page.locator("#main form").first
+    form.get_by_role("button", name="Split the answers: conditions").click()
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/parts-form.png", full_page=True)
+    form.get_by_role("button", name="Use hour, weekday and month: admitted").click()
+    expect(form.get_by_label("What stands between the answers")).to_have_value("")
+    form.get_by_label("Answers kept").fill("8")
+    form.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    own = p.runs()[-1]["spec"]["prep"]["columns"]
+    assert own == {"conditions": {"text": "answers", "max_answers": 8}, "admitted": {"dates": "parts"}}
+    page.get_by_text("How the columns were prepared", exact=True).click()
+    shown = page.get_by_label("Show", exact=True).last
+    shown.select_option(label="conditions: answers")
+    expect(page.get_by_role("figure", name=re.compile("^conditions: "))).to_be_visible()
+    if folder:
+        page.screenshot(path=f"{folder}/parts-run.png", full_page=True)
+    shown.select_option(label="admitted: weekday")
+    expect(page.get_by_role("figure", name=re.compile("^admitted, weekday"))).to_be_visible()
+    assert not problems, problems

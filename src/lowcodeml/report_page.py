@@ -241,7 +241,9 @@ def source_of(finding: dict) -> str:
         counted = "" if rows is None else f" with {plural(rows, 'row')}"
         after = f"after these steps: {'; '.join(steps)}" if steps else "without cleaning steps"
         read = f" from {report.file_words(was)}" if was.get("file") else ""
-        made.append(f"Table {name}{counted}{read}, {after}")
+        blank = "; ".join(f"{c}, {plural(n, 'value')}" for c, n in (was.get("made_blank") or {}).items())
+        told = [f"Accepted as blanks at the import: {blank}"] * bool(blank) + (was.get("came_from") or [])
+        made += [f"Table {name}{counted}{read}, {after}", *told]
         if rows is not None:  # "all 420 rows" says nothing new beside a table with 420 rows
             whole += [f"all {plural(rows, 'row')}", f"{name}: all {plural(rows, 'row')}"]
     scope = "; ".join(s for s in (finding.get("scope") or "").split("; ") if s and s not in whole)

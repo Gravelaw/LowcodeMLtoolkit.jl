@@ -10,6 +10,7 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import renames
 from .portable import FOLD, ROW
 from .project import Store, digest, read_json, replace
 
@@ -41,7 +42,7 @@ def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str]) -
         found = _match(store, rows, split, related)
         if found is None:
             continue
-        here, seen = found
+        here, seen, target = found
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
         share = here.len() / max(meta["rows"], 1)
         if related:
@@ -49,7 +50,7 @@ def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str]) -
             usual = of / max(total, 1)
             slack = 5 / max(meta["rows"], 1)
             if not usual / TOO_MANY - slack <= share <= max(TOO_MANY * usual, 0.5) + slack:
-                hidden.add(split["target"])
+                hidden.add(target)
                 unclear.append(name)
         elif seen < ENOUGH * of:
             continue
@@ -71,29 +72,51 @@ def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str]) -
     }
 
 
-def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> tuple[pl.Series, int] | None:
-    """Row numbers of the test rows in `rows`, and how many different test rows they are. None if the two tables
-    cannot hold the same rows."""
+def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> tuple[pl.Series, int, str] | None:
+    """Row numbers of the test rows in `rows`, how many different test rows they are, and what the target is called
+    there. None if the two tables cannot hold the same rows."""
     columns = [c for c in rows.collect_schema() if c != ROW]
-    if split["target"] not in columns:
-        return None
-    test = pl.scan_parquet(store.path / "splits" / split["id"] / "test.parquet", glob=False)
-    test = test.drop(FOLD, strict=False)
-    imported = _imported(store, split)
-    variants = [] if imported is None else [imported.join(test.select(ROW), on=ROW, how="semi")]
-    if related:
-        variants.append(test)  # joins and queries read the cleaned rows
-    here, seen, looked = [], [], False
-    for variant in variants:
+    here, seen, called = [], [], None
+    for variant, target in _variants(store, split, related):
         theirs = [c for c in variant.collect_schema() if c != ROW]
         common = [c for c in columns if c in theirs]
-        if split["target"] not in common or not _same_kind(columns, theirs, common, related):
+        if target not in common or not _same_kind(columns, theirs, common, related):
             continue
-        looked = True
+        called = target
         one, two = _comparable(rows, variant.rename({ROW: KEY}), common)
         here.append(_rows_of(one.join(two, on=common, how="semi", nulls_equal=True), ROW))
         seen.append(_rows_of(two.join(one, on=common, how="semi", nulls_equal=True), KEY))
-    return (pl.concat(here).unique(), pl.concat(seen).n_unique()) if looked else None
+    return (pl.concat(here).unique(), pl.concat(seen).n_unique(), called) if called else None
+
+
+def _variants(store: Store, split: dict, related: bool) -> list[tuple[pl.LazyFrame, str]]:
+    """The test rows as another table can hold them, each with the name of the target: as they were in the file, and
+    after the cleaning. A fix can have given columns new names, before the split or since."""
+    test = pl.scan_parquet(store.path / "splits" / split["id"] / "test.parquet", glob=False)
+    test, target = test.drop(FOLD, strict=False), split["target"]
+    columns = tables.snapshot_meta(store, split["snapshot"])["columns"]
+    then = core.names_after(split["steps"], columns)
+    out = []
+    if (imported := _imported(store, split)) is not None:
+        rows = imported.join(test.select(ROW), on=ROW, how="semi")
+        out.append((rows, {n: c for c, n in then.items()}.get(target, target)))
+        if any(c != n for c, n in then.items()):
+            out.append((rows.rename(then), target))
+    if related:  # joins and queries read the cleaned rows
+        out.append((test, target))
+    entry = store.manifest()["tables"].get(split["table"])
+    since = {}
+    if entry and entry["snapshot"] == split["snapshot"]:
+        since = renames.changed(split["steps"], entry["steps"], columns)
+    if since:
+        in_file = {c: since.get(n, n) for c, n in then.items()}
+        if imported is not None:
+            out.append((rows.rename(in_file), since.get(target, target)))
+        if related:
+            there = test.collect_schema()
+            names = {a: b for a, b in since.items() if a in there}
+            out.append((test.rename(names), since.get(target, target)))
+    return out
 
 
 def _same_kind(ours: list[str], theirs: list[str], common: list[str], related: bool) -> bool:

@@ -218,3 +218,54 @@ def test_a_new_split_moves_the_lock(project, tmp_path):
     second = test_rows(p)
     assert first != second
     assert shown(p, "next") == set(range(1300)) - second
+
+
+def test_renamed_columns_are_found_too(project, tmp_path):
+    p = project
+    p.rename("orders", {"churn": "gone", "size": "Size of it"})
+    p.save_query('SELECT number, price, "Size of it", gone FROM orders', "asked")
+    p.split("orders")
+    assert not shown(p, "asked") & test_rows(p)
+    # The next file can have the names of the first one, or the new ones already.
+    add(p, tmp_path, orders(last=1200), "february")
+    add(p, tmp_path, orders(last=1200).rename({"churn": "gone", "size": "Size of it"}), "march")
+    for table in ("february", "march"):
+        assert not shown(p, table) & test_rows(p) and len(shown(p, table)) == 1000
+
+
+def test_a_name_that_came_after_the_split(project, tmp_path):
+    p = project
+    p.split("orders")
+    p.rename("orders", {"churn": "gone"})
+    add(p, tmp_path, orders(last=1100).rename({"churn": "gone"}), "april")
+    assert not shown(p, "april") & test_rows(p)
+    p.save_query("SELECT number, price, gone FROM orders", "asked")
+    p.split("orders")
+    held = p.store.table_entry("asked").get("locked")
+    assert held is None or not shown(p, "asked") & test_rows(p)
+    add(p, tmp_path, orders(last=1200).rename({"churn": "gone"}), "march")
+    assert not shown(p, "march") & test_rows(p)
+
+
+def test_a_hidden_target_stays_hidden_under_a_new_name(project):
+    p = project
+    p.save_query("SELECT number, size * 2 AS size, churn FROM orders", "doubled")
+    p.split("orders")
+    p.rename("doubled", {"churn": "gone"})
+    assert not {"churn", "gone"} & set(p.query("FROM doubled").columns)
+    for imported in (False, True):
+        first = data.preview(p.store, "doubled", imported=imported)["rows"][0]
+        assert not {"churn", "gone"} & set(first)
+    p.steps("doubled", [*p.store.table_entry("doubled")["steps"], {"op": "filter", "formula": "size > 0"}])
+    for at in (0, 1, 2):
+        rows, _ = data.rows_at(p.store, "doubled", at)
+        assert not {"churn", "gone"} & set(rows.collect_schema())
+
+
+def test_rows_before_a_fix_come_without_test_rows(project, tmp_path):
+    p = project
+    p.split("orders")
+    add(p, tmp_path, orders(last=1200), "february")
+    p.steps("february", [{"op": "filter", "formula": "size > 0"}])
+    rows, _ = data.rows_at(p.store, "february", 0)
+    assert not set(rows.collect()["number"]) & test_rows(p)

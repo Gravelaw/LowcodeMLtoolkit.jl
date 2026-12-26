@@ -166,6 +166,50 @@ def add_to_dashboard(store: Store, name: str, table: str, settings: dict, *, wid
     return _change(store, name, lambda held: held | {"charts": [*held["charts"], one]})
 
 
+def _shared(held: dict, table: str, names: dict[str, str], columns: Callable[[str], Any]) -> list[str]:
+    """Columns with a filter that cannot follow a new name, because another table here has them as well, or because
+    there is a filter with the new name already."""
+    others = {c["table"] for c in held["charts"]} - {table}
+    filters = [f["column"] for f in held["filters"]]
+    return [
+        c for c in filters if c in names and (names[c] in filters or any(c in columns(o) for o in others))
+    ]
+
+
+def with_names(store: Store, table: str, names: dict[str, str]) -> list[dict]:
+    """The dashboards that use these columns of a table, each as it is with the new names: {name, held, shared}."""
+
+    def columns(other: str) -> Any:
+        return tables.scoped_scan(store, other)[0].collect_schema() if other in known else ()
+
+    known, out = store.manifest()["tables"], []
+    for path in sorted((store.path / "dashboards").glob("*.json")):
+        held = read_json(path)
+        if all(c["table"] != table for c in held["charts"]):
+            continue
+        shared = _shared(held, table, names, columns)
+        new = held | {
+            "charts": [
+                c | {"settings": chartmaker.renamed(c["settings"], names)} if c["table"] == table else c
+                for c in held["charts"]
+            ],
+            "filters": [
+                f | {"column": f["column"] if f["column"] in shared else names.get(f["column"], f["column"])}
+                for f in held["filters"]
+            ],
+        }
+        if shared or new != held:
+            out.append({"name": held["name"], "held": new, "shared": shared})
+    return out
+
+
+def follow_names(store: Store, table: str, names: dict[str, str]) -> None:
+    """Let the dashboards use the new names of the columns of a table."""
+    for found in with_names(store, table, names):
+        kept = {k: found["held"][k] for k in ("charts", "filters")}
+        _change(store, found["name"], lambda held, kept=kept: held | kept, found["held"]["revision"])
+
+
 def copy_dashboard(store: Store, name: str, new: str) -> dict:
     """The same charts and filters under another name."""
     held = _read(store, name)

@@ -92,7 +92,7 @@ def test_groups_that_saw_the_target_are_no_input(tmp_path):
     pl.DataFrame({"id": range(300), "group": rng.choice(2, 300)}).write_csv(tmp_path / "other.csv")
     p.add(tmp_path / "other.csv")
     p.combine("other", "with groups", on="id", save="both")
-    found = data.found_columns(data.table_meta(p.store, "both"))
+    found = data.found_columns(p.store, "both")
     assert found and "group" not in found
     assert all("y" in made for made in found.values())
 

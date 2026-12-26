@@ -17,13 +17,13 @@ import tempfile
 import uuid
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
 
 import polars as pl
 
-from . import locked, own_code
+from . import locked, own_code, renames
 from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
@@ -212,7 +212,8 @@ def add_table(
     blank = {c: f["count"] for c, f in meta.get("compared", {}).get("misfits", {}).items()}
     event, made = "table imported", {"file": meta["source"]["name"]}
     if "inputs" in meta["source"]:
-        event = "tables combined" if "combine" in meta["options"] else "table made with SQL"
+        made_by = {"combine": "tables combined", "reshape": "table reshaped"}
+        event = next((e for k, e in made_by.items() if k in meta["options"]), "table made with SQL")
         made = {"inputs": list(meta["source"]["inputs"])}
     elif "copied" in meta["source"]:
         event, made = "table copied", {"copy_of": meta["source"]["copied"]["table"]}
@@ -244,9 +245,12 @@ def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progr
 
 def _taken_over(store: Store, old: dict, found: dict[str, str]) -> dict[str, str]:
     """The types that a file gets from the table whose layout it follows, where they differ from what was `found`."""
-    types = {c: t for c, t in old["types"].items() if c in found}
+    imported = snapshot_meta(store, old["snapshot"])["types"]
+    # A column that was renamed can have its new name in the next file already.
+    called = {c: n if c not in found else c for c, n in core.names_after(old["steps"], imported).items()}
+    types = {called[c]: t for c, t in old["types"].items() if called.get(c, c) in found}
     # Same meaning as the reference table: its detected types win over this file's own detection.
-    for column, kind in snapshot_meta(store, old["snapshot"])["types"].items():
+    for column, kind in ((called[c], t) for c, t in imported.items()):
         if column in found and kind != found[column]:
             types.setdefault(column, kind)
     return types
@@ -258,7 +262,7 @@ def _mixed_words(column: str, marks: list[str]) -> str:
     )
 
 
-def _measures_kept(measures: dict[str, str | bool], columns: dict) -> dict:
+def _measures_kept(measures: dict[str, str | bool], columns: Iterable[str]) -> dict:
     """What was said about several measures in one column, as far as a new version of the table, or a copy, has the columns."""
     kept = {c: by for c, by in measures.items() if c in columns and (not by or by in columns)}
     return {"measures": kept} if kept else {}
@@ -270,10 +274,18 @@ def _layout(store: Store, model: str, present: set[str]) -> dict[str, list[str]]
     if old is None:
         return {}
     before = set(snapshot_meta(store, old["snapshot"])["columns"])
-    missing, made = before - present, set()
-    target = {c for c, r in old["roles"].items() if r in ("target", "event")}  # new rows to score have none
+    missing, now, made = before - present, {c: c for c in before | present}, set()
+    file_name = core.names_before(old["steps"], before)
+    # New rows to score have none.
+    target = {file_name.get(c, c) for c, r in old["roles"].items() if r in ("target", "event")}
     for number, step in enumerate(old["steps"], 1):
-        if lost := ((core.step_columns(step) or set()) & missing) - made - target:
+        reads = core.step_columns(step) or set()
+        if step["op"] == "rename":
+            _new_names_fit(number, step, now, missing, model)
+            now = {c: step["names"].get(n, n) for c, n in now.items()}
+            made = {step["names"].get(c, c) for c in made}
+            continue
+        if lost := {c for c in missing - target if now[c] in reads and now[c] not in made}:
             raise PipelineError(
                 f"This file has no column {', '.join(sorted(lost))}, which step {number} of '{model}' uses. Add "
                 "the column to the file, or import it as a table of its own, without the layout of another.",
@@ -282,6 +294,23 @@ def _layout(store: Store, model: str, present: set[str]) -> dict[str, list[str]]
         if step["op"] == "derive":
             made.add(step["name"])
     return {"missing": sorted(missing), "new": sorted(present - before)}
+
+
+def _new_names_fit(number: int, step: dict, now: dict[str, str], missing: set[str], model: str) -> None:
+    """A file may have the old name of a column or the new one. With both, nobody knows which one is meant. With the new
+    one alone, it is the column from here on."""
+    there = {now[c]: c for c in now if c not in missing}
+    for old, new in step["names"].items():
+        if new not in there or new in step["names"]:
+            continue
+        if old in there:
+            raise PipelineError(
+                f"This file has both {there[old]} and {there[new]}, and step {number} of '{model}' gives {old} the "
+                f"name {new}. Leave one of them out of the file, or import it as a table of its own.",
+                "exists",
+            )
+        if gone := next((c for c in missing if now[c] == old), None):
+            missing.discard(gone)
 
 
 _SEEN_AGAIN = (
@@ -306,7 +335,7 @@ class _Before:
         return _listed(asked, list(found))
 
     def rows(self) -> pl.LazyFrame:
-        lf = _typed_rows(self.store, self.table, table_types(self.store, self.table))
+        lf = _typed_rows(self.store, self.table, file_types(self.store, self.table))
         active = self.store.manifest().get("active_split")
         return (
             _without_test_rows(self.store, lf, active["id"])
@@ -316,7 +345,8 @@ class _Before:
 
     def known(self, types: dict[str, str], rows: pl.LazyFrame) -> dict[str, dict]:
         """What to compare per column. New ids, dates and columns that are not used are no news."""
-        roles, compared = self.entry["roles"], {}
+        now, compared = core.names_after(self.entry["steps"], types), {}
+        roles = {c: self.entry["roles"].get(n) for c, n in now.items()}
         described = core.describe_columns(rows, {c: t for c, t in types.items() if c in self.meta["types"]})
         for column, facts in described.items():
             role = roles.get(column)
@@ -374,7 +404,7 @@ class _Before:
         }
         if refused := {c: f for c, f in lost.items() if c not in accepted}:
             raise _refusal(self.table, refused)
-        now = {c: t for c, t in table_types(self.store, self.table).items() if c in own and t != found[c]}
+        now = {c: t for c, t in file_types(self.store, self.table).items() if c in own and t != found[c]}
         said["own"] = {c: {"type": found[c], "before": t} for c, t in now.items()}
         said["idle"] = [] if before is None else self.idle(typed, before)
         return said
@@ -499,13 +529,14 @@ def _name_table(
     if old:
         entry["types"] = {c: t for c, t in _taken_over(store, old, meta["types"]).items() if c not in own}
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
-        for kept in ("prep", "known_before"):
+        for kept in ("prep", "known_before", "independent", "rules", "outcomes", "once"):
             if old.get(kept):
                 entry[kept] = old[kept]
         # The types from before may have changed, so names stay only with columns that are still there.
-        if names := {c: n for c, n in old.get("codes", {}).items() if c in meta["types"]}:
+        there = renames.there(entry["steps"], meta["types"])
+        if names := {c: n for c, n in old.get("codes", {}).items() if c in there}:
             entry["codes"] = names
-        entry |= _measures_kept(old.get("measures", {}), meta["types"])
+        entry |= _measures_kept(old.get("measures", {}), there)
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
@@ -727,9 +758,7 @@ def _even_lines(path: Path, dialect: dict, header: list, options: dict, notes: l
     named = max(
         (i for i, raw in enumerate(header, 1) if raw), default=width
     )  # a last separator makes an empty name
-    lines, short, long = _uneven(path, dialect, named, width)
-    if not short and not long:
-        return {}
+    lines, short, long, empty = _uneven(path, dialect, named, width)
     out: list[tuple[int, int]] = []
     if long:
         many = "1 line has" if len(long) == 1 else f"{len(long):,} of {lines:,} lines have"
@@ -769,14 +798,22 @@ def _even_lines(path: Path, dialect: dict, header: list, options: dict, notes: l
             notes.append(
                 f"{text} The last columns are blank there. Check that no value stands under a wrong name."
             )
-    if out:
-        _take_out(path, sorted(out))
+    if empty and width == 1:  # there it can be a value that is missing
+        empty = []
+    if empty:
+        notes.append(
+            f"{len(empty):,} empty line{' was' if len(empty) == 1 else 's were'} passed over, "
+            f"{'' if len(empty) == 1 else 'first '}line {empty[0]:,}."
+        )
+    if out or empty:
+        _take_out(path, sorted(out), set(empty))
     return {"left_out_lines": len(out)} if out else {}
 
 
-def _uneven(path: Path, dialect: dict, named: int, width: int) -> tuple[int, list, list]:
-    """The number of lines with values, and first and last line of those with fewer values than `named` or more than
-    `width`. Counting separators is fast; only files with a quoted line break are read value by value."""
+def _uneven(path: Path, dialect: dict, named: int, width: int) -> tuple[int, list, list, list]:
+    """The number of lines with values, first and last line of those with fewer values than `named` or more than
+    `width`, and the empty lines. Counting separators is fast; only files with a quoted line break are read value by
+    value."""
     separator, first = dialect["separator"], dialect["skip_rows"] + (1 if dialect.get("header", True) else 0)
     text = pl.col("line")
     bare = (
@@ -798,23 +835,29 @@ def _uneven(path: Path, dialect: dict, named: int, width: int) -> tuple[int, lis
             row_index_name="at",
         )
         .slice(first)
-        .filter(text.str.strip_chars() != "")
         .select(
             (pl.col("at").cast(pl.Int64) + 1).alias("at"),
+            (text.str.strip_chars().fill_null("") != "").alias("filled"),
             (bare.str.count_matches(separator, literal=True) + 1).alias("n"),
             bare.str.contains('"', literal=True).alias("open"),
         )
     )
-    wrong = ~pl.col("n").is_between(named, width)
-    total, open_ = lines.select(pl.len(), pl.col("open").any()).collect(engine="streaming").row(0)
+    filled, empty = pl.col("filled"), ~pl.col("filled") & (pl.col("n").fill_null(1) == 1)
+    wrong = filled & ~pl.col("n").is_between(named, width)
+    counts = lines.select(filled.sum(), (pl.col("open") & filled).any())
+    total, open_ = counts.collect(engine="streaming").row(0)
     if open_:
         return _uneven_records(path, dialect, first, named, width)
     found = lines.filter(wrong).select("at", "n").collect(engine="streaming")
-    return total, *([(at, at) for at, n in found.iter_rows() if (n < named) == low] for low in (True, False))
+    short, long = ([(at, at) for at, n in found.iter_rows() if (n < named) == low] for low in (True, False))
+    blank = lines.filter(empty).select("at").collect(engine="streaming")
+    return total, short, long, blank["at"].to_list()
 
 
-def _uneven_records(path: Path, dialect: dict, first: int, named: int, width: int) -> tuple[int, list, list]:
-    total, short, long = 0, [], []
+def _uneven_records(
+    path: Path, dialect: dict, first: int, named: int, width: int
+) -> tuple[int, list, list, list]:
+    total, short, long, empty = 0, [], [], []
     with open(path, encoding="utf-8", newline="") as handle:
         for _ in range(dialect["skip_rows"]):
             handle.readline()
@@ -827,13 +870,14 @@ def _uneven_records(path: Path, dialect: dict, first: int, named: int, width: in
                 header = False
                 continue
             if not row or (len(row) == 1 and not row[0].strip()):
+                empty.append(start)
                 continue
             total += 1
             if len(row) < named:
                 short.append((start, before))
             elif len(row) > width:
                 long.append((start, before))
-    return total, short, long
+    return total, short, long, empty
 
 
 def _show_lines(path: Path, places: list[tuple[int, int]]) -> str:
@@ -851,12 +895,15 @@ def _show_lines(path: Path, places: list[tuple[int, int]]) -> str:
 LEFT_OUT = "left_out.csv"  # lines of the file that were not read, beside the rows that were
 
 
-def _take_out(path: Path, places: list[tuple[int, int]]) -> None:
+def _take_out(path: Path, places: list[tuple[int, int]], drop: set[int]) -> None:
+    """Move these lines into a file of their own, and leave out the ones to `drop`."""
     wanted = {n for first, last in places for n in range(first, last + 1)}
     kept = path.with_suffix(".even")
-    with open(path, "rb") as reader, open(kept, "wb") as rows, open(path.with_name(LEFT_OUT), "wb") as rest:
+    aside = path.with_name(LEFT_OUT) if wanted else os.devnull
+    with open(path, "rb") as reader, open(kept, "wb") as rows, open(aside, "wb") as rest:
         for number, line in enumerate(reader, 1):
-            (rest if number in wanted else rows).write(line)
+            if number not in drop:
+                (rest if number in wanted else rows).write(line)
     replace(kept, path)
 
 
@@ -1103,6 +1150,12 @@ def _copy_excel(
         columns = column_names([""] * cells.width, [])
     dialect = {"separator": ",", "skip_rows": 0, "columns": columns}
     notes += _excel_faults(data, sheet, max(options["header_row"], 0), columns)
+    if lengths := _excel_lengths(book, sheet, max(options["header_row"], 0), frame):
+        frame = frame.with_columns(lengths)
+        names = [columns[frame.columns.index(c.name)] for c in lengths]
+        notes.append(
+            f"{', '.join(names)}: lengths of time, read as a number of hours. 26:30 in Excel is 26.5 here."
+        )
     # Excel keeps a time of day as a part of its day 0.
     clocks = [
         c for c in frame.columns if frame[c].str.contains(r"^1899-12-3[01] ").all() and frame[c].count()
@@ -1114,6 +1167,23 @@ def _copy_excel(
     meta |= {"header": header, "likely_header": likely, "first_rows": first}
     _check_header(header, meta, options.get("ask_header", False))
     return work / "source.csv", meta
+
+
+def _excel_lengths(book: object, sheet: str, first: int, frame: pl.DataFrame) -> list[pl.Series]:
+    """Columns with lengths of time, such as 26:30 written as [h]:mm, in hours. As text they would be days in 1900."""
+    if not any(frame[c].str.contains(r"^(1899|1900)-").any() for c in frame.columns):
+        return []
+    typed = book.load_sheet(
+        sheet, header_row=None, skip_rows=first, schema_sample_rows=None, skip_whitespace_tail_rows=True
+    ).to_polars()
+    if typed.shape != frame.shape:
+        return []
+    pairs = zip(frame.columns, typed.get_columns(), strict=True)
+    return [
+        (one.dt.total_milliseconds() / 3_600_000).round(6).cast(pl.String).alias(name)
+        for name, one in pairs
+        if one.dtype == pl.Duration
+    ]
 
 
 _CELL = re.compile(rb"<(?:\w+:)?c\s([^>]*?)(?:/>|>(.*?)</(?:\w+:)?c>)", re.DOTALL)
@@ -1545,8 +1615,24 @@ def snapshot_meta(store: Store, snapshot: str) -> dict:
     return json.loads(read_kept(store.path / "data" / snapshot / "meta.json"))
 
 
-def table_types(store: Store, table: str) -> dict[str, str]:
+def file_types(store: Store, table: str) -> dict[str, str]:
+    """The types by the names that the columns have in the file, whatever they are called now."""
     return {**table_meta(store, table)["types"], **store.table_entry(table)["types"]}
+
+
+def table_types(store: Store, table: str) -> dict[str, str]:
+    """The types by the names of today. Columns that a formula makes have none."""
+    return types_after(store.table_entry(table)["steps"], file_types(store, table))
+
+
+def types_after(steps: list[dict], types: dict[str, str]) -> dict[str, str]:
+    now = core.names_after(steps, types)
+    return {now[c]: t for c, t in types.items()}
+
+
+def names_now(store: Store, table: str) -> dict[str, str]:
+    """What the columns of the file are called now: {name in the file: name now}."""
+    return core.names_after(store.table_entry(table)["steps"], table_meta(store, table)["types"])
 
 
 def origins(meta: dict) -> dict[str, list[str]]:
@@ -1556,9 +1642,10 @@ def origins(meta: dict) -> dict[str, list[str]]:
     return source["origins"] if "origins" in source else {source["sha256"]: []}
 
 
-def found_columns(meta: dict) -> dict[str, list[str]]:
+def found_columns(store: Store, table: str) -> dict[str, list[str]]:
     """Columns that a search for groups or unusual rows added, each with the columns it was worked out from."""
-    return meta["source"].get("found", {})
+    found, now = table_meta(store, table)["source"].get("found", {}), names_now(store, table)
+    return {now.get(c, c): [now.get(f, f) for f in made] for c, made in found.items()}
 
 
 # Part of a note on a summary that counts later rows. Setting test rows aside looks for it.
@@ -1629,6 +1716,17 @@ def _few_values(lf: pl.LazyFrame, types: dict[str, str], rows: int) -> dict[str,
     return {c: n for c, n in exact.items() if 1 < n <= min(100, rows / 100)}
 
 
+def few_values(store: Store, table: str) -> dict[str, int]:
+    """Columns that should name rows but have few values, by the names of today."""
+    now = names_now(store, table)
+    return {now.get(c, c): n for c, n in table_meta(store, table).get("few_values", {}).items()}
+
+
+def row_numbers(store: Store, table: str) -> list[str]:
+    now = names_now(store, table)
+    return [now.get(c, c) for c in table_meta(store, table).get("row_numbers", [])]
+
+
 def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[str, tuple[int, int]]:
     """Columns that say which thing a row is about, where a thing has several rows: (rows, different values).
 
@@ -1677,20 +1775,23 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     roles = store.table_entry(table)["roles"]
     target = target or next((c for c, r in roles.items() if r == "target"), None)
     columns = [*table_types(store, table), *derived_columns(store, table)]
+    now = names_now(store, table)
     labels = {
-        c for c, kind in store.table_entry(table)["types"].items() if kind == "category"
+        now.get(c) for c, kind in store.table_entry(table)["types"].items() if kind == "category"
     }  # somebody said so
     meta = table_meta(store, table)
-    few = meta.get("few_values", {})
+    few = few_values(store, table)
     out = {c: "names rows" for c in columns if names_rows(c) and c not in labels and c not in few}
-    out |= dict.fromkeys(meta.get("row_numbers", []), "row number")
+    out |= dict.fromkeys(row_numbers(store, table), "row number")
     # A first column without a name holds the row numbers that a program wrote beside its table.
     if meta["types"].get("column 1") == "integer":
-        out["column 1"] = "row number"
+        out[now["column 1"]] = "row number"
     if recipe := meta["options"].get("combine"):
         from .combine import summarised_together
 
-        out |= dict.fromkeys(summarised_together(recipe, target, columns), "same rows")
+        was = {n: c for c, n in now.items()}
+        together = summarised_together(recipe, was.get(target, target), [was.get(c, c) for c in columns])
+        out |= dict.fromkeys((now.get(c, c) for c in together), "same rows")
     return {c: why for c, why in out.items() if c != target and c not in roles}
 
 
@@ -1808,7 +1909,7 @@ def outdated_note(store: Store, table: str) -> list[str]:
 def fingerprint(store: Store, table: str) -> str:
     """Changes with the data, the types and the steps of a table."""
     entry = store.table_entry(table)
-    return digest([entry["snapshot"], table_types(store, table), entry["steps"]])
+    return digest([entry["snapshot"], file_types(store, table), entry["steps"]])
 
 
 def source_scan(store: Store, table: str) -> pl.LazyFrame:
@@ -1861,9 +1962,11 @@ def set_types(
     store: Store, table: str, types: dict[str, str], *, accept_blanks: bool = False, revision=None
 ) -> dict:
     """Change column types. Values that do not fit are listed, and refused unless `accept_blanks`."""
-    known = table_types(store, table)
+    known, now = table_types(store, table), names_now(store, table)
     _check_columns(types, known)
-    failures = core.cast_failures(source_scan(store, table), types)
+    in_file = {n: c for c, n in now.items()}
+    asked = {in_file[c]: t for c, t in types.items()}
+    failures = {now[c]: f for c, f in core.cast_failures(source_scan(store, table), asked).items()}
     if failures and not accept_blanks:
         details = [
             {"column": c, "row": e["row"], "value": e["value"], "count": f["count"]}
@@ -1878,7 +1981,7 @@ def set_types(
             "type_mismatch",
             details,
         )
-    store.update(lambda m: m["tables"][table]["types"].update(types), revision)
+    store.update(lambda m: m["tables"][table]["types"].update(asked), revision)
     return failures
 
 
@@ -1908,6 +2011,8 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         current.update(roles)
         for column in [c for c, r in current.items() if not r]:
             del current[column]
+        if "weight" in current.values() or "group" not in current.values():  # one way to weigh rows at a time
+            manifest["tables"][table].pop("once", None)
         steps = manifest["tables"][table]["steps"]
         check_steps(steps, current, manifest["task"], kept=steps)
 
@@ -1916,14 +2021,74 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
         store.audit(NOT_KNOWN, table=table, columns=unsure)
 
 
+def counts_once(store: Store, table: str) -> str | None:
+    """The column whose IDs each count once in models of this table, however many rows they have."""
+    entry = store.table_entry(table)
+    return next((c for c, r in entry["roles"].items() if r == "group"), None) if entry.get("once") else None
+
+
+def set_counts_once(store: Store, table: str, on: bool = True, revision: int | None = None) -> dict:
+    """Let each ID count once: a row weighs 1 divided by the rows of its ID. Takes the place of a weight column."""
+    roles = store.table_entry(table)["roles"]
+    if on and "group" not in roles.values():
+        raise PipelineError(
+            "Give the column with the IDs the use Group first. Then each of them can count once.", "usage"
+        )
+
+    def change(manifest: dict) -> None:
+        entry = manifest["tables"][table]
+        entry.pop("once", None)
+        if on:
+            entry["once"] = True
+            entry["roles"] = {c: "ignore" if r == "weight" else r for c, r in entry["roles"].items()}
+
+    if bool(store.table_entry(table).get("once")) != on:
+        store.update(change, revision)
+        store.audit("each ID counts once" if on else "each row counts the same", table=table)
+    return {"once": counts_once(store, table)}
+
+
+def rows_per_id(store: Store, table: str) -> dict | None:
+    """How unevenly the rows are spread over the IDs of the group column. `uneven`: a few IDs have so many rows that
+    all together tell about as much as less than half of them would with equal numbers."""
+    group = next((c for c, r in store.table_entry(table)["roles"].items() if r == "group"), None)
+    if group is None:
+        return None
+    lf = pl.scan_parquet(view_path(store, table), glob=False).select(group).drop_nulls()
+    counts = lf.group_by(group).len("rows").select(pl.col("rows").cast(pl.Float64)).collect()["rows"]
+    if not len(counts):
+        return None
+    like = float(counts.sum() ** 2 / (counts**2).sum())
+    return {
+        "column": group,
+        "ids": len(counts),
+        "rows": int(counts.sum()),
+        "usual": int(counts.median()),
+        "most": int(counts.max()),
+        "uneven": like < len(counts) / 2,
+    }
+
+
 def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> list[dict]:
     """Replace the table steps after proving that they run. Returns row counts before and after each."""
-    entry = store.table_entry(table)
+    entry, columns = store.table_entry(table), table_meta(store, table)["columns"]
     steps = [{k: v for k, v in step.items() if v is not None} for step in steps]  # TOML has no empty value
-    check_steps(steps, entry["roles"], store.manifest()["task"], kept=entry["steps"])
+    steps = renames.settled(entry["steps"], steps, columns)
+    follows = renames.follow(entry, steps, columns)
+    check_steps(steps, {**entry, **follows}["roles"], store.manifest()["task"], kept=entry["steps"])
     path, before = _view(store, table, steps), step_log(store, table)
-    store.update(lambda m: m["tables"][table].update(steps=steps), revision)
     log = read_json(path.with_suffix(".json"))
+    for number, (step, done) in enumerate(zip(steps, log, strict=True), 1):
+        if done.get("absent") and step not in entry["steps"]:
+            raise PipelineError(
+                f"Step {number}: No column named {', '.join(done['absent'])}.", "column_missing"
+            )
+    # Read again under the lock: a use that was given meanwhile follows too.
+    store.update(
+        lambda m: m["tables"][table].update(renames.follow(m["tables"][table], steps, columns), steps=steps),
+        revision,
+    )
+    renames.charts_follow(store, table, entry["steps"], steps, columns)
     _audit_steps(store, table, entry["steps"], steps, before, log)
     return log
 
@@ -1958,6 +2123,7 @@ def step_kind(step: dict) -> str:
         "blank": lambda: f"make values blank in {columns}",
         "tidy": lambda: f"tidy the text in {columns}",
         "drop_missing": lambda: f"remove rows with a blank in {columns}",
+        "rename": lambda: "rename " + ", ".join(f"{a} to {b}" for a, b in step["names"].items()),
         "dedupe": lambda: "remove repeated rows" + (f" (same {columns})" if columns else ""),
         "python": lambda: f"run {step['function']}() from steps.py",
     }[op]()
@@ -2013,17 +2179,22 @@ def save_copy(
         store.update(lambda m: m["tables"][name].update(prep=entry["prep"]))
     if restore:
         before = step_log(store, table)
-        store.update(lambda m: _restore(m["tables"][table], set(made["columns"]) - set(types)))
+        columns = table_meta(store, table)["columns"]
+        store.update(lambda m: _restore(m["tables"][table], columns))
         _audit_steps(store, table, entry["steps"], [], before, [])
     return {"table": name, "rows": made["rows"], "columns": len(made["columns"]), "restored": restore}
 
 
-def _restore(entry: dict, derived: set[str]) -> None:
+def _restore(entry: dict, columns: list[str]) -> None:
     """Take away changed types and steps, and what was set for columns that only the steps made."""
-    entry |= {"types": {}, "steps": []}
-    entry["roles"] = {c: r for c, r in entry["roles"].items() if c not in derived}
+    entry |= {**renames.follow(entry, [], columns), "types": {}, "steps": []}
+    entry["roles"] = {c: r for c, r in entry["roles"].items() if c in columns}
     if "columns" in entry.get("prep", {}):
-        entry["prep"]["columns"] = {c: s for c, s in entry["prep"]["columns"].items() if c not in derived}
+        entry["prep"]["columns"] = {c: s for c, s in entry["prep"]["columns"].items() if c in columns}
+    codes, measures = entry.pop("codes", {}), entry.pop("measures", {})
+    if names := {c: n for c, n in codes.items() if c in columns}:
+        entry["codes"] = names
+    entry |= _measures_kept(measures, columns)
 
 
 def save_file(store: Store, table: str, name: str, progress: Progress = silent) -> dict:
@@ -2057,13 +2228,21 @@ def save_file(store: Store, table: str, name: str, progress: Progress = silent) 
     return {"file": name, "path": str(out), "rows": rows, "bytes": out.stat().st_size}
 
 
-def fills_ahead(steps: list[dict], task: str) -> list[dict]:
+def fills_ahead(steps: list[dict], task: str, *, now: bool = False) -> list[dict]:
     """The steps that fill blanks with what a model may not know: a value worked out from all rows, also the test rows,
-    or for a forecast from later rows. An analysis may do both."""
+    or for a forecast from later rows. An analysis may do both. With `now`, they name columns as they are called after
+    all steps."""
     if task == "analysis":
         return []
     allowed = {"forward"} if task == "forecasting" else core.NEIGHBOURS
-    return [s for s in steps if s.get("op") == "fill" and s.get("how") and s["how"] not in allowed]
+    found = [
+        (at, s)
+        for at, s in enumerate(steps, 1)
+        if s.get("op") == "fill" and s.get("how") and s["how"] not in allowed
+    ]
+    if not now:
+        return [s for _, s in found]
+    return [core.rename_step(s, core.names_after(steps[at:], core.step_columns(s) or ())) for at, s in found]
 
 
 def guessed(store: Store, table: str, *, steps: bool = False) -> dict[str, str]:
@@ -2071,7 +2250,7 @@ def guessed(store: Store, table: str, *, steps: bool = False) -> dict[str, str]:
     here. With `steps`, also those that its own steps fill, for a table that is made from this one."""
 
     def filled(some: list[dict]) -> dict[str, str]:
-        return {c: s["how"] for s in fills_ahead(some, "regression") for c in s["columns"]}
+        return {c: s["how"] for s in fills_ahead(some, "regression", now=True) for c in s["columns"]}
 
     entry, source = store.table_entry(table), table_meta(store, table)["source"]
     if "guessed" in source:
@@ -2082,6 +2261,8 @@ def guessed(store: Store, table: str, *, steps: bool = False) -> dict[str, str]:
         found = {**found, **filled(copied["steps"])}
     else:
         found = {}
+    called = core.names_after(entry["steps"], found)
+    found = {called[c]: how for c, how in found.items()}
     return {**found, **filled(entry["steps"])} if steps else found
 
 
@@ -2095,7 +2276,7 @@ def move_fills(store: Store, table: str) -> list[dict]:
     types = pl.scan_parquet(view_path(store, table), glob=False).collect_schema()
     answers = {c for c, r in entry["roles"].items() if r in ("target", "event")}
     own = {c: dict(s) for c, s in entry.get("prep", {}).get("columns", {}).items()}
-    for step in undone:
+    for step in fills_ahead(entry["steps"], task, now=True):
         for column in (c for c in step["columns"] if c not in answers):
             label = types[column] == pl.String
             own.setdefault(column, {}).setdefault(
@@ -2110,11 +2291,15 @@ def move_fills(store: Store, table: str) -> list[dict]:
 def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[dict] | None = None) -> None:
     """A forecast is made from a history that holds the target, so there steps may use it. Fills that are in the table
     already (`kept`) stay when the purpose of the project changes; `make_split` asks to move them."""
-    targets = [c for c, r in roles.items() if r == "target" or (r == "event" and task == "survival")]
-    for number, step in enumerate(steps, 1):
+    answers = {c for c, r in roles.items() if r == "target" or (r == "event" and task == "survival")}
+    called = [answers]  # what the targets are called after each step, from the last one back
+    for step in reversed(steps):
+        said = step.get("op") == "rename" and isinstance(step.get("names"), dict)
+        called.append(core.back_through(step, called[-1]) if said else called[-1])
+    for number, (step, targets) in enumerate(zip(steps, reversed(called[:-1]), strict=True), 1):
         required = {"derive": ("name", "formula"), "filter": ("formula",), "replace": ("values",)}
         required |= {"python": ("function",), "drop_missing": ("columns",)}
-        required |= {op: ("columns",) for op in core.VALUE_STEPS}
+        required |= {"rename": ("names",), **{op: ("columns",) for op in core.VALUE_STEPS}}
         absent = [k for k in required.get(step.get("op"), ()) if not step.get(k)]
         if step.get("op") == "replace" and not (step.get("column") or step.get("columns")):
             absent.insert(0, "column")
@@ -2122,6 +2307,8 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
             raise PipelineError(f"Step {number} needs: {', '.join(absent)}.")
         if step.get("op") == "fill":
             _check_fill(number, step, "analysis" if step in (kept or ()) else task)
+        if step.get("op") == "rename":
+            renames.check(number, step)
         if step.get("op") == "blank" and not (step.get("values") or {"below", "above"} & set(step)):
             raise PipelineError(f"Step {number} needs values, below or above: what to turn into blanks.")
         listed = step.get("columns", [])
@@ -2135,7 +2322,7 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
             continue
         if step in (kept or ()) and fills_ahead([step], "regression"):
             continue  # it goes before a model is made, so the filled column can still be chosen as the target
-        for target in (c for c in targets if c in (reads or ()) or changes == c):
+        for target in sorted(c for c in targets if c in (reads or ()) or changes == c):
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",
@@ -2184,7 +2371,7 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -
         settings["columns"],
         {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")},
     )
-    changed = {k: v for k, v in settings.items() if v != core.DEFAULT_PREP[k]}
+    changed = {k: v for k, v in settings.items() if v != core.DEFAULT_PREP.get(k)}
 
     def change(manifest: dict) -> None:
         entry = manifest["tables"][table]
@@ -2197,7 +2384,7 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision=None) -
 
 
 def derived_columns(store: Store, table: str) -> list[str]:
-    return [s["name"] for s in store.table_entry(table)["steps"] if s["op"] == "derive"]
+    return renames.derived(store.table_entry(table)["steps"])
 
 
 def _check_columns(chosen: dict, known: dict) -> None:
@@ -2222,7 +2409,7 @@ def view_file(store: Store, table: str, steps: list[dict]) -> Path:
         store.path
         / "data"
         / table_meta(store, table)["id"]
-        / _view_name(table_types(store, table), steps, sha)
+        / _view_name(file_types(store, table), steps, sha)
     )
 
 
@@ -2232,7 +2419,7 @@ def _view_name(types: dict[str, str], steps: list[dict], code_sha256: str) -> st
 
 def _view(store: Store, table: str, steps: list[dict]) -> Path:
     """Typed rows after the table steps, as Parquet. Built once and reused until something changes."""
-    path, types = view_file(store, table, steps), table_types(store, table)
+    path, types = view_file(store, table, steps), file_types(store, table)
     code = _steps_file(store)
     if path.with_suffix(".json").exists():
         return path
@@ -2406,7 +2593,8 @@ def hidden_columns(store: Store, table: str) -> tuple[list[str], str]:
     if not held.get("hidden"):
         return [], ""
     there = pl.scan_parquet(view_path(store, table), glob=False).collect_schema()
-    hidden = [c for c in held["hidden"] if c in there]
+    now = names_now(store, table)  # what is kept has the names of the file
+    hidden = [now.get(c, c) for c in held["hidden"] if now.get(c, c) in there]
     said = (
         f". {' and '.join(hidden)} is hidden, because locked test rows of {' and '.join(held['unclear'])} are among "
         "these rows and cannot be told apart. Make this table again, then it comes without them"
@@ -2475,6 +2663,17 @@ def scoped_scan(store: Store, table: str, scope: str = "auto") -> tuple[pl.LazyF
     return pl.scan_parquet(path, glob=False).drop(set(hidden) - {ROW}), found
 
 
+def rows_at(store: Store, table: str, at: int) -> tuple[pl.LazyFrame, str]:
+    """The rows as they are before the table step number `at`, counted from 0, without locked test rows."""
+    steps = store.table_entry(table)["steps"][:at]
+    lf, held = pl.scan_parquet(_view(store, table, steps), glob=False), held_rows(store, table)
+    if lock := lock_of(store, table):
+        lf = _without_test_rows(store, lf, lock, held)
+    now = core.names_after(steps, table_meta(store, table)["types"])
+    lf = lf.drop([now.get(c, c) for c in (held or {}).get("hidden", [])], strict=False)
+    return lf, f"the rows before fix {at + 1}"
+
+
 def _as_imported(store: Store, table: str) -> tuple[pl.LazyFrame, dict]:
     """The rows as they were read from the file, without the types and steps that were changed since. Locked
     test rows stay out here too."""
@@ -2484,8 +2683,8 @@ def _as_imported(store: Store, table: str) -> tuple[pl.LazyFrame, dict]:
         lf = _without_test_rows(store, lf, lock, held_rows(store, table))
         test = test_count(store, table, read_json(store.path / "splits" / lock / "split.json"))
         rows, left_out = rows - test, f"; the {test:,} test rows are left out"
-    hidden, said = hidden_columns(store, table)
-    lf = lf.drop(hidden, strict=False)
+    said = hidden_columns(store, table)[1]
+    lf = lf.drop((held_rows(store, table) or {}).get("hidden", []), strict=False)
     note = f"{rows:,} rows as they were imported, without your fixes{left_out}{said}"
     return lf, {"scope": "imported rows", "total": rows, "note": note}
 

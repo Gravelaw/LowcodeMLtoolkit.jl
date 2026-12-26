@@ -236,6 +236,7 @@ async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
     p = lc.create(home / "work" / "demo", task="classification")
     p.add(home / "shared" / "people.csv", "people")
     p.roles("people", left="target", id="id")
+    p.independent("people", ["day"])
     p.split("people")
     run = p.train("logistic")["id"]
     p.register(run, "churn")
@@ -414,6 +415,80 @@ async def test_questions_and_the_report(home):
     )
     assert kept[0]["comment"] == own
     assert [c["num"] for c in kept[1]["columns"]] == [False, True]
+
+
+async def test_similar_spellings_are_only_proposed(home):
+    (home / "shared" / "c.csv").write_text("city\n" + "Trondheim\n" * 20 + "Trondhiem\n")
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "c.csv", "c")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        found = await Assistant(client, asked)("similar_spellings", project="demo", table="c", column="city")
+    assert found["groups"][0]["replace"] == {"Trondhiem": "Trondheim"}
+    assert not asked and not p.store.table_entry("c")["steps"]
+
+
+async def test_rules_are_tried_saved_and_checked_on_a_file(home):
+    (home / "shared" / "s.csv").write_text("start,end\n1,2\n5,4\n3,\n")
+    lc.create(home / "work" / "demo").add(home / "shared" / "s.csv", "s")
+    client, asked = connect(server(home).mcp)
+    rules = [{"formula": "end >= start", "level": "stop"}]
+    async with client:
+        call = Assistant(client, asked)
+        tried = await call("check_rules", project="demo", table="s", rules=rules)
+        assert (tried["rules"][0]["rows"], tried["status"]) == (1, "fail")
+        assert (await call("check_rules", project="demo", table="s"))["rules"] == []
+        await call("set_table_rules", project="demo", table="s", rules=rules)
+        assert (await call("describe_project", project="demo"))["tables"]["s"]["rules"] == rules
+        contract = (await call("draft_contract", project="demo", table="s"))["contract"]
+        where = {"folder": "shared", "file": "s.csv"}
+        found = await call("check_file", project="demo", contract=contract, **where)
+        assert found["status"] == "fail" and found["checks"][-1]["rows"] == [2]
+
+
+async def test_columns_get_new_names(home):
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        names = {"left": "gone", "income": "pay"}
+        seen = await call("rename_columns", project="demo", table="people", names=names, save=False)
+        assert seen["names"] == names and "left keeps its use, target" in seen["follows"]
+        assert (await call("describe_project", project="demo"))["tables"]["people"]["roles"][
+            "left"
+        ] == "target"
+        await call("rename_columns", project="demo", table="people", names=names)
+        assert (await call("describe_project", project="demo"))["tables"]["people"]["roles"][
+            "gone"
+        ] == "target"
+
+
+async def test_a_formula_is_tried(home):
+    (home / "shared" / "s.csv").write_text("born,seen\n2004-02-29,2022-03-01\n")
+    lc.create(home / "work" / "demo").add(home / "shared" / "s.csv", "s")
+    client, asked = connect(server(home).mcp)
+    async with client:
+        call = Assistant(client, asked)
+        found = await call("check_formula", project="demo", table="s", formula="years_between(born, seen)")
+        assert found["examples"][0]["result"] == 18
+        listed = await call("check_formula", project="demo", table="s")
+        assert listed["functions"]["years_between"]["example"] == "years_between(born, seen)"
+
+
+async def test_columns_become_rows(home):
+    (home / "shared" / "study.csv").write_text("id,pain_1,pain_2\n1,3,4\n2,,5\n")
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "study.csv", "study")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        found = await call("try_reshape", project="demo", shape={"table": "study"})
+        assert [f["name"] for f in found["found"]] == ["pain"]
+        shape = {"table": "study", "families": ["pain"], "counter": "visit"}
+        found = await call("try_reshape", project="demo", shape=shape)
+        assert found["after"]["rows"][2] == [2, 1, None]
+        await call("save_reshape", project="demo", shape=found["recipe"], table="long")
+    assert p.frame("long").height == 4
 
 
 async def test_the_words_of_an_assistant_are_marked_in_the_report(home):
@@ -667,3 +742,19 @@ async def test_python_scores_do_not_run_without_a_yes(home, reply):
         said = await call.refused("add_metric", project="demo", name="Wrong", function="wrong")
         assert not ran.exists()
         assert reply is not None or "ithax-ml metric allow" in said
+
+
+async def test_rows_that_belong_together_are_answered_through_the_assistant(home):
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "people.csv", "people")
+    p.roles("people", left="target")
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        split = await call("split_data", project="demo", table="people")
+        (question,) = split["related"]["questions"]
+        assert (question["column"], question["use"]) == ("day", "time")
+        await call("set_columns", project="demo", table="people", independent=["day"])
+        assert not (await call("split_data", project="demo", table="people"))["related"]["questions"]
+        await call("set_columns", project="demo", table="people", not_independent=["day"])
+        assert p.store.table_entry("people")["independent"] == []

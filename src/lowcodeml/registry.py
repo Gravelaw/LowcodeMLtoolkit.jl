@@ -16,13 +16,14 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import forecasting, insight, own_code, patterns, rare, scores
+from . import forecasting, insight, own_code, patterns, rare, related, renames, scores
 from . import portable as core
 from .notes import in_words
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
 from .summary import LEVELS, cautions, verdict
+from .target import words as target_words
 from .training import (
     GROUP_NAMES,
     _beats,
@@ -77,9 +78,9 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             told = core.row_weights(oof, {"weight": "weight" if scorer.spec.get("weight") else None})
             if not scorer.forecasts:
                 write_json(work / insight.CENTER, insight.background(store, run["split"], scorer.fitted))
-        raw = raw_inputs(store, split or run, scorer.spec["inputs"], rows)
+        raw = raw_inputs(store, split or run, core.read_inputs(scorer.spec), rows)
         write_json(work / "golden.json", _golden(scorer, raw, dev))
-        baseline = make_baseline(raw.drop(ROW), answers, weight, told)
+        baseline = make_baseline(as_read(raw.drop(ROW), scorer.spec), answers, weight, told)
         if dev is not None and not scorer.forecasts:
             some = core.some_rows(dev.height, BASELINE_ROWS, 0)
             much = None if weight is None else weight[some]
@@ -99,8 +100,8 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "run": run["id"],
             "label": run["label"],
             "task": run["task"],
-            "inputs": scorer.spec["inputs"],
-            "made_by": _made_by(store, run["snapshot"], scorer.spec["inputs"]),
+            "inputs": (needed := core.read_inputs(scorer.spec)),
+            "made_by": _made_by(store, run["snapshot"], needed, split or {}),
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
@@ -114,7 +115,13 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "validation": {m: v["mean"] for m, v in run["summary"].items()},
             "test": evaluation and evaluation["scores"],
             "lineage": {
-                "source": tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"],
+                "source": {
+                    k: v
+                    for k, v in tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")[
+                        "source"
+                    ].items()
+                    if k != "made"
+                },
                 "table": run["table"],
                 "snapshot": run["snapshot"],
                 "split": run["split"],
@@ -139,8 +146,10 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     return {"version": version, **manifest}
 
 
-def _made_by(store: Store, snapshot: str, inputs: dict) -> dict[str, str]:
-    """How "Combine tables" made some of the inputs, so that new rows can be prepared in the same way."""
+def _made_by(store: Store, snapshot: str, inputs: dict, split: dict) -> dict[str, str]:
+    """How some of the inputs were made before they were in the table, so that new rows can be prepared alike."""
+    if "came_from" in split:
+        return {c: split["came_from"][c] for c in inputs if c in split["came_from"]}
     rules = tables.read_json(store.path / "data" / snapshot / "meta.json")["options"].get("rules", {})
     return {c: rules[c] for c in inputs if c in rules}
 
@@ -204,7 +213,13 @@ def _golden(scorer: Scorer, raw: pl.DataFrame, dev: pl.DataFrame | None) -> dict
 
 def _records(scorer: Scorer, rows: list[dict]) -> tuple[pl.DataFrame, list[str]]:
     frame, notes = scorer.read_records(rows)
-    return scorer.frame(frame.lazy()), notes
+    return scorer.frame(frame.lazy(), refuse_unread=False), notes
+
+
+def _counts(weights: dict) -> str:
+    if weights.get("once"):
+        return f"Each {weights['once']} counts once, however many rows it has"
+    return f"Each row counts by its weight in {weights['column']}"
 
 
 def _unweighted_lines(manifest: dict, line: Callable) -> list[str]:
@@ -249,10 +264,27 @@ def _card(
         facts = [f"- Split: {split['settings']}"]
         if weights := manifest.get("weights"):
             facts.append(
-                f"- Each row counts by its weight in {weights['column']}: {weights['rows']:,} rows, about as precise as "
+                f"- {_counts(weights)}: {weights['rows']:,} rows, about as precise as "
                 f"{weights['effective']:,.0f} equal ones"
                 + ("" if weights["learned"] else ". Only the scores use it; the model learned without")
             )
+        if ways := run["spec"].get("directions"):
+            said = ", ".join(f"{name} only {way}" for name, way in ways.items())
+            facts.append(f"- Columns that push the answer one way: {said}, while all others stay the same")
+        if many := run.get("averaged"):
+            own = f", with {', '.join(f'{n:,}' for n in many['trees'])} trees" if "trees" in many else ""
+            seeds = many["seeds"]
+            facts.append(f"- Average of {len(seeds)} models with the seeds {seeds[0]} to {seeds[-1]}{own}")
+        if said := target_words(run["spec"], run.get("scaled_target")):
+            facts.append(f"- {said}")
+        if made := run.get("made_up"):
+            named = zip(made["outcomes"], made["final"]["real"], made["final"]["made_up"], strict=True)
+            shown = [f"{m:,} made-up beside {r:,} real rows with {n}" for n, r, m in named if m][:5]
+            facts.append(f"- Learned from {'; '.join(shown)} (SMOTE). Scores and tests use real rows only")
+        how = core.scale_of({**core.DEFAULT_PREP, **(run["spec"].get("prep") or {})})
+        if how in ("robust", "minmax") and run["model"] not in core.TREES:
+            named = {"robust": "middle and quartiles", "minmax": "lowest to highest value"}[how]
+            facts.append(f"- Numbers are scaled by {named}")
         if top:
             facts.append(f"- Relies most on: {top}")
         if linked:
@@ -544,6 +576,12 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     if "suspects" in run:  # forecasts and runs from before the search for them have none
         doubt = suspect_words(store, run)
         check("does not know the answer beforehand", not doubt, doubt or "No input is in doubt.")
+    if manifest["task"] != "forecasting":
+        apart = related.still_open(store, get_split(store, manifest["lineage"]["split"]))
+        unknown = "Not known: the test rows were set aside before this was looked at."
+        check(
+            "rows that belong together", not apart, unknown if apart is None else apart or "Nothing is open."
+        )
     named = score_words(metric, run["spec"])
     named = named[0].upper() + named[1:]
     better = _beats(run["summary"], run["baseline"], metric, run["spec"])
@@ -751,6 +789,34 @@ def make_baseline(
     return {"rows": raw.height, "columns": columns, "prediction": _shape(predicted, told)}
 
 
+def _id_in_file(spec: dict) -> str | None:
+    """What the column with the ids is called before the table steps."""
+    key = spec.get("id")
+    return core.names_before(spec["steps"], spec["inputs"]).get(key, key)
+
+
+def as_read(raw: pl.DataFrame, spec: dict) -> pl.DataFrame:
+    """The rows that came in, with text such as "52 kg" as the numbers that a fix reads from it. As text, a weight is
+    a list of labels that never repeat, and a shift of 20% hardly shows."""
+    made = {
+        s["name"]: s["formula"]
+        for s in spec["steps"]
+        if s["op"] == "derive" and core.reads_numbers(s["formula"])
+    }
+    if not made:
+        return raw
+    # A blank filled from another row is no news about the rows that came in, and own Python may not run here.
+    steps = [s for s in spec["steps"] if s["op"] != "python" and not core.reads_neighbours(s)]
+    try:
+        frame = core.apply_steps(raw, steps, scoring=True)[0]
+    except PipelineError:  # one of these steps needs a column that own Python makes
+        return raw
+    read = [c for c in made if frame[c].dtype.is_numeric()]
+    sources = {c for name in read for c in core.formula_columns(made[name])}
+    texts = [c for c in raw.columns if c in sources and raw[c].dtype == pl.String and c != _id_in_file(spec)]
+    return raw.drop(texts).with_columns(frame[c] for c in read)
+
+
 def _numbers(column: pl.Series) -> np.ndarray:
     return core._as_float(column.drop_nulls())
 
@@ -882,13 +948,31 @@ def _answers(scorer: Scorer, frame: pl.DataFrame) -> pl.Series:
 
 
 @contextmanager
-def open_rows(store: Store, source: str, options: dict | None = None) -> Iterator[pl.LazyFrame]:
-    """`source` is a table of the project or a file; `options` say how to read a file, as in an import."""
+def open_rows(
+    store: Store, source: str, options: dict | None = None, wanted: Iterable[str] = ()
+) -> Iterator[pl.LazyFrame]:
+    """`source` is a table of the project or a file; `options` say how to read a file, as in an import. Columns of a
+    table that are `wanted` under a name it gave them come with that name."""
     if source in store.manifest()["tables"]:
-        yield tables.source_scan(store, source)
+        yield tables.source_scan(store, source).rename(renames.for_model(store, source, wanted))
         return
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
         yield open_source(Path(source), Path(work), options or {})[0]
+
+
+@contextmanager
+def rows_for(
+    store: Store, scorer: Scorer, source: str, options: dict | None = None, rename: dict | None = None
+) -> Iterator[pl.LazyFrame]:
+    """Rows with the names that a registered model learned, by what the table itself says, by `rename`, or by what was
+    said before about files with the same columns."""
+    inputs, model = core.read_inputs(scorer.spec), renames.key_of(scorer.folder)
+    if source in store.manifest()["tables"]:
+        lf = tables.source_scan(store, source)
+        yield renames.for_version(store, model, lf, inputs, rename, source)
+        return
+    with open_rows(store, source, options) as lf:
+        yield renames.for_version(store, model, lf, inputs, rename)
 
 
 def drift(
@@ -906,7 +990,7 @@ def drift(
     """
     if scorer.forecasts:
         return forecasting.accuracy_check(scorer, baseline, lf)
-    raw = core.cast_table(lf, scorer.spec["inputs"]).collect()
+    raw = core.cast_table(lf, core.read_inputs(scorer.spec)).collect()
     if raw.height < min_rows:
         return {
             "status": "too few rows",
@@ -914,14 +998,16 @@ def drift(
             "message": f"{raw.height:,} rows are too few to judge drift; {min_rows:,} are needed.",
             "columns": [],
         }
-    ids, weight = scorer.spec.get("id"), core.weights_of(lf, scorer.spec)
+    ids, weight = _id_in_file(scorer.spec), core.weights_of(lf, scorer.spec)
     much = None if weight is None else weight.to_numpy()
+    read = as_read(raw, scorer.spec) if set(baseline["columns"]) - set(raw.columns) else raw
     columns = [
-        _compare_shape(c, baseline["columns"][c], raw[c], warn, alert, much)
-        for c in scorer.spec["inputs"]
+        _compare_shape(c, shape, read[c], warn, alert, much)
+        for c, shape in baseline["columns"].items()
         if c != ids
     ]
-    frame = core.apply_steps(raw, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
+    whole = core.with_unread(raw.lazy(), scorer.spec).collect()
+    frame = core.apply_steps(whole, scorer.spec["steps"], scoring=True, code=scorer.code)[0]
     answers = _answers(scorer, frame)
     # Usual predictions are known twice: from the models of the folds, for rows they had not seen, and from the
     # final model, for the rows it learned from. Each alone gives false alarms: the final model steps at other

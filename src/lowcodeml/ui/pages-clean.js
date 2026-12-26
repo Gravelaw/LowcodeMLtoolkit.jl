@@ -1,8 +1,10 @@
 // Cleaning one table: looking through it, fixes to pick without a formula, and the preparation for models. The page
 // that shows them is in pages-quality.js.
-import { ApiError, asStored, button, chain, closer, dialog, field, fold, form, h, input, namesRows, notice, num, pct, picks, plural, problem, select, table, tell, toast } from "./core.js";
+import { ApiError, asStored, button, chain, checkbox, closer, dialog, field, fold, form, h, input, list, namesRows, notice, num, pct, picks, plural, problem, select, table, tell, tick, toast } from "./core.js";
 import { bars, chart, histogram } from "./charts.js";
+import { formulaBox } from "./formula.js";
 import { brief, families, familyOf } from "./columns.js";
+import { ruleForm, ruleWords } from "./pages-rules.js";
 import { prepForm, prepResult } from "./prep.js";
 
 export const refuse = (text) => { throw new ApiError({ title: text }); };
@@ -40,10 +42,17 @@ function conditions({ app, kinds, columns }, first) {
     const line = { node: h("div", { class: "condition" }) };
     const column = select(columns, start, () => show(), { "aria-label": "Column" });
     const show = () => {
-      const kind = kinds[column.value], value = valueBox(kind, "Value");
-      const test = select(TEST_KEYS[kind].map((k) => [k, TESTS[k][0]]), "=", (k) => (value.hidden = ["blank", "filled"].includes(k)), { "aria-label": "Test" });
-      line.read = () => TESTS[test.value][1](formulaName(app, column.value), value.hidden ? "" : typed(kind, value.value, column.value));
-      line.node.replaceChildren(...[column, test, value, lines.length > 1 && button("Remove", () => {
+      const kind = kinds[column.value], value = valueBox(kind, "Value"), alike = columns.filter((c) => c !== column.value && kinds[c] === kind);
+      const other = select(alike, alike[0], null, { "aria-label": "Other column" }), against = select([["value", "this value"], ["column", "another column"]], "value", () => fit(), { "aria-label": "Compare with" });
+      const test = select(TEST_KEYS[kind].map((k) => [k, TESTS[k][0]]), "=", () => fit(), { "aria-label": "Test" });
+      const fit = () => {
+        const alone = ["blank", "filled"].includes(test.value), beside = against.value === "column" && !alone && test.value !== "has";
+        against.hidden = alone || test.value === "has" || !alike.length;
+        [value.hidden, other.hidden] = [alone || beside, !beside];
+      };
+      fit();
+      line.read = () => TESTS[test.value][1](formulaName(app, column.value), !other.hidden ? formulaName(app, other.value) : value.hidden ? "" : typed(kind, value.value, column.value));
+      line.node.replaceChildren(...[column, test, against, value, other, lines.length > 1 && button("Remove", () => {
         lines.splice(lines.indexOf(line), 1);
         draw();
       }, "text", { "aria-label": "Remove this condition" })].filter(Boolean));
@@ -59,11 +68,11 @@ function conditions({ app, kinds, columns }, first) {
 // ---- the fixes. Each one gives [read, ...fields]; read() returns the step or says what is missing. `many`: it takes several columns.
 
 export const of = (context, ...wanted) => context.columns.filter((c) => wanted.includes(context.kinds[c]) && !context.fixed.includes(c));
-const newName = (context, start) => {
+const newName = (context, start, same = false) => {
   const box = input(start, { required: true, maxlength: 80 });
   let own = false;
   box.addEventListener("input", () => (own = true));
-  return { box, propose: (text) => own || (box.value = text.trim()), read: () => (box.value.trim() === "" ? refuse("Give the new column a name.") : context.columns.includes(box.value.trim()) ? refuse(`There is already a column named "${box.value.trim()}". Choose another name.`) : box.value.trim()) };
+  return { box, propose: (text) => own || (box.value = text.trim()), read: () => (box.value.trim() === "" ? refuse("Give the new column a name.") : context.columns.includes(box.value.trim()) && !(same && box.value.trim() === start) ? refuse(`There is already a column named "${box.value.trim()}". Choose another name.`) : box.value.trim()) };
 };
 export const KIND_WORDS = { number: "numbers", text: "text", date: "dates", "yes/no": "yes or no" };
 export const some = (picked) => (picked.chosen.length ? picked.chosen : refuse("Tick at least one column in the list."));
@@ -85,12 +94,8 @@ const math = { "+": "plus", "-": "minus", "*": "times", "/": "divided by" };
 const ACROSS = { total: ["The total", "total of"], average: ["The average", "average of"], min: ["The smallest", "smallest of"], max: ["The largest", "largest of"], filled: ["How many are filled in", "number filled in of"] };
 const PARTS = { year: "Year", month: "Month (1 to 12)", day: "Day of the month", weekday: "Day of the week (Monday is 1)", hour: "Hour" };
 
-/** A formula as it was typed. A spreadsheet begins one with "=", which is no part of it. */
-const formulaOf = (box) => box.value.trim().replace(/^=(?!=)\s*/, "");
 /** Columns that the import read as percentages. Its note says so; a formula has to know. */
-export const percents = (info) => info.notes.flatMap((n) => n.match(/^'(.+)' is in percent:/)?.[1] ?? []);
-const formulaHelp = (app) => fold("How formulas work", h("p", null, "Use column names as they are, or in square brackets when they contain spaces."),
-  h("pre", null, '[Total due] / items\nif_else(age < 18, "child", "adult")\nsignup >= "2024-01-01" and country == "NO"\nextract(Name, ", ([A-Za-z ]+)[.]")'), h("small", null, `Functions: ${app.info.functions.join(", ")}`));
+export const percents = (info) => info.notes.flatMap((n) => n.match(/^'(.+)' is in percent:/)?.[1] ?? []).map((c) => info.renamed[c] ?? c);
 
 export const WAYS = {
   forward: ["The last known value", "Carried forward from the row before."], backward: ["The next known value", "Carried back from the row after."], between: ["Between the two", "On a straight line from the last to the next known number."],
@@ -122,6 +127,60 @@ function fromRows(context, start, ways, neighbours) {
   const inOrder = () => (order.chosen.length > 1 ? order.chosen : order.chosen[0]); // one column is written as before
   return [() => ({ op: "fill", columns: some(picked), how: way.value, ...(within.chosen.length ? { within: within.chosen } : {}), ...(neighbours && way.value !== "same" && order.chosen.length ? { order: inOrder() } : {}) }),
     picked, way.node, within.node, neighbours && order.node, care];
+}
+
+/** Spellings of one column that may be the same, each with a tick and the name that stays. Nothing is ticked before. */
+function similar({ app, name, follow }, picked, now = false) {
+  const list = h("div", { class: "form" }), said = h("div", { role: "status" }), groups = [];
+  const alike = select([["normal", "Normal: typing errors too"], ["strict", "Strict: only capitals, spaces, accents"], ["loose", "Loose: more typing errors"]], "normal");
+  const times = input(10, { type: "number", min: 1, max: 100 });
+  let of = null;
+  const clear = () => {
+    groups.length = 0;
+    list.replaceChildren();
+    said.replaceChildren();
+    of = null;
+  };
+  const draw = (found) => {
+    clear();
+    of = found.column;
+    said.replaceChildren(h("p", null, found.groups.length ? `Are these the same? ${plural(found.groups.length, "group")}, none ticked.${found.more ? ` ${num(found.more)} more are not shown.` : ""}` : "No spellings look alike."));
+    for (const kind of ["the same", "perhaps"]) {
+      const those = found.groups.filter((g) => g.kind === kind);
+      if (!those.length) continue;
+      list.append(h("h3", null, kind === "perhaps" ? "Perhaps a typing error" : "Only written differently"), ...those.map((g) => {
+        const box = checkbox(false), to = input(g.to, { maxlength: 500, hidden: true, "aria-label": `Name for ${g.to}` });
+        box.addEventListener("change", () => (to.hidden = !box.checked));
+        groups.push({ box, to, group: g });
+        return h("div", { class: "form" }, tick([h("b", null, g.to), ` ${num(g.rows)} `, h("small", null, g.values.slice(0, 6).map((v) => `${v.value} ${num(v.rows)}`).join(", "), g.values.length > 6 && ` and ${g.values.length - 6} more`)], box), to);
+      }));
+    }
+  };
+  const find = async (accept_time = false) => {
+    clear();
+    const [column, ...others] = picked.chosen;
+    if (!column || others.length) return void said.replaceChildren(h("p", null, "Tick one column in the list, with text."));
+    const say = (text) => said.replaceChildren(...(text ? [h("p", { class: "stage" }, `${text}…`)] : []));
+    say("Comparing the spellings");
+    try {
+      const found = await app.run("similar", { table: name, column, alike: alike.value, times: Math.min(100, Math.max(1, Number(times.value) || 10)), accept_time }, `Similar spellings in ${column}`, { always: true, say });
+      if (!found) return clear();
+      if (picked.chosen[0] !== column) return clear();
+      if (found.asks) return void said.replaceChildren(h("p", null, `${column} has ${num(found.values)} different values. Comparing them takes about ${plural(found.asks.seconds, "second")} or longer.`), button("Compare them", () => find(true)));
+      return draw(found);
+    } catch (error) {
+      return void said.replaceChildren(problem(error));
+    }
+  };
+  follow(() => of && (picked.chosen.length !== 1 || picked.chosen[0] !== of) && clear());
+  if (now) queueMicrotask(() => find());
+  return {
+    node: h("div", { class: "form" }, h("div", { class: "row" }, button("Find similar spellings", () => find())), said, list, fold("How alike", field("Which ones", alike), field("How much rarer", times, "The common spelling has at least so many rows for each row of the rare one."))),
+    read: () => Object.fromEntries(groups.filter((g) => g.box.checked).flatMap(({ to, group }) => {
+      const name = to.value.trim() || group.to;
+      return [group.to, ...group.values.map((v) => v.value)].filter((v) => v !== name).map((v) => [v, name]);
+    })),
+  };
 }
 
 export const FIXES = {
@@ -179,10 +238,12 @@ export const FIXES = {
     return [read, field("Values that mean 'not known'", values, "Such as 99. Separate them with commas."), context.finder(values), picked, limits];
   } },
   filter: { group: "Rows", title: "Keep or remove rows", make(context, start) {
-    const what = select([["keep", "Keep only the rows where"], ["remove", "Remove the rows where"]], "keep"), tests = conditions(context, start.columns?.[0]);
+    const what = select([["keep", "Keep only the rows where"], ["remove", "Remove the rows where"], ["rule", "Only warn: set a rule"]], start.rule ? "rule" : "keep", () => draw()), tests = conditions(context, start.columns?.[0]);
+    const [rule, asked] = ruleForm(context, conditions(context, start.columns?.[0]), start, { conditions, pickOne, of, some, typed, refuse }), box = h("div", { class: "form" });
+    const draw = () => box.replaceChildren(...(what.value === "rule" ? [asked] : [...tests.nodes, context.app.view.task !== "analysis" && h("small", null, "Only removes rows to learn from. New rows to predict always get an answer.")]).filter(Boolean));
+    draw();
     // A blank is neither true nor false. Rows are only removed when the condition is really true.
-    return [() => ({ op: "filter", formula: what.value === "keep" ? tests.formula() : `not if_missing(${tests.formula()}, False)` }), field("What to do", what), ...tests.nodes,
-      context.app.view.task !== "analysis" && h("small", null, "Only removes rows to learn from. New rows to predict always get an answer.")];
+    return [() => (what.value === "rule" ? { op: "rule", rule: rule() } : { op: "filter", formula: what.value === "keep" ? tests.formula() : `not if_missing(${tests.formula()}, False)` }), field("What to do", what), box];
   } },
   dedupe: { group: "Rows", title: "Remove repeated rows", make(context) {
     const same = context.pick("Rows are the same when these match", context.columns, { hint: "None ticked means that everything must match. The first row stays." });
@@ -190,17 +251,18 @@ export const FIXES = {
   } },
   replace: { group: "Values", many: true, title: "Replace values", needs: ["text"], make(context, start) {
     const picked = context.pick("Columns", of(context, "text"));
-    const given = Object.entries(start.step?.values ?? {}).map(([a, b]) => `${a} = ${b}`);
-    const pairs = h("textarea", { rows: Math.min(10, Math.max(4, given.length)), required: true, placeholder: "N.Y. = New York\nNYC = New York", value: given.join("\n") });
+    const given = Object.entries(start.step?.values ?? {}).map(([a, b]) => `${a} = ${b}`), alikes = similar(context, picked, start.similar);
+    const pairs = h("textarea", { rows: Math.min(10, Math.max(4, given.length)), placeholder: "N.Y. = New York\nNYC = New York", value: given.join("\n") });
     const read = () => {
-      const columns = some(picked), where = columns.length > 1 ? { columns } : { column: columns[0] };
-      if (given.length && pairs.value === given.join("\n")) return { op: "replace", ...where, values: start.step.values }; // exact spaces are kept
+      const columns = some(picked), where = columns.length > 1 ? { columns } : { column: columns[0] }, ticked = alikes.read();
+      if (given.length && pairs.value === given.join("\n")) return { op: "replace", ...where, values: { ...ticked, ...start.step.values } }; // exact spaces are kept
       const lines = pairs.value.split("\n").filter((l) => l.trim());
       const wrong = lines.find((l) => !l.includes("="));
       if (wrong) refuse(`Write "old = new" on every line. This line has no "=": ${wrong}`);
-      return { op: "replace", ...where, values: Object.fromEntries(lines.map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()])) };
+      if (!lines.length && !Object.keys(ticked).length) refuse("Tick spellings that are the same, or write what to replace.");
+      return { op: "replace", ...where, values: { ...ticked, ...Object.fromEntries(lines.map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1).trim()])) } };
     };
-    return [read, picked, field("Old = new, one per line", pairs)];
+    return [read, picked, alikes.node, field("Old = new, one per line", pairs)];
   } },
   tidy: { group: "Values", many: true, title: "Tidy up text", needs: ["text"], make(context, start) {
     const all = of(context, "text"), picked = context.pick("Columns", all);
@@ -240,15 +302,15 @@ export const FIXES = {
   between: { group: "New column", title: "Time between two dates", needs: ["date"], make(context, start) {
     const { app } = context, all = of(context, "date"), name = newName(context, "");
     const from = pickOne(context, all, start.columns, () => propose()), to = select([...all.map((c) => [c, c]), ["", "a fixed date"]], all.find((c) => c !== from.value) ?? "", () => propose());
-    const fixed = input("", { placeholder: "2024-02-01" }), day = field("Fixed date", fixed), unit = select(["years", "days"], "years", () => propose());
+    const fixed = input("", { placeholder: "2024-02-01" }), day = field("Fixed date", fixed), unit = select([["years", "full years"], ["months", "full months"], ["days", "days"]], "years", () => propose());
     const propose = () => {
       day.hidden = to.value !== "";
       name.propose(`${unit.value} since ${from.value}`);
     };
     propose();
     const read = () => {
-      const days = `days_between(${formulaName(app, from.value)}, ${to.value ? formulaName(app, to.value) : `date(${typed("date", fixed.value, "the fixed date")})`})`;
-      return { op: "derive", name: name.read(), formula: unit.value === "days" ? days : `${days} / 365.25` };
+      const dates = `(${formulaName(app, from.value)}, ${to.value ? formulaName(app, to.value) : `date(${typed("date", fixed.value, "the fixed date")})`})`;
+      return { op: "derive", name: name.read(), formula: `${unit.value}_between${dates}` };
     };
     return [read, field("From", from), field("To", to), day, field("In", unit, "From a birth date to a fixed date in years gives an age."), field("Name of the new column", name.box)];
   } },
@@ -268,13 +330,45 @@ export const FIXES = {
     const name = newName(context, ""), columns = context.columns.filter((c) => !context.fixed.includes(c)), tests = conditions({ ...context, columns }, start.columns?.[0]);
     return [() => ({ op: "derive", name: name.read(), formula: `if_else(${tests.formula()}, "yes", "no")` }), h("p", null, "Yes when"), ...tests.nodes, field("Name of the new column", name.box)];
   } },
+  units: { group: "New column", title: "Numbers with units", needs: ["text"], make(context, start) {
+    const { app } = context, units = Object.values(app.info.units).flat(), known = start.step?.formula?.match(/"([^"]+)"\)$/)?.[1] ?? Object.keys(lastLook(app, context.name)?.found.find((f) => f.kind === "units" && f.columns.includes(start.columns?.[0]))?.units ?? {})[0] ?? "kg";
+    const name = newName(context, start.step?.name ?? ""), propose = () => {
+      const kind = Object.values(app.info.units).find((all) => all.includes(unit.value));
+      plain.replaceChildren(...[["", "stay blank"], ...kind.map((u) => [u, `are in ${u}`])].map(([v, words]) => h("option", { value: v }, words)));
+      name.propose(column.value && `${column.value}_in_${unit.value}`);
+    };
+    const column = pickOne(context, of(context, "text"), start.columns, () => propose()), unit = select(units, known, () => propose()), plain = select([], "");
+    propose();
+    return [() => ({ op: "derive", name: name.read(), formula: `in_unit(${formulaName(app, column.value)}, ${JSON.stringify(unit.value)}${plain.value ? `, ${JSON.stringify(plain.value)}` : ""})` }),
+      field("Column", column, "Such as 52 kg and 10 lb."), field("Turn everything into", unit), field("Numbers without a unit", plain), field("Name of the new column", name.box),
+      h("small", null, "A unit that is not known here becomes blank. In new rows to predict, it is an error.")];
+  } },
   derive: { group: "New column", title: "Write a formula", make(context, start) {
-    const name = newName(context, start.step?.name ?? ""), formula = h("textarea", { rows: 3, required: true, class: "mono" }, start.step?.formula ?? "");
-    return [() => ({ op: "derive", name: name.read(), formula: formulaOf(formula) }), field("New column", name.box), field("Formula", formula), formulaHelp(context.app)];
+    const name = newName(context, start.step?.name ?? "", start.at !== undefined), formula = formulaBox(context, start.step?.formula ?? "", { label: "Formula", written: formulaName, at: start.at, refuse });
+    return [() => ({ op: "derive", name: name.read(), formula: formula.read() }), field("New column", name.box), formula.node];
   } },
   where: { group: "Rows", title: "Keep rows by a formula", make(context, start) {
-    const formula = h("textarea", { rows: 3, required: true, class: "mono" }, start.step?.formula ?? "");
-    return [() => ({ op: "filter", formula: formulaOf(formula) }), field("Keep rows where", formula, "Only removes rows to learn from. New rows to predict always get an answer."), formulaHelp(context.app)];
+    const formula = formulaBox(context, start.step?.formula ?? "", { label: "Keep rows where", hint: "Only removes rows to learn from. New rows to predict always get an answer.", written: formulaName, filters: true, at: start.at, refuse });
+    return [() => ({ op: "filter", formula: formula.read() }), formula.node];
+  } },
+  rename: { group: "Names", title: "Rename a column", make(context, start) {
+    const column = pickOne(context, context.columns, start.columns, () => propose()), name = input("", { required: true, maxlength: 200 }), all = checkbox(false, { onchange: () => fit() });
+    const one = h("div", { class: "form" }, field("Column", column), field("New name", name));
+    const propose = () => (name.value = column.value), fit = () => {
+      one.hidden = all.checked;
+      column.required = name.required = !all.checked;
+    };
+    propose();
+    const read = () => {
+      if (all.checked) return { op: "rename", names: context.tidyNames };
+      if (name.value.trim() === "") refuse("Give the column a name.");
+      return name.value.trim() === column.value ? refuse("This is its name already.") : { op: "rename", names: { [column.value]: name.value.trim() } };
+    };
+    const ready = async () => {
+      if (all.checked) context.tidyNames = (await context.app.act("rename", { table: context.name, tidy: true })).names;
+      return all.checked && !Object.keys(context.tidyNames).length ? refuse("All names are tidy already.") : read();
+    };
+    return [ready, one, tick("Tidy all names at once", all), h("small", null, "Small letters, no spaces and no signs: Total due (%) becomes total_due_pct. No value changes, and the next file may keep the old names.")];
   } },
   python: { group: "New column", title: "Run my Python function", make() {
     const name = input("", { required: true });
@@ -289,6 +383,7 @@ export const describeStep = (step, full = false) => {
   const listed = full ? (step.columns ?? []).join(", ") : brief(step.columns ?? []);
   return {
     derive: () => `new column ${step.name} = ${full || step.formula.length <= 200 ? step.formula : `${step.formula.slice(0, 180)}…`}`,
+    rule: () => `rule: ${ruleWords(step.rule)}`,
     filter: () => `keep rows where ${step.formula}`,
     replace: () => {
       const pairs = Object.entries(step.values ?? {});
@@ -298,6 +393,10 @@ export const describeStep = (step, full = false) => {
     blank: () => `make blank in ${listed}: ${[step.values?.join(", "), step.below != null && `below ${step.below}`, step.above != null && `above ${step.above}`].filter(Boolean).join(", ")}`,
     tidy: () => `tidy the text in ${listed}${step.case ? ` (${{ lower: "small letters", upper: "large letters", title: "first letter large" }[step.case] ?? step.case})` : ""}`,
     drop_missing: () => `remove rows with a blank in ${listed}`,
+    rename: () => {
+      const pairs = Object.entries(step.names).map(([a, b]) => `${a} to ${b}`);
+      return `rename ${(full ? pairs : pairs.slice(0, 3)).join(", ")}${!full && pairs.length > 3 ? ` and ${pairs.length - 3} more` : ""}`;
+    },
     dedupe: () => `remove repeated rows${listed ? ` (same ${listed})` : ""}`,
     python: () => `run ${step.function}() from steps.py`,
   }[step.op]();
@@ -339,7 +438,7 @@ export function foundIn(app, name) {
   }
   return each;
 }
-export const CARD_WORDS = { spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text", "beyond the limit": "results beyond the limit of measurement", dates: "dates or times to put right" };
+export const CARD_WORDS = { rule: "rows that break a rule", spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text", "beyond the limit": "results beyond the limit of measurement", dates: "dates or times to put right", units: "numbers with units", currencies: "several currencies" };
 /** What was found in a few words, or nothing. Blanks and columns without content are told elsewhere on the page. */
 export const foundWords = (app, name) => (foundParts(app, name).length ? `Found: ${foundParts(app, name).join(", ")}.` : "");
 export function foundParts(app, name) {
@@ -379,7 +478,18 @@ export const blankWords = (g, rows, short = false) => {
 };
 
 /** Before and after, in words, pictures and a few rows. */
+/** What new names touch: what follows by itself, and what somebody has to change. */
+function namesEffect({ names, follows, by_hand, behind, models }) {
+  const pairs = Object.entries(names);
+  return [h("p", { class: "lead" }, `${plural(pairs.length, "column")} ${pairs.length === 1 ? "gets" : "get"} a new name. No value changes.`),
+    pairs.length > 1 && table([{ key: "was", label: "Name now" }, { key: "now", label: "New name" }], pairs.map(([was, now]) => ({ was, now })), { label: "New names" }),
+    by_hand.length > 0 && notice("warn", "Change these yourself after you save. They keep the old name until then:", list(by_hand.map((b) => b.text))),
+    behind.length > 0 && h("p", null, `Made from this table, and out of date after you save: ${behind.join(", ")}. Make ${behind.length === 1 ? "it" : "them"} again to take the new ${pairs.length === 1 ? "name" : "names"} over.`),
+    h("p", null, `${follows.length ? `Follows by itself: ${follows.join("; ")}. ` : ""}Fixes that you add later use the new ${pairs.length === 1 ? "name" : "names"}.${models.length ? ` ${models.join(" and ")} ${models.length === 1 ? "keeps" : "keep"} the name it learned, and still reads this table.` : ""}`)].filter(Boolean);
+}
+
 export function effect(app, name, step, seen) {
+  if (step.op === "rename") return namesEffect(seen);
   const removed = seen.rows_before - seen.rows_after, rowsOnly = seen.examples_are === "rows that go";
   const many = seen.changed.filter((c) => c.rows > 0), fresh = !seen.before;
   const lead = rowsOnly

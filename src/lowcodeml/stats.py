@@ -51,7 +51,7 @@ def _rows(
     roles = store.table_entry(table)["roles"]
     id_column = next((c for c, r in roles.items() if r == "id" and c in schema), None)
     checks = []
-    for found, used_for in tables.found_columns(tables.table_meta(store, table)).items():
+    for found, used_for in tables.found_columns(store, table).items():
         if found in columns and (again := [c for c in columns if c in used_for]):
             text = (
                 f"'{found}' was worked out from {', '.join(again)}, so they go together by construction. The "

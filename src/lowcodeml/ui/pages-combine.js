@@ -1,7 +1,7 @@
 // Combining tables without SQL: numbered choices on the left, and a live picture and preview on the right.
 import { ApiError, button, checkbox, choice, empty, field, fold, form, goTo, h, input, jumps, notice, num, pct, plural, problem, s, section, select, split, steady, step, table, tell, tick, toast } from "./core.js";
 import { bars, chart, legendOf, shares } from "./charts.js";
-import { SUMMARIES as WORDS } from "./builder.js";
+import { SUMMARIES } from "./builder.js";
 import { diagram } from "./diagram.js";
 import { sqlFrom } from "./pages-sql.js";
 
@@ -42,19 +42,27 @@ function pages(columns, rows, label) {
   return box;
 }
 
+/** The three things this page can do, with a small picture of each. */
+export const wants = (now, onchange) => h("fieldset", { class: "pictured", "aria-label": "What do you want?" },
+  [["columns", "Add columns from other tables", "More facts about the same people or things"], ["rows", "Put tables under each other", "More rows, such as a file per year"],
+    ["reshape", "Turn columns into rows, or back", "One table, such as visit_1 to visit_40"]].map(([how, label, hint]) =>
+    h("label", { class: "pick" }, h("input", { type: "radio", name: "how", checked: now === how, onchange: () => onchange(how) }), h("b", null, label), " ", h("small", null, hint), picture(how))));
+
 /** Two small tables and what becomes of them. */
 function picture(how) {
   const block = (x, y, width, height, tone) => s("rect", { x, y, width, height, rx: 2, fill: `var(${tone})` });
-  const lines = (x, y, rows, tone) => Array.from({ length: rows }, (_, i) => block(x, y + i * 7, 24, 5, tone));
+  const lines = (x, y, rows, tone, width = 24) => Array.from({ length: rows }, (_, i) => block(x, y + i * 7, width, 5, tone));
   return s("svg", { viewBox: "0 0 120 40", width: 120, height: 40, "aria-hidden": "true" },
     how === "columns" ? [lines(0, 7, 4, "--c1"), lines(30, 7, 4, "--c2"), lines(70, 7, 4, "--c1"), lines(95, 7, 4, "--c2")]
+      : how === "reshape" ? [["--c1", "--c2", "--c3"].map((tone, i) => lines(i * 18, 14, 2, tone, 15)), ["--c1", "--c2", "--c3"].map((tone, i) => lines(83, i * 14, 2, tone))]
       : [lines(0, 0, 2, "--c1"), lines(0, 24, 2, "--c2"), lines(83, 7, 2, "--c1"), lines(83, 21, 2, "--c2")],
     s("path", { d: "M58,20h6m-3,-3l3,3l-3,3", stroke: "var(--soft)", fill: "none", "stroke-width": 1.5 }));
 }
 
 export function combinePage(app) {
   const { tables } = app.view, names = Object.keys(tables);
-  if (names.length < 2) return empty("One more table is needed", h("p", null, "This needs two tables. Press “Add data…” in the menu, where you can add several files at once, then come back."));
+  if (names.length < 2) return empty("One more table is needed", h("p", null, "This needs two tables. Press “Add data…” in the menu, where you can add several files at once, then come back."),
+    h("p", null, h("a", { href: app.address("data", { view: "combine", how: "reshape", table: names[0] }) }, "Turn columns into rows, or back"), " needs only one."));
   const from = tables[app.query.from]?.options.combine ? app.query.from : null;
   const under = (app.query.under ?? "").split(",").filter((n) => tables[n]); // files that were just added together
   const key = JSON.stringify([app.id, from, under]);
@@ -64,7 +72,7 @@ export function combinePage(app) {
     const base = names.includes(app.query.table) ? app.query.table : names[0];
     const links = names.length === 2 ? [{ ...LINK, tables: names.filter((n) => n !== base) }] : [];
     const fresh = { how: "columns", base, tables: [], links, sample: SAMPLE, picked: 0 };
-    state = under.length > 1 ? { ...fresh, how: "rows", tables: under } : fresh;
+    state = under.length > 1 || app.query.how === "rows" ? { ...fresh, how: "rows", tables: under, links: [] } : fresh;
     const made = from && tables[from].options.combine;
     if (made) state = { ...fresh, how: made.how, base: made.base ?? base, tables: made.how === "rows" ? made.tables : [], links: linksOf(made) };
     if (inUse(state).some((n) => !tables[n])) state = { ...fresh, links: [] };
@@ -564,7 +572,7 @@ export function combinePage(app) {
     const { right, fits, other } = info.options, used = new Set([...now.on.map(([, b]) => b), now.dated, now.until]);
     const columns = Object.keys(right).filter((c) => !used.has(c));
     if (now.repeats === "summary") {
-      const measures = { ...now.measures }, all = Object.keys(WORDS);
+      const measures = { ...now.measures }, WORDS = byTime(now) ? { last: "last", ...SUMMARIES } : SUMMARIES, all = Object.keys(WORDS);
       const toggle = (c, m, on) => {
         const now = all.filter((x) => (x === m ? on : measures[c]?.includes(x)));
         now.length ? (measures[c] = now) : delete measures[c];
@@ -592,12 +600,11 @@ export function combinePage(app) {
   look();
   drawDiagram();
   return split([
-    h("div", { class: "part" }, step(1, "What do you want?", wanting), h("fieldset", { class: "pictured", "aria-label": "What do you want?" },
-      [["columns", "Add columns from other tables", "More facts about the same people or things"], ["rows", "Put tables under each other", "More rows, such as a file per year"]].map(([how, label, hint]) =>
-        h("label", { class: "pick" }, h("input", { type: "radio", name: "how", checked: state.how === how, onchange: () => {
-          change({ how, tables: [], links: [], sample: { ...state.sample, column: null, values: [] } }, true);
-          drawPick();
-        } }), h("b", null, label), " ", h("small", null, hint), picture(how))))),
+    h("div", { class: "part" }, step(1, "What do you want?", wanting), wants(state.how, (how) => {
+      if (how === "reshape") return app.go("data", { view: "combine", how, table: state.base });
+      change({ how, tables: [], links: [], sample: { ...state.sample, column: null, values: [] } }, true);
+      drawPick();
+    })),
     h("div", { class: "part" }, step(2, "Which tables?", using), pick), match, keepAs,
   ], [status, guide, drawing, answer, added, trying, first]);
 }

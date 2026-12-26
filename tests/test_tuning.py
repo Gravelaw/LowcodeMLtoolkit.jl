@@ -1,6 +1,7 @@
 """Automatic search for settings and for a kind of model: what is tried, when it ends, and that it stays honest."""
 
 import json
+import time
 
 import numpy as np
 import polars as pl
@@ -215,6 +216,16 @@ def test_a_search_can_be_ended_by_hand_with_the_best_so_far(split):
     assert runner.finish(split.store, job["id"])["state"] == "succeeded"  # too late, and no harm
 
 
+@pytest.mark.parametrize("model", ["lightgbm", "neural_network"])
+def test_a_search_ended_before_its_first_trial_still_gives_one_model(split, model):
+    def progress(stage, part):
+        pass
+
+    progress.enough = lambda: True
+    run = training.train(split.store, model, search={"trials": 20}, progress=progress)
+    assert len(run["trials"]) == 1 and run["tuning"]["ended"] == "stopped"
+
+
 def test_a_forecast_is_searched_too(tmp_path):
     p = start_forecast(tmp_path, shops())
     p.split("sales", horizon=4, folds=3)
@@ -249,3 +260,39 @@ def test_the_run_can_be_stored_and_read(split):
     run = split.tune("logistic", trials=4)
     assert json.loads(json.dumps(run["tuning"])) == run["tuning"]
     assert "optuna" in run["environment"]["packages"]
+
+
+def test_a_trial_that_takes_too_long_is_stopped_and_the_search_goes_on(split):
+    # The usual settings are quick. One value makes a model that would take minutes.
+    space = {"n_estimators": [50, 60, 70, 100_000]}
+    begun = time.monotonic()
+    run = split.tune("lightgbm", space=space, trials=4, trial_seconds=4)
+    assert time.monotonic() - begun < 45
+    slow = [t for t in run["trials"] if t.get("slow")]
+    assert [t["params"]["n_estimators"] for t in slow] == [100_000]
+    assert slow[0]["mean"] is None and slow[0]["seconds"] == 4 and "time for one trial" in slow[0]["problem"]
+    assert sum(t["mean"] is not None for t in run["trials"]) >= 3
+    assert any("were stopped, because they took longer than 4 seconds" in n for n in run["notes"])
+    assert run["tuning"]["asked"]["trial_seconds"] == 4
+
+
+def test_a_trial_in_the_middle_is_stopped_when_the_time_is_up(split):
+    begun = time.monotonic()
+    run = split.tune(
+        "lightgbm", space={"n_estimators": {"from": 90_000, "to": 100_000}}, trials=30, minutes=0.12
+    )
+    assert time.monotonic() - begun < 7.2 + 15  # each trial alone would take minutes
+    assert run["tuning"]["ended"] == "minutes" and run["tuning"]["unfinished"] >= 1
+    assert any("stopped in the middle and do" in n for n in run["notes"])
+
+
+def test_without_room_for_a_worker_the_limit_is_called_approximate(split, monkeypatch):
+    monkeypatch.setattr(folds, "free_memory", lambda: 0.0)
+    run = split.tune("logistic", space={"C": [0.1, 0.2, 0.3]}, trials=4, minutes=5)
+    assert len(run["trials"]) == 4
+    assert any("only approximate" in n for n in run["notes"])
+
+
+def test_forecasts_have_no_limit_for_one_trial():
+    with pytest.raises(PipelineError, match="no limit for one trial"):
+        tuning.plan("auto", "forecasting", None, {"trial_seconds": 5}, 1000)
