@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import cluster, folds, forecasting, kept, networks, own_code, portable_network, scores, tuning
+from . import cluster, folds, forecasting, kept, networks, notes, own_code, portable_network, scores, tuning
 from . import data as tables
 from . import portable as core
 from .answers import Answers
@@ -1891,7 +1891,7 @@ def get_run(store: Store, run_id: str | int) -> dict:
     path = store.path / "runs" / run_id / "run.json"
     if not run_id.isdigit() or not path.is_file():
         raise PipelineError(f"Run {run_id} not found.", "not_found")
-    return scores.with_later(store, {"id": run_id, **read_json(path)})
+    return notes.with_note(store, scores.with_later(store, {"id": run_id, **read_json(path)}))
 
 
 def get_model_run(store: Store, run_id: str | int) -> dict:

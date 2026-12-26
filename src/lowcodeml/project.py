@@ -12,6 +12,7 @@ networks/<name>/  drawn neural networks, one file per version, never changed
 models/<name>/    registered versions and which one is in production
 audit.jsonl       append-only record of imports, cleaning, splits, trainings, predictions, test unlocks and
                   promotions, chained by hash. It names columns and never holds values from the data
+notes/<run>.json  what people wrote about a run: a name, a note, tags, a star. The run itself stays as it was
 findings.json     results that were kept for the report; report.json has its title and summary
 """
 

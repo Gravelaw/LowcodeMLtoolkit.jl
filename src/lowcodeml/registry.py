@@ -15,6 +15,7 @@ import polars as pl
 from . import data as tables
 from . import forecasting, insight, own_code, patterns, scores
 from . import portable as core
+from .notes import in_words
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
@@ -217,6 +218,7 @@ def _card(manifest: dict, run: dict, split: dict | None, known: list[dict]) -> s
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
     said = verdict(run)
     warnings = [f"{LEVELS[c['level']]}: {c['text']}" for c in known] + warnings
+    written = in_words(run["about"])
     return "\n".join(
         [
             f"# {manifest['name']}",
@@ -233,6 +235,7 @@ def _card(manifest: dict, run: dict, split: dict | None, known: list[dict]) -> s
             *facts,
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
             "",
+            *(["## Notes", "", *(f"- {line}" for line in written), ""] if written else []),
             "## Known limits",
             "",
             *([f"- {w}" for w in warnings] or ["- None recorded."]),

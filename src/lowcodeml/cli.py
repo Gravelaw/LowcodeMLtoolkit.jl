@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, kept, summary
+from . import Project, __version__, kept, notes, summary, training
 from .data import table_name
 from .portable import AUTO_PREP, MODELS, PATTERNS, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
@@ -411,7 +411,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("action", choices=["show", "allow"])
     p.add_argument("file", nargs="?", default="steps.py", help="steps.py, metrics.py or the copy of a run")
 
-    command("runs", "List training runs")
+    p = command("runs", "List training runs")
+    p.add_argument("words", nargs="*", help="only runs with these words in their name, tags or note")
+    p.add_argument("--tag", help="only runs with this tag")
+    p.add_argument("--stars", action="store_true", help="only favourites")
+    p.add_argument("--hidden", action="store_true", help="also those that were put out of sight")
+    p = command("note", "Write a note about a run, or show it")
+    p.add_argument("run")
+    p.add_argument("text", nargs="?", help='the note; "" removes it')
+    p.add_argument("--name", help='takes the place of the label; "" gives the label back')
+    p.add_argument("--tag", action="append", default=[], help="add a tag; can be given more than once")
+    p.add_argument("--untag", action="append", default=[], metavar="TAG", help="take a tag away")
+    p.add_argument("--star", action=argparse.BooleanOptionalAction, help="mark it as a favourite")
+    p.add_argument("--hide", action=argparse.BooleanOptionalAction, help="put it out of sight in the list")
     p = command("compare", "Compare runs fold by fold")
     p.add_argument("runs", nargs="+")
     p.add_argument("--metric")
@@ -426,6 +438,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--table", help="table with the row (default: the one the run learned from)")
     p.add_argument("--class", dest="outcome", help="class to explain, with three or more classes")
     p.add_argument("--out", help="write the SHAP values of all rows to this .csv or .parquet file")
+    p = command("try", "Change values of a row by hand and see what the model says then")
+    p.add_argument("run", help="run number, or a registered model such as churn@2")
+    which = p.add_mutually_exclusive_group()
+    which.add_argument("--id", help="start from the row with this id (default: a typical row)")
+    which.add_argument("--row", type=int, help="or from this row number; 1 is the first data row")
+    p.add_argument(
+        "--set", action="append", default=[], metavar="COLUMN=VALUE", help="nothing after = is a blank"
+    )
+    p.add_argument("--class", dest="outcome", help="class to follow, with three or more classes")
     p = command("backtest", "Show what a forecasting run said for each window beside what happened")
     p.add_argument("run")
     p.add_argument("--series")
@@ -633,7 +654,7 @@ CMD ["ithax-ml", "serve", "--model", "/model.lcml", "--host", "0.0.0.0"]
 
 def run(args: argparse.Namespace) -> tuple[Any, int]:
     """Do what was asked. Returns the result and the exit code."""
-    from . import beside, data, registry, training
+    from . import beside, data, registry
 
     name = args.command
     if name == "ui":
@@ -817,7 +838,21 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return _run_network(project.store, args), 0
     if name == "runs":
         _tell_unfinished(args.project)
-        return project.runs(), 0
+        asked = {"tag": args.tag, "favourites": args.stars}
+        found = project.runs(" ".join(args.words), **asked)
+        seen = found if args.hidden else [r for r in found if not r["about"]["hidden"]]
+        if len(seen) < len(found):
+            print(f"{len(found) - len(seen)} hidden. Show them with --hidden.", file=sys.stderr)
+        return seen, 0
+    if name == "note":
+        given = {"name": args.name, "favourite": args.star, "hidden": args.hide}
+        if args.tag or args.untag:
+            gone = {t.strip().casefold() for t in args.untag}
+            have = project.note(args.run)["tags"]
+            given["tags"] = [t for t in [*have, *args.tag] if t.strip().casefold() not in gone]
+        project.note(args.run, args.text, **given)
+        run = training.get_run(project.store, args.run)
+        return {k: run[k] for k in ("id", "label", "trained_as", "about")}, 0
     if name == "compare":
         return project.compare(*args.runs, metric=args.metric), 0
     if name == "evaluate":
@@ -843,6 +878,11 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.explain_row(
             args.run, id=args.id, row=args.row, table=args.table, outcome=args.outcome
         ), 0
+    if name == "try":
+        if wrong := next((s for s in args.set if "=" not in s), None):
+            raise PipelineError(f"--set needs column=value, not '{wrong}'.", "usage")
+        values = {k.strip(): v for k, _, v in (s.partition("=") for s in args.set)}
+        return project.try_row(args.run, values, id=args.id, row=args.row, outcome=args.outcome), 0
     if name == "backtest":
         return project.backtest(args.run, args.series), 0
     if name == "pattern":
@@ -1171,6 +1211,8 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "own" in result and "metrics" in result:
         return show_metrics(result)
+    if "about" in result and "summary" not in result:
+        return show_note(result)
     if "saved" in result and "cautions" in result:
         return show_summary(result)
     if "results" in result and "title" in result:
@@ -1275,6 +1317,8 @@ def show(result: Any) -> str:
             )
         checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
         return "\n".join([*lines, *checks])
+    if "careful" in result:
+        return show_tried(result)
     if "contributions" in result:
         what = _said(result)
         lines = [
@@ -1460,6 +1504,23 @@ def show_summary(result: dict) -> str:
     return "\n".join(lines)
 
 
+def show_tried(result: dict) -> str:
+    changed = ", ".join(f"{c} = {result['values'][c]}".replace("None", "blank") for c in result["changed"])
+    lines = [f"Starting from {result['start']}" + (f", with {changed}" if changed else ""), result["said"]]
+    if result["reasons"]:
+        lines += [
+            f"  {r['contribution']:+10.4g}  {r['feature']} = {r['value']}" for r in result["reasons"][:12]
+        ]
+    return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["careful"]])
+
+
+def show_note(run: dict) -> str:
+    about, was = run["about"], f", trained as {run['trained_as']}" * (run["trained_as"] != run["label"])
+    marks = ["Favourite."] * about["favourite"] + ["Hidden from the list."] * about["hidden"]
+    lines = [*notes.in_words(about), *marks] or ["Nothing written yet."]
+    return "\n".join([f"Run {run['id']}, {run['label']}{was}", *lines])
+
+
 def show_report(result: dict) -> str:
     if result["file"]:
         return f"Wrote {len(result['results'])} result(s) to {result['file']}."
@@ -1577,7 +1638,12 @@ def show_line(item: Any) -> str:
         return str(item)
     if "summary" in item:
         score = item["summary"][item["metric"]]
-        return f"{item['id']}  {item['label']:36} {item['metric']} {score['mean']:.4g} ± {score['sd']:.2g}"
+        about = item["about"]
+        marks = (
+            ["*"] * about["favourite"] + [f"[{t}]" for t in about["tags"]] + ["(hidden)"] * about["hidden"]
+        )
+        line = f"{item['id']}  {item['label']:36} {item['metric']} {score['mean']:.4g} ± {score['sd']:.2g}"
+        return "  ".join([line, *marks])
     if "imported" in item and "types" in item:
         head = f"{item['table']}: {item['rows']:,} rows, {len(item['columns'])} columns"
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])

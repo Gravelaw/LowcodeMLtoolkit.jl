@@ -292,6 +292,7 @@ REPORTED = {
     "importance": "importance",
     "find_groups": "show_run",
     "summary": "summary",
+    "try_row": "try_row",
 }
 
 
@@ -322,6 +323,12 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
             raise PipelineError("summary needs a run, and can take parts.", "usage")
         return summary(store, arguments["run"], arguments.get("parts"))
     request = {"action": tool, "params": arguments}
+    if tool == "try_row":
+        from .tryrow import finding
+
+        if not {"run"} <= set(arguments) <= {"run", "values", "id", "row", "outcome"}:
+            raise PipelineError("try_row needs a run, and can take values, id, row and outcome.", "usage")
+        return {**finding(store, **arguments), "request": request}
     if tool in ("importance", "find_groups"):
         if set(arguments) != {"run"}:
             raise PipelineError(f"{tool} needs one argument for the report: run.", "usage")

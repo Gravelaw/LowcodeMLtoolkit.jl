@@ -74,7 +74,8 @@ Movement only shows where something came from. Colours change in 0.12 seconds, a
 ## Icons
 
 - Line icons on a grid of 24, drawn for this app in `icons.js`: strokes of 1.8 with round ends, in the colour of the words beside them. Shown at 18 pixels, 16 inside a button.
-- An icon repeats the word next to it and never stands alone, except for closing (×), folding and the buttons that zoom, which have a name for screen readers.
+- An icon repeats the word next to it and never stands alone, except for closing (×), folding, the buttons that zoom, and the star that marks a favourite in a table. Each of these has a name for screen readers.
+- Icons are outlines. Only a switch may be filled, and only while it is on: the star is `soft` when off, and filled in `accent` when on.
 - The arrow for "there is more" is one drawing everywhere: down for a list or an open part, right for a part that is shut.
 - No emoji and no icon font.
 

@@ -387,10 +387,34 @@ class Project:
 
         return remove_metric(self.store, name)
 
-    def runs(self) -> list[dict]:
+    def runs(
+        self, words: str = "", *, tag: str | None = None, favourites: bool = False, hidden: bool = True
+    ) -> list[dict]:
+        """All training runs, or those with these `words` in their name, tags or note, with a `tag`, or with a star.
+        `hidden=False` leaves out the ones that were put out of sight."""
+        from .notes import choose
         from .training import list_runs
 
-        return list_runs(self.store)
+        return choose(list_runs(self.store), words=words, tag=tag, favourites=favourites, hidden=hidden)
+
+    def note(
+        self,
+        run: dict | str | int,
+        note: str | None = None,
+        *,
+        name: str | None = None,
+        tags: list[str] | None = None,
+        favourite: bool | None = None,
+        hidden: bool | None = None,
+    ) -> dict:
+        """Write something about a run, or read what is written when you give nothing else. What you leave out stays;
+        an empty text or list removes it. `name` takes the place of the label. The run itself never changes.
+
+        p.note(3, "Without the postcode.", tags=["idea"], favourite=True)"""
+        from .notes import write
+
+        new = {"note": note, "name": name, "tags": tags, "favourite": favourite, "hidden": hidden}
+        return write(self.store, _run_id(run), new)
 
     def beside(self, run: dict | str | int, metric: str | None = None) -> dict:
         """How a run does against those it was trained beside, see `beside` of `train`."""
@@ -416,6 +440,17 @@ class Project:
         from .insight import explain_row
 
         return explain_row(self.store, _run_id(run), **which)
+
+    def try_row(self, run: dict | str | int, values: dict[str, Any] | None = None, **which: Any) -> dict:
+        """What a model says about a row with other values, beside its first answer.
+
+        The start is a typical row, or one it learned from by `id` or `row`. None is a blank. Nothing is kept.
+
+        p.try_row(3, {"calls": 5}, id=12)["said"]  # 'Chance of "yes": was 63%, now 41%.'
+        """
+        from .tryrow import try_row
+
+        return try_row(self.store, _run_id(run), values, **which)
 
     def backtest(self, run: dict | str | int, series: str | None = None) -> dict:
         """What a forecasting run said for each window of one series, beside what really happened."""

@@ -45,6 +45,7 @@ from . import (
     check,
     combine,
     data,
+    notes,
     registry,
     report,
     report_page,
@@ -152,6 +153,7 @@ _RUN_PARTS = [
     "id",
     "created",
     "label",
+    "about",
     "task",
     "model",
     "metric",
@@ -615,9 +617,13 @@ def _projects_and_data(app: Server) -> None:
         manifest = store.manifest()
         cut = ("id", "options", "imported", "source.sha256", "source.inputs", "source.origins")
         split = training.get_split(store) if manifest.get("active_split") else None
+        every = training.list_runs(store)
         runs = [
-            {k: r[k] for k in ("id", "label", "table", "metric")} | {"score": r["summary"].get(r["metric"])}
-            for r in training.list_runs(store)
+            {k: r[k] for k in ("id", "label", "table", "metric")}
+            | {"score": r["summary"].get(r["metric"])}
+            | {k: r["about"][k] for k in ("tags", "favourite") if r["about"][k]}
+            for r in every
+            if not r["about"]["hidden"]
         ]
         models = [
             {
@@ -634,6 +640,7 @@ def _projects_and_data(app: Server) -> None:
             "tables": {name: prune(_table(store, name), *cut) for name in manifest["tables"]},
             "split": split and view("split", split) | {"stale": split["stale"]},
             "runs": sorted(runs, key=lambda r: r["id"], reverse=True),
+            "hidden_runs": len(every) - len(runs),
             "models": models,
         }
 
@@ -1492,6 +1499,29 @@ def _models(app: Server) -> None:
         """Scores, settings, importance and notes of an earlier run."""
         return run_view(training.get_run(app.store(project), run))
 
+    @app.tool("Write a note about a run")
+    def note_run(
+        project: Project,
+        run: RunId,
+        note: Annotated[str | None, Field(description="Up to 2,000 characters")] = None,
+        name: Annotated[str | None, Field(description="Shown in place of the label")] = None,
+        add_tags: list[str] | None = None,
+        remove_tags: list[str] | None = None,
+        favourite: bool | None = None,
+        hidden: Annotated[bool | None, Field(description="Out of sight in the list of runs")] = None,
+        replace: Annotated[
+            bool, Field(description="Take the place of words that a person wrote. Only when the user asks")
+        ] = False,
+    ) -> dict:
+        """Name a run, keep a note about it, tag it, or mark it as a favourite. What you leave out stays. The user
+        sees that an assistant wrote it. The run itself never changes."""
+        store, changes = app.store(project), {"favourite": favourite, "hidden": hidden}
+        changes |= {"note": note, "name": None if name is None else one_line(name, 80)}
+        if add_tags or remove_tags:
+            have, gone = notes.read(store, training.get_run(store, run)["id"])["tags"], remove_tags or []
+            changes["tags"] = [t for t in [*have, *(add_tags or [])] if t not in gone]
+        return notes.write(store, run, changes, assistant=True, replace=replace)
+
     @app.tool("Compare runs", reads=True)
     def compare_runs(project: Project, runs: list[str], metric: str | None = None) -> dict:
         """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise."""
@@ -1527,6 +1557,23 @@ def _models(app: Server) -> None:
     ) -> dict:
         """Why one row got its prediction, or was flagged as unusual: how much each column pushed."""
         return app.act(project, "explain_row", run_id=run, id=id, row=row, table=table, outcome=outcome)
+
+    @app.tool("Try a row by hand", reads=True)
+    def try_row(
+        project: Project,
+        run: Run,
+        values: Annotated[
+            dict[str, Any], Field(description="Inputs to change; null is a blank. {} shows the start")
+        ],
+        id: Annotated[
+            str | None, Field(description="Start from the row with this id; a typical row if left out")
+        ] = None,
+        row: Annotated[int | None, Field(description="Or from this row number; 1 is the first")] = None,
+        outcome: Outcome = None,
+    ) -> dict:
+        """What a model says when some values of a row change, beside its first answer. It shows what the model
+        says, not what would happen: do not present it as the effect of a change. Nothing is kept."""
+        return app.act(project, "try_row", model=run, values=values, id=id, row=row, outcome=outcome)
 
     @app.tool("Show the effect of a column", reads=True)
     def column_effect(project: Project, run: Run, column: str, outcome: Outcome = None) -> dict:

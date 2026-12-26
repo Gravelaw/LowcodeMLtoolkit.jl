@@ -339,7 +339,17 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "rows",
             "seconds",
         )
-        keep += ("task", "test_exposed", "table", "strategy", "device", "notes", "best_trial")
+        keep += (
+            "task",
+            "test_exposed",
+            "table",
+            "strategy",
+            "device",
+            "notes",
+            "best_trial",
+            "about",
+            "trained_as",
+        )
         out = []
         store = workspace.store(project)
         for run in training.list_runs(store):

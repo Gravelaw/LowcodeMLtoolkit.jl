@@ -3206,3 +3206,93 @@ def test_how_long_until_something_happens(page, workbench, tmp_path):
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("columnheader", name="progressed_by_300")).to_be_visible(timeout=30_000)
     assert not problems, problems
+
+
+def test_runs_get_a_name_a_note_tags_and_a_star(page, workbench, tmp_path):
+    from test_swap import project as orders_project
+
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = orders_project(tmp_path / "projects", "numbers", "random")
+    for alpha in range(1, 9):
+        p.train("ridge", params={"alpha": alpha})
+    runs = page.get_by_role("region", name="Runs", exact=True).locator("tbody tr:visible")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop", exact=True).first.click()
+    page.evaluate("location.hash = '#/shop/model?run=0003'")
+    page.get_by_role("button", name="Note…").click()
+    box = page.get_by_role("dialog")
+    box.get_by_label("Name").fill("Firm start")
+    box.get_by_label("Note", exact=True).fill("Ask Ann first.")
+    box.get_by_label("Tags").fill("idea, late")
+    # Another window saves one in between: the words stay in the box, and a second press takes its place.
+    p.note(3, "From elsewhere.")
+    box.get_by_role("button", name="Save").click()
+    expect(box.get_by_role("alert")).to_contain_text("From elsewhere.")
+    box.get_by_role("button", name="Save").click()
+    expect(page.get_by_role("heading", name="Run 0003, Firm start")).to_be_visible()
+    expect(page.locator(".written")).to_contain_text("Ask Ann first.")
+    assert p.note(3)["tags"] == ["idea", "late"]
+
+    star = page.get_by_role("button", name="Favourite: run 0005")
+    star.press("Enter")
+    expect(star).to_have_attribute("aria-pressed", "true")
+    expect(runs).to_have_count(9)  # eight runs and the simple guess
+    find = page.get_by_role("searchbox", name="Find a run")
+    find.fill("ann idea")
+    expect(runs).to_have_count(1)
+    find.fill("")
+    page.get_by_label("Only favourites").check()
+    expect(runs).to_have_count(1)
+    expect(page.get_by_text("1 of 8 runs")).to_be_visible()
+
+    p.note(4, hidden=True)
+    page.reload()
+    expect(page.get_by_text("1 hidden run.")).to_be_visible()
+    expect(runs).to_have_count(8)
+    page.get_by_role("button", name="Show", exact=True).click()
+    expect(runs).to_have_count(9)
+    assert not problems, problems
+
+
+def test_a_row_is_tried_by_hand(page, workbench, tmp_path):
+    from test_swap import project as orders_project
+
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    p = orders_project(tmp_path / "projects", "two", "random")
+    run = p.train("logistic")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop", exact=True).first.click()
+    log = p.store.path / "audit.jsonl"
+    before = log.read_bytes()
+
+    page.evaluate("location.hash = '#/shop/model?run=0001'")
+    page.get_by_role("radio", name="or type a row").check()
+    answer = page.locator("[data-does=tried]")
+    expect(answer.locator(".lead")).to_contain_text("Chance of")
+    page.get_by_role("spinbutton", name="income").fill("99999")
+    expect(answer.locator(".lead")).to_contain_text("was ")
+    expect(answer.get_by_text("above all values the model has learned from")).to_be_visible()
+    expect(answer.get_by_text("not what would happen if you changed it")).to_be_visible()
+    known, locked = (p.store.path.glob(f"splits/*/{n}.parquet") for n in ("dev", "test"))
+    key = run["spec"]["id"]
+    mine, closed = (str(pl.read_parquet(next(f))[key][0]) for f in (known, locked))
+    page.get_by_label("Start from").select_option("own")
+    page.get_by_role("textbox", name=key).last.fill(closed)
+    page.get_by_role("button", name="Start from this row").click()
+    expect(page.get_by_text("Locked test rows and rows without a target cannot be the start")).to_be_visible()
+    page.get_by_role("textbox", name=key).last.fill(mine)
+    page.get_by_role("button", name="Start from this row").click()
+    expect(page.get_by_text(f"These are the values of {key} {mine}.")).to_be_visible()
+    assert log.read_bytes() == before and not (p.store.path / "findings.json").exists()
+
+    # The same on Deploy, in place of a table.
+    page.evaluate("location.hash = '#/shop/deploy?model=run:0001'")
+    page.get_by_label("Rows", exact=True).select_option(label="Type a row by hand")
+    page.get_by_label("city", exact=True).select_option("")
+    expect(answer.locator(".lead")).to_contain_text("Chance of")
+    answer.get_by_role("button", name="Add to report…").click()
+    expect(page.locator(".toast")).to_contain_text("report")
+    assert len(p.report()["results"]) == 1
+    assert not problems, problems

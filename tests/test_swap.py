@@ -102,6 +102,7 @@ def walk(shop, run, folder, model, options):
     about = {"outcome": "high"} if core.is_multiclass(run["spec"]) else {}
     seen = {}
     assert shop.preview_prep(model, options.get("prep"))
+    shop.note(run, "Tried in place of the tree.", tags=["swap"], favourite=True)
     simple = shop.train("ridge" if run["task"] == "regression" else "logistic")
     shop.compare(run, simple)
     seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
@@ -109,6 +110,9 @@ def walk(shop, run, folder, model, options):
     shop.largest_errors(run)
     row = shop.explain_row(run, id=5, **about)
     seen["explained"] = {c["feature"] for c in row["contributions"]}
+    tried = shop.try_row(run, {"income": 1e7, "city": None}, id=5, **about)
+    assert tried["now"]["number"] is not None and any("income: above" in n for n in tried["notes"])
+    seen["tried"] = sorted(tried["values"]), sorted(tried["was"]["answer"])
     shop.explain_rows(run, **about)
     shop.shap_values(run, **about)
     shop.importance(run)
