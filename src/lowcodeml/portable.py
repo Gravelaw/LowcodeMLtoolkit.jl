@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import bisect
 import contextlib
 import difflib
 import hashlib
@@ -690,11 +691,19 @@ _BRACKETS = re.compile(
 )
 
 
-def _parse_formula(formula: str) -> ast.expr:
+def _plain(formula: str) -> str:
     plain = formula.strip()
     if plain.startswith("=") and not plain.startswith("=="):  # as in a spreadsheet
         plain = plain[1:].lstrip()
-    source = _BRACKETS.sub(lambda m: m.group(1) or f"col({m.group(2)!r})", plain)
+    return plain
+
+
+def _source(formula: str) -> str:
+    return _BRACKETS.sub(lambda m: m.group(1) or f"col({m.group(2)!r})", _plain(formula))
+
+
+def _parse_formula(formula: str) -> ast.expr:
+    plain, source = _plain(formula), _source(formula)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # a pattern such as "\." is fine here
@@ -1473,6 +1482,7 @@ FAR_OUT = (
     10  # quartile distances beyond the quartiles; a value further out can decide the scale of all others
 )
 OTHER, MISSING = "(other)", "(missing)"
+MOST_RARE = 50_000  # labels under "(other)" that a model can tell from new ones
 NETWORKS = {"neural_network", "custom_network"}  # where trees keep a blank, these get its place in a column
 TREES = {"random_forest", "lightgbm", "xgboost"}  # they read labels as codes and need no scaling
 MANY_LABELS = 20
@@ -1806,12 +1816,55 @@ def _label_codes(column: pl.Series, levels: list[str]) -> np.ndarray:
     return np.where(text.is_null().to_numpy(), 1, code.fill_null(0).to_numpy())
 
 
+def _mark(label: str) -> str:
+    """Tells a label from others without holding it: a label that is rare can be the name of a person."""
+    return hashlib.sha256(label.encode()).hexdigest()[:10]
+
+
+def _rare(labels: pl.Series) -> dict:
+    """What a new row needs to tell a label that is counted under "(other)" from one that training never had."""
+    return {"rare": sorted(map(_mark, labels))} if 0 < len(labels) <= MOST_RARE else {}
+
+
+def _new_labels(column: pl.Series, code: np.ndarray, s: dict) -> int:
+    """How many values have a label that training never had, also when it is answered as "(other)"."""
+    strange = code == 0
+    if not s["other"]:
+        return int(strange.sum())
+    if "rare" not in s or not strange.any():
+        return 0
+    rare, total = s["rare"], 0
+    counts = column.filter(pl.Series(strange)).cast(pl.String).rename("label").value_counts(name="rows")
+    for label, rows in counts.iter_rows():
+        mark = _mark(label)
+        place = bisect.bisect_left(rare, mark)
+        total += rows if place == len(rare) or rare[place] != mark else 0
+    return total
+
+
 def _bin_codes(column: pl.Series, s: dict) -> np.ndarray:
     """1 for missing, then 2, 3, ... from the lowest bin to the highest. A value on an edge goes up."""
     values = _as_float(column)
     return np.where(
         column.is_null().to_numpy(), 1, np.searchsorted(np.array(s["edges"]), values, side="right") + 2
     )
+
+
+def around_last_argument(text: str, function: str) -> tuple[str, str, str] | None:
+    """A formula cut in three: what comes before the last argument of its only call of `function`, that argument, and
+    the rest."""
+    source = _source(text)
+    calls = [n for n in ast.walk(_parse_formula(text)) if isinstance(n, ast.Call) and n.args]
+    calls = [n for n in calls if isinstance(n.func, ast.Name) and n.func.id == function]
+    if len(calls) != 1 or "\n" in source:
+        return None
+    last, whole = calls[0].args[-1], source.encode()
+    cuts = (
+        whole[: last.col_offset],
+        whole[last.col_offset : last.end_col_offset],
+        whole[last.end_col_offset :],
+    )
+    return tuple(c.decode() for c in cuts)
 
 
 def bin_labels(edges: list[float]) -> list[str]:
@@ -2261,6 +2314,7 @@ def fit_prep(
                         "values": average.tolist(),
                         "outcomes": outcomes if classes > 1 else None,
                         "other": counts.height > len(levels),
+                        **_rare(counts.filter(~pl.col(name).is_in(levels))[name]),
                         "center": center.tolist(),
                         "spread": spread.tolist(),
                     }
@@ -2277,6 +2331,7 @@ def fit_prep(
                     "levels": levels[1:] if model == "linear" else levels,
                     "reference": levels[0] if model == "linear" else None,
                     "other": counts.height > cap,
+                    **_rare(counts[name][cap:]),
                     "missing": column.null_count() > 0,
                 }
             )
@@ -2912,8 +2967,7 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
         if s.get("common") is not None:
             column = column.cast(pl.String).fill_null(s["common"])
         code = _label_codes(column, known)
-        surprises = int((code == 0).sum())
-        if surprises and not s["other"]:
+        if surprises := _new_labels(column, code, s):
             unseen[s["name"]] = surprises
         if kind == "target":
             values = np.array(s["values"])[code]

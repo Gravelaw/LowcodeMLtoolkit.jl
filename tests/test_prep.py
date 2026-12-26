@@ -122,7 +122,7 @@ def test_target_averages_by_hand():
     x, unseen = core.apply_prep(pl.DataFrame({"c": ["a", "b", "new", None]}), [s])
     single = (0 + 10 * overall) / 11  # a label seen once tells what rare labels are like
     np.testing.assert_allclose(x[:, 0], [(15 + 10 * overall) / 40, (10 + 10 * overall) / 20, single, overall])
-    assert unseen == {}
+    assert unseen == {"c": 1}  # it gets that answer, and is counted all the same
     assert core.prep_names([s]) == ["c (average)"]
 
 
