@@ -468,7 +468,9 @@ def open_originals(
             if table in known:
                 meta = tables.table_meta(store, table)
                 part = recipe["tables"][name]
-                shown = as_shown.rows(store, table, part["types"], part["steps"])
+                shown = as_shown.rows(
+                    store, table, part["types"], part["steps"], answered=name == recipe["first"]
+                )
                 found[name], origin = shown.lf, meta["source"]
                 if shown.names:
                     found[name] = shown.named

@@ -328,3 +328,11 @@ def test_original_tables_of_the_project_count_their_own_fixes(tmp_path):
     assert other[:, -1].to_list() != plain[:, -1].to_list() and any(
         "p2 was read with its own" in n for n in notes
     )
+    # Rows of the other table get no answer themselves, so nothing is said of answers that they lack.
+    p.steps("v2", [{"op": "filter", "formula": "pain > 5"}])
+    fewer, notes = answers(given)
+    assert fewer.height == plain.height
+    assert "v2 was read with its own fixes, as the Data page shows it." in notes
+    p.steps("v2", [{"op": "filter", "formula": "pain > 1000"}])
+    with pytest.raises(PipelineError, match="finds anything in visits"):
+        answers(given)

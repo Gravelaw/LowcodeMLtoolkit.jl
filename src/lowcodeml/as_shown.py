@@ -74,10 +74,11 @@ def rows(
     given: dict[str, str] | None = None,
     more: Iterable[str] = (),
     unread: Iterable[str] = (),
+    answered: bool = True,
 ) -> Shown:
     """The rows of a table for a model with these `inputs` that makes these `steps` itself. `learned` are all steps of the
     table it learned from: one that removes rows and is among them removes none here, because each new row needs an
-    answer."""
+    answer. `answered` is False for a table that is only matched to the rows that get an answer."""
     entry, meta = store.table_entry(table), tables.table_meta(store, table)
     wanted, own = dict.fromkeys([*inputs, *more]), entry["steps"]
     names, source = renames.for_model(store, table, wanted, given), tables.source_scan(store, table)
@@ -124,7 +125,7 @@ def rows(
             continue
         if not (matter or read):  # a copy: its fixes are in its rows already
             return plain
-        return Shown(lf, called, _notes(table, meta["rows"], lf), digest([own, entry["types"]]))
+        return Shown(lf, called, _notes(table, meta["rows"], lf, answered), digest([own, entry["types"]]))
     if before:
         source_name = meta["source"]["copied"]["table"]
         raise PipelineError(
@@ -320,14 +321,17 @@ def _alike(one: pl.Series, two: pl.Series) -> bool:
     return one.equals(two)
 
 
-def _notes(table: str, count: int, lf: pl.LazyFrame) -> list[str]:
+def _notes(table: str, count: int, lf: pl.LazyFrame, answered: bool) -> list[str]:
+    said = f"{table} was read with its own fixes, as the Data page shows it."
+    if not answered:
+        return [said]
     left = count - lf.select(pl.len()).collect().item()
     if left == count:
         raise PipelineError(
             f"The fixes of {table} leave out all of its rows, so none is left to predict.", "empty"
         )
     more = f" The {left:,} row(s) that they leave out have no answer." if left else ""
-    return [f"{table} was read with its own fixes, as the Data page shows it.{more}"]
+    return [said + more]
 
 
 def _words(steps: list[dict], parts: list[_Part]) -> str:
