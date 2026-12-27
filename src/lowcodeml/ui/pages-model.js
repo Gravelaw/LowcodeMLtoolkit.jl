@@ -569,7 +569,7 @@ async function ranking(app, all, now, chosen) {
     ranked.length > 1 && { key: "difference", label: "Difference and 95% range", render: (r) => {
       const c = difference.get(r.id);
       if (r === against) return h("i", null, "compared with this one");
-      return c?.interval ? h("span", { class: "row", title: `${num(c.difference, 3)} (${range(c.interval)}), better in ${c.better_folds} folds` }, rangeMark(c.difference, c.interval, ends), h("span", { class: c.clear ? (verdict(c) === "clearly worse" ? "bad" : "") : "soft" }, verdict(c))) : c?.difference != null ? num(c.difference, 3) : "";
+      return c?.interval ? h("span", { class: "row apart", title: `${num(c.difference, 3)} (${range(c.interval)}), better in ${c.better_folds} folds` }, rangeMark(c.difference, c.interval, ends), h("span", { class: c.clear ? (verdict(c) === "clearly worse" ? "bad" : "") : "soft" }, verdict(c))) : c?.difference != null ? num(c.difference, 3) : "";
     } },
     { key: "gain", label: ahead ? "Against the simple guess" : here[0].task === "survival" ? "Against one curve for all" : `Against ${guessed(ranked[0].simple_guess?.[metric])}`, num: true, render: (r) => (r.baseline === true || base == null ? "" : metric !== "bias" && sign > 0 && base > 0 ? apart(r, `${Math.abs(100 * (score(r) / base - 1)).toFixed(1)}%`) : apart(r, num(Math.abs(cost(r) - simplest), 3))) },
     tested.size > 0 && { key: "test", label: "Test rows", num: true, render: (r) => num(tested.get(r.id)) },

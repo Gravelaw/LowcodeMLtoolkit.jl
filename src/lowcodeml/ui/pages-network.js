@@ -1,6 +1,6 @@
 // The network builder: blocks at the left, the drawing in the middle, the settings of the chosen block at the right.
 // Also the part of the Model page that trains a network, and the picture of one in a run.
-import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, section, select, table, tell, tick, toast, url, when } from "./core.js";
+import { button, checkbox, checks, choice, closer, copyText, dialog, edge as paneEdge, empty, field, fold, form, fullScreen, h, heightOf, highest, input, list, lowerEdge, notice, num, picks, plural, problem, room, section, select, table, tell, tick, toast, url, when } from "./core.js";
 import { bars, chart } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
@@ -725,8 +725,8 @@ function builder(app, state) {
     if (!act) return;
     e.preventDefault();
     Promise.resolve(act()).catch((error) => toast(error.message, true));
-  } }, h("div", { class: "net-builder", "data-whole": "true" }, palette, paneEdge("Width of the blocks", "blocks", { pane: () => palette, least: 150, usual: 196, most: () => Math.max(150, Math.min(400, Math.round(root.clientWidth * 0.3))) }),
-    paneEdge("Width of the settings", "block", { pane: () => side, least: 240, usual: 286, most: () => Math.max(240, Math.min(560, Math.round(root.clientWidth * 0.4))), turned: true }),
+  } }, h("div", { class: "net-builder", "data-whole": "true" }, palette, paneEdge("Width of the blocks", "blocks", { pane: () => palette, least: 150, usual: 196, most: () => Math.max(150, Math.min(400, Math.floor(root.clientWidth * 0.4 - (room(930).matches ? 157 : 0)))) }),
+    paneEdge("Width of the settings", "block", { pane: () => side, least: 240, usual: 286, most: () => Math.max(240, Math.min(560, Math.floor(root.clientWidth * 0.6 - 236))), turned: true }),
     h("div", { class: "net-middle" }, h("div", { class: "net-tools" }, h("div", { class: "row" }, tools.undo, tools.redo, tools.make, tools.arrange, fullScreen()), board.tools), board.hint, board.node, lower, status), side), below);
 
   high(heightOf("drawing"));
