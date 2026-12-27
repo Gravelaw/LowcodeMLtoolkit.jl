@@ -317,7 +317,7 @@ def _try(
         if recipe.get("orders"):
             many = imported(first).head(LOOKED)
             ps.read_table(first, many, recipe).write_parquet(files[first])
-            recipe = {**recipe, "ties": _both_ways(recipe, files)}
+            recipe = {**recipe, "ties": _guarded(recipe, files)}
             if column := ps.equal_places(recipe, files, work):
                 raise PipelineError(ps.EQUAL.format(column), "sources")
     recipe = {**recipe, "unmatched": {n: [count, some.height] for n, count in missed.items()}}
@@ -331,7 +331,7 @@ def _try(
     return recipe
 
 
-def _both_ways(recipe: dict, files: dict[str, Path]) -> list[str]:
+def _guarded(recipe: dict, files: dict[str, Path]) -> list[str]:
     with duckdb.connect(":memory:") as empty:
         for name, path in files.items():
             number = (
@@ -351,7 +351,8 @@ def _both_ways(recipe: dict, files: dict[str, Path]) -> list[str]:
                 return False
             return True
 
-        return one_row.both_ways(recipe["query"], recipe["read"], works)
+        columns = [c for path in files.values() for c in pl.read_parquet_schema(path) if c != ROW]
+        return one_row.guarded(recipe["query"], recipe["read"], columns, works)
 
 
 def _in_order(recipe: dict, same: Callable[[dict], bool], has_id: bool) -> dict:
