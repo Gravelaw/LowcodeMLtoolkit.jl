@@ -4,6 +4,12 @@ What is new for people who use Ithax-ML, the newest version first. "Do again" sa
 
 A project made with one version opens in every later one. It may not open in an earlier one, and the app then says so.
 
+## 0.2.0b2 (soon)
+
+- Without a mouse: a list or table is one stop of the Tab key, however many columns it has. The arrow keys move inside it, and letters go to a name. After "Save" and "Set aside", Enter goes on to the next step.
+- The pattern of a report can be saved for other projects. Titles and texts that hold a number or a label stay in the project unless you tick them.
+- Tables of a report show the unit in the heading.
+
 ## 0.2.0b1
 
 The first beta.
