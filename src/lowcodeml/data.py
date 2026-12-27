@@ -31,6 +31,7 @@ from .folds import free_memory
 from .portable import ROW, PipelineError
 from .project import (
     ACTOR,
+    KNOWN_WHEN,
     ROLES,
     Progress,
     Store,
@@ -547,7 +548,7 @@ def _name_table(
     if old:
         entry["types"] = {c: t for c, t in _taken_over(store, old, meta["types"]).items() if c not in own}
         entry["roles"], entry["steps"] = old["roles"], old["steps"]
-        for kept in ("prep", "known_before", "independent", "rules", "outcomes", "once"):
+        for kept in ("prep", "known_before", "independent", "rules", "outcomes", "once", "endings"):
             if old.get(kept):
                 entry[kept] = old[kept]
         # The types from before may have changed, so names stay only with columns that are still there.
@@ -1931,6 +1932,11 @@ def likely_event(values: list[str]) -> str | None:
     return known[0] if len(values) == 2 and len(known) == 1 else None
 
 
+def open_values(values: list[str]) -> list[str]:
+    """Those of these values whose names say that it is still going on."""
+    return [v for v in values if _NOT_YET.match(v)]
+
+
 def event_choices(store: Store, table: str, column: str) -> list[str]:
     """The values of a column that may say if something happened, with the likely "it happened" last."""
     lf, _ = scoped_scan(store, table)
@@ -2100,9 +2106,15 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
     """Give columns a role; None takes it away. Only one target, event, id, group, time and weight column; the target is never a feature."""
     columns = {**table_types(store, table), **dict.fromkeys(derived_columns(store, table), "")}
     _check_columns(roles, columns)
+    forecast = store.manifest()["task"] == "forecasting"
     for role in filter(None, roles.values()):
-        if role not in ROLES:
-            raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(ROLES)}.")
+        if role in KNOWN_WHEN and not forecast:
+            raise PipelineError(
+                f"The use '{role}' says when a value is known, which only a forecast needs. Use 'feature' instead."
+            )
+        if role not in ROLES + KNOWN_WHEN:
+            allowed = ROLES + (KNOWN_WHEN if forecast else ())
+            raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(allowed)}.")
 
     unsure: list[str] = []  # who leaves a column out no longer says that it is known before the outcome
 
@@ -2628,6 +2640,8 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
         if step in (kept or ()) and fills_ahead([step], "regression"):
             continue  # it goes before a model is made, so the filled column can still be chosen as the target
         for target in sorted(c for c in targets if c in (reads or ()) or changes == c):
+            if step.get("watched") and target not in reads:
+                continue  # it makes the time or the event from dates, and new rows never need it
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",

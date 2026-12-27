@@ -108,6 +108,15 @@ class Origins:
             rules = meta["options"].get("rules", {})
             for column in columns:
                 out[column] = self._made(table, column, made.get(column), rules.get(column))
+            recipe = meta["options"].get("combine") or {}
+            for link in recipe.get("links", [recipe] if recipe.get("how") == "columns" else []):
+                if link["keep"] == "matching":  # which rows are left, the other table has decided
+                    keys = {b for _, b in link["on"] or []} | {link.get("dated")}
+                    for name in link["tables"]:
+                        before = self._before(table, name) or {}
+                        chose = set().union(*(before[c].computed for c in keys & before.keys()))
+                        for trail in out.values():
+                            trail.computed |= chose
         elif "inputs" in source:
             reads = _said(list(source["inputs"])) if source["inputs"] else "no table"
             why = f"{table} was made with a typed query on {reads}, which cannot be followed column by column"
@@ -257,6 +266,15 @@ class Origins:
                 trail.then(table, step_said(step), "fix")
                 now[step["name"]] = trail
             else:
+                asked = (core.step_columns(step) or set()) & set(now)
+                if step["op"] == "drop_missing":  # a column as it came is blank by chance, not by its value
+                    asked = {c for c in asked if now[c].made or now[c].computed}
+                if step["op"] in (
+                    "filter",
+                    "drop_missing",
+                ):  # which rows are left tells what they were chosen by
+                    chose = set().union(*(now[c].reads | now[c].computed for c in asked))
+                    now = {c: replace(t.copy(), computed=t.computed | chose) for c, t in now.items()}
                 helpers = (core.step_columns(step) or set()) - core.changes(step)
                 for column in core.changes(step) & set(now):
                     now[column] = now[column].copy()

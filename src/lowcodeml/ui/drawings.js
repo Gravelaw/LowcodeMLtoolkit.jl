@@ -86,17 +86,36 @@ function factors(r, p) {
   return { figures };
 }
 
+/** The moment at which the curves are read. */
+export const momentOf = (r) => r.smooth?.at ?? r.curves.find((c) => c.at)?.at.time;
+const figure = (f) => `${num(f.value, 3)} (${f.interval.map((v) => num(v, 3)).join(" to ")})`;
+
 function curves(r, p) {
-  const unit = p.time, moment = r.curves.find((c) => c.at)?.at.time, title = `How long until ${p.event} is ${r.happened}`;
-  const list = toned(r.curves.map((c) => ({ name: c.group ?? "All rows", until: c.until, points: [{ x: 0, y: 1, low: 1, high: 1 }, ...c.times.map((x, i) => ({ x, y: c.share[i], low: c.low[i], high: c.high[i] }))] })));
+  const unit = p.time, moment = momentOf(r), title = `How long until ${p.event} is ${r.happened}`;
+  // One group that can end in several ways: a line for each way, and one for "nothing yet". They add up to 100%.
+  const one = r.outcomes && !p.group ? r.curves[0] : null, moments = one && [0, ...one.times];
+  const perOutcome = (c) => [...c.outcomes.map((o) => ({ name: o.outcome, until: c.until, points: moments.map((x, i) => (i ? { x, y: o.share[i - 1], low: o.low[i - 1], high: o.high[i - 1] } : { x, y: 0, low: 0, high: 0 })) })), { name: "Nothing yet", until: c.until, points: moments.map((x, i) => ({ x, y: i ? c.nothing_yet[i - 1] : 1 })) }];
+  const begins = p.after || 0, list = toned(one ? perOutcome(one) : r.curves.map((c, k) => ({ name: c.group ?? "All rows", until: c.until, points: [{ x: begins, y: 1, low: 1, high: 1 }, ...c.times.map((x, i) => ({ x, y: c.share[i], low: c.low[i], high: c.high[i] }))], ...(r.smooth?.groups[k] ? { fitted: r.smooth.groups[k].times.map((x, i) => ({ x, y: r.smooth.groups[k].share[i] })) } : {}) })));
   // Ranges of many lines would cover each other.
-  if (list.length > 3) for (const one of list) for (const p of one.points) delete p.low;
+  if (list.length > 3) for (const one of list) for (const q of one.points) delete q.low;
   const half = (c) => (c.median == null ? "not by the end" : `${num(c.median)}${c.median_interval[0] != null ? ` (${num(c.median_interval[0])} to ${c.median_interval[1] == null ? "?" : num(c.median_interval[1])})` : ""}`);
-  const data = { columns: [{ key: "group", label: p.group || "Rows", head: true }, { key: "rows", label: "Rows", num: true }, { key: "events", label: "Happened", num: true }, { key: "half", label: "Half by (95% range)" }, { key: "by", label: `Happened by ${num(moment)} (95% range)` }],
-    rows: r.curves.map((c) => ({ group: c.group ?? "All rows", rows: c.rows, events: c.events, half: half(c), by: c.at ? `${pct(1 - c.at.share)} (${pct(1 - c.at.high, 0)} to ${pct(1 - c.at.low, 0)})` : "not watched so long" })) };
-  const figures = [{ title, data, legend: p.group ? legend(list) : null, svg: steps(title, list, { x: unit, y: NOT_YET }, { at: moment != null ? { x: moment, text: num(moment) } : null, named: list.length > 4 }),
-    note: `Each line starts at 100% and drops when it happens. Rows that were only watched for a while count until then.${list.length <= 3 ? " The shade is the 95% range." : ""}` }];
+  const data = { columns: [{ key: "group", label: p.group || "Rows", head: true }, { key: "rows", label: "Rows", num: true }, { key: "events", label: "Happened", num: true }, { key: "half", label: "Half by (95% range)" }, { key: "by", label: `Happened by ${num(moment)} (95% range)` }, ...(r.curves[0].average ? [{ key: "average", label: `Average up to ${num(r.upto)} (95% range)` }] : [])],
+    rows: r.curves.map((c) => ({ group: c.group ?? "All rows", rows: c.rows, events: c.events, half: half(c), average: c.average && `${num(c.average.value)} (${range(c.average.interval)})`, by: c.at ? `${pct(1 - c.at.share)} (${pct(1 - c.at.high, 0)} to ${pct(1 - c.at.low, 0)})` : "not watched so long" })) };
+  const smoothed = (r.smooth?.groups ?? []).map((g, i) => g && { ...g, tone: list[i].tone, name: g.group ?? "All rows" }).filter(Boolean);
+  const fits = smoothed.length > 0 && { title: "Does the smooth curve fit?", legend: p.group ? legend(list) : null, svg: scatterPlot("Does the smooth curve fit?", smoothed.flatMap((g) => g.fits.said.map((x, i) => ({ x, y: g.fits.observed[i], tone: g.tone, tip: `${g.name}\nsmooth ${num(x)}\nreally ${num(g.fits.observed[i])}` }))), { x: `${unit} by the smooth curve`, y: `${unit}, really` }, { diagonal: true }),
+    data: { columns: [{ key: "group", label: p.group || "Rows", head: true }, r.smooth.kind === "weibull" ? { key: "shape", label: "Shape (95% range)" } : { key: "width", label: "Width of the logarithm" }, ...(r.smooth.kind === "weibull" ? [{ key: "scale", label: "Scale (95% range)" }] : []), { key: "tenth", label: "10% by (95% range)" }, { key: "halfway", label: "Half by (95% range)" }, { key: "at", label: `Happened by ${num(moment)}` }, { key: "other", label: `By ${num(moment)}, ${r.smooth.kind === "weibull" ? "log-normal" : "Weibull"}` }], rows: smoothed.map((g) => ({ group: g.name, shape: g.shape && figure(g.shape), scale: g.scale && figure(g.scale), width: num(g.width), tenth: figure(g.by[0]), halfway: figure(g.by[1]), at: pct(g.at), other: pct(g.other) })) },
+    note: "Each point is a moment at which it happened. The closer the points are to the line, the better the smooth curve fits." };
+  const figures = [{ title, data, legend: p.group || one ? legend(list) : null, svg: steps(title, list, { x: unit, y: one ? "Share of all rows" : NOT_YET }, { at: moment != null ? { x: moment, text: num(moment) } : null, named: list.length > 1 }),
+    note: one ? `At every moment the lines add up to 100%. Rows that were only watched for a while count until then. The shade is the 95% range.` : `${r.outcomes ? `Rows that ended otherwise (${r.outcomes.slice(1).join(", ")}) stay in the count: there, ${r.outcomes[0]} can no longer happen. ` : ""}Each line starts at 100% and drops when it happens. Rows that were only watched for a while count until then.${r.entry ? " Rows count only from the moment they came into view." : ""}${list.length <= 3 ? " The shade is the 95% range." : ""}${r.smooth ? ` The smooth line is the ${r.smooth.label} curve. It is dashed where nobody was watched any more, which is a guess.` : ""}` }, ...(fits ? [fits] : [])];
   return { figures, data };
+}
+
+/** One row per group with what papers show. */
+function paper(r, p) {
+  const against = (f) => (f ? `${ratio(f.value)} (${f.interval.map(ratio).join(" to ")})` : "1");
+  const data = { columns: [{ key: "group", label: p.group, head: true }, { key: "rows", label: "Rows", num: true }, { key: "events", label: "Happened", num: true }, { key: "watched", label: `Watched for (${p.time})`, num: true }, { key: "half", label: "Half by (95% range)" }, ...r.moments.map((m, i) => ({ key: `by${i}`, label: `By ${num(m)} (95% range)` })), { key: "ratio", label: "Hazard ratio (95% range)" }, ...(r.adjust.length ? [{ key: "adjusted", label: "Adjusted (95% range)" }] : [])],
+    rows: r.rows.map((g) => ({ group: g.group, rows: g.rows, events: g.events, watched: g.usual_watch == null ? "" : num(g.usual_watch), half: g.median == null ? "not by the end" : `${num(g.median)} (${g.median_interval.map((v) => (v == null ? "?" : num(v))).join(" to ")})`, ratio: against(g.ratio), adjusted: against(g.adjusted), ...Object.fromEntries(g.by.map((b, i) => [`by${i}`, b.share == null ? "not watched so long" : `${pct(b.share)} (${pct(b.low, 0)} to ${pct(b.high, 0)})`])) })) };
+  return { figures: [], data };
 }
 
 function hazards(r) {
@@ -115,7 +134,7 @@ export function queryChart(rows, label, name) {
   return { title, svg: inTime ? line(title, ordered, { x: label, y: name }) : bars(title, points), data: { columns: [{ key: "label", label }, { key: "value", label: name, num: true }], rows: points } };
 }
 
-const DRAW = { compare_groups: groups, compare_visits: visits, relate_categories: labels, explain_change: change, regression: factors, survival_curves: curves, survival_factors: hazards };
+const DRAW = { compare_groups: groups, compare_visits: visits, relate_categories: labels, explain_change: change, regression: factors, survival_curves: curves, survival_table: paper, survival_factors: hazards };
 /** What is shown for an answer: `figures`, each with its numbers, and the table of the whole answer (`data`). `asked` are the inputs of the question. */
 export function drawAnswer(action, r, asked = {}) {
   const drawn = DRAW[action]?.(r, asked) ?? { figures: [] };

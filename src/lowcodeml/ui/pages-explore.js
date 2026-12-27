@@ -12,7 +12,7 @@ import { makerForm } from "./pages-maker.js";
 import { overviewPart } from "./pages-overview.js";
 import { boardsPage, boardTabs } from "./pages-boards.js";
 import { whatStays } from "./pages-saved.js";
-import { curvesForm, soonerForm } from "./pages-survival.js";
+import { curvesForm, paperForm, soonerForm } from "./pages-survival.js";
 import { askedBefore, belongs, compared, listed, put, testLog } from "./test-log.js";
 import { standoutForm } from "./pages-standout.js";
 import { patternForm } from "./pages-patterns.js";
@@ -30,6 +30,7 @@ const QUESTIONS = {
   change: ["Why did a number change?", changeForm, "Which parts moved a total or an average between two periods."],
   regression: ["What goes with an outcome, all else equal?", regressionForm, "What each factor does while the others stay the same."],
   howlong: ["How long until it happens?", (context) => curvesForm(context, answer), "Survival curves, for rows that were watched until something happened, or not yet."],
+  paper: ["How long, as a table for a paper?", (context) => paperForm(context, answer), "One row per group: events, time watched, half by, shares by some moments, and hazard ratios."],
   sooner: ["What makes it happen sooner?", (context) => soonerForm(context, answer), "How much each factor speeds it up or slows it down, all else equal."],
   alike: ["Which rows are alike?", (context) => patternForm(context, "clustering"), "Puts rows that resemble each other into groups."],
   unusual: ["Which rows are unusual?", (context) => patternForm(context, "anomaly"), "Finds rows that differ from the rest, and says in what."],
@@ -49,7 +50,7 @@ export async function explorePage(app) {
     holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     const asked = QUESTIONS[q][1](context);
     // These answer on a button, so a change beside an answer makes it an older one.
-    if (["glance", "groups", "visits", "relate", "change", "regression", "howlong", "sooner"].includes(q)) {
+    if (["glance", "groups", "visits", "relate", "change", "regression", "howlong", "paper", "sooner"].includes(q)) {
       const choices = () => JSON.stringify([...asked.querySelectorAll("input:not([type=search]), select, textarea")].map((n) => (n.type === "checkbox" ? n.checked : n.value)));
       const shown = { answer: null, choices: "" };
       let sent = "";

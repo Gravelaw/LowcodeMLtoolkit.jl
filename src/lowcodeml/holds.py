@@ -33,7 +33,12 @@ GROUPS_LEFT = "“hidden” stands for groups with fewer than {} {}, and for oth
 _COUNTS = {
     **dict.fromkeys(("summarize", "line", "bars", "beside", "stacked", "share", "heatmap"), ("n", "rows")),
     **dict.fromkeys(("histogram", "box", "steps", "boxes", "averages", "density", "hexagons"), ("rows",)),
-    **{"groups": ("size",), "compare_groups": ("n",), "survival_curves": ("rows",)},
+    **{
+        "groups": ("size",),
+        "compare_groups": ("n",),
+        "survival_curves": ("rows",),
+        "survival_table": ("rows",),
+    },
     "explain_change": ("rows_before", "rows_after"),
     "gaps": ("n0", "n1"),
     "lollipop": ("n0",),
@@ -680,7 +685,7 @@ def facts(store: Store, finding: dict) -> dict | None:
         return None
     small = (
         found.filter(pl.col("n") < MOST)
-        if person or action in ("compare_groups", "survival_curves")
+        if person or action in ("compare_groups", "survival_curves", "survival_table")
         else found.head(0)
     )
     groups = [[*(_words(v) for v in line[:-1]), line[-1]] for line in zip(*_columns(small), strict=True)]
@@ -714,6 +719,7 @@ def _grouped_by(action: str, params: dict, settings: dict) -> list[str]:
         "averages": "by",
         "compare_groups": "group",
         "survival_curves": "group",
+        "survival_table": "group",
         "describe_groups": "group",
     }
     return [params[one[action]]] if action in one and params.get(one[action]) else []

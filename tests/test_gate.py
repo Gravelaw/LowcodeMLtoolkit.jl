@@ -11,7 +11,7 @@ from test_mcp import NO, YES, connect, server
 from test_swap import TREE
 
 import lowcodeml as lc
-from lowcodeml import advice, assistants, counted, doors, library, networks, reuse
+from lowcodeml import advice, assistants, corrections, counted, doors, library, networks, reuse
 from lowcodeml.cli import main
 from lowcodeml.gate import ALLOW
 from lowcodeml.portable import PipelineError
@@ -139,6 +139,8 @@ RIGHT = [
     ("regression", {**T, "outcome": "income", "factors": ["age", "city"]}),
     ("survival_curves", {**T, "time": "days", "event": "left", "group": "city"}),
     ("survival_factors", {**T, "time": "days", "event": "left", "factors": ["age", "city"]}),
+    ("survival_table", {**T, "time": "days", "event": "left", "group": "city"}),
+    ("time_from_dates", {**T, "start": "start", "end": "start", "until": "2025-06-01", "save": False}),
     ("test_log", P),
     ("test_again", {**P, "number": 1}),
     ("test_again", {**P, "number": 3}),
@@ -265,6 +267,10 @@ WRONG = [
     ("write_table", {**T, "file": "all.doc"}),
     ("backtest", {**P, "run": "3"}),
     ("forecast", {**P, "model": "churn", "table": "staff"}),
+    ("keep_forecast", {**P, "run": "3", "table": "staff"}),
+    ("kept_forecasts", {**P, "forecast": "0001"}),
+    ("correct_forecast", {**P, "forecast": "0001", "changes": [], "by": "Ana"}),
+    ("compare_forecast", {**P, "forecast": "0001", "table": "staff"}),
     ("add_metric", {**P, "name": "own", "kind": "guess"}),
     ("sumarize", T),
     ("name_codes", {**T, "names": {"cty": {"a": "b"}}}),
@@ -359,6 +365,7 @@ async def test_no_answer_holds_a_planted_text(answers):
             "score_by_group",
             "chart",
             "survival_factors",
+            "time_from_dates",
         ),
         *(
             "compare_unusual",
@@ -452,6 +459,51 @@ async def test_every_call_is_written_down_without_values(answers):
     marked = {e["event"] for e in p.log() if "assistant" in str(e.get("by"))}
     assert {"table imported", "split made"} & marked
     assert all(e["by"] == "an assistant" for e in p.test_log())
+
+
+async def test_a_kept_forecast_shows_no_real_values(tmp_path):
+    """What happened is a value of the table. How large the errors were may be told."""
+    for folder in ("work", "shared"):
+        (tmp_path / folder).mkdir()
+    p = lc.create(tmp_path / "work" / "demo", task="forecasting")
+    days = [dt.date(2024, 1, 1) + dt.timedelta(days=i) for i in range(130)]
+    sold = pl.DataFrame({"day": days, "sold": [100.0 + i % 7 for i in range(130)]})
+    sold[29, "sold"] = sold[129, "sold"] = 98765.25
+    sold.head(120).write_csv(tmp_path / "before.csv")
+    sold.write_csv(tmp_path / "after.csv")
+    p.add(tmp_path / "before.csv", "before")
+    p.add(tmp_path / "after.csv", "after")
+    p.roles("before", day="time", sold="target")
+    p.split("before", horizon=10)
+    run = p.train("ets")["id"]
+    kept = {**P, "forecast": "0001"}
+    change = {"time": "2024-05-09", "value": 103, "reason": "a fair"}
+    calls = [
+        ("keep_forecast", {**P, "run": run, "table": "before"}),
+        ("correct_forecast", {**kept, "changes": [change], "by": "Ana"}),
+        ("compare_forecast", {**kept, "table": "after"}),
+        ("kept_forecasts", kept),
+        ("kept_forecasts", P),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert not [text for _, error, text in found if error]
+    assert not any("98765" in text or "98,765" in text for _, _, text in found)
+    assert json.loads(found[2][2])["result"]["known"] == 1
+
+
+async def test_times_from_dates_name_no_row(p, tmp_path):
+    days = staff().with_columns(
+        gone=pl.when(pl.col("id") % 3 > 0).then(pl.col("start") + pl.duration(days=9))
+    )
+    days[40, "gone"] = dt.date(1999, 9, 9)  # before its start
+    days.select("id", "start", "gone").write_csv(tmp_path / "days.csv")
+    p.add(tmp_path / "days.csv", "days")
+    asked = {**P, "table": "days", "start": "start", "end": "gone", "until": "2025-06-01"}
+    [(_, error, text)] = await ask(server(tmp_path), [("time_from_dates", asked)])
+    assert not error, text
+    found = json.loads(text)
+    assert "It happened in" in found["says"] and "1999" not in text
+    assert all("examples" not in one for one in found["problems"])
 
 
 async def test_one_person_gives_no_number(p, tmp_path):
@@ -892,6 +944,7 @@ def alone() -> pl.DataFrame:
                 "age": 93 if one else 20 + (i // 2) % 50,
                 "start": day,
                 "left": random.choice(["yes", "no"]),
+                "back": day + dt.timedelta(days=20 + i % 31),
             }
         )
     return pl.DataFrame(rows)
@@ -901,6 +954,7 @@ ALONE = re.compile(r"9,?345,?67|9\.3[45]\d*e|187\.3|Nordhaven|Rose Field|2024-09
 BY_MONTH = {"across": "start:month", "up": "income"}
 BY_TWO = {"across": "arm", "up": "income", "colour": "dose"}
 HIGH = {**T, "value": "income", "how": "mean"}
+LEFT = {**T, "time": "weight", "event": "left", "happened": "yes"}
 ORDINARY = [
     ("profile_table", T),
     ("overview", {**T, "understand": "income"}),
@@ -928,6 +982,12 @@ ORDINARY = [
     ("compare_groups", {**T, "value": "income", "group": "arm"}),
     ("describe_groups", {**T, "columns": ["income", "weight"], "group": "city"}),
     ("relate_columns", {**T, "first": "arm", "second": "dose"}),
+    ("survival_curves", {**LEFT, "group": "arm"}),
+    ("survival_curves", LEFT),
+    ("survival_curves", {**LEFT, "group": "dose"}),
+    ("survival_curves", {**LEFT, "group": "arm", "groups": ["A", "B"]}),
+    ("survival_table", {**LEFT, "group": "dose", "adjust": ["age"]}),
+    ("time_from_dates", {**T, "start": "start", "end": "back", "until": "2025-06-01", "save": False}),
     ("add_to_dashboard", {**T, "name": "d", "settings": BY_MONTH}),
     ("add_to_dashboard", {**T, "name": "d", "settings": BY_TWO}),
     ("read_dashboard", {**P, "name": "d"}),
@@ -962,6 +1022,33 @@ async def test_a_person_who_is_alone_in_a_group_stays_unseen(tmp_path, use):
         assert not seen, (tool, asked, seen[:3])
     failed = [(t, x) for t, error, x in found if error]
     assert {t for t, _ in failed} <= {"compare_groups", "describe_groups"}, failed
+
+
+async def test_no_day_of_a_single_row_is_named(tmp_path):
+    """The latest date of a table is the day of one row, or of a few."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    alone().write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="survival")
+    p.add(tmp_path / "staff.csv", "staff")
+    far = {**LEFT, "at": 1e9}
+    [(_, error, text)] = await ask(server(tmp_path), [("survival_curves", far)])
+    assert error and "Choose a moment above 0." in text and "187" not in text
+    dates = {**T, "start": "start", "end": "back"}
+    left = {**T, "time": "days_watched", "event": "has_back"}
+    [(_, error, text)] = await ask(server(tmp_path), [("time_from_dates", dates)])
+    assert error and "Ask the user until when" in text
+    calls = [("time_from_dates", {**dates, "until": "2024-09-01"}), ("survival_curves", left)]
+    found = await ask(server(tmp_path), calls)
+    days = [f(alone()["back"]) + dt.timedelta(days=d) for f in (min, max) for d in (0, 1)]
+    more = alone().with_columns(pl.col("start", "back").dt.offset_by("1d"))
+    more.write_csv(tmp_path / "newer.csv")
+    p.add(tmp_path / "newer.csv", "staff")
+    found += await ask(server(tmp_path), [("survival_curves", left)])
+    assert [error for _, error, _ in found] == [False, False, True], [x[-600:] for *_, x in found]
+    assert "started before" in found[1][2] and "YYYY-MM-DD" in found[2][2]
+    for tool, _, text in found:
+        assert not any(str(d) in text for d in days), (tool, text)
 
 
 async def test_shops_are_no_people_once_somebody_says_so(tmp_path):
@@ -1031,6 +1118,15 @@ async def test_one_series_is_one_person(tmp_path):
     run = p.train("ridge")["id"]
     calls = [("forecast", {**P, "table": "dose", "run": run, **s}) for s in ({}, {"series": "w1"})]
     calls += [("backtest", {**P, "run": run, "series": "w1"})]
+    corrections.keep(p.store, "dose", run)
+    kept = {**P, "forecast": "0001"}
+    change = {"time": "2024-03-02", "series": "w1", "value": 1, "reason": "x"}
+    calls += [
+        ("keep_forecast", {**P, "table": "dose", "run": run}),
+        ("kept_forecasts", {**kept, "series": "w1"}),
+        ("correct_forecast", {**kept, "changes": [change], "by": "Ana"}),
+        ("compare_forecast", {**kept, "table": "dose"}),
+    ]
     for tool, error, text in await ask(server(tmp_path), calls):
         assert error and "may be one person" in text, (tool, text)
 

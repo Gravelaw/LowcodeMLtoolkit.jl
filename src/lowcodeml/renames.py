@@ -123,6 +123,8 @@ def follow(entry: dict, steps: list[dict], columns: list[str]) -> dict:
         }
     if entry.get("independent"):
         out["independent"] = [name(c) for c in entry["independent"]]
+    if kept := entry.get("endings"):
+        out["endings"] = kept | {"column": name(kept["column"])}
     if entry.get("codes"):
         out["codes"] = {name(c): e for c, e in entry["codes"].items()}
     if entry.get("measures"):

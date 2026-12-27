@@ -228,24 +228,25 @@ export const lines = (title, series, labels, at, { zero = false, half = false } 
 /**
  * Shares that fall in steps, such as the share of rows for which something has not happened yet. The vertical axis is
  * always 0 to 1. series: [{name, tone, points: [{x, y, low, high}], until, said: [{x, y}]}]: each point is a step,
- * `until` where the line ends, `smooth` for one that is only known at these places, `said` a dashed line of what was expected. `at` = {x, text} marks one place. With
- * `named`, the name stands at the end of each line, for more lines than there are colours.
+ * `until` where the line ends, `fitted` a smooth line [{x, y}] beside the steps, dashed after `until`, `smooth` for one that is only known at these places, `said` a dashed line of what was expected. `at` = {x, text} marks one place. With
+ * `named`, the name stands at the end of each line, as soon as there are two: colour alone does not tell them apart.
  */
 export const steps = (title, series, labels, { at, named = false } = {}) => plot("Curves over time", title, (view) => {
-  const shown = series.filter((one) => seen(view, one.tone)), end = Math.max(...series.map((one) => one.until));
+  const shown = series.filter((one) => seen(view, one.tone)), end = Math.max(...series.flatMap((one) => [one.until, one.fitted?.at(-1).x ?? 0]));
   const { x, y, box, height, parts, most, within, t } = frame(view, [0, end], [0, 1], 340, labels), size = view.size ?? 1, back = at && x(at.x) > (box[0] + box[2]) / 2;
   const stairs = (points, until, key) => points.map((p, i) => (i ? `H${x(p.x)}V${y(p[key])}` : `M${x(p.x)},${y(p[key])}`)).join("") + `H${x(until)}`;
   const straight = (points) => points.map((p, i) => `${i ? "L" : "M"}${x(p.x)},${y(p.y)}`).join("");
   // Every place where a line steps, or 60 of them. Each line has there the value of its last step, until it ends.
-  const all = [...new Set(shown.flatMap((one) => one.points.map((p) => p.x)))].filter((v) => v >= x.low && v <= x.high).sort((a, b) => a - b), every = Math.max(1, Math.ceil(all.length / 60));
+  const all = [...new Set(shown.flatMap((one) => [...one.points, ...(one.fitted ?? []).filter((p) => p.x > one.until)].map((p) => p.x)))].filter((v) => v >= x.low && v <= x.high).sort((a, b) => a - b), every = Math.max(1, Math.ceil(all.length / 60));
   const targets = all.filter((_, i) => i % every === 0 || i === all.length - 1).map((at, col) => ({ col, ...together(x(at), `${labels.x} ${num(at)}`, shown.map((one) => {
-    const p = at <= one.until ? one.points.findLast((v) => v.x <= at) : null;
+    const p = at <= one.until ? one.points.findLast((v) => v.x <= at) : null, guess = one.fitted?.find((v) => v.x >= at);
+    if (guess) return { one, y: y((p ?? guess).y), text: p ? `${pct(p.y)}, smooth ${pct(guess.y)}` : `${pct(guess.y)} by the smooth curve alone` };
     return { one, y: p && y(p.y), text: p && `${pct(p.y)}${p.low == null || p.x === 0 ? "" : ` (${pct(p.low, 0)} to ${pct(p.high, 0)})`}` };
   })) }));
   const lane = []; // names at the end of the lines, each at least one line below the one above
-  const ends = !named ? [] : shown.map((one) => ({ one, y: y(one.points.at(-1).y) })).sort((a, b) => a.y - b.y).map(({ one, y: wanted }) => {
+  const ends = !named ? [] : shown.map((one) => ({ one, to: one.fitted?.at(-1).x > one.until ? one.fitted.at(-1) : { x: one.until, y: one.points.at(-1).y } })).map((e) => ({ ...e, y: y(e.to.y) })).sort((a, b) => a.y - b.y).map(({ one, to, y: wanted }) => {
     lane.push(Math.max(wanted - 5, (lane.at(-1) ?? -Infinity) + 13 * t));
-    return s("text", { class: "value halo", x: Math.min(x(one.until), box[2]) - 2, y: lane.at(-1), "text-anchor": "end" }, clip(one.name, 24));
+    return s("text", { class: "value halo", x: Math.min(x(to.x), box[2]) - 2, y: lane.at(-1), "text-anchor": "end" }, clip(one.name, 24));
   });
   return {
     height, box, axes: { x, y }, pick: "x", targets, can: { size: true, tall: true },
@@ -253,6 +254,7 @@ export const steps = (title, series, labels, { at, named = false } = {}) => plot
       inside(box, shown.map((one) => one.points[1]?.low != null && s("path", { d: `${stairs(one.points, one.until, "high")}V${y(one.points.at(-1).low)}${one.points.toReversed().map((p, i, all) => (i ? `V${y(p.low)}H${x(p.x)}` : `H${x(p.x)}`)).join("")}z`, style: color(one.tone), "fill-opacity": 0.14 }))),
       inside([box[0], box[1] - 2, box[2], box[3] + 2], shown.map((one) => [
         s("path", { d: one.smooth ? straight(one.points) : stairs(one.points, one.until, "y"), fill: "none", style: { stroke: ink(one.tone) }, "stroke-width": 2 * size, "stroke-linejoin": "round" }),
+        one.fitted && [[one.fitted.filter((p) => p.x <= one.until), null], [one.fitted.filter((p) => p.x >= one.until), "5 4"]].map(([part, dash]) => part.length > 1 && s("path", { d: straight(part), fill: "none", style: { stroke: ink(one.tone) }, "stroke-width": 1.6 * size, "stroke-dasharray": dash })),
         one.said && s("path", { d: straight(one.said), fill: "none", style: { stroke: ink(one.tone) }, "stroke-width": 1.6 * size, "stroke-dasharray": "5 4" })])), ends, most],
   };
 });

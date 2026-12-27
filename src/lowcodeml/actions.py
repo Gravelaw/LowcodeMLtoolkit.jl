@@ -27,6 +27,7 @@ from . import (
     cluster,
     codes,
     combine,
+    corrections,
     dashboards,
     data,
     describe,
@@ -71,6 +72,7 @@ from . import (
     versus,
     visits,
     watch,
+    watched,
 )
 from . import rules as table_rules
 from .portable import PipelineError
@@ -169,14 +171,19 @@ def score(
     name: str = "predictions.csv",
     reasons: int = 0,
     live: bool = False,
+    plan: dict | None = None,
+    since: str | None = None,
+    ahead: float | None = None,
     skip_bad: bool = False,
     rename: dict[str, str] | None = None,
     original_tables: dict[str, str | None] | None = None,
 ) -> dict:
     """Score a table of the project into its exports folder. With `original_tables`, the rows come from the tables behind the
-    one that the model learned from: {name then: table with the new rows}. `live` counts its rows as use of the model.
-    With `skip_bad` rows with a value that does not fit go to a file beside it, instead of stopping the others. `rename`
-    says which columns the model knows under another name: {column of the table: input of the model}."""
+    one that the model learned from: {name then: table with the new rows}. `live` counts its rows as use of the model, and
+    `plan` gives columns that a forecast knows in advance another value. `since` and `ahead` are for rows already under
+    way, see `scoring.score_file`. With `skip_bad` rows with a value that does not fit go to a file beside it, instead of
+    stopping the others. `rename` says which columns the model knows under another name: {column of the table: input of
+    the model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -205,6 +212,8 @@ def score(
                 f"There is no table {', '.join(strange)}. Import the file first.", "not_found"
             )
         options = {"output": output, "contract": example, "reasons": reasons, "with_ids": True}
+        options |= {"plan": plan, "since": since, "ahead": ahead}
+        options["rejects"] = out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None
         with recorder or contextlib.nullcontext():
             result = export.score_originals(store, scorer, original_tables, out, recorder=recorder, **options)
         export.note_scoring(store, scorer, ", ".join(filter(None, original_tables.values())), result)
@@ -223,6 +232,9 @@ def score(
             reasons=reasons,
             recorder=recorder,
             with_ids=True,
+            plan=plan,
+            since=since,
+            ahead=ahead,
             rejects=out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None,
             rename=rename or (None if run else renames.remembered(store, renames.key_of(folder), columns)),
         )
@@ -368,6 +380,12 @@ def drift_check(
         return registry.drift(scorer, baseline, lf, **limits)
 
 
+def _a_table(store: Store, source: str) -> str:
+    """A page or an assistant can only name a table of the project. Files are for the command line and Python."""
+    store.table_entry(source)
+    return source
+
+
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
     "query": sql.query,
@@ -445,6 +463,8 @@ IMMEDIATE: dict[str, Callable] = {
     "event_values": lambda store, table, column: {
         "values": (values := data.event_choices(store, table, column)),
         "likely": data.likely_event(values),
+        "open": data.open_values(values),
+        "said": survival.meaning_of(store, table, column),
     },
     "queries": queries.queries,
     "keep_query": queries.keep_query,
@@ -492,8 +512,10 @@ IMMEDIATE: dict[str, Callable] = {
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
+    "watched": watched.watched,
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
+    "survival_table": survival.survival_table,
     "test_log": testlog.test_log,
     "test_questions": testlog.test_questions,
     "set_question": testlog.set_question,
@@ -547,6 +569,18 @@ IMMEDIATE: dict[str, Callable] = {
     "time_pattern": forecasting.time_pattern,
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,
+    "keep_forecast": lambda store, source, **more: corrections.keep(store, _a_table(store, source), **more),
+    "kept_forecasts": corrections.kept,
+    "kept_forecast": corrections.view,
+    "correct_forecast": corrections.correct,
+    "write_forecast": lambda store, forecast: corrections.write(store, forecast),
+    "read_corrections": lambda store, forecast, source, by, reason="": corrections.read(
+        store, forecast, _a_table(store, source), by, reason
+    ),
+    "compare_forecast": lambda store, forecast, source: corrections.compare(
+        store, forecast, _a_table(store, source)
+    ),
+    "delete_forecast": corrections.delete,
     "live_use": watch.live_use,
     "outcomes_arrive": watch.set_arrival,
     "describe_model": describe_model,
@@ -569,6 +603,7 @@ _STATISTICS = {
     "regression",
     "survival_curves",
     "survival_factors",
+    "survival_table",
     "test_again",
     "test_log",
     "time_pattern",
