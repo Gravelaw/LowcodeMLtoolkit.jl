@@ -88,6 +88,12 @@ def test_in_a_split_window_the_menu_is_at_the_side_and_opens_over_the_page(clini
     page.keyboard.press("Control+b")
     page.mouse.click(700, 700)
     expect(opener).to_be_visible()
+    # The keyboard goes past its end to the page: the menu makes room for what has the focus.
+    opener.click()
+    top.locator(".tail > :last-child").focus()
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.closest('#main') !== null")
+    expect(opener).to_be_visible()
     opener.click()
     top.get_by_role("link", name="Model").click()
     expect(page.get_by_role("heading", name="Model", level=1)).to_be_visible()
@@ -150,8 +156,6 @@ def test_nothing_filled_in_is_lost_while_the_window_changes(clinic, page):  # no
             resize(page, width, height)
 
     page.goto(f"{clinic}/data?view=sql")
-    # The first query is written by the page once it knows the words of SQL.
-    expect(page.get_by_role("region", name="Result of the query")).to_be_visible()
     query = page.locator("textarea").first
     query.fill("SELECT age FROM people WHERE age > 40")
     there_and_back()
@@ -175,3 +179,59 @@ def test_nothing_filled_in_is_lost_while_the_window_changes(clinic, page):  # no
         page.wait_for_function(
             "() => { const p = document.querySelector('#main svg.plot'); return Math.abs(p.viewBox.baseVal.width - p.clientWidth) < 17; }"
         )
+
+
+def test_the_drawing_of_a_network_keeps_its_room(clinic, page):  # noqa: F811
+    """Wide side panes, set on a large monitor, give way on a smaller one and are back on the large one."""
+    resize(page, 2560, 1300)
+    page.goto(f"{clinic}/model?view=network")
+    page.get_by_role("link", name="Simple", exact=True).click()
+    drawing, blocks = page.locator(".net-canvas"), page.locator(".net-list")
+    expect(page.locator(".net-state")).to_be_visible()
+    for name in ("Width of the blocks", "Width of the settings"):
+        page.get_by_role("separator", name=name).press("End")
+    wide = blocks.evaluate("(n) => n.offsetWidth")
+    assert wide == 400
+    for width in (1920, 1366, 1280, 1240, 1180, 1110, 1000, 990, 700):
+        resize(page, width)
+        assert drawing.evaluate("(n) => n.clientWidth") >= 340, width
+        fits = "document.scrollingElement.scrollWidth <= document.documentElement.clientWidth"
+        assert page.evaluate(fits), width
+    resize(page, 2560, 1300)
+    assert blocks.evaluate("(n) => n.offsetWidth") == wide
+
+
+def test_a_long_name_in_a_chart_title_breaks(page, workbench, tmp_path):  # noqa: F811
+    long = "concentration_of_the_first_marker_in_blood_after_two_hours"
+    p = lc.create(tmp_path / "projects" / "long", task="classification")
+    pl.DataFrame({long: [float(i % 7) for i in range(40)]}).write_csv(tmp_path / "long.csv")
+    p.add(tmp_path / "long.csv", name="blood")
+    p.save_dashboard("Ward", [p.chart("blood", long)])
+    page.goto(workbench)
+    home = workbench.split("#")[0] + "#/long"
+    for view in ("explore?view=dashboards", f"explore?q=chart&across={long}"):
+        resize(page, 1366)
+        page.goto(f"{home}/{view}")
+        if "dashboards" in view:
+            page.get_by_role("link", name="Ward").or_(
+                page.get_by_role("heading", name="Ward")
+            ).first.wait_for()
+        expect(page.locator("#main svg.plot").first).to_be_visible()
+        for width in (640, 480, 390):
+            resize(page, width)
+            fits = "document.scrollingElement.scrollWidth <= document.documentElement.clientWidth"
+            assert page.evaluate(fits), (view, width)
+
+
+def test_a_query_typed_before_the_page_is_ready_is_kept(clinic, page):  # noqa: F811
+    held = []
+    page.route("**/actions/query_words", held.append)
+    page.goto(f"{clinic}/data?view=sql")
+    query = page.get_by_label("Query", exact=True)
+    expect(query).to_have_value(re.compile("^SELECT"))
+    query.fill("SELECT age FROM people WHERE age > 40")
+    page.wait_for_timeout(100)
+    assert len(held) == 1
+    held[0].continue_()
+    expect(page.get_by_role("region", name="Result of the query")).to_be_visible()
+    expect(query).to_have_value("SELECT age FROM people WHERE age > 40")

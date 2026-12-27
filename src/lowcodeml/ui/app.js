@@ -359,6 +359,8 @@ tight.addEventListener("change", () => {
   tight.matches || localStorage.getItem("menu") === "folded" ? (document.documentElement.dataset.menu = "folded") : delete document.documentElement.dataset.menu;
   if (app.info) bar();
 });
+// The keyboard went on to the page: what has the focus must not lie behind the menu.
+addEventListener("focusin", (e) => lies() && !e.target.closest("#top, [popover], dialog") && foldMenu());
 addEventListener("pointerdown", (e) => lies() && !e.target.closest("#top, [popover], dialog") && foldMenu());
 addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || !lies() || document.querySelector("dialog[open], :popover-open:not(#lost)")) return;

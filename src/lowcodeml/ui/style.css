@@ -2071,6 +2071,11 @@ section > header {
   justify-content: space-between;
   align-items: center;
 }
+/* A long name of a column, without a space, breaks where the line ends. */
+section > header > h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 /* A part of a panel is not a panel of its own. */
 section section,
 dialog section,

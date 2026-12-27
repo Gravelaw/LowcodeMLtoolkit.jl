@@ -2,8 +2,11 @@
 .net-builder {
   --usual: max(440px, calc(100vh - 250px));
   position: relative;
+  /* Widths set on a larger screen give way here, so that at least 360px are left for the drawing. The same as in pages-network.js. */
+  --blocks: min(var(--blocks-width, 196px), 40% - 157px);
+  --block: min(var(--block-width, 286px), 60% - 236px);
   display: grid;
-  grid-template-columns: var(--blocks-width, 196px) minmax(0, 1fr) var(--block-width, 286px);
+  grid-template-columns: var(--blocks) minmax(0, 1fr) var(--block);
   gap: var(--space-16);
   align-items: start;
 }
@@ -27,11 +30,11 @@
 .blocks-edge,
 .block-edge {
   position: absolute;
-  inset: 0 auto 0 var(--blocks-width, 196px);
+  inset: 0 auto 0 var(--blocks);
   width: 16px;
 }
 .block-edge {
-  inset: 0 var(--block-width, 286px) 0 auto;
+  inset: 0 var(--block) 0 auto;
 }
 .net-builder:fullscreen {
   --tall: calc(100vh - 150px);
@@ -414,10 +417,8 @@
 }
 @container page (width < 930px) {
   .net-builder {
-    grid-template-columns: min(var(--blocks-width, 180px), 40%) minmax(0, 1fr);
-  }
-  .blocks-edge {
-    left: min(var(--blocks-width, 180px), 40%);
+    --blocks: min(var(--blocks-width, 180px), 40%);
+    grid-template-columns: var(--blocks) minmax(0, 1fr);
   }
   .block-edge {
     display: none;
