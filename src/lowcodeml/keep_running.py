@@ -5,10 +5,13 @@ The app only writes the text. To install it needs the rights of an administrator
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import os
+import stat
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -64,7 +67,9 @@ def text_for(
     if any(not c.isprintable() for part in (user, *order) for c in part):
         raise PipelineError("A name or path has characters that cannot stand in such a file.", "usage")
     name = f"ithax-ml-{folder.parent.name}{'-stream' if job == 'stream' else ''}".replace(" ", "-")
-    write = {"systemd": _systemd, "task": _task, "winsw": _winsw}[system]
+    files = [order[order.index(word) + 1] for word in ("--in", "--out") if word in order]
+    why = _why_password(user, [order[0], str(store.path), *(str(Path(f).parent) for f in files)])
+    write = {"systemd": _systemd, "task": partial(_task, why=why), "winsw": _winsw}[system]
     about = f"Ithax-ML {'scores a stream' if job == 'stream' else 'answers over HTTP'} with {model}"
     found = write(name, about, order, user, store.path, with_computer)
     here, there = ("Windows", "Linux") if ON_WINDOWS else ("Linux", "Windows")
@@ -82,6 +87,30 @@ def program() -> list[str]:
     here = Path(sys.executable).parent
     found = next((p for n in ("ithax-ml", "ithax-ml.exe") if (p := here / n).is_file()), None)
     return [str(found)] if found else [sys.executable, "-m", "lowcodeml.cli"]
+
+
+def _why_password(user: str, paths: list[str]) -> str:
+    """Why a Windows task needs the password of the user, or "". Without one it also runs when nobody is signed in,
+    but Windows then keeps it from other computers and from files that the user encrypted."""
+    if user.rpartition("\\")[2].casefold() != getpass.getuser().casefold():
+        return "the task runs as another user"
+    for path in paths:
+        if path.startswith(("\\\\", "//")) or _on_network(path):
+            return f"{path} is on another computer"
+        with contextlib.suppress(OSError):
+            if getattr(os.stat(path), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_ENCRYPTED:
+                return f"{path} is encrypted by Windows"
+    return ""
+
+
+def _on_network(path: str) -> bool:
+    """Whether a drive letter stands for a folder on another computer."""
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    return ctypes.windll.kernel32.GetDriveTypeW(f"{drive}\\") == 4  # DRIVE_REMOTE
 
 
 def _systemd(name: str, about: str, order: list[str], user: str, folder: Path, with_computer: bool) -> dict:
@@ -118,7 +147,9 @@ WantedBy=multi-user.target
     }
 
 
-def _task(name: str, about: str, order: list[str], user: str, folder: Path, with_computer: bool) -> dict:
+def _task(
+    name: str, about: str, order: list[str], user: str, folder: Path, with_computer: bool, why: str = ""
+) -> dict:
     # Without these settings, Windows ends a task after three days, and does not start it on battery power. It gives up
     # after 255 faults, so the trigger looks every five minutes as well. A task that runs is not started twice.
     again = "<Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>"
@@ -131,7 +162,7 @@ def _task(name: str, about: str, order: list[str], user: str, folder: Path, with
   <Principals>
     <Principal id="Author">
       <UserId>{escape(user)}</UserId>
-      <LogonType>Password</LogonType>
+      <LogonType>{"Password" if why else "S4U"}</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
@@ -151,14 +182,28 @@ def _task(name: str, about: str, order: list[str], user: str, folder: Path, with
   </Actions>
 </Task>
 """
+    if why:
+        ask = f' /RU "{user}" /RP *'
+        more = (
+            f"Windows asks for the password of {user}, because {why}. A PIN is not that password. A computer where you "
+            "only sign in with a PIN, your face or a fingerprint may refuse even the right one. Then sign in to Windows "
+            "with the password once and try again, or run the task as yourself with everything in a normal folder of "
+            "this computer: that needs no password."
+        )
+    else:
+        ask = ""
+        more = (
+            "It needs no password and also runs when nobody is signed in. Without a password it cannot reach folders on "
+            "other computers."
+        )
     return {
         "file": f"{name}.xml",
         "text": text,
-        "commands": f'schtasks /Create /TN "{name}" /XML "{name}.xml" /RU "{user}" /RP *\nschtasks /Run /TN "{name}"',
+        "commands": f'schtasks /Create /TN "{name}" /XML "{name}.xml"{ask}\nschtasks /Run /TN "{name}"',
         "look": f'schtasks /Query /TN "{name}" /V /FO LIST',
         "remove": f'schtasks /End /TN "{name}"\nschtasks /Delete /TN "{name}"',
-        "note": "Use a terminal that was opened as administrator. Windows asks for the password of the user, so that it "
-        "also runs when nobody is signed in.",
+        "note": f"Use a terminal that was opened as administrator. {more} While the model runs, the last result can be "
+        "2147946720 (0x800710E0). That is no fault: Windows looks every five minutes and leaves a running model alone.",
     }
 
 
@@ -184,5 +229,6 @@ def _winsw(name: str, about: str, order: list[str], user: str, folder: Path, wit
         "remove": f"{name}.exe stop\n{name}.exe uninstall",
         "note": f"Download WinSW (free, MIT licence) from https://github.com/winsw/winsw/releases, put it beside this file "
         f"and name it {name}.exe. Use a terminal that was opened as administrator. After install, open "
-        f'services.msc, choose {name}, and enter the user {user} under "Log On". So no password stands in a file.',
+        f'services.msc, choose {name}, and enter the user {user} under "Log On". So no password stands in a file. '
+        "If Windows refuses the password, for example because you only sign in with a PIN, use the scheduled task.",
     }

@@ -1,5 +1,6 @@
 """The text that keeps a model running on a computer. Whether it survives a restart is tried on real machines."""
 
+import getpass
 import shutil
 import subprocess
 import xml.etree.ElementTree as xml
@@ -66,6 +67,7 @@ def test_the_files_for_windows_hold_the_whole_command(store, system):
             root.find(f".//{SPACE}ExecutionTimeLimit").text == "PT0S"
         )  # otherwise Windows ends it after three days
         assert root.find(f".//{SPACE}BootTrigger") is not None
+        assert "/RP *" in made["commands"] and "runs as another user" in made["note"]
         by_hand = keep_running.text_for(store, "churn", system="task", with_computer=False)["text"]
         assert "BootTrigger" not in by_hand
 
@@ -94,3 +96,18 @@ def test_a_text_for_another_system_says_that_it_has_the_wrong_paths(store, monke
     wrong = {s for s, note in notes.items() if "does not work on" in note}
     assert wrong == ({"systemd"} if on_windows else {"task", "winsw"})
     assert "inside WSL" in notes["systemd"] if on_windows else "administrator" in notes["task"]
+
+
+def test_the_windows_task_asks_for_a_password_only_where_it_must(store, monkeypatch):
+    def task(**more):
+        made = keep_running.text_for(store, "churn", system="task", **more)
+        kind = xml.fromstring(made["text"]).find(f".//{SPACE}LogonType").text
+        assert (kind == "Password") == ("/RP *" in made["commands"]) == ("A PIN is not" in made["note"])
+        return kind
+
+    me = getpass.getuser()
+    assert {task(), task(user=f"HOME\\{me.upper()}"), task(job="stream")} == {"S4U"}
+    assert task(user="somebody else") == "Password"
+    assert task(job="stream", source="//server/share/events-*.jsonl") == "Password"
+    monkeypatch.setattr(keep_running, "_on_network", lambda path: path == str(store.path))
+    assert task() == "Password"
