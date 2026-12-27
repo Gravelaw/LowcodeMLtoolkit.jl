@@ -422,20 +422,22 @@ def make_split(
     ):  # somebody has answered a question since, or the app has learned to ask it
         write_json(kept_as, {**old, "warnings": warnings})
 
-    held = locked.for_others(store, table, split_id)
+    held, ends = locked.for_others(store, table, split_id)
 
     def lock(manifest: dict) -> None:
-        for name, found in held.items():
-            if name in manifest["tables"]:
-                manifest["tables"][name].pop("locked", None)
-                if found:
-                    manifest["tables"][name]["locked"] = found
+        locked.lock(manifest, held)
+        manifest["tables"][table].pop("changed_prepared", None)
         manifest["locks"] = {**tables.locks(manifest), table: split_id}  # other tables keep theirs
         manifest["active_split"] = {"id": split_id, "table": table}
 
     store.update(lock)
     store.audit(
-        "split created", split=split_id, table=table, checksum=checksum, test_rows=record["rows"]["test"]
+        "split created",
+        split=split_id,
+        table=table,
+        checksum=checksum,
+        test_rows=record["rows"]["test"],
+        ends=ends,
     )
     return get_split(store, split_id)
 
@@ -698,6 +700,7 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
         and _code_sha(store, split["steps"]) == split["code_sha256"]
         and tables.file_types(store, split["table"]) == split["types"]
     )
+    split["open"] = locked.why_open(store, split) if split["evaluations"] else None
     return split
 
 
@@ -3991,8 +3994,9 @@ def short_number(value: float) -> str:
 
 
 def environment() -> dict:
+    from . import __version__
+
     names = [
-        "lowcodeml",
         "polars",
         "numpy",
         "scikit-learn",
@@ -4003,7 +4007,7 @@ def environment() -> dict:
         "scipy",
         "threadpoolctl",
     ]
-    versions = {}
+    versions = {"lowcodeml": __version__}  # the name that older runs have
     for name in names:
         try:
             versions[name] = metadata.version(name)

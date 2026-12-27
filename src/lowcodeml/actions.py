@@ -136,9 +136,9 @@ def look_at_file(
         before = lambda found: data.types_like(store, entry, found)  # noqa: E731
     say = progress or training.silent
     seen = look.look(path, folder=store.path / ".tmp", before=before, progress=say, **options)
-    was = data.table_meta(store, like) if like else {"source": {}}
-    if "prepared" in was["source"] and not locked.known_file(store, sha256_file(path)):
-        seen["warnings"] = [data.not_known_again(was, "would not be")]
+    of = data.prepared_of(store, like) if like else None
+    if of and not locked.known_file(store, sha256_file(path)):
+        seen["warnings"] = [data.not_known_again(of, "would not be")]
     return seen
 
 
@@ -189,7 +189,7 @@ def set_task(store: Store, task: str) -> dict:
     if task not in TASKS:
         raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
 
-    before, locked = store.manifest()["task"], data.locks(store.manifest())
+    before, open_now = store.manifest()["task"], locked.holds(store) if task == "analysis" else []
 
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
@@ -199,10 +199,8 @@ def set_task(store: Store, task: str) -> dict:
             active = manifest.pop("active_split", None)
             if active:  # another question, but the rows stay locked
                 manifest.setdefault("locks", {})[active["table"]] = active["id"]
-            if task == "analysis" and (
-                locked := data.locks(manifest)
-            ):  # it needs every row; this is remembered
-                released = {*manifest.get("released", []), *locked.values()}
+            if open_now:  # it needs every row; this is remembered
+                released = {*manifest.get("released", []), *open_now}
                 manifest["released"] = sorted(released)
                 manifest.pop("locks", None)
             if task == "analysis":
@@ -212,8 +210,8 @@ def set_task(store: Store, task: str) -> dict:
     store.update(change)
     if before != task:
         store.audit("purpose changed", before=before, after=task)
-        if locked and task == "analysis":
-            store.audit("test rows released", splits=sorted(locked.values()))
+        if open_now:
+            store.audit("test rows released", splits=sorted(open_now))
     return {"task": task}
 
 
@@ -243,10 +241,12 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision: int | 
 def remove_table(store: Store, table: str) -> dict:
     """Take a table out of the project. Its files stay until `space.free_space`, because runs may need them."""
     store.table_entry(table)
+    held = locked.without(store, table)
 
     def change(manifest: dict) -> None:
         del manifest["tables"][table]
         data.unlock(manifest, table)
+        locked.lock(manifest, held)
         matches.forget(manifest, table)
 
     store.update(change)

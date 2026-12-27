@@ -9,7 +9,7 @@ from lowcodeml import data, space, store_files
 from lowcodeml.clean import blank_map, count_blanks, fill_effect
 from lowcodeml.forecasting import history_plan
 from lowcodeml.portable import ROW, PipelineError, formula_columns
-from lowcodeml.training import get_run
+from lowcodeml.training import get_run, get_split
 
 
 @pytest.fixture
@@ -343,7 +343,7 @@ def test_a_cleaned_table_shows_its_fixes_after_a_split_too(messy):
     assert imported["total"] == len(imported["rows"]) == 62 - len(test)
     assert "late" not in imported["columns"] and any(r["round"] is None for r in imported["rows"])
     # The copy without the test rows is in use, and an old one after the next change.
-    mine = data.learn_file(data.view_path(store, "t"), split["id"])
+    mine, _ = data.learn_file(store, "t", data.view_path(store, "t"), get_split(store, split["id"]))
     assert (mine := store_files.find(mine)) and mine not in space._old_copies(store, store.manifest())
     messy.steps("t", FIXES[:1])
     assert mine in space._old_copies(store, store.manifest())

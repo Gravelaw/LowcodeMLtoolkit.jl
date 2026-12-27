@@ -1004,8 +1004,9 @@ def _again(
                 draft.splits.add(data.locks(draft.now)[name])
 
         if file is not None:
-            _read(draft, table, file, options, fits, progress)
-            finish(table, _other_units(store, draft, table))
+            notes = _read(draft, table, file, options, fits, progress)["notes"]
+            hidden = [n for n in notes if n.startswith((data.CHANGED, data.locked.NOT_FOUND))]
+            finish(table, [*hidden, *_other_units(store, draft, table)])
         elif table in behind and table not in order:
             finish(table)
         # Which columns the person accepts was said for the file. A table made from it has names of its own.

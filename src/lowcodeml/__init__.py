@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
     from .writer import Report
 
-__version__ = version("lowcodeml")
+__version__ = version("ithax-ml")
 __all__ = ["PipelineError", "Project", "create", "open", "practice"]
 
 
