@@ -347,11 +347,27 @@ const menu = (id, label, name, kind, ...body) => [
 function foldMenu() {
   const { dataset } = document.documentElement, shut = dataset.menu !== "folded";
   shut ? (dataset.menu = "folded") : delete dataset.menu;
-  localStorage.setItem("menu", shut ? "folded" : "open");
+  if (!tight.matches) localStorage.setItem("menu", shut ? "folded" : "open");
   const held = document.activeElement?.id === "fold-menu";
   bar();
   if (held) document.getElementById("fold-menu").focus();
 }
+/** Between a phone and a wide window the opened menu lies over the page, until something else is wanted. */
+const tight = matchMedia("(width < 1100px)"); // the same as in theme.js and style.css
+const lies = () => tight.matches && innerWidth >= 640 && document.documentElement.dataset.menu !== "folded";
+tight.addEventListener("change", () => {
+  tight.matches || localStorage.getItem("menu") === "folded" ? (document.documentElement.dataset.menu = "folded") : delete document.documentElement.dataset.menu;
+  if (app.info) bar();
+});
+// The keyboard went on to the page: what has the focus must not lie behind the menu.
+addEventListener("focusin", (e) => lies() && !e.target.closest("#top, [popover], dialog") && foldMenu());
+addEventListener("pointerdown", (e) => lies() && !e.target.closest("#top, [popover], dialog") && foldMenu());
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !lies() || document.querySelector("dialog[open], :popover-open:not(#lost)")) return;
+  const inside = document.activeElement?.closest("#top");
+  foldMenu();
+  if (inside) document.getElementById("fold-menu").focus();
+});
 document.getElementById("top").after(edge("Width of the menu", "menu", { pane: () => document.getElementById("top"), least: 200, usual: 240, most: () => Math.min(480, Math.round(innerWidth * 0.4)),
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 function bar() {
@@ -372,7 +388,7 @@ function bar() {
       link("#/", "All projects"), others.map((p) => link(`#/${url(p.id)}/data`, p.id)))),
     h("nav", { "aria-label": "Pages" }, id ? Object.entries(PAGES).map(([key, [text]]) => link(key === "deploy" && app.alerts.length ? app.place(key, { tab: "watch" }) : app.place(key), [icon(key, 19), h("span", null, key === "report" && view.findings ? `${text} (${view.findings})` : text, key === "deploy" && app.alertCount()), key === "data" && waits && h("span", { class: "waits", title: "Changes are not saved yet" }, h("span", { class: "unseen" }, ", not saved"))], key === app.page, "side", side(text)))
       : link("#/", [icon("folder", 19), h("span", null, "Projects")], true, "side", side("Projects"))),
-    id && shut && h("div", { class: "rail" }, menu("tables", icon("table", 19), "Tables", "side", h("b", null, "Tables"),
+    id && shut && h("div", { class: "rail" }, menu("tables", [icon("table", 19), h("span", null, "Tables")], "Tables", "side", h("b", null, "Tables"),
       tableLinks(app), button([icon("plus", 16), "Add data…"], () => addData(app), "text"))),
     id && h("nav", { class: "tables", "aria-label": "Tables" }, h("h2", null, "Tables"),
       tableList(app, (name) => removeTable(app, name)),
@@ -577,6 +593,7 @@ addEventListener("hashchange", () => {
     return history.go(here.at - (history.state?.at ?? here.at + 1));
   }
   leaving = true;
+  if (lies()) foldMenu();
   for (const box of open) box.close(); // it belongs to the page that is left
   show();
 });
@@ -589,7 +606,7 @@ addEventListener("keydown", (event) => {
     event.preventDefault();
     jump();
   }
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b" && matchMedia("(width >= 1000px)").matches && !document.querySelector("dialog[open]")) {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b" && innerWidth >= 640 && !document.querySelector("dialog[open]")) {
     event.preventDefault();
     foldMenu();
   }

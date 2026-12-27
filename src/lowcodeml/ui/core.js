@@ -415,7 +415,7 @@ function openAnswers() {
 const STEPS = new Set();
 /** A part of the page: heading, tools on the right, content. */
 export const section = (title, tools, ...body) =>
-  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools), fullScreen(), typeof title === "string" && folder(title)), body);
+  h("section", null, h("header", null, h("h2", null, title), h("div", { class: "tools" }, tools, fullScreen()), typeof title === "string" && folder(title)), body);
 /** Something is wrong or needs care. There is no "good" notice: success is the result itself. */
 export const notice = (kind, text, ...more) => h("div", { class: `notice ${kind}` }, h("p", null, text), more);
 /** The items by what `key` says of them, as a Map. */
@@ -541,10 +541,32 @@ export function split(left, right) {
 }
 /** For a link that fills in the panel: it must not lead to a folded one. */
 export const openPanel = () => setFolded(PANEL, false);
-const beside = matchMedia("(width >= 1000px) and (height >= 480px)"); // the same as in style.css
+/**
+ * Whether the page has room for two parts beside each other, `wide` pixels of it: the same as `@container page` in style.css.
+ * The menu takes room, too, so the width of the window does not tell. `changed` is called when the answer changes, as long
+ * as `node` is on the page.
+ */
+export function room(wide = 700, node, changed) {
+  const main = document.getElementById("main"), look = () => {
+    const { paddingLeft, paddingRight } = getComputedStyle(main);
+    return main.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) >= wide;
+  };
+  let now = look();
+  if (changed) {
+    let seen = false;
+    const watch = new ResizeObserver(() => {
+      seen ||= node.isConnected;
+      if (seen && !node.isConnected) return watch.disconnect();
+      if (now !== (now = look())) changed(now);
+    });
+    watch.observe(main);
+  }
+  return { get matches() { return look(); } };
+}
 /** Tell the styles how much of the panel lies below the edge of the screen. */
 const reach = () => {
-  for (const panel of document.querySelectorAll(".split > .panel")) panel.style.setProperty("--below", `${beside.matches ? Math.max(0, Math.round(panel.getBoundingClientRect().bottom - innerHeight)) : 0}px`);
+  const beside = innerHeight >= 480 && room().matches;
+  for (const panel of document.querySelectorAll(".split > .panel")) panel.style.setProperty("--below", `${beside ? Math.max(0, Math.round(panel.getBoundingClientRect().bottom - innerHeight)) : 0}px`);
 };
 const heights = new ResizeObserver(reach);
 addEventListener("scroll", reach, { passive: true });
@@ -703,7 +725,7 @@ export function progress() {
     finishing.hidden = !enough;
     node.hidden = !text;
     cancelling.hidden = !cancel;
-    if (words.textContent !== text) words.textContent = text;
+    if (words.textContent !== text) words.textContent = words.title = text; // the title for where the line is cut
     part.textContent = share == null ? "" : pct(share, 0);
     share == null ? bar.removeAttribute("value") : (bar.value = share);
   };
