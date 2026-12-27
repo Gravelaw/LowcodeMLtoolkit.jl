@@ -108,12 +108,15 @@ def import_table(
         "short_lines": short_lines,
         "long_lines": long_lines,
     }
+    from . import types_file
+
     return add_table(
         store,
         name,
         lambda work: _copy_in(path, work, {**options, "ask_header": ask_header}, progress),
         like=like,
         options=options,
+        said=types_file.read(path),
         accept_blanks=accept_blanks,
         own_types=own_types,
         progress=progress,
@@ -138,13 +141,14 @@ def add_table(
     own_types: bool | list[str] = False,
     progress: Progress = silent,
     ask: bool = False,
+    said: dict | None = None,
 ) -> dict:
     """Store what `fetch` writes into a work folder as an unchangeable snapshot, and name it in the project.
 
     `defaults` are types and roles to start with when the name is new and `like` is not used. With `ask`, names that
-    look like the first row of data are a question.
+    look like the first row of data are a question. `said` is what stands in the file with the types beside it.
     """
-    from . import counted
+    from . import counted, types_file
 
     name = check_name(name, "table name")
     if like:
@@ -205,6 +209,9 @@ def add_table(
                 meta["compared"] = known.compare(lf, view, fits, meta, own, accept_blanks) | missing
                 meta["compared"]["says"] = _says(meta["compared"])
                 view_types = known.view_types
+            elif said:
+                defaults, about = types_file.fits(said, lf, meta["types"])
+                notes += about
             if view.exists():  # keep it under the name that a table with these types looks for
                 kept = work / _view_name(view_types, [], "")
                 with contextlib.suppress(OSError):
@@ -2736,6 +2743,7 @@ def _about_table(store: Store, table: str, rows: int) -> list[tuple[str, Any]]:
 
     entry, source = store.table_entry(table), table_meta(store, table)["source"]
     steps = [(f"Fix {n}", step_said(s)) for n, s in enumerate(entry["steps"], 1)]
+    kinds = {c: k for c, k in table_types(store, table).items() if k in core.LENGTHS or core.zone_of(k)}
     return [
         ("Table", table),
         ("Project", store.path.name),
@@ -2743,6 +2751,7 @@ def _about_table(store: Store, table: str, rows: int) -> list[tuple[str, Any]]:
         ("Made from", source["name"]),
         ("Written", now()),
         *(steps or [("Fixes", "none, as imported")]),
+        *((f"Column {c}", f"{core.TYPES[k][0].upper()}{core.TYPES[k][1:]}") for c, k in kinds.items()),
         ("Written by", "Ithax-ML"),
     ]
 
@@ -2808,9 +2817,12 @@ def no_zone_yet(store: Store, table: str) -> list[str]:
 
 def write_file(store: Store, table: str, out: Path, progress: Progress = silent) -> tuple[int, list[str]]:
     """Write every row of a table as it is now to a .csv, .xlsx, .parquet or .duckdb file. Returns how many there are,
-    and notes about columns that had to become text."""
+    and notes about columns that had to become text. A CSV file holds only text, so its types go into a small file
+    beside it, see types_file.py."""
+    from . import types_file
+
     lf = store_files.scan(view_path(store, table), exact=True).drop(ROW)
-    lf = core.in_size(lf, table_types(store, table))
+    lf = core.in_size(lf, table_types(store, table), lengths=out.suffix in (".parquet", ".duckdb"))
     for folder in (out.parent, store.path / ".tmp"):
         folder.mkdir(exist_ok=True)
     temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{out.suffix}"
@@ -2821,6 +2833,8 @@ def write_file(store: Store, table: str, out: Path, progress: Progress = silent)
             notes = write_excel(lf, temporary, _about_table(store, table, rows), table)
         else:
             store_files.save_as(lf, temporary)
+        if out.suffix == ".csv":
+            types_file.write(store, table, out)
         replace(temporary, out)
     finally:
         temporary.unlink(missing_ok=True)

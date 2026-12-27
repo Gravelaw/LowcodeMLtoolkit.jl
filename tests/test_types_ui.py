@@ -3,6 +3,7 @@
 import re
 
 import pytest
+from conftest import people, until
 
 import lowcodeml as lc
 
@@ -95,4 +96,52 @@ def test_a_file_with_offsets_asks_for_its_zone_on_the_page(page, workbench, tmp_
     page.get_by_role("link", name="Rows", exact=True).click()
     page.wait_for_timeout(800)
     page.screenshot(path=tmp_path / "rows.png")
+    assert not problems
+
+
+def test_a_file_is_added_with_its_types(page, workbench, tmp_path):  # noqa: F811
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "shops.csv").write_text("zip,start\n01234,8:00\n00001,9:30\n")
+    (tmp_path / "shops.csv.types.json").write_text('{"format": 1, "types": {"zip": "text", "start": "time"}}')
+    p = lc.create(tmp_path / "projects" / "demo", task="analysis")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("button", name=re.compile("^Add data")).first.click()
+    files = page.get_by_label("Choose files", exact=True)
+    files.set_input_files(tmp_path / "shops.csv.types.json")
+    expect(page.get_by_text("Choose shops.csv too.")).to_be_visible()
+    files.set_input_files([tmp_path / "shops.csv", tmp_path / "shops.csv.types.json"])
+    expect(page.get_by_text("with its types")).to_be_visible()
+    expect(page.get_by_text("Choose shops.csv too.")).to_have_count(0)
+    page.get_by_role("button", name="Import", exact=True).click()
+    until(
+        lambda: p.store.manifest()["tables"].get("shops", {}).get("types") == {"zip": "text", "start": "time"}
+    )
+    assert not problems
+
+
+def test_refusing_new_labels_is_chosen_on_the_model_page(page, workbench, tmp_path):  # noqa: F811
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    people(120).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "projects" / "demo", task="classification")
+    p.add(tmp_path / "t.csv", "t")
+    p.roles("t", left="target", id="id")
+    p.split("t", test_size=0)
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("link", name="Model", exact=True).first.click()
+    page.get_by_text("Preparation", exact=True).first.click()
+    choice = page.get_by_label("A label that training never had", exact=True).first
+    expect(choice).to_have_value("average")
+    choice.select_option("refuse")
+    choice.scroll_into_view_if_needed()
+    page.get_by_role("button", name=re.compile("^Train")).first.click()
+    runs = p.store.path / "runs"
+    until(lambda: [*runs.glob("*/run.json")])
+    [run] = p.runs() if isinstance(p.runs(), list) else p.runs().to_dicts()
+    assert "refuse" in (runs / str(run["id"]).zfill(4) / "run.json").read_text()
     assert not problems

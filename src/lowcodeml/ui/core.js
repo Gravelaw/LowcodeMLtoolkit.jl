@@ -1054,12 +1054,13 @@ export async function follow(project, job, title, say = () => {}) {
   }
   throw new ApiError({ title: [state.error?.message ?? "The job stopped before it was done.", state.kept?.said].filter(Boolean).join(" "), code: state.error?.code, details: state.error?.details });
 }
-/** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. */
-export async function upload(project, file, say) {
+/** Copy a file into the project and show how far it is. Resolves with undefined when it was cancelled. `beside`: the
+ * upload whose types this file holds. */
+export async function upload(project, file, say, beside = null) {
   const id = crypto.randomUUID(), entry = { title: `Upload ${file.name}`, stage: "", share: 0, project };
   jobs.going.set(id, entry); // the top bar shows it too, for when the dialog is closed
   try {
-    return await sendFile(`projects/${url(project)}/uploads?name=${url(file.name)}`, file, (share, cancel) => {
+    return await sendFile(`projects/${url(project)}/uploads?name=${url(file.name)}${beside ? `&beside=${url(beside)}` : ""}`, file, (share, cancel) => {
       // Everything has left, but the app is still writing it down.
       const stage = share < 1 ? `Uploading ${file.name} (${size(file.size)})` : `Saving ${file.name}`;
       Object.assign(entry, { stage: size(file.size), share, cancel });

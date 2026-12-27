@@ -496,16 +496,19 @@ def widened(lf: Any, clocks: bool = True) -> Any:
     return lf.with_columns(change) if change else lf
 
 
-def in_size(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
+def in_size(lf: pl.LazyFrame, types: dict[str, str], lengths: bool = True) -> pl.LazyFrame:
     """Rows on their way into a file, with whole and decimal numbers in the size that was chosen for them. A step may
-    have made a value that is too large: then the column keeps the usual size."""
+    have made a value that is too large: then the column keeps the usual size. Without `lengths`, how long something
+    took stays a number, for files that know no lengths of time."""
     schema = lf.collect_schema()
     small = {
         c: REGISTER[t].polars
         for c, t in types.items()
         if t in SIZES and c in schema and schema[c].is_numeric()
     }
-    long = [c for c, t in types.items() if t in LENGTHS and c in schema and schema[c].is_numeric()]
+    long = [
+        c for c, t in types.items() if lengths and t in LENGTHS and c in schema and schema[c].is_numeric()
+    ]
     whole = {c: to for c, to in small.items() if to.is_integer()}
     if whole:
         fits = lf.select((pl.col(c).cast(to, strict=False) == pl.col(c)).all() for c, to in whole.items())

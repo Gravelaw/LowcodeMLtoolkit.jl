@@ -4,7 +4,8 @@ import { icon } from "./icons.js";
 import { againDialog } from "./pages-again.js";
 
 export const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
-export const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
+const TYPES = ".types.json"; // customers.csv.types.json holds the types of customers.csv
+export const usable = (label) => !label.endsWith(TYPES) && KINDS.some((kind) => label.toLowerCase().endsWith(kind));
 const ICONS = { xlsx: "table", xls: "table", xlsm: "table", xlsb: "table", ods: "table", parquet: "stack", sqlite: "data", sqlite3: "data", db: "data", duckdb: "data", ddb: "data" };
 const iconOf = (kind) => ICONS[kind] ?? "sheet";
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
@@ -15,6 +16,7 @@ export function addData(app) {
   const like = select([["", "Work it out from the file"], ...names.map((n) => [n, `Same as "${n}"`])], "", () => files.forEach(again));
   const sheet = input(""), header = input("", { type: "number", min: 0, placeholder: "1" }), sql = h("textarea", { rows: 2, class: "mono" });
   let files = [], running = false, leaving = false;
+  const beside = new Map(); // files with types, by the name of the file that they belong to
 
   // ---- choosing
 
@@ -37,10 +39,12 @@ export function addData(app) {
   }
   function addFiles(chosen) {
     if (running) return;
-    const wrong = [...chosen].filter((f) => !usable(f.name)).map((f) => f.name);
+    for (const f of chosen) if (f.name.endsWith(TYPES)) beside.set(f.name.slice(0, -TYPES.length), f);
+    const wrong = [...chosen].filter((f) => !usable(f.name) && !f.name.endsWith(TYPES)).map((f) => f.name);
     for (const f of chosen) if (usable(f.name)) add(`${f.name}/${f.size}/${f.lastModified}`, { upload: f }, f.name, f.size);
-    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB files. For a folder, open it and choose the files in it.`)] : []));
-    if (!wrong.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
+    note.replaceChildren(...(wrong.length ? [notice("warn", `Left out: ${joined(wrong)}. Use CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB files. For a folder, open it and choose the files in it.`)] : []),
+      ...[...beside.keys()].filter((name) => !files.some((f) => f.label === name)).map((name) => notice("warn", `${name}${TYPES} holds the types of ${name}. Choose ${name} too.`)));
+    if (!wrong.length && files.length) tell(`${plural(files.length, "file")} chosen: ${joined(files.map((f) => f.label))}.`);
     draw();
   }
   /** Another table to compare with: what was asked about the old one no longer counts. */
@@ -77,7 +81,7 @@ export function addData(app) {
     rows.hidden = !files.length;
     rows.replaceChildren(h("li", { "aria-hidden": "true" }, h("small", null, "File"), h("small", null, "Table name")), ...files.map((f) => {
       hint(f);
-      return h("li", null, h("span", { class: "file" }, icon(iconOf(f.label.split(".").at(-1).toLowerCase()), 20), h("span", null, f.label), h("small", null, f.done ? (f.old != null ? `Replaced, ${plural(f.done.rows, "row")} instead of ${num(f.old)}` : `Added, ${plural(f.done.rows, "row")}`) : size(f.bytes))),
+      return h("li", null, h("span", { class: "file" }, icon(iconOf(f.label.split(".").at(-1).toLowerCase()), 20), h("span", null, f.label), h("small", null, f.done ? (f.old != null ? `Replaced, ${plural(f.done.rows, "row")} instead of ${num(f.old)}` : `Added, ${plural(f.done.rows, "row")}`) : size(f.bytes) + (beside.has(f.label) ? ", with its types" : ""))),
         f.done ? h("span", null, f.done.table) : h("div", null, f.name, f.hint), !f.done && button("Remove", () => remove(f), "text", { "aria-label": `Remove ${f.label}` }), f.said);
     }));
     label();
@@ -108,6 +112,7 @@ export function addData(app) {
     if (file.source.upload instanceof Blob) {
       const sent = await upload(project, file.source.upload, (text, ...more) => say(place ? `${place}: ${text}` : text, ...more));
       if (!sent) return undefined;
+      if (beside.has(file.label) && !(await upload(project, beside.get(file.label), say, sent.upload))) return undefined;
       file.source = { upload: sent.upload };
     }
     const told = { ...params, name: file.name.value, header_row: rowOf(file), short_lines: file.short?.value ?? null, long_lines: file.long?.value ?? null, ask_header: !file.header, ...file.fits?.read(), ...file.source };
