@@ -14,6 +14,7 @@ import pytest
 
 import lowcodeml as lc
 from lowcodeml import networks, one_row, originals
+from lowcodeml import portable_sources as ps
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.registry import lineage
@@ -316,6 +317,97 @@ def test_equal_moments_in_another_table_are_refused(tmp_path, query):
     p.add(files["visits"], "visits")
     p.save_query(query, "all")
     assert "cost changes with their order" in ready(p).train("logistic")["originals"]["why"]
+
+
+def tied(tmp_path, query, visits, needed=("kind",)):
+    """What changes when equal places are taken in both ways, for a query over these visits."""
+    files = {"patients": tmp_path / "p.parquet", "visits": tmp_path / "v.parquet"}
+    pl.DataFrame({"id": [1, 2], "day": [9, 9]}).write_parquet(files["patients"])
+    pl.DataFrame(visits, schema=["id", "day", "kind", "cost", "nr"], orient="row").write_parquet(
+        files["visits"]
+    )
+    recipe = {"query": query, "first": "patients", "columns": ["id", *needed], "read": [*needed]}
+    ties = originals._both_ways(recipe, files)
+    return ties, ps.equal_places({**recipe, "ties": ties}, files, tmp_path)
+
+
+CHOICES = {
+    "arg_max": "SELECT p.id, v.kind FROM patients p LEFT JOIN "
+    "(SELECT id, arg_max(kind, day) AS kind FROM visits GROUP BY id) v ON v.id = p.id",
+    "arg_min of a count": """WITH n AS (SELECT id, kind, count(*) AS n FROM visits GROUP BY ALL)
+    SELECT p.id, arg_min(n.kind, -n.n) AS kind FROM patients p LEFT JOIN n ON n.id = p.id GROUP BY p.id""",
+    "last": "SELECT p.id, last(v.kind ORDER BY v.day) AS kind FROM patients p LEFT JOIN visits v ON v.id = p.id "
+    "GROUP BY p.id",
+    "row_number": "SELECT p.id, v.kind FROM patients p LEFT JOIN visits v ON v.id = p.id "
+    "QUALIFY row_number() OVER (PARTITION BY p.id ORDER BY v.day DESC) = 1",
+    "row_number over all": """WITH l AS (SELECT * FROM visits QUALIFY row_number() OVER
+    (PARTITION BY id ORDER BY day DESC) = 1) SELECT p.id, l.kind FROM patients p LEFT JOIN l ON l.id = p.id""",
+    "limit": "SELECT p.id, (SELECT kind FROM visits v WHERE v.id = p.id ORDER BY day DESC LIMIT 1) AS kind FROM patients p",
+    "distinct on": """SELECT p.id, l.kind FROM patients p LEFT JOIN
+    (SELECT DISTINCT ON (id) * FROM visits ORDER BY id, day DESC) l ON l.id = p.id""",
+    "asof": "SELECT p.id, v.kind FROM patients p ASOF LEFT JOIN visits v ON v.id = p.id AND v.day <= p.day",
+    "asof using": "SELECT p.id, v.kind FROM patients p ASOF LEFT JOIN visits v USING (id, day)",
+    "first_value": """SELECT p.id, v.kind FROM patients p LEFT JOIN (SELECT DISTINCT id, first_value(kind) OVER
+    (PARTITION BY id ORDER BY day DESC) AS kind FROM visits) v ON v.id = p.id""",
+}
+
+
+@pytest.mark.parametrize("name", CHOICES)
+@pytest.mark.parametrize("kinds", ["abba", "baab", "aabb", "bbab"])
+def test_equal_places_are_found_in_every_order_of_the_file(tmp_path, name, kinds):
+    last = [(1, 9, k, 5.0, n) for n, k in enumerate(kinds)]
+    earlier = [(1, 1, "c", 5.0, 9), (2, 9, "a", 1.0, 10), (2, 8, "b", 1.0, 11)]
+    if "count" in name:  # as many of a as of b
+        last, earlier = [(1, n, k, 5.0, n) for n, k in enumerate("abba")], [(2, 1, "a", 1.0, 9)]
+    assert tied(tmp_path, CHOICES[name], last + earlier)[1] == "kind changes"
+    # The same kind twice at the last moment is one answer, also when a column that nobody reads differs.
+    same = [(1, 9, "a", 5.0, 1), (1, 9, "a", 7.0, 2), (1, 9, "a", 5.0, 3)]
+    if "count" not in name:
+        assert tied(tmp_path, CHOICES[name], same + earlier)[1] is None
+
+
+def test_ranks_and_running_totals_take_equal_places_together(tmp_path):
+    rows = [(1, 9, "a", 5.0, 1), (1, 9, "b", 7.0, 2), (2, 9, "a", 1.0, 3)]
+    query = """SELECT p.id, v.r, v.t FROM patients p LEFT JOIN (SELECT id, rank() OVER (PARTITION BY id ORDER BY day) AS r,
+    sum(cost) OVER (PARTITION BY id ORDER BY day{}) AS t FROM visits) v ON v.id = p.id"""
+    assert tied(tmp_path, query.format(""), rows, ("r", "t"))[0] == []
+    assert tied(tmp_path, query.format(" ROWS UNBOUNDED PRECEDING"), rows, ("r", "t"))[1] == "t changes"
+
+
+@pytest.mark.parametrize(
+    ("query", "words"),
+    [
+        (
+            "SELECT * FROM patients p ASOF JOIN visits v ON id = v.id AND v.day <= p.day",
+            "ASOF JOIN whose conditions",
+        ),
+        (
+            "SELECT p.*, v.n FROM patients p LEFT JOIN (SELECT id, last_value(kind) OVER (PARTITION BY id ORDER BY day) AS n "
+            "FROM visits) v ON v.id = p.id",
+            "ROWS BETWEEN",
+        ),
+        (
+            "SELECT p.id, arg_max(v.kind, v.day, 2) AS n FROM patients p JOIN visits v ON v.id = p.id GROUP BY p.id",
+            "several values",
+        ),
+    ],
+)
+def test_orders_that_cannot_be_looked_through_are_refused(query, words):
+    with pytest.raises(PipelineError, match=words):
+        one_row.check(query, ["patients", "visits"], ["n"], lambda columns: "id" in columns)
+
+
+def test_not_a_number_is_a_blank_in_new_files_too(tmp_path):
+    people = patients(300).with_columns(
+        weight=pl.when(pl.col("id") % 7 == 0).then(float("nan")).otherwise(pl.col("age") * 2)
+    )
+    people.write_parquet(tmp_path / "patients.parquet")
+    p = lc.create(tmp_path / "clinic", task="classification")
+    p.add(tmp_path / "patients.parquet")
+    run = ready(p, "patients").train("logistic")
+    p.predict(run, "patients", tmp_path / "a.csv")
+    p.predict(run, tmp_path / "patients.parquet", tmp_path / "b.csv")
+    same(tmp_path / "a.csv", tmp_path / "b.csv")
 
 
 @pytest.mark.parametrize("again", ["{}.0", "{} "])

@@ -86,13 +86,12 @@ def read_table(name: str, lf: pl.LazyFrame, recipe: dict) -> pl.DataFrame:
     return core.apply_steps(df, table["steps"], scoring=name == recipe["first"])[0].drop(core.ROW)
 
 
-def combine(recipe: dict, files: dict[str, Path], out: Path, settings: tuple[str, ...] = ()) -> None:
+def combine(recipe: dict, files: dict[str, Path], out: Path) -> None:
     """Run the query over these Parquet files, one per table. It can read them and write `out`, and nothing else. When
     the query hands on the number of each row of the first table (`row`), the result is in that order, without it."""
     row = recipe.get("row")
     with duckdb.connect(":memory:") as connection:
         for setting in (
-            *settings,
             "python_enable_replacements = false",
             "autoinstall_known_extensions = false",
             "autoload_known_extensions = false",
@@ -148,25 +147,16 @@ def differ(one: pl.DataFrame, other: pl.DataFrame) -> str | None:
     return None
 
 
-def equal_places(recipe: dict, files: dict[str, Path], together: Path) -> str | None:
-    """What changes for the model (`read`: its columns) when the rows of the other tables lie in another order: two visits at the same
-    moment are both the last one, and nothing says which counts."""
-    folder, read = together.parent, recipe["read"]
-    now = pl.read_parquet(together, columns=read, glob=False, memory_map=False)
-    for turn in ("backwards", "mixed"):
-        moved = {}
-        for at, (name, path) in enumerate(files.items()):
-            moved[name] = path
-            if name != recipe["first"]:
-                df = pl.read_parquet(path, glob=False, memory_map=False)
-                df = df.reverse() if turn == "backwards" else df.sample(fraction=1, shuffle=True, seed=0)
-                moved[name] = folder / f"{turn}-{at}.parquet"
-                df.write_parquet(moved[name])
-        combine(recipe, moved, folder / f"{turn}.parquet", ("threads = 1",))
-        other = pl.read_parquet(folder / f"{turn}.parquet", columns=read, glob=False, memory_map=False)
-        if different := differ(now, other):
-            return different
-    return None
+def equal_places(recipe: dict, files: dict[str, Path], folder: Path) -> str | None:
+    """What changes for the model (`read`: its columns) when another one is taken of the rows that have the same place in
+    an order: two visits at the same moment are both the last one, and nothing says which counts."""
+    found = []
+    for at, query in enumerate(recipe.get("ties", [])):  # see `one_row.both_ways`
+        path = folder / f"tie-{at}.parquet"
+        combine({**recipe, "query": query}, files, path)
+        found.append(pl.read_parquet(path, columns=recipe["read"], glob=False, memory_map=False))
+        path.unlink()
+    return differ(*found) if found else None
 
 
 def one_row_each(recipe: dict, df: pl.DataFrame) -> None:
@@ -270,7 +260,7 @@ def put_together(
             "sources",
         )
     if said is not None:
-        if recipe.get("orders") and (column := equal_places(recipe, files, out)):
+        if column := equal_places(recipe, files, folder):
             raise PipelineError(EQUAL.format(column), "sources")
         said |= match_words(recipe, unmatched(recipe, files, out, rows), rows)
     return out

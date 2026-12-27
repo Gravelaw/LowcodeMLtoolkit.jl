@@ -7,6 +7,7 @@ row along."""
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Callable, Iterator
 from functools import cache
@@ -204,6 +205,8 @@ def _only_known(part, fine: set[int]) -> bool:
         if part["ref_type"] not in ("REGULAR", "CROSS", "ASOF") or part.get("nearest_count", 1) != 1:
             raise _unknown(f"a {part['ref_type']} JOIN")
         orders = part["ref_type"] == "ASOF"
+        if orders:
+            _asof_keys(part)
     elif "alias" in part and "query_location" in part and sort not in _SOURCES:
         raise _unknown(str(sort).lower().replace("_", " "))
     return any([orders, *(_only_known(one, fine) for one in part.values())])
@@ -222,7 +225,14 @@ def _window(part: dict) -> bool:
     name = str(part["function_name"]).lower()
     if name not in _TOTALS | _PLACES:
         raise _unknown(f"{name}() OVER")
-    orders = bool(part.get("orders") or part.get("arg_orders"))
+    orders = bool(part.get("orders"))
+    if part.get("arg_orders"):
+        raise _unknown(f"{name}() with an order of its own and OVER")
+    whole_places = any(kind in part["start"] + part["end"] for kind in ("_RANGE", "_GROUPS"))
+    if name in ("first_value", "first") and part["start"] == "UNBOUNDED_PRECEDING":
+        whole_places = False
+    if whole_places and name in ("first_value", "first", "last_value", "last", "nth_value"):
+        raise _unknown(f"{name}() without ROWS BETWEEN")
     if name in _PLACES and not orders:
         raise _unknown(f"{name}() without an ORDER BY")
     return orders
@@ -231,6 +241,8 @@ def _window(part: dict) -> bool:
 def _function(part: dict) -> bool:
     name = str(part["function_name"]).lower()
     if name in _BY_ORDER:
+        if len(part["arguments"]) != 2:
+            raise _unknown(f"{name}() that returns several values")
         return True
     if name == "age" and len(part["arguments"]) == 1:
         raise _unknown("age() with one date, which counts up to today")
@@ -450,6 +462,182 @@ def _reads(part, known: dict[str, dict], first: str, but: dict | None = None) ->
             return _reads(known[name], {k: v for k, v in known.items() if k != name}, first, but)
         return name == first
     return any(_reads(one, known, first, but) for key, one in part.items() if key != "cte_map")
+
+
+# ---- rows at the same place in an order
+
+
+def both_ways(query: str, needed: list[str], works: Callable[[str], bool]) -> list[str]:
+    """The query twice, with every order in it continued so that no two different rows have the same place: once by the
+    smallest values that matter, once by the largest. If two visits on the last day differ, one of the two takes the one
+    and the other takes the other. So equal places matter exactly when the results differ. `works` says whether a query
+    fits the tables. Empty when no order in the query can choose between rows."""
+    tree = parsed(query)
+    names = _that_matter(tree, needed)
+    places = list(_places(tree["statements"][0]["node"], names))
+    if not places:
+        return []
+    out = {}
+    for orders, choices in places:
+        for choice in choices:
+            orders.append(
+                {"type": "ASCENDING", "null_order": "NULLS LAST", "expression": copy.deepcopy(choice)}
+            )
+            if works(_written(tree)):
+                out[id(orders[-1])] = orders[-1]
+            else:
+                orders.pop()
+    smallest = _written(tree)
+    for order in out.values():
+        order |= {"type": "DESCENDING", "null_order": "NULLS FIRST"}
+    return [smallest, _written(tree)]
+
+
+def _that_matter(tree: dict, needed: list[str]) -> list[str]:
+    """The names of all columns in a query, first those that the model reads and what these are made from."""
+    nodes = [p for p in _all(tree) if p.get("type") == "SELECT_NODE"]
+    out = dict.fromkeys(n.lower() for n in needed)
+    before = -1
+    while len(out) > before:
+        before = len(out)
+        for item in (i for node in nodes for i in node["select_list"]):
+            if (_called(item) or "") in out:
+                out |= dict.fromkeys(_named(item))
+    return list(out | dict.fromkeys(_named(tree)))
+
+
+def _named(part) -> list[str]:
+    return [p["column_names"][-1].lower() for p in _all(part) if p.get("class") == "COLUMN_REF"]
+
+
+def _called(item: dict) -> str:
+    return (item.get("alias") or (item.get("column_names") or [""])[-1]).lower()
+
+
+def _column(*names: str) -> dict:
+    return {
+        "class": "COLUMN_REF",
+        "type": "COLUMN_REF",
+        "alias": "",
+        "query_location": 0,
+        "column_names": [*names],
+    }
+
+
+def _tables(part: dict | None) -> list[str]:
+    """What the tables in a FROM are called."""
+    if not part:
+        return []
+    if part.get("type") == "JOIN":
+        return [*_tables(part["left"]), *_tables(part["right"])]
+    return [n] if (n := part.get("alias") or part.get("table_name")) else []
+
+
+def _places(node: dict, names: list[str]) -> Iterator[tuple[list[dict], list[dict]]]:
+    """Each order that chooses between rows, with what tells the rows at one place of it apart, by weight."""
+    for entry in (node.get("cte_map") or {}).get("map") or []:
+        yield from _places(entry["value"]["query_node"], names)
+    for child in node.get("children") or []:
+        yield from _places(child, names)
+    columns = [_column(name) for name in names]
+    if node["type"] == "SELECT_NODE":
+        items = [i for i in node["select_list"] if i.get("class") != "STAR"]
+        items = [i for i in items if not any(p.get("class") == "WINDOW" for p in _walk(i))]
+        items.sort(key=lambda i: names.index(_called(i)) if _called(i) in names else -1)
+        columns = [{**i, "alias": ""} for i in items]
+        columns += [_column(table, name) for name in names for table in _tables(node.get("from_table"))]
+        own = [v for k, v in node.items() if k not in ("cte_map", "modifiers", "children")]
+        for part in list(_walk(own)):
+            if isinstance(part.get("node"), dict):
+                yield from _places(part["node"], names)
+            elif part.get("class") == "WINDOW" and _chooses(part):
+                yield part["orders"], [*(a["expression"] for a in part.get("arguments") or []), *columns]
+            elif part.get("class") == "FUNCTION":
+                yield from _aggregate_places(part)
+            elif part.get("ref_type") == "ASOF":
+                yield _one_per_moment(part), [_column(_tables(part["right"])[0], name) for name in names]
+    modifiers = {m["type"]: m for m in node.get("modifiers") or []}
+    if "ORDER_MODIFIER" in modifiers and len(modifiers) > 1:
+        yield modifiers["ORDER_MODIFIER"]["orders"], columns
+
+
+def _chooses(window: dict) -> bool:
+    """Whether the order of a window tells rows at the same place apart. For ranks and running totals over RANGE they
+    count together."""
+    name = str(window["function_name"]).lower()
+    if not window.get("orders") or name in ("rank", "dense_rank", "percent_rank", "cume_dist"):
+        return False
+    return name in _PLACES or "_ROWS" in window["start"] + window["end"]
+
+
+def _aggregate_places(part: dict) -> Iterator[tuple[list[dict], list[dict]]]:
+    name = str(part["function_name"]).lower()
+    values = [a["expression"] for a in part["arguments"]]
+    if name in _BY_ORDER:  # the same as first(value ORDER BY by) over the rows that have both
+        value, by = values
+        wanted = parsed(
+            "SELECT first(1 ORDER BY 1 ASC NULLS LAST) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL AND c)"
+        )
+        found = wanted["statements"][0]["node"]["select_list"][0]
+        there = found["filter"]["children"]
+        there[0]["children"], there[1]["children"] = [value], [by]
+        there[2:] = [part["filter"]] if part.get("filter") else []
+        order = found["order_bys"]["orders"][0]
+        order["expression"] = by
+        if "max" in name:
+            order |= {"type": "DESCENDING", "null_order": "NULLS LAST"}
+        found["arguments"][0]["expression"] = value
+        part |= {**found, "alias": part.get("alias", ""), "distinct": False}
+        yield part["order_bys"]["orders"], [value]
+    elif name in _ORDERED and (part.get("order_bys") or {}).get("orders"):
+        yield part["order_bys"]["orders"], values
+
+
+def _asof_keys(join: dict) -> list[dict]:
+    """The columns of the right table by which an ASOF JOIN finds its row."""
+    table = (_tables(join["right"]) or [""])[0]
+    if join["right"]["type"] == "JOIN" or not table:
+        raise _unknown("an ASOF JOIN with more than one table on its right")
+    if join.get("using_columns"):
+        return [_column(table, name) for name in join["using_columns"]]
+    condition, out = join["condition"], []
+    for part in condition["children"] if condition["class"] == "CONJUNCTION" else [condition]:
+        sides = [part.get("left"), part.get("right")]
+        mine = [s for s in sides if (refs := _refs(s)) and all(r[0].lower() == table.lower() for r in refs)]
+        others = [
+            s
+            for s in sides
+            if s not in mine and all(r[0] and r[0].lower() != table.lower() for r in _refs(s))
+        ]
+        if part["class"] != "COMPARISON" or len(mine) != 1 or len(others) != 1:
+            raise _unknown(
+                "an ASOF JOIN whose conditions do not each name a column of both tables, such as v.day <= p.day"
+            )
+        out += mine
+    return out
+
+
+def _refs(part) -> list[list[str]]:
+    return [
+        p["column_names"] if len(p["column_names"]) > 1 else ["", *p["column_names"]]
+        for p in _all(part or {})
+        if p.get("class") == "COLUMN_REF"
+    ]
+
+
+def _one_per_moment(join: dict) -> list[dict]:
+    """Let the right table of an ASOF JOIN have one row per key and moment, and return the order that chooses it."""
+    keys, right = _asof_keys(join), join["right"]
+    tree = parsed(
+        "SELECT * FROM (SELECT * FROM x QUALIFY row_number() OVER (PARTITION BY 1 ORDER BY 1) = 1) AS x"
+    )
+    outer = tree["statements"][0]["node"]["from_table"]
+    outer["alias"] = _tables(right)[0]
+    inner = outer["subquery"]["node"]
+    window = next(p for p in _walk(inner["qualify"]) if p.get("class") == "WINDOW")
+    inner["from_table"], window["partitions"] = right, copy.deepcopy(keys)
+    join["right"] = outer
+    return window["orders"]
 
 
 # ---- which row an answer belongs to
