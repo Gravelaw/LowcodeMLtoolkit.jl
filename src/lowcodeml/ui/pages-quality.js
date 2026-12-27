@@ -529,10 +529,18 @@ function cleaning(app, name, mine) {
       draw();
       return picture.replaceChildren(field("Rows", order), holder);
     }).catch((error) => picture.replaceChildren(problem(error))).finally(() => picture.classList.remove("drawing"));
+    // Whether filling is fair: do the rows with a blank differ from the others?
+    const clues = h("div", { class: "form" }, h("p", { role: "status" }, "Looking at what the blanks go with…"));
+    app.run("blank_patterns", { table: name }, `What goes with the blanks in ${name}`, { always: true }).then((r) => {
+      if (!r) return clues.replaceChildren();
+      const said = r.groups.filter((g) => g.clue).map((g) => h("li", null, h("div", null, h("b", null, brief(g.columns)), h("small", null, `${g.clue} ${g.why}`)), g.link && h("div", { class: "tools" }, h("a", { href: app.address("explore", { table: name, q: "chart", across: g.link.column }), "aria-label": `See ${g.link.column}` }, `See ${g.link.column}`))));
+      clues.replaceChildren(h("section", { "aria-label": "What the blanks go with" }, h("header", null, h("h4", null, "What the blanks go with")), said.length > 0 && h("ul", { class: "found" }, firstFew(said, 8)), r.note && h("small", null, said.length ? `For the others, no column says which rows are blank. That does not prove that it is chance.` : r.note)));
+    }).catch((error) => clues.replaceChildren(problem(error)));
     return [h("div", { class: "blanks", role: "region", "aria-label": "Blanks" },
       h("p", { class: "lead" }, `${num(item.columns.length)} of ${plural(total, "column")} ${item.columns.length === 1 ? "has" : "have"} blanks. ${whole ? `${num(whole)} of ${plural(rows, "row")} ${whole === 1 ? "is" : "are"} complete.` : "No row is complete."}`),
       item.unused > 0 && h("small", null, `${plural(item.unused, "column")} that you do not use ${item.unused === 1 ? "is" : "are"} not counted.`),
       picture,
+      clues,
       level("Mostly blank", "At least half is blank. That is often a sign that something did not happen, not that it was forgotten.", 0.5, 2),
       level("Partly blank", "Models can work with this. Removing rows would cost a noticeable part of the table.", 0.05, 0.5),
       level("Hardly blank", "Less than 5% is blank. Leaving it as it is does little harm.", 0, 0.05))];

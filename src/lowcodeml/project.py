@@ -19,6 +19,7 @@ findings.json     results that were kept for the report; report.json has its tit
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import functools
 import hashlib
@@ -38,6 +39,9 @@ from typing import Any
 import tomli_w
 
 from .portable import PipelineError
+
+# Who does what happens now, when it is not a person: "an assistant". The logs of the project say so.
+ACTOR: contextvars.ContextVar[str | None] = contextvars.ContextVar("ACTOR", default=None)
 
 FORMAT_VERSION = 1
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
@@ -427,6 +431,8 @@ class Store:
     def audit(self, event: str, **detail: Any) -> dict:
         """Append an event. Each line carries the hash of the line before it, which reveals later edits."""
         path = self.path / "audit.jsonl"
+        if (actor := ACTOR.get()) and not detail.get("by"):
+            detail["by"] = actor
         with file_lock(self.path / ".audit.lock"):
             previous = ""
             if lines := read_lines(path):

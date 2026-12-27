@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from . import data as tables
 from . import portable as core
 from . import portable_network as networks
-from . import renames
+from . import renames, sql
 from .portable import PipelineError
 from .project import Store
 from .report import step_words
@@ -41,6 +41,7 @@ class _Trail:
     earlier: set[tuple[str, str]] = field(
         default_factory=set
     )  # the same, but only what was known before the row
+    computed: set[tuple[str, str]] = field(default_factory=set)  # what a typed query may have used for it
     unknown: list[str] = field(default_factory=list)  # why the trail ends
     made: str | None = None  # the last thing that gave it its values, if it did not come out of a file
     rule: str | None = None  # how "Combine tables" made it
@@ -52,6 +53,7 @@ class _Trail:
             path=[*self.path],
             reads={*self.reads},
             earlier={*self.earlier},
+            computed={*self.computed},
             unknown=[*self.unknown],
         )
 
@@ -61,6 +63,7 @@ class _Trail:
         _add(self.unknown, other.unknown)
         self.reads |= other.reads
         self.earlier |= other.earlier
+        self.computed |= other.computed
 
     def then(self, table: str, words: str, kind: str) -> None:
         _add(self.path, [{"table": table, "words": words, "kind": kind}])
@@ -108,7 +111,11 @@ class Origins:
         elif "inputs" in source:
             reads = _said(list(source["inputs"])) if source["inputs"] else "no table"
             why = f"{table} was made with a typed query on {reads}, which cannot be followed column by column"
-            out = {c: _Trail(unknown=[why], made="the result of a typed query") for c in columns}
+            behind = self._computed(table, meta["options"].get("sql"), list(source["inputs"]), columns)
+            out = {
+                c: _Trail(unknown=[why], made="the result of a typed query", computed=behind[c])
+                for c in columns
+            }
         else:
             files = [f["name"] for f in source.get("files", [])] or [source["name"]]
             files = files if len(files) <= FEW else [f"{source['name']} ({len(files):,} files)"]
@@ -126,6 +133,28 @@ class Origins:
         for column, trail in out.items():
             trail.reads.add((table, column))
         return out
+
+    def _computed(
+        self, table: str, query: str | None, inputs: list[str], columns: list[str]
+    ) -> dict[str, set]:
+        """What the columns of a typed query may hold, only to keep an answer out. It is no origin to tell anybody."""
+        before = {n: self._before(table, n) or {} for n in inputs}
+
+        def behind(names: set[str]) -> set[tuple[str, str]]:
+            out = set()
+            for trails in before.values():
+                for column, trail in trails.items():
+                    if column.lower() in names:
+                        out |= trail.reads | trail.computed
+            return out
+
+        every = {c.lower() for trails in before.values() for c in trails}
+        # A name counts as a target only if no other table of the query has it for something else.
+        targets = {(n, c.lower()) for n in before for c in self.target_of(n)}
+        others = {c.lower() for n, trails in before.items() for c in trails if (n, c.lower()) not in targets}
+        whole = {c for _, c in targets} - others
+        read = sql.columns_read(query, columns, every, whole) if query else dict.fromkeys(columns, every)
+        return {column: behind(names) for column, names in read.items()}
 
     def _answer(self, table: str, source: dict, column: str, features: list[str]) -> _Trail:
         """A group or a score that a run found."""
@@ -191,7 +220,7 @@ class Origins:
         if made.get("earlier") == "before" or (
             made.get("earlier") and "not on the day itself" in (rule or "")
         ):
-            trail.earlier, trail.reads = trail.earlier | trail.reads, set()
+            trail.earlier, trail.reads, trail.computed = trail.earlier | trail.reads, set(), set()
         return trail
 
     def _files_of(self, table: str) -> list[str]:
@@ -234,6 +263,7 @@ class Origins:
                     for helper in sorted(helpers & set(now)):
                         now[column].reads |= now[helper].reads
                         now[column].earlier |= now[helper].earlier
+                        now[column].computed |= now[helper].computed
                         _add(now[column].unknown, now[helper].unknown)
                     now[column].then(table, step_words(core.only_for(step, {column})), "fix")
         return now
@@ -292,10 +322,11 @@ def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict]:
     if mine:  # also by the name that the target has in its file: the other table may have the same file
         called = {n: c for c, n in tables.names_now(store, base).items()}
         mine |= {called[c] for c in mine if c in called}
+    answers |= {(t, m) for t in all_.tables for m in mine}
     out = {
         name: {
             c for c, trail in all_.of(name).items()
-            if c in mine or c in all_.target_of(name) or trail.reads & (answers | all_.answers(name) | {(name, m) for m in mine})
+            if c in mine or c in all_.target_of(name) or (trail.reads | trail.computed) & (answers | all_.answers(name))
         }
         for name in names if name != base
     }  # fmt: skip

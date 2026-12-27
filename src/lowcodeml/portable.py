@@ -3559,7 +3559,8 @@ def model_settings(name: str, task: str) -> dict:
 def check_model(name: str, task: str, params: dict) -> dict:
     """Fill in defaults and reject unknown models, tasks and settings."""
     if name not in MODELS:
-        raise PipelineError(f"Model '{name}' is not available. Use one of: {', '.join(MODELS)}.")
+        fitting = ", ".join(m for m in MODELS if task in MODELS[m]["tasks"])
+        raise PipelineError(f"Model '{name}' is not available. Use one of: {fitting}.")
     entry = MODELS[name]
     if task not in entry["tasks"]:
         fitting = ", ".join(m for m in MODELS if task in MODELS[m]["tasks"])

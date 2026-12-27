@@ -28,7 +28,6 @@ from .stats import (
     _finite,
     _load,
     _p_text,
-    _record,
     _repeated_check,
     _rows,
     factor_matrix,
@@ -37,6 +36,7 @@ from .stats import (
     usual_reference,
     words,
 )
+from .testlog import logged, record
 
 MOST_GROUPS = 10
 CURVE_POINTS = 300  # steps of a curve that are sent to a chart
@@ -260,6 +260,7 @@ def _by_group(column: pl.Series) -> tuple[pl.Series, str | None]:
     return words(column), None
 
 
+@logged
 def survival_curves(
     store: Store,
     table: str,
@@ -322,7 +323,7 @@ def survival_curves(
             "sentence": f"{_median_words(one, time)} {_at_words(one, at)}",
             "code": _curve_code(store, table, time, event, found["value"], None, None, [], where),
         }
-        return _record(store, table, result, variables, family)
+        return record(store, table, result, variables, family)
 
     side, cut = _by_group(df[group])
     names = (
@@ -396,7 +397,7 @@ def survival_curves(
         result["sentence"] = f"{apart} ({_p_text(p)}). It has happened for half of the rows {told}."
     if cut:
         result["sentence"] += f" {cut}"
-    return _record(store, table, result, variables, family)
+    return record(store, table, result, variables, family)
 
 
 def _bare(group: str) -> bool:
@@ -523,6 +524,7 @@ def _steady(time, status, residuals: np.ndarray, covariance: np.ndarray) -> list
     return [_finite(p) for p in scipy.stats.chi2.sf((order @ scaled) ** 2 / spread, 1)]
 
 
+@logged
 def survival_factors(
     store: Store,
     table: str,
@@ -590,7 +592,7 @@ def survival_factors(
         "within": ", ".join(apart),
         "where": where,
     }
-    return _record(store, table, result, variables, family)
+    return record(store, table, result, variables, family)
 
 
 def _factor_words(terms: list[dict], compared: dict[str, str]) -> str:

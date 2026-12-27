@@ -1092,6 +1092,8 @@ def preview_step(store: Store, table: str, step: dict, at: int | None = None) ->
     lf, note = _rows(store, table) if at is None else tables.rows_at(store, table, at)
     names = [c for c in lf.collect_schema() if c != ROW]
     reads = core.step_columns(step) if step.get("op") in core.STEPS else set()
+    if absent := sorted(c for c in [step.get("column"), *step.get("columns", [])] if c and c not in names):
+        raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
     used = [c for c in names if c in reads or c == step.get("name")]
     # An unknown column gets its message from the step itself.
     before = lf.select(ROW, *(used if reads or step.get("op") != "dedupe" else names)).collect()

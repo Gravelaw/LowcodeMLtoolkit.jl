@@ -174,6 +174,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     go("Report")
     with page.expect_download() as saved:
         click("Save as HTML")
+        click("Save the file")
     assert "income" in saved.value.path().read_text("utf-8")
     assert not problems
 
@@ -2484,13 +2485,13 @@ def test_the_button_of_the_left_panel_is_always_in_reach(page, workbench, csv, t
     question = page.get_by_role("button", name="Question: Why did a number change?")
     question.press("Enter")
     cards = page.get_by_role("group", name="Question", exact=True).get_by_role("button")
-    expect(cards.nth(6)).to_be_focused()
+    expect(cards.nth(7)).to_be_focused()
     page.keyboard.press("ArrowUp")
-    expect(cards.nth(4)).to_be_focused()
+    expect(cards.nth(5)).to_be_focused()
     page.keyboard.press("Escape")
     expect(question).to_be_focused()
     question.press("Enter")
-    expect(cards.nth(6)).to_be_focused()
+    expect(cards.nth(7)).to_be_focused()
     page.keyboard.press("Home")
     page.keyboard.press("Enter")
     expect(page.get_by_role("button", name="Question: Make a chart")).to_be_visible()
@@ -3635,7 +3636,7 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     expect(page.get_by_label("Summary")).to_have_value("No arm stands out")
     expect(comment).to_have_value("Look at spring")
 
-    names = page.locator("main section h2")
+    names = page.locator("main section h2").filter(has_not_text="How this was done")
     order = names.all_inner_texts()
     page.get_by_role("button", name=f"Remove {order[0]}", exact=True).click()
     expect(names).to_have_count(1)
@@ -3645,6 +3646,7 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
 
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "report.html")
     page.goto((tmp_path / "report.html").as_uri())
     for text in ("Zoomed in: only day from", "The table t has changed since this was made.", "Look at spring",
@@ -3665,7 +3667,7 @@ def test_the_report_draws_what_came_from_elsewhere_and_moves_results(page, workb
         page.goto(f"{page.url.split('#')[0]}#/doors/report")
     expect(page.locator("svg.kept")).to_have_count(1)
     assert "<svg" in p.store.path.joinpath("findings.json").read_text("utf-8")
-    names = page.locator("main section h2")
+    names = page.locator("main section h2").filter(has_not_text="How this was done")
     page.get_by_role("button", name="Move Rows per arm down").click()
     expect(names).to_have_text(["First rows", "Rows per arm"])
     assert [r["title"] for r in p.report()["results"]] == ["First rows", "Rows per arm"]
@@ -3688,6 +3690,7 @@ def test_the_report_draws_what_came_from_elsewhere_and_moves_results(page, workb
     assert report.findings(p.store)[0]["comment"] == "Mine"
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "browser.html")
     p.report(tmp_path / "python.html")
     assert (tmp_path / "browser.html").read_bytes() == (tmp_path / "python.html").read_bytes()
@@ -3709,6 +3712,7 @@ def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, w
     page.goto(f"{home}/report")
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "report.html")
     page.goto((tmp_path / "report.html").as_uri())
     care = page.locator(".care")
@@ -4632,7 +4636,7 @@ def test_the_first_table_of_a_study(page, workbench, tmp_path):
     assert "arm = a (20)" in got.value.path().read_text(encoding="utf-8")
     page.get_by_role("button", name="Add to report").first.click()
     page.goto(f"{page.url.split('#')[0]}#/study/report")
-    page.get_by_text("Numbers", exact=True).click()
+    page.get_by_text("Table 1", exact=True).click()
     expect(page.get_by_role("cell", name="score, median (quartiles)")).to_be_visible()
 
 
@@ -4921,6 +4925,11 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     expect(tip).to_contain_text("95% range")
     choose("Kind of chart", "smooth")
     expect(lead).to_contain_text("The smooth line of price is highest near")
+    choose("Kind of chart", "distance")
+    expect(lead).to_contain_text("of the straight line. The farthest is")
+    stage.focus()
+    page.keyboard.press("ArrowRight")
+    expect(tip).to_contain_text(re.compile("(above|below) the line"))
     choose("Kind of chart", "contours")
     expect(lead).to_contain_text("Rows are densest near")
     box = stage.locator("svg").bounding_box()
@@ -4994,6 +5003,15 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     press("button", "Clear")
     expect(rows).to_have_text("900 of 900 rows")
 
+    # Over the full width a chart spans both columns, and its words keep their size.
+    size = "(e) => [e.offsetWidth, getComputedStyle(e.querySelector('h2')).fontSize]"
+    half, words = parts.nth(0).evaluate(size)
+    for name, times in (("Full width", 2), ("Half width", 1)):
+        parts.nth(0).locator(".tile-menu > button").press("Enter")
+        press("button", name, page.locator(".menu:popover-open"))
+        wide, now = parts.nth(0).evaluate(size)
+        assert round(wide / half) == times and now == words
+
     # The order, taking a chart away and bringing it back.
     first = parts.nth(0).locator("h2")
     was = first.inner_text()
@@ -5025,6 +5043,7 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     page.locator(".head").get_by_role("button", name="More").click()
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as a page").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "trial.html")
     text = (tmp_path / "trial.html").read_text(encoding="utf-8")
     assert "Filters do not work in this file" in text and "Rows in Jun 2024" in text

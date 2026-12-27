@@ -12,7 +12,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import mcp_server, report, report_page
+from lowcodeml import assistants, mcp_server, networks, report, report_page
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
@@ -26,6 +26,12 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def rows_allowed(monkeypatch):
+    """These projects may send rows. What leaves a project that may not is the subject of test_gate.py."""
+    monkeypatch.setattr(assistants, "USUAL", "rows")
 
 
 @pytest.fixture
@@ -120,6 +126,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         assert (await call("list_projects"))["projects"] == []
         assert (await call("list_files", folder="shared"))["entries"][0]["name"] == "people.csv"
         await load(call)
+        lc.open(home / "work" / "demo").assistants(
+            send="rows"
+        )  # the person's choice holds from the next call on
         assert (await call("profile_table", project="demo", table="people"))["target"] == "left"
         found = await call("suggest_cleaning", project="demo", table="people")
         assert [f["columns"] for f in found["found"]] == [["age"]]
@@ -195,7 +204,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         tables = (await call("describe_project", project="demo"))["tables"]
         assert tables["picked"]["made_from"] == tables["picked"]["removed_sources"] == ["copy"]
     log = lc.open(home / "work" / "demo").store.audit_log()
-    assert [e["by"] for e in log if "by" in e] == ["Ada (asked by an assistant)"] * 2
+    asked = "Ada (asked by an assistant)"
+    assert [e["by"] for e in log if e.get("by") != "an assistant" and "by" in e] == [asked] * 2
+    assert {"table imported", "model trained"} & {e["event"] for e in log if e.get("by") == "an assistant"}
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -793,7 +804,7 @@ async def test_setup_shows_full_paths(home, capsys):
     assert config["command"] == sys.executable
     assert config["args"][-3:] == [str(folder), "--root", str(home / "shared")]
     assert "claude mcp add" in text
-    assert "sent to the company" in text
+    assert "goes to the company" in text
 
 
 async def test_scores_of_the_users_own(home):
@@ -900,3 +911,33 @@ async def test_a_table_is_read_again_from_its_file(home, monkeypatch):
             assert "until a person" in await call.refused("split_data", project="demo", table="towns")
         store.update(lambda m: m["tables"]["towns"]["place"].update(path=str(home / "elsewhere.csv")))
         assert "outside the folders" in await call.refused("refresh_pipeline", project="demo", name="nightly")
+
+
+async def test_an_assistant_changes_a_network_and_trains_it(torch, tmp_path):
+    """Read, change one block, check, save, train. The first version stays as it was."""
+    p = lc.create(tmp_path / "work" / "team", task="classification")
+    people(200).write_csv(tmp_path / "people.csv")
+    p.add(tmp_path / "people.csv")
+    p.roles("people", left="target", id="id")
+    p.split("people", folds=3)
+    p.save_network("own", networks.template("simple"))
+    first = p.network("own@1")
+    async with Client(Server(Workspace(tmp_path / "work")).mcp) as client:
+        call = Assistant(client, [])
+        graph = (await call("get_network", project="team", network="own"))["graph"]
+        block = next(b for b in graph["nodes"] if b["kind"] == "dense")
+        block["settings"] = {**block.get("settings", {}), "units": 7}
+        said = await call("check_network", project="team", graph=graph)
+        assert said["ready"] and not [p for p in said["problems"] if p["level"] != "warn"]
+        made = await call("save_network", project="team", name="own", graph=graph, note="Seven units")
+        assert made["version"] == 2
+        run = await call(
+            "train_model",
+            project="team",
+            model="custom_network",
+            params={"network": "own", "max_epochs": 3},
+        )
+        newest = await call("get_network", project="team", network="own")
+    assert next(b for b in newest["graph"]["nodes"] if b["id"] == block["id"])["settings"]["units"] == 7
+    assert p.network("own@1") == first
+    assert "own" in str(p.runs()[0]) and run

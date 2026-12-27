@@ -10,7 +10,7 @@ import math
 import numpy as np
 import polars as pl
 
-from . import codes, stats
+from . import codes, stats, testlog
 from . import data as tables
 from .explore import doubts, filtered
 from .portable import PipelineError
@@ -25,6 +25,7 @@ ROWS = ("first", "last", "visit", "all")
 GROUP, ORDER = "__group", "__order"
 
 
+@testlog.logged
 def describe_groups(
     store: Store,
     table: str,
@@ -63,7 +64,7 @@ def describe_groups(
     if unknown := [c for c in named if c not in schema]:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
     roles = store.table_entry(table)["roles"]
-    person = _person(lf, roles, group)
+    person = person_of(lf, roles, group)
     if one_row and not person:
         raise PipelineError("No column with the use Group has repeated values, so every row counts already.")
     apart = {group, person, visit_column, tables.ROW}
@@ -168,7 +169,7 @@ def _rows(count: int) -> str:
 # ---- which rows count
 
 
-def _person(lf: pl.LazyFrame, roles: dict[str, str], group: str | None) -> str | None:
+def person_of(lf: pl.LazyFrame, roles: dict[str, str], group: str | None) -> str | None:
     """The column that says which rows belong to one person, if somebody has several."""
     schema = lf.collect_schema()
     for wanted in ("group", "id"):
@@ -355,7 +356,7 @@ def _p_values(store, table, lf, parts, options: dict, scope: dict, figures: str,
             variables = {"first": group, "second": column}
         result = {"estimate": None, "interval": None, **found, "n": {"used": used.height}}
         result |= {"scope": dict(scope), "checks": []}
-        stats._record(store, table, result, variables | options, family)
+        testlog.record(store, table, result, variables | options, family)
         part["p"], part["test"] = result["p"], result["method"]
         if part["p"] is None:
             apart.append(column)

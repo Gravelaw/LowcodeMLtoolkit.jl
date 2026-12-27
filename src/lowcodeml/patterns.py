@@ -327,6 +327,7 @@ def _find(
         )
     locked.sure(store, table)
     source = _source(store, table)
+    tables.wait_for_yes(store, table)
     lf, scope = tables.scoped_scan(store, table)
     made_from = {table: tables.fingerprint(store, table)}
     if source["once"]:  # rows that were set aside with a split have this weight as a column

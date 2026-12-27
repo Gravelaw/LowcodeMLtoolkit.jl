@@ -89,7 +89,9 @@ def _checked_filters(filters: list[dict]) -> list[dict]:
 def _checked_chart(store: Store, chart: dict, settle: bool) -> dict:
     settings = {k: v for k, v in chart["settings"].items() if v is not None}
     if unknown := set(settings) - {"rules", *chartmaker.SETTINGS}:
-        raise PipelineError(f"Unknown settings: {', '.join(sorted(unknown))}. A dashboard holds no numbers.")
+        raise PipelineError(
+            f"Unknown settings: {', '.join(sorted(unknown))}. A dashboard holds no numbers. Settings: {', '.join(chartmaker.SETTINGS)}."
+        )
     if chart.get("width", "half") not in WIDTHS:
         raise PipelineError("A chart is half or full width.")
     if settle:  # a new chart has to draw, and what the rules decided is saved with it
@@ -405,7 +407,7 @@ def condition(lf: pl.LazyFrame, wanted: dict, known: dict[str, dict] | None = No
 def filter_values(store: Store, name: str, column: str, search: str) -> list[dict]:
     """Values of a label with this text in them, for a filter with more values than are listed: the most common 50."""
     for table in dict.fromkeys(c["table"] for c in _read(store, name)["charts"]):
-        if table not in store.manifest()["tables"]:
+        if table not in store.manifest()["tables"] or tables.unsure(store, table):
             continue
         lf = codes.named(tables.scoped_scan(store, table)[0], codes.codes_of(store, table), [column])
         if column in lf.collect_schema():
@@ -485,6 +487,10 @@ def _draw(
     out = {k: chart[k] for k in ("id", "table", "settings", "width")}
     if table not in store.manifest()["tables"]:
         return out | {"gone": f"The table {table} is no longer in the project."}
+    try:
+        tables.wait_for_yes(store, table)
+    except PipelineError as error:
+        return out | {"empty": False, "problem": str(error)}
     lf, scope = tables.scoped_scan(store, table)
     schema = lf.collect_schema()
     _, missing = _columns_of(settings, schema)
@@ -536,14 +542,22 @@ def _draw(
     return out | answer
 
 
-def in_words(shown: dict, rows: int = 20) -> dict:
-    """A dashboard to read without pictures: the sentence of each chart and its first numbers."""
+def in_words(shown: dict, rows: int = 20, how: bool = False) -> dict:
+    """A dashboard to read without pictures: the sentence of each chart and its first numbers. `how` adds the settings
+    and filters behind each, for a check of what may be shown."""
     charts_ = []
     for c in shown["charts"]:
         one = {"table": c["table"], "sentence": c.get("problem") or c.get("gone"), "notes": []}
         if "drawn" in c:
             r = c["drawn"]["result"]
             one |= {"kind": c["drawn"]["title"], "sentence": r["sentence"]}
+            if how:
+                used = [f for f in shown["filters"] if f["column"] not in c.get("not_filtered", [])]
+                one |= {
+                    "draws": c["drawn"]["kind"],
+                    "settings": c["drawn"].get("settings") or c["settings"],
+                    "filtered": used,
+                }
             one["notes"] = [r["scope"]["note"], *([r["doubt"]] if r.get("doubt") else []), *r["notes"]]
             if isinstance(r.get("rows"), list) and r["rows"] and isinstance(r["rows"][0], dict):
                 one["numbers"] = r["rows"][:rows]
