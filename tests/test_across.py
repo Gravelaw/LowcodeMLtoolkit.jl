@@ -57,7 +57,7 @@ def servers():
 def project(tmp_path, servers, home):  # noqa: F811
     for name, server in servers.items():
         connections.save({**server.reader(), "name": name}, PASSWORD)
-    return lc.create(tmp_path / "project")
+    return lc.create(tmp_path / "project", task="classification")
 
 
 def stored(project, table: str) -> pl.DataFrame:
@@ -141,16 +141,16 @@ def test_the_same_question_twice_does_not_ask_the_server_twice(project, monkeypa
     first = asked(project, "select id, region from shop.orders where id < 20 order by id")
     assert not first["sources"][0]["reused"]
     remote.close_all()
-    monkeypatch.setattr(remote, "_helper", lambda *_: pytest.fail("the server was asked"))
-    again = asked(project, "select id, region from shop.orders where id < 20 order by id")
-    assert again["sources"][0]["reused"] and again["rows"] == first["rows"]
-    # A narrower question, and one that somebody types, are answered from the same rows.
-    assert asked(project, "select count(*) n from shop.orders where id in (3, 4)")["rows"] == [{"n": 4}]
-    assert sql.quick(project.store, "select region from shop.orders where id = 3")["total"] == 2
-    with pytest.raises(PipelineError) as error:
-        sql.quick(project.store, "select region from shop.orders where id < 30")
-    assert error.value.code == "live" and "Press Run" in str(error.value)
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(remote, "_helper", lambda *_: pytest.fail("the server was asked"))
+        again = asked(project, "select id, region from shop.orders where id < 20 order by id")
+        assert again["sources"][0]["reused"] and again["rows"] == first["rows"]
+        # A narrower question, and one that somebody types, are answered from the same rows.
+        assert asked(project, "select count(*) n from shop.orders where id in (3, 4)")["rows"] == [{"n": 4}]
+        assert sql.quick(project.store, "select region from shop.orders where id = 3")["total"] == 2
+        with pytest.raises(PipelineError) as error:
+            sql.quick(project.store, "select region from shop.orders where id < 30")
+        assert error.value.code == "live" and "Press Run" in str(error.value)
     assert not asked(project, "select id, region from shop.orders where id < 20", fresh=True)["sources"][0][
         "reused"
     ]
