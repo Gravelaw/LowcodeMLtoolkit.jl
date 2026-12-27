@@ -9,7 +9,7 @@ import { blankWords, CARD_WORDS, describeStep, effect, firstFew, FIXES, formulaN
 import { columnPicture, factsOf, kindOf, QUICK } from "./pages-data.js";
 import { fillDialog } from "./pages-fill.js";
 import { brokenRows, ruleEffect } from "./pages-rules.js";
-import { beforeAfter, changesList, changesOf, saveAsDialog, savedWords, sinceImport } from "./pages-saved.js";
+import { beforeAfter, changesList, changesOf, saveAsDialog, savedFixes, savedWords, sinceImport } from "./pages-saved.js";
 import { strip } from "./strip.js";
 
 /** What somebody ticked, searched and opened, per table. It outlives a saved fix, which draws the page again. */
@@ -203,6 +203,7 @@ function cleaning(app, name, mine) {
   }
   beside.addEventListener("change", () => node.isConnected && context && (place(), !fix && home()));
 
+  const openSaved = () => savedFixes(app, name, live(), changed);
   function leave() {
     stop?.();
     stop = null;
@@ -217,7 +218,7 @@ function cleaning(app, name, mine) {
     const line = h("div", { class: "ticked", role: "group", "aria-label": "Ticked columns" }), fixes = h("div", { class: "form" });
     const draw = () => {
       const columns = chosen(), several = columns.length > 1;
-      line.replaceChildren(...[h("div", { class: "row" }, h("h3", null, columns.length ? `${plural(columns.length, "column")} ticked` : "Choose a fix"), columns.length > 0 && button("Clear", () => setTicks(columns, false), "text")), chips(columns), !columns.length && h("small", null, "Tick columns in the list first, or start with a fix.")].filter(Boolean));
+      line.replaceChildren(...[h("div", { class: "row" }, h("h3", null, columns.length ? `${plural(columns.length, "column")} ticked` : "Choose a fix"), columns.length > 0 && button("Clear", () => setTicks(columns, false), "text"), button("Saved…", openSaved, "text", { title: "Fixes and new columns that you keep for all projects" })), chips(columns), !columns.length && h("small", null, "Tick columns in the list first, or start with a fix.")].filter(Boolean));
       const usable = Object.entries(FIXES).filter(([key, f]) => f.group && (!f.task || f.task === app.view.task) && (key !== "python" || app.view.has_code) && (!f.needs || (f.many && columns.length ? columns.some((c) => of(context, ...f.needs).includes(c)) : of(context, ...f.needs).length)));
       const buttons = (list, more = {}) => h("div", { class: "fixes" }, [...grouped(list, ([, f]) => f.group)].map(([group, all]) => h("div", null, h("h4", null, group),
         group === "Blanks" && models && more.fill && [button("Fill blanks by statistics…", () => fillDialog(app, name, columns), "text"), h("small", null, "Only for models. The table keeps its blanks.")], all.map(([key, f]) => button(`${f.title}…`, () => edit(key), "text")))));
@@ -529,17 +530,26 @@ function cleaning(app, name, mine) {
       draw();
       return picture.replaceChildren(field("Rows", order), holder);
     }).catch((error) => picture.replaceChildren(problem(error))).finally(() => picture.classList.remove("drawing"));
+    // Whether filling is fair: do the rows with a blank differ from the others?
+    const clues = h("div", { class: "form" }, h("p", { role: "status" }, "Looking at what the blanks go with…"));
+    app.run("blank_patterns", { table: name }, `What goes with the blanks in ${name}`, { always: true }).then((r) => {
+      if (!r) return clues.replaceChildren();
+      const said = r.groups.filter((g) => g.clue).map((g) => h("li", null, h("div", null, h("b", null, brief(g.columns)), h("small", null, `${g.clue} ${g.why}`)), g.link && h("div", { class: "tools" }, h("a", { href: app.address("explore", { table: name, q: "chart", across: g.link.column }), "aria-label": `See ${g.link.column}` }, `See ${g.link.column}`))));
+      clues.replaceChildren(h("section", { "aria-label": "What the blanks go with" }, h("header", null, h("h4", null, "What the blanks go with")), said.length > 0 && h("ul", { class: "found" }, firstFew(said, 8)), r.note && h("small", null, said.length ? `For the others, no column says which rows are blank. That does not prove that it is chance.` : r.note)));
+    }).catch((error) => clues.replaceChildren(problem(error)));
     return [h("div", { class: "blanks", role: "region", "aria-label": "Blanks" },
       h("p", { class: "lead" }, `${num(item.columns.length)} of ${plural(total, "column")} ${item.columns.length === 1 ? "has" : "have"} blanks. ${whole ? `${num(whole)} of ${plural(rows, "row")} ${whole === 1 ? "is" : "are"} complete.` : "No row is complete."}`),
       item.unused > 0 && h("small", null, `${plural(item.unused, "column")} that you do not use ${item.unused === 1 ? "is" : "are"} not counted.`),
       picture,
+      clues,
       level("Mostly blank", "At least half is blank. That is often a sign that something did not happen, not that it was forgotten.", 0.5, 2),
       level("Partly blank", "Models can work with this. Removing rows would cost a noticeable part of the table.", 0.05, 0.5),
       level("Hardly blank", "Less than 5% is blank. Leaving it as it is does little harm.", 0, 0.05))];
   }
   const changesPane = () => [beforeAfter(live()), changesList(app, name, live(), changed, (step, at) => edit(step.op === "derive" ? "derive" : "where", { step, at })) ?? h("p", null, "Nothing yet."),
     h("p", null, h("small", null, `Each fix is saved in the table ${name} when you press Save, and you can undo it. ${info.source.inputs || info.source.copied ? "The rows it was made from never change." : `Your file ${info.source.name} never changes.`}`)),
-    changesOf(info).count > 0 && h("p", null, h("a", { href: app.address("data", { table: name, view: "rows", as: "imported" }) }, "See it as imported"))].filter(Boolean);
+    changesOf(info).count > 0 && h("p", null, h("a", { href: app.address("data", { table: name, view: "rows", as: "imported" }) }, "See it as imported")),
+    live().steps.length > 0 && h("p", null, button("Save them for all projects…", openSaved, "text"))].filter(Boolean);
 
   /** The next step at the top depends on what was found, and on whether somebody has seen it. */
   function next() {

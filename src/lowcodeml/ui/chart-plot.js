@@ -177,9 +177,9 @@ export const idOf = (t) => t.id ?? t.tip;
  * axes: {x, y} for those that can be zoomed; box: where the data is; tones: [[name, tone]] when there is no legend;
  * pick: "x" when only the horizontal place of the pointer counts; can: which settings make sense.
  */
-/** `start` is how the reader finds the chart, such as {logX: true}. */
-export function plot(title, make, start = {}) {
-  const svg = s("svg", { class: "plot", role: "img", "aria-label": title });
+/** `kind` names the picture for somebody who cannot see it. `start` is how the reader finds the chart, such as {logX: true}. */
+export function plot(kind, title, make, start = {}) {
+  const svg = s("svg", { class: "plot", role: "img", "aria-label": `${kind}: ${title}` });
   /** Draw into `into` and return what `make` said about it. */
   const draw = (view, into = svg) => {
     const made = make(view), wide = view.wide ?? 640;
@@ -192,6 +192,6 @@ export function plot(title, make, start = {}) {
     into.replaceChildren(s("g", null, made.marks), s("g", null, pins));
     return made;
   };
-  svg.plot = { title, start, view: { ...start }, draw, made: draw({ ...start }) };
+  svg.plot = { kind, title, start, view: { ...start }, draw, made: draw({ ...start }) };
   return svg;
 }

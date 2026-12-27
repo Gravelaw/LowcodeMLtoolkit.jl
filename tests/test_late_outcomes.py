@@ -23,6 +23,7 @@ class Model:
 
     def __init__(self, **spec):
         self.spec = {"task": "classification", "classes": ["no", "yes"], "threshold": 0.5, **spec}
+        self.fitted = {}
 
 
 def day(rng, rows, rate, share, wrong=1.0, by_chance=False):

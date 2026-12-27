@@ -210,10 +210,11 @@ def save(
     progress: Progress | None = None,
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
+    tell: Callable[[dict], None] | None = None,
     **recipe,
 ) -> dict:
     """Keep a combination as a table. Saving again under the same name uses the tables as they are today. Values that
-    no longer fit the types from before are refused, see `data.import_table`."""
+    no longer fit the types from before are refused, see `data.import_table`. `tell` gets what `check` found."""
     if "sample" in recipe:
         raise PipelineError("A saved table always has all rows. Leave out the sample.")
     before = (
@@ -225,6 +226,8 @@ def save(
         found = check(store, **recipe, progress=progress)
     if not found["ready"]:
         raise PipelineError(found["sentence"], "no_match")
+    if tell:
+        tell(found)
     if found["rows"] > TOO_MANY and found["rows"] > 2 * found["largest"]:
         raise PipelineError(
             f"The result would have {found['rows']:,} rows, because rows are repeated for every match. "
@@ -256,7 +259,9 @@ def save(
         label=label,
         options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)} | timed,
         warnings=[sql.TOTALS] if summary else [],
-        later=found.get("later", []),
+        later=found.get("later", [])
+        + [w for x in found.get("links", []) for w in (x["time"] or x).get("almost", [])]
+        + [x["picked"] for x in found.get("links", []) if x["picked"]],
         defaults=_defaults(store, found),
         came_from=found["came_from"],
         made=found["made"],
@@ -1226,6 +1231,8 @@ class _Table:
                     self.made[name]["earlier"] = "before"
                 elif column in link.answers:
                     self.answers.add(name)
+                if link.picked:
+                    self.answers.add(name)
             for column in link.recipe["fill"] or []:
                 own, more = self.made[column], link.other.made[link.fills[column]]
                 self.made[column] = own | {"from": [*own["from"], *more["from"]], "filled": True}
@@ -1386,6 +1393,14 @@ class _Link:
         return self.other.answers if self.other.asked or self.recipe["repeats"] == "summary" else set()
 
     @property
+    def picked(self) -> bool:
+        """Whether what the project wants to find out decided which rows the other table has. Then the number of its rows
+        and the age of one can tell the answer, also from a row of another moment: with one row kept per day, the other
+        row of that day is only found where it won."""
+        columns = [self.recipe["dated"]] if self.time else [b for _, b in self.recipe["on"] or []]
+        return self.other.asked and any(c in self.other.answers for c in columns)
+
+    @property
     def targets(self) -> set[str]:
         """The target, and the event, of the table that gets the new columns."""
         return self.table.targets
@@ -1490,10 +1505,10 @@ class _Link:
             self.recipe["on"] = [pair]
             left, right = self.keys(0)[0], self.keys(1)[0]
             a, a_rows, b, b_rows, both = self.db.execute(
-                f"WITH l AS (SELECT {left} AS k, count(*) AS n FROM {self.table.source} WHERE k IS NOT NULL GROUP BY k), "
-                f"r AS (SELECT {right} AS k, count(*) AS n FROM {self.from_other()} WHERE k IS NOT NULL GROUP BY k) "
-                "SELECT (SELECT count(*) FROM l), (SELECT sum(n) FROM l), (SELECT count(*) FROM r), "
-                "(SELECT sum(n) FROM r), (SELECT count(*) FROM l SEMI JOIN r USING (k))"
+                f"WITH __l AS (SELECT {left} AS k, count(*) AS n FROM {self.table.source} WHERE k IS NOT NULL GROUP BY k), "
+                f"__r AS (SELECT {right} AS k, count(*) AS n FROM {self.from_other()} WHERE k IS NOT NULL GROUP BY k) "
+                "SELECT (SELECT count(*) FROM __l), (SELECT sum(n) FROM __l), (SELECT count(*) FROM __r), "
+                "(SELECT sum(n) FROM __r), (SELECT count(*) FROM __l SEMI JOIN __r USING (k))"
             ).fetchall()[0]
             if both:
                 one = a == a_rows or b == b_rows
@@ -1526,7 +1541,8 @@ class _Link:
             elif passed.get(column) or column in own:  # an average of averages is not the average of all rows
                 continue
             elif _is_id(column):
-                out[column] = ["different"]
+                if not self.picked:  # as good as the number of rows
+                    out[column] = ["different"]
             elif kind in ("number", "yes/no"):
                 out[column] = ["average"]
             elif column in passed and kind == "text":  # it was chosen, so it does not disappear on the way
@@ -1592,7 +1608,49 @@ class _Link:
             say(f"Looking at the time before each row of {self.base}", None)
             self.time.look()
         self.repeated = recipe["repeats"] == "each" and facts["most_matched"] > 1
+        if not self.time:
+            facts["almost"] = self._tells_the_target()
         self.disagree = [] if self.time else [*self._several(), *self._different()]
+
+    def told_by_rows(self) -> str | None:
+        """What to know if the target chose the rows of the other table. Then whether a row finds one at all, and so
+        whether a new column is blank, goes with the answer, however far apart the two rows are."""
+        if not self.picked:
+            return None
+        each, waits = self.recipe["repeats"] == "each", self.time and self.time.waits()
+        so = [f"no row of the same {'day' if self.time.by_day else 'moment'} counts"] if waits else []
+        if not each:
+            so.append(f"{'no age and ' if self.time else ''}no number of rows is added")
+        return (
+            f"Which rows {self.other.label} has depends on what the project wants to find out. "
+            + (f"So {', and '.join(so)}. " if so else "")
+            + f"Each of its columns can {'' if each else 'still '}tell a model the answer, also by a blank"
+            + (" or by the number of rows" if each else "")
+            + ". Leave them out unless they are known by then."
+        )
+
+    def _tells_the_target(self) -> list[str]:
+        """Columns that would hand a model the answer, in a match without time. The user knows if they come in time."""
+        if not self.targets or not self.recipe["on"] or self.picked:  # `told_by_rows` speaks for all of them
+            return []
+        other, columns = (
+            self.other.label,
+            list(dict.fromkeys(c for _, c, _ in self.wanted() if c is not None)),
+        )
+        made, out = [c for c in columns if c in self.answers], []
+        same, almost = in_time.like_a_target(self, [c for c in columns if c not in made])
+        if made := [c for c in columns if c in made or c in same]:
+            one = len(made) == 1
+            out.append(
+                f"{in_time.few(made)} of {other} {'is' if one else 'are'} what the project wants to find out, or can be made from it. "
+                f"A model would learn the answer from {'it' if one else 'them'}, so leave {'it' if one else 'them'} out "
+                f"unless {'it is' if one else 'they are'} known by then."
+            )
+        same_on = _and([a for a, _ in self.recipe["on"]])
+        return out + [
+            in_time.almost_the_target(column, other, target, f"for the same {same_on}", alike)
+            for column, (target, alike) in almost.items()
+        ]
 
     def _several(self) -> list[str]:
         """When most matches have one row in the other table and a few have more, those few may be mistakes. And when
@@ -1685,13 +1743,15 @@ class _Link:
         """Why a model must not learn from this, if it has to answer at the moment of each row."""
         if self.time:
             return self.time.later()
+        almost = self.facts.get("almost", [])
         if not self.ahead:
-            return None
+            return " ".join(almost) or None
         mine, dated = self.dates
-        return (
+        late = (
             f"{_count(self.ahead)} of {self.base} get values of {self.other.label} that are dated later than the row "
             f'({dated} is after {mine}). If they were not known yet, choose "The last one known by then".'
         )
+        return " ".join([*almost, late])
 
     def settle(self, anew: bool = True) -> None:
         if anew:
@@ -1837,7 +1897,9 @@ class _Link:
             "fills": list(self.fills),
             "suggested": self.suggested,
             "before": self.before,
+            "picked": self.told_by_rows(),
             "linked": bool(self.facts),
+            "repeated": self.repeated,
         }
         return out | self.facts | ({"sentence": self.sentence()} if self.facts else {})
 
@@ -1885,9 +1947,10 @@ class _Link:
                 "examples": [" / ".join(e) for e in examples],
             }
         out["most_per_key"] = out["right"]["most"]
-        out["most_matched"] = self.db.execute(
-            f"SELECT coalesce(max(n), 0) FROM __r SEMI JOIN __l USING ({ks})"
-        ).fetchall()[0][0]
+        out["most_matched"], out["times"] = self.db.execute(
+            f"SELECT coalesce(max(__r.n), 0), coalesce(sum(__l.n * __r.n) / sum(__l.n), 1)::DOUBLE "
+            f"FROM __r JOIN __l USING ({ks})"
+        ).fetchall()[0]
         self.db.execute(f"CREATE TEMP TABLE {self.counts()} AS SELECT {ks}, n FROM __r WHERE {known}")
         out["would_match"] = self._would_match()
         return out
@@ -1911,9 +1974,9 @@ class _Link:
         if self.time:
             before = {k: recipe[k] for k in ("columns", "fill")}
             recipe |= {"columns": twice, "fill": None}
-            found = '"a"'
+            found = '"__a"'
             rows = (
-                f"WITH {', '.join(self.time.parts('a'))} SELECT %s FROM {self.table.source} l "
+                f"WITH {', '.join(self.time.parts('__a'))} SELECT %s FROM {self.table.source} l "
                 f"{self.time.join('l', found)} WHERE {self.time.reached('l', found)}"
             )
             values = {c: self.time.value(c, "l", found) for c in twice}
@@ -2065,8 +2128,9 @@ class _Link:
 
     def wanted(self) -> list[tuple[str, str | None, str | None]]:
         """New columns: their name, the column they come from and the summary. No column means the row count."""
+        age = self.recipe["age"] and not self.picked
         if self.recipe["repeats"] == "summary":
-            out = [(f"number_of_{self.other.ending}", None, None)]
+            out = [] if self.picked else [(f"number_of_{self.other.ending}", None, None)]
             places = range(1, (self.recipe["rows_back"] or 0) + 1)
             for column, measures in self.recipe["measures"].items():
                 for measure in measures:
@@ -2076,7 +2140,7 @@ class _Link:
                         out += [(f"{column}_back_{i}", column, f"{ROWS_BACK} {i}") for i in places]
                     else:
                         out.append((self._called(column, measure), column, measure))
-            if self.recipe["age"]:
+            if age:
                 out += [
                     (f"{self.time.age_name()}_back_{i}", self.recipe["dated"], f"age {i}") for i in places
                 ]
@@ -2089,7 +2153,7 @@ class _Link:
                 raise PipelineError(f"{self.other.label} has no column named '{column}'.", "column_missing")
         filled = {self.fills[c] for c in self.recipe["fill"] or [] if c in self.fills}
         out: list = [(column, column, None) for column in chosen if column not in filled]
-        return [*out, (self.time.age_name(), None, "age")] if self.time and self.recipe["age"] else out
+        return [*out, (self.time.age_name(), None, "age")] if self.time and age else out
 
     def _called(self, column: str, measure: str) -> str:
         """total_price, also for the total of the column total_price that another link made."""
@@ -2282,6 +2346,7 @@ class _Columns:
         else:
             sentence = f"The result has {size}. {base} has {_count(own)}."
         warnings = [w for i in sorted(self.found) for w in self.found[i].warnings()]
+        warnings += [w for i in sorted(self.found) if (w := self.found[i].told_by_rows())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].later())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].lost())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].twice_summed())]

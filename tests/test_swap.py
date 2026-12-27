@@ -17,13 +17,21 @@ from fastapi.testclient import TestClient
 from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import actions, networks, registry, training, watch
+from lowcodeml import actions, networks, pretrained, registry, store_files, training, watch
 from lowcodeml import portable as core
+from lowcodeml import portable_forecast as pf
 from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
 TREE = "xgboost" if importlib.util.find_spec("xgboost") else "lightgbm"
+
+
+def here(models) -> list[str]:
+    """Those that can be trained on this computer. XGBoost is an extra."""
+    return [m for m in models if "xgboost" not in m or importlib.util.find_spec("xgboost")]
+
+
 SWAPS = ["custom_network", "neural_network"]
 TARGETS = {
     "numbers": ("regression", "amount"),
@@ -34,6 +42,11 @@ RICH = {
     "outliers": "far", "categories": "target", "transform": "auto", "interactions": 3, "groups": 3, "unusual": True,
     "text": "words", "select": "auto", "columns": {"income": {"numeric_missing": "mean"}},
 }  # fmt: skip
+KEPT = {
+    "name": "kept",
+    "version": 2,
+    "checksum": "0123456789abcdef",
+}  # a saved thing that is no longer in the library
 COSTS = {"missed": 5, "false_alarm": 1}  # of the score "Cost 5:1"
 STEPS = [
     {"op": "tidy", "columns": ["city"], "case": "upper"},
@@ -125,6 +138,7 @@ SETUPS = {
         "stratified",
     ),
     "few words, a share of the variation": ("three", {"prep": {"text": "words", "max_words": 5, "pca": 0.9}}, "random"),
+    "a wider range, the same for all": ("numbers", {"range": {"share": 0.9, "width": "same"}, "prep": RICH}, "group"),
     "weights that only count in the scores": ("numbers", {"learn_weight": False}, "weight"),
     "weights of the rows, three classes": ("three", {}, "weight"),
     "costs of mistakes": (
@@ -139,6 +153,17 @@ SETUPS = {
         "random",
     ),
     "a search": ("numbers", {"search": {"trials": 2, "space": {"prep.bins": [0, 5]}}}, "random"),
+    "saved fixes and a saved preparation": (
+        "two",
+        {"steps": [{**s, "saved": KEPT} for s in STEPS], "prep": {"saved": KEPT, "bins": 4}},
+        "random",
+    ),
+    "whole preparations beside each other": ("two", {"grid": {"prep": ["auto", {"saved": KEPT, "bins": 3}]}}, "random"),
+    "saved values to try": (
+        "numbers",
+        {"search": {"saved": KEPT, "trials": 2, "space": {"prep.bins": [0, 5]}}},
+        "random",
+    ),
 }  # fmt: skip
 # Arguments of a training that do not change what the steps around it get.
 NO_SETUP = {
@@ -154,6 +179,9 @@ NO_SETUP = {
     "within": "survival, which networks refuse",
     "directions": "refused in words, in the last test",
     "seeds": "refused in words, in the last test",
+    "from_trial": "in test_networks.py, for a drawing that was deleted since",
+    "continue_from": "in test_networks.py, for a drawing that was deleted since",
+    "link": "set by the two above",
 }
 GOALS = ["absolute", "percentage", "quantile", "poisson", "tweedie"]
 
@@ -357,9 +385,22 @@ def walk(shop, run, folder, model, options):
     shop.note(run, "Tried in place of the tree.", tags=["swap"], favourite=True)
     simple = shop.train("ridge" if run["task"] == "regression" else "logistic")
     shop.compare(run, simple)
+    beside = shop.side_by_side(run, simple)
+    assert beside["comparable"] and sum(
+        beside["agreement"][k] for k in ("both_right", "both_wrong", "only_first", "only_second")
+    )
+    assert set(run.get("simple_guess", {}).values()) <= {"middle", "best", "answer"}
+    seen["looked at for weak spots"] = shop.weak_spots(run)["columns"]
     seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
-    seen["slices"] = [s["rows"] for s in shop.slices(run, "plan")["groups"]]
-    shop.largest_errors(run)
+    slices = shop.slices(run, "plan")["groups"]
+    assert all(
+        s["range"]["low"] <= s["range"]["score"] <= s["range"]["high"]
+        for s in slices
+        if s["range"]["low"] is not None
+    )
+    seen["slices"] = [s["rows"] for s in slices]
+    seen["worst rows"] = {frozenset(e["values"]) for e in shop.largest_errors(run)}
+    seen["report"] = report_of(shop, run)
     row = shop.explain_row(run, id=5, **about)
     seen["explained"] = {c["feature"] for c in row["contributions"]}
     number = (
@@ -373,6 +414,10 @@ def walk(shop, run, folder, model, options):
     shop.explain_rows(run, **about)
     shop.shap_values(run, **about)
     shop.importance(run)
+    assert (
+        shop.prepared(run).height
+        == store_files.read(shop.store.path / "splits" / run["split"] / "dev").height
+    )
     for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)
     if "columns" in options.get("prep", {}) and not options["prep"].get("text"):
@@ -384,7 +429,9 @@ def walk(shop, run, folder, model, options):
     shop.predict(run, folder / "new.csv", folder / "said.csv", reasons=2)
     seen["answers"] = pl.read_csv(folder / "said.csv").columns
     # One version in use: scored by its name, one row at a time, and watched.
-    shop.register(run, "orders")
+    shop.register(run, "orders", meant_for="planning", not_meant_for="prices", contact="Ada")
+    assert "Meant for: planning" in shop.model_card("orders@1")["text"]
+    assert shop.lineage(folder / "said.csv")["run"]["id"] == run["id"]
     version = registry.resolve(shop.store, "orders@1")
     scorer = Scorer(version, "orders@1")
     with watch.recorder_for(version, None) as recorder:
@@ -410,7 +457,35 @@ def walk(shop, run, folder, model, options):
         assert shop.outcomes_arrive("orders", silence="no", after=20)["silence"] == "no"
     assert shop.live_use("orders@1", min_rows=50)["arrival"]["arrive"] == "all"
     shop.export(run, folder / "exported", score_table="orders")
+    # The month after: learned again with the outcomes of use, beside the version before, and all of it with a new file.
+    newer = shop.renew("orders@1", folder / "new.csv")
+    seen["learned again"] = newer["added"]
+    learned = training.get_run(shop.store, newer["run"])
+    assert learned["threshold_rule"] == run["threshold_rule"] and learned["metric"] == run["metric"]
+    if not run["threshold_rule"]:
+        assert learned["spec"]["threshold"] == run["spec"]["threshold"]
+    seen["beside the one before"] = shop.compare_versions(newer["model"], "orders@1")["rows"]
+    known = pl.read_csv(folder / "orders.csv", infer_schema=False)
+    pl.concat([known, known.head(40).with_columns(id="9" + pl.col("id"))]).write_csv(folder / "next.csv")
+    again = shop.again("orders", folder / "next.csv", runs=[run["id"]])
+    assert not again["runs_failed"] and len(again["runs"]) == 1, again["runs_failed"]
+    seen["made again"] = again["tables"][0]["rows"], [r["title"] for r in again["results"]]
     return seen
+
+
+def report_of(shop, run):
+    """The report with this run: its numbers in a text, how it was done, and trained again on the same rows."""
+    page = shop.report()
+    numbers = page.numbers()
+    place, name = next((place, name) for place in numbers for name in numbers[place])
+    page.text(f"The first number is {{{place}: {name}}}.")
+    said = page.methods()
+    assert any(run["id"] in str(part) for part in said["parts"])
+    again = page.update([1])
+    assert not again["stayed"] and [r["changed"] for r in again["updated"]] == [0], again
+    page.keep_old()
+    # Not the numbers themselves: a score for amounts has none where a model says less than 0.
+    return [part["title"] for part in said["parts"]]
 
 
 @pytest.mark.parametrize("setup", SETUPS)
@@ -443,7 +518,8 @@ def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_pa
                 name not in options or name == "prep" or run["spec"].get(name, run.get(name)) == options[name]
             )
         walked[model] = walk(shop, run, folder, model, options)
-    assert all(walked[model] == walked[TREE] for model in swaps)
+    for model in swaps:
+        assert walked[model] == walked[TREE]
 
 
 @pytest.mark.parametrize("arrive", ARRIVALS)
@@ -499,6 +575,126 @@ def test_what_a_drawn_network_cannot_do_is_said_in_words(torch, tmp_path):
             shop.train(model, params=params_of(model), seeds=5)
     with pytest.raises(core.PipelineError, match="custom_network"):
         shop.train("stack", params={"models": ["ridge", "custom_network"]})
+
+
+def sold(shops=2, days=140, plan=7):
+    """Made-up daily sales of shops with a promotion. The last days are a plan."""
+    rng, t = np.random.default_rng(0), np.arange(days + plan)
+    parts = []
+    for i in range(shops):
+        promo = (rng.random(len(t)) < 0.15).astype(int)
+        value = (
+            100 * (i + 1) * (1 + 0.2 * np.sin(2 * np.pi * t / 7) + 0.4 * promo) * rng.normal(1, 0.05, len(t))
+        )
+        day = [dt.date(2024, 1, 1) + dt.timedelta(days=int(d)) for d in t]
+        known = [round(v, 1) if d < days else None for d, v in enumerate(value.tolist())]
+        parts.append(
+            pl.DataFrame({"day": day, "shop": f"s{i}", "area": "Coast", "promo": promo, "sales": known})
+        )
+    return pl.concat(parts)  # fmt: skip
+
+
+def walk_forecast(shop, model, folder):
+    """Every step around a forecast. Gives what must not depend on the model."""
+    params = {"n_estimators": 20} if "n_estimators" in pf.FORECASTERS[model]["params"] else {}
+    if model == "custom_network":
+        shop.save_network("mine", shop.network("simple"))
+        params = {"network": "mine", "max_epochs": 5}
+    run = shop.train(model, params=params)
+    shop.note(run, "Tried in place of another.", favourite=True)
+    shop.compare(run, shop.train("last_value"))
+    seen = {"result": shop.summary(run, add=True)["text"] != ""}
+    seen["out of fold"] = shop.out_of_fold(run).columns
+    seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]
+    said = shop.forecast(run, folder / "sold.csv")
+    seen["answers"] = said.columns, said.height, said["sales"].null_count()
+    shop.register(run, "demand")
+    shop.predict(run, folder / "sold.csv", folder / "said.csv")
+    shop.drift("demand@1", folder / "sold.csv")
+    shop.export(run, folder / "exported", score_table="sold")
+    assert shop.report(folder / "report.html")["results"]
+    return seen
+
+
+def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch, made_up_weights):
+    """Season, holidays, a column known ahead, ranges and totals: set once, whatever model comes next."""
+    walked = {}
+    pretrained.add_file(made_up_weights)
+    for model in here(pf.FORECASTERS):
+        folder = tmp_path / model
+        folder.mkdir()
+        sold(days=200).write_csv(folder / "sold.csv")  # long enough for a network over the whole past
+        shop = lc.create(folder / "shop", task="forecasting")
+        shop.add(folder / "sold.csv")
+        shop.roles("sold", sales="target", day="time", shop="group", promo="ahead")
+        shop.split("sold", horizon=7, folds=3, events={"2024-03-31": "Easter"}, levels=["area"])
+        walked[model] = walk_forecast(shop, model, folder)
+    assert all(seen == walked["baseline"] for seen in walked.values())
+
+
+def test_every_model_of_time_keeps_the_steps_around_it_working(tmp_path):
+    """Dates become the time and the event once; the curve, the split and rows under way do not mind the model."""
+    rng, first = np.random.default_rng(0), dt.date(2015, 1, 1)
+    start, size = rng.integers(0, 3000, 500), rng.normal(size=500).round(2)
+    end = start + 1500 * rng.weibull(2, 500) * np.exp(-0.3 * size)
+    day = lambda d: str(first + dt.timedelta(days=int(d)))  # noqa: E731
+    rows = {
+        "built": [day(d) for d in start],
+        "failed": [day(d) if d < 3650 else None for d in end],
+        "size": size,
+    }
+    pl.DataFrame(rows, strict=False).write_csv(tmp_path / "parts.csv")
+    pl.DataFrame({"built": ["2020-01-01"] * 3, "size": [0.1] * 3, "age": [0.5, 3, 5]}).write_csv(
+        tmp_path / "now.csv"
+    )
+    shop = lc.create(tmp_path / "wear", task="survival")
+    shop.add(tmp_path / "parts.csv")
+    shop.watched("parts", "built", "failed", day(3650), unit="years")
+    shop.split("parts")
+    walked = {}
+    for model in here(core.SURVIVAL_MODELS):
+        folder = tmp_path / model
+        run = shop.train(model, at=2)
+        shop.compare(run, shop.train("cox", at=2))
+        seen = {
+            "result": shop.summary(run, add=True)["text"] != "",
+            "test rows": shop.final_evaluation(run)["rows"],
+        }
+        for name, options in (("start", {"output": "both"}), ("under way", {"since": "age", "ahead": 2})):
+            shop.predict(run, tmp_path / "now.csv", folder / "said.csv", **options)
+            seen[name] = pl.read_csv(folder / "said.csv").columns
+        shop.register(run, model)
+        shop.drift(f"{model}@1", tmp_path / "now.csv", min_rows=1)
+        shop.export(run, folder / "exported", score_table="parts")
+        with TestClient(
+            create_app(registry.resolve(shop.store, f"{model}@1"), watch=folder / "use")
+        ) as client:
+            rows = [{"built": "2020-01-01", "size": s} for s in (0.1, -1)]
+            said = client.post("/v1/predict", json={"rows": rows})
+            ids = said.json()["prediction_ids"]
+            told = [{"id": i, "actual": True, "after": 1.5} for i in ids]
+            seen["matched"] = client.post("/v1/outcomes", json={"outcomes": told}).json()["matched"]
+        shop.collect_live_use(f"{model}@1", folder / "use")
+        shop.outcomes_arrive(model, complete=str(dt.date.today() - dt.timedelta(days=1)))
+        live = shop.live_use(f"{model}@1")
+        seen["in use"] = [live["known"], live["chances"]["unit"], live["waiting"]["why"]]
+        walked[model] = seen
+    assert walked["cox"]["matched"] == 2 and walked["cox"]["in use"] == [2, "years", "still"]
+    assert shop.report(tmp_path / "report.html")["results"]
+    assert walked["cox"]["under way"] == ["has_failed_within_2"]
+    assert all(seen == walked["cox"] for seen in walked.values())
+
+
+@pytest.mark.parametrize("model", ["custom_network", "neural_network"])
+def test_where_there_is_no_network_yet_it_is_said_in_words(tmp_path, model):
+    shop, lasts = lc.create(tmp_path / "p", task="survival"), np.arange(1, 201)
+    pl.DataFrame({"days": lasts, "over": ["yes", "no"] * 100, "x": lasts % 7}).write_csv(tmp_path / "t.csv")
+    shop.add(tmp_path / "t.csv")
+    shop.roles("t", days="target", over="event")
+    shop.split("t")
+    with pytest.raises(core.PipelineError) as said:
+        shop.train(model)
+    assert "lightgbm" in str(said.value)
 
 
 # ---- without a target: another method for groups or unusual rows
@@ -569,7 +765,7 @@ def test_another_method_for_groups(visits, tmp_path):
     assert not any(g.get("name") for g in new["result"]["groups"])
     visits.name_groups(new, offered=True)
 
-    visits.register(old, "kinds")
+    visits.register(old, "kinds", meant_for="planning", not_meant_for="prices", contact="Ada")
     visits.promote("kinds", 1, by="Ada", reason="first")
     visits.register(new, "kinds")
     before = everywhere(visits, old, tmp_path / "old", "kinds@1")
@@ -607,7 +803,7 @@ def test_a_new_version_without_a_target(visits, tmp_path):
     """Called in the same way, but nobody finds out by accident that the answers mean something else."""
     old, new = (visits.find_groups("visitors", 3, seed=seed, features=["spend", "visits"]) for seed in (1, 2))
     for run in (old, new):
-        visits.register(run, "kinds")
+        visits.register(run, "kinds", meant_for="planning", not_meant_for="prices", contact="Ada")
     asked = [
         TestClient(create_app(registry.resolve(visits.store, f"kinds@{v}"))).get("/v1/schema") for v in (1, 2)
     ]

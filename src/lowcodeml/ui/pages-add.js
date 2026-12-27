@@ -2,9 +2,10 @@
 import { ApiError, button, checkbox, closer, del, dialog, field, fitting, form, get, grouped, h, input, notice, num, picks, plural, problem, select, size, start, tell, tick, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
 import { canAsk, partsOf, preview } from "./pages-look.js";
+import { againDialog } from "./pages-again.js";
 
-const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb,.sav,.zsav,.por,.sas7bdat,.xpt,.dta,.gz,.zip".split(",");
-const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
+export const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb,.sav,.zsav,.por,.sas7bdat,.xpt,.dta,.gz,.zip".split(",");
+export const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
 const ICONS = { xlsx: "table", xls: "table", xlsm: "table", xlsb: "table", ods: "table", parquet: "stack", sqlite: "data", sqlite3: "data", db: "data", duckdb: "data", ddb: "data", zip: "stack" };
 const iconOf = (kind) => ICONS[kind] ?? "sheet";
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
@@ -394,7 +395,7 @@ export function addData(app, { as = null, file: first = null } = {}) {
       throw new ApiError({ title: wanted > 1 ? `${count}. The reason is below each file that is missing. Fix it or remove the file, then press the button again.` : "Nothing was added. The reason is below." });
     } else if (results.length > 1) finished(results.map((r) => r.result), results.filter((r) => r.old != null).length);
     else {
-      if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`);
+      if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`, false, { words: "Update everything…", act: () => againDialog(app, added[0].table, true) });
       else if (added[0].compared?.says.length) toast(`Added ${added[0].table}. ${plural(added[0].compared.says.length, "difference")} from ${added[0].compared.with}, listed under File.`);
       leave("data", { table: added[0].table });
     }
@@ -470,9 +471,9 @@ let before = null;
 
 /**
  * Two ways to files, like in the file window of an operating system: the places at the left, what is in them at the right.
- * `own` is the part for files of this computer. `chosen` is the list of the dialog.
+ * `own` is the part for files of this computer. `chosen` is the list of the dialog; with `one`, a single file is wanted.
  */
-function places(app, own, chosen) {
+export function places(app, own, chosen) {
   const roots = Object.entries(app.info.roots), side = h("ul"), list = h("ul", { class: "entries" }), path = h("ol", { class: "crumbs" });
   const search = input("", { type: "search", placeholder: "Search in this folder", "aria-label": "Search in this folder", oninput: () => entries() });
   const foot = h("div", { class: "row" }), folder = h("div", { class: "folder-view", hidden: true }, h("nav", { "aria-label": "Path" }, path), search, list, foot);
@@ -515,8 +516,8 @@ function places(app, own, chosen) {
     if (focused) [...list.querySelectorAll("button, input")].find((n) => n.value === focused)?.focus();
     const open_ = files.map((e) => [inside(e.name), e]).filter(([at]) => !chosen.find(shown.root, at));
     foot.replaceChildren(...[
-      files.length > 1 && open_.length > 0 && button(open_.length < files.length ? `Choose the other ${plural(open_.length, "file")}` : `Choose all ${num(open_.length)} files${wanted ? " found" : " here"}`, () => chosen.add(shown.root, open_), "text"),
-      ...ofOneKind(files).map(([kind, some]) => button(`Use ${ofOneKind(files).length > 1 ? `the ${kind} files of ` : ""}this folder as one table`, () => chosen.whole(shown.root, shown.path, shown.path.split("/").at(-1), some.map((e) => [inside(e.name), e]), kind), "text")),
+      !chosen.one && files.length > 1 && open_.length > 0 && button(open_.length < files.length ? `Choose the other ${plural(open_.length, "file")}` : `Choose all ${num(open_.length)} files${wanted ? " found" : " here"}`, () => chosen.add(shown.root, open_), "text"),
+      ...(chosen.one ? [] : ofOneKind(files)).map(([kind, some]) => button(`Use ${ofOneKind(files).length > 1 ? `the ${kind} files of ` : ""}this folder as one table`, () => chosen.whole(shown.root, shown.path, shown.path.split("/").at(-1), some.map((e) => [inside(e.name), e]), kind), "text")),
       bare.length > 0 && button(`Show ${plural(bare.length, "folder")} without data files`, () => {
         all = true;
         entries();

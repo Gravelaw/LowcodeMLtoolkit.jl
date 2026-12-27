@@ -290,7 +290,9 @@ def test_costs_are_worked_out_for_old_runs_and_choose_the_next(split):
         for f in rows.sort("__fold", maintain_order=True).partition_by("__fold", maintain_order=True)
     ]
     assert [f["Cost 5:1"] for f in old["folds"]] == pytest.approx(per_fold)
-    assert old["baseline"]["Cost 5:1"]["mean"] > 2
+    # Always the cheaper answer: yes to everybody costs 1 for each no, and no to everybody 5 for each yes.
+    yes = rows["actual"].mean()
+    assert old["baseline"]["Cost 5:1"]["mean"] == pytest.approx(min(1 - yes, 5 * yes), abs=0.02)
 
     new = split.train("logistic", metric="Cost 5:1", threshold="best")
     assert new["spec"]["threshold"] < 0.4  # missing a yes is dear, so yes is said sooner
@@ -538,7 +540,7 @@ def test_a_registered_model_carries_no_code(split):
     assert watch._metric(Scorer(folder)) == "accuracy"
     assert [
         g["passed"] for g in registry.gates(split.store, "churn", 1) if g["gate"].startswith("better than")
-    ] == [True]
+    ] == [False]  # by this score, yes to everybody is hard to beat
 
 
 def test_a_live_model_is_followed_by_what_its_mistakes_cost(split):

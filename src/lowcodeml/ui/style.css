@@ -181,6 +181,7 @@ textarea {
   border-radius: var(--radius-8);
 }
 select {
+  max-width: 100%; /* a long name of a column does not make the page wider */
   padding-right: var(--space-32); /* room for the arrow */
   appearance: none;
   background-image: var(--chevron);
@@ -516,6 +517,7 @@ form,
   flex-wrap: wrap;
   gap: var(--space-8) var(--space-14);
   align-items: center;
+  max-width: 100%;
 }
 .tools {
   color: var(--soft);
@@ -524,6 +526,10 @@ form,
   display: flex;
   gap: var(--space-8);
   align-items: center;
+  max-width: 100%;
+}
+.tools > label > select {
+  min-width: 0;
 }
 .stage {
   display: flex;
@@ -1501,6 +1507,10 @@ section,
 .fold {
   background: var(--tint);
 }
+.strip-bar > .test {
+  min-width: max-content; /* its word stays whole, also when few rows are locked */
+  padding-right: var(--space-10);
+}
 .test {
   margin-left: var(--space-6);
   background: var(--gold);
@@ -2070,6 +2080,33 @@ form > [role="alert"]:empty,
 .dashboard.aged {
   opacity: 0.55;
 }
+/* Report: headings and own text between the results, and the place where one is added. */
+.own-heading > header > :is(h2, h3) {
+  font-size: var(--text-large);
+}
+.own-heading > header > h3 {
+  font-size: var(--text-heading);
+}
+.add-here {
+  margin-block: calc(-1 * var(--space-8));
+}
+.written {
+  flex: 1 1 32ch; /* on a phone the buttons go below the words */
+  min-width: min(100%, 24ch);
+  max-width: 70ch;
+}
+.written .taken {
+  border-bottom: 1px dotted currentcolor;
+}
+.numbers-list {
+  max-height: 50vh;
+  overflow: auto;
+}
+.numbers-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .filter-sheet {
   width: 280px;
   max-height: min(420px, 70vh);
@@ -2243,6 +2280,13 @@ dialog section,
 .notice.ask > div:first-child {
   flex: 1 1 320px;
 }
+.notice.beside {
+  background: var(--tint);
+  color: var(--ink);
+}
+.notice.beside > :is(p, ul, details) {
+  font-weight: 400;
+}
 .notice.bad {
   background: var(--bad-bg);
   color: var(--bad);
@@ -2286,6 +2330,7 @@ html:has(.savebar) {
   box-shadow: inset calc(-10px - var(--bar, 0px)) 0 8px -8px var(--control);
 }
 .scroll {
+  isolation: isolate; /* its fixed headings stay below the links above the table */
   position: relative; /* words for screen readers in its cells stay inside, and do not make the page wider */
   max-width: 100%;
   max-height: var(--pane-height, 76vh);
@@ -3345,4 +3390,27 @@ dialog.large {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-8);
   align-items: center;
+}
+/* SavedList: what is kept for all projects, one line each. */
+.saved-list {
+  display: grid;
+  padding: 0;
+  list-style: none;
+}
+.saved-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-16);
+  align-items: start;
+  justify-content: space-between;
+  max-width: none;
+  padding: var(--space-14) 0;
+  border-bottom: 1px solid var(--line);
+}
+.saved-list > li > div:first-child {
+  display: grid;
+  flex: 1 1 260px;
+  gap: var(--space-4);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

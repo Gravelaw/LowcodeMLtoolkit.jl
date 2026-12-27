@@ -3,6 +3,7 @@
 // The server keeps the choices and draws every chart from its table as it is now (dashboards.py).
 import { beneath, blob, button, checkbox, closer, dialog, empty, facts, field, form, h, input, more, notice, plural, problem, save, section, select, tell, tick, toast } from "./core.js";
 import { drawChart, HOW } from "./pages-charts.js";
+import { whatItHolds } from "./pages-report.js";
 
 export const boardTabs = (app, now) => {
   const { table } = app.query, to = (query, words, current) => h("a", { href: app.address("explore", query), "aria-current": current ? "page" : null }, words);
@@ -105,6 +106,7 @@ const titleOf = ({ table, settings: s }) => `${s.up && s.summary ? `${HOW[s.summ
 
 function boardOf(app, name) {
   const grid = h("div", { class: "dashboard" }), bar = h("div", { class: "row filters" }), counted = h("p", { role: "status" }), node = h("div", { class: "says" }, h("h2", null, name), bar, counted, grid);
+  const sizes = new Map(); // what draws the charts of each tile anew
   let state = null, filters = [], turn = 0, saving = Promise.resolve();
   const plain = (all) => all.map(({ column, values, from, to }) => ({ column, values, from, to }));
 
@@ -118,7 +120,7 @@ function boardOf(app, name) {
   // The charts of this page answer to the filters. Everything else about them is as on "Make a chart".
   const own = Object.create(app);
   own.board = null;
-  own.choose = (pick) => {
+  const choose = (pick) => {
     for (const [column, value] of Object.entries(pick)) {
       const old = filters.find((f) => f.column === column);
       if (old) Object.assign(old, { values: [value], from: null, to: null });
@@ -265,6 +267,7 @@ function boardOf(app, name) {
     const parts = [...grid.children];
     by < 0 ? parts[to].before(parts[i]) : parts[to].after(parts[i]);
     [...grid.children].forEach((part, k) => part.controls(k));
+    settle();
     grid.children[to].querySelector(".tile-menu > button").focus();
     tell(`Place ${to + 1} of ${all.length}.`);
   }
@@ -273,7 +276,19 @@ function boardOf(app, name) {
     await keepCharts();
     return load();
   };
+  /** The tiles that stand in the same row as this one: halves in pairs, a full one alone. */
+  const besides = (one) => {
+    const rows = [];
+    for (const next of state.charts) {
+      const last = rows.at(-1);
+      last?.length === 1 && last[0].width !== "full" && next.width !== "full" ? last.push(next) : rows.push([next]);
+    }
+    return rows.find((row) => row.includes(one)) ?? [one];
+  };
+  /** After tiles moved or changed their width, each has the height of the row where it stands now. */
+  const settle = () => sizes.forEach((charts) => charts.forEach((draw) => draw()));
   function drawCharts() {
+    sizes.clear();
     if (!state.charts.length) return grid.replaceChildren(empty("This dashboard is empty", h("p", null, "Add up to eight charts. Each one keeps following its table."), button("Add a chart", () => app.go("explore", { board: name }), "main")));
     grid.replaceChildren(...state.charts.map((one, k) => {
       const where = { table: one.table, board: name, piece: one.id }, menu = h("div", { class: "row tile-menu" }), number = one.settings.kind === "number";
@@ -283,7 +298,12 @@ function boardOf(app, name) {
       let shown;
       if (one.gone) shown = [section(titleOf(one), null, h("p", null, one.gone), one.missing && h("div", { class: "row" }, button("Choose another column", edit)))];
       else if (one.problem) shown = [section(titleOf(one), null, h("p", null, one.problem), one.empty && h("div", { class: "row" }, button("Clear the filters", clear)))];
-      else shown = drawing(own, one);
+      else {
+        sizes.set(one, new Set());
+        const mine = Object.create(own), row = { name: () => `row of ${besides(one)[0].id}`, charts: sizes.get(one), resize: () => besides(one).forEach((tile) => sizes.get(tile)?.forEach((draw) => draw())) };
+        mine.choose = Object.assign((pick) => choose(pick), { row });
+        shown = drawing(mine, one);
+      }
       const [frame] = shown, part = h("div", { class: `part ${one.width}` }, shown);
       const above = [
         one.before && notice("warn", one.before, button("Update", () => load([one.id]))),
@@ -302,6 +322,7 @@ function boardOf(app, name) {
             one.width = one.width === "full" ? "half" : "full";
             part.className = `part ${one.width}`;
             keepCharts();
+            settle();
             part.controls(at());
             menu.querySelector("button").focus();
           }),
@@ -339,8 +360,9 @@ function boardOf(app, name) {
       const kept = findings();
       if (!kept.length) return toast("There is no chart to save yet.", true);
       const words = `${filterWords()} ${state.rows.join(". ")}.\nThis file holds the pictures and the numbers behind them, up to 1,000 lines per chart. Filters do not work in this file, and it does not follow the tables any more.`;
-      save(await blob(`${app.home()}/report.html`, { title: name, summary: words, findings: kept.map(({ from, total, ...finding }) => finding) }), `${name.replace(/[^\w -]+/g, "").trim() || "dashboard"}.html`);
-      toast("Saved to your downloads.");
+      // Each result gets its place as a name, so that the choice beside it finds it again.
+      const sent = kept.map(({ from, total, ...finding }, i) => ({ ...finding, id: String(i) }));
+      await whatItHolds(app, `${name.replace(/[^\w -]+/g, "").trim() || "dashboard"}.html`, { of: sent, write: (choice) => blob(`${app.home()}/report.html`, { title: name, summary: words, findings: sent, choice }) });
     }),
     button("Add all to the report", async () => {
       const kept = findings();

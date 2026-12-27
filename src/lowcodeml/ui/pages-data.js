@@ -4,6 +4,7 @@ import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
+import { againDialog } from "./pages-again.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
 import { mayName, namesOf, openNames, openNamesFile, saidOf, titleOf } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
@@ -122,7 +123,8 @@ function made(app, name, info, things, inShort) {
       differs.length > 0 && h("div", { class: "form", style: { flex: "1 0 100%" } }, h("h3", null, `Compared with ${info.compared.with}`), list(differs.slice(0, 3)), differs.length > 3 && fold(`${differs.length - 3} more`, list(differs.slice(3))),
         lost.length > 0 && h("small", null, `Changing the type of ${lost.length === 1 ? lost[0] : "these columns"} shows the values again.`)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
-      info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
+      info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update), button("Update everything…", () => againDialog(app, info.outdated.find((t) => app.view.tables[t]) ?? name, true), said ? "text" : "", { title: "Also the other tables, charts, results and, if you like, models that hold the old rows" })),
+      !from.inputs && !from.copied && !from.made_from && !from.run && button("Do it again with a new file…", () => againDialog(app, name), "", { title: "Next month's file, for example: everything made from this table is made again" }),
       from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), ...fromWhere(app, name, info, button("Details…", where, "text"))] },
     { title: "Clean", now: inShort, body: [things, any && beforeAfter(info), any && changes,
       h("a", { href: app.address("data", { table: name, view: "clean", show: "found" }) }, "See what to clean"),
@@ -139,7 +141,7 @@ function made(app, name, info, things, inShort) {
       asked && notice("warn", info.roles[asked.column] === asked.use ? `${asked.column} is used now, but not yet for these test rows. Set them aside again.` : `${asked.question} ${asked.text}`, info.roles[asked.column] !== asked.use && button("Answer…", choose("inputs"))),
       target && button(app.view.task === "forecasting" ? "Change target…" : "Change target or columns…", choose("target"), "text"),
       target ? button(mine ? "Change split…" : "Set test rows aside…", choose("rows"), mine ? "text" : "") : button("Choose what to predict…", choose("target"))] },
-    ["classification", "regression", "survival"].includes(app.view.task) && { title: "Prepare for models", now: prepWords(app, info)[0].toLowerCase(), body: [
+    ["classification", "regression", "survival"].includes(app.view.task) && { title: "Prepare for models", now: info.prep_from ? prepWords(app, info)[0] : prepWords(app, info)[0].toLowerCase(), body: [
       h("p", null, prepWords(app, info)[1]), button("Scale, fill, encode…", () => prepDialog(app, name), "text")] },
   ].filter(Boolean);
   const heads = steps.map(({ title, now, gold }, i) => h("button", { type: "button", class: gold ? "gold" : null, "aria-expanded": "false", "aria-controls": `step-${i + 1}`, onclick: () => {
@@ -285,7 +287,7 @@ async function rowsView(app, name) {
 
 const ROLE_WORDS = { feature: "Input", target: "Target: predict this", id: "Identifier", ignore: "Not used", group: "Group: keep together", time: "Time: earlier predicts later", weight: "Weight of the row" };
 const EVENT_WORDS = { ...ROLE_WORDS, target: "Time: how long until it happened", event: "Event: did it happen?", time: "Date: earlier predicts later" };
-const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date" };
+const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date", feature: "Input: say when you know it", ahead: "Known in advance", until_now: "Known only afterwards", fixed: "Never changes in a series" };
 /** Without anything to predict, a role only says what to leave out when rows are compared. */
 const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used" };
 const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with the target", missing: "Not in the rows to score", "new values": "New values", empty: "Empty", constant: "Never changes", "repeated id": "Repeated identifier", identifier: "Almost all different" };
@@ -368,7 +370,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   const words = !model ? ROW_WORDS : ({ forecasting: SERIES_WORDS, survival: EVENT_WORDS })[app.view.task] ?? (Object.values(info.roles).includes("event") ? { ...ROLE_WORDS, event: "Event: only for time until something happens" } : ROLE_WORDS);
   const apart = (c) => info.left_out[c.column];
-  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? "Input (automatic)" : "Used (automatic)");
+  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
@@ -424,7 +426,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { for (const c of chosen) if (key === "role" || c.type) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
     if (document.activeElement !== find) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove();
-    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => ["feature", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
+    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => [app.view.task === "forecasting" ? "ahead" : "feature", "until_now", "fixed", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
       : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), button("Names from a file", () => openNamesFile(app, name), "text", { title: "Say what codes such as 1, 2 and 3 stand for" }), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
   }
   function drawBar() {
@@ -533,6 +535,7 @@ function whereFrom(app, name, column) {
       h("p", null, h("b", null, "Where it comes from: "), o.sentence.slice(column.length + 2)),
       more && fold("Step by step", h("ol", null, o.path.map((s) => h("li", null, `${s.words} `, s.table !== name && h("small", null, `in ${s.table}`))))),
       o.reads_target && notice(o.only_earlier ? "info" : "warn", o.only_earlier ? `It holds earlier values of the target (${o.reads_target}). Only those known before each row count.` : `It was made from the target (${o.reads_target}), so a model that gets it can look better than it is.`),
+      o.rows_chosen_by && notice("warn", `The target (${o.rows_chosen_by}) chose which rows the other table has. So a model can tell the answer from this column, also from a blank.`),
       o.made.length > 0 && h("p", null, h("b", null, "Made from it: "), ...list(others.map((m) => (m ? h("a", { href: app.address("data", { table: m.table }) }, m.table === name ? m.column : `${m.column} in ${m.table}`) : `${plural(o.made.length - 7, "more column")}`))), "."),
       o.runs.length > 0 && h("p", null, h("b", null, "Used by: "), ...list([...o.models.filter((m) => m.live).map((m) => h("a", { href: app.address("deploy") }, `${m.model}, live`)), ...o.runs.slice(-6).reverse().map((r) => h("a", { href: app.address("model", { run: r.run }) }, `run ${r.run}${r.blocks.length ? ", where a block reads it by name" : ""}`))]), o.runs.length > 6 ? ` and ${plural(o.runs.length - 6, "earlier run")}.` : "."),
     ].filter(Boolean));

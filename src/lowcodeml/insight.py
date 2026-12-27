@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import cluster, codes, patterns, renames
+from . import cluster, codes, counted, patterns, renames, store_files
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -350,19 +350,27 @@ def _direction(level: np.ndarray | None, push: np.ndarray) -> float | None:
 
 
 def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dict]:
-    """Validation rows the model got most wrong while they were held out: the first ones worth explaining."""
+    """Validation rows the model got most wrong while they were held out: the first ones worth explaining. `values`
+    holds what the model read there, the column it relies on most first: such a row is often a mistake in the data."""
     run = _table_run(store, run_id)
     spec = run["spec"]
     folder = store.path / "runs" / run["id"]
-    oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
+    oof = store_files.scan(folder / "oof")
     many = core.is_multiclass(spec)
-    if core.is_survival(
-        spec
-    ):  # the chance by the chosen time; rows that were lost before it cannot be judged
-        at, by = spec["times"][0], 1 - pl.col("chance_0")
+    if core.is_survival(spec):
+        # The chance by the chosen time. Rows that were lost before it cannot be judged; where something else ended it
+        # by then, it is known that it did not happen.
+        at = spec["times"][0]
         early = (pl.col("actual") <= at) & (pl.col("happened") == 1)
-        oof = oof.filter(early | (pl.col("actual") > at)).with_columns(predicted=by)
-        gap = pl.when(early).then(1 - by).otherwise(by)
+        known = early | (pl.col("actual") > at)
+        if spec["event"].get("ended_by"):
+            known |= pl.col("ended") > 1
+        if core.no_chances(spec):  # then its place among the risks stands for the chance
+            by, shown = pl.col("predicted").rank() / pl.len(), pl.col("predicted").clip(upper_bound=700).exp()
+        else:
+            by = shown = 1 - pl.col("chance_0")
+        oof = oof.filter(known).with_columns(by.alias("__by"), predicted=shown)
+        gap = pl.when(early).then(1 - pl.col("__by")).otherwise(pl.col("__by"))
     elif many:  # the further the chance of the real class is from 1, the larger the error
         columns = zip(spec["classes"], core.probability_columns(spec), strict=True)
         chance = pl.coalesce(pl.when(pl.col("actual") == c).then(pl.col(name)) for c, name in columns)
@@ -372,10 +380,16 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
     # The names start with two underscores, because the target or the id can be called "gap" or "predicted".
     worst = oof.select(ROW, gap.alias("__gap"), pl.col("predicted").alias("__predicted"))
     worst = worst.sort(["__gap", ROW], descending=[True, False]).head(limit)
-    columns = list(dict.fromkeys([ROW, *core.answer_columns(spec), *([spec["id"]] if spec["id"] else [])]))
-    joined = worst.collect().join(_dev(store, run).select(columns).collect(), on=ROW, how="left")
+    ranked = [p["feature"] for p in run["explanation"]["permutation"]]
+    others = [c for c in dict.fromkeys([*ranked, *spec["features"]]) if c in spec["features"]]
+    columns = [ROW, *core.answer_columns(spec), *([spec["id"]] if spec["id"] else []), *others]
+    columns = list(dict.fromkeys(columns))
+    worst = worst.collect()
+    found = _dev(store, run).select(columns).join(worst.lazy().select(ROW), on=ROW, how="semi").collect()
+    joined = worst.join(found, on=ROW, how="left")
     joined = joined.sort(["__gap", ROW], descending=[True, False])
     ids = tables.json_rows(joined.select(spec["id"])) if spec["id"] else [{}] * joined.height
+    values = tables.json_rows(joined.select(others))
     return [
         {
             "row": joined[ROW][i] + 1,
@@ -383,6 +397,7 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
             "actual": _actual(joined[i], spec),
             "predicted": joined["__predicted"][i],
             **({"chance": 1 - joined["__gap"][i]} if many else {}),
+            "values": values[i],
         }
         for i in range(joined.height)
     ]
@@ -422,21 +437,24 @@ def partial_dependence(
     def predict(frame: pl.DataFrame) -> np.ndarray:
         answers = core.predict_pipeline(fitted, frame)[0]
         if core.is_survival(spec):
-            return 1 - answers[:, 1]
+            return _risk(answers) if core.no_chances(spec) else 1 - answers[:, 1]
         return answers[:, at] if many else answers
 
     sample = _sample(store, run, rows)
     much = _weights(sample, spec)
     present = sample[column].drop_nulls()
+    careful = counted.least(store)
+    if careful:  # then the values to try are none that only a few people have
+        present = _shared(store, run, sample, column, careful)
     if present.is_empty():
         raise PipelineError(f"'{column}' has no values in these rows.")
     dtype = present.dtype
     kind = "date" if dtype.is_temporal() else "number" if dtype.is_numeric() else "label"
     if kind == "label":
         counts = present.value_counts(name="__rows").sort(["__rows", column], descending=[True, False])
-        chosen, counted = counts[column].head(MAX_LABELS), counts["__rows"].to_list()
+        chosen, sizes = counts[column].head(MAX_LABELS), counts["__rows"].to_list()
     else:
-        chosen, counted = _grid(present, points), None
+        chosen, sizes = present if careful else _grid(present, points), None
 
     def average(value: Any) -> float:
         same = sample.with_columns(pl.lit(value, dtype=dtype).alias(column))
@@ -444,7 +462,7 @@ def partial_dependence(
 
     shown = [r[column] for r in tables.json_rows(chosen.to_frame(column))]
     line = [
-        {"value": s, "prediction": average(v), **({"rows": counted[i]} if counted else {})}
+        {"value": s, "prediction": average(v), **({"rows": sizes[i]} if sizes else {})}
         for i, (s, v) in enumerate(zip(shown, chosen, strict=True))
     ]
     usual = predict(sample)
@@ -456,7 +474,7 @@ def partial_dependence(
         "column": column,
         "kind": kind,
         "outcome": _outcome(spec, outcome),
-        "by": spec["times"][0] if core.is_survival(spec) else None,
+        "by": spec["times"][0] if core.is_survival(spec) and not core.no_chances(spec) else None,
         "points": line,
         "missing": average(None) if sample[column].null_count() else None,
         "average": float(np.average(usual, weights=much)),
@@ -464,6 +482,40 @@ def partial_dependence(
         "rows": sample.height,
         "labels_left_out": counts.height - len(chosen) if kind == "label" else 0,
     }
+
+
+def _shared(store: Store, run: dict, sample: pl.DataFrame, column: str, fewest: int) -> pl.Series:
+    """The values of a column to try without telling about one person: labels that enough people have, and round steps
+    through the range that numbers have without the `fewest` people at each end."""
+    table = run["table"]
+    rows = (
+        _dev(store, run)
+        .join(sample.lazy().select(ROW), on=ROW, how="semi")
+        .filter(pl.col(column).is_not_null())
+    )
+    schema = rows.collect_schema()
+    if not (schema[column].is_numeric() or schema[column].is_temporal()):
+        kept = counted.enough(store, table, rows, [column])
+        return kept.select(column).collect()[column]
+    if schema[column].is_integer() and rows.select(pl.col(column).n_unique()).collect().item() <= 12:
+        kept = counted.enough(store, table, rows, [column])
+        return kept.select(pl.col(column).unique().sort()).collect()[column]
+    kept = counted.enough(store, table, rows, [])
+    number = pl.col(column).to_physical().cast(pl.Float64)
+    low, high = -np.inf, np.inf
+    for person in [p for p in counted.people(store, table) if p in schema] or [ROW]:
+        each = np.sort(kept.group_by(person).agg(number.mean()).collect()[column].to_numpy())
+        if len(each) < 3 * fewest:
+            raise PipelineError(counted.few(store, table, 3 * fewest), "not_sent")
+        low, high = max(low, each[fewest]), min(high, each[-1 - fewest])
+    counted.note(table, [column])
+    steps = np.linspace(low, high, 12)[1:-1] if high > low else np.array([])
+    if not schema[column].is_integer() and not schema[column].is_temporal() and len(steps):
+        steps = np.round(steps, max(0, 2 - int(np.floor(np.log10(high - low)))))
+    values = pl.Series(column, steps, dtype=pl.Float64)
+    if schema[column].is_integer() or schema[column].is_temporal():
+        values = values.round().cast(pl.Int64)
+    return values.cast(schema[column]).unique().sort()
 
 
 def _grid(present: pl.Series, points: int) -> pl.Series:
@@ -521,7 +573,7 @@ def _check_explainable(scorer: Scorer) -> None:
 
 
 def _dev(store: Store, run: dict) -> pl.LazyFrame:
-    return pl.scan_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
+    return store_files.scan(tables.split_file(store, run["split"], "dev"))
 
 
 def _weights(frame: pl.DataFrame, spec: dict) -> np.ndarray | None:
@@ -674,7 +726,7 @@ def _estimated(fitted: dict) -> bool:
     kind = fitted["model"]["kind"]
     if kind == "random_forest" and "slope" in (fitted["model"].get("chances") or {}):
         return True  # its parts add up to the chance before the correction, not to the one after
-    return kind in ("kernel", "network", "graph", "stack") or (
+    return kind in ("kernel", "network", "graph", "stack", "steps") or (
         kind == "random_forest" and core.is_multiclass(fitted["spec"])
     )
 
@@ -755,8 +807,15 @@ def _estimate(fitted: dict, frame: pl.DataFrame, center: dict) -> Explained:
         for j in range(d):
             own = np.take_along_axis(change, ranks[None, None, :, j, None], axis=1)[:, 0]
             pushes[rows, :, j] = own.mean(axis=1)
-    note = f"Estimated from {m} typical rows in {orders} orders. The parts add up; small ones can be noise."
-    return Explained(pushes, begins.mean(axis=0), predicted, [*_unseen_notes(fitted, unseen, frame), note])
+    notes = [
+        f"Estimated from {m} typical rows in {orders} orders. The parts add up; small ones can be noise."
+    ]
+    if fitted["model"]["kind"] == "steps":
+        at = fitted["spec"]["times"][0]
+        notes.append(
+            f"Effects can change over time in this model. These are about what gathers until {at:g}."
+        )
+    return Explained(pushes, begins.mean(axis=0), predicted, [*_unseen_notes(fitted, unseen, frame), *notes])
 
 
 def _by_feature(fitted: dict, values: np.ndarray) -> np.ndarray:
@@ -874,7 +933,7 @@ def _story(scorer: Scorer, frame: pl.DataFrame, why: Explained, i: int, outcome:
     ]
     parts.sort(key=lambda p: -abs(p["contribution"]))
     curve = {}
-    if core.is_survival(spec):
+    if core.is_survival(spec) and not core.no_chances(spec):
         times, share = spec["times"], why.predicted[i, 1:].tolist()
         curve = {"curve": {"at": times[0], "chance": 1 - share[0], "times": times[1:], "share": share[1:]}}
     return {
@@ -957,7 +1016,7 @@ def _actual(rows: pl.DataFrame, spec: dict) -> str | float:
 
 def _held_out(store: Store, run: dict, row: int, outcome: str | None) -> float | None:
     """What the model said about this row while the row was not used for training."""
-    oof = pl.scan_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
+    oof = store_files.scan(store.path / "runs" / run["id"] / "oof")
     spec = run["spec"]
     many = core.is_multiclass(spec)
     column = core.probability_columns(spec)[spec["classes"].index(outcome)] if many else "predicted"

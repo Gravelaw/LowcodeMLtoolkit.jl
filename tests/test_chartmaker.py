@@ -111,6 +111,7 @@ def test_every_name_finds_a_kind():
         "px.pie": "share",
         "ecdfplot": "cumulative",
         "regplot": "trend",
+        "residplot": "distance",
         "px.density_contour": "contours",
         "px.density_heatmap": "density",
         "pointplot": "averages",
@@ -197,7 +198,7 @@ def test_a_saved_chart_is_its_settings_and_follows_the_table(project, tmp_path):
     text = (project.store.path / "charts.json").read_text(encoding="utf-8")
     held = json.loads(text)
     assert held["revision"] == 1 and held["charts"][0]["settings"]["across"] == "at:month"
-    assert held["charts"][0]["settings"]["rules"] == 1 and "places" not in text
+    assert held["charts"][0]["settings"]["rules"] == 2 and "places" not in text
     again = project.open_chart("sales over time")
     assert again["name"] == "Sales over time" and again["result"]["sentence"] == drawn["result"]["sentence"]
     for one, two in zip(drawn["result"]["rows"], again["result"]["rows"], strict=True):

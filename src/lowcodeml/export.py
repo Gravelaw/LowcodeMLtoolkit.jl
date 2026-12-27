@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import shutil
 import uuid
+from importlib import metadata
 from pathlib import Path
 
 from . import data as tables
+from . import originals, pretrained, renames, store_files
 from . import portable as core
 from . import portable_network as pn
-from . import renames
+from . import portable_sources as ps
 from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
-from .scoring import Scorer, score_file
+from .scoring import Scorer, refuse_same_file, score_file
 from .training import GROUP_NAMES, get_run, get_split, rows_known_to
 
 # Both scripts are templates: names in single braces are filled in, double braces stay.
@@ -30,6 +32,8 @@ import os
 import sys
 from pathlib import Path
 
+for stream in (sys.stdout, sys.stderr):  # Windows writes to a file in letters that lack many signs
+    stream.reconfigure(encoding="utf-8")
 HERE = Path(__file__).resolve().parent
 plan = json.loads((HERE / "pipeline.json").read_text(encoding="utf-8"))
 for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):  # before numpy is loaded
@@ -71,6 +75,9 @@ table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
 )
 SCORE_AGAIN = """\
 if plan["score"]:
+    if asked := plan["score"].get("under_way"):  # rows that have been there for a while
+        fitted = pipeline.ask_under_way(fitted, asked["since"], asked["ahead"])
+        spec = fitted["spec"]
     new_rows = pipeline.load_for_scoring(HERE / "data" / plan["score"]["file"], plan["score"]["dialect"], spec, code)
     predictions, _ = pipeline.predictions_table(fitted, new_rows, plan["score"]["output"])
     for note in pipeline.rule_notes(spec, new_rows):
@@ -94,7 +101,8 @@ RUN_SCRIPT = (
     + SPLIT_AGAIN
     + """\
 # 4. Cross-validate. Preparation is learned from the training rows of each fold.
-scores, *_ = pipeline.cross_validate(table, spec)
+gaps = pipeline.np.full(table.height, pipeline.np.nan)  # how far each answer was off, for the ranges
+scores, *_ = pipeline.cross_validate(table, spec, **({{"gaps": gaps}} if spec.get("range") else {{}}))
 problems = 0
 for metric, value in pipeline.summarize(scores).items():
     before = expected["validation"][metric]["mean"]
@@ -104,6 +112,8 @@ for metric, value in pipeline.summarize(scores).items():
 
 # 5. Refit on all development rows and predict.
 fitted = pipeline.fit_pipeline(table, spec)
+if spec.get("range") and (found := pipeline.learn_range(table, spec, gaps)[0]):
+    fitted["around"] = found
 """
     + SCORE_AGAIN
 )
@@ -148,6 +158,8 @@ import os
 import sys
 from pathlib import Path
 
+for stream in (sys.stdout, sys.stderr):  # Windows writes to a file in letters that lack many signs
+    stream.reconfigure(encoding="utf-8")
 HERE = Path(__file__).resolve().parent
 plan = json.loads((HERE / "pipeline.json").read_text(encoding="utf-8"))
 for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):  # before numpy is loaded
@@ -198,6 +210,61 @@ if problems:
 sys.exit(1 if problems else 0)
 '''
 
+PREDICT_SCRIPT = '''\
+"""Predict from new files of the original tables: one CSV (UTF-8) or Parquet file for each.
+
+    uv run predict.py patients=new-patients.csv visits=visits.csv
+
+The tables are read with the types and fixes they had, put together by the query in sources.sql, and given to the model
+in model.json. The result is in new-predictions.csv.
+"""
+
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+for stream in (sys.stdout, sys.stderr):  # Windows writes to a file in letters that lack many signs
+    stream.reconfigure(encoding="utf-8")
+HERE = Path(__file__).resolve().parent
+fitted = json.loads((HERE / "model.json").read_text(encoding="utf-8"))
+recipe = json.loads((HERE / "sources.json").read_text(encoding="utf-8"))
+recipe["query"] = (HERE / "sources.sql").read_text(encoding="utf-8")
+for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):  # before numpy is loaded
+    os.environ[name] = str(fitted["spec"]["threads"])
+
+import portable as pipeline  # noqa: E402
+import portable_sources as sources  # noqa: E402
+
+given = dict(a.partition("=")[::2] for a in sys.argv[1:])
+if set(given) != set(recipe["tables"]):
+    sys.exit("Give one file for each table: " + " ".join(f"{name}=FILE" for name in recipe["tables"]))
+names = HERE / "names.json"
+if names.is_file():
+    groups = json.loads(names.read_text(encoding="utf-8"))
+    fitted["spec"]["group_names"] = {key: str(value["name"]) for key, value in groups.items()}
+said = {}
+try:
+    tables = {name: pipeline.scan(path, recipe["tables"][name]["dialect"]) for name, path in given.items()}
+    with tempfile.TemporaryDirectory() as folder:
+        rows = pipeline.scan(sources.put_together(recipe, tables, Path(folder), said))
+        if fitted["spec"]["task"] == "forecasting":
+            import portable_forecast as forecasting
+
+            history = forecasting.prepare_history(rows, fitted["spec"], HERE / "steps.py")
+            predictions = forecasting.forecast_rows(fitted, history)[0]
+        else:
+            frame = pipeline.prepare_for_scoring(rows, fitted["spec"], HERE / "steps.py")
+            predictions = pipeline.predictions_table(fitted, frame, "both")[0]
+except pipeline.PipelineError as error:
+    sys.exit(str(error))
+pipeline.write_csv(predictions, HERE / "new-predictions.csv")
+for sentence in said.values():
+    print(sentence)
+print(f"new-predictions.csv: {predictions.height} rows")
+'''
+
 README = """\
 # {label}
 
@@ -214,7 +281,12 @@ It ends with exit code 0 only if everything matches the original run.
 | {engine} | the functions they use, exactly as they were when the run was trained |
 | `pipeline.json` | types, steps, features, settings and expected results |
 | `checksums.json` | SHA-256 of every file in this folder |
-{origins}"""
+{tables}{origins}"""
+TABLES = """\
+| `predict.py`, `sources.sql`, `sources.json`, `portable_sources.py`, `model.json` | predictions from new files of the original tables |
+
+To predict new rows from the original tables: `uv run predict.py {files}`
+"""
 
 
 def _origins(spec: dict, split: dict) -> str:
@@ -233,8 +305,11 @@ def export_run(
     score_table: str | None = None,
     output="label",
     contract: str | Path | None = None,
+    since: str | None = None,
+    ahead: float | None = None,
 ) -> dict:
-    """Write the project folder. With `score_table`, it also reproduces the predictions for that table.
+    """Write the project folder. With `score_table`, it also reproduces the predictions for that table, with
+    `since` and `ahead` for rows already under way.
 
     Without `out` the folder is exports/run-0001, then run-0001-2 and so on. It appears only when complete.
     """
@@ -248,7 +323,7 @@ def export_run(
         final = store.path / "exports" / f"run-{run['id']}"
     work = (final.parent if out else store.path / ".tmp") / f".export-{uuid.uuid4().hex}"
     try:
-        result = _build(store, run, work, score_table, output, contract)
+        result = _build(store, run, work, score_table, output, contract, since, ahead)
         if out and final.exists():
             final.rmdir()  # empty, checked above
         copy, base = 1, final.name
@@ -263,7 +338,9 @@ def export_run(
     return {"run": run["id"], "path": str(final), "files": result}
 
 
-def _build(store: Store, run: dict, out: Path, score_table: str | None, output: str, contract) -> list[str]:
+def _build(
+    store: Store, run: dict, out: Path, score_table: str | None, output: str, contract, since=None, ahead=None
+) -> list[str]:
     pattern = run["task"] in core.PATTERN_TASKS
     split = run if pattern else get_split(store, run["split"])
     source = store.path / "runs" / run["id"]
@@ -274,8 +351,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
 
     snapshot = store.path / "data" / split["snapshot"]
     meta = read_json(snapshot / "meta.json")
-    train_name = "train" + Path(meta["file"]).suffix
-    shutil.copyfile(tables.source_file(store, split["snapshot"]), out / "data" / train_name)
+    train_name = _copy_rows(tables.source_file(store, split["snapshot"]), out / "data" / "train")
     plan = {
         "spec": spec,
         "types": split["types"],
@@ -297,28 +373,35 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
             "environment": run["environment"],
         },
     }
+    if (source / originals.FILE).is_file():
+        _add_sources(source, out)
     if score_table:
         score_meta = tables.table_meta(store, score_table)
-        score_name = "score" + Path(score_meta["file"]).suffix
-        shutil.copyfile(
-            store.path / "data" / score_meta["id"] / score_meta["file"], out / "data" / score_name
-        )
+        score_name = _copy_rows(tables.source_file(store, score_meta["id"]), out / "data" / "score")
         scorer = Scorer(source, f"run {run['id']}")
         result = score_table_file(
-            store, scorer, score_table, out / "predictions.csv", output=output, contract=contract
+            store,
+            scorer,
+            score_table,
+            out / "predictions.csv",
+            output=output,
+            contract=contract,
+            since=since,
+            ahead=ahead,
         )
         (out / "predictions.csv.manifest.json").unlink()
         dialect = score_meta["dialect"]
         if names := result.get("read_as"):  # this folder knows the names of the model only
             rows = core.scan(out / "data" / score_name, dialect).drop(core.ROW).rename(names)
-            rows.sink_parquet(out / "data" / "score.new")
+            store_files.save_as(rows, out / "data" / "renamed.parquet")
             (out / "data" / score_name).unlink()
             score_name, dialect = "score.parquet", {}
-            (out / "data" / "score.new").rename(out / "data" / score_name)
+            (out / "data" / "renamed.parquet").rename(out / "data" / score_name)
         plan["score"] = {
             "file": score_name,
             "dialect": dialect,
             "output": output,
+            **({"under_way": scorer.under_way} if scorer.under_way else {}),
             "columns": {"rename": result["renamed"], "order": result["columns"]},
         }
         plan["expected"]["predictions_sha256"] = result["output_sha256"]
@@ -328,6 +411,8 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
     engine = ["portable.py", *([Path(pf.__file__).name] if forecasts else [])]
     if core.needs_torch(run["spec"]):
         engine.append(Path(pn.__file__).name)
+    if pretrained.pack(read_json(source / "model.json")["model"], out):
+        engine.append("portable_chronos.py")
     for name in (*engine, "steps.py", "metrics.py"):
         if name in engine or (source / name).is_file():
             shutil.copyfile(source / name, out / name)
@@ -335,15 +420,46 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
     names = {"label": run["label"], "run": run["id"], "project": store.manifest()["name"]}
     what = "writes the same `predictions.csv`" if score_table else "checks the validation scores"
     names["engine"] = " and ".join(f"`{name}`" for name in engine)
+    behind = ""
+    if (out / "sources.sql").is_file():
+        recipe = read_json(out / originals.FILE)
+        behind = TABLES.format(
+            files=" ".join(f'"{n}={n}.csv"' if " " in n else f"{n}={n}.csv" for n in recipe["tables"])
+        )
     script = PATTERN_SCRIPT if pattern else FORECAST_SCRIPT if forecasts else RUN_SCRIPT
     (out / "run.py").write_text(script.format(**names), encoding="utf-8", newline="\n")
     (out / "README.md").write_text(
-        README.format(**names, what=what, origins=_origins(spec, split)), encoding="utf-8", newline="\n"
+        README.format(**names, what=what, tables=behind, origins=_origins(spec, split)),
+        encoding="utf-8",
+        newline="\n",
     )
-    (out / "pyproject.toml").write_text(_pyproject(run), encoding="utf-8", newline="\n")
+    (out / "pyproject.toml").write_text(_pyproject(run, bool(behind)), encoding="utf-8", newline="\n")
     files = sorted(p for p in out.rglob("*") if p.is_file())
     write_json(out / "checksums.json", {p.relative_to(out).as_posix(): core.sha256_file(p) for p in files})
     return [p.relative_to(out).as_posix() for p in files]
+
+
+def _copy_rows(file: Path, to: Path) -> str:
+    """Copy imported rows to a place without an ending, for scripts that read CSV and Parquet. Returns the name."""
+    if file.suffix == store_files.FORMS["duckdb"]:
+        out = to.with_name(f"{to.name}.parquet")
+        store_files.save_as(store_files.scan(file), out)
+    else:
+        out = to.with_name(to.name + file.suffix)
+        shutil.copyfile(file, out)
+    return out.name
+
+
+def _add_sources(source: Path, out: Path) -> None:
+    """What is needed to predict from new files of the original tables: the query, and a small loader."""
+    recipe = read_json(source / originals.FILE)
+    (out / "sources.sql").write_text(recipe["query"].rstrip() + "\n", encoding="utf-8", newline="\n")
+    write_json(out / originals.FILE, recipe)
+    for name in ("model.json", GROUP_NAMES):
+        if (source / name).is_file():
+            shutil.copyfile(source / name, out / name)
+    shutil.copyfile(ps.__file__, out / "portable_sources.py")
+    (out / "predict.py").write_text(PREDICT_SCRIPT, encoding="utf-8", newline="\n")
 
 
 def score_table_file(
@@ -358,13 +474,18 @@ def score_table_file(
     run_key=None,
     recorder=None,
     with_ids=False,
+    plan=None,
+    since=None,
+    ahead=None,
     rejects=None,
     rename=None,
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
     meta = tables.table_meta(store, table)
-    source = store.path / "data" / meta["id"] / meta["file"]
+    source = tables.source_file(store, meta["id"])
     options = {"dialect": meta["dialect"]}
+    if source.suffix in store_files.FORMS.values():
+        options["sha256"] = meta["source"]["sha256"]
     chosen = {
         "output": output,
         "contract": contract,
@@ -372,11 +493,47 @@ def score_table_file(
         "run_key": run_key,
         "recorder": recorder,
         "with_ids": with_ids,
+        "plan": plan,
+        "since": since,
+        "ahead": ahead,
         "rejects": rejects,
         "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
         "rename": renames.for_model(store, table, core.read_inputs(scorer.spec), rename),
     }
     return score_file(scorer, source, out, **chosen, options=options)
+
+
+def score_originals(
+    store: Store | None,
+    scorer: Scorer,
+    given: dict[str, str | Path],
+    out: str | Path,
+    *,
+    file_options: dict | None = None,
+    **options,
+) -> dict:
+    """Score new files of the tables behind the table that a model learned from: {"patients": file or table, ...}.
+    Options are those of `score_file`."""
+    refuse_same_file(out, *(p for p in given.values() if p and Path(p).is_file()))
+    if options.pop("rename", None):
+        raise PipelineError(originals.OWN_NAMES, "usage")
+    rows, said = originals.open_originals(store, scorer.folder, given, file_options), {}
+
+    def opened(folder: Path) -> tuple:
+        lf, origin = rows(folder)
+        said.update(origin)
+        return lf, origin
+
+    def known(_sha: str) -> list[str]:
+        if not (store and said["learned"]):
+            return []
+        try:
+            run = get_run(store, scorer.run)
+        except PipelineError:
+            return []  # the model is from another project
+        return rows_known_to(store, run["id"], said["sha256"], run["snapshot"])
+
+    return score_file(scorer, "tables", out, known_rows=known, originals=opened, **options)
 
 
 def note_scoring(store: Store, scorer: Scorer, source: str, result: dict) -> None:
@@ -385,7 +542,7 @@ def note_scoring(store: Store, scorer: Scorer, source: str, result: dict) -> Non
         store.audit("rows scored", model=scorer.name, source=source, rows=result["rows"])
 
 
-def _pyproject(run: dict) -> str:
+def _pyproject(run: dict, tables: bool = False) -> str:
     wanted = ["polars", "numpy", "scikit-learn", "scipy", "threadpoolctl"]
     chooses = run["model"] != "baseline" and run["spec"]["prep"].get("select", "all") != "all"
     needed = set(core.packages(run["spec"])) | (
@@ -395,6 +552,9 @@ def _pyproject(run: dict) -> str:
         needed.add("torch")
     wanted += sorted(needed)
     packages = run["environment"]["packages"]
+    if tables:
+        wanted.append("duckdb")
+        packages = {"duckdb": metadata.version("duckdb"), **packages}
     # What follows a plus, as in 2.6.0+cu126, says where a package came from. PyPI does not know it.
     pins = "".join(
         f'  "{name}=={packages[name].partition("+")[0]}",\n' for name in wanted if name in packages

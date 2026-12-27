@@ -10,6 +10,7 @@ which rows are on it. The table and the run are never changed.
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -21,12 +22,13 @@ from . import patterns, registry
 from . import portable as core
 from . import store_files as files
 from .portable import ROW, PipelineError
-from .project import Store, now, read_json, write_json
+from .project import Store, now, read_json, replace, write_json
 from .training import Progress, get_run, raw_inputs, silent
 
 MOST = 500  # flagged rows on a list, when nobody says how many
 OTHERS = 0.2  # random rows, as a share of the flagged ones
-KINDS = (".csv",)
+KINDS = (".csv", ".xlsx")
+TELLING = 20  # columns that are compared to see that a verdict stands in its own row
 LONGEST_NUMBER = 15  # digits that Excel keeps
 YES = ("yes", "y", "true", "1", "real", "x")
 NO = ("no", "n", "false", "0", "not real")
@@ -41,12 +43,16 @@ def make_list(
     others: float = OTHERS,
     seed: int = 42,
     file: str | None = None,
+    kind: str | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Write flagged rows and random others to a file with an empty column "verdict", for a person to fill in.
 
     `rows` is how many flagged rows go on it, the most unusual first; without it all, at most 500. `others` is the
-    number of random rows as a share of that. The order is shuffled, and nothing says which rows were flagged."""
+    number of random rows as a share of that. The order is shuffled, and nothing says which rows were flagged.
+
+    The file is CSV, or Excel with `kind="xlsx"` or a `file` that ends so. An Excel file keeps every id as it is and
+    offers yes and no in each cell of the verdict."""
     run = get_run(store, run_id)
     if run["task"] != "anomaly":
         raise PipelineError("A list to check is made from a search for unusual rows.", "usage")
@@ -66,6 +72,8 @@ def make_list(
             "check more rows.",
             "usage",
         )
+    out = _target_file(store, file, kind, f"{run['table']} to check")
+    excel = out.suffix.lower() == ".xlsx"
     progress("Choosing the rows")
     order = np.argsort(-scores, kind="stable")
     rest = np.sort(order[count:])
@@ -80,7 +88,7 @@ def make_list(
     id_column, notes = run["spec"]["id"], []
     if id_column:
         _check_ids(df[id_column], id_column)
-        notes += _ids_at_risk(df[id_column], id_column)
+        notes += [] if excel else _ids_at_risk(df[id_column], id_column)
     hidden = _answers_already(store, run, df)
     if hidden:
         notes.append(
@@ -104,32 +112,42 @@ def make_list(
         )
     asked = asked.with_columns(pl.lit(None, dtype=pl.String).alias(verdict))
 
-    out = _target_file(store, file, f"{run['table']} to check")
     progress("Writing the list")
-    about = {
-        "created": now(),
-        "run": run["id"],
-        "table": run["table"],
-        "method": run["model"],
-        "label": run["label"],
-        "file": out.name,
-        "rows": count,
-        "others": drawn,
-        "others_share": others,
-        "flagged": flagged,
-        "rest": len(rest),
-        "chance": drawn / len(rest),  # of a row that is not on the list by its score
-        "seed": seed,
-        "verdict": verdict,
-        **keys,
-        "notes": notes,
-        "checked": [],
-    }
-    with store.new_folder("lists") as work:
-        files.write(store, places, work / "rows")
-        write_json(work / "list.json", about)
-    number = store.last_folder
-    asked.write_csv(out, include_bom=True)  # without the mark, Excel misreads letters such as ø
+    # Written out of sight first: a list whose file could not be written would be of no use.
+    (store.path / ".tmp").mkdir(exist_ok=True)
+    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{out.suffix.lower()}"
+    try:
+        if excel:
+            said = _about_sheet(run, id_column or keys["number"], verdict)
+            notes += tables.write_excel(asked.lazy(), temporary, said, run["table"], yes_or_no=verdict)
+        else:
+            asked.write_csv(temporary, include_bom=True)  # without the mark, Excel misreads letters such as ø
+        about = {
+            "created": now(),
+            "run": run["id"],
+            "table": run["table"],
+            "method": run["model"],
+            "label": run["label"],
+            "file": out.name,
+            "rows": count,
+            "others": drawn,
+            "others_share": others,
+            "flagged": flagged,
+            "rest": len(rest),
+            "chance": drawn / len(rest),  # of a row that is not on the list by its score
+            "seed": seed,
+            "verdict": verdict,
+            **keys,
+            "notes": notes,
+            "checked": [],
+        }
+        with store.new_folder("lists") as work:
+            files.write(store, places, work / "rows")
+            write_json(work / "list.json", about)
+        number = store.last_folder
+        replace(temporary, out)
+    finally:
+        temporary.unlink(missing_ok=True)
     store.audit("list to check made", list=number, run=run["id"], rows=count, others=drawn, file=out.name)
     return {"list": number, "path": str(out), **about}
 
@@ -280,20 +298,42 @@ def _free_name(store: Store, name: str) -> str:
     return free
 
 
-def _target_file(store: Store, name: str | None, usual: str) -> Path:
+def _about_sheet(run: dict, key: str, verdict: str) -> list[tuple[str, str]]:
+    """What the last sheet of an Excel file says. It tells how to fill the list in, and nothing about the flags."""
+    return [
+        ("Table", run["table"]),
+        ("What to do", f"Write yes or no in the column {verdict}. Leave it blank when nobody knows."),
+        (
+            "Sorting",
+            f"Sort by the headings, so that every row stays together. Do not change the column {key}.",
+        ),
+        ("When done", f"Save the file and read it back in Ithax-ML, on Explore, at the search {run['id']}."),
+        ("Written", now()),
+        ("Written by", "Ithax-ML"),
+    ]
+
+
+def _target_file(store: Store, name: str | None, kind: str | None, usual: str) -> Path:
+    ending = KINDS[0] if kind is None else f".{str(kind).lower().removeprefix('.')}"
+    if ending not in KINDS:
+        raise PipelineError(
+            f"The list is written as {' or '.join(k[1:] for k in KINDS)}, not {kind}.", "usage"
+        )
     folder = store.path / "exports"
     folder.mkdir(exist_ok=True)
     if name is None:
-        number, out = 1, folder / f"{usual}{KINDS[0]}"
+        number, out = 1, folder / f"{usual}{ending}"
         while out.exists():
             number += 1
-            out = folder / f"{usual} {number}{KINDS[0]}"
+            out = folder / f"{usual} {number}{ending}"
         return out
     if Path(name.replace("\\", "/")).name != name or name.startswith("."):
         raise PipelineError("The file needs a plain name, without a folder.", "usage")
     tables.check_name(Path(name).stem, "file name")
     if Path(name).suffix.lower() not in KINDS:
         raise PipelineError(f"The name must end in {' or '.join(KINDS)}.", "usage")
+    if kind is not None and Path(name).suffix.lower() != ending:
+        raise PipelineError(f"The name {name} does not end in {ending}.", "usage")
     if (folder / name).exists():
         raise PipelineError(f"There is already a file {folder / name}. Choose another name.", "exists")
     return folder / name
@@ -360,6 +400,7 @@ def _verdicts(
             core.cast_expr(key, kind, schema[key]).alias("key"),
             core.clean_text(verdict).str.to_lowercase().alias("said"),
             *([core.clean_text(about["checksum"]).alias("sum")] if about.get("checksum") else []),
+            *(core.clean_text(c).alias(f"cell {c}") for c in listed.columns if c in schema and c != key),
         ).collect()
     # Lines below the list, such as a total, have neither a key nor a verdict.
     given = given.filter(~(pl.col("key").is_null() & pl.col("said").is_null()))
@@ -383,6 +424,14 @@ def _verdicts(
     if given["key"].is_duplicated().any():
         twice = given.filter(pl.col("key").is_duplicated())["key"][0]
         raise PipelineError(f"'{key}' {twice} stands in this file more than once. Nothing was read.", "ids")
+    if moved := _moved(given, listed, own, key):
+        shown = ", ".join(map(str, moved[:3]))
+        raise PipelineError(
+            f"In {len(moved):,} row{'s' if len(moved) != 1 else ''} of this file the other columns belong to another "
+            f"row of the list, by '{key}': {shown}. Perhaps one column was sorted or moved without the others. "
+            "Nothing was read.",
+            "ids",
+        )
     words = given["said"].drop_nulls()
     if len(strange := words.filter(~words.is_in([*YES, *NO])).unique(maintain_order=True)):
         raise PipelineError(
@@ -393,6 +442,66 @@ def _verdicts(
         raise PipelineError(f"No row has a verdict yet. Write yes or no in the column '{verdict}'.", "empty")
     answers = given.select("key", yes=pl.col("said").is_in(YES))
     return pl.DataFrame({"key": own}).join(answers, on="key", how="left", maintain_order="left")["yes"]
+
+
+def _moved(given: pl.DataFrame, listed: pl.DataFrame, own: pl.Series, key: str) -> list:
+    """Keys in the file whose cells fit another row of the list better than their own.
+
+    A row is only compared with rows of the list, so a corrected cell or a column that Excel shows in its own way is no
+    reason to refuse: no other row fits better then."""
+    names = [c for c in listed.columns if f"cell {c}" in given.columns and c not in (key, ROW, "random")]
+    # Columns with many values tell rows apart best, and a few of them are enough.
+    names = sorted(names, key=lambda c: -listed[c].n_unique())[:TELLING]
+    if not names:
+        return []
+    cells = [(_as_text(listed[c]), _as_text(given[f"cell {c}"])) for c in names]
+    told = [(*_codes(a, b), _numbers(a), _numbers(b), _rounding(b)) for a, b in cells]
+    at = dict(zip(own.to_list(), range(own.len()), strict=True))
+    mine = np.array([at[k] for k in given["key"]])
+    moved: list = []
+    for start in range(0, given.height, 500):
+        rows = slice(start, start + 500)
+        fits = np.zeros((len(mine[rows]), own.len()), dtype=np.int16)
+        for code, code_given, number, number_given, off in told:
+            same = code_given[rows, None] == code
+            with np.errstate(invalid="ignore"):
+                same |= np.abs(number_given[rows, None] - number) <= off[rows, None]
+            fits += same
+        worse = fits[np.arange(len(fits)), mine[rows]] < fits.max(axis=1)
+        moved += given["key"][rows].filter(pl.Series(worse)).to_list()
+    return moved
+
+
+def _as_text(column: pl.Series) -> pl.Series:
+    """Cells as text, with dates and times written in one way."""
+    text = column.cast(pl.String).str.strip_chars().str.to_lowercase()
+    dates = text.str.replace(r"^(\d{4}-\d\d-\d\d)t", "${1} ").str.replace(r"(:\d\d)\.0+$", "${1}")
+    return dates.str.replace(r"^(\d{4}-\d\d-\d\d) 00:00(:00)?$", "${1}")
+
+
+def _codes(ours: pl.Series, theirs: pl.Series) -> tuple[np.ndarray, np.ndarray]:
+    """The same number for the same text. Blank cells of the file fit nothing."""
+    codes = pl.concat([ours.rename("t"), theirs.rename("t")]).rank("dense").cast(pl.Int64)
+    return codes[: ours.len()].fill_null(-1).to_numpy(), codes[ours.len() :].fill_null(-2).to_numpy()
+
+
+def _numbers(text: pl.Series) -> np.ndarray:
+    """The cells that hold a number, also with a decimal comma."""
+    return (
+        text.str.replace(r"^([+-]?\d+),(\d+)$", "${1}.${2}")
+        .cast(pl.Float64, strict=False)
+        .fill_null(np.nan)
+        .to_numpy()
+    )
+
+
+def _rounding(text: pl.Series) -> np.ndarray:
+    """How far a number may be off because a program shows fewer digits: half of the last one
+    that is not zero."""
+    parts = text.str.extract_groups(r"^[+-]?\d+(?:[.,](\d+))?(?:e([+-]?\d+))?$").struct.unnest()
+    digits = parts["1"].str.strip_chars_end("0").str.len_chars().fill_null(0).cast(pl.Float64)
+    power = parts["2"].cast(pl.Float64, strict=False).fill_null(0.0)
+    return 0.5000001 * 10.0 ** np.clip((power - digits).to_numpy(), -300, 300)
 
 
 def _words(found: dict) -> str:

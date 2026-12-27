@@ -13,7 +13,7 @@ import polars as pl
 import scipy
 
 from . import charts
-from .explore import doubts, filtered, scatter, with_parts
+from .explore import doubts, filtered, groups_of, scatter, with_parts
 from .portable import PipelineError
 from .project import Store
 from .stats import LEVEL, show
@@ -79,6 +79,7 @@ def _numbers(store: Store, table: str, column: str, by: str | None, where: str |
     if by == column:
         raise PipelineError("Choose another column for the groups than the one with the values.")
     names = [column, *([charts._label(schema, by)] if by else [])]
+    lf, scope = groups_of(store, table, lf, scope, [by], column)
     df = lf.select(names).filter(charts._finite(schema, column)).collect(engine="streaming")
     if not df.height:
         raise PipelineError(f"{column} has no values in these rows.", "empty")
@@ -250,13 +251,14 @@ def lanes(
     where: str | None = None,
 ) -> dict:
     """The values of a number in one lane per group. `form`: violin and ridges show the shape of each group, strip and
-    swarm its rows, at most 200 for each. Groups with few rows show their rows in every form."""
+    swarm its rows, at most 200 for each and fewer when there are many groups. Groups with few rows show their rows in every form."""
     if form not in LANES:
         raise PipelineError(f"form must be one of {', '.join(LANES)}.")
     smoothing = _smoothing(smoothing)
     df, out = _numbers(store, table, column, by, where)
     groups, left_out = _largest(df, column, by, LANES[form])
     shaped, drawn, sampled = form in ("violin", "ridges"), [], False
+    most = min(charts.DOTS, charts.MARKS // max(len(groups), 1))
     for name, own in groups:
         one: dict = {"name": name, "rows": len(own), **_quarters(own), "shape": [], "points": []}
         if shaped and len(own) >= FEW and _curved(own):
@@ -265,8 +267,8 @@ def lanes(
             every = np.unique(np.linspace(0, PLACES - 1, DRAWN).round().astype(int))
             one["shape"] = _shaped(own, places, height / height.max(), every)
         else:
-            one["points"] = _sample(own, charts.DOTS)
-            sampled |= len(own) > charts.DOTS
+            one["points"] = _sample(own, most)
+            sampled |= len(own) > most
         drawn.append(one)
     if by and not charts.has_order(df.schema[by]) and df.schema[by] != pl.Boolean:
         drawn.sort(key=lambda g: -g["median"])
@@ -280,7 +282,7 @@ def lanes(
                 f"Groups with fewer than {FEW} rows, or with few different values, show their rows."
             )
     if sampled:
-        out["notes"].append(f"At most {charts.DOTS} rows are drawn per group, chosen at random.")
+        out["notes"].append(f"At most {most} rows are drawn per group, chosen at random.")
     said = _quarters_sentence(drawn[0])
     if by and len([g for g in drawn if g["rows"] >= charts.SMALL]) != 1:
         said = charts._box_sentence(column, by, [g | {"few": g["rows"] < charts.SMALL} for g in drawn])
@@ -319,16 +321,8 @@ def trend(
     )
     slope = sxy / sxx
     if smooth:
-        from statsmodels.nonparametric.smoothers_lowess import lowess
-
-        some = rows.collect(engine="streaming")
-        if n > MOST_SMOOTHED:
-            some = some.sample(MOST_SMOOTHED, seed=0)
-            out.setdefault("notes", []).append(f"The line rests on {MOST_SMOOTHED:,} of the {n:,} rows.")
-        fitted = lowess(some["y"].to_numpy(), some["x"].to_numpy(), delta=0.01 * (high - low))
-        places, first = np.unique(fitted[:, 0], return_index=True)
-        every = np.unique(np.linspace(0, len(places) - 1, min(len(places), 2 * DRAWN)).round().astype(int))
-        line = [{"x": float(places[i]), "y": float(fitted[first[i], 1])} for i in every]
+        line, notes = _smooth(rows, n, high - low)
+        out.setdefault("notes", []).extend(notes)
         top, bottom = max(line, key=lambda p: p["y"]), min(line, key=lambda p: p["y"])
         said = (
             f"The smooth line of {y} is highest near {x} = {show(top['x'])} ({show(top['y'])}) and lowest near "
@@ -349,6 +343,59 @@ def trend(
             said = f"{y} {'rises' if slope > 0 else 'falls'} by {show(abs(slope))} for each 1 more of {x}, on a straight line."
         out |= {"slope": slope, "intercept": my - slope * mx, "slope_range": [slope - error, slope + error]}
     return out | {"trend": line, "smooth": smooth, "sentence": said}
+
+
+def _smooth(rows: pl.LazyFrame, n: int, width: float) -> tuple[list[dict], list[str]]:
+    """A line that follows `y` along `x`, and what has to be said about it."""
+    from statsmodels.nonparametric.smoothers_lowess import lowess
+
+    some, notes = rows.collect(engine="streaming"), []
+    if n > MOST_SMOOTHED:
+        some = some.sample(MOST_SMOOTHED, seed=0)
+        notes.append(f"The line rests on {MOST_SMOOTHED:,} of the {n:,} rows.")
+    fitted = lowess(some["y"].to_numpy(), some["x"].to_numpy(), delta=0.01 * width)
+    places, first = np.unique(fitted[:, 0], return_index=True)
+    every = np.unique(np.linspace(0, len(places) - 1, min(len(places), 2 * DRAWN)).round().astype(int))
+    return [{"x": float(places[i]), "y": float(fitted[first[i], 1])} for i in every], notes
+
+
+def distance(store: Store, table: str, x: str, y: str, *, where: str | None = None) -> dict:
+    """How far each row lies above or below the straight line of two numbers, and a smooth line through these
+    distances. Where that line leaves zero, a straight line does not fit."""
+    out = trend(store, table, x, y, where=where)
+    slope, start = out["slope"], out["intercept"]
+    lf, _ = filtered(store, table, where)
+    schema = lf.collect_schema()
+    a, b = pl.col(x).cast(pl.Float64), pl.col(y).cast(pl.Float64)
+    rows = lf.filter(charts._finite(schema, x) & charts._finite(schema, y)).select(
+        x=a, y=b - (start + slope * a)
+    )
+    off = pl.col("y")
+    n, low, high, half, *far = (
+        rows.select(
+            pl.len().alias("n"),
+            pl.col("x").min().alias("low"),
+            pl.col("x").max().alias("high"),
+            off.abs().median().alias("half"),
+            off.get(off.abs().arg_max()).alias("off"),
+            pl.col("x").get(off.abs().arg_max()).alias("at"),
+        )
+        .collect(engine="streaming")
+        .row(0)
+    )
+    line, notes = _smooth(rows, n, high - low)
+    points = [
+        p | {"distance": p[y] - (start + slope * p[x])}
+        for p in out["points"]
+        if p[x] is not None and p[y] is not None and math.isfinite(p[x]) and math.isfinite(p[y])
+    ]
+    said = (
+        f"Half of the rows lie within {show(half)} of the straight line. The farthest is {show(abs(far[0]))} "
+        f"{'above' if far[0] > 0 else 'below'} it, at {x} = {show(far[1])}."
+    )
+    if abs(far[0]) <= 1e-9 * max(abs(start), abs(slope * high), abs(slope * low)):
+        said = "Every row lies on the straight line."
+    return out | {"points": points, "trend": line, "sentence": said, "notes": [*out.get("notes", []), *notes]}
 
 
 def contours(store: Store, table: str, x: str, y: str, *, where: str | None = None) -> dict:

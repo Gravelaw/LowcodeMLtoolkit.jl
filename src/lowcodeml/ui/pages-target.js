@@ -1,14 +1,16 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { busy, button, chain, dialog, field, fold, h, input, madeDates, notice, num, plural, problem, progress, select, tell, toast, typeWords } from "./core.js";
+import { busy, button, chain, dialog, field, fold, h, input, madeDates, notice, num, plural, problem, progress, select, table as list, tell, toast, typeWords } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { rareWords } from "./limit.js";
 import { likelyEvent } from "./pages-survival.js";
+import { datesLink } from "./pages-watched.js";
 import { splitForm } from "./pages-model.js";
 import { factsOf, QUICK } from "./pages-data.js";
 import { cleanFirst, formulaName, foundWords, lookThrough } from "./pages-clean.js";
 
 const PURPOSE = { classification: "an outcome or a category", regression: "a number", forecasting: "the next days, weeks or months", survival: "how long until something happens" };
 /** Uses that are not inputs, because the column has another job. */
+const WHEN = [["", "Do not use it"], ["ahead", "In advance"], ["until_now", "Only afterwards"], ["fixed", "It never changes in a series"]];
 const OTHER_JOBS = { event: "says if it happened", id: "tells rows apart", group: "keeps rows together", time: "gives the order in time", weight: "says how much a row counts" };
 /** Findings that make a column a bad input, worst first: [what is wrong, what to think about]. */
 const DOUBTS = {
@@ -36,6 +38,10 @@ export function leakQuestions(goal, found, yes, no) {
   if (found.length <= 4) return found.map((f) => ask([f.column], f.evidence));
   return [ask(found.map((f) => f.column), `Such as ${found[0].column}: ${found[0].evidence}`)];
 }
+
+/** Asks about the inputs that a run relies on most. `some()` opens the list of what to leave out. */
+export const reliesQuestion = (goal, columns, yes, some) => h("li", null, h("div", null, h("b", null, `This model relies most on ${brief(columns)}. Do you know ${columns.length > 1 ? "these" : "it"} before ${goal}?`), h("small", null, `Something that only comes together with ${goal}, or after it, makes scores look great now and fails later. Nobody can see that in the numbers.`)),
+  h("div", { class: "tools" }, button(columns.length > 1 ? "Yes, all of them" : "Yes, I know it before", yes), button(columns.length > 1 ? "Not all…" : "No, leave it out…", some)));
 
 /** What was answered with "Yes, I know it before", with the way back, or null. `change` gets the columns. */
 export const vouched = (goal, columns, change) => (columns.length ? h("p", null, `You said that you know ${brief(columns)} before ${goal}. `, button("Change", () => change(columns), "text", { "aria-label": `Change the answer about ${brief(columns)}` })) : null);
@@ -179,7 +185,10 @@ export function targetDialog(app, name, at = "target") {
     };
     const picker = picking(survival ? "Column with the time" : "Column to predict", columns, before ? [before] : [], about, show, { one: true });
     body.replaceChildren(guessedNote(app, name, close), h("p", null, survival ? "Which column says how long each row was watched, until it happened or until nobody looked any more? And which one says if it had happened?" : ahead ? "Which number do you want to know in advance?" : "Which column holds the answer you want to know in advance, for rows where you do not have it yet?"),
-      stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", picker.node,
+      stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", survival ? datesLink(app, name, async () => {
+        await app.reload();
+        go("target");
+      }) : "", picker.node,
       h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), scarce, outdates());
     show();
     const seen = await factsOf(app, name, say);
@@ -346,9 +355,13 @@ export function targetDialog(app, name, at = "target") {
     const usual = made.length ? made : dated; // a date that somebody made was made for this
     const time = select([["", "Choose a column"], ...dated, ...all.filter((c) => !dated.includes(c))], by.time ?? (usual.length === 1 ? usual[0] : ""), () => show());
     const series = chain("Column that names the series", all, by.group ? [by.group] : [], { none: "The table is one series", then: "Together with", hint: "Such as the shop, when every shop gets its own forecast. Choose the product as well when every product of a shop gets one." });
+    const whenKnown = (c) => (WHEN.some(([k]) => k && k === info.roles[c]) ? info.roles[c] : "");
+    const others = all.filter((c) => !OTHER_JOBS[info.roles[c]] || info.roles[c] === "group" || info.roles[c] === "time").filter((c) => info.roles[c] !== "ignore" && !info.types[c]?.startsWith("date") && !info.left_out[c]);
+    const when = new Map(others.map((c) => [c, select(WHEN, whenKnown(c), undefined, { "aria-label": `When you know ${c}` })])), known = h("div", { class: "form" });
     /** Several columns name a series together through a new column, which a model also makes in new rows. */
     const named = () => series.chosen.join(", "), together = () => series.chosen.length > 1 && !all.includes(named());
     const change = () => ({
+      ...Object.fromEntries([...when].filter(([c, box]) => box.value !== whenKnown(c) && c !== time.value && !series.chosen.includes(c)).map(([c, box]) => [c, box.value || null])),
       ...(time.value && time.value !== by.time ? { [time.value]: "time" } : {}),
       ...(named() !== (by.group ?? "") ? { [named() || by.group]: named() ? "group" : null } : {}),
     });
@@ -364,8 +377,14 @@ export function targetDialog(app, name, at = "target") {
       await store();
       go("rows");
     });
-    const show = () => (next.disabled = !time.value);
-    body.replaceChildren(h("p", null, "A forecast of ", h("b", null, goal), " learns from its own past and the calendar."), field("Column with the date", time), series.node, node(), outdates());
+    const show = () => {
+      next.disabled = !time.value;
+      const rest = others.filter((c) => c !== time.value && !series.chosen.includes(c));
+      known.hidden = !rest.length;
+      known.replaceChildren(h("h3", null, "When do you know these columns?"), list([{ key: "column", label: "Column", head: true }, { key: "when", label: "You know it", render: (r) => when.get(r.column) }], rest.map((column) => ({ column })), { label: "When the other columns are known" }),
+        h("small", null, "In advance: a planned promotion or a price, also for the days to forecast. Only afterwards: the weather, or the prices of others. Smoothing uses none of them, ridge and boosted trees use all."));
+    };
+    body.replaceChildren(h("p", null, "A forecast of ", h("b", null, goal), " learns from its own past, the calendar, and the columns you know."), field("Column with the date", time), series.node, known, node(), outdates());
     show();
   }
 

@@ -6,7 +6,7 @@ steps.py          optional: the user's own table steps
 metrics.py        optional: the user's own scores in Python; runs only after the user allowed it
 scores/<run>.json scores that were added to a run after its training
 data/<id>/        imported data, never changed after import; space.py may delete the rows, not meta.json
-splits/<id>/      dev.parquet and test.parquet, so training can never open the test rows by accident
+splits/<id>/      dev and test in two files, so training can never open the test rows by accident
 runs/<id>/        one folder per training run, never changed
 networks/<name>/  drawn neural networks, one file per version, never changed
 models/<name>/    registered versions and which one is in production
@@ -19,6 +19,7 @@ findings.json     results that were kept for the report; report.json has its tit
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import functools
 import hashlib
@@ -31,6 +32,7 @@ import time
 import tomllib
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -39,9 +41,26 @@ import tomli_w
 
 from .portable import PipelineError
 
-FORMAT_VERSION = 1
+# Who does what happens now, when it is not a person: "an assistant". The logs of the project say so.
+ACTOR: contextvars.ContextVar[str | None] = contextvars.ContextVar("ACTOR", default=None)
+
+
+class Threads(ThreadPoolExecutor):
+    """Threads that know who asks. A plain pool forgets `ACTOR`, and would answer an assistant as if it were a person."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        return super().submit(contextvars.copy_context().run, fn, *args, **kwargs)
+
+
+FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1 only
+STORAGE = "duckdb"  # how a new project keeps its tables, see store_files.py
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
 ROLES = ("target", "event", "id", "feature", "ignore", "group", "time", "weight")
+KNOWN_WHEN = (
+    "ahead",
+    "until_now",
+    "fixed",
+)  # further uses in a forecast: when the value of an input is known
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 
@@ -96,8 +115,26 @@ def patiently(action: Callable[[], Any]) -> Any:
     return action()
 
 
+class FileOpen(PipelineError, PermissionError):
+    """Another program did not let go of a file. Whoever has another way out catches it as a PermissionError; else its
+    words reach the user."""
+
+    def __init__(self, name: str):
+        self.said = (
+            f"Another program, such as a virus scanner or a backup, holds {name} open, so it could not be put in its place. "
+            "Close it there, or try again in a moment."
+        )
+        super().__init__(self.said, "file_open")
+
+    def __str__(self) -> str:
+        return self.said
+
+
 def replace(source: Path, target: Path) -> None:
-    patiently(lambda: os.replace(source, target))
+    try:
+        patiently(lambda: os.replace(source, target))
+    except PermissionError as error:
+        raise FileOpen(target.name) from error
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -278,12 +315,12 @@ def _move_folder(source: Path, target: Path) -> bool:
 def fill_folder(source: Path, target: Path, key: str) -> None:
     """Put a finished folder in place, or give one back the files that were deleted to free disk space.
 
-    `key` is the file whose presence says that the folder is complete. It goes last."""
-    if (target / key).exists():
+    `key` is the file whose presence says that the folder is complete, without its ending. It goes last."""
+    if target.is_dir() and any(p.stem == key for p in target.iterdir()):
         return
     if not target.exists() and _move_folder(source, target):
         return
-    for file in sorted(source.iterdir(), key=lambda p: p.name == key):
+    for file in sorted(source.iterdir(), key=lambda p: p.stem == key):
         replace(file, target / file.name)
 
 
@@ -308,9 +345,9 @@ class Store:
         if not (self.path / "project.toml").is_file():
             raise PipelineError(f"No project found in {self.path}.", "not_found")
         version = self.manifest().get("format_version")
-        if version != FORMAT_VERSION:
+        if version not in FORMATS.values():
             raise PipelineError(
-                f"This project uses format {version}; this version of Ithax-ML reads format {FORMAT_VERSION}."
+                f"This project uses format {version}; this version of Ithax-ML reads formats up to {max(FORMATS.values())}."
             )
 
     @classmethod
@@ -324,10 +361,11 @@ class Store:
         for folder in ("data", "splits", "runs", "models", "jobs", "exports", ".tmp"):
             (path / folder).mkdir(parents=True, exist_ok=True)
         manifest = {
-            "format_version": FORMAT_VERSION,
+            "format_version": FORMATS[STORAGE],
             "revision": 1,
             "name": name,
             "task": task,
+            "storage": STORAGE,
             "created": now(),
             "tables": {},
         }
@@ -397,6 +435,8 @@ class Store:
     def audit(self, event: str, **detail: Any) -> dict:
         """Append an event. Each line carries the hash of the line before it, which reveals later edits."""
         path = self.path / "audit.jsonl"
+        if (actor := ACTOR.get()) and not detail.get("by"):
+            detail["by"] = actor
         with file_lock(self.path / ".audit.lock"):
             previous = ""
             if lines := read_lines(path):

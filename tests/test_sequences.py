@@ -90,8 +90,8 @@ def every_setting():
 def test_the_example_leaves_no_setting_out():
     seen = {(n["kind"], k) for n in every_setting()["nodes"] for k in n["settings"]}
     every = {(kind, k) for kind in ("readings", "recurrent", "window") for k in pn.BLOCKS[kind]["settings"]}
-    # `latest` and `columns` have a test of their own.
-    assert every - seen == {("readings", "latest"), ("readings", "columns")}
+    # `latest` and `columns` have a test of their own, and `part` is in test_past_network.py.
+    assert every - seen == {("readings", k) for k in ("latest", "columns", "part")}
 
 
 def give(net, steps, weights):

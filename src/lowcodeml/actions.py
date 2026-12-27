@@ -15,8 +15,12 @@ from typing import Any
 import polars as pl
 
 from . import (
+    about,
+    again,
+    against,
     alone,
     beside,
+    blanks,
     chartmaker,
     charts,
     check,
@@ -24,7 +28,9 @@ from . import (
     clean,
     cluster,
     codes,
+    collected,
     combine,
+    corrections,
     dashboards,
     data,
     describe,
@@ -34,43 +40,56 @@ from . import (
     forecasting,
     formulas,
     insight,
+    library,
     look,
     matches,
     measures,
     networks,
     notes,
     origin,
+    originals,
     outcomes,
     overview,
+    overview_again,
     own_code,
     parts,
     patterns,
     places,
+    prepared,
     queries,
     rare,
     refresh,
     registry,
     related,
     renames,
+    renewal,
     reshape,
+    reuse,
     samples,
     scores,
+    side_by_side,
     similar,
     space,
     sql,
+    standout,
     stats,
+    storage,
     summary,
     survival,
     target,
+    testlog,
     training,
     tryrow,
+    versus,
     visits,
     watch,
+    watched,
+    weak,
 )
 from . import rules as table_rules
 from .portable import PipelineError
 from .profile import profile
-from .project import TASKS, Store
+from .project import TASKS, Store, check_name
 from .scoring import Scorer
 
 Progress = Callable[[str, float | None], None]
@@ -83,7 +102,7 @@ def import_table(
     unless there is more to `keep` it for, such as other sheets."""
     result = data.import_table(store, path, name, **options)
     if not keep:
-        drop_upload(store, Path(path))
+        _forget_upload(store, path)
     return result
 
 
@@ -96,8 +115,8 @@ import_table.__signature__ = _known.replace(  # type: ignore[attr-defined]
 )
 
 
-def drop_upload(store: Store, path: Path) -> None:
-    folder = path.parent
+def _forget_upload(store: Store, path: str | Path) -> None:
+    folder = Path(path).parent
     if folder.parent == store.path / ".tmp" and folder.name.startswith("upload-"):
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -143,8 +162,21 @@ def import_together(
         **options,
     )
     for one in sources:
-        drop_upload(store, Path(one["path"]))
+        _forget_upload(store, one["path"])
     return done
+
+
+def look_again(store: Store, table: str, path: str | Path | None = None, **asked: Any) -> dict:
+    """See `again.look`. An upload stays, because it is needed again when the person goes on."""
+    return again.look(store, table, path, **asked)
+
+
+def do_again(store: Store, table: str, path: str | Path | None = None, **asked: Any) -> dict:
+    """See `again.again`. An upload from the browser is removed once its rows are in the project."""
+    result = again.again(store, table, path, **asked)
+    if path is not None:
+        _forget_upload(store, path)
+    return result
 
 
 def set_task(store: Store, task: str) -> dict:
@@ -218,7 +250,7 @@ def remove_table(store: Store, table: str) -> dict:
 
 def score(
     store: Store,
-    source: str,
+    source: str | None = None,
     model: str | None = None,
     run: str | None = None,
     output: str = "label",
@@ -226,19 +258,26 @@ def score(
     name: str = "predictions.csv",
     reasons: int = 0,
     live: bool = False,
+    plan: dict | None = None,
+    since: str | None = None,
+    ahead: float | None = None,
     skip_bad: bool = False,
     rename: dict[str, str] | None = None,
+    original_tables: dict[str, str | None] | None = None,
 ) -> dict:
-    """Score a table of the project into its exports folder. `live` counts its rows as use of the model. With `skip_bad`
-    rows with a value that does not fit go to a file beside it, instead of stopping the others. `rename` says which
-    columns the model knows under another name: {column of the table: input of the model}."""
+    """Score a table of the project into its exports folder. With `original_tables`, the rows come from the tables behind the
+    one that the model learned from: {name then: table with the new rows}. `live` counts its rows as use of the model, and
+    `plan` gives columns that a forecast knows in advance another value. `since` and `ahead` are for rows already under
+    way, see `scoring.score_file`. With `skip_bad` rows with a value that does not fit go to a file beside it, instead of
+    stopping the others. `rename` says which columns the model knows under another name: {column of the table: input of
+    the model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
     example = None
     if contract:
         meta = data.table_meta(store, contract)
-        example = store.path / "data" / meta["id"] / meta["file"]
+        example = data.source_file(store, meta["id"])
     recorder = None
     if live and (run or not model):
         raise PipelineError("Only a registered model has a record of its use.", "usage")
@@ -254,6 +293,20 @@ def score(
         raise PipelineError("Choose a run or a registered model.")
     if live:
         recorder = watch.recorder_for(folder)
+    if original_tables is not None:
+        if strange := [t for t in original_tables.values() if t and t not in store.manifest()["tables"]]:
+            raise PipelineError(
+                f"There is no table {', '.join(strange)}. Import the file first.", "not_found"
+            )
+        options = {"output": output, "contract": example, "reasons": reasons, "with_ids": True}
+        options |= {"plan": plan, "since": since, "ahead": ahead}
+        options["rejects"] = out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None
+        with recorder or contextlib.nullcontext():
+            result = export.score_originals(store, scorer, original_tables, out, recorder=recorder, **options)
+        export.note_scoring(store, scorer, ", ".join(filter(None, original_tables.values())), result)
+        return result
+    if not source:
+        raise PipelineError("Choose the table with the rows first.", "usage")
     columns = data.table_meta(store, source)["columns"]
     try:
         result = export.score_table_file(
@@ -266,6 +319,9 @@ def score(
             reasons=reasons,
             recorder=recorder,
             with_ids=True,
+            plan=plan,
+            since=since,
+            ahead=ahead,
             rejects=out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None,
             rename=rename or (None if run else renames.remembered(store, renames.key_of(folder), columns)),
         )
@@ -340,6 +396,27 @@ def renew_block(store: Store, graph: dict, node: str) -> dict:
     return networks.renew_block(networks.plain(graph), node)
 
 
+def saved_one(store: Store, kind: str, name: str, table: str | None = None) -> dict:
+    """One saved thing, and which of its columns the table lacks."""
+    found = reuse.entry(kind, name)
+    return {**found, "missing": reuse.missing(store, table, found) if table and "columns" in found else []}
+
+
+def read_saved_file(
+    store: Store, text: str, name: str | None = None, only: str | None = None, keep: bool = False
+) -> dict:
+    """What a file of a saved thing holds, and with `keep`, that as the next version here."""
+    found = library.from_file(text, name, only, keep)
+    if keep:
+        return found
+    content = found.pop("content")
+    return {
+        **found,
+        **reuse.told(found["kind"], content),
+        "taken": found["name"] in library.names(found["kind"]),
+    }
+
+
 def delete_block(store: Store, name: str) -> dict:
     return networks.delete_block(name)
 
@@ -351,6 +428,24 @@ def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
     return finding_of(store, "try_row", {"run": model, **asked})
 
 
+def as_finding(store: Store, tool: str, arguments: dict) -> dict:
+    """A result in the form that the report keeps, see `REPORTED` in report.py."""
+    from .report import finding_of
+
+    return finding_of(store, tool, arguments)
+
+
+def pack_report(store: Store, name: str = "report") -> dict:
+    """The folder to repeat every number of the report, among the exports of the project."""
+    from .pack import pack
+
+    place, number = store.path / "exports" / check_name(name, "folder name"), 1
+    while place.exists():
+        number += 1
+        place = place.with_name(f"{name}-{number}")
+    return pack(store, place)
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> dict:
     return {"code": networks.network_code(store, network, graph)}
 
@@ -358,18 +453,31 @@ def network_code(store: Store, network: str | None = None, graph: dict | None = 
 def drift_check(
     store: Store,
     model: str,
-    source: str,
+    source: str | dict[str, str | None],
     warn: float = 0.1,
     alert: float = 0.25,
     min_rows: int = 1000,
     options: dict | None = None,
     rename: dict[str, str] | None = None,
 ) -> dict:
+    """Compare new rows with those a version learned from. `source` can also be the original tables, by name."""
     folder = registry.resolve(store, model)
     scorer, baseline = Scorer(folder, model), registry.read_json(folder / "baseline.json")
     limits = {"warn": warn, "alert": alert, "min_rows": min_rows}
-    with registry.rows_for(store, scorer, source, options, rename) as lf:
+    if isinstance(source, dict):
+        if rename:
+            raise PipelineError(originals.OWN_NAMES, "usage")
+        with originals.rows_of(store, folder, source, options) as (lf, said):
+            return registry.drift(scorer, baseline, lf, **limits, unusual=said["unusual"])
+    rows = registry.rows_for(store, scorer, source, options, rename)
+    with rows as lf:
         return registry.drift(scorer, baseline, lf, **limits)
+
+
+def _a_table(store: Store, source: str) -> str:
+    """A page or an assistant can only name a table of the project. Files are for the command line and Python."""
+    store.table_entry(source)
+    return source
 
 
 BACKGROUND: dict[str, Callable] = {
@@ -390,6 +498,11 @@ BACKGROUND: dict[str, Callable] = {
     "profile": profile,
     "suggest_cleaning": clean.suggest,
     "overview": overview.overview,
+    "about": about.about,
+    "stands_out": standout.stands_out,
+    "blank_patterns": blanks.patterns,
+    "compare_tables": versus.compare,
+    "keep_differences": versus.keep,
     "preview_step": clean.preview_step,
     "check_rules": table_rules.check_table,
     "similar": similar.similar,
@@ -402,6 +515,11 @@ BACKGROUND: dict[str, Callable] = {
     "train": training.train,
     "add_metric": scores.add_metric,
     "score_runs": scores.score_runs,
+    "weak_spots": weak.weak_spots,
+    "compare_versions": against.compare_versions,
+    "train_again": collected.train_again,
+    "look_again": look_again,
+    "again": do_again,
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
@@ -409,6 +527,10 @@ BACKGROUND: dict[str, Callable] = {
     "read_list": checklist.read_list,
     "save_copy": data.save_copy,
     "save_file": data.save_file,
+    "save_tables": storage.save_tables,
+    "convert_storage": storage.convert_storage,
+    "prepared": prepared.prepared,
+    "save_prepared": prepared.export_prepared,
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,
     "register": registry.register,
@@ -416,6 +538,8 @@ BACKGROUND: dict[str, Callable] = {
     "drift": drift_check,
     "add_outcomes": watch.add_outcomes,
     "free_space": space.free_space,
+    "update_report": renewal.prepare_all,
+    "pack_report": pack_report,
 }
 IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
@@ -446,6 +570,8 @@ IMMEDIATE: dict[str, Callable] = {
     "event_values": lambda store, table, column: {
         "values": (values := data.event_choices(store, table, column)),
         "likely": data.likely_event(values),
+        "open": data.open_values(values),
+        "said": survival.meaning_of(store, table, column),
     },
     "queries": queries.queries,
     "keep_query": queries.keep_query,
@@ -458,6 +584,8 @@ IMMEDIATE: dict[str, Callable] = {
     "find_values": clean.find_values,
     "remove_table": remove_table,
     "disk_space": space.disk_space,
+    "storage": storage.storage,
+    "set_storage": storage.set_storage,
     "summarize": explore.summarize,
     "scatter": explore.scatter,
     "histogram": charts.histogram,
@@ -483,8 +611,10 @@ IMMEDIATE: dict[str, Callable] = {
     "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
     "kept_overview": overview.kept_overview,
+    "overview_since": overview_again.since,
     "first_look": overview.first_look,
     "set_aside": overview.set_aside,
+    "may_explore": data.set_fine,
     "explain_change": explore.explain_change,
     "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
@@ -492,9 +622,15 @@ IMMEDIATE: dict[str, Callable] = {
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
+    "watched": watched.watched,
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
-    "test_log": stats.test_log,
+    "survival_table": survival.survival_table,
+    "test_log": testlog.test_log,
+    "test_questions": testlog.test_questions,
+    "set_question": testlog.set_question,
+    "logged_test": testlog.logged_test,
+    "test_again": testlog.test_again,
     "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
     "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
     "missing_columns": missing_columns,
@@ -507,6 +643,15 @@ IMMEDIATE: dict[str, Callable] = {
     "allow_code": scores.allow_code,
     "show_file": own_code.show_file,
     "allow_file": own_code.allow_file,
+    "saved": lambda store, kind=None, table=None: {"saved": reuse.listed(kind, store, table)},
+    "saved_one": saved_one,
+    "look_to_save": reuse.look,
+    "save_for_all": reuse.save,
+    "delete_saved": lambda store, kind, name: library.delete(kind, name),
+    "saved_file": lambda store, kind, name: library.as_file(kind, name),
+    "read_saved_file": read_saved_file,
+    "match_fixes": reuse.matches,
+    "use_fixes": reuse.use_fixes,
     "networks": networks.options,
     "get_network": networks.get_network,
     "save_network": networks.save_network,
@@ -520,24 +665,43 @@ IMMEDIATE: dict[str, Callable] = {
     "look_at_target": target.look,
     "suggest_prep": features.suggest,
     "compare": training.compare,
+    "side_by_side": side_by_side.side_by_side,
+    "renewals": again.renewals,
     "beside": beside.show,
     "slices": training.slices,
+    "kept_weak_spots": weak.kept,
     "limit": rare.limit,
     "explain_row": insight.explain_row,
     "explain_rows": insight.explain_rows,
     "row_form": tryrow.row_form,
     "try_row": tryrow.try_row,
     "tried_row": lambda store, model, **asked: tried_row(store, model, **asked),
+    "as_finding": as_finding,
     "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,
     "time_pattern": forecasting.time_pattern,
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,
+    "keep_forecast": lambda store, source, **more: corrections.keep(store, _a_table(store, source), **more),
+    "kept_forecasts": corrections.kept,
+    "kept_forecast": corrections.view,
+    "correct_forecast": corrections.correct,
+    "write_forecast": lambda store, forecast: corrections.write(store, forecast),
+    "read_corrections": lambda store, forecast, source, by, reason="": corrections.read(
+        store, forecast, _a_table(store, source), by, reason
+    ),
+    "compare_forecast": lambda store, forecast, source: corrections.compare(
+        store, forecast, _a_table(store, source)
+    ),
+    "delete_forecast": corrections.delete,
     "live_use": watch.live_use,
     "outcomes_arrive": watch.set_arrival,
     "describe_model": describe_model,
     "gates": registry.gates,
+    "model_card": registry.model_card,
+    "lineage": registry.lineage,
+    "prediction_files": registry.prediction_files,
     "promote": registry.promote,
     "rollback": registry.rollback,
     "contract": check.draft_contract,
@@ -556,6 +720,8 @@ _STATISTICS = {
     "regression",
     "survival_curves",
     "survival_factors",
+    "survival_table",
+    "test_again",
     "test_log",
     "time_pattern",
 }
@@ -612,6 +778,19 @@ def _quick_look(store: Store, done: Any, progress: Progress) -> None:
 
 
 def run_action(store: Store, name: str, params: dict, progress: Progress | None = None) -> Any:
+    """Every action of the browser, of background jobs and of AI assistants runs here."""
+    from . import advice
+
+    try:
+        return _run(store, name, params, progress)
+    except PipelineError as error:
+        better = advice.helped(store, error, params)
+        if better is error:
+            raise
+        raise better from error
+
+
+def _run(store: Store, name: str, params: dict, progress: Progress | None) -> Any:
     function = BACKGROUND.get(name) or IMMEDIATE.get(name)
     if function is None:
         raise PipelineError(f"Unknown action '{name}'.", "not_found")

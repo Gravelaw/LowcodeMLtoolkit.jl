@@ -135,7 +135,7 @@ ithax-ml train ets
 ithax-ml score --run 1 --in ../sales.csv --out ../next-8-weeks.csv
 ```
 
-Every model is tested on past windows and compared with repeating the last season. The [guide](docs/guide.md#forecasting) has the details.
+Every model is tested on past windows and compared with the best of a few simple guesses, such as the last season. Smoothing, ARIMA, boosted trees and their average are there to choose from, and promotions, prices and holidays that you know in advance can go in. The [guide](docs/guide.md#forecasting) has the details.
 
 ## Groups and unusual rows
 
@@ -169,7 +169,7 @@ ithax-ml mcp my-projects --setup
 
 The second command prints what to paste into Claude Code, Claude Desktop or another app. The assistant uses the same engine and the same project folders, so you can follow along in the workbench. You are asked before it opens or unlocks the test rows, changes the live model, or removes or replaces a table.
 
-**The results an assistant asks for, rows included, go to the company that runs it.** Connect it only to data that may leave your computer. The [guide](docs/guide.md#ai-assistants) has the details.
+**The results an assistant asks for, rows included, go to the company that runs it.** Connect it only to data that may leave your computer. The setting that keeps single people out of its answers is still being tested, so don't connect it to a project with personal data. That setting and the questions hold only for a chat that lists `ithax-ml` among its tools. An assistant that may run commands or open files on your computer can go around them. The [guide](docs/guide.md#ai-assistants) has the details.
 
 ## Limits
 

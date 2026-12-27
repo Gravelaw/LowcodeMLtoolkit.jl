@@ -4,6 +4,7 @@ one PyTorch gives."""
 import copy
 import itertools
 import json
+import shutil
 import subprocess
 import sys
 
@@ -25,7 +26,7 @@ def node(key, kind, /, **settings):
 
 
 # The one for readings over time needs columns that hold some: see test_sequences.py.
-READY = [name for name in networks.TEMPLATES if name != "over_time"]
+READY = [t["name"] for t in networks.templates("regression") if t["name"] != "over_time"]
 
 
 def chain(*nodes, more=()):
@@ -85,7 +86,7 @@ def problem(graph, inputs=INPUTS):
 
 
 def test_every_ready_made_network_fits_a_table(drawn):
-    for one in networks.templates():
+    for one in networks.templates("regression"):
         said = drawn.check_network(one["graph"])
         if one["name"] == "over_time":  # this table has no readings, and it says where they come from
             assert not said["ready"] and "Combine tables" in said["problems"][0]["text"]
@@ -342,6 +343,7 @@ def test_the_example_leaves_no_setting_out():
     never |= {("attention", "order")} | {
         (kind, k) for kind in ("readings", "recurrent", "window") for k in pn.BLOCKS[kind]["settings"]
     }  # in test_sequences.py
+    never |= {(kind, k) for kind in ("per_step", "cut", "neighbours") for k in pn.BLOCKS[kind]["settings"]}
     never |= {("tokens", "ranges")}  # it takes the place of waves, see `ranged`
     never |= {("output", k) for k in [*pn._LOSS, "members"]}  # these have tests of their own
     assert seen == every - never
@@ -724,6 +726,22 @@ def test_the_usual_step_size_follows_the_optimizer():
     graph, inputs = networks.template("simple"), [{"name": "a", "of": ["a"], "label": False, "at": 0}]
     assert networks.ranges(graph, inputs, 1)["learning_rate"] == (0.0001, 0.01, "log")
     assert networks.ranges(graph, inputs, 1, "sgd")["learning_rate"] == (0.005, 0.5, "log")
+
+
+def test_a_search_goes_on_without_the_drawing(torch, drawn):
+    """The run keeps every drawing that it tried, so nobody has to keep the versions."""
+    drawn.save_network("third", drawn.network("careful"))
+    few = {"max_epochs": 3}
+    grid = drawn.train("custom_network", params=few, grid={"network": ["first", "third"]})
+    found = drawn.tune("custom_network", trials=3, params={"network": "third", **few})
+    shutil.rmtree(drawn.store.path / "networks" / "third")
+    with pytest.raises(core.PipelineError):
+        drawn.network("third")
+    more = drawn.tune(continue_from=found, trials=1)
+    assert [t["folds"] for t in more["trials"][:3]] == [t["folds"] for t in found["trials"]]
+    assert len(more["trials"]) == 4
+    one = drawn.train(from_trial=(grid["id"], 2))
+    assert one["trials"][0]["folds"] == pytest.approx(grid["trials"][1]["folds"], abs=1e-9)
 
 
 def test_a_search_over_optimizers_gives_each_its_usual_step_size(torch, drawn):

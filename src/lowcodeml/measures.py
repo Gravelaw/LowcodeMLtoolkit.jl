@@ -4,10 +4,14 @@ app asks, and after a yes it describes each measure by itself and compares the m
 from __future__ import annotations
 
 import re
+import time
+from collections.abc import Iterator
 
+import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import samples
 from .portable import ROW, PipelineError
 from .project import Store
 
@@ -15,6 +19,11 @@ MOST_MEASURES = 50
 TIMES_APART = 5  # the largest median is at least this many times the smallest
 SHARED = 0.5  # of the rows stand beside another measure of the same person and visit
 ONE_EACH = 0.8  # of these places hold each measure once. A basket holds many things of one kind, a blood sample does not
+PARTS = 100
+ROWS = 20_000  # that a first look at all pairs of a number and a label reads
+TRIED = 3  # label columns for one number, that with the most labels first
+MOST_QUESTIONS = 5  # one is asked at a time
+SECONDS = 10
 MOST_REPEATS = 200  # results entered twice that are listed by name
 
 _MOMENT = re.compile(r"(^|_| )(visit|week|day|month|cycle|timepoint|time|date)s?($|_| )", re.IGNORECASE)
@@ -90,8 +99,9 @@ def _places(schema: pl.Schema, roles: dict, person: str | None, leave: set[str])
     return [person, moment] if moment else [person]
 
 
-def look(store: Store, table: str, facts: list[dict], person: str | None) -> list[dict]:
-    """Columns that look as if they held several measures, and nobody has said yet: `{"column", "by", "example"}`."""
+def look(store: Store, table: str, facts: list[dict], person: str | None) -> tuple[list[dict], int]:
+    """Columns that look as if they held several measures, and nobody has said yet: `{"column", "by", "example"}`. And
+    how many likely ones were not looked at, because it would take too long."""
     lf, _ = tables.scoped_scan(store, table)
     schema, roles, said = lf.collect_schema(), store.table_entry(table)["roles"], measures_of(store, table)
     values, labels = [], []
@@ -104,18 +114,56 @@ def look(store: Store, table: str, facts: list[dict], person: str | None) -> lis
         elif schema[name] == pl.String and 2 <= f["unique"] <= MOST_MEASURES and not _UNIT.search(name):
             labels.append(name)
     if not (person and values and labels):
-        return []
-    found = []
-    for value in values:
-        best = None
-        for by in labels:
+        return [], 0
+    some = samples.some_rows(store, table, [*values, *labels], ROWS)
+    likely: dict[str, list[tuple[int, str]]] = {}
+    for by, count, those in _likely(some, values, labels):
+        for value in those:
+            likely.setdefault(value, []).append((-count, by))
+    found, started, left = [], time.monotonic(), [v for v in values if v in likely]
+    while left and len(found) < MOST_QUESTIONS and time.monotonic() - started < SECONDS:
+        value = left.pop(0)
+        for _, by in sorted(likely[value], key=lambda one: one[0])[:TRIED]:
             place = _places(schema, roles, person, {value, by})
             if by in place or not (spread := _apart(lf, value, by)):
                 continue
-            if _beside_each_other(lf, value, by, place) and (not best or spread["count"] > best["count"]):
-                best = {"column": value, "by": by, **spread}
-        found += [best] if best else []
-    return found
+            if _beside_each_other(lf, value, by, place):
+                found.append({"column": value, "by": by, **spread})
+                break
+    return found, len(left)
+
+
+def _likely(df: pl.DataFrame, values: list[str], labels: list[str]) -> Iterator[tuple[str, int, list[str]]]:
+    """For each column of labels: how many it has, and the numbers that seem to be of another size for some of them.
+
+    With 150 numbers and 150 columns of labels every pair by itself takes minutes. So each number is cut into 100 equal
+    parts once, and the labels only count how many of their rows lie in each part. What this lets through is looked at
+    again in all rows."""
+    numbers = df.select(_number(v).alias(v) for v in values).to_numpy()
+    fine = np.isfinite(numbers)
+    cut, middle = np.full(numbers.shape, PARTS, dtype=np.int64), np.zeros((len(values), PARTS))
+    for i in range(len(values)):
+        own = numbers[fine[:, i], i]
+        if len(own):
+            edges = np.quantile(own, np.arange(1, PARTS) / PARTS)
+            cut[fine[:, i], i] = np.searchsorted(edges, own, side="right")
+            middle[i] = np.quantile(own, (np.arange(PARTS) + 0.5) / PARTS)
+    cut += np.arange(len(values)) * (PARTS + 1)
+    for by in labels:
+        group = df[by].rank("dense").cast(pl.Int64).fill_null(0).to_numpy() - 1
+        known, count = group >= 0, int(group.max()) + 1
+        if count < 2:
+            continue
+        width = len(values) * (PARTS + 1)
+        held = np.bincount((cut[known] + group[known, None] * width).ravel(), minlength=count * width)
+        held = held.reshape(count, len(values), PARTS + 1)[:, :, :PARTS].cumsum(2)
+        rows = held[:, :, -1:]
+        low, half, high = (((held < part * rows).sum(2)).clip(max=PARTS - 1) for part in (0.25, 0.5, 0.75))
+        empty = rows[:, :, 0] == 0
+        apart = np.where(empty, -1, low).max(0) + 1 >= np.where(empty, PARTS, high).min(0)
+        size = np.abs(np.take_along_axis(middle[None].repeat(count, 0), half[:, :, None], 2)[:, :, 0])
+        largest, smallest = np.where(empty, 0, size).max(0), np.where(empty, np.inf, size).min(0)
+        yield by, count, [values[i] for i in np.flatnonzero(apart & (largest > 0.7 * TIMES_APART * smallest))]
 
 
 def _apart(lf: pl.LazyFrame, value: str, by: str) -> dict | None:

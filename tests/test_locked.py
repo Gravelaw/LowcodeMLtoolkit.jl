@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import actions, data, overview
+from lowcodeml import actions, blanks, data, overview, store_files
 
 
 def orders(first=0, last=1000, seed=3):
@@ -38,7 +38,7 @@ def project(tmp_path):
 
 def test_rows(p, split=None):
     split = split or data.locks(p.store.manifest())["orders"]
-    return set(pl.read_parquet(p.store.path / "splits" / split / "test.parquet")["number"].to_list())
+    return set(store_files.read(p.store.path / "splits" / split / "test")["number"].to_list())
 
 
 test_rows.__test__ = False
@@ -269,3 +269,535 @@ def test_rows_before_a_fix_come_without_test_rows(project, tmp_path):
     p.steps("february", [{"op": "filter", "formula": "size > 0"}])
     rows, _ = data.rows_at(p.store, "february", 0)
     assert not set(rows.collect()["number"]) & test_rows(p)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT number, churn AS money, size, price FROM orders",
+        "SELECT number, size, price, churn * 2 AS money FROM orders WHERE price > 5",
+        "SELECT number, size, price, column4 AS money FROM (FROM orders) AS t(number, customer, size, price, column4)",
+        "UNPIVOT (SELECT number, customer, size, churn FROM orders) ON size, churn INTO NAME what VALUE amount",
+    ],
+)
+def test_the_target_under_another_name(project, query):
+    p = project
+    p.save_query(query, "asked")
+    if "UNPIVOT" not in query:
+        p.save_query("SELECT number, size, price, money AS cash FROM asked", "second")
+    p.split("orders")
+    test = test_rows(p)
+    assert not shown(p, "asked") & test and shown(p, "asked")
+    if "UNPIVOT" not in query:
+        assert not shown(p, "second") & test and shown(p, "second")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT churn FROM orders",
+        "SELECT churn AS money FROM orders",
+        "SELECT churn * 2 AS money, size + 1 AS size FROM orders",
+        "SELECT customer, avg(churn) AS money, avg(size) AS size FROM orders GROUP BY customer",
+        "SELECT number, size * 2 AS size, churn, churn / 2 AS half FROM orders",
+        "SELECT size + 1 AS a, value FROM (UNPIVOT orders ON price, churn INTO NAME what VALUE value)",
+    ],
+)
+def test_no_findings_before_somebody_says_it_is_fine(project, query):
+    p = project
+    p.save_query(query, "asked")
+    column = p.frame("asked").columns[-1]
+    p.add_to_dashboard("board", {"table": "asked", "settings": {"across": column}})
+    p.split("orders")
+    r = overview.overview(p.store, "asked")
+    assert not r["findings"] and not r["links"] and [q["kind"] for q in r["questions"]] == ["unsure"]
+    assert overview.first_look(p.store, "asked") is None
+    for ask in (
+        lambda: p.stands_out("asked"),
+        lambda: p.histogram("asked", column),
+        lambda: p.chart("asked", across=column),
+        lambda: p.summarize("asked", by=[column]),
+        lambda: p.about("asked", column),
+        lambda: p.compare_tables("asked", "orders"),
+        lambda: p.find_groups("asked"),
+    ):
+        with pytest.raises(lowcodeml.PipelineError, match="can show test rows of orders") as said:
+            ask()
+        assert said.value.code == "unsure" and said.value.details == [{"table": "asked", "of": ["orders"]}]
+    assert "can show test rows" in p.dashboard("board")["charts"][0]["problem"]
+    assert "can be among them" in " ".join(p.save_file("asked", "asked.csv")["notes"])
+    [answer] = r["questions"][0]["answers"]
+    actions.run_action(p.store, answer["action"], {"table": "asked", **answer["params"]})
+    r = overview.overview(p.store, "asked")
+    assert "unsure" not in [q["kind"] for q in r["questions"]] and "Nothing is said" not in str(r["nothing"])
+    assert "locked in orders can be among them" in p.histogram("asked", column)["scope"]["note"]
+    assert "problem" not in p.dashboard("board")["charts"][0]
+    p.roles("people", customer="target")
+    p.split("people")  # another table: the answer holds
+    assert not data.unsure(p.store, "asked")
+    p.split("orders", seed=5)  # other rows are locked now, so it asks again
+    assert data.unsure(p.store, "asked") == ["orders"]
+
+
+def test_a_query_without_the_target_is_not_asked_about(project):
+    p = project
+    p.save_query(
+        "SELECT customer, count(*) AS n, avg(price * size) AS spent FROM orders GROUP BY customer", "one"
+    )
+    p.save_query("SELECT * EXCLUDE (churn, customer) FROM orders", "two")
+    p.save_query("SELECT size, price FROM orders", "three")
+    p.split("orders")
+    for table in ("one", "two", "three", "people"):
+        assert not data.unsure(p.store, table) and "locked" not in p.store.table_entry(table)
+
+
+def test_a_table_made_again_is_not_asked_about(project):
+    p = project
+    p.save_query("SELECT churn AS money FROM orders", "asked")
+    p.split("orders")
+    assert data.unsure(p.store, "asked")
+    p.save_query("SELECT churn AS money FROM orders", "asked")
+    assert not data.unsure(p.store, "asked") and len(p.query("FROM asked")) == 800
+
+
+def test_a_split_of_the_newer_file_opens_nothing(project, tmp_path):
+    p = project
+    p.split("orders")
+    first = test_rows(p)
+    add(p, tmp_path, orders(0, 1300), "next")
+    p.roles("next", churn="target", number="id")
+    p.split("next", seed=2)
+    split = data.locks(p.store.manifest())["next"]
+    second = test_rows(p, split)
+    assert first - second  # so the split by itself would show some of them
+    both = first | second
+    assert shown(p, "next") == set(range(1300)) - both
+    assert shown(p, "orders") == set(range(1000)) - both
+    note = data.scoped_file(p.store, "next")[2]["note"]
+    assert f"the {len(both):,} test rows are left out, also those of orders" in note
+    p.steps("next", [{"op": "filter", "formula": "size > 0"}])
+    assert shown(p, "next") == set(range(1300)) - both
+    p.save_query("SELECT * FROM next", "kept")
+    assert not shown(p, "kept") & both
+
+
+def test_a_split_of_a_copy_opens_nothing(project):
+    p = project
+    p.save_copy("orders", "copy")
+    p.split("orders")
+    p.roles("copy", churn="target", number="id")
+    p.split("copy", seed=4)
+    both = test_rows(p) | test_rows(p, data.locks(p.store.manifest())["copy"])
+    assert len(both) > 200
+    assert shown(p, "copy") == shown(p, "orders") == set(range(1000)) - both
+
+
+def test_moving_the_project_to_the_other_storage_opens_nothing(project, tmp_path):
+    p = project
+    p.split("orders")
+    test = test_rows(p)
+    add(p, tmp_path, orders(0, 1300), "next")
+    for form in ("duckdb", "parquet"):
+        told = p.storage(form, convert=True)
+        assert (told["other_form"], told["failed"]) == (0, [])
+        assert {f.suffix for f in (p.store.path / "locked").iterdir()} == {store_files.FORMS[form]}
+        assert shown(p, "next") == set(range(1300)) - test
+        # A file that comes after the move is compared with the moved test rows.
+        add(p, tmp_path, orders(0, 1200), f"later {form}")
+        assert set(data.scoped_scan(p.store, f"later {form}")[0].collect()["number"]) == (
+            set(range(1200)) - test
+        )
+
+
+def _renamed_copy(p):
+    p.save_copy("orders", "copy")
+    p.steps("copy", [{"op": "rename", "names": {"churn": "cash"}}])
+    p.save_query("SELECT number, size, price, cash FROM copy", "asked")
+
+
+def _renamed_join(p):
+    p.combine("orders", "people", save="joined", on=["customer"])
+    p.steps("joined", [{"op": "rename", "names": {"churn": "cash"}}])
+    p.save_query("SELECT number, size, price, cash FROM joined", "asked")
+
+
+def _query_on(first, second="SELECT number, size, price, money FROM q1"):
+    def make(p):
+        p.save_query(first, "q1")
+        p.save_query(second, "asked")
+
+    return make
+
+
+def _made_by_a_fix(p):
+    p.roles("orders", churn="feature")
+    p.steps("orders", [{"op": "derive", "name": "money", "formula": "churn * 2"}])
+    p.save_query("SELECT number, size, price, money FROM orders", "asked")
+    p.steps("orders", [])  # a split refuses it
+    p.roles("orders", churn="target")
+
+
+def _renamed_since(p):
+    p.steps("orders", [{"op": "rename", "names": {"churn": "cash"}}])
+    p.save_query("SELECT number, size, price, cash FROM orders", "asked")
+    p.steps("orders", [])
+
+
+def _another_table_under_its_name(p):
+    p.save_query("SELECT *, churn AS money FROM orders", "q1")
+    p.save_query("SELECT number, size, price, money FROM q1", "asked")
+    p.save_query("SELECT number, size AS money, price FROM orders", "q1")
+
+
+def _another_table_with_its_names(p):
+    p.save_query("SELECT number, size, price, churn AS money FROM orders", "q1")
+    p.save_query("SELECT number, size, price, money FROM q1", "asked")
+    p.save_query("SELECT number, size, price, size * 2 AS money FROM orders", "q1")
+
+
+CHAINS = {
+    "kept and renamed": _query_on("SELECT *, churn AS money FROM orders"),
+    "kept and doubled": _query_on("SELECT *, churn * 2 AS money FROM orders"),
+    "under the name of another": _query_on(
+        "SELECT number, size, price, customer, churn AS region FROM orders",
+        "SELECT number, size, price, region FROM q1",
+    ),
+    "inside a WITH": _query_on(
+        "SELECT * FROM orders",
+        "WITH a AS (SELECT number, size, price, churn AS money FROM q1) SELECT * FROM a",
+    ),
+    "the whole row": _query_on(
+        "SELECT * FROM orders", "SELECT number, size, price, to_json(q1)::VARCHAR AS money FROM q1"
+    ),
+    "the whole row by a short name": _query_on(
+        "SELECT * FROM orders", "SELECT o.number, o.size, o.price, to_json(o)::VARCHAR AS money FROM q1 AS o"
+    ),
+    "rows chosen by it": _query_on(
+        "SELECT number, size, price FROM orders WHERE churn > 100", "SELECT number, size, price FROM q1"
+    ),
+    "a renamed copy": _renamed_copy,
+    "a renamed join": _renamed_join,
+    "made by a fix": _made_by_a_fix,
+    "a name that is gone": _renamed_since,
+    "another table under its name": _another_table_under_its_name,
+    "another table with its names": _another_table_with_its_names,
+}
+
+
+@pytest.mark.parametrize("how", CHAINS)
+@pytest.mark.parametrize("second", [False, True])
+def test_the_target_is_followed_through_every_table_between(project, tmp_path, how, second):
+    """Also when the split is of a newer file that holds the same rows."""
+    p = project
+    CHAINS[how](p)
+    p.split("orders")
+    test = test_rows(p)
+    if second:
+        add(p, tmp_path, orders(0, 1300), "next")
+        p.roles("next", churn="target", number="id")
+        p.split("next", seed=2)
+        test |= test_rows(p, data.locks(p.store.manifest())["next"])
+    assert shown(p, "asked") and not shown(p, "asked") & test
+
+
+def test_the_second_split_asks_where_rows_cannot_be_told(project, tmp_path):
+    p = project
+    p.save_query("SELECT churn AS money FROM orders", "asked")
+    p.save_query("SELECT number, price FROM orders", "clean")
+    add(p, tmp_path, orders(0, 1300), "next")
+    p.roles("next", churn="target", number="id")
+    p.split("next", seed=2)
+    assert data.unsure(p.store, "asked") == ["next"]
+    assert not data.unsure(p.store, "clean") and len(shown(p, "clean")) == 1000
+
+
+def test_a_value_moved_to_another_row_is_asked_about(project):
+    p = project
+    p.save_query("SELECT *, lead(churn) OVER (ORDER BY number) AS later FROM orders", "q1")
+    p.save_query("SELECT number, size, price, later FROM q1", "q2")
+    p.save_query("SELECT *, row_number() OVER (ORDER BY number) AS place FROM orders", "fine")
+    p.split("orders")
+    assert data.unsure(p.store, "q1") == data.unsure(p.store, "q2") == ["orders"]
+    assert not data.unsure(p.store, "fine")
+
+
+@pytest.mark.parametrize(
+    ("query", "asks"),
+    [
+        (
+            "SELECT number, size, price, lead(round(churn, 1)) OVER (ORDER BY number) AS later FROM orders",
+            True,
+        ),
+        (
+            "SELECT number, size, price, lag(churn) OVER w AS l FROM orders WINDOW w AS (ORDER BY number)",
+            True,
+        ),
+        ("SELECT number, size, price, lead(o) OVER (ORDER BY number) AS later FROM orders o", True),
+        (
+            "SELECT number, size, price, lead(m) OVER (ORDER BY number) AS later "
+            "FROM (SELECT *, churn * 2 AS m FROM orders)",
+            True,
+        ),
+        ("SELECT a.number, a.size, b.churn FROM orders a JOIN orders b ON b.number = a.number + 1", True),
+        ("SELECT a.number, a.size, b.churn FROM orders a ASOF JOIN orders b ON b.number > a.number", True),
+        ("SELECT a.number, a.size, b.churn FROM orders a JOIN orders b USING (customer)", True),
+        (
+            "SELECT number, size, (SELECT max(churn) FROM orders b WHERE b.number = a.number + 1) AS m FROM orders a",
+            True,
+        ),
+        (
+            "WITH c AS (SELECT number + 1 AS number, churn FROM orders) "
+            "SELECT a.number, a.size, c.churn FROM orders a JOIN c USING (number)",
+            True,
+        ),
+        ("SELECT a.number, a.size, b.price, b.churn FROM orders a JOIN orders b USING (number)", False),
+        (
+            "SELECT a.number, a.size, b.price, b.churn FROM orders a JOIN orders b ON a.number = b.number",
+            False,
+        ),
+        ("SELECT * FROM orders WHERE size < 5 UNION ALL SELECT * FROM orders WHERE size >= 5", False),
+        ("WITH a AS (SELECT * FROM orders) SELECT * FROM a", False),
+        ("SELECT *, row_number() OVER (ORDER BY number) AS place FROM orders", False),
+        ("SELECT o.*, p.region FROM orders o JOIN people p USING (customer)", False),
+        ("SELECT a.number, b.size AS next FROM orders a JOIN orders b ON b.number = a.number + 1", False),
+    ],
+)
+def test_the_target_beside_the_values_of_another_row(project, query, asks):
+    p = project
+    p.roles("orders", number="id")
+    p.save_query(query, "asked")
+    p.split("orders")
+    assert bool(data.unsure(p.store, "asked")) == asks
+
+
+PLAIN = "SELECT number, customer, size, price, churn FROM orders"
+
+
+@pytest.mark.parametrize(
+    ("second", "locked", "asks"),
+    [
+        ("SELECT number + 5000 AS number, customer, size, price, churn FROM orders", 400, False),
+        ("SELECT number + 5000 AS number, customer, size + 1 AS size, price, churn FROM orders", 200, True),
+        (PLAIN, 400, False),
+        (PLAIN + " WHERE price < 50", None, False),
+    ],
+)
+@pytest.mark.parametrize("how", ["stack", "with others", "one query", "a query on it"])
+def test_a_table_below_a_copy_of_itself(project, tmp_path, second, locked, asks, how):
+    p = project
+    if how == "one query":
+        p.save_query(f"{PLAIN} UNION ALL {second}", "doubled")
+    else:
+        p.save_query(second, "moved")
+        others = orders(0, 1000).with_columns(pl.col("number") + 9000, pl.col("size") * 3 + 1)
+        if how == "with others":
+            add(p, tmp_path, others, "others")
+        p.stack(["orders", "moved", *(["others"] if how == "with others" else [])], save="doubled")
+    if how == "a query on it":
+        p.save_query("SELECT *, price * 2 AS twice FROM doubled", "last")
+    p.split("orders")
+    table = "last" if how == "a query on it" else "doubled"
+    assert bool(data.unsure(p.store, table)) == asks
+    test, left = test_rows(p), shown(p, table)
+    assert not left & test
+    if not asks:
+        assert not left & {n + 5000 for n in test}
+        if locked:
+            assert p.store.table_entry(table)["locked"]["rows"] == locked
+
+
+def test_blanks_and_earlier_overviews_do_not_show_locked_rows(project):
+    p = project
+    p.save_query("SELECT churn * 2 AS money, size FROM orders", "asked")
+    p.save_query("SELECT customer, avg(price) AS paid FROM orders GROUP BY customer", "other")
+    for table in ("asked", "other"):
+        overview.overview(p.store, table)
+    p.split("orders")
+    assert overview.kept_overview(p.store, "asked", old=True) is None
+    assert overview.kept_overview(p.store, "other", old=True)
+    with pytest.raises(lowcodeml.PipelineError, match="can show test rows"):
+        blanks.patterns(p.store, "asked")
+    p.may_explore("asked")
+    assert "can be among them" in blanks.patterns(p.store, "asked")["scope"]
+
+
+def test_columns_beside_the_target_are_not_asked_about(project):
+    p = project
+    p.save_query("SELECT *, churn AS money FROM orders", "q1")
+    p.save_query("SELECT customer, count(*) AS n, avg(price) AS paid FROM q1 GROUP BY customer", "q2")
+    p.save_query("SELECT price FROM q1", "q3")
+    p.split("orders")
+    assert not data.unsure(p.store, "q2") and not data.unsure(p.store, "q3")
+
+
+def test_an_assistant_waits_for_the_answer_of_a_person(project, tmp_path):
+    """Also in a project that sends it rows."""
+    p = project
+    p.assistants(send="rows")
+    p.save_query("SELECT churn AS money FROM orders", "asked")
+    p.split("orders")
+    from lowcodeml.gate import Gate
+    from lowcodeml.project import ACTOR
+
+    for tool in ("profile_table", "chart", "overview"):
+        with pytest.raises(lowcodeml.PipelineError, match="can show test rows"):
+            Gate(p.store, set()).check(tool, {"table": "asked"})
+    token = ACTOR.set("an assistant")
+    try:
+        with pytest.raises(lowcodeml.PipelineError, match="can show test rows"):
+            p.query("SELECT * FROM asked")
+    finally:
+        ACTOR.reset(token)
+    assert len(p.query("SELECT * FROM asked")) == 1000
+    p.may_explore("asked")
+    Gate(p.store, set()).check("chart", {"table": "asked"})
+
+
+def prepared_again(p, tmp_path, kind="csv", name="got", **settings):
+    """The table that a model got, written to a file and added to the project like any other."""
+    run = p.train("linear", **settings)
+    p.save_prepared(run, tmp_path / f"{name}.{kind}")
+    p.add(tmp_path / f"{name}.{kind}", name=name)
+    return run
+
+
+def numbers(p, table):
+    """The rows of orders that Explore, SQL and the preview show in a table with their row numbers."""
+    every = [
+        set(data.scoped_scan(p.store, table)[0].collect()["row number"]),
+        set(p.query(f'SELECT "row number" FROM {table}')["row number"]),
+        {r["row number"] for r in data.preview(p.store, table, limit=1000)["rows"]},
+    ]
+    assert every[0] == every[1] >= every[2]
+    return {n - 1 for n in every[0]}
+
+
+@pytest.mark.parametrize("kind", ["csv", "parquet"])
+def test_a_prepared_table_that_comes_back_keeps_its_origin(project, tmp_path, kind):
+    project.split("orders", seed=1)
+    first = test_rows(project)
+    prepared_again(project, tmp_path, kind)
+    if kind == "parquet":  # and it stays as it was given
+        kept = data.source_file(project.store, data.table_meta(project.store, "got")["id"])
+        assert kept.read_bytes() == (tmp_path / "got.parquet").read_bytes()
+    assert numbers(project, "got") == set(range(1000)) - first
+    assert data.lock_of(project.store, "got") is None  # the model never got these test rows
+    assert not data.can_show(project.store, "got")
+    project.split("orders", seed=2)
+    second = test_rows(project)
+    assert second - first and numbers(project, "got") == set(range(1000)) - first - second
+    assert not data.unsure(project.store, "got") and not data.can_show(project.store, "got")
+    assert "Test rows of orders stay locked" in " ".join(data.table_meta(project.store, "got")["notes"])
+
+
+def test_a_prepared_table_that_comes_back_after_the_split(project, tmp_path):
+    project.split("orders", seed=1)
+    run = project.train("linear")
+    first = test_rows(project)
+    project.save_prepared(run, tmp_path / "late.csv")
+    project.split("orders", seed=2)
+    project.add(tmp_path / "late.csv", name="late")
+    assert numbers(project, "late") == set(range(1000)) - first - test_rows(project)
+
+
+def test_a_prepared_table_and_the_file_of_next_month(project, tmp_path):
+    project.split("orders", seed=1)
+    first = test_rows(project)
+    prepared_again(project, tmp_path)
+    orders(0, 1300).write_csv(tmp_path / "orders.csv")
+    project.add(tmp_path / "orders.csv")
+    project.split("orders", seed=2)
+    second = test_rows(project)
+    assert second - first and numbers(project, "got") == set(range(1000)) - first - second
+
+
+def test_what_is_made_from_a_prepared_table_is_asked_about(project, tmp_path):
+    project.split("orders", seed=1)
+    prepared_again(project, tmp_path)
+    project.save_query("SELECT * FROM got", "all_of_it")
+    project.save_query("SELECT size FROM got", "no_target")
+    data.save_copy(project.store, "got", "copy")
+    project.split("orders", seed=2)
+    assert data.unsure(project.store, "all_of_it") == data.unsure(project.store, "copy") == ["orders"]
+    assert not data.unsure(project.store, "no_target")
+    project.save_query("SELECT * FROM got", "later")  # made without the new test rows
+    assert not data.unsure(project.store, "later")
+    assert not numbers(project, "later") & test_rows(project)
+
+
+def test_a_changed_file_of_a_prepared_table_is_a_stranger(project, tmp_path):
+    project.split("orders", seed=1)
+    run = project.train("linear")
+    made = project.save_prepared(run, tmp_path / "got.csv")
+    assert "A file that was changed" in " ".join(made["notes"])
+    pl.read_csv(tmp_path / "got.csv").head(500).write_csv(tmp_path / "part.csv")
+    project.add(tmp_path / "part.csv", name="part")
+    assert "prepared" not in data.table_meta(project.store, "part")["source"]
+
+
+def test_a_prepared_column_says_what_it_was_made_from(project, tmp_path):
+    project.split("orders", seed=1)
+    run = prepared_again(project, tmp_path)
+    found = project.origin("got")
+    assert f"prepared for run {run['id']} from size" in str(found["size"])
+    assert "orders.csv" in str(found["churn"])
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_values_that_a_tree_got_unchanged_are_no_proof(tmp_path, update):
+    """Trees get numbers as they are, but with blanks filled in, so a copy of their table has most test rows and not
+    all of them. A person is asked, also when the file behind it was updated."""
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    towns = pl.Series("town", [f"t{i % 40}" for i in range(2000)])
+    frame = orders(0, 2000).with_columns(towns, size=pl.when(pl.col("number") % 3 > 0).then("size"))
+    frame[:1000].write_csv(tmp_path / "orders.csv")
+    p.add(tmp_path / "orders.csv")
+    p.roles("orders", churn="target", number="id")
+    p.split("orders", seed=1)
+    prep = {"numeric_missing": "median", "categories": "target"}
+    p.save_prepared(p.train("random_forest", prep=prep, params={"n_estimators": 10}), tmp_path / "got.csv")
+    p.add(tmp_path / "got.csv", name="got")
+    found = data.table_meta(p.store, "got")["source"]["found"]
+    assert found["price"] == ["price"] and "churn" in next(v for c, v in found.items() if "town" in v)
+    p.save_query("SELECT * FROM got", "all_of_it")
+    p.save_query('SELECT price, "town (average)" FROM got', "encoded")
+    if update:
+        frame[:1300].write_csv(tmp_path / "orders.csv")
+        p.add(tmp_path / "orders.csv")
+    p.split("orders", seed=2)
+    assert not numbers(p, "got") & test_rows(p)
+    assert data.unsure(p.store, "all_of_it") == data.unsure(p.store, "encoded") == ["orders"]
+
+
+def test_groups_found_without_a_target(tmp_path):
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    orders().write_csv(tmp_path / "orders.csv")
+    p.add(tmp_path / "orders.csv")
+    p.roles("orders", number="id")
+    p.save_prepared(p.find_groups("orders", 3), tmp_path / "got.csv")
+    p.add(tmp_path / "got.csv", name="got")
+    assert len(numbers(p, "got")) == 1000
+    p.roles("orders", churn="target", number="id")
+    p.split("orders", seed=2)
+    assert numbers(p, "got") == set(range(1000)) - test_rows(p)
+
+
+@pytest.mark.parametrize("model", ["linear", "random_forest"])
+def test_a_split_of_the_prepared_table_locks_the_table_behind_it(project, tmp_path, model):
+    p = project
+    p.combine("orders", ["people"], on="customer", save="joined")
+    p.split("orders", seed=1)
+    first = test_rows(p)
+    run = p.train(model, **({"params": {"n_estimators": 10}} if model == "random_forest" else {}))
+    for name, kind in (("got", "csv"), ("other", "parquet")):
+        p.save_prepared(run, tmp_path / f"{name}.{kind}")
+        p.add(tmp_path / f"{name}.{kind}", name=name)
+    p.roles("got", churn="target", **{"row number": "id", "fold": "ignore"})
+    split = p.split("got", seed=2)["id"]
+    test = store_files.read(p.store.path / "splits" / split / "test")["row number"]
+    second = {n - 1 for n in test}
+    assert second and not second & first
+    assert numbers(p, "got") == numbers(p, "other") == set(range(1000)) - first - second
+    assert "churn" in data.scoped_scan(p.store, "orders")[0].collect_schema()
+    assert shown(p, "orders") == set(range(1000)) - first - second
+    assert "got" in data.unsure(p.store, "joined")

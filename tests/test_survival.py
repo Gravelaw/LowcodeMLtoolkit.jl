@@ -314,7 +314,7 @@ def test_registered_scored_and_served(trial, tmp_path):
         answer = client.post("/v1/predict", json={"rows": [row]})
     assert answer.status_code == 200, answer.text
     assert answer.json()["predictions"][0]["days_risk"] > 0
-    with pytest.raises(PipelineError, match="really took"):
+    with pytest.raises(PipelineError, match="No answers"):
         add_outcomes(trial.store, "progress@1", "patients")
 
 
