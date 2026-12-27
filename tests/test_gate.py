@@ -185,6 +185,8 @@ RIGHT = [
     ("save_report", P),
     ("remove_table", {**P, "table": "most"}),
     ("free_disk_space", {**P, "items": ["data:nothing"]}),
+    ("storage", P),
+    ("change_storage", {**P, "form": "duckdb"}),
 ]
 WRONG = [
     ("describe_project", {"project": "dmeo"}),
