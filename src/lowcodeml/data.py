@@ -156,8 +156,6 @@ def add_table(
         work = Path(folder) / "table"
         work.mkdir()
         source, meta = fetch(work)
-        if source.suffix == ".csv":  # often not the bytes of the given file, such as an Excel file
-            meta["checksum"] = core.sha256_file(source)
         _known_again(store, meta)
         meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
         try:
@@ -174,6 +172,10 @@ def add_table(
                 )
                 raise _title_rows(empty, meta) or PipelineError(empty, "empty")
             meta["columns"] = columns
+            if source.suffix == ".csv":  # often not the bytes of the given file, such as an Excel file
+                meta["checksum"] = core.sha256_file(source)
+            elif not given(meta):  # written by the app, and again by every conversion
+                meta["checksum"] = store_files.rows_sha256(source)
             if counted.loses_people(store, name, meta):
                 meta["source"]["unsure"] = True
             comma = meta["dialect"].get("separator") == ";"  # used where the comma is the decimal mark
@@ -270,11 +272,16 @@ def _repair(store: Store, meta: dict, source: Path) -> None:
     if not stored.is_file():
         return
     before = snapshot_meta(store, meta["id"])
-    if not _damaged(stored, {**meta, **before}):
+    if not is_damaged(stored, {**meta, **before}):
         return
     copy = source.with_name(f"again{source.suffix}")
     shutil.copyfile(source, copy)
-    replace(copy, stored)
+    if source.suffix != ".csv" and not given(meta):
+        copy = store_files.take(store, copy, source.with_name("again"))
+    whole = stored.with_name(f"source{copy.suffix}")
+    replace(copy, whole)
+    if whole != stored:  # it had the other form
+        stored.unlink()
     if "checksum" in meta:  # another version of the app may write the same rows a little differently
         write_json(folder / "meta.json", {**before, "checksum": meta["checksum"]})
 
@@ -2120,24 +2127,34 @@ def checked_source(store: Store, snapshot: str) -> Path:
     """The file with the imported rows of a snapshot, for everything that reads it: another file in its place would
     give other rows without a word. A file is read for this once in each process."""
     file, meta = source_file(store, snapshot), snapshot_meta(store, snapshot)
-    if _damaged(file, meta):
-        name = meta["source"]["name"]
+    if is_damaged(file, meta):
+        source = meta["source"]
+        name = "several Parquet files" if "files" in source else source["name"]
+        if "inputs" in source:
+            again = "Make it again in the same way"
+        elif "copied" in source:  # a copy never replaces a table
+            again = (
+                f"Make a copy of '{source['copied']['table']}' again, with the same fixes and another name"
+            )
+        else:
+            again = f"Import {'the same files' if 'files' in source else name} again in the same way"
         raise PipelineError(
             f"The project's copy of {name} is damaged, or somebody changed it: its checksum is another one than at the "
-            f"import. Import {name} again in the same way, then everything goes on as before.",
+            f"import. {again}, then everything goes on as before.",
             "integrity",
         )
     return file
 
 
-def _damaged(file: Path, meta: dict) -> bool:
-    """Whether the stored file is another one than at the import. Not known for files that the app wrote itself as
-    Parquet or DuckDB, and for text files from before the app noted their checksum."""
-    if file.suffix == ".csv":
-        return "checksum" in meta and store_files.is_changed(file, meta["checksum"])
-    return (
-        given(meta) and file.suffix == ".parquet" and store_files.is_changed(file, meta["source"]["sha256"])
-    )
+def is_damaged(file: Path, meta: dict) -> bool:
+    """Whether the stored file is another one than at the import. Not known for files from before the app noted their
+    checksum, except for a Parquet file that stays as it was given."""
+    if given(meta) and file.suffix == ".parquet":
+        return store_files.is_changed(file, meta["source"]["sha256"])
+    if "checksum" not in meta:
+        return False
+    changed = store_files.is_changed if file.suffix == ".csv" else store_files.rows_changed
+    return changed(file, meta["checksum"])
 
 
 def source_file(store: Store, snapshot: str) -> Path:

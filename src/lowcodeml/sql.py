@@ -276,7 +276,7 @@ def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) ->
     table: a new one would throw away the test rows that were set aside, and show them."""
     meta = tables.table_meta(store, name)
     old = store_files.find(store.path / "data" / meta["id"] / "source")
-    if meta["source"]["inputs"] != inputs or not old:
+    if meta["source"]["inputs"] != inputs or not old or tables.is_damaged(old, meta):
         return None
     before, after = (store_files.scan(p) for p in (old, result))
     schema = after.collect_schema()
