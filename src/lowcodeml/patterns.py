@@ -16,8 +16,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from . import codes, networks, originals, own_code, portable_network, sql, store_files
 from . import data as tables
-from . import networks, originals, own_code, portable_network, sql, store_files
 from . import portable as core
 from . import rules as table_rules
 from .folds import usable_cores
@@ -75,6 +75,7 @@ def find_groups(
     features: list[str] | None = None,
     prep: dict | str | None = None,
     learn_weight: bool = True,
+    meanings: dict[str, str] | str | None = None,
     seed: int = 42,
     threads: int | None = None,
     label: str = "",
@@ -96,7 +97,7 @@ def find_groups(
         raise PipelineError("A metric chooses the number of groups. Leave one of the two out.", "usage")
     params = {} if groups is None else {"groups": groups}
     settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
-    settings["learn_weight"] = learn_weight
+    settings |= {"learn_weight": learn_weight, "meanings": meanings}
     return _find(store, table, "clustering", method, params, metric=metric, progress=progress, **settings)
 
 
@@ -113,6 +114,7 @@ def find_unusual(
     features: list[str] | None = None,
     prep: dict | str | None = None,
     learn_weight: bool = True,
+    meanings: dict[str, str] | str | None = None,
     seed: int = 42,
     threads: int | None = None,
     label: str = "",
@@ -137,7 +139,7 @@ def find_unusual(
         raise PipelineError("Name the column with the known cases, such as fraud=1.", "usage")
     asked = {"handle": handle, "known": _known_named(known) if known else None, "rest_checked": rest_checked}
     settings = {"features": features, "prep": prep, "seed": seed, "threads": threads, "label": label}
-    settings["learn_weight"] = learn_weight
+    settings |= {"learn_weight": learn_weight, "meanings": meanings}
     return _find(
         store, table, "anomaly", method, params or {}, share=share, asked=asked, progress=progress, **settings
     )
@@ -305,6 +307,7 @@ def _find(
     features: list[str] | None,
     prep: dict | str | None,
     learn_weight: bool,
+    meanings: dict[str, str] | str | None,
     seed: int,
     threads: int | None,
     label: str,
@@ -341,7 +344,9 @@ def _find(
         notes += said
         # It names every setting. Those left as they are for models are left as they are here.
         prep = {k: v for k, v in prep.items() if v != core.DEFAULT_PREP.get(k)}
-    prep = _check_prep(prep, task)
+    meant, said = codes.for_models(store, table, lf, chosen, meanings, distances=True)
+    notes += said
+    prep = _check_prep(codes.add_to(prep or {}, meant), task)
     if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
         raise PipelineError(
             "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."

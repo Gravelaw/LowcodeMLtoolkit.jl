@@ -186,6 +186,7 @@ def asked_of(run: dict) -> dict:
         for k in ("prep", "features", "target_scale", "calibrate", "smote", "directions", "handle", "seeds")
         if k in spec
     }
+    out["meanings"] = "off"  # what it followed is in its preparation
     out |= {"learn_weight": spec.get("learn_weight", True), "within": spec.get("within")}
     if run["task"] == "classification" and rule != "handle":
         out["threshold"] = None if rule == "weights" else rule or spec.get("threshold")

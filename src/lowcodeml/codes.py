@@ -18,8 +18,13 @@ from .project import Store
 KINDS = {
     "steps": "Steps on a scale, in the order of the codes",
     "labels": "Labels without an order",
+    "yes_no": "Yes or no",
     "amounts": "Amounts, so the column stays a number",
+    "counts": "Counts, such as visits or children",
 }
+NUMBERS = ("amounts", "counts")  # their values are calculated with, so they never become words
+# What one training can do with a column that has a meaning, besides following it.
+WAYS = ("labels", "steps", "place", "number")
 MOST_NAMES = 200
 LONGEST = 200  # letters of a name or a title
 
@@ -48,7 +53,7 @@ def kept_for(store: Store, table: str, columns: Iterable[str]) -> dict:
 
 def is_label(store: Store, table: str, column: str) -> bool:
     """Whether somebody said that the numbers of this column are codes and not amounts."""
-    return codes_of(store, table).get(column, {"kind": "amounts"})["kind"] != "amounts"
+    return codes_of(store, table).get(column, {"kind": "amounts"})["kind"] not in NUMBERS
 
 
 def name_of(entry: dict, code: Any) -> str:
@@ -72,13 +77,10 @@ def named(
     schema, new = lf.collect_schema(), []
     for column in dict.fromkeys(columns):
         entry = codes.get(column or "")
-        if not entry or column not in schema or entry["kind"] == "amounts":
+        if not entry or column not in schema or entry["kind"] in NUMBERS:
             continue
-        found = lf.select(pl.col(column).unique()).collect(engine="streaming")[column].drop_nulls().sort()
-        places = {code: i for i, code in enumerate(entry["names"])}
-        old = found.to_list()
-        if not schema[column].is_numeric():  # words have the order in which they were named
-            old.sort(key=lambda v: places.get(_text(v), len(places)))
+        found = lf.select(pl.col(column).unique()).collect(engine="streaming")[column].drop_nulls()
+        old = in_order(entry, found)
         said = [name_of(entry, v) for v in old]
         given = set(entry["names"].values())
         said = [
@@ -90,6 +92,93 @@ def named(
         kind = pl.Enum(said) if in_order or entry["kind"] == "steps" else pl.String
         new.append(pl.col(column).replace_strict(old, said, return_dtype=kind))
     return lf.with_columns(new) if new else lf
+
+
+def in_order(entry: dict, values: pl.Series) -> list:
+    """Different values in the order that somebody gave them. Without one numbers have their own, and words that in
+    which they were named. What nobody placed comes last."""
+    order = entry.get("order") or ([] if values.dtype.is_numeric() else list(entry["names"]))
+    places = {code: i for i, code in enumerate(order)}
+    return sorted(values.sort().to_list(), key=lambda v: places.get(_text(v), len(places)))
+
+
+def for_models(
+    store: Store,
+    table: str,
+    frame: pl.LazyFrame,
+    chosen: list[str],
+    asked: dict[str, str] | str | None = None,
+    *,
+    distances: bool = False,
+) -> tuple[dict[str, dict], list[str]]:
+    """How a training reads the columns with a meaning, as settings of the preparation by column, and notes about it.
+
+    Only what a person said counts, see `said` in `_entry`. `asked` changes it for one training: "off" for all columns,
+    or one of `WAYS` by column. `frame` holds the rows that may be looked at. With `distances` steps are one number, so
+    that low is closer to middle than to high."""
+    if asked == "off":
+        return {}, []
+    asked = asked or {}
+    if not isinstance(asked, dict) or any(way not in WAYS for way in asked.values()):
+        raise PipelineError(
+            f'meanings must be "off", or give each column one of: {", ".join(WAYS)}.', "usage"
+        )
+    if away := [c for c in asked if c not in chosen]:
+        raise PipelineError(f"{away[0]} is not an input, so it needs no meaning here.", "usage")
+    known, out, open_ = codes_of(store, table), {}, []
+    schema = frame.collect_schema()
+    for column in chosen:
+        entry, way = known.get(column), asked.get(column)
+        if way is None and entry:
+            if entry["kind"] in ("labels", "steps") and not entry.get("said") and schema[column].is_integer():
+                open_.append(column)
+            way = {"yes_no": "labels"}.get(entry["kind"], entry["kind"]) if entry.get("said") else None
+            way = "place" if way == "steps" and distances else way
+        if way not in ("labels", "steps", "place"):
+            continue
+        dtype = schema[column]
+        if not (dtype.is_integer() or dtype == pl.String):
+            if column in asked:
+                raise PipelineError(f"{column} holds neither words nor whole numbers, so it has no {way}.")
+            continue
+        order = []
+        if way != "labels":
+            values = frame.select(pl.col(column).drop_nulls().unique()).collect(engine="streaming")[column]
+            if len(values) > MOST_NAMES:
+                raise PipelineError(
+                    f"{column} has more than {MOST_NAMES} different values, too many for steps."
+                )
+            if dtype == pl.String and not (entry and (entry.get("order") or entry["names"])):
+                raise PipelineError(
+                    f"Nobody gave the steps of {column} an order yet. Do that on its page first."
+                )
+            placed = {*(entry or {}).get("order", ()), *((entry or {"names": ()})["names"])}
+            order = [_text(v) for v in in_order(entry or {"names": {}}, values)]
+            if (entry or {}).get("order") or dtype == pl.String:
+                order = [v for v in order if v in placed]
+        if len(order) > 1:
+            out[column] = {"meaning": "steps", "order": order} | (
+                {"steps": "place"} if way == "place" else {}
+            )
+        else:
+            out[column] = {"meaning": "labels"}
+    notes = []
+    if open_:
+        many = len(open_) > 1
+        notes.append(
+            f"{', '.join(open_)}: the model reads {'these codes' if many else 'its codes'} as numbers. Say on the page of "
+            f"the column{'s' if many else ''} what they mean, and new models follow it."
+        )
+    return out, notes
+
+
+def add_to(prep: dict, meanings: dict[str, dict]) -> dict:
+    """A preparation with the meaning of the columns. What it says itself about the meaning of a column stays."""
+    own = dict(prep.get("columns") or {})
+    for column, settings in meanings.items():
+        if "meaning" not in own.get(column, {}):
+            own[column] = {**settings, **own.get(column, {})}
+    return {**prep, "columns": own} if meanings else prep
 
 
 def codes_for(entry: dict | None, values: list) -> list:
@@ -127,6 +216,10 @@ def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
         {"code": _text(v), "rows": n, "name": entry["names"].get(_text(v), "")} for v, n in sizes.iter_rows()
     ]
     codes += [{"code": c, "rows": 0, "name": entry["names"][c]} for c in extra]
+    if column in known:
+        places = {_text(v): i for i, v in enumerate(in_order(entry, sizes[column]))}
+        ordered = {c: i for i, c in enumerate(entry.get("order", ()))}
+        codes.sort(key=lambda c: (ordered.get(c["code"], len(ordered)), places.get(c["code"], len(places))))
     alike = []
     roles = store.table_entry(table)["roles"]
     others = [
@@ -153,6 +246,8 @@ def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
         "alike": alike,
         "kinds": KINDS,
         "named": column in known,
+        "said": bool(entry.get("said")),
+        "ordered": bool(entry.get("order")),
     }
 
 
@@ -165,7 +260,7 @@ def set_names(
     by: str | None = None,
 ) -> dict:
     """Names for the codes of columns. For each column either `{code: name}`, or `{"names": {code: name}, "title": …,
-    "kind": "steps" | "labels" | "amounts"}`, or None to take its names away."""
+    "kind": one of `KINDS`, "order": [code, …]}`, or None to take its names and its meaning away."""
     lf, _ = tables.scoped_scan(store, table)
     ready = {}
     for column, given in names.items():
@@ -182,7 +277,7 @@ def _keep(
     store: Store, table: str, ready: dict[str, dict | None], revision: int | None, by: str | None
 ) -> dict:
     before = codes_of(store, table)
-    after = {c: e for c, e in {**before, **ready}.items() if e and e["names"]}
+    after = {c: e for c, e in {**before, **ready}.items() if e and (e["names"] or e.get("said"))}
 
     def change(manifest: dict) -> None:
         entry = manifest["tables"][table]
@@ -198,13 +293,18 @@ def _keep(
 
 
 def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> dict:
-    full = isinstance(given.get("names"), dict)
-    if full and (unknown := given.keys() - {"names", "title", "kind"}):
+    settings = {"names", "title", "kind", "order"}
+    full = isinstance(given.get("names"), dict) or (given.keys() <= settings and given.get("kind") in KINDS)
+    if full and (unknown := given.keys() - settings):
         raise PipelineError(f"Unknown setting of names: {', '.join(sorted(unknown))}.")
+    if full and "names" not in given:
+        given = {"names": (old or {}).get("names", {}), **given}
     old = old or {}
     kind = (given.get("kind") if full else None) or old.get("kind", "steps")
     if kind not in KINDS:
         raise PipelineError(f"kind must be one of: {', '.join(KINDS)}.")
+    if kind in NUMBERS and not dtype.is_numeric():
+        raise PipelineError(f"{column} holds words, so its values are no {kind}.")
     title = str(
         (given.get("title") if full else None) or ("" if full and "title" in given else old.get("title", ""))
     ).strip()
@@ -239,7 +339,21 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
                 f"{code} of {column} is called '{said}', which is another code. Choose another name."
             )
         seen[said] = code
-    return {"title": title, "kind": kind, "names": names}
+    out = {"title": title, "kind": kind, "names": names}
+    order = (given["order"] if full and "order" in given else old.get("order")) if kind == "steps" else None
+    if order:
+        order = [_text(v).strip() for v in order]
+        if len(order) < 2 or len(set(order)) < len(order):
+            raise PipelineError(f"The steps of {column} need an order of at least two different values.")
+        if len(order) > MOST_NAMES:
+            raise PipelineError(f"{column} can have at most {MOST_NAMES} steps.")
+        out["order"] = order
+    # Models follow a meaning only once somebody chose it. Names alone do not say one.
+    if (full and given.get("kind")) or (old.get("said") and kind == old.get("kind")):
+        if kind == "steps" and dtype == pl.String and not (order or len(names) > 1):
+            raise PipelineError(f"The steps of {column} need an order, from the lowest to the highest.")
+        out["said"] = True
+    return out
 
 
 def _known(lf: pl.LazyFrame, column: str) -> None:

@@ -1649,6 +1649,8 @@ PREP_CHOICES = {
     "text": ("auto", "words", "labels", "answers", "auto_answers", "pieces"),
     "dates": ("number", "parts"),
     "copies": ("keep", "drop"),
+    "meaning": ("labels", "steps"),
+    "steps": ("columns", "place"),
 }
 PREP_LIMITS = {
     "max_categories": (1, 10_000),
@@ -1672,6 +1674,9 @@ COLUMN_PREP = (
     "bins",
     "categories",
     "text",
+    "meaning",  # labels | steps: what the values stand for, also when they are written as numbers
+    "order",  # the steps from the lowest to the highest
+    "steps",  # columns (one for each step) | place (1, 2, 3 as one number). Trees split along the order in any case
     *(name for name in MORE_PREP if name not in ("copies", "alike") and not name.startswith("squeeze")),
 )
 SEPARATORS = (";", "|", "\n", ",")  # the first that fits is taken
@@ -1746,6 +1751,10 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
                 continue
             elif name == "columns":
                 right, words = isinstance(value, dict), "settings per column"
+            elif name == "order":
+                right = isinstance(value, list) and 2 <= len(value) == len({str(v) for v in value})
+                words = "a list of at least two different steps"
+                settings = {**settings, name: [str(v) for v in value]} if right else settings
             elif name == "separator":
                 right, words = isinstance(value, str) and len(value) <= 10, "up to 10 signs, or empty"
             else:
@@ -1757,6 +1766,10 @@ def check_prep(prep: dict, features: list[str] | None = None) -> dict:
             raise PipelineError(
                 f"The shortest piece{where} has {shortest} letters and the longest {longest}. Swap piece_from and "
                 "piece_to."
+            )
+        if (settings.get("meaning") == "steps") != ("order" in settings):
+            raise PipelineError(
+                f"Steps{where} need meaning=steps and an order, the steps from the lowest to the highest."
             )
         if settings.get("text") == "answers" and settings.get("categories") == "target":
             raise PipelineError(
@@ -2456,7 +2469,8 @@ def fit_prep(
             return {"name": name, "kind": "empty"}
         return _fit_number(column, own_of(name), tree, model, rng, fills.get(name), rows_of)
 
-    numbers = [name for name in features if _is_numeric(df.schema[name])]
+    said = {name for name in features if own_of(name).get("meaning")}  # labels, also when written as numbers
+    numbers = [name for name in features if _is_numeric(df.schema[name]) and name not in said]
     ways = {name: own_of(name)["numeric_missing"] for name in numbers}
     wanted = {c: how for c, how in ways.items() if how in ("auto", "estimate") and rows_of(c).null_count()}
     fills = {}
@@ -2487,6 +2501,8 @@ def fit_prep(
             state.append({"name": name, "kind": "empty"})
         else:
             found = separator = None
+            if name in said:
+                own, column = {**own, "text": "labels"}, column.cast(pl.String)
             if own["text"] == "answers":
                 separator = own.get("separator") or find_separator(column, sure=False)
             elif own["text"] == "auto_answers":  # never at a comma by itself
@@ -2517,6 +2533,9 @@ def fit_prep(
             if own["label_missing"] == "common":  # also without blanks here: a new row can have one
                 common = {"common": counts[name][0]}
                 column = column.cast(pl.String).fill_null(common["common"])
+            if own.get("order"):
+                state.append({"name": name, **common, **_fit_order(column, own, counts[name], tree, model)})
+                continue
             if own["categories"] == "target" or (own["categories"] == "auto" and counts.height > MANY_LABELS):
                 target = need_target("Replacing labels by the average target")
                 levels = counts.filter(pl.col("__rows") > 1)[name].head(10_000).to_list()
@@ -2610,6 +2629,55 @@ def fit_prep(
         if prep["groups"] or prep["unusual"] or prep.get("squeeze"):
             extra += _fit_whole_rows(sample, state, prep, model, seed)
     return state + extra
+
+
+def _fit_order(column: pl.Series, own: dict, seen: pl.Series, tree: bool, model: str) -> dict:
+    """Labels with an order. Only steps that training rows have are known, so a new one is told like any new label.
+    `seen` are the labels of the training rows, the most common first."""
+    present = set(seen)
+    levels, beside = (
+        [v for v in own["order"] if v in present],
+        [v for v in seen if v not in set(own["order"])],
+    )
+    about = {"other": bool(beside), **_rare(pl.Series(beside, dtype=pl.String))}
+    code = _label_codes(column, levels)
+    if tree and levels:
+        return {"kind": "codes", "ordered": True, "levels": levels, "reference": None, **about} | {
+            "missing": column.null_count() > 0
+        }
+    if own.get("steps") == "place" and levels:
+        places = np.arange(1.0, len(levels) + 1)
+        middle = float(places[code[code > 1] - 2].mean())  # what is no step says nothing about the place
+        values = np.array([middle, middle, *places])[:, None]
+        center, spread = _unit(values[code], scale_of(own))
+        return {
+            "kind": "target",
+            "place": True,
+            "levels": levels,
+            "values": values.tolist(),
+            "outcomes": None,
+        } | {
+            **about,
+            "center": center.tolist(),
+            "spread": spread.tolist(),
+            "missing": column.null_count() > 0,
+        }
+    coded = model == "custom_network"
+    first = next((v for v in seen if v in set(levels)), None) if model == "linear" else None
+    entry = {
+        "kind": "codes" if coded else "onehot",
+        "levels": [v for v in levels if v != first],
+        "reference": first,
+        "in_order": True,
+        **about,
+        "missing": column.null_count() > 0,
+    }
+    if not coded and model not in PATTERNS:  # a value the model never met counts as the average row
+        code = _label_codes(column, [*entry["levels"], *([first] if first else [])])
+        places = [*range(2, len(entry["levels"]) + 2), *([0] if entry["other"] else [])]
+        places += [1] if entry["missing"] else []
+        entry["shares"] = [float(np.mean(code == place)) for place in places]
+    return entry
 
 
 def _give_back(state: list[dict], before: list[dict], needed: dict) -> None:
@@ -3125,7 +3193,13 @@ def prep_names(state: list[dict]) -> list[str]:
             names += [f"{name} (group)"] if s["ordinal"] else [f"{name} = {g}" for g in groups]
         elif kind == "target":
             names += (
-                [f"{name} (share of {o})" for o in s["outcomes"]] if s["outcomes"] else [f"{name} (average)"]
+                [f"{name} (place)"]
+                if s.get("place")
+                else (
+                    [f"{name} (share of {o})" for o in s["outcomes"]]
+                    if s["outcomes"]
+                    else [f"{name} (average)"]
+                )
             )
         elif kind == "words":
             names += [f"{name} has {w}" for w in s["words"]]
@@ -3262,7 +3336,7 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
                 j += 1
             continue
         if kind == "codes":
-            x[:, j] = code
+            x[:, j] = np.where(code > 1, code, np.nan) if s.get("ordered") else code
             j += 1
             continue
         for i in range(len(s["levels"])):
@@ -3349,7 +3423,8 @@ def training_matrix(
     part uses the averages of the other four. `groups` (for these rows) keeps a group in one part.
     """
     x, _ = apply_prep(df, state, mask, _learning_type(df, state, mask))
-    if not any(s["kind"] == "target" for s in state):
+    averaged = [s["kind"] == "target" and not s.get("place") for s in state]
+    if not any(averaged):
         return x
     rng, n, j = np.random.default_rng([seed, 5]), x.shape[0], 0
     if groups is None:
@@ -3358,9 +3433,9 @@ def training_matrix(
         names, code = np.unique(groups.cast(pl.String).fill_null("").to_numpy(), return_inverse=True)
         part = (rng.permutation(len(names)) % 5)[code]
     keep_rows = None if mask is None else pl.Series(mask)
-    for s in state:
+    for s, own in zip(state, averaged, strict=True):
         width = len(prep_names([s]))
-        if s["kind"] == "target":
+        if own:
             column = df[s["name"]] if keep_rows is None else df[s["name"]].filter(keep_rows)
             if s.get("common") is not None:
                 column = column.cast(pl.String).fill_null(s["common"])
@@ -3940,7 +4015,7 @@ def _ways(spec: dict, state: list[dict]) -> list[int] | None:
             for n in s.get("of") or []
             if n in asked and s["kind"] in ("product", "component", "group", "unusual", "squeezed")
         ]
-        if inside or (name in asked and width and s["kind"] != "number"):
+        if inside or (name in asked and width and s["kind"] != "number" and not s.get("ordered")):
             how = {
                 "bins": "is put in groups",
                 "product": "is part of a product",
@@ -4129,7 +4204,7 @@ def fit_model(
         with threadpool_limits(1):
             return fit(params, classify, x.astype(np.float64, copy=False), y, seed, classes, inner, weight)
     names = prep_names(state)
-    categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes"]
+    categorical = [names.index(s["name"]) for s in state if s["kind"] == "codes" and not s.get("ordered")]
     several = {"num_class": classes} if classes > 1 else {}
     if name == "random_forest":
         uneven = rows is not None
@@ -7240,7 +7315,8 @@ def range_columns(spec: dict) -> list[str]:
 def format_of(fitted: dict) -> int:
     """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
     parts = members_of(fitted) or [fitted]
-    fresh = any(s["kind"] in ("answers", "date", "pieces") for p in parts for s in p.get("prep") or [])
+    states = [s for p in parts for s in p.get("prep") or []]
+    fresh = any(s["kind"] in ("answers", "date", "pieces") or s.get("ordered") for s in states)
     fresh = fresh or "around" in fitted
     fresh = fresh or no_chances(fitted["spec"]) or any(p["model"].get("kind") == "steps" for p in parts)
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT

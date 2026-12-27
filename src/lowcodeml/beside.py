@@ -100,7 +100,9 @@ def train(
                 def say(stage: str, share: float | None = None) -> None:
                     progress(f"First, to compare with: {stage[:1].lower()}{stage[1:]}", share)
 
-                made = training.train(store, model, params=own, split_id=split["id"], progress=say, **how)
+                made = training.train(
+                    store, model, params=own, split_id=split["id"], progress=say, **{"meanings": "off", **how}
+                )
                 runs.append(made)
                 run = made["id"]
         if run not in [f["run"] for f in found]:

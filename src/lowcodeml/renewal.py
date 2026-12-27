@@ -326,6 +326,7 @@ def _patterns_again(store: Store, run: dict, progress: Progress) -> str:
 
     spec, table = run["spec"], run["table"]
     how = {k: spec[k] for k in ("features", "prep", "seed")} | {"method": run["model"], "progress": progress}
+    how["meanings"] = "off"  # what it followed is in its preparation
     if run["task"] == "clustering":
         found = run.get("chosen_by")
         number = None if found else spec["params"]["groups"]
