@@ -72,7 +72,7 @@ def fitting_threads(model: str) -> int:
     """Threads for one fit at a time. The threads of these two wait for each other at every step, so one other
     busy program on one of the cores doubles their time. They leave it a core."""
     cores = usable_cores()
-    return cores - 1 if cores > 2 and model in ("lightgbm", "xgboost") else cores
+    return cores - 1 if cores > 2 and model in ("lightgbm", "xgboost", "step_trees") else cores
 
 
 def usable_cores() -> int:

@@ -36,6 +36,7 @@ HELP = {
     "floor": ("floor({number})", "the next whole number below"),
     "from_unix": ("from_unix({number})", "date and time from seconds since 1970"),
     "hour": ("hour({time})", "the hour, 0 to 23"),
+    "hours_between": ("hours_between({date}, {date2})", "hours from the first moment to the second"),
     "if_else": (
         'if_else({number} > 0, "yes", "no")',
         "one value where a test is true, another where it is not",

@@ -190,6 +190,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         told = await call("outcomes_arrive", project="demo", model="churn", silence="no", after=14)
         assert told == {"arrive": "all", "silence": "no", "after": 14}
         assert "no news means that it did not happen" in asked.pop()
+        until = {"project": "demo", "model": "churn", "complete": "2025-01-31"}
+        assert "until something happens" in await call.refused("outcomes_arrive", **until)
+        assert "everything that happened until 2025-01-31 is in the outcomes" in asked.pop()
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 3
@@ -662,6 +665,27 @@ async def test_forecasting(home):
         ahead = await call("forecast", project="demand", table="sales", run=run["id"])
         assert ahead["forecast"][0]["time"] == "2024-05-20"
         assert len(ahead["forecast"]) == 7
+        kept = await call("keep_forecast", project="demand", table="sales", run=run["id"])
+        change = {"time": kept["rows"][0]["time"], "value": 70, "reason": "a fair"}
+        await call("correct_forecast", project="demand", forecast="0001", changes=[change], by="Ann")
+        for days, name in ((147, "later.csv"), (147, "../secret_sales.csv")):
+            rows = [
+                {"day": start + datetime.timedelta(i), "units": 50 + i % 7 + i * 0.1} for i in range(days)
+            ]
+            pl.DataFrame(rows).write_csv(home / "shared" / name)
+        await call("import_file", project="demand", folder="shared", file="later.csv", table="later")
+        judged = await call("compare_forecast", project="demand", forecast="0001", table="later")
+        assert "raised the error" in judged["result"]["words"]
+        assert len((await call("kept_forecasts", project="demand"))["forecasts"]) == 1
+        # A path is no table: files outside the approved folders stay closed.
+        secret = str(home / "secret_sales.csv")
+        assert "No table named" in await call.refused(
+            "compare_forecast", project="demand", forecast="0001", table=secret
+        )
+        print(
+            "SCORE",
+            await call.refused("score_table", project="demand", table=secret, out="x.csv", run=run["id"]),
+        )
 
 
 async def test_time_until_something_happens(home):

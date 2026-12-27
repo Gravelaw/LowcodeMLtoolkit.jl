@@ -104,3 +104,19 @@ def project(tmp_path, csv):
 def split(project):
     project.split("people")
     return project
+
+
+@pytest.fixture
+def made_up_weights(tmp_path_factory, monkeypatch, user_folder):
+    """A small file of random numbers in place of the pretrained model. Gives the file; nothing is in its place yet."""
+    from made_up_weights import CONFIG, write
+
+    from lowcodeml import portable_chronos, pretrained
+
+    path = write(tmp_path_factory.mktemp("weights") / "model.safetensors")
+    entry = pretrained.MODELS[pretrained.NAME]
+    small = {"config": CONFIG, "bytes": path.stat().st_size, "sha256": portable_chronos.checksum(path)}
+    monkeypatch.setitem(pretrained.MODELS, pretrained.NAME, {**entry, **small})
+    monkeypatch.setattr(portable_chronos, "PLACES", portable_chronos.PLACES[:1])
+    monkeypatch.setattr(portable_chronos, "_read", {})
+    return path

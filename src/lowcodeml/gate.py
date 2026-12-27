@@ -23,7 +23,7 @@ from typing import Any
 
 import polars as pl
 
-from . import codes, counted, data, doors, holds, registry, store_files, testlog, training
+from . import codes, corrections, counted, data, doors, holds, registry, store_files, testlog, training
 from .assistants import settings
 from .explore import _key, filtered, period_name, with_parts
 from .portable import ROW, ROW_REMOVING, PipelineError
@@ -347,7 +347,13 @@ class Gate:
             self._marks(asked.get("table"), asked.get("steps"))
         if tool == "preview_table_step" and asked.get("table") in self.judge.tables:
             self._marks(asked["table"], [*self.judge.tables[asked["table"]]["steps"], asked.get("step")])
-        if tool in ("forecast", "backtest"):
+        if tool == "time_from_dates" and not asked.get("until"):
+            raise PipelineError(
+                "Ask the user until when they know about the rows where it has not happened yet, and give that day, or "
+                "the column with the day each row was last seen, as 'until'.",
+                "until",
+            )
+        if tool in OF_SERIES:
             self._series(asked)
         if tool in ROWS_OF or (
             tool == "try_row" and (asked.get("id") is not None or asked.get("row") is not None)
@@ -519,7 +525,11 @@ class Gate:
 
     def _series(self, asked: dict) -> None:
         """One series is one person where the series are people, or a few of them."""
-        store, table = self.judge.store, next(iter(self._named_tables(asked)), None)
+        store = self.judge.store
+        if asked.get("forecast") is not None:  # a kept one: that of its run or model
+            kept = corrections.made_from(store, asked["forecast"])
+            asked = {**asked, "run": kept["run"], "model": kept["model"]}
+        table = next(iter(self._named_tables(asked)), None)
         if table is None:
             return
         learned = table
@@ -617,7 +627,9 @@ class Gate:
         text = re.sub(
             r"(Step \d+ \(\w+\) failed): .*", r"\1.", text, flags=re.S
         )  # the engine may name a value
-        said = self._sentences(text)
+        # A day that the assistant did not name can be that of one row, such as the latest in a table.
+        text = _DAY.sub(lambda d: d[0] if set(d[0].split("-")) <= self.said else "YYYY-MM-DD", text)
+        said = self._sentences(_OF_ONE_ROW.sub("", text))
         return (
             said or f"This did not work. The reason names a value from a table, and it is not sent. {ALLOW}"
         )
@@ -880,7 +892,13 @@ class Gate:
 
 
 # Parts of a sentence that are the value of one row: the first or last day, and the value farthest out.
-_OF_ONE_ROW = re.compile(r": its rows (?:begin|end|are)\b[^.]*|(?<=far outside the training rows) \([^)]*\)")
+_OF_ONE_ROW = re.compile(
+    r": its rows (?:begin|end|are)\b[^.]*|(?<=far outside the training rows) \([^)]*\)"
+    r"|(?<=last day of the records), \d+ \w+ \d{4}|(?<=rows were lost) before \d+ \w+ \d{4}"
+    r"|(?:(?<=\d) and up to|(?<=curves above 0) and before) \d[\d.,e+]*\b"
+    r"|(?<=rows started before) \d{4}-\d\d-\d\d,"
+)
+_DAY = re.compile(r"\b\d{4}-\d\d-\d\d\b")
 
 
 def _ways(key: str, label: str) -> set[str]:
@@ -1506,6 +1524,44 @@ def _tests_of(gate: Gate, asked: dict, result: list) -> list:
     return kept
 
 
+def _halves(gate: Gate, asked: dict, result: dict) -> dict:
+    """The time by which it happened for half, and its range, are times that stand in a table. Where only a few people
+    got that far, that time tells who they are, so it stays here."""
+    table, time, group = asked["table"], asked["time"], asked.get("group")
+    lf, _ = filtered(gate.judge.store, table, asked.get("where"), names=[group] if group else None)
+    held = gate.held
+
+    def left(at: float | None, whose: Any) -> float | None:
+        if at is None:
+            return None
+        far = lf.filter(pl.col(time).cast(pl.Float64) >= at)
+        if whose is not None:
+            far = far.filter(pl.col(group).cast(pl.String).is_in(_forms(whose)))
+        if far.select(gate.judge.size(table)).collect(engine="streaming").item() >= gate.judge.smallest:
+            return at
+        gate.held += 1
+        return None
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            if "median_interval" in node:
+                ends = [left(v, node.get("group")) for v in node["median_interval"]]
+                node = {**node, "median": left(node["median"], node.get("group")), "median_interval": ends}
+            return {k: walk(v) for k, v in node.items()}
+        return [walk(v) for v in node] if isinstance(node, list | tuple) else node
+
+    out = walk(result)
+    if gate.held > held:
+        out.pop("sentence", None)
+        if not group and out.get("estimate") is not None:
+            one = out["curves"][0]
+            out |= {
+                "estimate": one["median"],
+                "interval": None if None in one["median_interval"] else one["median_interval"],
+            }
+    return out
+
+
 def _without(*keys: str) -> Callable:
     """Leave these parts out wherever they stand."""
 
@@ -1706,8 +1762,18 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     **dict.fromkeys(("find_unusual", "find_groups", "get_run", "train_model", "name_groups"), _run),
     "clustermap": _heat,
     "time_pattern": _over_time,
+    "survival_curves": _halves,
+    "survival_table": _halves,
+    "time_from_dates": _without("begin", "older"),
     "backtest": _without("windows", "history", "actual", "points", "values"),
     "forecast": _without("history", "actual"),
+    "kept_forecasts": _without("happened"),
+    "correct_forecast": _without("happened"),
+    "compare_forecast": _without("happened"),
+}
+# Tools that show one series at a time.
+OF_SERIES = {
+    *("forecast", "backtest", "keep_forecast", "kept_forecasts", "correct_forecast", "compare_forecast"),
 }
 # Tools that give numbers about the values of a table, so the table and its filter must hold enough rows.
 OF_VALUES = {
@@ -1715,6 +1781,6 @@ OF_VALUES = {
     *("describe_groups", "compare_groups", "relate_columns", "regression", "survival_curves"),
     *("survival_factors", "clustermap", "time_pattern", "month_filters", "suggest_fills", "suggest_cleaning"),
     *("about_column", "stands_out", "compare_tables"),
-    *("overview", "compare_visits", "check_rules", "similar_spellings"),
+    *("overview", "compare_visits", "check_rules", "similar_spellings", "survival_table", "time_from_dates"),
     *("preview_table_step", "find_groups", "find_unusual", "split_data", "forecast", "check_drift"),
 }

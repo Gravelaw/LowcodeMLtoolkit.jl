@@ -4,7 +4,7 @@ import { button, checkbox, copyTable, field, fold, h, input, notice, pText, plur
 /** The question on Explore that asks each kind of test. */
 const ASKED = {
   compare_groups: "groups", relate_numbers: "relate", relate_categories: "relate", regression: "regression", compare_visits: "visits",
-  survival_curves: "howlong", survival_factors: "sooner", describe_groups: "glance", explain_change: "change",
+  survival_curves: "howlong", survival_factors: "sooner", survival_table: "paper", describe_groups: "glance", explain_change: "change",
 };
 const HOW = [["holm", "Holm: at most a 5% chance of any false finding"], ["fdr", "False discovery rate: about 5% of the findings false"]];
 

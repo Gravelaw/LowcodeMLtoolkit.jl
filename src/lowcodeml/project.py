@@ -47,6 +47,11 @@ FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1
 STORAGE = "parquet"  # how a new project keeps its tables, see store_files.py
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
 ROLES = ("target", "event", "id", "feature", "ignore", "group", "time", "weight")
+KNOWN_WHEN = (
+    "ahead",
+    "until_now",
+    "fixed",
+)  # further uses in a forecast: when the value of an input is known
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 

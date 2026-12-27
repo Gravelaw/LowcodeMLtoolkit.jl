@@ -14,7 +14,7 @@ export async function assistantSections(app) {
   return [connect(found, home), receives(app, found, home), did(app, found)];
 }
 
-function connect({ connect: whole, seen, groups }, home) {
+function connect({ connect: whole, seen, groups, tested }, home) {
   const steps = h("ol", null), reads = checkbox(false), some = groups.filter((g) => g.key !== "projects"); // every other tool needs those
   const kinds = checks("Tools it gets", some.map((g) => [g.key, `${g.title} (${plural(g.tools.all, "tool")})`]), some.map((g) => g.key));
   let how = whole, kind = APPS[0][0];
@@ -33,6 +33,7 @@ function connect({ connect: whole, seen, groups }, home) {
     show();
   });
   return section("Work with an assistant", null,
+    notice("warn", tested),
     h("p", null, "An AI assistant such as Claude can work in this project: import, compare, train and explain. It asks before it does something that cannot be undone, and you see here what it did."),
     h("p", null, h("b", null, "Last seen: "), seen ? `${seen.app}, ${when(seen.time)}` : "none yet"),
     how.install && notice("warn", how.install),

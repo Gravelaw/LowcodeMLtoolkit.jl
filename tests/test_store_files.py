@@ -309,6 +309,7 @@ OTHER_FILES = {
     "__init__.py": 1,  # a forecast for a script
     "cli.py": 1,  # --out
     "combine.py": 1,  # a preview
+    "corrections.py": 4,  # a forecast that is kept, and what happened, as small files that never join a table
     "data.py": 4,  # many files of the user as one, and typed rows on their way into the project
     "portable.py": 1,  # goes along with saved models, so it knows no project
     "reshape.py": 1,  # a preview
