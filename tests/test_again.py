@@ -351,18 +351,20 @@ def test_a_join_that_repeats_much_more_asks_too(tmp_path):
     p.add(tmp_path / "budget.csv")
     p.combine("budget", "t", save="joined", on="person", repeats="each")
     pl.concat([people(last=3), people(last=3).head(3)]).write_csv(tmp_path / "next.csv")
-    out = p.again("t", tmp_path / "next.csv")  # a little more is no question
-    assert not any("are repeated" in s for t in out["tables"] for s in t["says"])
+    out = p.again("t", tmp_path / "next.csv")  # a little more is no question, but it is said
+    [joined] = [t for t in out["tables"] if t["table"] == "joined"]
+    note = "1.05 rows per match now, 1.02 before: totals of the first table count these rows more than once."
+    assert note in joined["says"]
+    out = p.again("t", tmp_path / "next.csv", same_report=True)  # as often as before: nothing to say
+    assert not any("rows per match" in s for t in out["tables"] for s in t["says"])
     people(each=2).write_csv(tmp_path / "twice.csv")
     manifest = p.store.manifest()
-    with pytest.raises(
-        PipelineError, match=r"2 times on average now, and 1\.05 times.*accept_repeats"
-    ) as error:
+    with pytest.raises(PipelineError, match=r"2 rows per match now, 1\.05 before.*accept_repeats") as error:
         p.again("t", tmp_path / "twice.csv")
     assert error.value.code == "repeats" and p.store.manifest() == manifest
     out = p.again("t", tmp_path / "twice.csv", accept_repeats=True)
     [joined] = [t for t in out["tables"] if t["table"] == "joined"]
-    assert joined["rows"] == 120 and any("2 times on average" in s for s in joined["says"])
+    assert joined["rows"] == 120 and any("2 rows per match now" in s for s in joined["says"])
 
 
 def test_a_new_visit_is_asked_about(tmp_path):

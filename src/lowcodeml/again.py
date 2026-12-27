@@ -396,16 +396,20 @@ def _repeats(warnings: list[str]) -> list[str]:
     return [w for w in warnings if w.startswith("Rows of ") and " are repeated: " in w]
 
 
-def _grown(before: dict, now_: dict) -> list[str]:
-    """Where rows were repeated before and are now repeated clearly more often, so that totals grow by themselves."""
+def _grown(before: dict, now_: dict) -> tuple[list[str], bool]:
+    """Where rows are repeated more often than before, in words, and whether that is clearly more for any table."""
     was, is_ = _times(before), _times(now_)
     if len(was) != len(is_):
-        return []
-    return [
-        f"A row with a match is there {num(b, 3)} times on average now, and {num(a, 3)} times with the rows from before."
-        for a, b in zip(was, is_, strict=True)
-        if b > _MORE * a
-    ]
+        return [], False
+    more = [(a, b) for a, b in zip(was, is_, strict=True) if b > a * (1 + 1e-9)]
+    said = []
+    for a, b in more:
+        digits = next((d for d in (3, 4, 6) if num(a, d) != num(b, d)), 9)
+        said.append(
+            f"{num(b, digits)} rows per match now, {num(a, digits)} before: totals of the first table count these "
+            "rows more than once."
+        )
+    return said, any(b > _MORE * a for a, b in more)
 
 
 def _news(found: dict, before: Callable[[], dict]) -> list[str]:
@@ -431,18 +435,18 @@ def _renew(draft: Draft, old: Store, table: str, fits: dict, answers: dict, prog
         with contextlib.suppress(PipelineError):
             before = combine.check(old, **was)
         news = _news(seen[0], lambda: before)
-        repeats = _repeats(news)
-        if repeats:
-            repeats.append("With the rows from before, none was repeated.")
-        elif more := _grown(before, seen[0]):
-            repeats = _repeats(seen[0]["warnings"]) + more
-            news += repeats
-        if repeats and not answers["accept_repeats"]:
+        begun = _repeats(news)
+        grown, clearly = _grown(before, seen[0])
+        if (begun or clearly) and not answers["accept_repeats"]:
+            words = _repeats(seen[0]["warnings"]) + grown
+            if begun:
+                words.append("With the rows from before, none was repeated.")
             raise PipelineError(
-                f"{' '.join(repeats)} If this is right, say so with accept_repeats. Otherwise take the repeated rows "
+                f"{' '.join(words)} If this is right, say so with accept_repeats. Otherwise take the repeated rows "
                 "out of the file.",
                 "repeats",
             )
+        news += grown
         return news
     elif kind == "reshaped table":
         recipe = reshape.saved(draft, table) or {}
