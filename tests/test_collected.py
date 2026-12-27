@@ -147,8 +147,8 @@ def test_the_lines_of_the_guide_for_every_month_run(shop, tmp_path, monkeypatch,
     rows.select("id", "y").write_csv(tmp_path / "outcomes.csv")
     shop.register(1, "survival")
     shop.promote("survival", 1, by="Ada", reason="first", waive=True)
-    guide = (Path(__file__).parents[1] / "docs" / "guide.md").read_text(encoding="utf-8")
-    block = guide.partition("**All of it every month.**")[2].split("```")[1]
+    guide = (Path(__file__).parents[1] / "docs" / "use" / "watch.md").read_text(encoding="utf-8")
+    block = guide.partition("## Every month, by itself")[2].split("```")[1]
     monkeypatch.chdir(tmp_path)
     lines = [shlex.split(line) for line in block.strip().splitlines()]
     assert [line[0] for line in lines] == ["ithax-ml"] * 4

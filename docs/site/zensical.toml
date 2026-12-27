@@ -5,8 +5,6 @@
 site_name = "Ithax-ML"
 site_url = "https://gravelaw.github.io/ithax-ml/"
 site_description = "From a data file to an answer, a tested model or a forecast, on your own computer."
-repo_url = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl"
-repo_name = "GitHub"
 copyright = "Ithax-ML is free software under the GPL-3.0."
 docs_dir = "pages"
 site_dir = "site"
@@ -77,10 +75,13 @@ nav = [
   { "Reference" = [
     { "Commands" = "reference/commands.md" },
     { "Python" = "reference/python.md" },
+    { "Tools for assistants" = "reference/assistant-tools.md" },
     { "Limits" = "limits.md" },
     { "Changelog" = "changelog.md" },
     { "Get help" = "help.md" },
   ] },
+  # Not repo_url: with that, the browser of every reader asks GitHub for the number of stars.
+  { "GitHub" = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl" },
 ]
 
 [project.theme]

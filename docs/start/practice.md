@@ -1,14 +1,14 @@
 # The practice data
 
-## No file at hand?
+3,000 made-up customers of a shop and their 9,000 orders, the same on every computer. Nothing is downloaded.
 
-On the page of an empty workspace, press "Try it with practice data". It opens a project with 3,000 made-up customers of a shop and their 9,000 orders, the same on every computer. Nothing is downloaded. About one in seven customers has left, and the question is who will be next. Two columns help with that, others do not, some ages are blank, and `closing_fee` is only known once a customer has left: the app asks you about it when you choose what to predict. `ithax-ml practice` and `ix.practice()` make the same project, or open it if it is there. To remove it, delete its folder `practice`.
+| Column | Know this |
+| --- | --- |
+| `left` | whether the customer has left; the one to predict, yes for about one in seven |
+| `support_calls`, `contract` | they help to predict it |
+| `age` | blank in some rows |
+| `closing_fee` | only known once a customer has left, so a model must not use it |
 
-```
-ithax-ml practice
-cd practice
-ithax-ml overview customers                       # what stands out
-ithax-ml roles customers left=target closing_fee=ignore
-ithax-ml split customers
-ithax-ml train lightgbm
-```
+Open it with **Try it with practice data**, `ithax-ml practice` or `ix.practice()`. It makes the folder `practice`; delete the folder to remove it.
+
+[Your first project](first-project.md) uses this data.

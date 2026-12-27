@@ -1,28 +1,23 @@
 # Compare runs
 
-Find out whether one model is really better, and where it goes wrong.
+The page **Model** lists runs that learned from the same rows, with the difference to the best one and its 95% range.
 
-## Read a comparison
-
-The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
-
-## Look closer
-
-```python
-p.side_by_side(a, b)  # what was set otherwise, and on how many rows both, one or none was right
-p.slices(a, "Sex")  # scores per group, each with its 95% range
-p.weak_spots(a)  # groups that could be predicted better
-p.largest_errors(a)  # the rows it got most wrong, with what it read there
-p.out_of_fold(a)  # a polars table with every validation prediction
-a["explanation"]  # permutation importance, coefficients or gain
+```
+ithax-ml compare 1 2 --detail
 ```
 
-The same on the command line: `ithax-ml compare 1 2 --detail`, `ithax-ml slices 1 Sex`, `ithax-ml weak 1` and `ithax-ml errors 1`. In the workbench they are on the Model page, in "Compare in detail", "Is it equally good for everyone?" and "Show the largest errors".
+- **Could be chance**, or "within noise", means that the data can't tell the two apart. Prefer the simpler model.
+- **Always the average** is the guess without a model. A run has to beat it.
+- Runs on different splits aren't ranked together.
 
-## What a weak spot is
+## Where does it go wrong?
 
-A group with a large error need not be a fault of the model, because some groups are harder to predict. So the validation rows are cut in two halves. The first picks the five groups that are worst beside a simple guess for the same group, and learns a correction for each. The second tells whether that correction lowers the error by more than chance. Groups that are only harder stand below, under that name. With 3,000 rows, a group in which the model is right the wrong way round was found nearly always and a small shift in half of the cases, so finding none does not mean that there is none.
+| Question | On the page Model | Command |
+| --- | --- | --- |
+| Which rows did it get most wrong? | Show the largest errors | `ithax-ml errors 1` |
+| Is it equally good for everyone? | Is it equally good for everyone? | `ithax-ml slices 1 Sex` |
+| Which groups could be predicted better? | Weak spots | `ithax-ml weak 1` |
 
-## The simple guess
+A group with a large error isn't always a fault of the model, because some groups are harder to predict. A **weak spot** is a group where a correction, learned on one half of the rows, also helped on the other half. Finding none doesn't prove that there is none.
 
-The simple guess that every run is compared with is the best single number for its score: the average for RMSE, the middle value for MAE. Runs from earlier versions were compared with the average, and still say so.
+In Python: `p.side_by_side(a, b)`, `p.largest_errors(a)`, `p.slices(a, "Sex")`, `p.weak_spots(a)`, and `p.out_of_fold(a)` for every validation prediction.

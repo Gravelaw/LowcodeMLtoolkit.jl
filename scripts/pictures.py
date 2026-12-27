@@ -38,8 +38,10 @@ def walk(page: Page, address: str, theme: str) -> None:
     dialog.get_by_role("button", name="Next", exact=True).click()
     dialog.locator("button", has_text="No, the order does not matter").wait_for()
     take("learn")
-    dialog.locator("button", has_text="No, leave it out").click()
-    dialog.locator("button", has_text="No, the order does not matter").click()
+    for answer in ("No, leave it out", "No, the order does not matter"):
+        dialog.locator("button", has_text=answer).click()
+        dialog.locator("button", has_text=answer).wait_for(state="detached")
+        page.wait_for_load_state("networkidle")
     dialog.get_by_role("button", name="Next", exact=True).click()
     dialog.get_by_role("button", name="Set aside", exact=True).click()
     dialog.wait_for(state="detached")

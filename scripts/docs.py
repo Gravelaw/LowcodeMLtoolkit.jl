@@ -6,14 +6,18 @@ the site has the dark one beside each.
 """
 
 import argparse
+import asyncio
 import inspect
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import lowcodeml
+from lowcodeml import doors
+from lowcodeml.api import Workspace
 from lowcodeml.cli import build_parser
 
 ROOT = Path(__file__).parent.parent
@@ -179,6 +183,24 @@ def python() -> str:
     return "\n".join(lines)
 
 
+def assistant_tools() -> str:
+    from lowcodeml.mcp_server import Server
+
+    with tempfile.TemporaryDirectory() as empty:
+        mcp = Server(Workspace(Path(empty))).mcp
+        tools = {
+            t.name: {
+                "changes": not t.annotations.read_only_hint,
+                "asks": "answer" in inspect.signature(mcp._tool_manager.get_tool(t.name).fn).parameters,
+            }
+            for t in asyncio.run(mcp.list_tools())
+        }
+    return (
+        "# Tools for assistants\n\nWhat a connected [AI assistant](../assistants.md) can do. A star marks tools that "
+        f'change something, and "asks" those that need your yes.\n\n{doors.table(tools)}\n'
+    )
+
+
 def with_dark(text: str) -> str:
     """Put the dark picture beside each light one; the site shows the one that fits."""
     return re.sub(
@@ -198,6 +220,7 @@ def assemble() -> None:
     (pages / "reference").mkdir()
     (pages / "reference" / "commands.md").write_text(commands(), encoding="utf-8")
     (pages / "reference" / "python.md").write_text(python(), encoding="utf-8")
+    (pages / "reference" / "assistant-tools.md").write_text(assistant_tools(), encoding="utf-8")
     shutil.copy(ROOT / "CHANGELOG.md", pages / "changelog.md")
 
     assets = pages / "assets"

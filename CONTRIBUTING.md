@@ -149,6 +149,10 @@ Add one only if it replaces a real amount of code. Run `uv lock` and commit `uv.
 
 Write commits in plain English and say why.
 
+## Docs
+
+One short page for each task in `docs/`: what to do, one example, the traps. Name buttons in **bold** and commands as they are typed; `tests/test_docs.py` checks that they exist. The lists of commands, Python methods and assistant tools are made from the code. `uv run scripts/docs.py --serve` shows the site.
+
 ## Releases
 
 `CHANGELOG.md` gets a line with every change that people notice, under the version that comes next. "Do again" says what to repeat if an older version answered wrongly.

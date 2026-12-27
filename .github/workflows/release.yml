@@ -107,3 +107,13 @@ jobs:
           python3 scripts/release_notes.py "$version" > notes.md
           beta=$([[ "$version" =~ [a-z] ]] && echo --prerelease || true)
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Ithax-ML $version" --notes-file notes.md $beta
+
+  # The docs site of this version, once GitHub Pages is on.
+  docs:
+    needs: page
+    if: ${{ !cancelled() && needs.page.result == 'success' && github.event.repository.has_pages }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml

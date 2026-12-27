@@ -83,6 +83,20 @@
   font-weight: 600;
 }
 
+.md-tabs:not([hidden]) .md-tabs__item--active {
+  border-bottom-color: var(--side-accent);
+}
+.md-search__button,
+.md-search__button:focus,
+.md-search__button:hover,
+.md-search__button::after {
+  background-color: var(--side-on);
+  color: var(--side-ink);
+}
+.md-search__button::before {
+  background-color: var(--side-ink);
+}
+
 /* Words */
 .md-typeset h1 {
   color: var(--ink);
@@ -123,13 +137,13 @@
   background: var(--panel);
 }
 
+/* A name in a table stays whole; on a phone the table scrolls. */
+.md-typeset td code {
+  word-break: normal;
+}
+
 /* Pictures of the app */
 .md-typeset img {
   border: 1px solid var(--line);
   border-radius: var(--radius-12);
-}
-
-/* The Python and command lists */
-.md-typeset .usage {
-  color: var(--soft);
 }

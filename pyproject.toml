@@ -48,7 +48,7 @@ lowcodeml = "lowcodeml.cli:main"  # the name before the app was renamed
 
 [project.urls]
 Homepage = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl"
-Documentation = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/guide.md"
+Documentation = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/index.md"
 Changelog = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CHANGELOG.md"
 Issues = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues"
 
