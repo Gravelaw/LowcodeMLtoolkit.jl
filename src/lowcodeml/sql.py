@@ -449,9 +449,9 @@ def _closed(store: Store) -> set[str]:
     """Columns that do not exist for whoever asks: those that an AI assistant must never receive."""
     if not ACTOR.get():
         return set()
-    from .assistants import settings
+    from .counted import closed
 
-    return set(settings(store)["never"])
+    return closed(store)
 
 
 def _all_columns(store: Store) -> dict[str, list[str]]:

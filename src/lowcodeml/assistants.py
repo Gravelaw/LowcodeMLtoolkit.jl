@@ -26,8 +26,9 @@ FILE = "assistant.jsonl"
 MISSING = 'This needs the mcp extra. Install it with: uv tool install "./LowcodeMLtoolkit.jl[mcp]"'
 GOES_TO = "What it receives goes to the company behind its language model."
 CANNOT = (
-    "This cannot stop an assistant that may open files or run commands on this computer, and two totals that differ by "
-    "one person can be subtracted."
+    "This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that "
+    "must not leave, close the columns or use no assistant. Nor can it stop an assistant that may open files or run "
+    "commands on this computer."
 )
 
 
