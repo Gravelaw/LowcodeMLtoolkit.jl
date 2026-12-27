@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import data, store_files
+from lowcodeml import data, sql, store_files
 from lowcodeml import portable as core
 
 
@@ -150,3 +150,30 @@ def test_a_project_with_newer_types_tells_an_older_app(tmp_path):
     p.types("t", b="uint8")
     assert p.store.manifest()["format_version"] == 3
     assert lc.open(tmp_path / "p").types("t")["b"] == "uint8"
+
+
+def test_two_files_and_a_file_done_again_count_equal_amounts_as_equal(tmp_path):
+    (tmp_path / "old.csv").write_text("id,paid\n" + "".join(f"{i},{i}.10\n" for i in range(40)))
+    (tmp_path / "three.csv").write_text("id,paid\n" + "".join(f"{i},${i}.125\n" for i in range(41)))
+    (tmp_path / "new.csv").write_text("id,paid\n" + "".join(f"{i},${i}.10\n" for i in range(41)))
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "old.csv", "a")
+    p.add(tmp_path / "new.csv", "b")
+    assert (p.types("a")["paid"], p.types("b")["paid"]) == ("number", "amount_2")
+    found = p.compare_tables("a", "b", by=["id"])
+    assert (found["rows"]["changed"], found["rows"]["same"]) == (0, 40)
+    p.save_query("SELECT sum(paid) AS total FROM b", "total")
+    p.again("b", tmp_path / "three.csv")  # one more place is no reason to refuse a file
+    assert (p.types("b")["paid"], p.types("total")["total"]) == ("amount_3", "decimal_3")
+    assert p.frame("total")["total"].item() == 825.125
+    p.again("b", tmp_path / "new.csv")
+    assert p.types("b")["paid"] == "amount_3"
+    assert p.frame("total")["total"].item() == 824.1
+
+
+def test_answers_of_sql_are_numbers_in_a_browser_and_long_ones_stay_whole(tmp_path):
+    (tmp_path / "t.csv").write_text("a\n$0.10\n$0.20\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    asked = "SELECT sum(a) AS a, 12345678901234567.89::DECIMAL(20, 2) AS b FROM t"
+    assert sql.query(p.store, asked)["rows"] == [{"a": 0.3, "b": "12345678901234567.89"}]

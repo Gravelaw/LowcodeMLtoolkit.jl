@@ -166,7 +166,7 @@ export const inList = (type) => (kinds[type].places == null ? kinds[type].base :
 /** The types that a person can choose, in groups, each with its name in Polars. */
 export const typeGroups = () => {
   const listed = Object.keys(kinds).filter((k) => inList(k) === k);
-  const named = (k) => { const { called, native, places } = kinds[k]; return [k, places != null ? "Exact decimal, for money (Decimal)" : called === native ? called : `${called} (${native})`]; };
+  const named = (k) => { const { called, native, places } = kinds[k]; return [k, places != null ? "Exact decimal (Decimal)" : called === native ? called : `${called} (${native})`]; };
   return [...GROUPS.map(([group, ...wanted]) => ({ group, options: listed.filter((k) => isType(k, ...wanted) && !kinds[k].size).map(named) })), { group: "Other sizes, for other programs", options: listed.filter((k) => kinds[k].size).map(named) }];
 };
 /** An exact decimal with another number of places, written in the same way. */

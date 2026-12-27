@@ -378,8 +378,16 @@ class _Before:
         self.meta = snapshot_meta(store, self.entry["snapshot"])
 
     def own(self, asked: bool | list[str], found: dict[str, str]) -> list[str]:
-        """The columns that keep the type found in the new file."""
-        return _listed(asked, list(found))
+        """The columns that keep the type found in the new file. Money with more places than before is one of them."""
+        before = _taken_over(self.store, self.entry, found)
+        longer = [
+            c
+            for c, t in before.items()
+            if {t, found[c]} <= core.EXACT_TYPES
+            and core.read_as(t) == core.read_as(found[c])
+            and core.REGISTER[t].polars.scale < core.REGISTER[found[c]].polars.scale
+        ]
+        return list(dict.fromkeys([*_listed(asked, list(found)), *longer]))
 
     def rows(self) -> pl.LazyFrame:
         lf = _typed_rows(self.store, self.table, file_types(self.store, self.table))

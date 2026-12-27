@@ -171,6 +171,13 @@ p.profile("passengers")
 
 **Types of columns.** Data lists for each column how it is kept, with the name in Polars: whole number (Int64), decimal number (Float64), true or false, date, date and time, label and text. How the file writes the values is a question of its own. When you choose "Date" or "Decimal number", the app tries every way of writing on all values and takes the one that fits, such as 31/12/2024 or € 1.200,50. If two ways fit and read the values differently, as with 01/02/2024, it says so and you choose. Open the column to see or change "Written as", and what it is called in Polars and in SQL. In Python and on the command line the names are `integer`, `number`, `amount`, `amount_comma`, `boolean`, `date`, `date_dmy`, `date_mdy`, `datetime`, `category` and `text`, as before.
 
+**Money and other exact decimals.** A usual decimal number keeps about 15 digits, and ten times 0.10 is 0.9999999999999999 in it. In a new table a column with a currency sign becomes an exact decimal, `Decimal(18, 2)` in Polars and `DECIMAL(18,2)` in SQL, so sums are right to the cent. It gets more places when the file has more, up to 9, and holds up to 18 digits in all. For another column choose "Exact decimal", and open the column to see or change "Places". A value with more places than that is never cut off: it counts as one that does not fit.
+
+- Tables, SQL and files keep the exact values. Models, tests and charts read them as usual decimal numbers, so their results are the same as before.
+- When a fix makes values with more places, such as an average in a blank, the column becomes a usual decimal number for the rows after it, and nothing is rounded.
+- "Other sizes" are for other programs that need a certain one, such as 8 bits. The size says which values fit and what a written Parquet file holds. The app calculates in the usual size, where nothing overflows.
+- The names are `decimal_2`, `amount_2` and `amount_comma_2`, with 1 to 9 as the number of places, and `int8`, `int16`, `int32`, `uint8`, `uint16`, `uint32` and `float32`. Tables from before keep their types. A project with one of the new types can't be opened by an older version of the app.
+
 **Do it again with a new file.** The step "File" of a table has "Do it again with a new file…". First you see what differs in the file, and what was made from the table: tables, saved charts, dashboards, results of the report, test rows and models. Nothing is changed before you say so. Then the file takes the place of the old one, and everything is made again in the right order.
 
 - The results go into a new report beside the old one, or in the place of the old ones, and each shows the number from before. Models are trained again only when you ask, with the same settings.

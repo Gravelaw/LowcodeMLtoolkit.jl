@@ -17,6 +17,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
+from lowcodeml import portable as core
 from lowcodeml import sql
 from lowcodeml import store_files as files
 from lowcodeml.portable import PipelineError
@@ -78,8 +79,9 @@ def test_every_kind_of_value_comes_back_as_it_was(store, form):
     rows = every_kind()
     file = stored(store, form, rows)
     assert file.suffix == files.FORMS[form]
-    assert files.schema(file) == rows.schema and files.count(file) == 3
-    for found in (files.read(file), files.scan(file).collect(), files.scan(file).collect(engine="streaming")):
+    assert files.schema(file, exact=True) == rows.schema and files.count(file) == 3
+    lazy = files.scan(file, exact=True)
+    for found in (files.read(file, exact=True), lazy.collect(), lazy.collect(engine="streaming")):
         assert found.schema == rows.schema
         assert found.equals(rows)
     assert files.read(file, ["text", "whole"]).equals(rows.select("text", "whole"))
@@ -139,7 +141,7 @@ def test_random_tables_are_the_same_in_both_forms(store):
                 for i in range(pick.randrange(1, 8))
             }
         )
-        found = [files.read(stored(store, form, rows, f"t{round_}")) for form in FORMS]
+        found = [files.read(stored(store, form, rows, f"t{round_}"), exact=True) for form in FORMS]
         assert all(f.equals(rows) and f.schema == rows.schema for f in found)
 
 
@@ -341,7 +343,11 @@ def test_a_few_rows_come_in_the_order_they_are_asked_for(store, form):
     file = stored(store, form, rows)
     for places, columns in (([2, 0], rows.columns), ([1], ["deep", "label", "text"]), ([], ["whole"])):
         found = files.at(file, pl.Series(places, dtype=pl.UInt32), columns)
-        wanted = rows.select(columns)[places] if places else rows.select(columns).clear()
+        wanted = (
+            core.widened(rows).select(columns)[places]
+            if places
+            else core.widened(rows).select(columns).clear()
+        )
         assert found.schema == wanted.schema and found.equals(wanted)
     # More rows than DuckDB keeps together, and names that it uses itself.
     n = 2 * files.BLOCK + 5

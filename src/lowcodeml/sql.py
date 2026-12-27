@@ -50,7 +50,7 @@ def query(store: Store, sql: str, limit: int = 200) -> dict:
     limit = min(max(limit, 1), MAX_ROWS)
     with workspace(store) as folder:
         result, notes, scope, names = _run(store, sql, Path(folder), limit + 1)
-        df = store_files.read(result)
+        df = store_files.read(result, exact=True)
     return {
         "columns": df.columns,
         "rows": tables.json_rows(df.head(limit)),
