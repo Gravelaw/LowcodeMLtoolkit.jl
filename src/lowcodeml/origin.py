@@ -94,7 +94,20 @@ class Origins:
         source, out = meta["source"], {}
         columns = list(meta["types"])
         copied, made = source.get("copied") or source.get("of_run"), source.get("made")
-        if copied:
+        if "prepared" in source:
+            before, run = self._before(table, copied["table"], copied["steps"]), copied["run"]
+            for column in columns:
+                behind = source["found"].get(column)
+                if behind is None and (before is None or column in before):  # the target as it was
+                    out[column] = self._from(before, copied["table"], column)
+                    out[column].then(table, f"kept beside what the model of run {run} got", "copy")
+                    continue
+                words = f"prepared for run {run}" + (f" from {_said(behind)}" if behind else "")
+                out[column] = _Trail(made=words)
+                for one in behind or []:
+                    out[column].also(self._from(before, copied["table"], one))
+                out[column].then(table, words, "found")
+        elif copied:
             before = self._before(table, copied["table"], copied["steps"])
             words = (
                 f"copied from {copied['table']}"
@@ -133,7 +146,7 @@ class Origins:
                     [*files], [{"table": table, "words": f"{column} in {_said(files)}", "kind": "file"}]
                 )
         for column, features in source.get("found", {}).items():
-            if column in out and not (made or "inputs" in source):
+            if column in out and not (made or "inputs" in source or "prepared" in source):
                 out[column] = self._answer(table, source, column, features)
         for column, words in source.get("judged", {}).items():
             if column in out and not (made or "inputs" in source):

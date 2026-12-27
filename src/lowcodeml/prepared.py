@@ -15,16 +15,23 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import locked
 from . import portable as core
 from . import store_files as files
 from .features import _words_for
 from .portable import FOLD, ROW, PipelineError
 from .project import Store
 
+NUMBER = "row number"
 SHOWN_ROWS, SHOWN_COLUMNS = 100, 60
 OWN_FOLDS = (
     "The preparation was learned from all of these rows together. Folds that you make from this file give scores that "
     "are too good: use the scores of the run."
+)
+
+COMES_BACK = (
+    "Added to this project again as it is, the file is recognised: test rows that you set aside later stay locked in "
+    "it. A file that was changed, or that is added to another project, is not recognised and can show them."
 )
 
 
@@ -118,7 +125,7 @@ def _columns(state: list[dict], spec: dict) -> list[dict]:
 def _table(df: pl.DataFrame, spec: dict, state: list[dict]) -> tuple[pl.DataFrame, list[dict]]:
     x, columns = _matrix(df, spec, state), _columns(state, spec)
     answers = [] if spec["task"] in core.PATTERN_TASKS else core.answer_columns(spec)
-    front = {"row number": df[ROW] + 1}
+    front = {NUMBER: df[ROW] + 1}
     if FOLD in df.columns:
         front["fold"] = df[FOLD] + 1
     front |= {name: df[name] for name in dict.fromkeys(answers)}
@@ -133,12 +140,45 @@ def _table(df: pl.DataFrame, spec: dict, state: list[dict]) -> tuple[pl.DataFram
     return pl.DataFrame([s.alias(name) for name, s in front.items()] + values), columns
 
 
+def _behind(spec: dict, state: list[dict]) -> list[list[str]]:
+    """Per column of the matrix all columns of the table that its values were worked out from, the target included."""
+    answers = [] if spec["task"] in core.PATTERN_TASKS else core.answer_columns(spec)
+    by_target = {s["name"] for one in state for s in (one, *one.get("inner", [])) if s["kind"] == "target"}
+    out = []
+    for s in state:
+        sources = list(dict.fromkeys(s.get("of") or [s["name"]]))
+        behind = [*sources, *(answers if by_target & set(sources) else [])]
+        out += [behind] * len(core.prep_names([s]))
+    return out
+
+
+def _origin(store: Store, run: dict, spec: dict, state: list[dict], columns: list[dict]) -> dict:
+    """What a table made from this file has to know: its files, the rows that it never saw, and where its columns come
+    from."""
+    if spec["task"] in core.PATTERN_TASKS:
+        files, steps = run["origins"], run["steps"]
+    else:
+        split = tables.read_json(store.path / "splits" / run["split"] / "split.json")
+        files = split.get("origins", {split["source_sha256"]: []})
+        files, steps = {sha: sorted({*left, split["id"]}) for sha, left in files.items()}, split["steps"]
+    return {
+        "origins": files,
+        "of_run": {"run": run["id"], "table": run["table"], "steps": steps},
+        "prepared": {"snapshot": run["snapshot"], "number": NUMBER},
+        "found": {c["name"]: behind for c, behind in zip(columns, _behind(spec, state), strict=True)},
+    }
+
+
 def prepared_table(store: Store, run_id: str | int, member: str | None = None) -> tuple[pl.DataFrame, dict]:
     """All learning rows as the model got them, and what each column is."""
+    return _with_origin(store, run_id, member)[:2]
+
+
+def _with_origin(store: Store, run_id: str | int, member: str | None) -> tuple[pl.DataFrame, dict, dict]:
     run, fitted = _run(store, run_id)
     spec, state, members = _part(fitted, member)
     frame, columns = _table(_rows(store, run, spec), spec, state)
-    notes = [OWN_FOLDS]
+    notes = [OWN_FOLDS, COMES_BACK]
     if spec.get("smote"):
         notes.append(
             "The rows that were made up for the rare outcome are not in it. They exist only while it learns."
@@ -150,12 +190,13 @@ def prepared_table(store: Store, run_id: str | int, member: str | None = None) -
     if members:
         notes.append(f"Every model of the stack gets its own table. This is the one of {spec['model']}.")
     about = {"run": run["id"], "model": spec["model"], "members": members, "rows": frame.height}
-    return frame, {
+    about = {
         **about,
         "columns": columns,
         "front": frame.columns[: frame.width - len(columns)],
         "notes": notes,
     }
+    return frame, about, _origin(store, run, spec, state, columns)
 
 
 def prepared(store: Store, run_id: str | int, member: str | None = None, rows: int = SHOWN_ROWS) -> dict:
@@ -174,7 +215,7 @@ def save_prepared(store: Store, run_id: str | int, out: str | Path, member: str 
         raise PipelineError("The name must end in .csv or .parquet, which keep every digit.", "usage")
     if out.exists():
         raise PipelineError(f"{out} exists already. Give another name.", "exists")
-    frame, about = prepared_table(store, run_id, member)
+    frame, about, origin = _with_origin(store, run_id, member)
     out.parent.mkdir(exist_ok=True)
     temporary = out.with_name(f"{uuid.uuid4().hex[:8]}.part")
     try:
@@ -182,6 +223,7 @@ def save_prepared(store: Store, run_id: str | int, out: str | Path, member: str 
             frame.write_csv(temporary, include_bom=True)
         else:
             frame.write_parquet(temporary)
+        locked.remember(store, core.sha256_file(temporary), origin)
         os.replace(temporary, out)
     finally:
         temporary.unlink(missing_ok=True)
