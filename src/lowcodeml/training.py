@@ -1263,7 +1263,7 @@ def train(
     directions = core.check_directions(directions, chosen, model, task, len(split["classes"] or []))
     today = tables.types_after(split["steps"], split["types"])
     today |= {c: "category" if how["meaning"] == "labels" else "integer" for c, how in meant.items()}
-    if directions and (named := [c for c in directions if today.get(c) in ("category", "text")]):
+    if directions and (named := [c for c in directions if today.get(c) in core.WORD_TYPES]):
         raise PipelineError(
             f"{named[0]} holds labels, so there is no higher or lower. Leave its direction out."
         )

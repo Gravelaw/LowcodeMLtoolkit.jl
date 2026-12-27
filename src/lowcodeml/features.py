@@ -200,7 +200,7 @@ def suggest(store: Store, known: list[str] | None = None, split_id: str | None =
     path = tables.split_file(store, split["id"], "dev")
     types, roles = store_files.schema(path), store.table_entry(split["table"])["roles"]
     kinds = tables.types_after(split["steps"], split["types"])
-    texts = [c for c, t in kinds.items() if t == "text" and c in types and c not in roles]
+    texts = [c for c, t in kinds.items() if t in core.TEXT_TYPES and c in types and c not in roles]
     times = [c for c, r in roles.items() if r == "time" and c in types]
     asked = [
         c for c in dict.fromkeys([*chosen, *texts, *times]) if c not in (known or [])

@@ -38,7 +38,7 @@ def misfits(lf: pl.LazyFrame, types: dict[str, str]) -> dict[int, list[dict]]:
     bad = {
         c: core._had_value(c, schema[c]) & core.cast_expr(c, k, schema[c]).is_null()
         for c, k in types.items()
-        if k not in ("text", "category")
+        if k not in core.WORD_TYPES
     }
     if not bad:
         return {}

@@ -368,6 +368,11 @@ def _plain_number(value: pl.Expr, comma: bool) -> pl.Expr:
 
 
 SHORT_YEARS = ("%d/%m/%y", "%d-%m-%y", "%d.%m.%y")  # day first
+DATE_FORMS = {
+    "": ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"],
+    "day first": ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", *SHORT_YEARS],
+    "month first": ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d", "%m/%d/%y", "%m-%d-%y"],
+}
 
 
 def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
@@ -595,34 +600,34 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType, *, exact: bool = False) 
         return pl.when(value.cast(to, strict=False).is_finite()).then(value).alias(name)
     source = pl.col(name)
     if dtype.is_numeric() and kind in NUMERIC_TYPES:
-        if kind == "integer":
+        if kind in WHOLE_TYPES:
             whole = source.cast(pl.Int64, strict=False)
             return pl.when(whole == source).then(whole).otherwise(None).alias(name)
         out = source.cast(pl.Float64, strict=False)
         return pl.when(out.is_finite()).then(out).otherwise(None).alias(name)
-    if dtype == pl.Boolean and kind == "boolean":
+    if dtype == pl.Boolean and kind in YES_NO_TYPES:
         return source
     if dtype == pl.Date and kind in DATE_TYPES:
-        return (source.cast(pl.Datetime("us")) if kind == "datetime" else source).alias(name)
+        return (source.cast(pl.Datetime("us")) if kind in MOMENT_TYPES else source).alias(name)
     if isinstance(dtype, pl.Datetime) and kind in DATE_TYPES:
         stamp = source
         if dtype.time_zone:
             stamp = stamp.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
         stamp = stamp.dt.cast_time_unit("us")
-        return (stamp if kind == "datetime" else stamp.dt.date()).alias(name)
+        return (stamp if kind in MOMENT_TYPES else stamp.dt.date()).alias(name)
 
     value = clean_text(name)
     if dtype.is_float():  # labels 1, 2, 3 become 1.0, 2.0, 3.0 in files where a blank forced decimals
         whole = (source == source.floor()) & (source.abs() < 2**53)
         value = pl.when(whole).then(source.cast(pl.Int64, strict=False).cast(pl.String)).otherwise(value)
-    if kind == "integer":
+    if kind in WHOLE_TYPES:
         out = value.cast(pl.Int64, strict=False)
     elif kind in NUMERIC_TYPES:
-        if kind != "number":
+        if kind in SIGNED_TYPES:
             value = _plain_number(value, comma=kind in COMMA_TYPES)
         out = value.cast(pl.Float64, strict=False)
         out = pl.when(out.is_finite()).then(out).otherwise(None)
-    elif kind == "boolean":
+    elif kind in YES_NO_TYPES:
         lower = value.str.to_lowercase()
         out = (
             pl.when(lower.is_in(["true", "t", "yes", "y", "1"]))
@@ -631,14 +636,10 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType, *, exact: bool = False) 
             .then(False)
             .otherwise(None)
         )
-    elif kind == "date":
-        out = _parse_dates(value, ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"])
-    elif kind == "date_dmy":
-        out = _parse_dates(value, ["%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", *SHORT_YEARS])
-    elif kind == "date_mdy":
-        out = _parse_dates(value, ["%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d", "%m/%d/%y", "%m-%d-%y"])
-    elif kind == "datetime":
+    elif kind in MOMENT_TYPES:
         out = _parse_moments(value)
+    elif kind in DATE_TYPES:
+        out = _parse_dates(value, DATE_FORMS[REGISTER[kind].written])
     else:
         out = value
     return out.alias(name)
@@ -8769,7 +8770,7 @@ def prepare_for_scoring(
     schema, inputs = lf.collect_schema(), spec["inputs"]
     require_columns(schema, inputs)
     # One pass gives the typed rows and how many values there were. A second look is only needed for the message.
-    checked = [c for c, k in inputs.items() if k not in ("text", "category")]
+    checked = [c for c, k in inputs.items() if k not in WORD_TYPES]
     present = lf.select(_had_value(c, schema[c]).sum().alias(c) for c in checked)
     df, *counts = pl.collect_all(
         [cast_table(lf, inputs), *([present] if checked else [])], engine="streaming"
