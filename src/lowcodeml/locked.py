@@ -14,10 +14,12 @@ from . import portable as core
 from . import renames, store_files, taken
 from .portable import FOLD, ROW, PipelineError
 from .project import Store, digest, read_json, write_json
+from .words import listed
 
 ENOUGH = 0.5  # of the test rows, before a file counts as a newer version
 TOO_MANY = 2  # times as many rows as expected: then rows cannot be told apart by their values
 KEY = "__test_row"
+SAMPLE = 100_000  # rows to learn from that tell how often two rows are the same by chance
 APART = 0.95  # of the test rows differ from each other in the columns by which they are looked for
 
 
@@ -213,7 +215,7 @@ def find(
                 if own is None and name not in ask:
                     ask.append(name)
                 continue
-        here, seen, target, apart, _ = found
+        here, seen, target, apart, *_ = found
         if uses.moved and own is None and name not in ask:
             ask.append(name)  # a window or the like put values of the target into other rows
         if related and here.len() < usual * meta["rows"]:
@@ -238,6 +240,11 @@ def find(
                 hidden.add(target)
                 unclear.append(name)
         elif not seen:
+            continue
+        elif found.by_chance(meta["rows"]):
+            if own is None:
+                unclear.append(name)
+                facts[name] = {"split": split_id, "found": seen, "of": of, "unclear": True, "chance": True}
             continue
         elif here.len() > TOO_MANY * of or (seen < ENOUGH * of and not apart):
             if own is not None:
@@ -277,7 +284,7 @@ def _through(store: Store, meta: dict, split: dict) -> tuple[taken.Held, float] 
             shares[name] = here.len() / max(before["rows"], 1) if here is not None else 0.0
             return taken.in_prepared(before, {v.target for v in _variants(store, split, True)})
         found = _match(store, rows, split, False)
-        if found is None or not found.here.len():
+        if found is None or not found.here.len() or found.by_chance(before["rows"]):
             return None
         shares[name] = found.here.len() / max(before["rows"], 1)
         return {found.target}
@@ -410,6 +417,14 @@ class _Found(NamedTuple):
     target: str | None  # what the target is called there
     apart: bool  # whether the values tell the test rows apart, so that a few of them prove as much as all
     alike: bool = True  # whether the table has the columns of the file, and not only some of them
+    chance: float = 0.0  # share of the rows to learn from that have the values of a test row
+    of: int = 1  # so many rows to learn from were looked at
+
+    def by_chance(self, rows: int) -> bool:
+        """Whether a table of so many rows holds no more of these values than any other rows of the same kind would,
+        within three standard errors. Then nobody can tell if test rows are among them."""
+        spread = (self.chance * (1 - self.chance) * (rows + rows**2 / self.of)) ** 0.5
+        return self.chance > 0 and self.here.len() <= self.chance * rows + 3 * spread
 
 
 def _match_without_target(store: Store, rows: pl.LazyFrame, split: dict) -> _Found | None:
@@ -437,7 +452,7 @@ def _tell_apart(test: pl.LazyFrame, columns: list[str]) -> bool:
 def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> _Found | None:
     """The test rows in `rows`. None if the two tables cannot hold the same rows."""
     columns = [c for c in rows.collect_schema() if c != ROW]
-    here, seen, called, apart, whole = [], [], None, True, False
+    here, seen, called, apart, whole, chance, of = [], [], None, True, False, 0.0, 1
     for variant in _variants(store, split, related):
         common = [c for c in columns if c in variant.columns]
         if variant.target not in common:
@@ -454,12 +469,25 @@ def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> _Fou
         if theirs.len() < split["rows"]["test"] and (cut := _cut_numbers(store, split, two, common)):
             # Up to version 0.1 the numbers of a workbook lost what is behind the ninth decimal.
             a, b = _in_both(one.with_columns(cut), two.with_columns(cut), common)
-            mine, theirs = (a, b) if b.len() > theirs.len() else (mine, theirs)
+            mine, theirs, cut = (a, b, cut) if b.len() > theirs.len() else (mine, theirs, [])
+        else:
+            cut = []
+        if not related and mine.len():
+            others, two = _comparable(variant.others(), variant.rows().rename({ROW: KEY}), common)
+            same, count = _share_of(others.with_columns(cut), two.with_columns(cut), common)
+            chance, of = max((chance, of), (same, count))
         here.append(mine)
         seen.append(theirs)
-    return (
-        _Found(pl.concat(here).unique(), pl.concat(seen).n_unique(), called, apart, whole) if called else None
-    )
+    if not called:
+        return None
+    return _Found(pl.concat(here).unique(), pl.concat(seen).n_unique(), called, apart, whole, chance, of)
+
+
+def _share_of(others: pl.LazyFrame, test: pl.LazyFrame, columns: list[str]) -> tuple[float, int]:
+    """Which share of the rows to learn from has the same values as a test row, and of how many."""
+    every = others.collect(engine="streaming")
+    same = every.lazy().join(test, on=columns, how="semi", nulls_equal=True).select(pl.len()).collect().item()
+    return same / max(every.height, 1), max(every.height, 1)
 
 
 def _in_both(one: pl.LazyFrame, two: pl.LazyFrame, columns: list[str]) -> tuple[pl.Series, pl.Series]:
@@ -495,6 +523,7 @@ class _Variant(NamedTuple):
     columns: list[str]
     rows: Callable[[], pl.LazyFrame]
     target: str
+    others: Callable[[], pl.LazyFrame]  # some rows to learn from, in the same form
 
 
 def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
@@ -504,16 +533,23 @@ def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
     target, columns = split["target"], tables.snapshot_meta(store, split["snapshot"])["columns"]
     then = core.names_after(split["steps"], columns)
 
-    def imported(names: dict[str, str]) -> pl.LazyFrame:
-        return _imported(store, split).join(test.select(ROW), on=ROW, how="semi").rename(names)
+    dev = store_files.scan(tables.split_file(store, split["id"], "dev"))
+    some = dev.select(ROW).filter(pl.col(ROW).hash(seed=0) % max(split["rows"]["dev"] // SAMPLE, 1) == 0)
+
+    def imported(names: dict[str, str], part: pl.LazyFrame) -> pl.LazyFrame:
+        return _imported(store, split).join(part.select(ROW), on=ROW, how="semi").rename(names)
 
     def in_file(names: dict[str, str], target: str) -> _Variant:
-        return _Variant([names.get(c, c) for c in columns], lambda: imported(names), target)
+        there = [names.get(c, c) for c in columns]
+        return _Variant(there, lambda: imported(names, test), target, lambda: imported(names, some))
 
     def cleaned(names: dict[str, str], target: str) -> _Variant:
         there = [c for c in test.collect_schema() if c != ROW]
         names = {a: b for a, b in names.items() if a in there}
-        return _Variant([names.get(c, c) for c in there], lambda: test.rename(names), target)
+        others = dev.select(ROW, *there)
+        return _Variant(
+            [names.get(c, c) for c in there], lambda: test.rename(names), target, lambda: others.rename(names)
+        )
 
     out = [in_file({}, {n: c for c, n in then.items()}.get(target, target))]
     if any(c != n for c, n in then.items()):
@@ -597,10 +633,12 @@ def file_of(store: Store, name: str) -> Path:
 
 def words(name: str, found: dict | None) -> list[str]:
     """What a person reads about it when a table comes in."""
-    said = []
+    said, chance = [], []
     for source, f in (found or {}).get("from", {}).items():
         whose = "the table that it replaces" if source == name else source
-        if f.get("unclear"):
+        if f.get("chance"):
+            chance.append(whose)
+        elif f.get("unclear"):
             said.append(
                 f"This looks like a newer version of {whose}, but its test rows cannot be told apart from others with "
                 "the same values, so none are locked here. Set test rows aside again for this table."
@@ -617,6 +655,11 @@ def words(name: str, found: dict | None) -> list[str]:
                 f"This {looks} {whose}. {f['found']:,} of its {f['of']:,} test rows {verbs[0]} found and {verbs[1]} "
                 "locked. Rows with changed values are not recognised."
             )
+    if chance:
+        said.append(
+            f"Some rows have the same values as test rows of {listed(chance)}, but not more than chance gives with so few "
+            "different values. Nobody can tell whether test rows are among them, so none are locked here."
+        )
     return said
 
 
