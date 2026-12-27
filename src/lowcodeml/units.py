@@ -97,9 +97,10 @@ def mark(store: Store, finding: dict) -> dict:
         chances = any(
             c.get("label") == "chance" for c in one["columns"]
         )  # which group is the larger, in shares
-        return {**one, "columns": [c if chances else column(c) for c in one["columns"]]}
+        ends = [column(c, []).get("unit") for c in one["columns"] if c["key"] in ("v0", "v1")]
+        return {**one, "columns": [c if chances else column(c, ends) for c in one["columns"]]}
 
-    def column(one: dict) -> dict:
+    def column(one: dict, ends: list[str | None]) -> dict:
         if not one.get("num"):
             return one
         label = str(one.get("label") or one["key"])
@@ -107,6 +108,8 @@ def mark(store: Store, finding: dict) -> dict:
             (u for c, u in units.items() if re.fullmatch(_SUMMARY + re.escape(c), label, re.I)), None
         )
         own = units.get(about) if one["key"] in keys or label == "difference" else None
+        if one["key"] == "gap" and any(ends):  # between two columns: only what both are in
+            own = ends[0] if ends[0] == ends[1] else None
         return {**one, "unit": named or own} if named or own else one
 
     out = part(finding)
@@ -117,6 +120,8 @@ def _line(row: dict, units: dict[str, str]) -> dict:
     """ "income, median (quartiles)" of a table that describes groups, with the unit behind the name."""
     name = str(row.get("name") or "")
     for column in sorted(units, key=len, reverse=True):
+        if name in (f"{column}, blank", f"{column}, different values"):  # how many
+            return row
         if name.startswith(f"{column}, ") and not _says(column, units[column]):
             return {**row, "name": f"{column} ({units[column]}){name[len(column) :]}"}
     return row

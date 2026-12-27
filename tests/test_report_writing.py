@@ -312,7 +312,9 @@ def test_a_pattern_holds_no_value_and_works_elsewhere(written, tmp_path):
     r = written.report(title="Monthly")
     r.heading("Pay")
     r.text("Oslo earned 38,900 in May, p is {1: p}.")
-    pattern = r.template()
+    assert len(r.template()["entries"]) == 3, "a text with a number goes along only if somebody says so"
+    pattern = r.template("all")
+    assert "38,900" not in pattern.pop("written")[-1]["text"]
     text = json.dumps(pattern)
     said = {v for own in r.numbers().values() for v in own.values() if len(v) > 4}
     assert not [v for v in said if v in text] and "38,900" not in text
@@ -335,9 +337,9 @@ def test_a_pattern_kept_for_all_projects(written, tmp_path):
     r = written.report(title="Monthly")
     r.heading("Pay")
     r.text("p is {1: p}.")
-    written.add_to_report("Oslo only", "summarize", table="people", by=["city"], where="city == 'Oslo'")
+    written.add_to_report("One city", "summarize", table="people", by=["city"], where="city == 'Oslo'")
     seen = reuse.look(written.store, "report")
-    assert seen["values"] == [{"where": "Oslo only", "values": ["Oslo"]}]
+    assert seen["values"] == [{"where": "One city", "values": ["Oslo"]}]
     assert seen["needs"] == {"people": "any"} and "Heading: Pay" in seen["words"]
     made = written.save_for_all("report", "monthly", note="for the board")
     assert (
@@ -357,6 +359,70 @@ def test_a_pattern_kept_for_all_projects(written, tmp_path):
     assert "Monthly" in [one["title"] for one in several.reports(second.store) if one["open"]]
 
 
+def test_words_of_this_project_stay_unless_somebody_ticks_them(written, tmp_path, capsys):
+    """A title or a text can name people and places. Each is shown, and those with a number or a label stay here."""
+    from lowcodeml import library, reuse
+
+    r = written.report(title="Pay of Zanzibarfield 77123")
+    r.heading("Oslo and its staff")
+    r.heading("Pay")
+    r.text("The mean is {Oslo, mean of income} for 55123kg and 77k.")
+    r.text("Read the first table first.")
+    seen = reuse.look(written.store, "report")
+    assert {w["text"]: w["goes"] for w in seen["written"] if w["where"] != "Title of a result"} == {
+        "Pay of Zanzibarfield 77123": False,
+        "Oslo and its staff": False,
+        "Pay": True,
+        "The mean is {2: Oslo, mean of income} for …kg and …k.": False,
+        "Read the first table first.": True,
+    }
+    save = ["saved", "report", "monthly", "-p", str(written.store.path)]
+    assert main(save) == 0
+    said = capsys.readouterr().out
+    assert "Stays here. Title of the report: Pay of Zanzibarfield 77123" in said and "--with-texts" in said
+    kept = json.dumps(library.get("report", "monthly"), ensure_ascii=False)
+    assert not any(w in kept for w in ("Zanzibar", "Oslo", "55123", "77k", "written"))
+    assert main([*save, "--with-texts"]) == 0
+    kept = json.dumps(library.get("report", "monthly"), ensure_ascii=False)
+    assert "Zanzibarfield" in kept and "55123" not in kept and "77k" not in kept
+
+    second = lc.create(tmp_path / "second")
+    people(300, seed=4).with_columns(city=pl.lit("Paris")).write_csv(tmp_path / "staff.csv")
+    second.add(tmp_path / "staff.csv", name="people")
+    second.report().from_saved("monthly")
+    texts = [e["text"] for e in second.report()["entries"] if e["is"] == "text"]
+    assert texts[0] == "The mean is … for …kg and …k.", "a label that is not there leaves a gap"
+
+
+def test_sql_in_a_pattern_reads_the_chosen_table_or_nothing(written, tmp_path):
+    written.add_to_report("One", "query", sql="SELECT city, avg(income) AS a FROM people GROUP BY 1")
+    written.save_query("SELECT * FROM people", "more")
+    written.add_to_report("Two", "query", sql="SELECT count(*) AS n FROM people JOIN more USING (id)")
+    pattern = written.report().template()
+    assert [one.split(". ")[1] for one in pattern["left_out"]] == ["Two"]
+    second = lc.create(tmp_path / "second")
+    for name in ("people", "staff"):
+        people(300, seed=4).write_csv(tmp_path / f"{name}.csv")
+        second.add(tmp_path / f"{name}.csv", name=name)
+    done = second.report().from_template(pattern, {"people": "staff"})
+    assert [one["title"] for one in done["left_out"]] == ["One"] and "SQL" in done["left_out"][0]["why"]
+    assert not second.report().from_template(pattern)["left_out"]
+
+
+def test_a_question_that_stops_the_program_is_left_out(written, monkeypatch):
+    from lowcodeml import renewal
+
+    def breaks(*_):
+        raise TypeError("unhashable type")
+
+    pattern = written.report().template()
+    monkeypatch.setattr(renewal, "ask", breaks)
+    done = written.report().from_template(pattern)
+    assert done["kept"] == 0 and {one["why"] for one in done["left_out"]} == {
+        "Its settings do not work here."
+    }
+
+
 def test_a_report_with_nothing_for_others_is_not_kept(tmp_path, csv):
     p = lc.create(tmp_path / "empty")
     with pytest.raises(PipelineError, match="nothing in this report"):
@@ -370,7 +436,7 @@ def test_a_question_that_does_not_fit_is_named(written, tmp_path):
     second.add(tmp_path / "people.csv", name="people")
     done = second.report().from_saved("monthly")
     assert done["kept"] == 0 and len(done["left_out"]) == done["asked"] == 2
-    assert all(one["title"] and one["why"] for one in done["left_out"])
+    assert all("people has no column" in one["why"] for one in done["left_out"])
 
 
 @pytest.mark.parametrize(
@@ -381,6 +447,13 @@ def test_a_question_that_does_not_fit_is_named(written, tmp_path):
         {"title": "x", "entries": [{"asks": {}}]},
         {"title": "x", "entries": [3]},
         {"title": "x", "entries": [{"asks": {"action": "delete_saved", "params": {}}}]},
+        {"title": "x", "entries": [{"asks": {"action": "summarize", "params": {"table": ["a"]}}}]},
+        {
+            "title": "x",
+            "entries": [{"asks": {"action": "summarize", "params": {"table": "a", "how": ["mean"]}}}],
+        },
+        {"title": "x", "entries": [{"asks": {"action": "summarize", "params": {"table": "a", "by": [{}]}}}]},
+        {"title": "x", "style": "loud", "entries": []},
     ],
 )
 def test_a_damaged_pattern_is_refused(wrong):

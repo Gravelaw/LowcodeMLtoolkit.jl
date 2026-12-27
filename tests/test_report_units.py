@@ -113,3 +113,26 @@ def test_a_chance_and_a_count_have_no_unit(p):
         "p",
     ]
     assert kept(("estimate", "chance"), ("low", "low")) == ["chance", "low"]
+
+
+def test_a_difference_has_a_unit_only_if_both_columns_are_in_it(p):
+    p.steps("t", [KILOS, {"op": "derive", "name": "bonus", "formula": "pay"}])
+
+    def kept(first, second):
+        asked = {"action": "chart", "params": {"table": "t", "kind": "gaps", "across": "city", "up": "pay"}}
+        shown = [("v0", first), ("n0", "rows"), ("v1", second), ("gap", "difference")]
+        columns = [{"key": k, "label": label, "num": True} for k, label in shown]
+        found = units.mark(p.store, {"table": "t", "request": asked, "columns": columns})
+        return [c.get("unit") for c in found["columns"]]
+
+    assert kept("pay", "bonus") == ["€", None, "€", "€"]
+    assert kept("pay", "mass") == ["€", None, "kg", None]
+    assert kept("pay", "age") == ["€", None, None, None]
+    assert kept("c", "t") == [None, None, None, "€"], "the same column in two arms"
+
+
+def test_a_number_of_blanks_has_no_unit(p):
+    rows = [{"name": n} for n in ("pay, mean (SD)", "pay, blank", "pay, different values")]
+    asked = {"action": "describe_groups", "params": {"table": "t", "columns": ["pay"]}}
+    found = units.mark(p.store, {"table": "t", "request": asked, "columns": [], "rows": rows})
+    assert [r["name"] for r in found["rows"]] == ["pay (€), mean (SD)", "pay, blank", "pay, different values"]

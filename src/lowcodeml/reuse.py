@@ -96,9 +96,9 @@ def search_of_run(store: Store, run_id: str) -> dict:
     return {"model": model, "search": {**search, "space": space}, "params": stays}
 
 
-def report_of(store: Store) -> dict:
+def report_of(store: Store, texts: str | list[str] | None = None) -> dict:
     """The open report as a pattern."""
-    found = several.template(store)
+    found = several.template(store, texts)
     if not found["entries"]:
         left = (
             " Its results belong to a run or a picture, which no other project has."
@@ -131,7 +131,7 @@ def look(store: Store, kind: str, **given: Any) -> dict:
     content = content_of(store, kind, **given)
     found = library.look(kind, content)
     out = {**told(kind, found["content"]), "values": found["values"], "names": library.names(kind)}
-    return out | ({"left_out": content["left_out"]} if content.get("left_out") else {})
+    return out | {k: content[k] for k in ("left_out", "written") if content.get(k)}
 
 
 def save(store: Store, kind: str, name: str, note: str = "", **given: Any) -> dict:

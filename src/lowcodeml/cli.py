@@ -1166,6 +1166,11 @@ def build_parser() -> argparse.ArgumentParser:
         "report", "Save the open report as a pattern for other projects, without its numbers", actions
     )
     p.add_argument("name")
+    p.add_argument(
+        "--with-texts",
+        action="store_true",
+        help="also titles and texts that hold a number or a label of a table; without it they stay behind",
+    )
     keep_options(p)
     p = command("use", "Put a copy of saved fixes behind those of a table", actions)
     p.add_argument("name", help="name, or name@version")
@@ -2490,7 +2495,7 @@ def _save_for_all(store: Store, args: argparse.Namespace) -> Any:
     if args.action == "search":
         given = reuse.search_of_run(store, args.run)
     elif args.action == "report":
-        given = {}
+        given = {"texts": "all"} if args.with_texts else {}
     else:
         given = {"table": args.table}
         if args.action == "fixes" and args.only:
@@ -2507,6 +2512,11 @@ def _save_for_all(store: Store, args: argparse.Namespace) -> Any:
         )
     said = _kept(reuse.save(store, args.action, args.name, args.note, **given))
     left = seen.get("left_out", [])
+    written = seen.get("written", [])
+    said += "".join(f"\nGoes along. {w['where']}: {w['text']}" for w in written if w["goes"])
+    if back := [w for w in written if not w["goes"]]:
+        said += "".join(f"\nStays here. {w['where']}: {w['text']}" for w in back)
+        said += "\nThese hold a number or a label of a table. To save them too, add --with-texts."
     return said + "".join(f"\nNot in it, because it belongs to this project alone: {one}." for one in left)
 
 

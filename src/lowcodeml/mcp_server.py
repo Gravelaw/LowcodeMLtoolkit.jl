@@ -1818,6 +1818,12 @@ def _projects_and_data(app: Server) -> None:
         else:
             given = {"table": table} | ({"which": which} if which and kind == "fixes" else {})
         seen = app.act(project, "look_to_save", kind=kind, **given)
+        written = seen.pop("written", [])
+        if back := sum(not one["goes"] for one in written):
+            seen["texts_left_out"] = (
+                f"{plural(back, 'text')} with a number or a label of a table, titles counted. The user can tick them "
+                "on the Report page, under Patterns for all projects."
+            )
         if seen["values"] and not values_seen:
             return {
                 "saved": False,

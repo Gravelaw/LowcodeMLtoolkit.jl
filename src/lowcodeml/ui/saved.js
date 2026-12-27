@@ -82,9 +82,10 @@ export function savedDialog(app, kind, { name, keep, use, renew, fits = () => nu
 
   /** Save something of this project: what goes along, under which name. */
   async function saveView() {
-    const called = input("", { maxlength: 60, required: true }), note = input("", { maxlength: 300 }), seen = h("div", { class: "form" }), again = h("small", { role: "status" });
+    const called = input("", { maxlength: 60, required: true }), note = input("", { maxlength: 300 }), seen = h("div", { class: "form" }), written = h("div"), again = h("small", { role: "status" });
     const ticks = keep.steps && checks("Fixes to save", keep.steps.map((s, i) => [String(i + 1), s]), keep.steps.map((_, i) => String(i + 1)));
-    const given = () => keep.given(ticks?.chosen.map(Number));
+    let texts = null; // the titles and texts of a report, to tick
+    const given = () => ({ ...keep.given(ticks?.chosen.map(Number)), ...(texts && { texts: texts.chosen }) });
     let known = {}, turn = 0;
     const named = () => {
       const old = Object.keys(known).find((n) => n.toLowerCase() === called.value.trim().toLowerCase());
@@ -99,7 +100,12 @@ export function savedDialog(app, kind, { name, keep, use, renew, fits = () => nu
         known = Object.fromEntries(found.names.map((n) => [n, true]));
         named();
         const needs = Object.entries(found.needs);
-        seen.replaceChildren(...[!ticks && fold("What is saved", list(found.words)), needs.length > 0 && h("p", null, `${about[kind] ?? "Has settings for"} ${needs.map(([c, k]) => (k === "any" ? c : `${c} (${k})`)).join(", ")}.`), found.left_out && notice("beside", "These results stay behind, because they belong to a run or a picture of this project.", list(found.left_out)), valuesNote(found.values), h("small", null, kind === "report" ? "No number of a result is saved. Numbers that you typed into a text become “…”." : "No rows are saved, and nothing that was learned from them.")].filter(Boolean));
+        if (found.written && !texts) {
+          texts = checks("Titles and texts to save", found.written.map((w) => [w.key, `${w.where}: ${w.text}`]), found.written.filter((w) => w.goes).map((w) => w.key), "Other projects get what you tick. Those without a tick hold a number or a label of a table, which may name somebody. A result without its title is called “Result”.");
+          texts.addEventListener("change", look);
+          written.replaceChildren(texts);
+        }
+        seen.replaceChildren(...[!ticks && kind !== "report" && fold("What is saved", list(found.words)), needs.length > 0 && h("p", null, `${about[kind] ?? "Has settings for"} ${needs.map(([c, k]) => (k === "any" ? c : `${c} (${k})`)).join(", ")}.`), found.left_out && notice("beside", "These results stay behind, because they belong to a run or a picture of this project.", list(found.left_out)), valuesNote(found.values), h("small", null, kind === "report" ? "No number of a result is saved. Numbers that you typed into a text become “…”." : "No rows are saved, and nothing that was learned from them.")].filter(Boolean));
       } catch (error) {
         if (mine === turn) seen.replaceChildren(problem(error));
       }
@@ -112,7 +118,7 @@ export function savedDialog(app, kind, { name, keep, use, renew, fits = () => nu
       changed(made);
       await show();
       toast(made.unchanged ? `${made.name} is the same as before, so it stays version ${made.version}.` : `Saved as ${made.name}, version ${made.version}, for all projects.`);
-    }, field("Name", called), again, ticks, field("Note", note, "What it is good for."), seen));
+    }, field("Name", called), again, ticks, field("Note", note, "What it is good for."), written, seen));
     called.focus();
     await look();
   }

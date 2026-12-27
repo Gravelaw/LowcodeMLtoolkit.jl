@@ -90,10 +90,13 @@ r.take()
 
 **Several reports.** "More", "Copy this report" makes another one with the same results, for other readers. An update then shows in both; texts, order and choices are its own. "New empty report" begins one without results. A choice at the top changes between them.
 
-**The same report in another project.** "More", "Patterns for all projects…" saves the open report under a name: its title, headings, texts and questions, without a number, a picture or a row. In another project the same menu makes a new report from it. You say which table takes the place of which, and every question is asked anew there. A result that cannot be asked again, such as one of a run, is left out, and the page says which. Values that you typed into a filter or a text go along, so they are shown before you save.
+**The same report in another project.** "More", "Patterns for all projects…" saves the open report under a name: its title, headings, texts and questions, without a number, a picture or a row. In another project the same menu makes a new report from it. You say which table takes the place of which, and every question is asked anew there. A result that cannot be asked again, such as one of a run, is left out, and the page says which. A number that you typed into a text becomes "…".
+
+Titles and texts can name people or places of this project, so you see all of them before you save, each with a tick. Those that hold a number or a label of one of the tables have none at first and stay here. In the terminal they stay here too, are listed, and go along with `--with-texts`. Values that you typed into a filter always go along with their question, so they are shown as well. SQL names its table: it goes along only if it reads one table, and works only where that table has the same name.
 
 ```
 ithax-ml saved report monthly                          # the open report as a pattern
+ithax-ml saved report monthly --with-texts             # also texts with a number or a label
 ithax-ml report from monthly --table people=customers  # in another project
 ```
 
