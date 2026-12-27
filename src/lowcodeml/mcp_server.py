@@ -3800,8 +3800,8 @@ def _operations(app: Server) -> None:
         ] = None,
     ) -> dict:
         """Puts the new file in the place of the old one and makes all again that was made from the table: tables,
-        charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `says` of each table,
-        `fixed` and `left`."""
+        charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `says` of each table and
+        of those `beside`, `fixed` and `left`."""
         approved(answer)
         path = str(app.file(project, folder or "", file)) if file else None
         fits = {"accept_blanks": accept_blanks, "own_types": own_types}

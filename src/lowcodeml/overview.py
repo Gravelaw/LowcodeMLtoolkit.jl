@@ -847,9 +847,8 @@ def _shape(store: Store, table: str, lf: pl.LazyFrame, facts: list[dict], names:
             text = f"The column {f['name']} has {f['unique']:,} different labels."
             out.append(_finding("many labels", 6, [f["name"]], text, 0.0, chart={"across": f["name"]}))
         elif f["kind"] == "number" and f["unique"] > 10:
-            q1, q3 = f["quantiles"]["25%"], f["quantiles"]["75%"]
-            low, high = q1 - 3 * (q3 - q1), q3 + 3 * (q3 - q1)  # the limit "far" of the preparation
-            if q1 < q3 and (f["min"] < low or f["max"] > high):
+            low, high = _far(f)
+            if low < high and (f["min"] < low or f["max"] > high):
                 limits[f["name"]] = (low, high)
     if limits:
         found = (
@@ -991,6 +990,51 @@ def overview(
     return _shown(store, result)
 
 
+def alike_within(lf: pl.LazyFrame, person: str | None, facts: list[dict]) -> dict:
+    """How many rows count for as much as one row would if every row came from another person: for each count that an
+    overview gives, and at most (`rows`). Next month's count can only be compared with this known."""
+    if not person:
+        return {}
+    marks = {}
+    for f in facts:
+        c = pl.col(f["name"])
+        if f["name"] == person:
+            continue
+        if f["missing"] and f["count"]:
+            marks[f"blanks {f['name']}"] = c.is_null()
+        if f["kind"] == "number" and f["unique"] > 10:
+            low, high = _far(f)
+            if low < high and (f["min"] < low or f["max"] > high):
+                marks[f"far values {f['name']}"] = (c < low) | (c > high)
+        elif f["kind"] == "category" and 2 <= f["unique"] <= links.OUTCOMES and f.get("top"):
+            least = min(f["top"], key=lambda t: t["count"])
+            marks[f"rare {f['name']}"] = c.cast(pl.String) == str(least["value"])
+    names = list(marks)
+    each = (
+        lf.filter(pl.col(person).is_not_null())
+        .group_by(person)
+        .agg(pl.len().alias("rows"), *(marks[k].sum().alias(f"m{i}") for i, k in enumerate(names)))
+        .collect(engine="streaming")
+    )
+    rows = each["rows"].to_numpy().astype(float)
+    if len(rows) < 2:
+        return {}
+    most, out = float((rows**2).sum() / rows.sum()), {}
+    for i, name in enumerate(names):
+        marked = each[f"m{i}"].to_numpy().astype(float)
+        share = marked.sum() / rows.sum()
+        if 0 < share < 1:
+            apart = ((marked - share * rows) ** 2).sum() / (share * (1 - share) * rows.sum())
+            out[name] = float(max(apart * len(rows) / (len(rows) - 1), 1.0))
+    return {"persons": len(rows), "rows": most, "each": out}
+
+
+def _far(fact: dict) -> tuple[float, float]:
+    """The limit "far" of the preparation."""
+    q1, q3 = fact["quantiles"]["25%"], fact["quantiles"]["75%"]
+    return q1 - 3 * (q3 - q1), q3 + 3 * (q3 - q1)
+
+
 def _about(result: dict, where: str | None) -> dict:
     """Every finding says of which rows it is, and its next steps ask about the same rows."""
     if not where:
@@ -1062,6 +1106,7 @@ def _look(store: Store, table: str, understand: str | None, where: str | None, p
                 goes[c] = goes.get(c, 0) + 1
         roles = store.table_entry(table)["roles"]
         more["could_predict"] = could_predict(facts["columns"], roles, leave, goes)
+    more["alike"] = alike_within(lf, person, facts["columns"])
     return _put_together(store, table, understand, scope, found, findings) | _plain(more)
 
 
@@ -1292,7 +1337,7 @@ def _shown(store: Store, result: dict) -> dict:
     later = {k for k, kept in aside.items() if kept["made_of"] == result["made_of"]}
     open_ = [q for q in result["questions"] if q["id"] not in later]
     shown = {"findings": left[:SHOWN], "more": max(more, 0), "aside": gone, "nothing": nothing}
-    return {**result, **shown, "questions": open_}
+    return {k: v for k, v in {**result, **shown, "questions": open_}.items() if k != "alike"}
 
 
 def _still_aside(kept: dict | None, finding: dict, made_of: str) -> bool:

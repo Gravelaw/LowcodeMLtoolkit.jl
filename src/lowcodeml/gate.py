@@ -1203,7 +1203,8 @@ def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
     for one in result.get("results") or []:
         gate.held += bool(one.get("lines") or one.get("text"))
         results.append({k: v for k, v in one.items() if k not in ("lines", "text", "was")})
-    return _count(gate, asked, {**result, "results": results})
+    beside = [{k: t[k] for k in ("table", "results")} for t in result.get("beside") or []]
+    return _count(gate, asked, {**result, "results": results, "beside": beside})
 
 
 def _fixes(gate: Gate, asked: dict, result: dict) -> dict:

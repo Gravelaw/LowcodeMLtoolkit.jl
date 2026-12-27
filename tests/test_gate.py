@@ -1527,3 +1527,27 @@ async def test_what_changed_since_the_last_overview_names_no_few(p, tmp_path):
     assert any(line["columns"] == ["income"] and line["status"] == "new" for line in lines), text
     assert not any({"was", "why", "strength"} & set(line) for line in lines)
     assert "Zanzibarville" not in text and "planted" not in text
+
+
+async def test_do_again_gives_no_counts_of_then_and_now(p, tmp_path):
+    """The difference of two counts can be one person, in the report and in a table beside."""
+    frame = pl.read_csv(tmp_path / "shared" / "staff.csv")
+    frame.write_csv(tmp_path / "shared" / "same.csv")
+    p.add(tmp_path / "shared" / "same.csv", "beside")
+    p.add_to_report("By city", "summarize", table="staff", by=["city"], value="age")
+    p.split("staff")
+    frame.with_columns(pl.col("age") + 1).write_csv(tmp_path / "shared" / "next.csv")
+    client, _ = connect(server(tmp_path).mcp, YES)
+    async with client:
+        said = await client.call_tool(
+            "do_again", {**T, "folder": "shared", "file": "next.csv", "same_report": True}
+        )
+    text = str(said.structured_content or said.content[0].text)
+    assert not said.is_error and "By city" in text
+    assert (
+        "', was " not in text
+        and ", was " not in text
+        and "rows now, before 1" not in text.split("beside", 1)[1]
+    )
+    whole = p.again("staff", tmp_path / "shared" / "staff.csv")
+    assert any(", was " in line for r in whole["results"] for line in r["lines"])
