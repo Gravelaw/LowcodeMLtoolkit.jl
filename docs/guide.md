@@ -477,7 +477,7 @@ In the browser, open Data and then "Query with SQL". You do not have to know SQL
 - A short result with a name and a number per line is drawn as a chart too. "Keep all rows as a table" makes a table to chart, test and train on.
 
 - A query sees the types you chose and the table steps. After a split it does not see the test rows.
-- It can only read tables of the project. It cannot open files or change anything.
+- It reads tables of the project, and [tables of your databases](#ask-databases-and-your-tables-together). It cannot open files or change anything.
 - A saved table remembers its query. When a table it was made from changes, the workbench says so. Save the query again under the same name to update it: types, uses and steps stay.
 
 **Clean up with table steps.** Steps run before anything else and are saved in the project.
@@ -1546,6 +1546,34 @@ A password goes only to the server and the user that it was meant for. After a c
 **A project from somebody else** may name a connection that you have, too. The app asks once before it reads anything for it.
 
 **Dates and times** are kept in UTC. Numbers with more digits than a number can hold are named in the notes of the table.
+
+### Ask databases and your tables together
+
+One query can use tables of several databases beside the tables of the project, without copying them first. Write the name of the connection in front: `shop.orders`, or `shop.public.orders` when several schemas have that table.
+
+```sql
+SELECT p.segment, sum(o.amount) AS total
+FROM shop.orders o JOIN people p ON p.id = o.customer
+WHERE o.day >= '2026-01-01'
+GROUP BY p.segment
+```
+
+In the browser, "Tables and columns" on the "Query with SQL" page lists your databases. Nothing is read while you type, only when you press **Run**. The first time, the app asks whether this project may read the table.
+
+- **Only what is needed travels.** The database sends the columns that the query names and the rows that its conditions let through. Your computer does the rest. *What the databases sent* shows it for each table: how many rows of how many, how many columns, and the query that the database got. A condition it can't check there, such as one with a function that works differently in the database, is checked here and named.
+- **A large table is a question.** When more than 10 million rows or 2 GB would come, the query stops before it reads and says which table and why. Add a condition, or choose **Read all the same**.
+- **The same question again** uses the rows that are here already, also for a narrower condition. Changes in the database since then are missing. **Ask the databases again** gets the rows of now. The app keeps at most 5 GB of such rows, and **Disk space** can delete them.
+- **Test rows stay hidden.** If you have a copy of a table and set test rows aside, a query of the table itself leaves the same rows out. The app finds them by the key of the table. Without a key it can't, so it refuses to join the table with its own copy.
+- **Save it as a table** to chart it and train on it. "Get the rows of now" asks again, and a [pipeline](#keep-a-finished-table-up-to-date) does so on its own.
+
+```
+ithax-ml query "SELECT count(*) FROM shop.orders WHERE day >= '2026-01-01'"
+ithax-ml query "SELECT avg(amount) FROM shop.orders" --large --fresh
+```
+
+In Python: `p.query("SELECT ...", large=True, fresh=True)`. `large` reads a large table without the question, `fresh` asks the databases again.
+
+Worth knowing: `SELECT *` also brings columns with personal data. A text such as `N/A` stays a text here, while a copy counts it as a blank. Each table is read at its own moment. AI assistants can't ask a database this way: they copy a table, after your yes.
 
 ### Keep a finished table up to date
 
