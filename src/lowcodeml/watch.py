@@ -684,11 +684,19 @@ def live_use(
         sizes = {day: total["rows"] for day, total in days.items()}
     metric, lasts = _metric(scorer), core.is_survival(scorer.spec)
     expected = scorer.manifest["validation"].get(metric) if metric else None
+    same = None
     if scorer.spec.get("weight") and not lasts:
         answers, weighed = _weighed(answers)
         plain = (scorer.manifest.get("weights") or {}).get("validation_unweighted") or {}
         if not weighed:  # then the score in validation has to count them the same too
             expected = plain.get(metric, expected)
+            known = answers.filter(pl.col("real").is_not_null())
+            if known["size"].null_count():
+                same = (
+                    f"The outcomes do not say how much each row counts ({' and '.join(core.counts_by(scorer.spec))}), so "
+                    "here all count the same, also in the score from validation. For a fairer score, add the outcomes "
+                    "again with that."
+                )
     out = {
         "model": model,
         "version": scorer.version,
@@ -716,6 +724,7 @@ def live_use(
         "metric": metric,
         "higher_is_better": metric is not None and core.higher_is_better(metric, scorer.spec),
         "expected": expected,
+        "counted_same": same,  # said when the rows should count differently and nothing tells how much
         "every": every,
         "limits": {
             "warning": warn,

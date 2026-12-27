@@ -3795,6 +3795,14 @@ def with_counts(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
     return lf.with_columns(**made) if made else lf
 
 
+def counts_by(spec: dict) -> list[str]:
+    """The columns that a file needs to say how much each row counts."""
+    per = spec.get("counted") or {}
+    return [c for c in (per.get("weight"), per.get("over")) if c] or [
+        c for c in (spec.get("once") or spec.get("weight"),) if c
+    ]
+
+
 def weights_of(lf: pl.LazyFrame, spec: dict) -> pl.Series | None:
     """The weights in a table to be scored, 1 on average, when it has that column. A weight that says nothing counts
     as an average one: here the rows are only counted, for drift and accuracy."""

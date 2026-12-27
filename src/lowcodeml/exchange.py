@@ -291,8 +291,8 @@ LEARN_SCRIPT = '''\
     python learn.py more_rows.csv
 
 One row in five is left out to watch the error, and the weights of the best round are kept. This is a short script to
-build on. When the file has the column that says how much a row counts, rows are drawn as often as they count. It
-leaves out what the app does more: folds, warm-up and a falling step size.
+build on. When rows count differently, the file needs the column that says so, and rows are drawn as often as they count.
+It leaves out what the app does more: folds, warm-up and a falling step size.
 """
 
 import copy
@@ -314,6 +314,10 @@ if __name__ == "__main__":
     rows = pipeline.load_for_scoring(sys.argv[1], None, spec, HERE / "steps.py")
     source = pipeline.with_counts(pipeline.scan(sys.argv[1], None), spec)
     truth, counts = source.select(spec["target"]).collect()[spec["target"]], pipeline.weights_of(source, spec)
+    if counts is None and spec.get("weight") and spec.get("learn_weight", True):
+        needed = " and ".join(pipeline.counts_by(spec))
+        sys.exit(f"The network learned rows by how much they count. The file needs {{needed}} for that.")
+    counts = counts if spec.get("learn_weight", True) else None
     if len(truth) != rows.height:
         sys.exit("The table steps change the number of rows, so the target cannot be read beside them.")
     known = truth.is_not_null().to_numpy()

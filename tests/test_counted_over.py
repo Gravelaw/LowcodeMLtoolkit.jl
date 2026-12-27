@@ -232,6 +232,7 @@ def in_use(tmp_path, *left_out):
 def test_a_good_model_of_a_count_is_not_called_worse(tmp_path):
     run, said = in_use(tmp_path)
     assert said["expected"] == pytest.approx(run["summary"][run["metric"]]["mean"])
+    assert said["counted_same"] is None
     assert said["accuracy"]["status"] == "ok"
     assert said["accuracy"]["score"] == pytest.approx(said["expected"], rel=0.15)
 
@@ -239,6 +240,7 @@ def test_a_good_model_of_a_count_is_not_called_worse(tmp_path):
 def test_outcomes_without_the_days_are_compared_with_the_same_kind_of_score(tmp_path):
     run, said = in_use(tmp_path, "days", "visits")
     plain = run["weights"]["summary"][run["metric"]]["mean"]
+    assert "do not say how much each row counts (days)" in said["counted_same"]
     assert said["expected"] == pytest.approx(plain) and plain > 1.2 * run["summary"][run["metric"]]["mean"]
     assert said["accuracy"]["status"] == "ok"
 
@@ -266,6 +268,11 @@ def test_the_exported_code_goes_on_learning_the_rate(tmp_path, torch, members):
         assert done.returncode == 0, done.stderr
         return done.stdout
 
+    pl.DataFrame({"age": [0.0], "visits per days": [2.0]}).write_csv(tmp_path / "bare.csv")
+    refused = subprocess.run(
+        [sys.executable, "learn.py", str(tmp_path / "bare.csv")], capture_output=True, text=True, cwd=folder
+    )
+    assert refused.returncode == 1 and "The file needs days for that" in refused.stderr
     assert "Before" in python("learn.py", tmp_path / "more.csv")
     python("answers.py", tmp_path / "new.csv", tmp_path / "said.csv", folder / "weights-new.npz")
     said = pl.read_csv(tmp_path / "said.csv").to_series(-1)[0]

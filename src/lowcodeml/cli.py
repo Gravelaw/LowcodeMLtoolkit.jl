@@ -3423,6 +3423,7 @@ def show_live(result: dict) -> str:
             + (f"; {result['expected']:.4g} in validation" if result["expected"] is not None else "")
         )
     lines += [result[k]["words"] for k in ("waiting", "question") if result[k]]
+    lines += [result["counted_same"]] if result["counted_same"] else []
     if result["question"]:
         lines.append("Say what that means: --silence no (it did not happen) or --silence unknown.")
     if result["silent"]:
