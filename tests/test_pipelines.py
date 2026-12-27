@@ -230,8 +230,15 @@ def test_a_changed_source_is_named(store, two, monkeypatch):
 
 def test_a_schedule_tries_again_but_never_a_wrong_password(store, two, monkeypatch):
     pipelines.save(store, "daily", "orders_ready")
-    waited = []
-    monkeypatch.setattr(pipelines.time, "sleep", lambda s: waited.append(s) if s >= 1 else None)
+    waited, sleep, me = [], time.sleep, threading.get_ident()
+
+    def wait(seconds):
+        if threading.get_ident() != me:  # what closes idle connections waits as ever
+            sleep(seconds)
+        elif seconds >= 1:
+            waited.append(seconds)
+
+    monkeypatch.setattr(pipelines.time, "sleep", wait)
     two[1].said = "Code: 159. DB::Exception: Timeout exceeded"
     with refused("source"):
         pipelines.refresh(store, "daily", who="schedule")
