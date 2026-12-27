@@ -39,7 +39,7 @@ Not sure where you fit? [Find your way by role](start/roles.md).
 
 **You can see where every number came from.** Tables keep their steps, runs keep their settings, and a prediction file can be traced back to the rows its model learned from.
 
-**You can leave.** A project is an ordinary folder. A model can be exported as a Python project that runs without this app.
+**You can leave.** A project is an ordinary folder. A model can be [exported](use/serve.md#as-a-python-project) as a Python project that runs without this app.
 
 ## One engine, four ways in
 

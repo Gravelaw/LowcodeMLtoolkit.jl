@@ -6,11 +6,14 @@ You need two columns: the **time** each row was watched, and the **event**, whet
 
 ## From dates
 
-If you have dates instead, name the start, the end (blank if it hasn't happened) and the day until which you know:
+If you have dates instead, name the start, the end (blank if it hasn't happened), and until when you know:
 
 ```
-ithax-ml watched customers --start joined --end left --until 2025-01-01
+ithax-ml watched members --start joined --end ended --until 2025-01-01
+ithax-ml watched members --start joined --end ended --until last_visit
 ```
+
+One day for all is right if you know about everybody until then. If people dropped out, name the column with the day each was last seen. Otherwise they count as watched to the end, and the curve looks too good.
 
 In the browser: **Choose what to predict**, **My table has dates instead**.
 
@@ -31,7 +34,7 @@ p.survival_factors("patients", "days", "worse", ["age", "arm"])
 
 ## Three questions to answer first
 
-**Can something else end it?** After a death there is no relapse any more. Say so, or relapse looks more common than it is: `--happened relapse --ended-by died`.
+**Can something else end it?** After a death there is no relapse any more. Say so, or relapse looks more common than it is: `--happened relapse --ended-by died`. A hazard ratio then says how fast it happens, not to how many; for that, read the shares.
 
 **Are some rows older than your records?** If records begin in 2020, machines that failed before are missing, and the old ones you see are the strong ones. Name the day with `entry="2020-01-01"` in `p.watched`. This works for curves and factors, not yet for models.
 
@@ -58,10 +61,10 @@ p.predict(a, "new.csv", "risk.csv", output="both")
 | --- | --- |
 | `cox` | says how much each column speeds it up; a good first model |
 | `lightgbm`, `xgboost` | trees, for curved patterns |
-| `step_trees` | trees whose effects may change over time; needs 100 events or more |
+| `step_trees` | trees whose effects may change over time; with fewer than 100 events, prefer `cox` |
 | `stack` | combines them |
 
-The answer is a risk (2 is twice as often as the average row), the chance by `at`, and the time by which it is more likely than not.
+The answer is a risk (2 is twice as often as the average row), the chance by `at`, and the time by which it is more likely than not. If something else ends more than 5% of the rows, only `step_trees` gives chances; leave out `at` for the others.
 
 ## Read the scores
 

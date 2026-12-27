@@ -233,8 +233,13 @@ def assemble() -> None:
     tokens = (UI / "tokens.css").read_text(encoding="utf-8")
     for app, site in {"light": "default", "dark": "slate"}.items():
         tokens = tokens.replace(f'[data-theme="{app}"]', f'[data-md-color-scheme="{site}"]')
+    # Paper is white, also when the site is read in dark colours.
+    dark = r'\[data-md-color-scheme="slate"\] \{.*?\n\}'
+    tokens = re.sub(dark, r"@media not print {\n\g<0>\n}", tokens, flags=re.S)
     (assets / "tokens.css").write_text(tokens, encoding="utf-8")
-    shutil.copy(DOCS / "site" / "site.css", assets / "site.css")
+    for name in ("site.css", "menu.js"):
+        shutil.copy(DOCS / "site" / name, assets / name)
+    shutil.copytree(DOCS / "site" / "overrides", OUT / "overrides")
     shutil.copy(DOCS / "site" / "zensical.toml", OUT / "zensical.toml")
 
 

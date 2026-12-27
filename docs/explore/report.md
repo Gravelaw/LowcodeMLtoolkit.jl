@@ -1,6 +1,6 @@
 # Reports
 
-Press **Add to report** under any result. The page **Report** collects them, and **Save as HTML** makes one file that opens in any browser without the internet and prints to PDF.
+Press **Add to report** under any result. The page **Report** collects them, and **Save as HTML**, then **Save the file**, makes one file that opens in any browser without the internet and prints to PDF.
 
 ```
 ithax-ml report                                   # what is in it

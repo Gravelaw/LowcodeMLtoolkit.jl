@@ -29,7 +29,7 @@ An average hides the order. **The last ones** puts the most recent values side b
 
 - **To predict from laboratory values**, start from the log and take the last result known by then.
 - **To predict the laboratory value**, start from the laboratory table, and add a summary of the log before the sample. The other way round, one result stands on thousands of rows and the model finds its answers again among the test rows.
-- **Give the ID the use Group**, so all rows of a product are either training or test rows.
+- **Use the ID as [Group](../model/test-rows.md#say-what-each-column-is-for)**, so all rows of a product are either training or test rows.
 - **Combine new rows the same way**: `--like log_with_lab`.
 - **For statistics**, use the laboratory table. Ten thousand rows with one result are still one result.
 

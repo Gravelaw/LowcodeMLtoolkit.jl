@@ -4,12 +4,21 @@ You need Windows, Linux or a Mac, about 1 GB of free disk space, and [uv](https:
 
 ## Install and open
 
+Type these commands in a terminal, a window for typed commands. On Windows, open Start and type *PowerShell*. On a Mac, open *Terminal*. Make a folder for your projects and go there:
+
+```
+mkdir my-projects
+cd my-projects
+```
+
+Then install the app and open it:
+
 ```
 uv tool install ithax-ml
 ithax-ml ui
 ```
 
-The second command opens the workbench in your browser. It shows the projects in the folder you are in, and new ones are made there. To use another folder, name it: `ithax-ml ui my-projects`. Closing the browser tab doesn't stop the app; press Ctrl+C in the terminal for that.
+The second command opens the workbench in your browser. It shows the projects in the folder you are in, and new ones are made there. Closing the browser tab doesn't stop the app; press Ctrl+C in the terminal for that.
 
 If the terminal doesn't know `ithax-ml`, run `uv tool update-shell` and open a new terminal.
 

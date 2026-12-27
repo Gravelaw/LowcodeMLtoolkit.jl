@@ -1,4 +1,4 @@
-# Blanks
+# Blanks (missing values)
 
 See where values are missing and why, and choose how models fill them.
 
@@ -14,7 +14,7 @@ ithax-ml blanks customers
 
 ## Let models fill them
 
-**Fill blanks by statistics…** suggests a way for each column. It hides some known values, guesses them, and keeps what came closest.
+**Fill blanks by statistics…** suggests a way for each column. It hides some known values and guesses them. An estimate from other columns is used only if it is clearly better than the average. Otherwise the shape of the column decides:
 
 | Column | Filled with |
 | --- | --- |

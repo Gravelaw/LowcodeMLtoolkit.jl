@@ -1,4 +1,4 @@
-# Turn columns into rows, and back
+# Turn columns into rows, and back (pivot)
 
 A file with `visit_1` to `visit_40` can't be charted or tested by visit. On **Combine tables**, choose **Turn columns into rows, or back**.
 

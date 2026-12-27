@@ -21,7 +21,8 @@ p.compare(a, b)
 | --- | --- | --- |
 | `logistic`, `linear`, `ridge` | a first model that can be read | sees only straight lines |
 | `random_forest` | a sturdy model with little tuning | can't go beyond the values it saw |
-| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model |
+| `lightgbm`, `xgboost` | larger tables with mixed columns | often the best single model; `xgboost` needs the [extra](../start/install.md#optional-parts) `gpu` |
+| `glm`, `quantile` | counts and amounts; a level such as 90% | straight lines too; see [Scores](scores.md#let-the-model-learn-for-the-score) |
 | `svm` | smooth curves with a few thousand rows | at most 20,000 training rows, unless `kernel=linear` |
 | `neural_network` | smooth curves with many rows | slightly different on another computer |
 | `stack` | the last bit of accuracy | slow, and harder to explain |
@@ -54,6 +55,26 @@ ithax-ml train stack --param models=logistic+random_forest+svm
 ```
 
 **Is the stack better than its models?** shows whether the extra work pays. If the gain could be chance, use the best single model.
+
+## Steadier models
+
+**An average of several.** One boosted tree model depends a little on luck. `--seeds 10` averages ten, which helps most with a rare outcome and takes ten times as long. Set `subsample` and `colsample_bytree` to 0.8, or they hardly differ.
+
+**One direction per column.** If a higher price never sells more, say so, and the model can't learn the opposite from chance: `--direction price=down`. Works with LightGBM, XGBoost and the random forest.
+
+## Rows that count more or less
+
+**Survey weights.** If a row stands for many people, use its column as [Weight](test-rows.md#say-what-each-column-is-for). The model and its scores then describe the population, not the sample. Weights say how many cases a row stands for, not how important it is.
+
+```
+ithax-ml roles people survey_weight=weight
+```
+
+**One vote per person.** If some patients have 500 rows and others 5, let each patient count once:
+
+```
+ithax-ml roles visits patient=group --each-id-once
+```
 
 ## A graphics card
 

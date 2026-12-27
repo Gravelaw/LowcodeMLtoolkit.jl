@@ -6,29 +6,38 @@ You need Ithax-ML [installed](install.md).
 
 ## 1. Open the practice project
 
-In a terminal, go to a folder for your projects and open the workbench:
+In a [terminal](install.md#install-and-open), go to an empty folder for your projects and open the workbench:
 
 ```
 ithax-ml ui
 ```
 
-Press **Try it with practice data**. A project opens with two tables: 3,000 customers and their 9,000 orders. You are on the page **Data**, looking at the columns of `customers`.
+Press **Try it with practice data**. (The button shows only in a folder without projects.) A project opens with two tables: 3,000 customers and their 9,000 orders. You are on the page **Data**, looking at the columns of `customers`.
 
-Each line is a column: what type it has, how its values are spread, and how many are blank. The column `left` says whether a customer has left. That is what you will predict.
+Each line is a column: its type, how its values are spread, and how many are blank. These matter here:
+
+| Column | Know this |
+| --- | --- |
+| `left` | whether the customer has left, yes for about one in seven; the one to predict |
+| `support_calls`, `contract` | they help to predict it |
+| `age` | blank in some rows |
+| `closing_fee` | known only once a customer has left |
 
 ## 2. Choose what to predict
 
-Press **Choose what to predict** and then **Predict left**. The second step asks what the model may learn from:
+Press **Choose what to predict**. Beside *Perhaps left?*, press **Choose it**, then **Next**. The second step asks what the model may learn from:
 
 ![The dialog asks whether you know closing_fee before a customer leaves, and lists the columns to learn from.](../images/learn-light.png)
 
 The first question matters most: **Do you know closing_fee before left?** The shop charges this fee when somebody leaves. A model that sees it would be right almost every time in this table, and useless for customers who are still here. Press **No, leave it out**.
 
-The app also asks whether the model will be used on later rows. For this first project, press **No, the order does not matter**.
+The app also asks whether the model will be used on later rows. For this first project, press **No, the order does not matter**. Leave the other questions as they are.
 
 ## 3. Set test rows aside
 
-Press **Next**, leave the settings as they are, and press **Set aside**. The app locks away 600 rows, one in five. From now on, no chart, test or model sees them. The bar at the top of the page shows them in gold.
+Press **Next**, leave the settings as they are, and press **Set aside**. The app locks away 600 rows, one in five. From now on, no chart, test or model sees them. The bar at the top shows them in gold.
+
+The other 2,400 are split into five parts, called **folds**. Each part is predicted by a model that learned from the other four. These predictions are on **validation rows**: rows that the model didn't learn from.
 
 ![The table customers after the split: 2,400 rows to learn from in 5 folds, and 600 locked test rows.](../images/data-light.png)
 
@@ -60,11 +69,14 @@ Open run 0001 and press **Score test rows**.
 
 The app asks for your name and whether you are done choosing. That is on purpose: if you went back and forth between models and test rows, you would pick the model that happened to suit those rows. Tick the box and press **Score test rows**.
 
-The log loss on the test rows is about 0.33, close to the 0.34 from training. The model does as well on customers it has never seen, so you can trust that number.
+Scroll down to the run. The log loss on the test rows is about 0.33, close to the 0.34 from before: the chances are as good for customers the model has never seen.
+
+The page also says that the model finds only 11% of those who leave. It says yes only from a chance of 50%, and few customers reach that. Under **Rows you can handle**, choose how many customers you can call, and see how many leavers that finds.
 
 ## What next?
 
-- Press **Predict new rows** to use the model on a file: [Predict](../use/predict.md)
+- Try the model on one customer: press **Predict new rows** and choose **Type a row by hand**
+- Use it on a file: [Predict](../use/predict.md)
 - Ask what the model relies on: [Explain a model](../model/explain.md)
 - Try to beat it: [Find good settings](../model/tune.md)
 - Bring your own file: [Add files](../data/import.md)

@@ -147,3 +147,119 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-12);
 }
+
+/* The search panel mixes rgb(X / share), so X is the token taken apart */
+[data-md-color-scheme] {
+  --color-foreground: from var(--ink) r g b;
+  --color-background: from var(--bg) r g b;
+  --color-background-subtle: from var(--tint) r g b;
+  --color-backdrop: from var(--page) r g b;
+}
+/* Sizes of the app */
+.md-typeset {
+  font-size: var(--text-subheading);
+  line-height: 1.6;
+}
+.md-typeset h1 {
+  margin-bottom: var(--space-20);
+  font-size: var(--text-title);
+}
+.md-typeset h2 {
+  margin: var(--space-32) 0 var(--space-10);
+  font-size: var(--text-large);
+  font-weight: 600;
+}
+.md-typeset h3 {
+  margin: var(--space-24) 0 var(--space-8);
+  font-size: var(--text-heading);
+  font-weight: 600;
+}
+.md-typeset :is(p, ul, ol) {
+  max-width: 68ch; /* about 75 letters */
+}
+.md-typeset p:has(> img) {
+  max-width: none;
+}
+.md-typeset table:not([class]) {
+  font-size: var(--text-table);
+}
+.md-typeset table:not([class]) th {
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.md-typeset table:not([class]) :is(th, td) {
+  padding: var(--space-10) var(--space-12);
+}
+.md-typeset pre > code {
+  font-size: var(--text-small);
+}
+@media screen and (max-width: 44.984375em) {
+  .md-typeset h1 {
+    font-size: var(--text-title-small);
+  }
+}
+/* The copy button can be seen without a pointer over it */
+.md-code__button {
+  width: 24px;
+  height: 24px;
+  color: var(--soft);
+}
+.md-typeset pre > code {
+  padding-right: var(--space-32);
+}
+/* The open tab */
+.md-tabs:not([hidden]) .md-tabs__item--active {
+  border-bottom-width: 3px;
+}
+/* Narrow windows: keep the mark, and the page behind the open menu */
+@media screen and (max-width: 76.234375em) {
+  .md-header__button.md-logo {
+    display: block;
+  }
+}
+.md-overlay {
+  background-color: var(--veil);
+  backdrop-filter: none;
+}
+/* `--line` only divides, it does not fill */
+.md-footer-meta {
+  background-color: var(--page);
+}
+.md-nav--primary .md-nav__link[href]:is(:hover, :focus):not(.md-nav__link--active),
+.md-nav--primary .md-nav__link[for]:is(:hover, :focus):not(.md-nav__link--active) {
+  background-color: var(--panel);
+}
+/* The colour switch on the dark bar */
+.md-option.focus-visible + label {
+  outline: 2px solid var(--side-accent);
+}
+/* A closed list of contents takes no focus */
+@media screen and (max-width: 59.984375em) {
+  .md-sidebar--secondary [type="checkbox"]:not(:checked) ~ .md-sidebar__inner {
+    visibility: hidden;
+  }
+}
+/* Windows contrast themes */
+@media (forced-colors: active) {
+  .md-code__button::after,
+  .md-nav__icon::after,
+  .md-search__button::before,
+  .md-sidebar-button::after,
+  .md-path__item::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+  .md-nav__link--active,
+  .md-tabs__item--active .md-tabs__link {
+    text-decoration: underline;
+  }
+}
+/* On paper only the light picture */
+@media print {
+  .md-typeset img[src$="#only-dark"] {
+    display: none;
+  }
+  .md-typeset img[src$="#only-light"] {
+    display: inline;
+  }
+}

@@ -41,7 +41,7 @@ The first eight can differ per column.
 
 ## Text
 
-A column of free text needs the use Input (`feature`).
+A column of free text must be used as [Input](test-rows.md#say-what-each-column-is-for) (`feature`).
 
 - `words` counts words, for sentences.
 - `answers` splits a cell such as "asthma; diabetes" into one column per answer.

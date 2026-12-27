@@ -44,11 +44,11 @@ It needs your yes, in a form it can't fill in, before it
 
 If the assistant's app can't show such a form, the action is refused and you get the command to run yourself.
 
-**This holds for the connection only.** An assistant that may also run commands or open files on your computer can go around it. In such a chat, allow commands one by one, or don't use it for this data.
+**These questions, "Results only" and the list of what it did hold for the connection only.** An assistant that may also run commands or open files on your computer can go around all three. In such a chat, allow commands one by one, or don't use it for this data.
 
 ## What leaves your computer
 
-Every project starts with **Results only**. You can change that under **Project settings and log**, but no assistant can.
+Every project starts with **Results only**. You change it under **Project settings and log**. An assistant can't change it through the connection, but one that may run commands can.
 
 | | Results only | Results and rows |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Every project starts with **Results only**. You can change that under **Project 
 | Why one row got its answer | no | yes |
 | Locked test rows | no | no |
 
-- **Say which column stands for people.** Give it the use Group. Then people are counted, not rows: a patient with 20 visits is one.
+- **Say which column stands for people.** Use it as [Group](model/test-rows.md#say-what-each-column-is-for). Then people are counted, not rows: a patient with 20 visits is one.
 - **Say which ones don't.** Codes for shops or machines look like people to the app. Tick them under **Columns that stand for things, not people**.
 - **Close a column** and it doesn't exist for an assistant, not even its name.
 - A table that lost its column of people sends no numbers until you allow it.

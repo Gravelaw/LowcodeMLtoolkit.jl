@@ -1,4 +1,4 @@
-# Scores
+# Scores (metrics)
 
 A score says how good a model is. Choose it under **Choose by**, or with `--metric`. Every run is scored with all of them, so you can rank by another one later.
 
@@ -35,27 +35,7 @@ The run says what that brings: "You would handle 80 of 4,000 rows, find 5 of the
 
 Under **How much outcomes count** you can also make the rare outcome count more (`class_weight=balanced`) or add made-up rows (`--smote`). Try weights first: made-up rows seldom help. Both make chances too high, so the app corrects them afterwards.
 
-To say yes from the chance where the score is best, use `--threshold best`.
-
-## Rows that count more or less
-
-**Survey weights.** If a row stands for many people, give its column the use Weight. The model and its scores then describe the population, not the sample. Weights say how many cases a row stands for, not how important it is.
-
-```
-ithax-ml roles people survey_weight=weight
-```
-
-**One vote per person.** If some patients have 500 rows and others 5, let each patient count once:
-
-```
-ithax-ml roles visits patient=group --each-id-once
-```
-
-## Steadier models
-
-**An average of several.** One boosted tree model depends a little on luck. `--seeds 10` averages ten, which helps most with a rare outcome and takes ten times as long. Set `subsample` and `colsample_bytree` to 0.8, or all ten are the same.
-
-**One direction per column.** If a higher price never sells more, say so, and the model can't learn the opposite from chance: `--direction price=down`. Works with LightGBM, XGBoost and the random forest.
+The app says yes from a chance of 50%. `--threshold best_f1` moves that to where F1 is best. With a score of yes and no, such as `f1`, `mcc` or your own costs, `--threshold best` does the same for that score.
 
 ## Make your own score
 
@@ -85,10 +65,6 @@ Runs from before get the new score too, without training again.
 Such a file can do anything on your computer, so it only runs after you allow it. A changed file, or a project from somebody else, asks again.
 
 ```
-ithax-ml code show
-ithax-ml code allow
+ithax-ml code show metrics.py
+ithax-ml code allow metrics.py
 ```
-
-## Hand it over
-
-`ithax-ml export 1 --out folder` writes a small Python project that repeats the run without Ithax-ML.

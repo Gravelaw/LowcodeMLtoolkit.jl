@@ -1,4 +1,4 @@
-# Combine tables
+# Combine (join) tables
 
 On **Data**, press **Combine tables**.
 
@@ -25,7 +25,7 @@ An average of averages is not the average of all lines, so the app doesn't offer
 
 They stay, with blanks. You can leave them out instead. Rows that exist only in the other table are never added.
 
-7 and 007 count as the same. For names, tick **Ignore capitals and spaces**.
+If one column holds numbers and the other text, 7 and 007 count as the same. If both hold text, they don't. For names, tick **Ignore capitals and spaces**.
 
 ## Don't let a model see the future
 

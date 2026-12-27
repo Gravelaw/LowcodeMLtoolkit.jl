@@ -8,7 +8,7 @@ On **Explore**, choose a question such as **Is a difference real?**. Each answer
 | Do several groups differ? | `p.compare_groups("passengers", "Fare", "Pclass")` | Welch's ANOVA, Games-Howell pairs |
 | Same people measured twice? | add `pair="person"` | paired t-test |
 | Skewed values, or a few very large ones? | add `method="rank"` | Brunner-Munzel; Wilcoxon for pairs; Kruskal-Wallis for several groups |
-| Fewer than 10 rows in a group? | add `method="rank", permutation=True` | the same, by shuffling |
+| Fewer than 10 rows in a group, not pairs? | add `method="rank", permutation=True` | the same, by shuffling |
 | Do two labels go together? | `p.relate("passengers", "Sex", "Survived")` | chi-squared, or Fisher for small 2 by 2 tables |
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic |
@@ -24,9 +24,9 @@ ithax-ml test regression passengers Survived Age Sex Pclass
 
 ## Before you believe a result
 
-- **Say what size matters.** With `smallest_effect=5`, the answer says whether the difference is large enough, too small to matter, or undecided.
-- **One row per person.** If people have several rows, give the column that names them the use Group. A comparison by rank then asks which row counts: `one_row="first"`, `"last"` or `"average"`.
-- **Checks are reported, not acted on.** The app never changes the method silently. The one exception is Fisher's test for small tables, and the result names it.
+- **Say what size matters.** With `smallest_effect=5`, a comparison of averages says whether the difference is large enough, too small to matter, or undecided.
+- **One row per person.** If people have several rows, a comparison of averages counts each row and only warns you: its p-value can be far too small. Use a table with one row per person, or `regression` with `cluster`. A comparison by rank gives no p-value until you say which row counts: `one_row="first"`, `"last"` or `"average"`. For both, say which column names the person: `ithax-ml roles trial patient=group`.
+- **Read the checks.** The app never changes the method silently. The one exception is Fisher's test for small tables, and the result names it.
 
 ## Many tests
 
@@ -39,7 +39,7 @@ ithax-ml test groups passengers Fare Pclass --question fares
 ithax-ml test question fares --close --adjust fdr
 ```
 
-Closing the list ends it. Only then can you choose the false discovery rate, which finds more; about one in twenty of its findings is chance.
+Closing the list ends it. Only then can you choose the false discovery rate, which finds more; on average, at most one in twenty of its findings is chance.
 
 **Do again** repeats a test with the same settings and says whether the numbers or the table changed.
 

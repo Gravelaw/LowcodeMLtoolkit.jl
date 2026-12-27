@@ -45,7 +45,7 @@ p.explain_row(u, row=259)
 | `neighbours` | rows that are odd for their surroundings; needs 2,000 rows, better with 20,000 |
 | `autoencoder` | relations in curves; needs [PyTorch](../model/networks.md#install-pytorch) and time |
 
-No method is best for all tables. `ithax-ml unusual-side-by-side 1 2` shows which rows several of them flag. And unusual isn't the same as wrong.
+No method is best for all tables. `ithax-ml unusual-side-by-side 1 2` shows which rows several of them flag. And unusual isn't the same as wrong. A few extreme rows can hide others: remove them and search again.
 
 The result of an autoencoder always shows the distance and the forest beside it. Prefer one of them if it finds as many.
 

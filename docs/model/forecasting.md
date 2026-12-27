@@ -69,7 +69,7 @@ ithax-ml roles sales promo=ahead visitors=until_now size=fixed
 
 To forecast, add rows for the coming periods with these columns filled in and the target blank. To see what another plan would bring, use **Try another plan** or `--plan promo=1`.
 
-If you give measured weather the use `ahead`, scores look better than they will be, because a real forecast of the weather has errors too.
+If you give measured weather the role `ahead`, scores look better than they will be, because a real forecast of the weather has errors too.
 
 **Holidays** need no column. List a date and a name per line, with the same name every year: `--events days.txt`.
 

@@ -38,4 +38,4 @@ If a trial is nearly as good and much faster, take that one: **Train trial 7**, 
 ## Save time
 
 - `--trial-seconds 60` stops any trial that takes longer.
-- `--stop-weak` scores every combination of a grid on one fold, and only the best third goes on. It needs 10,000 training rows. Leave it off for a last, careful comparison.
+- `--stop-weak` scores every combination of a grid on one [fold](../start/first-project.md#3-set-test-rows-aside), and only the best third goes on. It needs 10,000 training rows. Leave it off for a last, careful comparison.

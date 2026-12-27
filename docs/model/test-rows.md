@@ -9,12 +9,26 @@ ithax-ml roles passengers Survived=target PassengerId=id
 ithax-ml split passengers
 ```
 
+## Say what each column is for
+
+On **Data**, choose it under **Used as**, then press **Save**. On the command line, it is the role: `ithax-ml roles visits patient=group`.
+
+| Used as | Role | For |
+| --- | --- | --- |
+| Input | `feature` | columns to learn from |
+| Target | `target` | what to predict |
+| Identifier | `id` | names the row |
+| Not used | `ignore` | left out |
+| Group | `group` | names a person, shop or machine with several rows |
+| Time | `time` | when the row happened |
+| Weight | `weight` | how many cases the row stands for |
+
 ## Choose the split that matches real use
 
-| Your rows | Give a column the use | Then |
+| Your rows | Use a column as | Then |
 | --- | --- | --- |
-| Several rows per patient, customer or machine | Group (`group`) | all rows of one stay together |
-| The model will be used on later rows | Time (`time`) | test rows are the last ones |
+| Several rows per patient, customer or machine | Group | all rows of one stay together |
+| The model will be used on later rows | Time | test rows are the last ones |
 | Neither | | rows are drawn at random, with the same share of each outcome |
 
 The app asks when it sees repeated ids or dates. Without the right split, a model is tested on what it has already seen, and scores look too good.

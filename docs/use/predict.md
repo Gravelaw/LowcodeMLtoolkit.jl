@@ -1,9 +1,9 @@
 # Predict new rows
 
-On **Deploy**, choose a model and a file. Or:
+Add the file on **Data**. On **Deploy**, choose the model and that table, then press **Predict**. Or:
 
 ```
-ithax-ml score --model survival@production --in new.csv --out scored.csv
+ithax-ml score --model titanic@production --in new.csv --out scored.csv
 ```
 
 `--run 3` in place of `--model` uses a run that isn't registered. The new file needs the columns that the model learned from.
@@ -45,4 +45,4 @@ goes back to the model, who approved it, its test rows and the training file.
 
 For scripts: 0 done, 1 unexpected problem, 2 wrong usage, 3 the data doesn't fit, 4 a check failed, 5 drift alert, 6 a model file is damaged or changed, 7 out of memory, 8 project busy.
 
-Work on the command line stops at three quarters of the computer's memory, before it takes everything else down.
+Work on the command line stops at three quarters of the computer's memory, before it takes everything else down. `ui`, `mcp`, `serve` and `stream` have no such limit.

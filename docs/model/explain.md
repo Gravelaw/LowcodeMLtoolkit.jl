@@ -2,6 +2,8 @@
 
 See why a model says what it says. This describes the model, not what causes the outcome.
 
+In the browser, open a run on **Model** and scroll to **What it relies on**.
+
 ## The whole model
 
 ```
@@ -25,7 +27,7 @@ Two columns that say much the same hide each other when one is shuffled alone, s
 ithax-ml explain 1 --id 12
 ```
 
-The result starts at the same value for every row, and lists how much each column pushed the prediction up or down (SHAP values). For yes or no, the pushes are in log-odds, because only there do they add up. For some models, such as a stack, the credit of one column is an estimate; the result says so.
+For a row number from `ithax-ml errors`, write `--row` instead of `--id`. The result starts at the same value for every row, and lists how much each column pushed the prediction up or down (SHAP values). For yes or no, the pushes are in log-odds, because only there do they add up. For some models, such as a stack, the credit of one column is an estimate; the result says so.
 
 With three or more classes, choose one: `--class gold`. For a registered model, write `churn@2` in place of the run.
 

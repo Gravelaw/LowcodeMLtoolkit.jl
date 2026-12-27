@@ -14,7 +14,7 @@ The overview shows up to eight findings, each with how sure it is and a link to 
 - **Not proof.** What goes together is not always a cause, and testing a finding on the same rows doesn't confirm it.
 
 ```
-ithax-ml overview customers --understand churned
+ithax-ml overview customers --understand left
 ithax-ml overview customers --since               # what changed since the last overview
 ```
 
@@ -50,7 +50,7 @@ Dates can be grouped: `signup:month`, `signup:weekday`, `signup:hour`.
 Every column name leads to how it is spread, its blanks and odd values, and what goes with it. Add a second column to see how strongly the two go together.
 
 ```
-ithax-ml about customers age income
+ithax-ml about customers age support_calls
 ```
 
 ## See everything at once

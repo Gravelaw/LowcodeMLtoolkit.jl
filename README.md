@@ -9,6 +9,8 @@
 
 This is a beta. It works and is tested on Windows and Linux, but screens and commands may still change. Please [report what goes wrong](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues).
 
+**Docs:** [Your first project](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/start/first-project.md) · [Find your way by role](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/start/roles.md) · [All pages](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/index.md)
+
 ## Install
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), a small program that also brings Python.
@@ -85,9 +87,6 @@ Name several at once, such as `[gpu,mcp]`.
 
 ## More
 
-- [Your first project](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/start/first-project.md), in fifteen minutes with made-up customers
-- [Find your way by role](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/start/roles.md): analyst, statistician, data scientist, MLOps engineer, data engineer
-- [All pages](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/index.md) of the docs
 - [Changelog](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CHANGELOG.md)
 - [Contributing](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CONTRIBUTING.md)
 

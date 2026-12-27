@@ -30,6 +30,8 @@ Some guesses could give wrong numbers later, so the app asks:
 
 Lines that are left out are kept in `left_out.csv`, beside the import.
 
+In the browser, the question appears with its answers.
+
 ## Files that need a hint
 
 | Situation | Option in Python |
@@ -39,6 +41,8 @@ Lines that are left out are kept in `left_out.csv`, beside the import.
 | Prices such as `$1,200.50` | column type `amount` |
 | Prices such as `1.200,50` | column type `amount_comma` |
 | Next month's file with the same layout | `like="passengers"` |
+
+To change a type, use the list **Type** on **Data**, or `ithax-ml types passengers price=amount`.
 
 These need a [table step](clean.md#in-python) with a formula:
 
