@@ -400,15 +400,17 @@ class Project:
         keep_days: int | None = None,
         allow: list[str] | None = None,
         things: list[str] | None = None,
+        people: list[str] | None = None,
     ) -> dict:
         """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
         "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that do
-        not show how many people are behind them, and whose numbers may be sent. `things` names columns that stand for
-        things, such as shops, and not for people, each as "table.column"."""
+        not show how many people are behind them, and whose numbers may be sent. `people` says which columns name
+        people, each as "table.column", or "table" if none does; until then no number about an imported table is sent.
+        `things` names columns that stand for things, such as shops. Both add to what was said before."""
         from . import assistants
 
-        if any(v is not None for v in (send, never, keep_days, allow, things)):
-            assistants.choose(self.store, send, never, keep_days, allow, things)
+        if any(v is not None for v in (send, never, keep_days, allow, things, people)):
+            assistants.choose(self.store, send, never, keep_days, allow, things, people)
         return assistants.overview(self.store, self.store.path)
 
     def log(self, by: str | None = None) -> list[dict]:

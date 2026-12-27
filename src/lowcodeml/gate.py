@@ -110,6 +110,8 @@ class Judge:
         self.smallest = self.rules["smallest"]
         self.tables = store.manifest()["tables"]
         self.closed = counted.closed(store)
+        if self.rules["send"] != "rows":  # a column for each person, before somebody said so
+            self.closed = self.closed.union(*(counted.columns_of_people(store, t) for t in self.tables))
         self.unsure = {t for t in self.tables if counted.is_unsure(store, t)}
         self._kept: dict[str, dict] = {}
 
@@ -340,6 +342,9 @@ _ENDS = {
     *("shortest", "earliest", "latest", "row_numbers"),
 }
 
+# Tools that put a file into the project. What they did is said also while nobody has answered who the rows are about.
+SAVES = {"import_file", "do_again"}
+
 ROWS_OF: dict[str, str] = {
     "explain_prediction": "Why one row got its answer shows the values of that row.",
     "largest_errors": "The largest errors are single rows.",
@@ -458,17 +463,14 @@ class Gate:
 
     def _sure(self, tool: str, asked: dict) -> None:
         """Refuse numbers about a table when nobody can tell how many people are behind it."""
-        if tool in SHAPE_ONLY or not self.judge.unsure:
+        if tool in SHAPE_ONLY or tool in SAVES or not self.judge.unsure:
             return
         named = self._named_tables(asked)
         if not named and tool in doors.TOOLS and doors.TOOLS[tool][0] == "model":  # what is trained next
             with contextlib.suppress(PipelineError):
                 named = [training.get_split(self.judge.store)["table"]]
         wrong = sorted(self.judge.unsure.intersection(named))
-        asks: dict[str, list[str]] = {}
-        for table in wrong:
-            asks |= counted.waits(self.judge.store, table)
-        if asks:
+        if asks := self._asks(asked, wrong):
             raise PipelineError(counted.question(self.judge.store, asks), "not_sent")
         if wrong:
             raise PipelineError(
@@ -477,6 +479,13 @@ class Gate:
                 f"settings, or with: ithax-ml assistants --allow {' '.join(wrong)}",
                 "not_sent",
             )
+
+    def _asks(self, asked: dict, tables: Iterable[str] | None = None) -> dict[str, dict[str, bool]]:
+        """The tables behind a call of which a person has to say who their rows are about."""
+        out: dict[str, dict[str, bool]] = {}
+        for table in self._named_tables(asked) if tables is None else tables:
+            out |= counted.waits(self.judge.store, table)
+        return out
 
     def _steps(self, asked: dict) -> None:
         """The columns that people are counted by keep their values."""
@@ -691,6 +700,9 @@ class Gate:
                 result = _replaced(result, typed, text)
         self._sure(tool, asked)  # work in the background, or a table that was made meanwhile
         shape = SHAPES.get(tool)
+        if tool in SAVES and (asks := self._asks(asked)):
+            saved = {"saved": True, "ask_the_user": counted.question(self.judge.store, asks)}
+            return self._said(self._shape_only(result)) | saved
         if tool in SHAPE_ONLY and self.judge.unsure.intersection(_strings(asked)):
             result, shape = self._shape_only(result), _count
         result = self._lines(tool, asked, shape(self, asked, result) if shape else result)
@@ -1282,7 +1294,7 @@ def _described(gate: Gate, asked: dict, result: dict) -> dict:
             log, said = _step_counts(gate, table.get("log") or [])
             table = {**table, "log": log} | ({"rows": said} if said else {})
         tables[name] = table
-    return _few_classes(gate, asked, _count(gate, asked, {**result, "tables": tables}))
+    return _new_file(gate, asked, _few_classes(gate, asked, {**result, "tables": tables}))
 
 
 def _steps_log(gate: Gate, asked: dict, result: Any) -> Any:
