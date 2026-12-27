@@ -1,5 +1,7 @@
 """Repeated visits: against cases with a known answer, simulated trials without a difference, and what is refused."""
 
+from pathlib import Path
+
 import numpy as np
 import polars as pl
 import pytest
@@ -110,6 +112,23 @@ def test_a_trial_without_a_difference_seldom_shows_one():
     assert 0.02 < found / 300 < 0.09
 
 
+def test_the_published_example_of_mmrm(tmp_path):
+    """Differences, errors, likelihood and degrees of freedom are those of the package's own page. The averages are
+    those of R: nlme with emmeans, each label weighed by its rows (weights = "proportional")."""
+    frame = pl.read_csv(Path(__file__).parent / "assets" / "mmrm" / "fev_data.csv")
+    r = table(tmp_path, frame).compare_visits(
+        "t", "FEV1", "USUBJID", "ARMCD", "AVISIT", factors=["RACE", "SEX"], reference="PBO"
+    )
+    assert (r["n"]["patients"], r["n"]["used"]) == (197, 537)
+    assert [round(v["estimate"], 2) for v in r["visits"]] == [3.77, 3.73, 3.08, 4.40]
+    assert [round(v["se"], 2) for v in r["visits"]] == [1.07, 0.86, 0.69, 1.68]
+    assert [round(v["df"]) for v in r["visits"]] == [146, 145, 131, 133]
+    assert r["log_likelihood"] == pytest.approx(-1693.22, abs=0.01)
+    by = {arm: [a["estimate"] for a in r["averages"] if a["arm"] == arm] for arm in ("PBO", "TRT")}
+    assert by["PBO"] == pytest.approx([32.99275, 37.83234, 43.33491, 48.04653], abs=1e-3)
+    assert by["TRT"] == pytest.approx([36.76714, 41.56468, 46.41552, 52.44506], abs=1e-3)
+
+
 def test_the_answer_names_the_visit_and_goes_into_the_log(tmp_path):
     p = table(tmp_path, trial(effect=1.5))
     r = p.compare_visits("t", "score", "patient", "arm", "week", baseline="before")
@@ -126,7 +145,28 @@ def test_the_answer_names_the_visit_and_goes_into_the_log(tmp_path):
     )
     assert other["estimate"] == pytest.approx(-r["visits"][1]["estimate"], rel=1e-5)
     assert [e["p"] for e in p.test_log()] == [r["p"], other["p"]]
-    assert "us(week | patient)" in r["code"]
+    assert "us(week | patient)" in r["code"] and "weights" not in r["code"]
+    assert r["averages_note"] == "Other factors are held at their average in this table."
+
+
+def test_the_averages_weigh_each_label_by_its_rows(tmp_path):
+    """Added to every average is what the other factor makes in the average row. The differences do not change."""
+    frame = trial(effect=1.5, missed=0).with_columns(
+        site=pl.when(pl.col("patient").str.slice(1).cast(pl.Int64) % 5 == 0)
+        .then(pl.lit("far"))
+        .otherwise(pl.lit("near"))
+    )
+    frame = frame.with_columns(score=pl.col("score") + 10 * (pl.col("site") == "far"))
+    p = table(tmp_path, frame)
+    r = p.compare_visits("t", "score", "patient", "arm", "week", factors=["site"])
+    assert (
+        'weights = "proportional"' in r["code"] and "emmeans weighs each label the same" in r["averages_note"]
+    )
+    for one in r[
+        "averages"
+    ]:  # with no visit missed and the sites alike in both arms, these are the plain averages
+        rows = frame.filter((pl.col("arm") == one["arm"]) & (pl.col("week").cast(pl.String) == one["visit"]))
+        assert one["estimate"] == pytest.approx(rows["score"].mean(), abs=1e-5)
 
 
 def test_visits_in_words_keep_their_order(tmp_path):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import itertools
 import math
 import platform
@@ -789,6 +790,30 @@ def saved_prep(store: Store, table: str, chosen: list[str]) -> dict:
     prep = store.table_entry(table).get("prep", {})
     own = {c: s for c, s in prep.get("columns", {}).items() if c in chosen}
     return {**prep, "columns": own} if own else {k: v for k, v in prep.items() if k != "columns"}
+
+
+def split_options(split: dict) -> dict[str, Any]:
+    """What `make_split` has to be told to set rows aside in the same way again, in another table or project. Every
+    setting is used here, or named in `_FROM_THE_TABLE`, so that a new one cannot be lost without a word."""
+    how = {k: v for k, v in split["settings"].items() if k not in _FROM_THE_TABLE and v is not None}
+    if longer := how.pop("second_season", None):
+        how["season"] = [how["season"], longer]
+    if events := how.pop("events", None):
+        how |= {"events": events["days"], "before_events": events["before"], "after_events": events["after"]}
+    if unknown := how.keys() - inspect.signature(make_split).parameters.keys():
+        raise PipelineError(
+            f"This version cannot repeat the test rows: it does not know {', '.join(sorted(unknown))}."
+        )
+    if split["classes"] and len(split["classes"]) == 2:
+        how["positive"] = split["classes"][1]
+    return how
+
+
+# Settings of a split that follow from the table: the uses of its columns, its dates and what is remembered about it.
+_FROM_THE_TABLE = {
+    *("group", "time", "balanced", "once", "known"),
+    *("anchor", "period_end", "moment", "last", "rare"),
+}
 
 
 def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:

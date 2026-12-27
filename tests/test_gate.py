@@ -538,7 +538,7 @@ async def test_one_person_gives_no_number(p, tmp_path):
     for (tool, asked), (_, error, text) in zip(calls, found, strict=True):
         if tool != "save_query":
             assert error, (tool, asked)
-            assert "fewer than 5" in text or "was made by an assistant" in text
+            assert "fewer than 5" in text or "does not show how many people" in text
         assert not PLANTED.search(text.replace("pt7k", ""))
     assert json.loads(found[7][2])["rows"] == "fewer than 5"
 
@@ -1136,6 +1136,89 @@ def test_how_many_people_there_were_is_no_person(tmp_path):
     assert "n_patients" in counted.people(p.store, "visits", unknown=True)
 
 
+async def test_a_few_names_are_people_until_somebody_says_otherwise(tmp_path):
+    """Three patients, and nobody said that they are patients. A person who looks at the table sees no difference."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    p = lc.create(tmp_path / "work" / "demo")
+    for column, names in (
+        ("patient", ["Ann", "Bob", "Cem"]),
+        ("client", [1, 2, 3]),
+        ("name", ["Ann", "Bob"]),
+    ):
+        rows = {
+            column: [names[i % len(names)] for i in range(90)],
+            "income": [4321.5 + i % 9 for i in range(90)],
+        }
+        pl.DataFrame(rows).write_csv(tmp_path / "few.csv")
+        p.add(tmp_path / "few.csv", f"few_{column}")
+        asked = [("profile_table", {**P, "table": f"few_{column}"})]
+        [(_, error, text)] = await ask(server(tmp_path), asked)
+        assert not re.search(r"Ann|432\d", text), text
+        assert counted.people(p.store, f"few_{column}", unknown=False) == []
+        p.assistants(things=[f"few_{column}.{column}"])
+        [(_, error, text)] = await ask(server(tmp_path), asked)
+        assert not error and "quantiles" in text, text
+    flags = {"customer": [i % 2 for i in range(90)], "age": [20 + i % 9 for i in range(90)]}
+    pl.DataFrame(flags).write_csv(tmp_path / "flags.csv")
+    p.add(tmp_path / "flags.csv", "flags")
+    assert counted.people(p.store, "flags", unknown=True) == []
+
+
+async def test_a_table_that_lost_its_people_sends_only_its_shape(tmp_path):
+    """Whoever made it, also when the use Group comes later or never."""
+    p = new_home(tmp_path)
+    p.roles("staff", patient=None, id=None)
+    wards = {"way": "columns", "names": "left", "values": ["income"], "row": ["city"]}
+    p.reshape("staff", "by_city", **wards, summary="average")
+    p.reshape("staff", "by_patient", **{**wards, "row": ["patient"]}, summary="average")
+    p.save_query("SELECT city, avg(income) AS income FROM staff GROUP BY city", "by_query")
+    p.save_query("SELECT patient, income FROM staff", "with_people")
+    lost = {"by_city", "by_query"}
+    for group in (None, "group"):
+        p.roles("staff", patient=group)
+        assert {*counted.unsure(p.store)} == lost
+        for table in ("by_city", "by_query", "by_patient", "with_people"):
+            [(_, error, text)] = await ask(server(tmp_path), [("overview", {**P, "table": table})])
+            assert error == (table in lost), (table, text)
+            assert not error or "does not show how many people" in text
+    p.assistants(allow=["by_city"])
+    [(_, _, text)] = await ask(server(tmp_path), [("overview", {**P, "table": "by_city"})])
+    assert "does not show how many people" not in text
+    assert {*counted.unsure(p.store)} == lost
+
+
+async def test_values_that_a_person_typed_stay_here(p, tmp_path):
+    """The assistant sees the kind and the columns of a fix, and can keep one by its number."""
+    typed = [
+        {"op": "filter", "formula": "income != 9345677.25 and email != 'qx3@planted.example'"},
+        {"op": "replace", "column": "city", "values": {"Zanzibarville": "Zanzibar"}},
+        {"op": "derive", "name": "older", "formula": "age > 41.0625"},
+    ]
+    p.steps("staff", typed)
+    p.compare_groups("staff", "income", "left", where="income != 9345678")
+    again = [
+        ("test_log", P),
+        ("test_again", {**P, "number": 1}),
+        ("month_filters", {**T, "date_column": "start"}),
+    ]
+    *kept, months = await ask(server(tmp_path), again)
+    assert not any(error or "9345678" in text for _, error, text in kept), kept
+    assert "2024-01-01" in months[2], "what a tool proposes itself keeps its values"
+    own = {"op": "filter", "formula": "age > 21"}
+    steps = [{"step": 1}, {"step": 2}, {"step": 3}, own]
+    calls = [("describe_project", P), ("column_origin", {**T, "column": "older"})]
+    calls += [("set_table_steps", {**T, "steps": steps}), ("describe_project", P)]
+    calls += [("set_table_steps", {**T, "steps": [{"step": 9}]})]
+    first, origin, done, second, wrong = await ask(server(tmp_path), calls)
+    assert not re.search(r"9345677|Zanzibar|41\.06", first[2] + origin[2] + second[2])
+    seen = json.loads(second[2])["tables"]["staff"]["steps"]
+    assert [s["op"] for s in seen] == ["filter", "replace", "derive", "filter"] and seen[3] == own
+    assert seen[1] == {"step": 2, "op": "replace", "column": "city", "values_left_out": True}
+    assert not done[1] and p.store.table_entry("staff")["steps"] == [*typed, own]
+    assert wrong[1] and "There is no step 9" in wrong[2]
+
+
 def test_a_column_of_which_nobody_knows_counts_as_people(tmp_path):
     """Codes, addresses and names that come back could be people, whatever the column is called. Kinds are not."""
     rows = [
@@ -1527,3 +1610,48 @@ async def test_what_changed_since_the_last_overview_names_no_few(p, tmp_path):
     assert any(line["columns"] == ["income"] and line["status"] == "new" for line in lines), text
     assert not any({"was", "why", "strength"} & set(line) for line in lines)
     assert "Zanzibarville" not in text and "planted" not in text
+
+
+async def test_do_again_gives_no_counts_of_then_and_now(p, tmp_path):
+    """The difference of two counts can be one person, in the report and in a table beside."""
+    frame = pl.read_csv(tmp_path / "shared" / "staff.csv")
+    frame.write_csv(tmp_path / "shared" / "same.csv")
+    p.add(tmp_path / "shared" / "same.csv", "beside")
+    p.add_to_report("By city", "summarize", table="staff", by=["city"], value="age")
+    p.split("staff")
+    frame.with_columns(pl.col("age") + 1).write_csv(tmp_path / "shared" / "next.csv")
+    client, _ = connect(server(tmp_path).mcp, YES)
+    async with client:
+        said = await client.call_tool(
+            "do_again", {**T, "folder": "shared", "file": "next.csv", "same_report": True}
+        )
+    text = str(said.structured_content or said.content[0].text)
+    assert not said.is_error and "By city" in text
+    assert (
+        "', was " not in text
+        and ", was " not in text
+        and "rows now, before 1" not in text.split("beside", 1)[1]
+    )
+    whole = p.again("staff", tmp_path / "shared" / "staff.csv")
+    assert any(", was " in line for r in whole["results"] for line in r["lines"])
+
+
+async def test_do_again_trains_the_models_for_an_assistant(p, tmp_path):
+    """`runs=True` names no run. The answer comes, and a blank that one person has is not counted."""
+    p.split("staff")
+    p.train("logistic")
+    frame = pl.read_csv(tmp_path / "shared" / "staff.csv")
+    first = pl.int_range(pl.len()) == 3
+    frame.with_columns(pl.when(first).then(None).otherwise(pl.col("age")).alias("age")).write_csv(
+        tmp_path / "shared" / "next.csv"
+    )
+    client, _ = connect(server(tmp_path).mcp, YES)
+    asked = {**T, "folder": "shared", "file": "next.csv"}
+    async with client:
+        looked = await client.call_tool("look_at_new_file", asked)
+        said = await client.call_tool("do_again", {**asked, "runs": True, "same_report": True})
+    assert not said.is_error, said.content
+    assert len(p.runs()) == 2
+    for one in (looked, said):
+        text = str(one.structured_content or one.content[0].text)
+        assert "is blank in some rows" in text and "blank in 1 of" not in text

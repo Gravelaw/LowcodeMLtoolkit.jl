@@ -141,7 +141,7 @@ export async function againDialog(app, name, outdated = false) {
       await app.go(page, query);
     };
     const rows = done.tables.map((t) => ({ table: t.table, before: t.rows_before, now: t.rows }));
-    const warn = [...done.tables.flatMap((t) => t.says.map((s) => `${t.table}: ${s}`)), ...done.runs.filter((r) => r.note).map((r) => r.note), ...done.fixed, ...done.kept.map((k) => `${k.table} stayed as it was. ${k.why}`), ...done.left.map((r) => `${r.title} stayed as it was. ${r.why}`), ...done.runs_failed.map((f) => `Run ${f.run} could not be trained again. ${f.why}`)];
+    const warn = [...done.tables.flatMap((t) => t.says.map((s) => `${t.table}: ${s}`)), ...done.runs.filter((r) => r.note).map((r) => r.note), ...done.fixed, ...done.beside.map((t) => `${t.table}: ${t.says}`), ...done.kept.map((k) => `${k.table} stayed as it was. ${k.why}`), ...done.left.map((r) => `${r.title} stayed as it was. ${r.why}`), ...done.runs_failed.map((f) => `Run ${f.run} could not be trained again. ${f.why}`)];
     const count = (key, label) => ({ key, label, num: true, render: (r) => num(r[key]) });
     const openReport = async () => {
       if (done.report) await put(`${app.home()}/reports/open`, { name: done.report.id });

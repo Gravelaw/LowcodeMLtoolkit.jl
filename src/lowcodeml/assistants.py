@@ -288,8 +288,8 @@ def in_words(found: dict) -> str:
         )
     if waiting := [t for t in found["unsure"] if t not in found["allowed"]]:
         lines.append(
-            f"No numbers are sent about {listed(waiting)}: an assistant made it, and nobody can tell how many people are "
-            f"behind them. To allow it: ithax-ml assistants --allow {' '.join([*found['allowed'], *waiting])}"
+            f"No numbers are sent about {listed(waiting)}: nobody can tell how many people are behind them. "
+            f"To allow it: ithax-ml assistants --allow {' '.join([*found['allowed'], *waiting])}"
         )
     lines.append(f"Smallest group: {found['smallest']}, as in the report. {CANNOT}")
     seen = found["seen"]

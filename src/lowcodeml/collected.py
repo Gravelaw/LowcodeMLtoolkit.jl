@@ -9,7 +9,6 @@ a run with the same settings follow, registered as the next version. Whether it 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import polars as pl
 
@@ -135,11 +134,7 @@ def train_again(
     table = _free_name(store, save, split["table"])
     progress(f"Adding {plural(fresh.height, 'row')} to those of {split['table']}", None)
     _keep_table(store, table, split, base, fresh, name, source)
-    how = split["settings"]
-    more: dict[str, Any] = {k: how[k] for k in ("folds", "test_size", "seed")}
-    if split["classes"] and len(split["classes"]) == 2:
-        more["positive"] = split["classes"][1]
-    made = training.make_split(store, table, how["strategy"], **more)
+    made = training.make_split(store, table, **training.split_options(split))
     from .renewal import training_again
 
     new = training_again(store, run, progress, training.get_split(store, made["id"]))
