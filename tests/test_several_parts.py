@@ -63,9 +63,9 @@ def test_sheets_of_one_workbook_do_not_share_their_test_rows(tmp_path, book):
 
     p = lc.create(tmp_path / "locked", task="regression")
     p.add(book, parts=True)
-    assert not data._rows_alike(p.store, "Jan", "Feb")
+    assert not data.rows_alike(p.store, "Jan", "Feb")
     p.add(book, "again", sheet="Jan")
-    assert data._rows_alike(p.store, "Jan", "again")
+    assert data.rows_alike(p.store, "Jan", "again")
 
 
 def test_a_folder_becomes_one_table(p, tmp_path):
