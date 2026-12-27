@@ -13,7 +13,7 @@ import re
 from typing import TYPE_CHECKING
 
 from .portable import PipelineError
-from .sql import quoted
+from .store_files import quoted
 
 if TYPE_CHECKING:
     from .combine import _Link
