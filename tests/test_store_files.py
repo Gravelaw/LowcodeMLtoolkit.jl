@@ -308,3 +308,24 @@ def test_the_lock_and_the_layer_are_in_the_package():
     assert Path(lowcodeml.__file__).with_name("store_files.py").is_file()
     text = Path(files.__file__).read_text(encoding="utf-8")
     assert not re.search(r"pyarrow", text)
+
+
+def test_a_file_that_another_program_holds_is_said_in_words(tmp_path, monkeypatch):
+    """Windows refuses to exchange a file that is open elsewhere. The import must not end with [WinError 5]."""
+    p, moved = lowcodeml.create(tmp_path / "p"), os.replace
+    p.add(pl.DataFrame({"a": [1]}), "one")
+
+    def held(source, target):
+        if Path(target).suffix == ".parquet" or Path(target).parent.name == "data":
+            raise PermissionError(13, "Access is denied", str(source), 5, str(target))
+        moved(source, target)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", held)
+        m.setattr(time, "sleep", lambda _: None)
+        with pytest.raises(PipelineError, match="Another program, such as a virus scanner") as error:
+            p.add(pl.DataFrame({"a": [2]}), "one")
+    assert error.value.code == "file_open" and isinstance(error.value, PermissionError)
+    assert p.query("select a from one").item() == 1
+    p.add(pl.DataFrame({"a": [2]}), "one")
+    assert p.query("select a from one").item() == 2
