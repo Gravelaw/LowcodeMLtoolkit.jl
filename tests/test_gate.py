@@ -1350,3 +1350,18 @@ async def test_a_group_that_moved_is_named_only_when_many_are_in_it(p, tmp_path)
     found = json.loads(text)
     assert all(x["label"] != "Zanzibarville" for x in [*found["moved"], *found["largest"]])
     assert found["sentences"]
+
+
+async def test_what_changed_since_the_last_overview_names_no_few(p, tmp_path):
+    app = server(tmp_path)
+    [_, (_, error, text)] = await ask(app, [("overview", T), ("overview", {**T, "since_last": True})])
+    assert not error and "There is no overview" in text
+    rows = staff().with_columns(income=pl.when(pl.col("id") % 3 > 0).then("income"))
+    rows.write_csv(tmp_path / "staff.csv")
+    p.add(tmp_path / "staff.csv", "staff")
+    [(_, error, text)] = await ask(app, [("overview", {**T, "since_last": True})])
+    assert not error, text
+    lines = json.loads(text)["since"]
+    assert any(line["columns"] == ["income"] and line["status"] == "new" for line in lines), text
+    assert not any({"was", "why", "strength"} & set(line) for line in lines)
+    assert "Zanzibarville" not in text and "planted" not in text

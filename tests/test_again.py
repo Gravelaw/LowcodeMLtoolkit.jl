@@ -18,7 +18,7 @@ from lowcodeml import (
     several,
     space,
     sql,
-    stats,
+    testlog,
     training,
 )
 from lowcodeml.cli import main
@@ -109,7 +109,7 @@ def test_the_same_file_changes_nothing(files):
 
 def test_next_month_is_the_same_as_a_project_made_by_hand(files):
     p = project(files, "one")
-    old, tests = numbers(p), len(stats.test_log(p.store))
+    old, tests = numbers(p), len(testlog.test_log(p.store))
     revision = p.store.manifest()["revision"]
     out = again.again(p.store, "sales", files / "march.csv")
     by_hand = project(files, "two", "march.csv", MAR, FEB)
@@ -130,7 +130,7 @@ def test_next_month_is_the_same_as_a_project_made_by_hand(files):
     assert any("was" in line for r in out["results"] for line in r["lines"])
     assert ("Feb 2026", "Mar 2026") in {(m["was"], m["now"]) for m in out["moved"]}
     assert any(JAN in line for line in out["fixed"])
-    assert len(stats.test_log(p.store)) > tests
+    assert len(testlog.test_log(p.store)) > tests
     [line] = again.renewals(p.store)
     assert line["file"] == "march.csv" and set(line["tables"]) == {*TABLES} and line["results"]
 
@@ -530,3 +530,24 @@ def test_forecasts_and_groups_are_made_again(files, tmp_path):
     assert all(r["rows"] == rows(p, "sales").height for r in made)
     assert sorted(bool(r.get("chosen_by")) for r in made) == [False, False, True]
     assert len(p.look_again("sales")["hangs"]["runs"]) == 3  # those of the old rows are not offered again
+
+
+def test_a_table_that_comes_without_new_test_rows_says_so(tmp_path):
+    p = lc.create(tmp_path / "p", task="regression")
+    people(rows=200).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", cents="target")
+    p.save_query("SELECT person, cents * 2 AS twice FROM t", "doubled")
+    people(rows=150, last=3).write_csv(tmp_path / "beside.csv")
+    p.add(tmp_path / "beside.csv", "beside")
+    p.split("t")
+    people(rows=200, last=3).write_csv(tmp_path / "next.csv")
+    out = p.again("t", tmp_path / "next.csv")
+    [doubled] = [t for t in out["tables"] if t["table"] == "doubled"]
+    assert doubled["rows"] < 200 and any("is made without the" in s for s in doubled["says"])
+    out = p.again("t", tmp_path / "t.csv")
+    assert not any("is made without" in s for t in out["tables"] for s in t["says"])
+    # A table that was not made again holds back the new test rows that are in it, and no old ones.
+    beside = p.store.manifest()["tables"]["beside"].get("locked")
+    data_locks = data.locks(p.store.manifest())
+    assert all(v["split"] == data_locks[k] for k, v in (beside or {}).get("from", {}).items())

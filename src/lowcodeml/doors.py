@@ -413,6 +413,7 @@ ACTIONS: dict[str, str] = {
     "kept_overview": "overview",
     "first_look": "overview",
     "overview": "overview",
+    "overview_since": "overview",
     "set_aside": PERSON,
     "compare_visits": "compare_visits",
     "rename": "rename_columns",

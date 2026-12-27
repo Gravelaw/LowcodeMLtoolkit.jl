@@ -1906,12 +1906,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.keep:
             return project.keep_differences(args.table, args.other, *args.keep, by=args.by), 0
         return project.compare_tables(args.table, args.other, args.by), 0
+    if name == "overview" and args.even_so:
+        project.may_explore(args.table)
     if name == "overview" and args.since:
         found = project.overview_since(args.table, args.understand, args.where)
         return found or f"There is no overview of {args.table} from before its last change.", 0
     if name == "overview":
-        if args.even_so:
-            project.may_explore(args.table)
         return project.overview(args.table, args.understand, args.where) | {"all": args.all}, 0
     if name == "fills":
         return project.suggest_fills(args.table), 0

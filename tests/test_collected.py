@@ -60,7 +60,9 @@ def test_the_new_version_learns_from_the_old_rows_and_the_new_ones(shop, march, 
     assert run["spec"]["params"] == live["spec"]["params"] and run["split"] != live["split"]
     model = shop.models()[0]
     assert model["production"] == 1 and shop.model_card("churn@2")["uses"]["meant_for"] == "calls"
-    assert shop.store.manifest()["tables"]["customers"] == before
+    after = shop.store.manifest()["tables"]["customers"]
+    assert {k: v for k, v in after.items() if k != "locked"} == before  # only the new test rows are held back
+    assert after["locked"]["from"].keys() == {out["table"]}
     beside = shop.compare_versions("churn@2")
     assert beside["left_out"]["churn@1"] > 0 and beside["rows"] + beside["left_out"]["churn@1"] == 170
 

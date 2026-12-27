@@ -941,6 +941,11 @@ def _again(
             ):
                 fixed.append(f"{name} has a fixed date in its SQL: {listed(dates)}")
             said[name] = [*data.table_meta(draft, name).get("compared", {}).get("says", []), *(news or [])]
+            apart = data.table_meta(draft, name)["source"].get("without")
+            if apart and not data.table_meta(store, name)["source"].get("without"):
+                said[name].append(
+                    f"It is made without the {listed(apart)} now, so its totals leave them out. Before, it held all rows."
+                )
             if name in locked and data.locks(draft.now).get(name) != locked[name]:
                 progress(f"Setting test rows of {name} aside", None)
                 _set_aside_again(draft, name, locked[name])
@@ -988,6 +993,11 @@ def _again(
                 data.unlock(manifest, name)
                 if split := data.locks(draft.now).get(name):
                     manifest.setdefault("locks", {})[name] = split
+            for name, new in draft.now["tables"].items():  # the new test rows can be in other tables too
+                old, here = draft.start["tables"].get(name), manifest["tables"].get(name)
+                if name not in changed and here and here == old and new.get("locked") != old.get("locked"):
+                    here.pop("locked", None)
+                    here |= {"locked": new["locked"]} if new.get("locked") else {}
             if active in changed and draft.now.get("active_split", {}).get("table") == active:
                 manifest["active_split"] = draft.now["active_split"]
 

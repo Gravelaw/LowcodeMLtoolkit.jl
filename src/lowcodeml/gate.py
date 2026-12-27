@@ -1492,8 +1492,23 @@ def _names_few(gate: Gate, table: str, where: str | None = None) -> Callable[[An
     return lambda text: isinstance(text, str) and bool(known.search(text))
 
 
+def _since(gate: Gate, asked: dict, result: dict) -> dict:
+    """What is new, gone or changed in an overview. Which labels few people shared before is not known any more, so the
+    old sentences stay out, and so do the counts of then and now, whose difference can be one person."""
+    few, lines = _names_few(gate, asked["table"], result.get("where")), []
+    for line in result["since"]:
+        if few(line.get("now")):
+            gate.held += 1
+            continue
+        kept = ("id", "now") if line.get("now") else ()
+        lines.append({k: line[k] for k in ("kind", "columns", "status", *kept) if k in line})
+    return {**{k: v for k, v in result.items() if k != "choice"}, "since": lines}
+
+
 def _findings(gate: Gate, asked: dict, result: dict) -> dict:
     """An overview without the findings that name a group of a few people."""
+    if isinstance(result.get("since"), list):
+        return _since(gate, asked, result)
     if not isinstance(result.get("findings"), list):
         return result
     few = _names_few(gate, asked["table"], result.get("where"))
