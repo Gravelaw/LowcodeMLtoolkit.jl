@@ -26,7 +26,7 @@ export function picture(svg, legend, { wide, tips = false } = {}) {
     for (const name of names) {
       const words = name.lastChild.textContent, sign = name.querySelector(".sign"), lead = sign ? 28 : 14, width = (lead + 12 + words.length * 6.8) * text;
       if (x > 4 && x + width > view.wide) [x, y] = [4, y + 18 * text];
-      head.push(sign ? s("g", null, s("g", { transform: `translate(${x},${y - 4 * text - 6})` }, sign.firstChild.cloneNode(true))) : s("circle", { cx: x + 5, cy: y - 4 * text, r: 4.5, style: { fill: ink(name.dataset.series) } }), s("text", { class: "value", x: x + lead, y }, words));
+      head.push(sign ? s("g", null, s("g", { transform: `translate(${x},${y - 4 * text - 6})` }, [...sign.childNodes].map((node) => node.cloneNode(true)))) : s("circle", { cx: x + 5, cy: y - 4 * text, r: 4.5, style: { fill: ink(name.dataset.series) } }), s("text", { class: "value", x: x + lead, y }, words));
       x += width;
     }
   }
@@ -77,7 +77,7 @@ function upright(layer, { targets, box }) {
   }));
 }
 
-async function pixels(markup) {
+export async function pixels(markup) {
   const source = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml" })), image = new Image();
   image.src = source;
   await image.decode();
@@ -110,7 +110,7 @@ export function csv({ columns, rows }) {
 
 const DRAWN = new Set(["svg", "g", "rect", "circle", "path", "text", "title", "clipPath"]);
 /** A kept picture as a drawing in the page. Only shapes and their looks come through, never scripts or links. */
-export function drawn(markup, title) {
+export function drawn(markup, about) {
   const root = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
   if (root.tagName !== "svg") return null;
   const copy = (node) => {
@@ -121,7 +121,7 @@ export function drawn(markup, title) {
   };
   const svg = copy(root);
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", `Chart: ${title}`);
+  svg.setAttribute("aria-label", about);
   svg.setAttribute("class", "kept");
   return svg;
 }

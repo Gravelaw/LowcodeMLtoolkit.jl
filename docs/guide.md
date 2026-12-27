@@ -6,7 +6,7 @@ Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
-- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table the rows cannot be told apart, so there the result says that locked rows can be among them.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are not recognised." If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. If a query from before the split gave the target another name or calculated with it, and the rows cannot be found, the overview says nothing about that table until you answer "May it be explored with test rows?" (`--even-so` on the command line). Best make the table again. When you set test rows aside in two tables that share rows, each leaves out those of the other on Explore too. Totals and averages that were made before the split can still include test rows, and the result says so.
 
 | Page | What you do there |
 | --- | --- |
@@ -52,6 +52,52 @@ ithax-ml report --order 2,1,3 --out march.html
 p.add_to_report("Income by left", "compare_groups", table="people", value="income", group="left")
 p.report("march.html", title="March", summary="People who left earn less.")
 ```
+
+**What this file holds.** Before a report or a dashboard is saved, a window says what it gives away: "age against income: 600 single rows with 2 values each" or "By branch: 1 group with fewer than 5 rows (island: 3)". Beside each is one choice. If you change nothing, the values of single rows and the numbers of small groups are left out, together with those of other groups from which they could be worked out. A picture of single rows keeps its marks, so their place can still be read roughly. A picture of small groups is left out. Under "More choices" you set the smallest group (5, from 3 to 20) and can leave out the text of cleaning steps and SQL. Where a column of the table has the use Group, people are counted, not rows. The choices stay with the project, and the file states them at its end. Your own title, summary and comments are not checked, so nobody can call a file anonymous because of this list.
+
+```
+ithax-ml report --out march.html --single-rows hide --small-groups hide
+```
+
+The file is refused as long as a result has no choice, so a report that is made every night never gives away something new unseen. In Python: `p.report("march.html", single_rows="hide", small_groups="hide", smallest=5, steps="keep", sql="keep")`. An assistant is told what a file holds, and only you can choose.
+
+**Figures, tables and numbers.** Every picture and table of a report has a number and a caption. "Change" beside a caption puts your own sentence there, and "Use the program's caption" takes it back. For people who cannot see a picture, its description names the kind, the columns, the number of rows and the sentence about it. "Numbers in the file" is "Plain" or "As in a paper". A paper gets "12 of 48 (25%)", "mean (SD)", ranges in one column, and p-values with two digits, from "P < 0.001". Below 20 rows, both show the count beside a percentage. The command is `ithax-ml report --style paper`, and in Python `p.report(style="paper")`.
+
+**Your own words.** "Add…" between two results adds a heading or a text. A text knows `**bold**`, lists and links; anything else stays as you typed it. "Insert number" takes in a number of a result, such as an average or a p-value. It then follows its result, so it cannot become wrong unseen. If you remove the result, the text says "number removed". A text without inserted numbers, a comment and the summary get the line "Written before the last update" when results changed after them. "Still right" takes it away.
+
+**New numbers.** A result whose table has changed offers "Update". It is worked out again, and the new one appears beside the old: "Average income west: 41,200, was 38,900. Same within chance." Then press "Take the new one" or "Keep the old one". Nothing changes before that. "Same within chance" compares the two ranges, and is left out where a result has none. A run is trained again on the present rows, once test rows are set aside for them. A forecast is trained again too, once its last periods are set aside. A picture that its own page made has no update; the result says why. Each repeated test counts in the list of tests. "Show the numbers from before an update" puts the old ones into the file.
+
+```
+ithax-ml report text "People who leave earn {1: estimate} less." --after 1
+ithax-ml report numbers            # the names that a text can take in
+ithax-ml report update             # work out again what has changed
+ithax-ml report take               # or: keep
+```
+
+```python
+r = p.report()
+r.heading("Who leaves")
+r.text("People who leave earn {1: estimate} less.")
+r.update()
+r.take()
+```
+
+**How this was done** stands at the end of the report: where the data came from, what was changed, blanks, rows set aside, tests, models and versions. Every sentence comes from a record of the project. What nobody recorded, such as how the rows were collected, stands there as a gap until you fill it in. "Change" sets the length, short or for a paper, and leaves parts out. Cautions and the number of tests always stay. In Python: `p.report().methods("paper", answers={"collected": "By phone"})`.
+
+**For Word.** "More", "Copy for Word" on a result copies its sentence, picture and tables together. The tables have horizontal lines only.
+
+**Saved files.** Each file that you save stays in the project, as it was, also when its tables are gone. "More", "Saved files" at the top of the page lists them. If an earlier file showed a group that the next one would hide, you are told.
+
+**Several reports.** "More", "Copy this report" makes another one with the same results, for other readers. An update then shows in both; texts, order and choices are its own. "New empty report" begins one without results. A choice at the top changes between them.
+
+**A folder to repeat it.** "More", "Folder to repeat it" makes a folder for a colleague: the report, the code of every result, the versions of all packages and the checksums of your files, without the data. Whoever has the same files gets every number again, and a different file is refused by its name:
+
+```
+ithax-ml report pack for-anna
+ithax-ml repeat for-anna --files folder-with-the-files
+```
+
+Code of your own in the folder only runs after you have allowed it.
 
 **The whole result of a run.** Under the sentence that says what a run is worth, "Add to report…" takes everything along: that sentence, the cautions, how it was tested, its scores beside the simple guess, the other runs, the columns it relies on and those that new rows need. Untick what you leave out; the cautions always stay. A run that is no better than a simple guess says so first. The test rows are not opened for it.
 
@@ -189,6 +235,35 @@ p.overview("customers", understand="churned")
 
 On the command line it is `ithax-ml overview customers --understand churned`, with `--all` for more than five findings.
 
+- **Only some rows.** Write a formula beside "Only rows where", such as `region == "West"`. Every finding then says which rows it is about. In Python it is `where=`, on the command line `--where`.
+- **Is it the same in every group?** Some links turn round or nearly vanish once rows are compared only with others of their own group or time. Big hospitals treat the worst cases, so a good treatment can look bad. Such a link says so: "Turns round inside each region". The app cannot know which of the two figures is the right one for your question.
+- **What could you predict?** A table without a target lists up to five columns that a model could learn, each with the reason.
+
+**Where are the blanks, and why?** Columns that are blank in the same rows are one line in "Where are the blanks?". Below the picture stands what goes with them: "income is blank for 31 of 100 rows with age over 60, for 6 of 100 under 30". Filling such blanks with the average makes the older people look like the others. Values that were taken only at some visits are named too, because they are blank by plan. In Python it is `p.blanks("customers")`, on the command line `ithax-ml blanks customers`.
+
+**This month beside last month.** Choose the older table under "Compare with". Every column is new, gone, changed or the same. "Changed" means more than chance would do with so many rows. When a column names the rows, such as `order_id`, you also get the rows that are new, gone or changed, and which columns changed in them. "Keep these rows as a table" saves one of the three lists. Locked test rows stay out.
+
+```python
+p.compare_tables("orders_may", "orders_april", by=["order_id"])
+p.keep_differences("orders_may", "orders_april", "changed", "corrected_orders")
+```
+
+```
+ithax-ml compare-tables orders_may orders_april --by order_id --keep changed corrected_orders
+```
+
+**One column, or two.** Every column name opens "How is a column spread?". Below the chart are its blanks, its odd values, the five columns that go with it most and how it changed over time. With a second column you read how strongly the two go together and whether that may be chance. In Python: `p.about("customers", "age", "income")`, on the command line `ithax-ml about customers age income`.
+
+**What stands out for this number?** Choose a number, or the number of rows, and how many full months to look at. You get how it changed against the months before or the same months of last year, the group of rows that moved it most, and its largest groups. A month that is not complete is left out, because half a month always looks like a fall. With several rows per customer, an average is judged by how many customers it rests on, not by its rows.
+
+```python
+p.stands_out("sales", "amount", months=3, against="year")
+```
+
+```
+ithax-ml stands-out sales amount --months 3 --against year
+```
+
 **Make a chart.** Under "Ask a question", choose "Make a chart". Choose what goes across, and if you like what goes up, a summary and a colour. The chart that fits is drawn at once, and "Kind of chart" lists the others that the same columns can be.
 
 | Chosen | You get | Also |
@@ -199,16 +274,35 @@ On the command line it is `ithax-ml overview customers --understand churned`, wi
 | A number | A histogram. Zoom in for finer bars | Density curve; cumulative curve; box plot; single rows. With a colour, the two curves compare up to three groups |
 | A label | Bars | Dots on a line from zero, for many labels; treemap |
 | A label and a number | A box plot. With a summary: bars | Box with many steps; violins; ridgelines; single rows; averages with their range; two dots with their distance |
-| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; hexagons; contour lines; bubbles, with a third number as their size |
+| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; distance from the straight line; hexagons; contour lines; bubbles, with a third number as their size |
 | Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100%; treemap in two levels; answers around a middle; two dots with their distance |
 
 A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together", "Groups compared on many columns" and "Every pair of numbers" (three to five) take a list of columns instead, under Options.
 
-**One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points.
+**Names for codes.** A table often holds 1, 2 and 3 where people say "Phase I", "Phase II" and "Phase III". Below a chart whose labels are only numbers, press "Name them" and write a name beside each code, or paste a list. Data has the same under the name of a column, and "Names from a file" names many columns at once: from a table with the columns `column`, `code` and `name`, or from a data dictionary of REDCap. What does not fit is listed before anything is saved. From then on charts, dashboards, the overview, tests and models say the name. No number changes, and filters, formulas and SQL still use the code: `phase == 3`. Say whether the codes are steps on a scale, labels without an order, or amounts that stay numbers. The names go along when tables are joined, copied or replaced by a newer file. If two tables under each other name a code differently, the new table gets no names for that column and says why.
+
+```
+ithax-ml names trial phase 1="Phase I" 2="Phase II" 3="Phase III" --title "Study phase"
+ithax-ml names trial --from codes.csv
+project.names("trial", phase={2: "Phase II", 3: "Phase III"})
+```
+
+**Several measures in one column.** Laboratories often send one row per test: `value` is glucose in one row and sodium in the next. The overview notices this and asks, for example, "Is value something else for each test?". After Yes, every test has its own smallest, median and largest value, results that were entered twice with different numbers are listed by name, and the mixed column is compared with nothing. After No, the question does not come again. A model that uses the mixed column says so in its notes. The app looks for another test of the same person at the same visit or date. Without a visit or date it cannot tell a repeat from a second visit, so it lists none.
+
+Results such as `<12` are below the limit of measurement. On Clean you can leave them as text, make them blank, or use the limit as the number. The last way makes two new columns: the number, and one that marks the rows at the limit.
+
+```
+ithax-ml measures lab value=test    # value=no for one measure
+project.measures("lab", value="test")
+```
+
+A model keeps the names it was trained with. `/v1/schema` lists them, and `/v1/predict` adds a `label` beside the code only when a request asks for it with `"labels": true`, so programs that read the answers today go on as before.
+
+**One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points. All panels together draw at most 2,700 single rows, chosen at random.
 
 If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.violin and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
 
-Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. Contour lines hold 50%, 80% and 95% of the rows.
+Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group, and fewer when there are many groups. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. "Distance from the line" puts the straight line at zero and shows how far each row lies above or below it. A line through these points that bends away from zero says that a straight line does not fit. Contour lines hold 50%, 80% and 95% of the rows.
 
 Areas and treemaps show parts of a whole, so they take the number of rows or a total and refuse averages. "Answers around a middle" is for scales such as unhappy to happy, with up to seven answers. It knows the usual words and puts the middle answer on both sides of zero; with other words, name it under "Answer in the middle". A slope leaves out a first or last month that is not complete. On a calendar a day without rows is empty, which is not the same as zero. Bubbles are single rows, at most 200.
 
@@ -242,7 +336,7 @@ p.dashboard("Fares", [{"column": "Sex", "values": ["female"]}])
 
 Each kind can also be called by itself: `p.histogram`, `p.boxes`, `p.averages`, `p.grouped_bars`, `p.density` and `p.summarize`.
 
-A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up.
+A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour, and a dash, a shape or a line in the bar that says the same without colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up.
 
 **Explain why a number changed.** Give two filters. The change is split into *mix* (more rows in a group that differs from the average) and *rate* (the group itself changed). The parts add up to the total.
 
@@ -302,7 +396,9 @@ p.explain_row(
 **Let a network rebuild each row.** An autoencoder squeezes a row through a few numbers and gives it back. What most rows follow gets through; a row that does not follow it comes back wrong.
 
 ```python
-u = p.find_unusual("parts", method="autoencoder", params={"middle": 8, "layers": "64, 32"}, known="broken=yes")
+u = p.find_unusual(
+    "parts", method="autoencoder", params={"middle": 8, "layers": "64, 32"}, known="broken=yes"
+)
 u["result"]["beside"]  # what the distance and the isolation forest flag among the same rows
 u["result"]["rebuilt"]  # how well each column comes back
 ```
@@ -507,7 +603,18 @@ On the command line: `ithax-ml test visits trial pressure --patient patient --ar
 - **Repeated ids are refused**, because the rows are not independent. When a column such as `video_id` has several rows per value, the checks say so, because the p-value can then be far too small. Test a table with one row per value, or use `cluster` in a regression.
 - **Ranks answer in chances.** "A value from trt2 is larger than one from trt1 84% of the time." The range and the p-value come from the same calculation, so they cannot disagree. For the same people measured twice you get the typical difference and its range.
 - **Several rows of one person.** Give the column that names the person the use Group. The comparison by rank then shows no p-value until you say which row stands for each person: `one_row="first"`, `"last"` or `"average"`.
-- **Every test is logged.** `p.test_log()` shows all of them with Holm-adjusted p-values. Use `family="fares"` to group the tests that belong together.
+- **Every test is logged** with all its settings, the statistic, the size of the effect, the versions and a fingerprint of the table. `p.test_log()` and the list of tests under the answer on Explore show them with p-values that allow for how many tests there were (Holm).
+- **Tests that belong together.** Give them the same name under "Belongs to question", or `family="fares"` in Python. Their p-values are then adjusted among themselves. Once you have done all tests of a question, close its list. A closed list takes no more tests, and only then you can choose the false discovery rate instead: it finds more, and about one in twenty of its findings is chance. Holm keeps the chance of even one false finding at 5% or less. The log shows when a list was closed, opened again and adjusted in another way. "Do again" also works after a column got a new name.
+- **Do it again.** "Do again" beside a test opens its form with the same settings. The answer says whether the numbers are the same, and whether the table has changed since. On changed data it counts as a new test.
+
+```
+ithax-ml test groups passengers Fare Pclass --rank --question fares
+ithax-ml test columns passengers Age Fare --method spearman
+ithax-ml test regression passengers Survived Age Sex Pclass
+ithax-ml test log fares
+ithax-ml test again 3
+ithax-ml test question fares --close --adjust fdr
+```
 
 ## Data scientist
 
@@ -1264,7 +1371,7 @@ All of these take seconds for a million rows and a million visits, except the mo
 **Fill blanks from the other table.** If both tables have the column, tick it under "Fill their blanks, and add no second column". Only blanks get a value, from the same ID. A value that is there is never changed, and the page says how many differ. In Python: `fill=["sex", "birth_year"]`. If the value is in another row of the same table, fill it there with the cleaning step "Fill blanks from other rows". An average over all patients or products is a guess about somebody else, so use it last.
 **If a model learns from the result:**
 - **To predict from laboratory values**, start from the log and take the last result known by then. At the moment of a prediction, the model has the same.
-- **The answer itself never comes from the same moment.** A value of the same moment may be used, because a measurement is often entered together with the row. But if the other table also holds the target of your first table, or a column made from it, only another moment counts for that column. Where dates have no time of day, a day is one moment. The page says so.
+- **The answer itself never comes from the same moment.** A value of the same moment may be used, because a measurement is often entered together with the row. But if the other table also holds the target of your first table, or a column made from it, only another moment counts for that column. Where dates have no time of day, a day is one moment. The page says so. That also holds for what a typed query computes from the target, such as `round(y / 10)`. A column from another file that is almost the target (a likeness of 0.95 or more) is named, and you decide whether to keep it.
 - **To predict the laboratory value itself**, start from the laboratory table, one row per result, and add a summary of the log before the *sample* was taken. If you start from the log, one result stands on thousands of rows. The app warns you, because the model then finds its answers again among the test rows.
 - **Give the ID the use "Group"** when you set test rows aside, so all rows of one product or patient are on one side. If tables only share the time, use "Time". The app says so if you forget it. An ID with many rows still counts more in the training and in the scores than one with few.
 - **New rows** have to be combined in the same way: `p.combine("log_may", "lab_may", like="log_with_lab", save="may")`, or `--like log_with_lab`. A saved model names the rule for each such column in its card, in its manifest and under `/v1/schema`. A single row that is sent over HTTP or a stream must already hold the last known value.
@@ -1346,7 +1453,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 
 `ithax-ml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
 
-**Connect it.** Install the extra with `uv tool install "./LowcodeMLtoolkit.jl[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. Then print the setup for your folder:
+**Connect it.** The page **Project settings and log** shows three steps for Claude Desktop and Claude Code, with the text to copy. Install the extra first with `uv tool install "./LowcodeMLtoolkit.jl[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. The same steps in the terminal:
 
 ```
 ithax-ml mcp my-projects --root path/to/data --setup
@@ -1366,7 +1473,16 @@ ithax-ml mcp my-projects --root path/to/data --setup
 - "Train three models on churn, compare them, and explain the best one."
 - "Forecast the next eight weeks for each shop and add the result to the report."
 
-**What it can do.** Projects, import, types and roles, table steps, SQL, summaries, changes, tests, clustermaps, groups, unusual rows, training, tuning, comparison, explanations, forecasts, scoring, export, model versions, drift, models in use and the report. Everything it makes is in the project folder, so the workbench shows it after a reload. Streaming, the HTTP service and your own `steps.py` stay with you.
+**What it can do.** Everything it makes is in the project folder, so the workbench shows it after a reload. A star marks tools that change something. Streaming, the HTTP service and your own `steps.py` stay with you.
+
+| About | Tools |
+| --- | --- |
+| Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
+| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`*, `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`*, `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `remove_table`* (asks), `month_filters` |
+| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `survival_curves`*, `survival_factors`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
+| Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `backtest`, `final_evaluation`* (asks) |
+| Use a model | `forecast`, `score_table`*, `export_run`*, `register_model`*, `check_model`, `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `draft_contract` |
+| Report | `add_to_report`*, `read_report`, `write_report`*, `update_report`*, `save_report`* (asks) |
 
 **What it has to ask you.** These need your yes, in a form that the assistant cannot fill in:
 
@@ -1376,11 +1492,50 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | Make a version live, or roll back | It changes what others use |
 | Remove or replace a table | Later work would use other rows |
 | Replace a title or summary that you wrote for the report | They are your words |
-| Split again, change the task, or import the split file once more | The locked test rows could be seen |
+| Split again, change the task or the target, or import the split file once more | The locked test rows could be seen |
+| Take the use Group or ID away from a column, or count people by one more | It no longer knows who a number is about |
+| Turn free text into labels | Values that several rows share would be sent |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
 
-**What leaves your computer.** The assistant reads column names, results and the rows it asks for. The company that runs the assistant receives them. Leave out data that must stay with you. Locked test rows are only shown if you agree to unlock them.
+**What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it.
+
+| | Results only | Results and rows |
+| --- | --- | --- |
+| Totals, averages, tests, scores | Yes, for groups of at least 5 | Yes |
+| Names of tables and columns | Yes | Yes |
+| Labels, such as a city | If at least 5 rows or people share them | Yes |
+| Single rows, free text, ids, names of people | No | Yes |
+| Smallest and largest value | No. The 5% and 95% points stand in for them | Yes |
+| Why one row got its answer, the largest errors | No | Yes |
+| Locked test rows | No | No |
+
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one.
+- 5 is the smallest group of your report. If you change it there, it changes here too.
+- An answer that left something out says so under `not_sent`.
+- A table that an assistant makes with its own SQL sends only its columns and its number of rows, because nobody can tell how many people are behind it. You can allow its numbers under **Project settings and log**. A new version of the table asks again. Tables from "Combine tables" and from cleaning steps keep their people and need no choice.
+- Some columns can be closed fully. For an assistant they do not exist, not even their names.
+- This cannot stop an assistant that may open files or run commands on your computer. And two totals that differ by one person can be subtracted.
+
+```
+ithax-ml assistants                      # what is sent, and who was here last
+ithax-ml assistants --send rows          # allow rows; --send results ends it
+ithax-ml assistants --never salary name  # close columns; --never alone opens them again
+ithax-ml assistants --allow visits_2025  # send the numbers of a table it made with SQL
+```
+
+In Python: `p.assistants(send="results", never=["salary"], allow=["visits_2025"])`.
+
+**What it did.** Each call is written into `assistant.jsonl` in the project: when, which app, which tool, the tables, columns and runs it named, how many rows it got from SQL, and whether it was refused. No values, formulas or SQL are kept. You see the list under **Project settings and log**, with `ithax-ml log --assistant`, or with `p.log(by="assistant")`. After 90 days a line is deleted; `--keep-days` changes that. If the line cannot be written, nothing is changed. In the audit log and the list of tests, whatever an assistant did is marked.
+
+**Fewer tools.** Under **Project settings and log**, "Give it fewer tools" changes the text that you copy: an assistant that may only read, or one that gets only some kinds of tools. What is left out does not exist for it, and its instructions get shorter. One that may only read changes no table, model or report and trains nothing. Ithax-ML still keeps what it worked out, to be faster next time, and the list of what the assistant did; both count toward disk space. In the terminal:
+
+```
+ithax-ml mcp my-projects --read-only
+ithax-ml mcp my-projects --tools data,explore
+```
+
+**In the report**, an assistant can add headings and texts, marked as its own. It may not type a number, only take one in from a result. It can prepare an update; you take it.
 
 **Long work.** Training runs in its own process. After 45 seconds the assistant gets a job number and checks again. Closing the app stops the work that it started.
 

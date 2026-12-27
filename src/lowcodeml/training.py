@@ -22,10 +22,13 @@ import polars as pl
 
 from . import (
     cluster,
+    codes,
     each_row,
     folds,
     forecasting,
     kept,
+    locked,
+    measures,
     networks,
     notes,
     outcomes,
@@ -327,7 +330,14 @@ def make_split(
         more = {"related": rows_apart, "outcome_rows": outcome_rows, "came_from": came_from}
         write_json(kept_as, {**old, **more})
 
+    held = locked.for_others(store, table, split_id)
+
     def lock(manifest: dict) -> None:
+        for name, found in held.items():
+            if name in manifest["tables"]:
+                manifest["tables"][name].pop("locked", None)
+                if found:
+                    manifest["tables"][name]["locked"] = found
         manifest["locks"] = {**tables.locks(manifest), table: split_id}  # other tables keep theirs
         manifest["active_split"] = {"id": split_id, "table": table}
 
@@ -1038,7 +1048,7 @@ def train(
     if features:
         with contextlib.suppress(PipelineError):  # a table can have only columns that must be chosen by hand
             unticked = [c for c in feature_choice(store, split)[0] if c not in chosen]
-    notes += left_out
+    notes += left_out + measures.warning(store, split["table"], [*chosen, split["target"]])
     if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
         notes.append(f"Used the preparation saved for '{split['table']}'.")
     prep = core.check_prep(prep_settings(prep), chosen)
@@ -1336,6 +1346,7 @@ def train(
                 "snapshot": split["snapshot"],
                 "source_sha256": split["source_sha256"],
                 "spec": spec,
+                **codes.kept_for(store, split["table"], [*spec["inputs"], *core.answer_columns(spec)]),
                 "summary": summary,
                 **({"weights": _about_weights(spec, judge.weight, df.height, plain)} if plain else {}),
                 **({"made_up": made_up} if made_up else {}),
@@ -2740,7 +2751,9 @@ def get_run(store: Store, run_id: str | int) -> dict:
     run_id = f"{int(run_id):04d}" if str(run_id).isdigit() else str(run_id)
     path = store.path / "runs" / run_id / "run.json"
     if not run_id.isdigit() or not path.is_file():
-        raise PipelineError(f"Run {run_id} not found.", "not_found")
+        home = path.parent.parent
+        last = sorted((f.parent.name for f in home.glob("*/run.json")), reverse=True)[:5]
+        raise PipelineError(f"Run {run_id} not found. Newest runs: {', '.join(last) or 'none'}.", "not_found")
     run = scores.with_later(store, {"id": run_id, **read_json(path)})
     if (names := path.with_name(GROUP_NAMES)).is_file():
         for number, given in read_json(names).items():

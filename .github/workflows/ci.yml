@@ -57,7 +57,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run --no-sync pytest tests/test_design.py
 
-  # All tests, shared out over three machines for each system: .github/ci_parts.py.
+  # All tests, shared out over four machines for each system: .github/ci_parts.py.
   part:
     name: part ${{ matrix.part }} (${{ matrix.machine.os }}, ${{ matrix.machine.python }})
     needs: changes
@@ -72,7 +72,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: ${{ fromJSON(needs.changes.outputs.machines) }}
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,8 +87,12 @@ jobs:
       - run: uv pip install "torch>=2.6" --index-url https://download.pytorch.org/whl/cpu
       - run: uv run --no-sync ruff check
       - run: uv run --no-sync playwright install chromium --only-shell
-      - run: uv run --no-sync pytest -p ci_parts --part ${{ matrix.part }}/3
+      # Another program that asks the server for assistants, as tests/test_second_client.py needs it. No script of a
+      # package runs.
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix tests/second-client
+      - run: uv run --no-sync pytest -p ci_parts --part ${{ matrix.part }}/4
         env:
+          LOWCODEML_NEED_INSPECTOR: "1"
           PYTHONPATH: .github
           LOWCODEML_NEED_BROWSER: "1"
           LOWCODEML_NEED_TORCH: "1"
