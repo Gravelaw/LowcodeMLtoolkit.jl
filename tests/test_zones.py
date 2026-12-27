@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import data, sql, store_files
+from lowcodeml import data, queries, sql, store_files
 from lowcodeml import portable as core
 
 BERLIN = "datetime:Europe/Berlin"
@@ -264,3 +264,28 @@ def test_unusual_rows_are_kept_with_their_exact_types(tmp_path):
     before, after = p.types("t"), p.types("kept")
     assert {c: after[c] for c in ("at", "clock", "wait")} == {c: before[c] for c in ("at", "clock", "wait")}
     assert after["paid"] in ("amount_2", "decimal_2")
+
+
+def test_the_choices_behind_a_query_know_times_of_day_and_days_of_a_zone(tmp_path):
+    (tmp_path / "t.csv").write_text(
+        "n,seen,clock\n1,2024-07-01T22:30:00Z,08:15\n2,2024-07-01T12:30:00Z,16:30\n3,2024-07-03T12:30:00Z,\n"
+    )
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", seen=BERLIN, clock="time")
+
+    def asked(column, how, *values):
+        test = {"column": ["t", column], "is": how, "values": list(values)}
+        recipe = {"table": "t", "columns": [["t", "n"]], "filters": [test]}
+        text = queries.write_query(p.store, recipe)["sql"]
+        back = queries.read_query(p.store, text)["recipe"]
+        assert queries.write_query(p.store, back)["sql"] == text
+        return [r["n"] for r in queries.try_query(p.store, text, recipe)["rows"]]
+
+    assert asked("seen", "is", "2024-07-02") == [1]  # half past midnight in Berlin
+    assert asked("clock", "more", "10:00") == [2]
+    assert asked("clock", "between", "08:00", "08:15:00") == [1]
+    assert asked("clock", "in", "16:30") == [2]
+    test = {"column": ["t", "clock"], "is": "is", "values": ["8.5"]}
+    said = queries.write_query(p.store, {"table": "t", "columns": [["t", "n"]], "filters": [test]})
+    assert said["problem"] == "'8.5' is not a time of day. Write it as 16:30."
