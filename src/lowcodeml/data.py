@@ -585,8 +585,13 @@ def _name_table(
             entry["codes"] = names
         entry |= _measures_kept(old.get("measures", {}), there)
         # Whether a column names people or things is an answer about these very values, so no other table takes it over.
-        if like in (None, name) and not ACTOR.get() and old.get("stands_for"):
-            entry["stands_for"] = {c: a for c, a in old["stands_for"].items() if c in there}
+        # Newer rows of the same table keep it, unless a column that named people is gone: then it is asked again.
+        if like in (None, name):
+            if old.get("stands_for"):
+                entry["stands_for"] = {c: a for c, a in old["stands_for"].items() if c in there}
+            gone = [c for c, a in old.get("stands_for", {}).items() if a == "person" and c not in there]
+            if "people_said" in old and not gone:
+                entry["people_said"] = old["people_said"]
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
