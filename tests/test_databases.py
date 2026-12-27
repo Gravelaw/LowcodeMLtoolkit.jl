@@ -26,7 +26,8 @@ from conftest import until
 import lowcodeml as lc
 from lowcodeml import connections, data, passwords, pipelines, remote
 from lowcodeml.portable import PipelineError
-from lowcodeml.source_helper import ClickHouse, engine
+from lowcodeml.source_base import engine
+from lowcodeml.source_helper import ClickHouse
 from lowcodeml.sources import KINDS, clickhouse_rule
 
 PLACES = {"postgresql": "LOWCODEML_TEST_POSTGRES", "clickhouse": "LOWCODEML_TEST_CLICKHOUSE"}
@@ -415,7 +416,8 @@ def test_dates_beyond_the_calendar_and_rights_that_are_gone(postgres, project):
 
 def test_reading_only_holds_for_an_administrator_too(postgres):
     """The connection itself refuses to write, whatever the account may do."""
-    from lowcodeml.source_helper import Postgres, Problem
+    from lowcodeml.source_base import Problem
+    from lowcodeml.source_helper import Postgres
 
     postgres.do("drop table if exists ithax_test.kept", "create table ithax_test.kept as select 1 as a")
     source = Postgres(postgres.admin, postgres.password, "")

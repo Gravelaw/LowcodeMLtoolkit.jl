@@ -33,42 +33,25 @@ import psutil
 from . import new_rows
 from .passwords import scrub
 from .portable import PipelineError
+from .source_base import (
+    CONNECT,
+    MOST_TABLES,
+    NOT_ALLOWED,
+    Problem,
+    engine,
+    header,
+    listed,
+    reach,
+    receive,
+    text,
+    watched,
+    web_problem,
+)
 from .sources import EXACT, Rule, checked, clickhouse_rule, local_conditions, postgres_rule, query
 
 MEMORY = 1 << 30  # bytes for this whole process, because DuckDB doesn't count what drivers use
-CONNECT = 8  # seconds until a server that doesn't answer counts as not there
 LARGE_FILE = 2_000_000_000  # bytes that arrive before the copy stops to ask
 FULL = 50_000_000  # bytes of free space below which this disk counts as full
-MOST_TABLES = 20_000
-NOT_ALLOWED = "this account may not read it"
-
-
-class Problem(Exception):
-    """What went wrong, by a code that `connections.words` turns into a sentence. The text comes from the server."""
-
-    def __init__(self, code: str, text: str = ""):
-        super().__init__(text)
-        self.code = code
-
-
-def engine(folder: Path | None = None) -> duckdb.DuckDBPyConnection:
-    """A DuckDB of our own, which downloads nothing and keeps nothing."""
-    config: dict[str, Any] = {
-        "autoinstall_known_extensions": "false",
-        "autoload_known_extensions": "false",
-        "allow_persistent_secrets": "false",
-        "memory_limit": "600MB",
-        "threads": min(4, os.cpu_count() or 1),
-    }
-    if folder:
-        config["temp_directory"] = str(folder)
-    connection = duckdb.connect(config=config)
-    connection.execute("set timezone='UTC'")
-    return connection
-
-
-def text(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
 
 
 # ---- PostgreSQL
@@ -255,7 +238,7 @@ class Postgres:
         for schema, name, kind, about, rows, size in found:
             rows = hyper.get((schema, name), rows)
             rows = None if kind == "v" or rows is None else int(rows)
-            out.append(_table(schema, name, about, rows, size, kinds.get(kind, "table")))
+            out.append(listed(schema, name, about, rows, size, kinds.get(kind, "table")))
         return out
 
     def columns(self, table: dict) -> tuple[list[Rule], dict]:
@@ -295,7 +278,7 @@ class Postgres:
         return int(plan["Plan Rows"]), int(plan["Plan Rows"] * plan["Plan Width"])
 
     def fetch(self, sql: str, values: dict, to: Path, seconds: float, progress) -> None:
-        with _watched(to, progress):
+        with watched(to, progress):
             try:
                 self.db.execute(
                     f"copy (select * from {self._call(sql, seconds)}) to {text(str(to))} (format parquet, compression zstd)"
@@ -373,30 +356,6 @@ class ClickHouse:
         self.settings = self.readonly != "1"  # such an account may set nothing, not even a time limit
         self.version = self.ask("select version()")[0][0]
 
-    def _connect(self, seconds: float) -> http.client.HTTPConnection:
-        c = self.connection
-        host, port, how = c["address"], int(c["port"]), c.get("encryption", "checked")
-        proxy = urllib.parse.urlsplit(c["proxy"]) if c.get("proxy") else None
-        at = (proxy.hostname, proxy.port or 8080) if proxy else (host, port)
-        if how == "off":
-            made = http.client.HTTPConnection(*at, timeout=CONNECT)
-        else:
-            context = (
-                ssl.create_default_context(cafile=self.trusted)
-                if how == "checked"
-                else ssl._create_unverified_context()
-            )
-            made = _Https(*at, timeout=CONNECT, context=context)
-            made.called = c.get("certificate_name") or host
-        if proxy:
-            made.set_tunnel(host, port)
-        try:
-            made.connect()
-        except Exception as error:
-            raise _web_problem(error) from None
-        made.sock.settimeout(seconds + 5)
-        return made
-
     def _send(self, sql: str, seconds: float, values: dict | None = None, bare: bool = False, **more: Any):
         """One request. Redirects are not followed: a password goes only to the address it was typed for."""
         asked = {"query_id": f"ithax-ml-{uuid.uuid4().hex}", **(values or {})}
@@ -409,7 +368,7 @@ class ClickHouse:
                 "cancel_http_readonly_queries_on_client_close": 1,
                 **more,
             }
-        made = self._connect(seconds)
+        made = reach(self.connection, self.trusted, seconds)
         self.id, self.running = asked["query_id"], made
         try:
             made.request(
@@ -417,8 +376,8 @@ class ClickHouse:
                 "/?" + urllib.parse.urlencode(asked),
                 body=sql.encode(),
                 headers={
-                    "X-ClickHouse-User": _header(self.connection.get("user") or "default"),
-                    "X-ClickHouse-Key": _header(self.password),
+                    "X-ClickHouse-User": header(self.connection.get("user") or "default"),
+                    "X-ClickHouse-Key": header(self.password),
                     "Content-Type": "text/plain; charset=utf-8",
                 },
             )
@@ -435,7 +394,7 @@ class ClickHouse:
             raise self._broken(error) from None
 
     def _broken(self, error: Exception) -> Problem:
-        return Problem("stopped") if self.stopped else _web_problem(error, sent=True)
+        return Problem("stopped") if self.stopped else web_problem(error, sent=True)
 
     def ask(
         self, sql: str, seconds: float = 20, values: dict | None = None, bare: bool = False
@@ -503,7 +462,7 @@ class ClickHouse:
         )
         number = lambda v: None if v is None else int(v)  # noqa: E731
         return [
-            _table(s, n, about, number(rows), number(size), "view" if engine.endswith("View") else "table")
+            listed(s, n, about, number(rows), number(size), "view" if engine.endswith("View") else "table")
             for s, n, about, rows, size, engine in found
         ]
 
@@ -553,16 +512,8 @@ class ClickHouse:
             "output_format_parquet_compression_method": "zstd",
         }
         made, answer = self._send(f"{sql} format Parquet", seconds, values, **more)
-        arrived, last = 0, time.monotonic()
         try:
-            with open(to, "wb") as handle:
-                while piece := answer.read(1 << 20):
-                    handle.write(piece)
-                    arrived += len(piece)
-                    if time.monotonic() - last > 0.3:
-                        last = time.monotonic()
-                        progress(arrived)
-            progress(arrived)
+            arrived = receive(answer, to, progress)
         except (OSError, http.client.HTTPException) as error:
             if isinstance(error, OSError) and error.errno == 28:
                 raise Problem("disk") from None
@@ -587,23 +538,6 @@ _CH_READS = re.compile(
 )
 
 
-class _Https(http.client.HTTPSConnection):
-    """Checks the name `called` on the certificate, which is another one than the address behind a tunnel."""
-
-    called = ""
-
-    def connect(self) -> None:
-        http.client.HTTPConnection.connect(self)
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.called)
-
-
-def _header(value: str) -> str:
-    """Text in a header: the server reads bytes as UTF-8, and Python writes them as Latin-1."""
-    if "\n" in value or "\r" in value:
-        raise Problem("password")
-    return value.encode().decode("latin-1")
-
-
 def _param(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
 
@@ -623,61 +557,6 @@ def _clickhouse_problem(said: str, status: int) -> Problem:
     if status in (401, 403):
         return Problem("password")
     return Problem("not_this_kind", f"HTTP {status}")
-
-
-def _web_problem(error: Exception, sent: bool = False) -> Problem:
-    if isinstance(error, ssl.SSLCertVerificationError):
-        return Problem(
-            "certificate_name" if error.verify_code in (62, 64) else "certificate", error.verify_message
-        )
-    if isinstance(error, ssl.SSLError):
-        return Problem("lost" if sent else "no_encryption", str(error.reason or ""))
-    if isinstance(error, socket.gaierror):
-        return Problem("unknown_host")
-    if isinstance(error, ConnectionRefusedError):
-        return Problem("refused")
-    if isinstance(error, TimeoutError) or "timed out" in str(error):
-        return Problem("slow" if sent else "no_answer")
-    if isinstance(error, http.client.BadStatusLine) and not isinstance(error, http.client.RemoteDisconnected):
-        return Problem("not_this_kind")
-    if isinstance(error, OSError) and error.errno in (101, 113, 10051, 10065):
-        return Problem("no_answer")
-    if isinstance(error, OSError) and "Tunnel connection failed" in str(error):
-        return Problem("proxy")
-    return Problem("lost", type(error).__name__)
-
-
-# ---- what both do
-
-
-def _table(schema: str, name: str, about: str | None, rows: int | None, size: int | None, kind: str) -> dict:
-    return {
-        "schema": schema,
-        "name": name,
-        "about": (about or "")[:500],
-        "rows": rows,
-        "bytes": size,
-        "kind": kind,
-    }
-
-
-@contextlib.contextmanager
-def _watched(path: Path, progress):
-    """Tell how much of a file has arrived while DuckDB writes it."""
-    done = threading.Event()
-
-    def look() -> None:
-        while not done.wait(0.3):
-            with contextlib.suppress(OSError):
-                progress(path.stat().st_size)
-
-    thread = threading.Thread(target=look, daemon=True)
-    thread.start()
-    try:
-        yield
-    finally:
-        done.set()
-        thread.join()
 
 
 def called(columns: list[str]) -> dict[str, str]:
