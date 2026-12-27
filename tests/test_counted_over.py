@@ -1,6 +1,9 @@
 """A count for one day, one square metre, one customer: what a number was counted over."""
 
 import re
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -10,9 +13,10 @@ from sklearn.linear_model import PoissonRegressor
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import networks
+from lowcodeml import networks, registry, watch
 from lowcodeml.data import counted_over
 from lowcodeml.portable import PipelineError
+from lowcodeml.scoring import Scorer, score_file
 
 
 def visits(folder, rows=600):
@@ -108,3 +112,161 @@ def test_it_is_chosen_beside_the_target(page, workbench, tmp_path):  # noqa: F81
     expect(box.get_by_text("days (says how much a row counts)")).to_have_count(0)
     assert p.store.table_entry("t")["roles"] == {"visits": "target"}
     assert not problems
+
+
+def test_a_survey_weight_goes_on_counting(clinic, tmp_path):
+    df = pl.read_csv(tmp_path / "t.csv").with_columns(sw=1.0 + pl.int_range(600) % 4)
+    df.write_csv(tmp_path / "w.csv")
+    clinic.add(tmp_path / "w.csv")
+    clinic.roles("w", visits="target", sw="weight")
+    both = {"count": "visits", "over": "days", "target": "visits per days", "weight": "sw"}
+    assert clinic.count_over("w", "days")["counted_over"] == both
+    entry = clinic.store.table_entry("w")
+    assert entry["roles"] == {
+        "visits per days": "target", "sw times days": "weight", "visits": "ignore", "sw": "ignore", "days": "ignore",
+    }  # fmt: skip
+    clinic.split("w", folds=3)
+    run = clinic.train("lightgbm")
+    assert run["spec"]["features"] == ["age"]
+    held = pl.read_parquet(clinic.store.path / "splits" / run["split"] / "dev.parquet")
+    assert (held["sw times days"] == held["sw"] * held["days"]).all()
+    # New rows need neither of them.
+    df.select("age").write_csv(tmp_path / "new.csv")
+    clinic.predict(run, tmp_path / "new.csv", tmp_path / "said.csv")
+    clinic.count_over("w", None)
+    entry = clinic.store.table_entry("w")
+    assert entry["roles"] == {"visits": "target", "sw": "weight"} and entry["steps"] == []
+    # The other way round: the count first, then the weight, and its use taken away again.
+    clinic.count_over("w", "days")
+    clinic.roles("w", sw=None)
+    assert "weight" not in counted_over(clinic.store.table_entry("w"))
+    clinic.roles("w", sw="weight", age="feature")
+    entry = clinic.store.table_entry("w")
+    assert counted_over(entry) == both and entry["roles"]["age"] == "feature"
+    clinic.roles("w", **{"sw times days": "ignore"})
+    entry = clinic.store.table_entry("w")
+    assert (
+        counted_over(entry) == {k: v for k, v in both.items() if k != "weight"} and len(entry["steps"]) == 1
+    )
+
+
+def test_what_would_stop_the_days_from_counting_is_refused(clinic):
+    clinic.count_over("t", "days")
+    before = clinic.store.table_entry("t")
+    for change in ({"days": None}, {"days": "ignore"}):
+        with pytest.raises(PipelineError, match="counted over days"):
+            clinic.roles("t", **change)
+    assert clinic.store.table_entry("t") == before
+    clinic.roles("t", age="group")
+    with pytest.raises(PipelineError, match="cannot also count once"):
+        clinic.roles("t", each_id_once=True)
+    clinic.count_over("t", None)
+    clinic.roles("t", each_id_once=True)
+    with pytest.raises(PipelineError, match="counts once here"):
+        clinic.count_over("t", "days")
+
+
+def test_a_split_says_why_rows_are_left_out(clinic, tmp_path):
+    df = pl.read_csv(tmp_path / "t.csv").with_columns(
+        days=pl.when(pl.int_range(600) < 9).then(0).otherwise("days")
+    )
+    df.write_csv(tmp_path / "zero.csv")
+    clinic.add(tmp_path / "zero.csv")
+    clinic.roles("zero", visits="target")
+    clinic.count_over("zero", "days")
+    said = clinic.split("zero", folds=3)["warnings"]
+    assert any(
+        s.startswith("9 rows without visits, or with days blank, 0 or less, are not used") for s in said
+    )
+
+
+def test_a_range_for_a_rate_is_refused(clinic, torch):
+    graph = networks.template("simple")
+    graph["nodes"][-1]["settings"]["loss"] = "range"
+    clinic.split("t", folds=3)
+    assert clinic.check_network(graph)["ready"]
+    clinic.save_network("wide", graph)
+    clinic.count_over("t", "days")
+    clinic.split("t", folds=3)
+    said = clinic.check_network(graph)
+    assert not said["ready"] and "visits counted over days" in said["problems"][0]["text"]
+    with pytest.raises(PipelineError, match="A range does not work yet for visits counted over days"):
+        clinic.train("custom_network", params={"network": "wide", "max_epochs": 2})
+    graph["nodes"][-1]["settings"]["loss"] = said["problems"][0]["fix"]["value"]
+    assert clinic.check_network(graph)["ready"]
+
+
+def uneven(folder, name, rows, seed):
+    """Many rows with a short time, whose rates vary most."""
+    dice = np.random.default_rng(seed)
+    age, days = dice.normal(0, 1, rows), np.exp(dice.uniform(np.log(0.5), np.log(100), rows))
+    count = dice.poisson(np.exp(-1 + 0.5 * age) * days)
+    ids = [f"{name}{i}" for i in range(rows)]
+    pl.DataFrame({"id": ids, "age": age, "days": days, "visits": count}).write_csv(folder / f"{name}.csv")
+    return folder / f"{name}.csv"
+
+
+def in_use(tmp_path, *left_out):
+    """What the app says about a good model after new rows of the same kind, with an outcome file."""
+    p = lc.create(tmp_path / "live", task="regression")
+    p.add(uneven(tmp_path, "t", 2000, 1))
+    p.roles("t", visits="target", id="id")
+    p.count_over("t", "days")
+    p.split("t", folds=3)
+    run = p.train("lightgbm")
+    p.register(run, "rate")
+    new = pl.read_csv(uneven(tmp_path, "n", 3000, 2))
+    asked = tmp_path / "asked.csv"
+    new.select("id", "age").write_csv(asked)
+    version = registry.resolve(p.store, "rate@1")
+    with watch.recorder_for(version, None) as recorder:
+        score_file(Scorer(version, "rate@1"), asked, tmp_path / "said.csv", recorder=recorder)
+    happened = tmp_path / "happened.csv"
+    if left_out:
+        new = new.with_columns((pl.col("visits") / pl.col("days")).alias("visits per days"))
+    new.drop("age", *left_out).write_csv(happened)
+    p.add_outcomes("rate@1", happened)
+    return run, p.live_use("rate@1", min_rows=50)
+
+
+def test_a_good_model_of_a_count_is_not_called_worse(tmp_path):
+    run, said = in_use(tmp_path)
+    assert said["expected"] == pytest.approx(run["summary"][run["metric"]]["mean"])
+    assert said["accuracy"]["status"] == "ok"
+    assert said["accuracy"]["score"] == pytest.approx(said["expected"], rel=0.15)
+
+
+def test_outcomes_without_the_days_are_compared_with_the_same_kind_of_score(tmp_path):
+    run, said = in_use(tmp_path, "days", "visits")
+    plain = run["weights"]["summary"][run["metric"]]["mean"]
+    assert said["expected"] == pytest.approx(plain) and plain > 1.2 * run["summary"][run["metric"]]["mean"]
+    assert said["accuracy"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("members", [1, 3])
+def test_the_exported_code_goes_on_learning_the_rate(tmp_path, torch, members):
+    """Rows of a long time say 2 for a day, the many of a short time say 6. Counted by days, the answer stays near 2."""
+    p = lc.create(tmp_path / "clinic", task="regression")
+    p.add(uneven(tmp_path, "t", 600, 1))
+    p.roles("t", visits="target", id="ignore")
+    p.count_over("t", "days")
+    p.split("t", folds=3)
+    graph = networks.template("simple")
+    graph["nodes"][-1]["settings"] |= {"loss": "poisson", "members": members}
+    p.save_network("rate", graph)
+    run = p.train("custom_network", params={"network": "rate", "max_epochs": 5, "learning_rate": 0.03})
+    folder = Path(p.export(run, format="pytorch")["path"])
+    long = [i % 4 == 0 for i in range(1200)]
+    more = {"age": [0.0] * 1200, "days": [100 if one else 1 for one in long]}
+    pl.DataFrame({**more, "visits": [200 if one else 6 for one in long]}).write_csv(tmp_path / "more.csv")
+    pl.DataFrame({"age": [0.0]}).write_csv(tmp_path / "new.csv")
+
+    def python(*args):
+        done = subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True, cwd=folder)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    assert "Before" in python("learn.py", tmp_path / "more.csv")
+    python("answers.py", tmp_path / "new.csv", tmp_path / "said.csv", folder / "weights-new.npz")
+    said = pl.read_csv(tmp_path / "said.csv").to_series(-1)[0]
+    assert said == pytest.approx((300 * 200 + 900 * 6) / (300 * 100 + 900), rel=0.1)  # 2.1, and not 5

@@ -291,7 +291,8 @@ LEARN_SCRIPT = '''\
     python learn.py more_rows.csv
 
 One row in five is left out to watch the error, and the weights of the best round are kept. This is a short script to
-build on. It leaves out what the app does more: folds, row weights, warm-up and a falling step size.
+build on. When the file has the column that says how much a row counts, rows are drawn as often as they count. It
+leaves out what the app does more: folds, warm-up and a falling step size.
 """
 
 import copy
@@ -311,7 +312,8 @@ if __name__ == "__main__":
     fitted = json.loads((HERE / "prepare.json").read_text(encoding="utf-8"))
     spec, scale = fitted["spec"], fitted["model"].get("target")
     rows = pipeline.load_for_scoring(sys.argv[1], None, spec, HERE / "steps.py")
-    truth = pipeline.scan(sys.argv[1], None).select(spec["target"]).collect()[spec["target"]]
+    source = pipeline.with_counts(pipeline.scan(sys.argv[1], None), spec)
+    truth, counts = source.select(spec["target"]).collect()[spec["target"]], pipeline.weights_of(source, spec)
     if len(truth) != rows.height:
         sys.exit("The table steps change the number of rows, so the target cannot be read beside them.")
     known = truth.is_not_null().to_numpy()
@@ -319,6 +321,7 @@ if __name__ == "__main__":
     y = pipeline.to_scale(y, scale) if scale else y
     x = torch.tensor(np.array(pipeline.apply_prep(rows, fitted["prep"])[0], dtype=float)[known])
     y = torch.tensor(y, dtype={kind})
+    counts = torch.ones(len(x)) if counts is None else torch.tensor(counts.to_numpy()[known])
     torch.manual_seed(1)
     places = torch.randperm(len(x))
     watched, learned = places[: len(x) // 5], places[len(x) // 5 :]
@@ -329,13 +332,19 @@ if __name__ == "__main__":
     def error():
         net.eval()
         with torch.no_grad():
-            return network.loss(net(x[watched]), y[watched]).item()
+            said = net(x[watched])
+            if len(counts.unique()) == 1:
+                return network.loss(said, y[watched]).item()
+            said = said.reshape(len(watched), -1, said.shape[1])  # the lines of each row, one for each member
+            each = torch.stack([network.loss(one, y[at : at + 1]) for one, at in zip(said, watched, strict=True)])
+            return ((each * counts[watched]).sum() / counts[watched].sum()).item()
 
     best, kept, waited = error(), copy.deepcopy(net.state_dict()), 0
     print(f"Before: {{best:.5g}}")
     for one in range(1, ROUNDS + 1):
         net.train()
-        for part in learned[torch.randperm(len(learned))].split(ROWS_AT_ONCE):
+        drawn = learned[torch.multinomial(counts[learned], len(learned), replacement=len(counts.unique()) > 1)]
+        for part in drawn.split(ROWS_AT_ONCE):
             if len(part) > 1:
                 change.zero_grad()
                 network.loss(net(x[part]), y[part]).backward()

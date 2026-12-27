@@ -235,6 +235,8 @@ def make_split(
     df = df.filter(used)
     if before > df.height:
         what = f"'{target}' or '{event}'" if event else "a target value"
+        if per := tables.counted_over(store.table_entry(table)):
+            what = f"{per['count']}, or with {per['over']} blank, 0 or less,"
         warnings.append(f"{before - df.height:,} rows without {what} are not used.")
     if weight:
         warnings += _check_weights(df[weight])
@@ -1088,6 +1090,8 @@ def train(
             core.check_model(name, task, one)
     for one in _with_ends(plan, trials_params) if graphs else ():
         networks.check_trial(one, graphs, task)
+        if split.get("counted") and networks.loss_of(one, graphs, task) == "range":
+            raise PipelineError(networks.no_range(split["counted"]), "usage")
     if log_target and task != "regression":
         raise PipelineError("A log target only makes sense for regression.")
     for one in trials_params if log_target else ():

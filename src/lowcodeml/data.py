@@ -2107,6 +2107,28 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
             allowed = ROLES + (KNOWN_WHEN if forecast else ())
             raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(allowed)}.")
 
+    if now := counted_over(store.table_entry(table)):
+        chosen = [c for c, r in roles.items() if r == "weight"]
+        stays = roles.get(now["target"], "target") == "target" and not (
+            {c for c, r in roles.items() if r == "target"} - {now["target"]}
+        )
+        by = next(c for c, r in store.table_entry(table)["roles"].items() if r == "weight")
+        other = [c for c in chosen if c not in (by, now["over"])]
+        lost = roles.get(by, "weight") != "weight" or (by != now["over"] and now["over"] in chosen)
+        lost = lost or roles.get(now.get("weight"), "ignore") not in ("ignore", "weight")
+        if stays and len(chosen) < 2 and (other or (lost and "weight" in now)):
+            set_counted_over(store, table, now["over"], revision, weight=other[0] if other else None)
+            parts = {by, now["over"], *chosen}
+            if rest := {c: r for c, r in roles.items() if c not in parts}:
+                set_roles(store, table, rest)
+            return
+        if stays and lost:
+            raise PipelineError(
+                f"{now['count']} is counted over {now['over']}, so each row counts by {now['over']}. To change that, say "
+                "first that every row covers the same, beside the column to predict (counted_over).",
+                "usage",
+            )
+
     unsure: list[str] = []  # who leaves a column out no longer says that it is known before the outcome
 
     def change(manifest: dict) -> None:
@@ -2144,6 +2166,12 @@ def counts_once(store: Store, table: str) -> str | None:
 def set_counts_once(store: Store, table: str, on: bool = True, revision: int | None = None) -> dict:
     """Let each ID count once: a row weighs 1 divided by the rows of its ID. Takes the place of a weight column."""
     roles = store.table_entry(table)["roles"]
+    if on and (now := counted_over(store.table_entry(table))):
+        raise PipelineError(
+            f"{now['count']} is counted over {now['over']}, so each row counts by {now['over']}, and an ID cannot also "
+            "count once. Say first that every row covers the same, beside the column to predict (counted_over).",
+            "usage",
+        )
     if on and "group" not in roles.values():
         raise PipelineError(
             "Give the column with the IDs the use Group first. Then each of them can count once.", "usage"
@@ -2170,24 +2198,52 @@ def _per_one(target: str, over: str) -> dict:
     return {"op": "derive", "name": name, "formula": formula, "counts": target, "per": over}
 
 
+def _weight_times(weight: str, over: str) -> dict:
+    """The step for a row that already had a weight: it counts by both."""
+    named = lambda c: f"col({json.dumps(c)})"  # noqa: E731
+    name = f"{weight} times {over}"
+    formula = f"{named(weight)} * {named(over)}"
+    return {"op": "derive", "name": name, "formula": formula, "weighs": weight, "by": over}
+
+
 def counted_over(entry: dict) -> dict | None:
-    """What a count is divided by, if somebody chose that: {count, over, target}. Read from the uses and the steps, so it
-    is no longer true once one of them changed."""
+    """What a count is divided by, if somebody chose that: {count, over, target}, and `weight` when the rows also count
+    by a column of their own. Read from the uses and the steps, so it is no longer true once one of them changed."""
     uses = {r: c for c, r in entry["roles"].items()}
+    both = next((s for s in entry["steps"] if s.get("weighs") and s["name"] == uses.get("weight")), None)
     for step in entry["steps"]:
-        if step.get("per") and step["name"] == uses.get("target") and step["per"] == uses.get("weight"):
-            return {"count": step["counts"], "over": step["per"], "target": step["name"]}
+        if step.get("per") and step["name"] == uses.get("target"):
+            found = {"count": step["counts"], "over": step["per"], "target": step["name"]}
+            if step["per"] == uses.get("weight"):
+                return found
+            if both and both["by"] == step["per"]:
+                return found | {"weight": both["weighs"]}
     return None
 
 
-def set_counted_over(store: Store, table: str, over: str | None, revision: int | None = None) -> dict:
+AS_NOW = "as now"
+
+
+def set_counted_over(
+    store: Store, table: str, over: str | None, revision: int | None = None, weight: str | None = AS_NOW
+) -> dict:
     """Predict a count for each one of `over`, such as visits per day where every row covers other days. The row counts
     as much as it covers, which is the same as learning the count itself with that time or size held in (an offset, or
-    exposure). None goes back to the count."""
+    exposure). None goes back to the count. A column that says already how much each row counts, such as a survey weight,
+    goes on counting: both are multiplied. `weight` names another one, or None for no other."""
     entry = store.table_entry(table)
-    now = counted_over(entry)
-    if (now or {}).get("over") == over:
+    now, uses = counted_over(entry), {r: c for c, r in entry["roles"].items()}
+    before_it = now.get("weight") if now else uses.get("weight")
+    weight = before_it if weight == AS_NOW else weight
+    weight = None if weight == over else weight
+    if (now or {}).get("over") == over and (over is None or weight == before_it):
         return {"counted_over": now}
+    if over is not None and counts_once(store, table):
+        raise PipelineError(
+            f"Each {counts_once(store, table)} counts once here, and rows cannot also count by {over}. Take that back "
+            "first.",
+            "usage",
+        )
     count = now["count"] if now else next((c for c, r in entry["roles"].items() if r == "target"), None)
     if over is not None:
         if store.manifest()["task"] != "regression":
@@ -2197,22 +2253,30 @@ def set_counted_over(store: Store, table: str, over: str | None, revision: int |
         if count is None:
             raise PipelineError("Choose the column to predict first.", "usage")
         types = types_after(entry["steps"], table_types(store, table))
-        numbers = all(types.get(c, "number") in ("number", "integer") for c in (over, count))
-        if over == count or not numbers:
-            raise PipelineError(f"{over} and {count} have to be two different columns with numbers.", "usage")
+        for one in filter(None, (over, weight)):
+            if one == count or not all(types.get(c, "number") in ("number", "integer") for c in (one, count)):
+                raise PipelineError(
+                    f"{one} and {count} have to be two different columns with numbers.", "usage"
+                )
     # A step must not read the target, so for a moment the table has none.
     before = dict(entry["roles"])
     try:
         if now:  # back to the count first
-            set_roles(store, table, {now["target"]: None, now["over"]: None, count: None}, revision)
-            set_steps(store, table, [s for s in entry["steps"] if s.get("name") != now["target"]])
+            gone = {now["target"], uses["weight"]} - {now["over"]}
+            free = {c: None for c in (*gone, now["over"], count, now.get("weight")) if c}
+            set_roles(store, table, free, revision)
+            set_steps(store, table, [s for s in entry["steps"] if s.get("name") not in gone])
         if over is None:
-            set_roles(store, table, {count: "target"})
+            set_roles(store, table, {count: "target", **({weight: "weight"} if weight else {})})
         else:
-            step = _per_one(count, over)
+            steps, apart = [_per_one(count, over)], {}
+            if weight:
+                steps.append(_weight_times(weight, over))
+                apart = {over: "ignore", weight: "ignore"}
             set_roles(store, table, {count: "ignore"}, None if now else revision)
-            set_steps(store, table, [*store.table_entry(table)["steps"], step])
-            set_roles(store, table, {step["name"]: "target", over: "weight"})
+            set_steps(store, table, [*store.table_entry(table)["steps"], *steps])
+            much = steps[1]["name"] if weight else over
+            set_roles(store, table, {steps[0]["name"]: "target", much: "weight", **apart})
     except PipelineError:
         store.update(lambda m: m["tables"][table].update(roles=before, steps=entry["steps"]))
         raise

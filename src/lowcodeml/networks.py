@@ -808,6 +808,13 @@ def loss_of(params: dict, graphs: dict[str, dict], task: str) -> str:
 # ---------------------------------------------------------------- against the table
 
 
+def no_range(per: dict) -> str:
+    return (
+        f"A range does not work yet for {per['count']} counted over {per['over']}: a row that covers little varies much "
+        f"more than one that covers a lot, and the network cannot see that. Choose another loss, such as poisson."
+    )
+
+
 @functools.lru_cache(maxsize=16)
 def _look(
     path: str, split_id: str, features: tuple[str, ...], prep: str, log_target: bool, scale: str = "none"
@@ -873,6 +880,7 @@ def _look(
         "table": split["table"],
         "text": [s["name"] for s in state if s["kind"] in ("words", "pieces")],
         "averaged": [s["name"] for s in state if s["kind"] == "target"],
+        "counted": split.get("counted"),
     }
 
 
@@ -1008,6 +1016,19 @@ def check_network(
     if said["ready"] and lonely:
         said["problems"].append(
             {"node": None, "level": "note", "text": f"No block reads {_some(sorted(lonely))}."}
+        )
+    per, answer = table.get("counted"), next((n for n in graph["nodes"] if n["kind"] == "output"), {})
+    if per and (answer.get("settings") or {}).get("loss") == "range":
+        said["ready"] = False
+        fix = {
+            "do": "set",
+            "node": answer["id"],
+            "key": "loss",
+            "value": "poisson",
+            "words": "Learn by poisson",
+        }
+        said["problems"].insert(
+            0, {"node": answer["id"], "level": "error", "text": no_range(per), "fix": fix}
         )
     said["layers"] = layers(said["steps"])
     said["steps"] = [{k: v for k, v in s.items() if k not in ("weights", "reads")} for s in said["steps"]]

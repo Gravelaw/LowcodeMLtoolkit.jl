@@ -153,7 +153,7 @@ export function targetDialog(app, name, at = "target") {
     const happened = Object.keys(info.roles).find((c) => info.roles[c] === "event"), event = select([["", "Choose a column"], ...columns], happened ?? "", () => show());
     let facts = new Map();
     // A count of visits in 3 days says something else than the same count in 30.
-    const counted = app.view.counted_over[name], sizes = app.view.task === "regression" && columns.filter((c) => ["number", "integer"].includes(info.types[c]) && c !== (counted?.count ?? before));
+    const counted = app.view.counted_over[name], sizes = app.view.task === "regression" && columns.filter((c) => ["number", "integer"].includes(info.types[c]) && c !== (counted?.count ?? before) && !(counted?.weight && info.roles[c] === "weight"));
     const over = sizes && select([["", "No, or every row covers the same"], ...sizes.map((c) => [c, `Yes, over ${c}`])], counted?.over ?? "", () => show(), { "data-does": "counted-over" });
     const store = async () => {
       const [chosen] = picker.chosen, unfit = facts.get(chosen)?.unfit_target;
@@ -189,7 +189,7 @@ export function targetDialog(app, name, at = "target") {
       stage, guess, survival ? field("Column that says if it had happened", event, "Such as yes and no, or 1 and 0. Rows where it had not happened yet are not lost: they count until the end of their time.") : "", survival ? datesLink(app, name, async () => {
         await app.reload();
         go("target");
-      }) : "", picker.node, over ? field("Is it a count or an amount over a time or a size?", over, "Such as visits over a number of days, or claims over an area. Models then learn the number for one day, and a row that covers more days counts more. That column is no input.") : "",
+      }) : "", picker.node, over ? field("Is it a count or an amount over a time or a size?", over, "Such as visits over a number of days, or claims over an area. Models then learn the number for one day, and a row that covers more days counts more. If rows also have a weight of their own, both count. That column is no input.") : "",
       h("p", null, h("small", null, `This project predicts ${PURPOSE[app.view.task]}. `, h("a", { href: app.address("project") }, "Change that"), ` if you want to predict ${app.view.task === "classification" ? "an amount" : "something else"}.`)), node(picked), scarce, outdates());
     show();
     const seen = await factsOf(app, name, say);

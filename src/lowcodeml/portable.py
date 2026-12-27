@@ -1168,7 +1168,7 @@ def rename_step(step: dict, names: dict[str, str]) -> dict:
     if given := step.get("order"):  # one column, or several
         out["order"] = names.get(given, given) if isinstance(given, str) else [names.get(c, c) for c in given]
     out |= {
-        k: names.get(step[k], step[k]) for k in ("counts", "per") if k in step
+        k: names.get(step[k], step[k]) for k in ("counts", "per", "weighs", "by") if k in step
     }  # what a count is divided by
     if given := step.get("watched"):  # the answers about dates, see watched.py
         dates = ("start", "end", "until", "entry")
@@ -3775,10 +3775,31 @@ def learned_weights(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None
     return row_weights(df, spec, mask) if spec.get("learn_weight", True) else None
 
 
+def with_counts(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
+    """For a model of a count for one day or one square metre: the number for one of them, and what each row counts,
+    where a file holds the columns to work them out."""
+    if not (per := spec.get("counted")):
+        return lf
+    schema = lf.collect_schema()
+    in_file = names_before(spec["steps"], schema)  # a file can have the names it always had
+    at = {k: c if c in schema else in_file.get(c) for k, c in per.items()}
+    number = lambda c: cast_expr(c, "number", schema[c]) if c in schema else None  # noqa: E731
+    size, count = number(at["over"]), number(at["count"])
+    made = {}
+    if size is not None:
+        size = pl.when(size > 0).then(size)
+        if count is not None and spec["target"] not in schema:
+            made[spec["target"]] = count / size
+        if at.get("weight") in schema and spec["weight"] not in schema:
+            made[spec["weight"]] = number(at["weight"]) * size
+    return lf.with_columns(**made) if made else lf
+
+
 def weights_of(lf: pl.LazyFrame, spec: dict) -> pl.Series | None:
     """The weights in a table to be scored, 1 on average, when it has that column. A weight that says nothing counts
     as an average one: here the rows are only counted, for drift and accuracy."""
     name, once = spec.get("weight"), spec.get("once")
+    lf = with_counts(lf, spec)
     schema = lf.collect_schema()
     if once and once not in schema:
         once = names_before(spec["steps"], schema).get(once)
