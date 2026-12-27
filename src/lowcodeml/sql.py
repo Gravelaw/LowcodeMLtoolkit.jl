@@ -277,11 +277,11 @@ def _gains_a_zone(to: dict, before: dict) -> bool:
     """Whether a time gets a zone here, also one inside a list or a group of values, such as (id, seen) = (id, seen)."""
     if to.get("id") == _ZONED:
         return before.get("id", "").startswith("TIMESTAMP") and before["id"] != _ZONED
-    pairs = zip(_inside(to), _inside(before), strict=False)
+    pairs = zip(_types_within(to), _types_within(before), strict=False)
     return any(_gains_a_zone(a, b) for a, b in pairs)
 
 
-def _inside(kind: dict) -> list[dict]:
+def _types_within(kind: dict) -> list[dict]:
     more = kind.get("type_info") or {}
     return (
         [more["child_type"]] if "child_type" in more else [c["second"] for c in more.get("child_types", ())]
@@ -291,7 +291,7 @@ def _inside(kind: dict) -> list[dict]:
 def _loses_digits(to: dict, before: dict) -> bool:
     if to.get("id") in ("DOUBLE", "FLOAT"):
         return before.get("id") == "DECIMAL" and before["type_info"].get("width") == 18
-    return any(_loses_digits(a, b) for a, b in zip(_inside(to), _inside(before), strict=False))
+    return any(_loses_digits(a, b) for a, b in zip(_types_within(to), _types_within(before), strict=False))
 
 
 def _two_units(node) -> Iterator[list[tuple[dict, str]]]:
