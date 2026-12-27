@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 from datetime import datetime
 
-from . import __version__, data, overview, report, scores, summary, training
+from . import __version__, data, further, overview, report, scores, summary, training
 from . import portable as core
 from .portable import PipelineError
 from .project import Store, file_lock
@@ -328,7 +328,7 @@ def _aside(
             if table not in known or data.lock_of(store, table) != key:
                 kept_away = "The table has other rows now, and later charts and tests use all of them."
             elif any(report.before_the_lock(store, f) for f in findings if f.get("table") == table):
-                kept_away = "Charts and tests from before that used every row, later ones did not use these."
+                kept_away = "Charts and tests with other test rows, or none, may have used some of these."
             what = f"{num(rows['test'])} of {num(rows['dev'] + rows['test'])} rows of {table}"
             if ahead:
                 what = f"The last {plural(how['horizon'], 'period')} of {table}, {what},"
@@ -540,6 +540,8 @@ def _aims(run: dict) -> list[str]:
 
 def _tuned(run: dict) -> list[str]:
     trials = [t for t in run.get("trials") or [] if t.get("mean") is not None]
+    if len(trials) < 2 and (came := further.chosen_in(run)):
+        return [further.chosen_words(came)]
     if len(trials) < 2:
         return ["Its settings were not searched for." if run["model"] != "baseline" else ""][
             : run["model"] != "baseline"

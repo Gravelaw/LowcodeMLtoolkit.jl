@@ -27,6 +27,7 @@ _OWN = {
     "label",
     "beside",
     "link",
+    "settings_from",
     "from_trial",
     "continue_from",
 }  # not settings of a training
@@ -527,6 +528,23 @@ def head(
     if isinstance(link, Earlier) and link.files:
         out["before"] = [file.name for file in link.files]
     return out | ({"drawings": drawings} if drawings else {})
+
+
+def chosen_in(run: dict) -> dict | None:
+    """The search that the settings of a run came out of, as its run and the number of trials. None: there was none."""
+    trials = [t for t in run.get("trials") or [] if t.get("mean") is not None]
+    if len(trials) > 1:
+        return {"run": run["id"], "of": len(trials)}
+    came = run.get("picked") or run.get("settings_from")
+    return came and {k: came[k] for k in ("run", "of", "elsewhere") if k in came}
+
+
+def chosen_words(came: dict) -> str:
+    there = " in the project that the report came from" if came.get("elsewhere") else ""
+    return (
+        f"Its settings were chosen among the {came['of']:,} trials of run {_plain(came['run'])}{there}, so its validation "
+        "score can be slightly optimistic."
+    )
 
 
 def linked(link: Picked | Earlier | None, trials: int) -> dict:

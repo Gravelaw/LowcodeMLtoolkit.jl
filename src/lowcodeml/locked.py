@@ -34,6 +34,25 @@ def candidates(manifest: dict, table: str, also: dict[str, str] | None = None) -
     return known | {name: split for name, split in tables.locks(manifest).items() if name != table}
 
 
+def lost(manifest: dict, table: str, snapshot: str, held: dict | None, of: dict[str, int]) -> dict | None:
+    """The `table` whose test rows were in this one and are not all found for certain in the rows that replace it, with
+    how many are `missing` `of` all. A changed row looks like a new one, so each that is missing may be among those
+    that would be shown. `of` has the number of test rows by split."""
+    entry = manifest["tables"].get(table)
+    if not entry or entry["snapshot"] == snapshot:
+        return None
+    before = {**entry.get("locked", {}).get("from", {})}
+    if own := tables.locks(manifest).get(table):
+        before[table] = own
+    now, unclear = (held or {}).get("from", {}), {*(held or {}).get("unclear", ())}
+    for name, was in before.items():
+        known = was["found"] if isinstance(was, dict) else of[was]
+        seen = 0 if name in unclear else now.get(name, {}).get("found", 0)
+        if seen < known:
+            return {"table": name, "missing": known - seen, "of": known}
+    return None
+
+
 def find(
     store: Store,
     meta: dict,

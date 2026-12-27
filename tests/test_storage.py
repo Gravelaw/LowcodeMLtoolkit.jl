@@ -13,6 +13,7 @@ from pathlib import Path
 import duckdb
 import polars as pl
 import pytest
+import xlsxwriter
 from conftest import people
 from test_store_files import every_kind, leave_a_log
 
@@ -491,6 +492,26 @@ def test_a_damaged_table_that_the_app_wrote_is_noticed_and_made_again(
     assert len([f for f in kept.parent.iterdir() if f.stem == "source"]) == 1
     p.predict(run, "made", tmp_path / "after.csv")
     assert (tmp_path / "after.csv").read_bytes() == (tmp_path / "before.csv").read_bytes()
+
+
+def test_a_damaged_table_of_several_sheets_is_repaired_by_the_same_file(tmp_path):
+    with xlsxwriter.Workbook(tmp_path / "book.xlsx") as book:
+        for sheet, seed in (("north", 1), ("south", 2)):
+            people(80, seed=seed).write_excel(book, worksheet=sheet)
+    p = lc.create(tmp_path / "project")
+
+    def add():
+        p.add(tmp_path / "book.xlsx", "both", parts=["north", "south"], as_one=True)
+
+    add()
+    kept = original(p, "both")
+    rows = files.read(kept)
+    kept.unlink()
+    kept.write_bytes(b"")
+    with pytest.raises(PipelineError, match=r"copy of several files is damaged.*Import the same files again"):
+        data.source_scan(p.store, "both")
+    add()
+    assert files.read(original(p, "both")).equals(rows)
 
 
 def test_a_damaged_saved_result_says_how_to_get_it_back(tmp_path):
