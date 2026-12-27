@@ -148,9 +148,9 @@ def test_what_was_made_before_the_split(project, tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["csv", "parquet"])
-@pytest.mark.parametrize("damage", ["cut", "empty", "another"])
+@pytest.mark.parametrize("damage", ["cut", "empty", "another", "deleted"])
 @pytest.mark.parametrize(("name", "more"), [("orders", {}), ("next", {}), ("next", {"like": "orders"})])
-def test_a_damaged_original_is_repaired_before_a_newer_file_comes_in(tmp_path, kind, damage, name, more):
+def test_a_missing_or_damaged_original_comes_back_before_a_newer_file(tmp_path, kind, damage, name, more):
     """Without the original nobody can tell which rows of the newer file are test rows, so they would be shown."""
 
     def write(rows, called):
@@ -166,12 +166,15 @@ def test_a_damaged_original_is_repaired_before_a_newer_file_comes_in(tmp_path, k
     stored = data.source_file(p.store, data.table_meta(p.store, "orders")["id"])
     whole = stored.read_bytes()
     other = write(orders(seed=8), f"other.{kind}").read_bytes()
-    stored.write_bytes({"cut": whole[: len(whole) // 2], "empty": b"", "another": other}[damage])
+    if damage == "deleted":  # by hand: the app keeps the file of a table with test rows
+        stored.unlink()
+        said = rf"deleted.*import orders\.{kind} again"
+    else:
+        stored.write_bytes({"cut": whole[: len(whole) // 2], "empty": b"", "another": other}[damage])
+        said = rf"copy of orders\.{kind} is damaged.*Import orders\.{kind} again"
     newer = write(orders(0, 1300), f"newer.{kind}")
     before = p.store.manifest()
-    with pytest.raises(
-        PipelineError, match=rf"copy of orders\.{kind} is damaged.*Import orders\.{kind} again"
-    ):
+    with pytest.raises(PipelineError, match=said):
         p.add(newer, name, **more)
     assert p.store.manifest() == before
     p.add(first, "orders")

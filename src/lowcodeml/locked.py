@@ -189,9 +189,9 @@ def came_prepared(store: Store, names: Iterable[str]) -> bool:
 def _numbers_behind(store: Store, split: dict) -> tuple[str, pl.Series] | None:
     """For a split of a table that a model got: the import behind that table, and the numbers of the test rows there."""
     source = tables.snapshot_meta(store, split["snapshot"])["source"]
-    if "prepared" not in source or (imported := _imported(store, split)) is None:
+    if "prepared" not in source:
         return None
-    number = source["prepared"]["number"]
+    imported, number = _imported(store, split), source["prepared"]["number"]
     if number not in imported.collect_schema():
         return None
     test = store_files.scan(tables.split_file(store, split["id"], "test")).select(ROW)
@@ -323,12 +323,10 @@ def _variants(store: Store, split: dict, related: bool) -> list[tuple[pl.LazyFra
     test, target = test.drop(FOLD, strict=False), split["target"]
     columns = tables.snapshot_meta(store, split["snapshot"])["columns"]
     then = core.names_after(split["steps"], columns)
-    out = []
-    if (imported := _imported(store, split)) is not None:
-        rows = imported.join(test.select(ROW), on=ROW, how="semi")
-        out.append((rows, {n: c for c, n in then.items()}.get(target, target)))
-        if any(c != n for c, n in then.items()):
-            out.append((rows.rename(then), target))
+    rows = _imported(store, split).join(test.select(ROW), on=ROW, how="semi")
+    out = [(rows, {n: c for c, n in then.items()}.get(target, target))]
+    if any(c != n for c, n in then.items()):
+        out.append((rows.rename(then), target))
     if related:  # joins and queries read the cleaned rows
         out.append((test, target))
     entry = store.manifest()["tables"].get(split["table"])
@@ -337,8 +335,7 @@ def _variants(store: Store, split: dict, related: bool) -> list[tuple[pl.LazyFra
         since = renames.changed(split["steps"], entry["steps"], columns)
     if since:
         in_file = {c: since.get(n, n) for c, n in then.items()}
-        if imported is not None:
-            out.append((rows.rename(in_file), since.get(target, target)))
+        out.append((rows.rename(in_file), since.get(target, target)))
         if related:
             there = test.collect_schema()
             names = {a: b for a, b in since.items() if a in there}
@@ -359,16 +356,12 @@ def _rows_of(lf: pl.LazyFrame, column: str) -> pl.Series:
     return lf.select(pl.col(column).cast(pl.UInt32).alias(ROW)).collect(engine="streaming")[ROW]
 
 
-def _imported(store: Store, split: dict) -> pl.LazyFrame | None:
-    """The table of a split as it was read from its file, before any cleaning. None when the file was deleted. A damaged
-    file has to be repaired first: without it, nobody could tell which rows of another table are test rows."""
+def _imported(store: Store, split: dict) -> pl.LazyFrame:
+    """The table of a split as it was read from its file, before any cleaning. The app never deletes the file of a split
+    that is in use. When it is gone or damaged all the same, it has to come back first: without it, nobody could tell
+    which rows of another table are test rows."""
     meta = tables.snapshot_meta(store, split["snapshot"])
-    try:
-        return core.cast_table(tables.source_rows(store, split["snapshot"]), meta["types"])
-    except PipelineError as error:
-        if error.code != "deleted":
-            raise
-        return None
+    return core.cast_table(tables.source_rows(store, split["snapshot"]), meta["types"])
 
 
 def _comparable(
