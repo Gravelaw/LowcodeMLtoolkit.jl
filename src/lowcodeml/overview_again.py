@@ -47,7 +47,7 @@ def earlier(store: Store, table: str, understand: str | None = None, where: str 
     """The overviews of the table from before its last change that could be compared with, the latest first."""
     understand = overview._asked(store, table, understand)
     where, now_ = overview._only_where(store, table, where), tables.fingerprint(store, table)
-    latest: dict[str, dict] = {}
+    latest: dict[str, tuple[tuple, dict]] = {}
     for file in samples.folder(store).glob(f"{table}-*.json"):
         kept = read_json(file)
         if (kept["table"], kept["understand"], kept.get("where")) != (table, understand, where):
@@ -56,9 +56,10 @@ def earlier(store: Store, table: str, understand: str | None = None, where: str 
             continue  # other rules find other things in the same rows
         if _not_looked(kept):
             continue
-        if kept["made_of"] != now_ and kept["made"] > latest.get(kept["made_of"], {"made": ""})["made"]:
-            latest[kept["made_of"]] = kept
-    return sorted(latest.values(), key=lambda k: k["made"], reverse=True)
+        when = (kept["made"], file.stat().st_mtime_ns)  # `made` counts seconds, and two can come within one
+        if kept["made_of"] != now_ and (kept["made_of"] not in latest or when > latest[kept["made_of"]][0]):
+            latest[kept["made_of"]] = (when, kept)
+    return [kept for _, kept in sorted(latest.values(), key=lambda one: one[0], reverse=True)]
 
 
 def _about(kept: dict) -> dict:

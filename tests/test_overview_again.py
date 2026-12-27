@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import data, samples
+from lowcodeml import data, overview, samples
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import read_json, write_json
@@ -176,3 +176,14 @@ def test_counts_only_change_beyond_chance(shop):
     shop(holes(51, blank=0.42, far=0.03, region=0.25))
     [blanks] = [x for x in p.overview_since("t", "rare")["since"] if x["kind"] == "blanks"]
     assert blanks["status"] == "changed"
+
+
+def test_the_last_overview_is_taken_also_within_one_second(shop, monkeypatch):
+    """Whatever order the folder lists its files in."""
+    moment = overview.now()
+    monkeypatch.setattr(overview, "now", lambda: moment)
+    sizes = [1500 + i for i in range(8)]
+    for i, rows in enumerate(sizes):
+        p = shop(holes(i, rows=rows))
+        p.overview("t")
+    assert [k["rows"] for k in p.overview_since("t")["choice"]] == sizes[-2::-1]
