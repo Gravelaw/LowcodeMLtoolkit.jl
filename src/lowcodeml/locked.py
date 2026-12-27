@@ -17,6 +17,7 @@ from .project import Store, digest, read_json, write_json
 from .words import listed
 
 ENOUGH = 0.5  # of the test rows, before a file counts as a newer version
+FEW = 0.1  # of all rows, half of the usual share: a score on fewer test rows is said to rest on few
 TOO_MANY = 2  # times as many rows as expected: then rows cannot be told apart by their values
 KEY = "__test_row"
 SAMPLE = 100_000  # rows to learn from that tell how often two rows are the same by chance
@@ -104,6 +105,99 @@ def why_open(store: Store, split: dict) -> str | None:
     elif any(e.split == split["id"] and e.over for e in ended(store, manifest)):
         said = f"new ones were set aside for {split['table']} since"
     return said and f"These test rows are no longer closed: {said}. The score is from before."
+
+
+def keepable(store: Store, table: str) -> list[dict]:
+    """The tables whose test rows can be the test rows of this one too, the one with the most rows first: they are in
+    it, and both predict the same column. `few` says that a score on them would rest on few rows."""
+    entry = store.table_entry(table)
+    target = next((c for c, r in entry["roles"].items() if r == "target"), None)
+    if not target or store.manifest()["task"] in ("forecasting", "analysis"):
+        return []
+    found: dict[str, dict] = {}
+    here = [
+        (name, f["split"], f["found"])
+        for name, f in (entry.get("locked") or {}).get("from", {}).items()
+        if not f.get("unclear") and f["found"] >= ENOUGH * f["of"]
+    ]
+    here += [("", split, None) for split in _alike(store, table)]
+    for name, split_id, rows in here:
+        split = _record(store, split_id)
+        if split and split["table"] != table and split["target"] == target and split["rows"]["test"]:
+            rows = split["rows"]["test"] if rows is None else rows
+            found[split["table"]] = {"table": split["table"], "split": split_id, "rows": rows}
+            found[split["table"]] |= {"of": split["rows"]["test"], "name": name}
+    few = FEW * tables.table_meta(store, table)["rows"]
+    out = [f | {"few": f["rows"] < few} for f in found.values()]
+    return sorted(out, key=lambda f: -f["rows"])
+
+
+def kept_rows(store: Store, table: str, of: str) -> tuple[dict, pl.Series]:
+    """Which rows of this table are the test rows of table `of`."""
+    if not (kept := next((f for f in keepable(store, table) if f["table"] == of), None)):
+        raise PipelineError(
+            f"The test rows of {of} cannot be kept here. At least half of them must be found in {table}, and both tables "
+            "must predict the same column. Set new ones aside.",
+            "keep",
+        )
+    if not kept["name"]:  # the very same rows
+        return kept, _rows_of(store_files.scan(store.path / "splits" / kept["split"] / "test"), ROW)
+    meta = tables.table_meta(store, table)
+    rows = core.cast_table(tables.source_scan(store, table), meta["types"])
+    found = find(store, meta, rows, {kept["name"]: kept["split"]})
+    return kept, store_files.read(file_of(store, found["id"]))[ROW]
+
+
+def learned(store: Store, split: dict) -> dict | None:
+    """How many test rows of other tables are among the rows that models learn from in this split. None when there are
+    none, or when the table has other rows by now."""
+    entry = store.manifest()["tables"].get(split["table"])
+    if not entry or entry["snapshot"] != split["snapshot"]:
+        return None
+    dev = store_files.find(store.path / "splits" / split["id"] / "dev")
+    held, there = entry.get("locked") or {}, {}
+    files = []
+    for name, f in held.get("from", {}).items():
+        if not f.get("unclear") and f["split"] != split["id"]:
+            there[f"earlier rows of {name}" if name == split["table"] else name] = f["of"]
+    if there:
+        files.append(file_of(store, held["id"]))
+    for one in _alike(store, split["table"]):
+        if one != split["id"] and (other := _record(store, one)) and other["table"] not in there:
+            there[other["table"]] = other["rows"]["test"]
+            files.append(store.path / "splits" / one / "test")
+    if not there or not dev:
+        return None
+    rows = pl.concat([store_files.scan(f).select(pl.col(ROW).cast(pl.UInt32)) for f in files]).unique()
+    mine = store_files.scan(dev).select(pl.col(ROW).cast(pl.UInt32))
+    seen = mine.join(rows, on=ROW, how="semi").select(pl.len()).collect().item()
+    return {"tables": list(there), "rows": seen, "of": sum(there.values())} if seen else None
+
+
+def learned_by(store: Store, run: dict) -> dict | None:
+    """The same for a run. As it was when the run was trained, once its table has other rows or is gone."""
+    split, entry = _record(store, run["split"]), store.manifest()["tables"].get(run["table"])
+    if split and entry and entry["snapshot"] == split["snapshot"]:
+        return learned(store, split)
+    return run.get("learned_from")
+
+
+def learned_words(found: dict) -> str:
+    whose = listed(found["tables"])
+    return (
+        f"This run learned from {found['rows']:,} of the {found['of']:,} test rows of {whose}. Its own score is right. "
+        f"On the test rows of {whose} it would look too good."
+    )
+
+
+def _alike(store: Store, table: str) -> list[str]:
+    """The splits in use of other tables with the very same rows."""
+    locks = tables.locks(store.manifest())
+    return [s for other, s in locks.items() if other != table and tables.rows_alike(store, table, other)]
+
+
+def _record(store: Store, split: str) -> dict | None:
+    return read_json(store.path / "splits" / split / "split.json") if _snapshot(store, split) else None
 
 
 def _held_splits(held: dict | None) -> dict[str, tuple[str, int]]:
@@ -688,7 +782,8 @@ def _all_held(store: Store, after: dict, past: list[Ended], names: Iterable[str]
             own = [
                 s
                 for other, s in splits.items()
-                if other in after["locks"]
+                if other != name  # an earlier table can have had the name of this one, with other rows
+                and other in after["locks"]
                 and other in manifest["tables"]
                 and tables.rows_alike(store, name, other)
             ]

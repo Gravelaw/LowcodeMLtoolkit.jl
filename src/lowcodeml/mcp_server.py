@@ -3308,12 +3308,19 @@ def _models(app: Server) -> None:
                 "from training rows"
             ),
         ] = None,
+        keep: Annotated[
+            str | None,
+            Field(
+                description="Another table with the same rows, such as an older version of the file: its test rows are "
+                "the test rows here too. Best when a warning says that they are in this table"
+            ),
+        ] = None,
     ) -> dict:
         """Lock test rows away and make validation folds. Set the target role first. Training needs this.
         The user is asked first if there is a split already."""
         approved(answer)
         options = {"strategy": strategy, "folds": folds, "test_size": test_size, "positive": positive}
-        options |= {"move_fills": move_fills, "ended_by": ended_by}
+        options |= {"move_fills": move_fills, "ended_by": ended_by, "keep": keep}
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
         time_options |= {"step": step, "delay": delay, "level": level, "events": events}
         time_options |= {"before_events": before_events, "after_events": after_events, "levels": levels}

@@ -1081,13 +1081,23 @@ def test_files_in_any_order(tmp_path, seed):
                 roles = p.store.table_entry(name)["roles"]
                 if "target" not in roles.values():
                     p.roles(name, churn="target", number="id")
-                new = p.split(name, seed=turn)["id"]
+                offers = locked.keepable(p.store, name)
+                kept = offers[0] if offers and rng.random() < 0.5 else None
+                made = p.split(name, seed=turn, keep=kept and kept["table"])
+                new = made["id"]
+                if kept:
+                    assert test_rows(p, new) <= live[kept["split"]][1]
+                    assert len(test_rows(p, new)) >= kept["rows"]
                 line = [e for e in p.store.audit_log() if e["event"] == "split created"][-1]
                 assert all(live[s][0] == name for s in line["ends"] if s in live)
                 live = {s: v for s, v in live.items() if s not in line["ends"]} | {
                     new: (name, test_rows(p, new))
                 }
                 test = set().union(*(v[1] for v in live.values()))
+                dev = set(store_files.read(data.split_file(p.store, new, "dev"))["number"].to_list())
+                others = set().union(*(v[1] for s, v in live.items() if s != new))
+                learned = locked.learned(p.store, made)
+                assert (learned["rows"] if learned else 0) == len(dev & others), (done, name)
             elif do == "rename" and name in there:
                 p.rename(name, {str(rng.choice(["size", "churn", "price"])): f"new{turn}"})
             elif there and name not in there:
@@ -1101,6 +1111,20 @@ def test_files_in_any_order(tmp_path, seed):
             seen = shown(p, table) & test
             assert not seen or any("test rows" in n for n in told.get(table, [])), (done, table, len(seen))
             assert not seen, (done, table, len(seen), "with a note")
+
+
+def test_another_table_under_the_name_of_a_removed_one(project):
+    """Its rows are not locked by the numbers that test rows had in the first one."""
+    p = project
+    p.split("orders")
+    test = test_rows(p)
+    p.save_query("SELECT * FROM orders", "rest")
+    actions.remove_table(p.store, "orders")
+    p.save_query("SELECT * FROM rest", "orders")
+    p.roles("orders", churn="target", number="id")
+    made = p.split("orders")
+    assert not p.store.table_entry("orders").get("locked")
+    assert shown(p, "orders") == set(range(1000)) - test - test_rows(p, made["id"])
 
 
 def test_a_project_of_an_older_version(project, tmp_path):

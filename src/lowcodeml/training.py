@@ -103,6 +103,8 @@ def make_split(
     levels: str | list[str] | None = None,
     move_fills: bool = False,
     balanced: int | None = None,
+    keep: str | None = None,
+    rows: list[int] | None = None,
 ) -> dict:
     """Set test rows aside and assign the others to folds. The two parts are written to separate files.
 
@@ -117,7 +119,10 @@ def make_split(
     more. They are remembered for the table.
     A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
     steps and gives the same way of filling to the preparation, which learns from training rows only.
-    `balanced` is only for repeating an older split: the way in which its groups were placed.
+    `keep` names another table with the same rows, such as an older version of the file: its test rows are the test
+    rows here too, and all others are to learn from. With groups, all rows of a group with a kept row are test rows.
+    `balanced` is only for repeating an older split: the way in which its groups were placed. `rows` are the numbers of
+    the test rows that were kept, for a project in which the other table is not there.
     """
     manifest = store.manifest()
     task = manifest["task"]
@@ -165,6 +170,12 @@ def make_split(
             raise PipelineError(f"A {role} split needs a column with the role '{role}'.")
     if strategy == "stratified" and default != "stratified":
         raise PipelineError("A stratified split needs a classification target.")
+    if keep and strategy in ("time", "horizon"):
+        raise PipelineError(
+            f"The test rows of {keep} cannot be kept where the latest rows are the test: models would learn from rows that "
+            "came after them. Set new ones aside.",
+            "keep",
+        )
 
     from . import origin  # it reads runs, which are made here
 
@@ -213,7 +224,16 @@ def make_split(
         settings["balanced"] = core.PLACING if balanced is None else balanced
     if once and strategy == "group":
         settings["once"] = True
-    if settings.get("balanced") == 1 and test_size:
+    kept = None
+    if keep:
+        settings["keep"] = keep
+        if rows is None:
+            kept, numbers = locked.kept_rows(store, table, keep)
+        else:
+            numbers = pl.Series(ROW, rows, pl.UInt32)
+    elif strategy not in ("time", "horizon"):
+        warnings += [_can_keep(store, table, one) for one in locked.keepable(store, table)[:1]]
+    if settings.get("balanced") == 1 and test_size and not keep:
         warnings.append(
             f"The test rows were chosen in the way of an older split, so that scores can be compared. That way takes "
             f"the largest groups of '{by_role['group']}' too often. Set test rows aside anew, and train again, for "
@@ -296,7 +316,13 @@ def make_split(
             used = used.scatter(used.arg_true().filter(pl.Series(late)), False)
             df, folds_of_rows = df.filter(pl.Series(~late)), folds_of_rows[~late]
     else:
-        folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target)
+        test = _kept_here(df, numbers, settings, keep) if keep else None
+        folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target, test)
+        if keep and len(test) < locked.FEW * df.height:
+            warnings.append(
+                f"Only {len(test):,} of {df.height:,} rows are test rows, because those of {keep} were kept. The score on "
+                "them rests on few rows."
+            )
     outcome_rows = per_class = None
     if classes:
         warnings += _missing_classes(df[target], classes, folds_of_rows, settings, labels)
@@ -369,6 +395,7 @@ def make_split(
         **({"class_rows": per_class} if classes else {}),
         "excluded": before - df.height,
         "warnings": warnings,
+        **({"kept": _same_test(_split_record(store, kept["split"]))} if kept else {}),
     }
     with store.new_folder("splits", split_id, key="dev") as work:
         every = pl.Series(FOLD, folds_of_rows)
@@ -415,6 +442,50 @@ def make_split(
         ends=ends,
     )
     return get_split(store, split_id)
+
+
+def _kept_here(df: pl.DataFrame, numbers: pl.Series, settings: dict, of: str) -> pl.Series:
+    """The rows that are the test here, when those of another table are kept. A group stays whole."""
+    test = pl.col(ROW).is_in(numbers.cast(df[ROW].dtype).implode())
+    if group := settings.get("group"):
+        test = pl.col(group).is_in(df.filter(test)[group].drop_nulls().unique().implode()) | test
+    found = df.filter(test)[ROW]
+    if not found.len():
+        raise PipelineError(f"No row with a known target is a test row of {of}. Set new ones aside.", "keep")
+    return found
+
+
+def _can_keep(store: Store, table: str, kept: dict) -> str:
+    """Said when new test rows are drawn in a table that holds those of another."""
+    return (
+        f"{kept['rows']:,} of the {kept['of']:,} test rows of {kept['table']} are in this table too, and models can learn "
+        f"from them here. To keep the same test rows in both tables, choose this when you set rows aside. In Python: "
+        f'p.split("{table}", keep="{kept["table"]}"). On the command line: --keep "{kept["table"]}".'
+    )
+
+
+def repeat_split(store: Store, table: str, old: dict) -> tuple[dict, str | None]:
+    """Set rows aside in the way of an older split, and what is different now. Rows of another table are kept again
+    where they are still found, and otherwise new ones are drawn."""
+    how, said = split_options(old), None
+    if (keep := how.get("keep")) and all(one["table"] != keep for one in locked.keepable(store, table)):
+        del how["keep"]
+        said = f"The test rows of {keep} are not found in {table} any more, so new ones were set aside."
+    return make_split(store, table, **how), said
+
+
+def test_rows(store: Store, split_id: str) -> list[int]:
+    """The numbers of the test rows, for where a split that kept those of another table is made again without it."""
+    return store_files.scan(tables.split_file(store, split_id, "test")).select(ROW).collect()[ROW].to_list()
+
+
+def _split_record(store: Store, split_id: str) -> dict:
+    return read_json(store.path / "splits" / split_id / "split.json")
+
+
+def _same_test(split: dict) -> list[str]:
+    """The split, and those whose test rows it kept: who opens the rows of one has seen those of all."""
+    return [split["id"], *split.get("kept", [])]
 
 
 def _how_watched(store: Store, table: str, view: Path, dev: pl.DataFrame, target: str, event: dict) -> dict:
@@ -674,6 +745,8 @@ def _counts_rows_as_before(store: Store, split: dict, entry: dict) -> bool:
 def _same_rows(look: dict, split: dict) -> bool:
     """Whether a look at test rows can have shown rows of this split: they share an imported file, and the
     split was not made from rows that left those test rows out."""
+    if {look["split"], *look.get("kept", [])} & {*_same_test(split)}:
+        return True
     mine = split.get("origins", {split["source_sha256"]: []})
     theirs = look.get("origins", [look["source_sha256"]])
     return any(sha in mine and look["split"] not in mine[sha] for sha in theirs)
@@ -1691,6 +1764,7 @@ def train(
                 "curves": _curves(*held, spec, own, much),
                 "rows": df.height,
                 "test_exposed": bool(split["evaluations"]),
+                **({"learned_from": learned} if (learned := locked.learned(store, split)) else {}),
                 "device": fitted["model"].get(
                     "device", {"requested": "cpu", "actual": "cpu", "reason": None}
                 ),
@@ -3637,6 +3711,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
             tables.split_file(store, run["split"], part)
         entry = {"run": run["id"], "split": run["split"], "source_sha256": split["source_sha256"]}
         entry["origins"] = list(split.get("origins", [split["source_sha256"]]))
+        entry |= {"kept": split["kept"]} if split.get("kept") else {}
         entry |= {"time": now(), "by": by, "number": len(earlier) + 1}
         store.audit("test rows opened", run=run["id"], split=run["split"], by=by, number=entry["number"])
         write_json(path, [*_evaluations(store), entry])

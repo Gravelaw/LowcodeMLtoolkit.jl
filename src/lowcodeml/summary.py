@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import data, forecasting, scores, training, weak
+from . import data, forecasting, locked, scores, training, weak
 from .portable import (
     PATTERN_TASKS,
     PipelineError,
@@ -218,6 +218,9 @@ def cautions(store: Store, run: dict) -> list[dict]:
                 else "know"
             )
             found.append({"level": level, "about": "relies", "text": text})
+        if run["model"] != "baseline" and (learned := locked.learned_by(store, run)):
+            text = locked.learned_words(learned)
+            found.append({"level": "know", "about": "learned", "text": text})
     for note in notes:
         about = "worse" if _ON_ITS_OWN.match(note) else None
         found.append({"level": _weight(note), "about": about, "text": note})

@@ -254,7 +254,10 @@ def _splits(store: Store, manifest: dict, tables: list[dict], runs: list[dict]) 
 
 def _split(store: Store, key: str) -> dict:
     split = training.get_split(store, key)
-    return {"id": key, "table": split["table"], "settings": training.split_options(split)}
+    settings = training.split_options(split)
+    if "keep" in settings:  # the other table may not be in the pack
+        settings["rows"] = training.test_rows(store, key)
+    return {"id": key, "table": split["table"], "settings": settings}
 
 
 def _network(store: Store, name: str, work: Path) -> None:
@@ -278,9 +281,7 @@ def _versions() -> str:
             seen[key] = found.version
             wanted += [re.split(r"[^\w.-]", r)[0] for r in found.requires or [] if "extra ==" not in r]
     lines = [f"{k}=={v}" for k, v in sorted(seen.items()) if k != "ithax-ml"]
-    return "\n".join(
-        [f"# Ithax-ML {__version__}, and what it was running with", *lines, ""]
-    )
+    return "\n".join([f"# Ithax-ML {__version__}, and what it was running with", *lines, ""])
 
 
 def _read_me(content: dict, store: Store) -> str:

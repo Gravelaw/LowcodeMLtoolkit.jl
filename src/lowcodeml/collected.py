@@ -134,7 +134,7 @@ def train_again(
     table = _free_name(store, save, split["table"])
     progress(f"Adding {plural(fresh.height, 'row')} to those of {split['table']}", None)
     _keep_table(store, table, split, base, fresh, name, source)
-    made = training.make_split(store, table, **training.split_options(split))
+    made, _ = training.repeat_split(store, table, split)
     from .renewal import training_again
 
     new = training_again(store, run, progress, training.get_split(store, made["id"]))

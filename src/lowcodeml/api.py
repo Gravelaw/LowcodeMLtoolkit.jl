@@ -914,6 +914,7 @@ def _table(store: Store, name: str) -> dict:
         "steps": entry["steps"],
         "rules": entry.get("rules", []),
         "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
+        "keepable": data.locked.keepable(store, name),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
         "prep_from": entry.get("prep_from"),
