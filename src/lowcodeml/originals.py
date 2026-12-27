@@ -17,8 +17,8 @@ from typing import Any
 import duckdb
 import polars as pl
 
+from . import as_shown, in_time, one_row, sql
 from . import data as tables
-from . import in_time, one_row, sql
 from . import portable as core
 from . import portable_sources as ps
 from . import store_files as stored
@@ -213,11 +213,7 @@ def _signs(store: Store, meta: dict, steps: list[dict]) -> dict[str, list[str]]:
     """The signs of the amounts in a table, such as €, to notice another one in a new file."""
     columns, known = core.amount_columns({"inputs": meta["types"], "steps": steps}), meta.get("signs", {})
     rest = [c for c in columns if c not in known]
-    found = (
-        core.signs_of(stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"]), rest)
-        if rest
-        else {}
-    )
+    found = core.signs_of(tables.source_rows(store, meta["id"]), rest) if rest else {}
     return {c: known.get(c, found.get(c)) for c in columns}
 
 
@@ -282,7 +278,7 @@ def _read(store: Store, recipe: dict, meta: dict, needed: list[str]) -> dict:
     names = core.names_after(part["steps"], part["types"]).items()
     kept = {now.lower(): c for c, now in names if now not in changed and c not in changed}
     today = dict(names)
-    lf, keys = stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"]), []
+    lf, keys = tables.source_rows(store, meta["id"]), []
 
     def alone(columns: list[str]) -> bool:
         found = sorted({kept[c] for c in columns if c in kept})
@@ -316,7 +312,7 @@ def _try(
     first, wanted = recipe["first"], list(needed)
 
     def imported(name: str) -> pl.LazyFrame:
-        return stored.scan_source(tables.source_file(store, versions[name]["id"]), versions[name]["dialect"])
+        return tables.source_rows(store, versions[name]["id"])
 
     current = {n for n, meta in versions.items() if meta["id"] == store.table_entry(n)["snapshot"]}
     rows, half = _tried(imported(first).head(LOOKED).collect().drop(ROW))
@@ -525,14 +521,23 @@ def open_originals(
             table = source or name
             if table in known:
                 meta = tables.table_meta(store, table)
-                found[name], origin = tables.source_scan(store, table), meta["source"]
+                part = recipe["tables"][name]
+                shown = as_shown.rows(
+                    store, table, part["types"], part["steps"], answered=name == recipe["first"]
+                )
+                found[name], origin = shown.lf, meta["source"]
+                if shown.names:
+                    found[name] = shown.named
+                notes += shown.notes
+                if shown.fixes:
+                    origin = {**origin, "fixes": shown.fixes}
                 if not source:
                     day = str(meta.get("imported") or "")[:10]
                     notes.append(f"{name} is the table in the project{f', imported {day}' if day else ''}.")
             else:
                 (work / f"in-{at}").mkdir()
                 found[name], origin = open_source(Path(table), work / f"in-{at}", options or {})
-            sources[name] = {"name": origin["name"], "sha256": origin["sha256"]}
+            sources[name] = {k: origin[k] for k in ("name", "sha256", "fixes") if k in origin}
         unusual: dict[str, str] = {}
         together = ps.put_together(recipe, found, work, unusual)
         if words := unusual.pop(ps.MOMENT, None):  # nothing that differs from the training, so no drift

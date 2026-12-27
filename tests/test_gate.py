@@ -387,6 +387,7 @@ async def _answers(p, home):
     return p, right, await ask(server(home), WRONG)
 
 
+@pytest.mark.together("answers")
 async def test_no_answer_holds_a_planted_text(answers):
     _, right, wrong = answers
     assert [t for t, _, text in right + wrong if PLANTED.search(text)] == []
@@ -426,6 +427,7 @@ async def test_no_answer_holds_a_planted_text(answers):
     assert "broken" not in rule and rule["rows"] == "fewer than 5"
 
 
+@pytest.mark.together("answers")
 async def test_saved_fixes_keep_their_typed_values_here(answers):
     """The assistant hears that there are values to look at, but not which."""
     _, right, wrong = answers
@@ -464,6 +466,7 @@ async def test_saved_fixes_are_no_way_around(p, tmp_path):
     assert kept[1] and "income" not in kept[2], kept
 
 
+@pytest.mark.together("answers")
 async def test_errors_say_what_would_be_right(answers):
     """Below 600 characters, with a value or a tool that works, and without the words of Python."""
     _, _, wrong = answers
@@ -481,6 +484,7 @@ async def test_errors_say_what_would_be_right(answers):
     assert "cox" not in next(x for t, _, x in wrong if t == "train_model")
 
 
+@pytest.mark.together("answers")
 async def test_every_call_is_written_down_without_values(answers):
     p, _, _ = answers
     mine = [c for c in (*RIGHT, *WRONG) if c[1].get("project") == "demo"]

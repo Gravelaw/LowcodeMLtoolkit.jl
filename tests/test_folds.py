@@ -437,3 +437,20 @@ def test_two_fits_never_share_the_graphics_card(split, monkeypatch):
     for one, other in zip(alone["trials"], run["trials"], strict=True):
         assert one["folds"] == other["folds"]
         assert other.get("device") == ("cuda" if other["model"] == "xgboost" else None)
+
+
+def test_a_background_step_loads_only_what_it_needs():
+    """Every step is its own process, so what is loaded at its start makes each click slower."""
+    code = "import sys, lowcodeml.jobs, lowcodeml.actions; print(*sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=PATIENCE)
+    assert done.returncode == 0, done.stderr
+    heavy = {
+        "scipy.stats",
+        "scipy.special",
+        "scipy.linalg",
+        "scipy.optimize",
+        "sklearn",
+        "lightgbm",
+        "pandas",
+    }
+    assert heavy & set(done.stdout.split()) == set()
