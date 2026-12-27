@@ -1,6 +1,11 @@
 """The register of column types: one place that knows them, and old projects that keep their answers."""
 
 import ast
+import os
+import re
+import shutil
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -13,20 +18,41 @@ from lowcodeml import store_files
 
 OLD = Path(__file__).parent / "assets" / "old-project"
 SOURCE = Path(core.__file__).parent
+OLD_TYPES = {
+    "integer", "number", "amount", "amount_comma", "boolean", "date", "date_dmy", "date_mdy", "datetime", "category", "text",
+}  # fmt: skip
 FAMILIES = {"whole", "decimal", "yes or no", "date", "moment", "label", "text"}
-# Names that only column types have. "number", "date" and "text" are also words for other things.
-OWN_NAMES = {"integer", "amount", "amount_comma", "boolean", "date_dmy", "date_mdy", "category", "datetime"}
-# What may still ask for a name, because the way of writing matters there or the word means something else.
+# Code that may still compare with a word that is also the name of a type, and what the word means there.
 MAY_ASK = {
-    ("portable.py", "cast_expr"): "reads each way of writing",
-    ("portable.py", "reads_numbers"): "amount() of a formula",
-    ("portable.py", "amount_columns"): "amount() of a formula",
-    ("data.py", "infer_types"): "tells the ways of writing apart",
-    ("data.py", "_guess"): "tells the ways of writing apart",
-    ("data.py", "_settle"): "tells the ways of writing apart",
-    ("combine.py", "_kind"): "a type of DuckDB",
-}
-KINDS_OF_A_FACT = {"category", "datetime"}  # `fact["kind"] == "category"` is about what a column holds
+    "data.py": {"infer_types", "_guess", "_settle"},  # tell the ways of writing apart
+    "portable.py amount() of a formula": {"amount_columns", "reads_numbers"},
+    "portable.py what a part of a formula gives": {"a_number", "call"},
+    "portable.py what a prepared column holds": {"prep_names", "apply_prep"},
+    "portable_forecast.py periods that are numbers": {
+        "period_numbers", "period_dates", "period_settings", "_calendar", "partial_period",
+    },
+    "forecasting.py periods that are numbers": {"_periods_of"},
+    "described.py periods that are numbers": {"_moments"},
+    "combine.py families of types of DuckDB": {
+        "_kind", "_equals", "_without_values", "__init__", "_comparable", "_suggest_measures", "_pair_up", "_would_match",
+    },
+    "in_time.py families of types of DuckDB": {"__init__"},
+    "queries.py families of types of Polars": {"_outputs", "_test", "_constant", "tidy"},
+    "sql_words.py families of types of DuckDB": {"_wrong_kind", "_compared"},
+    "describe.py families of types of Polars": {"_measures", "_part"},
+    "features.py what a prepared column holds": {"describe", "_words_for"},
+    "renames.py two ways to read text, tried in turn": {"_unlike"},
+    "gate.py an entry of an answer, and a kind of chart": {"_two_tables", "_on_dashboard"},
+    "blocks.py a part of a report": {"check"},
+    "report.py a part of a report": {"change"},
+    "cli.py an entry of an answer": {"show"},
+}  # fmt: skip
+ALLOWED = {(where.split()[0], function) for where, functions in MAY_ASK.items() for function in functions}
+FACTS = {
+    "kind",
+    "every",
+    "block",
+}  # `fact["kind"] == "category"` is about what a column holds, not about its type
 
 
 @pytest.fixture
@@ -38,7 +64,7 @@ def old(tmp_path):
 
 def test_an_old_project_and_its_models_give_the_same_answers(old, tmp_path):
     known = pl.read_csv(OLD / "answers.csv")
-    assert set(old.types("trees").values()) == set(core.TYPES)
+    assert set(old.types("trees").values()) == OLD_TYPES
     for number, model in enumerate(known.columns, 1):
         old.predict(f"{number:04}", OLD / "new.csv", tmp_path / f"{model}.csv")
         now = pl.read_csv(tmp_path / f"{model}.csv")["y"]
@@ -72,15 +98,28 @@ def test_the_names_in_duckdb_are_those_of_the_same_columns():
         assert str(duckdb.sql("SELECT x FROM frame").types[0]) == about.duckdb, name
 
 
-def _names_asked(tree: ast.Module):
-    """Every comparison with the name of a type, with the function it is in."""
+def _names_asked(tree: ast.Module, names: set[str]):
+    """Every comparison with nothing but names of types, with the function it is in."""
+
+    def words(side):
+        if not isinstance(side, ast.Constant | ast.Tuple | ast.List | ast.Set):
+            return set()
+        return {c.value for c in ast.walk(side) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+
+    def fact(side):
+        return (
+            isinstance(side, ast.Subscript)
+            and isinstance(side.slice, ast.Constant)
+            and side.slice.value in FACTS
+        )
 
     def inside(node, function):
         for child in ast.iter_child_nodes(node):
             here = child.name if isinstance(child, ast.FunctionDef) else function
             if isinstance(child, ast.Compare):
-                words = {c.value for c in ast.walk(child) if isinstance(c, ast.Constant)}
-                yield here, child, {w for w in words if isinstance(w, str)} & OWN_NAMES
+                sides = [child.left, *child.comparators]
+                if any(w and w <= names for w in map(words, sides)) and not any(map(fact, sides)):
+                    yield here, child
             yield from inside(child, here)
 
     yield from inside(tree, "")
@@ -88,24 +127,85 @@ def _names_asked(tree: ast.Module):
 
 def test_no_other_code_asks_for_the_name_of_a_type():
     """A new type must need one line in the register, not a search through the app."""
-    found = []
-    for file in sorted(SOURCE.glob("*.py")):
-        for function, node, names in _names_asked(ast.parse(file.read_text("utf-8"))):
-            code = ast.unparse(node)
-            if not names or (file.name, function) in MAY_ASK:
-                continue
-            if names <= KINDS_OF_A_FACT and "type" not in code:
-                continue
-            found.append(f"{file.name}:{node.lineno} in {function}: {code}")
+    found = [
+        f"{file.name}:{node.lineno} in {function}: {ast.unparse(node)}"
+        for file in sorted(SOURCE.glob("*.py"))
+        for function, node in _names_asked(ast.parse(file.read_text("utf-8")), set(core.REGISTER))
+        if (file.name, function) not in ALLOWED
+    ]
     assert not found, "Ask a set of the register, such as core.WHOLE_TYPES:\n" + "\n".join(found)
 
 
+MORE = """
+    "whole_2": Type("trial", "whole", pl.Int64(), "BIGINT"),
+    "decimal_trial": Type("trial", "decimal", pl.Float64(), "DOUBLE"),
+    "moment_2": Type("trial", "moment", pl.Datetime("us"), "TIMESTAMP"),
+    "label_2": Type("trial", "label", pl.String(), "VARCHAR"),
+"""
+TRY_THEM = """
+import sys
+import polars as pl
+import lowcodeml as lc
+from pathlib import Path
+
+folder = Path(sys.argv[1])
+rows = 60
+pl.DataFrame({
+    "id": range(rows), "big": [9007199254740993 + i for i in range(rows)], "part": [i % 7 + 0.5 for i in range(rows)],
+    "at": [f"2026-01-{1 + i % 28:02d} 10:{i % 60:02d}:00" for i in range(rows)], "code": [i % 3 for i in range(rows)],
+    "y": [i % 7 * 2.0 + i % 3 for i in range(rows)],
+}).write_csv(folder / "t.csv")
+p = lc.create(folder / "p", task="regression")
+p.add(folder / "t.csv", "t")
+chosen = {"big": "whole_2", "part": "decimal_trial", "at": "moment_2", "code": "label_2"}
+p.types("t", **chosen)
+seen = p.frame("t")
+assert seen["big"].to_list() == [9007199254740993 + i for i in range(rows)]
+assert [seen.schema[c] for c in chosen] == [pl.Int64, pl.Float64, pl.Datetime("us"), pl.String]
+p.reshape("t", save="long", families={"value": ["big", "part"]})
+assert p.types("long")["code"] == "label_2"
+p.roles("t", id="id", y="target")
+p.split("t", folds=2)
+run = p.train("linear", features=["part", "at", "code"])
+p.predict(run, folder / "t.csv", folder / "out.csv")
+assert pl.read_csv(folder / "out.csv").height == rows
+print("done")
+"""
+
+
+def test_a_new_type_needs_one_line(tmp_path):
+    shutil.copytree(SOURCE, tmp_path / "app" / "lowcodeml", ignore=shutil.ignore_patterns("__pycache__"))
+    register = tmp_path / "app" / "lowcodeml" / "portable.py"
+    code = register.read_text("utf-8")
+    assert code.count("\nREGISTER = {\n") == 1
+    register.write_text(code.replace("\nREGISTER = {\n", "\nREGISTER = {" + MORE), "utf-8")
+    (tmp_path / "try_them.py").write_text(TRY_THEM, "utf-8")
+    done = subprocess.run(
+        [sys.executable, tmp_path / "try_them.py", tmp_path],
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([str(tmp_path / "app"), os.environ.get("PYTHONPATH", "")]),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0 and "done" in done.stdout, done.stderr
+
+
 def test_the_page_asks_for_families_too():
-    found = []
-    for file in sorted((SOURCE / "ui").glob("*.js")):
-        for number, line in enumerate(file.read_text("utf-8").splitlines(), 1):
-            for name in ("integer", "amount_comma", "date_dmy", "date_mdy"):
-                if f'"{name}"' in line:
-                    found.append(f"{file.name}:{number}")
+    """The names that mean nothing else, and lists of names. The words in `typeWords` say how a type is written."""
+    own = "|".join(
+        sorted(set(core.REGISTER) - {"number", "amount", "date", "text", "category", "datetime", "boolean"})
+    )
+    every = "|".join(sorted(core.REGISTER))
+    several = rf'\[("({every})"(, )?){{2,}}\]'
+    # These ask what a value is for a question or for a fix. The server says it, and "date" and "number" are families.
+    families = {"builder.js", "pages-clean.js"}
+    found = [
+        f"{file.name}:{number}"
+        for file in sorted((SOURCE / "ui").glob("*.js"))
+        for number, line in enumerate(file.read_text("utf-8").splitlines(), 1)
+        if re.search(rf'"({own})"', line) or (file.name not in families and re.search(several, line))
+    ]
     # When rows were first seen: amounts would lose their sign, so only plain numbers are offered.
-    assert [f.split(":")[0] for f in found if not f.startswith("pages-boards")] == ["pages-deploy.js"]
+    assert [f.split(":")[0] for f in found] == ["pages-deploy.js"], found

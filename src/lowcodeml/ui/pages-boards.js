@@ -24,10 +24,10 @@ function numberForm(app, start, act) {
   const names = Object.keys(app.view.tables), name = select(names, start?.table ?? names[0]), rest = h("div", { class: "form" });
   let settings;
   const fill = (old) => {
-    const { types } = app.view.tables[name.value], of = (kinds) => Object.keys(types).filter((c) => kinds.includes(types[c]));
+    const { types } = app.view.tables[name.value], of = (...families) => Object.keys(types).filter((c) => isType(types[c], ...families));
     const [day, period] = old.across?.split(/:(?=[a-z]+$)/) ?? [""];
-    const up = select([["", "Number of rows"], ...of(["number", "integer", "boolean"])], old.up ?? ""), how = select(Object.entries(HOW).filter(([key]) => key !== "rows"), old.summary ?? "mean");
-    const date = select([["", "All rows together"], ...of(["date", "datetime"])], day), each = select([["day", "Day"], ["week", "Week"], ["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]], period ?? "month");
+    const up = select([["", "Number of rows"], ...of("whole", "decimal", "yes or no")], old.up ?? ""), how = select(Object.entries(HOW).filter(([key]) => key !== "rows"), old.summary ?? "mean");
+    const date = select([["", "All rows together"], ...of("date", "moment")], day), each = select([["day", "Day"], ["week", "Week"], ["month", "Month"], ["quarter", "Quarter"], ["year", "Year"]], period ?? "month");
     const parts = [field("Number", up), field("Summary", how), field("Compare over", date), field("Period", each, "The last complete one stands beside the one before it.")];
     const fit = () => {
       parts[1].hidden = !up.value;
