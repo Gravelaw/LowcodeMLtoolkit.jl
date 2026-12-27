@@ -1004,7 +1004,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--others", type=float, default=0.2, help="random rows, as a share of the flagged ones")
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--file", help="name of a new .csv file in the exports folder")
+    p.add_argument("--file", help="name of a new .csv or .xlsx file in the exports folder")
+    p.add_argument(
+        "--kind", choices=("csv", "xlsx"), help="kind of file; csv, if left out. xlsx is for Excel"
+    )
     p = command("lists", "Lists that were made to be checked, and what was found on them")
     p.add_argument("run", nargs="?")
     p = command("read-list", "Take a checked list back, as a table with the verdict as target")
@@ -1896,7 +1899,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "unusual-side-by-side":
         return project.compare_unusual(*args.runs), 0
     if name == "make-list":
-        return project.make_list(args.run, args.rows, others=args.others, seed=args.seed, file=args.file), 0
+        options = {"others": args.others, "seed": args.seed, "file": args.file, "kind": args.kind}
+        return project.make_list(args.run, args.rows, **options), 0
     if name == "lists":
         return project.lists(args.run), 0
     if name == "read-list":

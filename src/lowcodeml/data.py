@@ -2389,10 +2389,18 @@ def _excel_text(lf: pl.LazyFrame, schema: pl.Schema) -> dict[str, str]:
 
 
 def write_excel(
-    lf: pl.LazyFrame, path: Path, about: list[tuple[str, Any]], sheet: str = "Table"
+    lf: pl.LazyFrame,
+    path: Path,
+    about: list[tuple[str, Any]],
+    sheet: str = "Table",
+    *,
+    yes_or_no: str | None = None,
 ) -> list[str]:
     """Write rows to an Excel file, cell by cell as they are: text stays text, also 007 and =1+1. The last sheet says
-    where they come from: pairs of a name and what it says. Returns notes about columns that had to become text."""
+    where they come from: pairs of a name and what it says. Returns notes about columns that had to become text.
+
+    The cells of the column `yes_or_no` offer these two words, for a person to fill in. Such a sheet can be sorted by
+    its headings, which keeps every row together."""
     import xlsxwriter
 
     schema = lf.collect_schema()
@@ -2455,6 +2463,17 @@ def write_excel(
                     if value is not None:
                         write, more = writers[at]
                         write(line, at, value, *more)
+        if yes_or_no and rows:
+            page.autofilter(0, 0, rows, len(schema) - 1)
+            at = schema.names().index(yes_or_no)
+            offered = {
+                "validate": "list",
+                "source": ["yes", "no"],
+                "error_type": "warning",  # another way to write it, such as Yes, may stay
+                "error_title": "Yes or no?",
+                "error_message": "Write yes or no. Leave the cell blank when nobody knows.",
+            }
+            page.data_validation(1, at, rows, at, offered)
         page = book.add_worksheet("About")
         page.set_column(0, 0, 22)
         page.set_column(1, 1, 90)

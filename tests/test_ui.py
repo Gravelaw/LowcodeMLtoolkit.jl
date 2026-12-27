@@ -814,17 +814,19 @@ def test_flagged_rows_become_a_list_and_a_table_to_train_on(page, workbench, tmp
     page.get_by_role("button", name="Make a list to check…").click()
     dialog = page.get_by_role("dialog", name="Make a list to check")
     expect(dialog.get_by_role("spinbutton", name="Flagged rows")).to_have_value("30")
+    expect(dialog.get_by_label("Kind of file")).to_have_value("xlsx")
     dialog.get_by_role("button", name="Make the list").click()
     expect(dialog).to_contain_text("30 flagged rows and 6 random ones, mixed")
     with page.expect_download() as got:
         dialog.get_by_role("button", name="Download").click()
-    got.value.save_as(tmp_path / "list.csv")
+    got.value.save_as(tmp_path / "list.xlsx")
+    assert got.value.suggested_filename == "shoppers to check.xlsx"
     dialog.get_by_role("button", name="Close", exact=True).last.click()
     lists = page.get_by_role("region", name="Lists to check")
     expect(lists).to_contain_text("Not read back yet")
 
     # The verdict column comes back filled in, the first time with a word that is none.
-    sheet = pl.read_csv(tmp_path / "list.csv", infer_schema=False)
+    sheet = pl.read_excel(tmp_path / "list.xlsx")
     sheet.with_columns(verdict=pl.lit("perhaps")).write_csv(tmp_path / "perhaps.csv")
     dear = pl.col("spend").cast(pl.Float64) > 100
     sheet.with_columns(verdict=pl.when(dear).then(pl.lit("yes")).otherwise(pl.lit("no"))).write_csv(

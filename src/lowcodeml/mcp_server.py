@@ -958,7 +958,7 @@ class Server:
         chosen = {k: v for k, v in params.items() if v is not None}
         return view(action, run_action(self.store(project), action, chosen))
 
-    async def job(self, ctx: Context, project: str, kind: str, **params: Any) -> dict:
+    async def job(self, ctx: Context, project: str, kind: str, /, **params: Any) -> dict:
         """Start slow work in its own process and wait a while for it."""
         store = self.store(project)
         chosen = {k: v for k, v in params.items() if v is not None}
@@ -2619,11 +2619,14 @@ def _questions(app: Server) -> None:
         others: Annotated[
             float, Field(gt=0, le=1, description="Random rows among them, as a share of the flagged ones")
         ] = 0.2,
+        kind: Annotated[
+            Literal["xlsx", "csv"], Field(description="xlsx for Excel, or csv for any other program")
+        ] = "xlsx",
     ) -> dict:
-        """Write flagged rows and random others to a CSV file in the exports folder, for a person to write yes or no in the
+        """Write flagged rows and random others to a file in the exports folder, for a person to write yes or no in the
         column verdict. Never fill in verdicts yourself. Do not tell the user which rows were flagged before they are
         done: that would sway them. Read the file back with read_check_list."""
-        return await app.job(ctx, project, "make_list", run_id=run, rows=rows, others=others)
+        return await app.job(ctx, project, "make_list", run_id=run, rows=rows, others=others, kind=kind)
 
     @app.tool("Lists to check", reads=True)
     def check_lists(project: Project, run: RunId | None = None) -> list[dict]:

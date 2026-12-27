@@ -676,7 +676,8 @@ class Project:
         return save_result(self.store, _run_id(run), name)
 
     def make_list(self, run: dict | str | int, rows: int | None = None, **options: Any) -> dict:
-        """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file."""
+        """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file, and
+        kind: csv, or xlsx for Excel."""
         from .checklist import make_list
 
         return make_list(self.store, _run_id(run), rows, **options)

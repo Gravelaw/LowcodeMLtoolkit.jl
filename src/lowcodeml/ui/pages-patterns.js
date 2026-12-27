@@ -166,16 +166,16 @@ function keepTable(app, run) {
 
 /** Flagged rows and random others in a file, for somebody to write a verdict on. */
 function makeList(app, run) {
-  const most = run.result.flagged, few = input(Math.min(most, 500), { type: "number", min: 1, max: most, required: true }), others = input(20, { type: "number", min: 1, max: 100, required: true });
+  const most = run.result.flagged, few = input(Math.min(most, 500), { type: "number", min: 1, max: most, required: true }), others = input(20, { type: "number", min: 1, max: 100, required: true }), kind = select([["xlsx", "Excel"], ["csv", "CSV, for any program"]], "xlsx", null);
   const body = form("Make the list", async (say) => {
-    const made = await app.run("make_list", { run_id: run.id, rows: Number(few.value), others: Number(others.value) / 100 }, "Make a list to check", { say, always: true });
+    const made = await app.run("make_list", { run_id: run.id, rows: Number(few.value), others: Number(others.value) / 100, kind: kind.value }, "Make a list to check", { say, always: true });
     if (!made) return;
     listsOf(app, run);
     body.replaceChildren(h("p", { class: "lead" }, `${plural(made.rows, "flagged row")} and ${plural(made.others, "random one")}, mixed`), h("p", null, `Write yes or no in the column ${made.verdict}. Leave it blank when nobody knows. Then come back here and choose "Read the checked list".`),
       ...(made.notes.length ? [list(made.notes)] : []), facts([["On this computer", h("code", null, made.path)]]),
       h("div", { class: "row" }, button("Download", async () => save(await blob(`${app.home()}/exports/${encodeURIComponent(made.file)}`), made.file), "main"), button("Copy the path", () => copyText(made.path)), button("Close", () => close())));
-  }, h("p", null, "A file for Excel, with an empty column for the verdict. It does not say which rows were flagged, so that nobody is swayed."),
-  field("Flagged rows", few, `The most unusual first, of ${num(most)}.`), field("Random other rows, per 100 flagged ones", others, "They show how many cases the search missed."));
+  }, h("p", null, "A file with an empty column for the verdict. It does not say which rows were flagged, so that nobody is swayed."),
+  field("Flagged rows", few, `The most unusual first, of ${num(most)}.`), field("Random other rows, per 100 flagged ones", others, "They show how many cases the search missed."), field("Kind of file", kind, "In Excel, each cell of the verdict offers yes and no."));
   const { close } = dialog("Make a list to check", body, [closer("Cancel")]);
 }
 
