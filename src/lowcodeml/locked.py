@@ -512,8 +512,8 @@ def _match(
     store: Store, rows: pl.LazyFrame, split: dict, related: bool, named_by: list[list[str]]
 ) -> tuple[pl.Series, int, str, bool] | None:
     """Row numbers of the test rows in `rows`, how many different test rows they are, what the target is called there, and
-    whether an id was there to find them by. None if the two tables cannot hold the same rows. A row with the same id as a test row is that row, also when
-    a value in it was corrected. `named_by` are ids that name each of `rows` once."""
+    whether an id was there to find them by. None if the two tables cannot hold the same rows. A row with the same id as
+    a test row is that row, also when a value in it was corrected. `named_by` are ids that name each of `rows` once."""
     columns = [c for c in rows.collect_schema() if c != ROW]
     here, seen, called, by_id = [], [], None, False
     for whole, target in _variants(store, split, related):
@@ -596,12 +596,15 @@ def _imported(store: Store, split: dict) -> pl.LazyFrame | None:
 def _comparable(
     one: pl.LazyFrame, two: pl.LazyFrame, columns: list[str]
 ) -> tuple[pl.LazyFrame, pl.LazyFrame]:
-    """The same columns in the same types: 5 in one file is 5.0 in the next, when that has a 5.5 further down."""
+    """The same columns in the same types: 5 in one file is 5.0 in the next, when that has a 5.5 further down, and a day
+    in a workbook is midnight in a text file."""
     a, b = one.collect_schema(), two.collect_schema()
 
     def plain(column: str) -> pl.Expr:
         if a[column].is_numeric() and b[column].is_numeric():
             return pl.col(column).cast(pl.Float64)
+        if {a[column].base_type(), b[column].base_type()} == {pl.Date, pl.Datetime}:
+            return pl.col(column).cast(pl.Datetime("us"))
         return pl.col(column) if a[column] == b[column] else pl.col(column).cast(pl.String)
 
     each = [plain(c) for c in columns]

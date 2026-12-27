@@ -148,7 +148,9 @@ def test_excel_days_keep_the_type_of_the_table_before(tmp_path):
     p.add(book, "orders")
     for name in ("june", "orders"):
         assert data.file_types(p.store, name)["bought"] == kind
-        assert p.frame(name)["bought"].to_list() == old["bought"].to_list()
+        assert p.frame(name).height < rows  # the test rows of before are known by their id
+        with data.every_row():
+            assert p.frame(name)["bought"].to_list() == old["bought"].to_list()
     p.predict(run, tmp_path / "orders.csv", tmp_path / "csv.csv")
     p.predict(run, book, tmp_path / "xlsx.csv")
     assert (tmp_path / "csv.csv").read_bytes() == (tmp_path / "xlsx.csv").read_bytes()

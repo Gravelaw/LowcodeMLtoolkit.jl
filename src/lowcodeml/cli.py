@@ -3891,7 +3891,7 @@ def show(result: Any) -> str:
         return show_refreshed(result)
     if "versions" in result and "least" in result:
         return show_pipeline(result)
-    if "runs" in result and all("who" in r for r in result["runs"]):
+    if result.keys() == {"runs"} and all("who" in r for r in result["runs"]):
         return "\n".join(map(show_past_run, result["runs"])) or "It did not run yet."
     if "rows_in_file" in result:
         return show_found(result)
