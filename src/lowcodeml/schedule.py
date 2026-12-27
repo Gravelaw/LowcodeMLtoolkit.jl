@@ -196,10 +196,10 @@ def _ps(text: str) -> str:
 
 
 def _windows(task: str, about: str, command: list[str], at: str, files: dict) -> tuple[str, str, str]:
-    program, arguments = command[0], subprocess.list2cmdline(command[1:])
+    # A task has no variables of its own there, and one for the whole account would stay when the task goes.
+    more = [part for k, v in files.items() for part in ("--with", f"{k}={v}")]
+    program, arguments = command[0], subprocess.list2cmdline([*command[1:], *more])
     lines = [
-        f"[Environment]::SetEnvironmentVariable({_ps(k)}, {_ps(v)}, 'User')" for k, v in files.items()
-    ] + [
         f"$action = New-ScheduledTaskAction -Execute {_ps(program)} -Argument {_ps(arguments)}",
         f"$trigger = New-ScheduledTaskTrigger -Daily -At {at}",
         "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries "
@@ -241,7 +241,9 @@ def _systemd(task: str, about: str, command: list[str], at: str, files: dict) ->
     return (
         "\n".join(parts) + "\n",
         "Open a terminal, paste this text and press Enter.",
-        f"systemctl --user disable --now {task}.timer",
+        f"systemctl --user disable --now {task}.timer &&\n"
+        f"rm -f {folder}/{task}.service {folder}/{task}.timer &&\n"
+        "systemctl --user daemon-reload",
     )
 
 

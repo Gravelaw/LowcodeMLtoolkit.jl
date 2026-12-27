@@ -393,8 +393,17 @@ class ClickHouse:
         self.settings = self.readonly != "1"  # such an account may set nothing, not even a time limit
         self.version = self.ask("select version()")[0][0]
 
-    def _send(self, sql: str, seconds: float, values: dict | None = None, bare: bool = False, **more: Any):
-        """One request. Redirects are not followed: a password goes only to the address it was typed for."""
+    def _send(
+        self,
+        sql: str,
+        seconds: float,
+        values: dict | None = None,
+        bare: bool = False,
+        kills: bool = False,
+        **more: Any,
+    ):
+        """One request. Redirects are not followed: a password goes only to the address it was typed for. One that `kills`
+        is not itself what a stop is about."""
         asked = {"query_id": f"ithax-ml-{uuid.uuid4().hex}", **(values or {})}
         if c := self.connection.get("database"):
             asked["database"] = c
@@ -406,7 +415,11 @@ class ClickHouse:
                 **more,
             }
         made = reach(self.connection, self.trusted, seconds)
-        self.id, self.running = asked["query_id"], made
+        if not kills:
+            self.id, self.running = asked["query_id"], made
+            if self.stopped:  # it came a moment before, when there was nothing to stop
+                made.close()
+                raise Problem("stopped")
         try:
             made.request(
                 "POST",
@@ -446,11 +459,11 @@ class ClickHouse:
             self.running = None
 
     def stop(self) -> None:
-        self.stopped = True
+        self.stopped = True  # first, so that no request begins after this look at what runs
         mine, running = self.id, self.running
         with contextlib.suppress(Exception):
             made, answer = self._send(
-                f"kill query where query_id = '{mine}' async", 5, bare=not self.settings
+                f"kill query where query_id = '{mine}' async", 5, bare=not self.settings, kills=True
             )
             answer.read()
             made.close()

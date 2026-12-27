@@ -11,6 +11,7 @@ the connection it is used again only once somebody typed the same password for t
 
 from __future__ import annotations
 
+import argparse
 import base64
 import contextlib
 import importlib
@@ -47,6 +48,14 @@ _typed: dict[str, tuple[str, str]] = {}  # name: (server it was typed for, passw
 def variable(name: str) -> str:
     """How a connection is called in the name of a variable: "my shop" is MY_SHOP."""
     return re.sub(r"[^A-Z0-9]", "_", name.upper())
+
+
+def place(said: str) -> tuple[str, str]:
+    """NAME=PATH from a command line. Only names that say where something lies, never a password itself."""
+    name, _, path = said.partition("=")
+    if not path or not (name == "ITHAX_ML_HOME" or (name.startswith(FILE) and name != FILE)):
+        raise argparse.ArgumentTypeError(f"write ITHAX_ML_HOME=FOLDER or {FILE}NAME=FILE")
+    return name, path
 
 
 def take_environment() -> None:
