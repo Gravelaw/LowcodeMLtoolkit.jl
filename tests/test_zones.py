@@ -2,6 +2,7 @@
 
 import datetime as dt
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -164,3 +165,49 @@ def test_a_model_reads_new_rows_in_the_zone(tmp_path):
         p.predict(run, tmp_path / "new.csv", tmp_path / "out.csv")
         found = pl.read_csv(tmp_path / "out.csv")
         assert found.select(pl.last().n_unique()).item() == 1, model
+
+
+def test_a_length_of_time_can_be_the_time_until_something_happens(tmp_path):
+    rng = np.random.default_rng(1)
+    age = rng.integers(20, 80, 250)
+    seconds = [int(s) for s in rng.exponential(2e8 / age)]
+    pl.DataFrame(
+        {
+            "age": age,
+            "took": [f"{s // 3600}:{s // 60 % 60:02}:{s % 60:02}" for s in seconds],
+            "over": rng.random(250) < 0.7,
+        }
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="survival")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", took="duration_days")
+    p.roles("t", took="target", over="event")
+    p.split("t", test_size=0)
+    run = p.train("cox")
+    assert run["summary"]["concordance"]["mean"] > 0.5
+    assert p.frame("t")["took"].max() == pytest.approx(max(seconds) / 86400)
+    p.predict(run["id"], tmp_path / "t.csv", tmp_path / "out.csv")
+    assert pl.read_csv(tmp_path / "out.csv").height == 250
+
+
+def test_new_rows_from_the_original_tables_match_by_exact_keys_as_by_numbers(tmp_path):
+    """FE-19: the same predictions, to the last byte, whether the key is an exact decimal or a number."""
+    keys = [f"{i / 4:.2f}" for i in range(60)]
+    at = [f"2024-07-{1 + i % 28:02}T{i % 24:02}:30:00+00:00" for i in range(60)]
+    pl.DataFrame({"k": keys, "at": at, "x": range(60)}).write_csv(tmp_path / "a.csv")
+    pl.DataFrame({"k": keys * 3, "y": np.sin(np.arange(180))}).write_csv(tmp_path / "b.csv")
+    made = []
+    for kind in ("number", "decimal_2"):
+        p = lc.create(tmp_path / kind, task="regression")
+        for name in "ab":
+            p.add(tmp_path / f"{name}.csv", name)
+            p.types(name, k=kind)
+        p.types("a", at="datetime:Europe/Berlin")
+        p.save_query("SELECT b.k, b.y, a.x, hour(a.at) AS h FROM b JOIN a USING (k)", "both")
+        assert p.types("both")["k"] == kind and p.frame("both").filter(pl.col("x") == 0)["h"][0] == 2
+        p.roles("both", y="target")
+        p.split("both", test_size=0)
+        run, out = p.train("ridge"), tmp_path / f"{kind}.csv"
+        p.predict(run["id"], {n: tmp_path / f"{n}.csv" for n in "ab"}, out)
+        made.append(out.read_bytes())
+    assert made[0] == made[1]
