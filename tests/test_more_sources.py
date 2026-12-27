@@ -29,7 +29,7 @@ from test_connections import certificates
 from test_databases import _by_hand, home, project  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import connections, data, passwords, pipelines, remote
+from lowcodeml import across, connections, data, passwords, pipelines, remote
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.source_base import engine
@@ -378,7 +378,8 @@ def test_a_condition_chooses_the_same_rows_there_and_here(source, project):  # n
     to, tried = project.store.path / ".tmp" / "one.parquet", 0
     df, _ = _copied(project, source)
     db = engine()
-    db.register("odd", df)
+    shown = df.with_columns(pl.col(pl.Datetime("ns", "UTC")).dt.cast_time_unit("us"))  # as a project shows it
+    db.register("odd", shown)
     for column, values in FILTERS.items():
         if column not in df.columns:
             continue
@@ -639,6 +640,130 @@ def test_delta_a_folder_that_is_one_table(lake, project):  # noqa: F811
     with pytest.raises(PipelineError, match="is not there"):
         remote.close_all()
         remote.list_tables("one")
+
+
+# ---- one question
+
+
+def test_influx_times_mean_the_same_live_and_in_a_copy(influx, project):  # noqa: F811
+    """The server keeps billionths of a second, a copy shows millionths."""
+    influx.connect()
+    _copied(project, influx)
+    alike = lambda where: [  # noqa: E731
+        project.query(f"select id from {t} where time > '1900-01-01' and {where} order by id")["id"].to_list()
+        for t in ("odd", "shop.odd")
+    ]
+    found = 0
+    for op in ("=", "<>", "<", "<=", ">", ">="):
+        for value in (
+            "2024-02-29 23:59:59.123456",
+            "2024-02-29 23:59:59.123457",
+            "2000-01-01",
+            "1969-12-31 23:59:59",
+        ):
+            copy, live = alike(f"time {op} timestamp '{value}'")
+            assert copy == live, (op, value)
+            found += len(live)
+    assert found > 20
+    for where in (
+        "time in (timestamp '2024-02-29 23:59:59.123456', timestamp '2000-01-01')",
+        "time between timestamp '2000-01-01' and timestamp '2024-02-29 23:59:59.123456'",
+        "time > now() - interval '30 years'",
+        "time <= timestamptz '2024-02-29 23:59:59.123456+00'",
+        "time::timestamptz > now() - interval '30 years'",
+        "time - interval '1 day' < timestamp '2000-01-01'",
+    ):
+        copy, live = alike(where)
+        assert copy == live and live, where
+    joined = "select count(*) n from odd join shop.odd s on s.time = odd.time and s.id = odd.id where s.time > '1900-01-01'"
+    assert project.query(joined)["n"].item() == 5
+    # So many rows are enough only when all conditions mean the same there.
+    some = project.query("select id from shop.odd where time > timestamp '2000-01-01' limit 2")
+    assert some.height == 2 and {*some["id"]} <= {1, 5}
+
+
+def test_delta_can_be_read_while_somebody_writes(delta, lake, project):  # noqa: F811
+    delta.connect()
+    log = lake / "odd" / "_delta_log"
+    (log / f"{2:020}.json#1").write_text("{")
+    (log / f"{2:020}.json.tmp").write_text("{")
+    (log / f"{3:020}.checkpoint.parquet#1").write_text("")
+    assert project.query("select id from shop.odd").height == 5
+    assert [h["version"] for h in remote.list_columns("shop", "main.odd")["history"]] == [1, 0]
+
+
+def test_delta_one_question_reads_one_version(delta, lake, project, monkeypatch):  # noqa: F811
+    delta.connect()
+    fetch, calls = across._fetch_one, []
+
+    def slowly(*args, **more):
+        fetch(*args, **more)
+        calls.append(1)
+        if len(calls) == 1:  # between the first and the second reading
+            _odd_rows().head(1).write_delta(lake / "odd", mode="append")
+
+    monkeypatch.setattr(across, "_fetch_one", slowly)
+    sql = (
+        "select (select count(*) from shop.odd where id < 3) + (select count(*) from shop.odd where id > 0) n"
+    )
+    assert project.query(sql, fresh=True)["n"].item() == 7 and len(calls) == 2
+    assert project.query(sql, fresh=True)["n"].item() == 9
+
+
+def test_oracle_one_question_reads_one_moment(oracle_server, oracle, project, monkeypatch):  # noqa: F811
+    do, _ = oracle_server
+    do("drop table ithax_test.marks", missing_ok=True)
+    do(
+        "create table ithax_test.marks (id int primary key, mark varchar2(1))",
+        "insert into ithax_test.marks select level, 'a' from dual connect by level <= 100",
+        "grant read on ithax_test.marks to ithax_test_reader",
+    )
+    oracle.connect()
+    fetch, calls = across._fetch_one, []
+
+    def slowly(*args, **more):
+        fetch(*args, **more)
+        calls.append(1)
+        do("update ithax_test.marks set mark = case mark when 'a' then 'b' else 'a' end")
+
+    monkeypatch.setattr(across, "_fetch_one", slowly)
+    sql = "select (select count(*) from shop.marks where mark = 'a') + (select count(*) from shop.marks where mark = 'b') n"
+    for _ in range(3):
+        assert project.query(sql, fresh=True)["n"].item() == 100
+    assert len(calls) >= 6
+
+
+def test_oracle_test_rows_are_known_by_every_way_to_a_table(oracle_server, oracle, project):  # noqa: F811
+    do, _ = oracle_server
+    do("drop table ithax_test.visits cascade constraints", missing_ok=True)
+    do(
+        "create table ithax_test.visits (seen_at timestamp(6) with local time zone primary key, id int, answer varchar2(3))",
+        "insert into ithax_test.visits select timestamp '2025-01-01 00:00:00 +00:00' + numtodsinterval(level, 'HOUR'), "
+        "level, case mod(level, 3) when 0 then 'yes' else 'no' end from dual connect by level <= 200",
+        "create or replace view ithax_test.shown as select id, answer from ithax_test.visits",
+        "create or replace synonym ithax_test.other_name for ithax_test.shown",
+        "create or replace view ithax_test.shown_twice as select id from ithax_test.other_name",
+        "create or replace function ithax_test.same(x int) return int is begin return x; end;",
+        "create or replace view ithax_test.worked_out as select ithax_test.same(id) id from ithax_test.visits",
+        *(
+            f"grant read on ithax_test.{t} to ithax_test_reader"
+            for t in ("visits", "shown", "shown_twice", "worked_out")
+        ),
+    )
+    do("begin dbms_stats.gather_table_stats('ITHAX_TEST', 'VISITS'); end;")
+    oracle.connect()
+    remote.copy_table(project.store, "shop", {"schema": "ITHAX_TEST", "name": "VISITS"}, "visits", large=True)
+    project.store.update(lambda m: m.update(task="classification"))
+    project.roles("visits", ANSWER="target")
+    project.split("visits")
+    left = project.query("select id from visits")
+    assert 0 < left.height < 200
+    assert {*project.query("select id from shop.visits")["ID"]} == {*left["ID"]}
+    connections.save({**oracle.connection, "name": "other", "address": "localhost"}, oracle.password)
+    assert project.query("select id from other.visits").height == left.height
+    for view in ("shown", "shown_twice", "worked_out"):
+        with pytest.raises(PipelineError, match="could show them"):
+            project.query(f"select * from shop.{view} join visits using (id)", large=True)
 
 
 # ---- connecting

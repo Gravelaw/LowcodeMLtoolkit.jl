@@ -284,7 +284,8 @@ def test_a_condition_chooses_the_same_rows_there_and_here(odd, project, zone):
     to = project.store.path / ".tmp" / "one.parquet"
     df, _ = _copied(project)
     db = engine()
-    db.register("odd", df)
+    shown = df.with_columns(pl.col(pl.Datetime("ns", "UTC")).dt.cast_time_unit("us"))  # as a project shows it
+    db.register("odd", shown)
     tried = 0
     for column, values in FILTERS.items():
         if column not in df.columns:

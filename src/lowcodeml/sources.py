@@ -147,7 +147,7 @@ def postgres_rule(
         else:
             rule.target = EXACT
     elif base == "money":
-        rule.target, rule.read = EXACT, f"{q}::numeric::text"
+        rule.target, rule.read, rule.sent = EXACT, f"{q}::numeric::text", False
         rule.note = "money without its currency sign"
     elif base == "float8":
         rule.target, rule.read = "number", q
@@ -180,7 +180,7 @@ def postgres_rule(
         elif base not in ("time", "inet", "cidr", "macaddr"):
             rule.note = f"the type {shown} is written as text"
     if rule.target != "text":
-        rule.plain = rule.order = q
+        rule.plain = rule.order = f"{q}::bigint" if base == "oid" else q  # -1 is a large number as an oid
     return rule
 
 
@@ -361,6 +361,34 @@ def delta_rule(name: str, shown: str) -> Rule:
         rule.read, rule.sent = f"to_json({q})::varchar", False
         rule.note = "written as text"
     return rule
+
+
+def finer(rule: Rule) -> bool:
+    """Whether its times come with billionths of a second. Everything here goes by millionths, and leaves the rest off."""
+    return rule.target == "moment" and bool(re.search(r"^Timestamp\(|DateTime64\([789]", rule.type))
+
+
+def cut(time: str) -> str:
+    """A TIMESTAMP_NS of DuckDB in whole millionths of a second, always the one before. DuckDB itself would round."""
+    n = f"epoch_ns({time})"
+    return f"make_timestamp(({n} - (({n} % 1000 + 1000) % 1000)) // 1000)"
+
+
+def _in_millionths(one: dict) -> list[dict] | None:
+    """A condition on such times for the server: it lets through all rows that fit without the rest, and maybe some more.
+    None when it can't be said like that."""
+    if one["op"] == "in":
+        return None
+    if one["op"] not in ("=", "<="):
+        return [one]
+    try:
+        after = datetime.fromisoformat(one["value"]) + timedelta(microseconds=1)
+    except OverflowError:
+        return None
+    return [
+        *([{**one, "op": ">="}] if one["op"] == "=" else []),
+        {**one, "op": "<", "value": after.isoformat(sep=" ")},
+    ]
 
 
 # ---- which rows
@@ -588,8 +616,12 @@ def sent_conditions(
     kind: str, rules: dict[str, Rule], where: list[dict]
 ) -> tuple[list[str], dict[str, str], list[dict]]:
     """The conditions for the server, the values that travel beside the query, and the conditions that stay here."""
-    out, values, left = [], {}, []
+    out, values, left, asked = [], {}, [], []
     for one in where:
+        some = _in_millionths(one) if finer(rules[one["column"]]) else [one]
+        asked += some or []
+        left += [one] if some is None else []
+    for one in asked:
         rule, op = rules[one["column"]], one["op"]
         if op in ("blank", "not_blank"):
             column = quoted(kind, rule.name)
@@ -605,17 +637,22 @@ def sent_conditions(
         if _stays(kind, rule, op, values_):
             left.append(one)
             continue
+        plain = rule.plain
+        if kind == "postgresql" and rule.target == "text":
+            # A value has a collation, too, and not one that fits every column: the server then refuses some columns,
+            # and uses no index for others.
+            plain += ' collate "default"'
         shown = [_shown(kind, rule, v, values) for v in values_]
         if op == "in":
             # ClickHouse wants one type for a whole list, and 1.5 among whole numbers is another one. Oracle takes no more
             # than 1,000 values in a list.
             each = " or ".join(f"{rule.plain} = {v}" for v in shown)
             as_list = kind in ("postgresql", "delta")
-            text = f"{rule.plain} in ({', '.join(shown)})" if as_list else f"({each})"
+            text = f"{plain} in ({', '.join(shown)})" if as_list else f"({each})"
         elif op == "!=":
             text = f"({quoted(kind, rule.name)} is null or {rule.order} <> {shown[0]})"
         else:
-            text = f"{rule.plain if op == '=' else rule.order} {op} {shown[0]}"
+            text = f"{plain if op == '=' else rule.order} {op} {shown[0]}"
         if kind == "clickhouse" and rule.type.removeprefix("Nullable(").startswith("Float64"):
             text = f"({text} or isNaN({rule.plain}))"  # DuckDB counts it as the largest value, ClickHouse leaves it out
         out.append(text)
@@ -670,6 +707,8 @@ def local_conditions(rules: dict[str, Rule], where: list[dict], names: dict[str,
     out = []
     for one in where:
         rule, op, column = rules[one["column"]], one["op"], names[one["column"]]
+        if finer(rule):
+            column = cut(f"{column} at time zone 'UTC'")
 
         def shown(value: str, rule: Rule = rule) -> str:
             return _here(rule, value)

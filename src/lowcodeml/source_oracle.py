@@ -7,6 +7,7 @@ zone of a time.
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import socket
 import ssl
@@ -18,12 +19,23 @@ from typing import Any
 
 import duckdb
 
-from .source_base import CONNECT, MOST_TABLES, NOT_ALLOWED, Problem, engine, listed, text, web_problem
+from .source_base import (
+    CONNECT,
+    MOST_BEHIND,
+    MOST_TABLES,
+    NOT_ALLOWED,
+    Problem,
+    engine,
+    listed,
+    text,
+    web_problem,
+)
 from .sources import Rule, oracle_rule, quoted
 
 BATCH, LONG_BATCH = 50_000, 2_000  # rows at a time; fewer when a column can hold whole documents
 # The tables of Oracle itself stay out of sight.
 _OURS = "in (select username from all_users where oracle_maintained = 'N')"
+_SHOW_ROWS = ("TABLE", "VIEW", "MATERIALIZED VIEW", "SYNONYM")
 _CHANGES = "('INSERT', 'UPDATE', 'DELETE', 'ALTER')"
 
 
@@ -38,6 +50,7 @@ class Oracle:
         self.driver = oracledb
         oracledb.defaults.fetch_lobs = False
         self.stopped = False
+        self.held = False  # whether everything is read in one transaction
         self.long = False  # whether a column of the next query can hold whole documents
         self.db: Any = None
         self.db = self._open(connection, password, trusted)
@@ -91,17 +104,20 @@ class Oracle:
         clock = threading.Timer(seconds, stop)
         clock.daemon = True
         try:
-            self.db.rollback()
+            if not self.held:
+                self.db.rollback()
             self.db.call_timeout = int((seconds + 10) * 1000)
-            self.db.cursor().execute("set transaction read only")
+            if not self.held:
+                self.db.cursor().execute("set transaction read only")
             clock.start()
             yield
         except Exception as error:
             raise Problem("slow") if late.is_set() else self._problem(error) from None
         finally:
             clock.cancel()
-            with contextlib.suppress(Exception):
-                self.db.rollback()
+            if not self.held:
+                with contextlib.suppress(Exception):
+                    self.db.rollback()
 
     def ask(self, sql: str, seconds: float = 20, **values: Any) -> list[tuple]:
         def work() -> list[tuple]:
@@ -118,7 +134,11 @@ class Oracle:
             try:
                 return work()
             except Problem as problem:
-                if wait is None or "ORA-01466" not in str(problem) or self.stopped:
+                if "ORA-01466" not in str(problem) or self.stopped:
+                    raise
+                if self.held:
+                    raise Problem("moment") from None  # this one stays too early, so another has to begin
+                if wait is None:
                     raise
             time.sleep(wait)
 
@@ -211,6 +231,54 @@ class Oracle:
             **at,
         )
         return rules, {"key": [r[0] for r in key]}
+
+    def whose(self) -> str:
+        parts = ", ".join(
+            f"sys_context('userenv', '{p}')" for p in ("db_unique_name", "con_name", "server_host")
+        )
+        return json.dumps(self.ask(f"select {parts} from dual")[0])
+
+    def behind(self, table: dict) -> list[list[str]] | None:
+        """The tables whose rows this one shows, through views and other names. None when that can't be told: a view
+        uses a function that somebody wrote or another server, or this account may not see what it is made of."""
+        out, waiting = [], [(table["schema"], table["name"])]
+        while waiting:
+            one = waiting.pop()
+            if one in out:
+                continue
+            out.append(one)
+            at = {"s": one[0], "t": one[1]}
+            kinds = {
+                r[0]
+                for r in self.ask(
+                    "select object_type from all_objects where owner = :s and object_name = :t and object_type in "
+                    "('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'SYNONYM')",
+                    60,
+                    **at,
+                )
+            }
+            if kinds == {"TABLE"}:
+                continue
+            found = self.ask(
+                f"""select d.referenced_owner, d.referenced_name, d.referenced_type, d.referenced_link_name
+                from all_dependencies d where d.owner = :s and d.name = :t
+                and d.type in ('VIEW', 'MATERIALIZED VIEW', 'SYNONYM') and d.referenced_owner {_OURS}""",
+                60,
+                **at,
+            )
+            # A stored view names its own table as well.
+            if not found or len(out) > MOST_BEHIND:
+                return None
+            if any(link or kind not in _SHOW_ROWS for _, _, kind, link in found):
+                return None
+            waiting += [(owner, name) for owner, name, _, _ in found]
+        return [list(one) for one in out]
+
+    def hold(self, tables: list[dict]) -> None:
+        """From now on every question of this connection sees the rows of one moment."""
+        self.db.rollback()
+        self.db.cursor().execute("set transaction read only")
+        self.held = True
 
     def estimate(self, sql: str, values: dict, table: dict) -> tuple[int | None, int | None]:
         """From the statistics of the table. The plan of a query would have to be written into a table there."""

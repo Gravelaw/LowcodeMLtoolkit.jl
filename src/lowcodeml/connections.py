@@ -19,7 +19,7 @@ from pathlib import Path
 
 import tomli_w
 
-from . import passwords
+from . import data, passwords
 from .own_code import home_folder
 from .portable import PipelineError
 from .project import Store, check_name, digest, file_lock, now, read_json, write_atomic, write_json
@@ -109,6 +109,30 @@ def on_this_computer(address: str) -> bool:
         return ipaddress.ip_address(address.strip("[]")).is_loopback
     except ValueError:
         return False
+
+
+def places(connection: dict, table: dict, found: dict) -> dict[str, list[str]]:
+    """What a table of a server is recognised by, whoever reads it and by whichever way: `own` is the table itself, and
+    `all` also those whose rows it shows, see `behind` in `source_helper`. No name of a server or table stands in it."""
+    kind, address = connection["kind"], connection.get("address") or ""
+    address = "localhost" if on_this_computer(address) else address.lower()
+    inside = (
+        connection.get("database") if kind != "clickhouse" else None
+    )  # there it is the first part of the name
+    if kind == "delta":  # one table can lie in the folders of several connections
+        key = f"{data.SERVER}{digest([kind, os.path.normcase(os.path.realpath(found['place']))], 16)}/table"
+        return {"own": [key], "all": [key]}
+    servers = [digest([kind, address, connection.get("port"), inside], 16)]
+    servers += [digest([kind, found["whose"]], 16)] if found.get("whose") else []
+
+    def keys(schema: str, name: str) -> list[str]:
+        return [f"{data.SERVER}{s}/{digest([schema, name], 16)}" for s in servers]
+
+    own, behind = keys(table["schema"], table["name"]), found.get("behind")
+    more = [k for t in behind or [] for k in keys(*t)] + [
+        f"{data.SERVER}{s}/*" for s in servers if behind is None
+    ]
+    return {"own": own, "all": list(dict.fromkeys([*own, *more]))}
 
 
 def checked(connection: dict) -> dict:
@@ -520,6 +544,7 @@ _WORDS = {
     "helper": "The part that talks to {name} ended without a word. Try again.",
     "large": "{name} sent more than 2 GB, so this was stopped. Nothing was kept. Choose fewer rows or columns, or read all of "
     "it on purpose.",
+    "moment": "Somebody is changing the tables of {name} just now. Try again in a few seconds.",
     "nan": "{name} sent a number that can't be read.",
 }
 

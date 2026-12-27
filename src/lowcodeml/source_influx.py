@@ -22,7 +22,7 @@ class Influx:
         self.connection, self.token, self.trusted = connection, password, trusted
         self.running: http.client.HTTPConnection | None = None
         self.stopped = False
-        self.version = self.build = ""
+        self.version = self.build = self.cluster = ""
         self.ask("select 1 as one")
         with contextlib.suppress(Problem, OSError, http.client.HTTPException):  # only the ping tells it
             made = reach(connection, trusted, 5)
@@ -32,6 +32,7 @@ class Influx:
                 told.get("x-influxdb-version") or "",
                 told.get("x-influxdb-build") or "",
             )
+            self.cluster = told.get("cluster-uuid") or ""
             made.close()
 
     def _send(self, sql: str, seconds: float, values: dict | None, form: str):
@@ -124,6 +125,14 @@ class Influx:
         rules.sort(key=lambda r: (r.type[:9] != "Timestamp", r.type != "tag"))
         # Its tags and its time name a row. A tag can be missing, and a blank names nothing, so no key is promised.
         return rules, {"key": []}
+
+    def whose(self) -> str:
+        if not self.cluster:
+            raise Problem("server")
+        return f"{self.cluster}/{self.connection['database']}"
+
+    def behind(self, table: dict) -> list[list[str]]:
+        return [[table["schema"], table["name"]]]  # there are no views
 
     def estimate(self, sql: str, values: dict, table: dict) -> tuple[int | None, int | None]:
         return None, None  # it tells nobody before it has counted

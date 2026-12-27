@@ -45,6 +45,7 @@ class Delta:
         except duckdb.Error as error:
             raise Problem("extra_version", str(error)) from error
         self.version = "Delta Lake"
+        self.held: dict[Path, int] = {}  # the version of each table that one question reads
 
     def ask(self, sql: str, seconds: float = 20) -> list[tuple]:
         with self._limit(seconds):
@@ -118,7 +119,7 @@ class Delta:
         found = {
             int(p.name[:20])
             for p in (place / LOG).iterdir()
-            if re.match(r"\d{20}\.(json|checkpoint)", p.name)
+            if re.match(r"\d{20}\.(json|checkpoint(\..+)?\.parquet)$", p.name)
         }
         return sorted(found, reverse=True)
 
@@ -127,7 +128,7 @@ class Delta:
         known = self._versions(place)
         if not known:
             raise Problem("no_table")
-        version = known[0] if table.get("version") is None else int(table["version"])
+        version = self.held.get(place, known[0]) if table.get("version") is None else int(table["version"])
         self._closed(place, version)
         found = self.ask(f"describe select * from {_scan(place, version)}")
         facts = {"key": [], "place": str(place), "version": version, "history": self._history(place, known)}
@@ -167,6 +168,17 @@ class Delta:
                 with contextlib.suppress(duckdb.BinderException):  # a table without such marks
                     if self.db.execute(sql).fetchall()[0][0]:
                         raise Problem("outside_folder")
+
+    def whose(self) -> str:
+        return ""  # its folder says it, see `connections.places`
+
+    def behind(self, table: dict) -> list[list[str]]:
+        return [[table["schema"], table["name"]]]
+
+    def hold(self, tables: list[dict]) -> None:
+        """From now on every question of this connection sees the newest versions of this moment."""
+        for place in map(self._place, tables):
+            self.held[place] = max(self._versions(place), default=0)
 
     def estimate(self, sql: str, values: dict, table: dict) -> tuple[int | None, int | None]:
         place, version = Path(table["place"]), table["version"]

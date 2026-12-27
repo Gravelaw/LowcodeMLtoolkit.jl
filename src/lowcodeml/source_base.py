@@ -18,6 +18,7 @@ import duckdb
 
 CONNECT = 8  # seconds until a server that doesn't answer counts as not there
 MOST_TABLES = 20_000
+MOST_BEHIND = 500  # tables behind a view, above which it counts as not known
 NOT_ALLOWED = "this account may not read it"
 
 
