@@ -14,3 +14,5 @@ The first beta.
 - AI assistants that speak MCP can do the same work, within the limits you set.
 
 **Came from GitHub before?** Run `uv tool uninstall lowcodeml` once, then install `ithax-ml` as the [README](https://github.com/Gravelaw/LowcodeMLtoolkit.jl#install) says. If you had extras, name them again, such as `ithax-ml[mcp]`. If an AI assistant is connected, run `ithax-ml mcp my-projects --setup` and paste the new text. Projects, saved models and scripts with `import lowcodeml` work as they are; `import ithax_ml` is the same thing under the new name. A folder that was packed to repeat a report may ask for Ithax-ML 0.1.0, which was only on GitHub: install this version instead.
+
+**Do again:** add Excel files again that hold numbers with more than 9 decimals, if you added them before 27 December 2026. Earlier versions cut those numbers. Then make again what you built on them; the app marks it as out of date.
