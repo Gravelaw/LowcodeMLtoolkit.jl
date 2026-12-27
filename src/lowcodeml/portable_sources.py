@@ -23,6 +23,7 @@ EQUAL = (
     "in {}. So their order in the file would decide. Add another column to the ORDER BY that tells them apart, or keep "
     "one of them."
 )
+MOMENT = "rows at the same moment"  # under which `put_together` says what `moment_words` found
 TIED = "<same place>"  # as in one_row.py
 KEPT_TYPES = {
     "boolean",
@@ -211,6 +212,62 @@ def unmatched(recipe: dict, files: dict[str, Path], together: Path, rows: int) -
     return out
 
 
+def same_moment(count: int, on: list[str], other: str, dated: str, later: bool = False) -> str:
+    """What to know if rows of `other` with the same match (`on`) and the same moment differ. Nothing but their order
+    in the file says which one counts. `later`: both count, but one of them as the last one."""
+    one = count == 1
+    who = f"value{'' if one else 's'} of {' and '.join(on)}" if on else f"moment{'' if one else 's'}"
+    return (
+        f"{count:,} {who} {'has' if one else 'have'} several rows in {other} at the same {f'moment ({dated})' if on else dated}"
+        f", and they differ. The one further down in the file counts{' as the later one' if later else ''}."
+    )
+
+
+def moment_words(recipe: dict, files: dict[str, Path]) -> list[str]:
+    """`same_moment` for new rows: a sentence for each table that was matched by time and has such rows."""
+    out = []
+    for link in recipe.get("moments", []):
+        read = [f"SELECT * FROM read_parquet({as_text(files[n])})" for n in link["tables"]]
+        source = f"({' UNION ALL BY NAME '.join(read)})"
+        keys = [b for _, b in link["on"]]
+        with duckdb.connect(":memory:") as connection:
+            there = {c for c, *_ in connection.execute(f"DESCRIBE FROM {source}").fetchall()}
+            asked_for = there if link["columns"] is None else there & {*link["columns"]}
+            columns = sorted(asked_for - {*keys, link["dated"]})
+            if not columns or not {*keys, link["dated"]} <= there:
+                continue
+            by = ", ".join(quoted(c) for c in [*keys, link["dated"]])
+            differ = " OR ".join(
+                f"count(DISTINCT {quoted(c)}) > 1 OR count({quoted(c)}) BETWEEN 1 AND count(*) - 1"
+                for c in columns
+            )
+            filled = " AND ".join(f"{quoted(c)} IS NOT NULL" for c in [*keys, link["dated"]])
+            asked = ""
+            if (
+                link["to_first"] and keys
+            ):  # only for matches that the new rows ask for. 7 and 007 can be the same
+                told = []
+                for i in (0, 1):
+                    names = [quoted(pair[i]) for pair in link["on"]]
+                    parts = [
+                        f"coalesce(CAST(TRY_CAST({n} AS DOUBLE) AS VARCHAR), CAST({n} AS VARCHAR))"
+                        for n in names
+                    ]
+                    told.append(f"concat_ws(chr(31), {', '.join(parts)})")
+                first = f"read_parquet({as_text(files[recipe['first']])})"
+                asked = f" AND {told[1]} IN (SELECT {told[0]} FROM {first})"
+            group = ", ".join(quoted(c) for c in keys)
+            matches = f"count(DISTINCT ({group},))" if keys else "count(*)"
+            count = connection.execute(
+                f"SELECT {matches} FROM (SELECT {by} FROM {source} WHERE {filled}{asked} GROUP BY {by} "
+                f"HAVING count(*) > 1 AND ({differ}))"
+            ).fetchone()[0]
+        if count:
+            on = [a for a, _ in link["on"]]
+            out.append(same_moment(count, on, " and ".join(link["tables"]), link["dated"], link["later"]))
+    return out
+
+
 def match_words(recipe: dict, now: dict[str, int], rows: int) -> dict[str, str]:
     """A sentence for each table in which clearly more rows find nothing than at training. Refuses when none finds
     anything and that cannot be chance: the columns that connect the tables are then written in another way."""
@@ -273,4 +330,6 @@ def put_together(
         if column := equal_places(recipe, files, folder):
             raise PipelineError(EQUAL.format(column), "sources")
         said |= match_words(recipe, unmatched(recipe, files, out, rows), rows)
+        if words := moment_words(recipe, files):
+            said[MOMENT] = " ".join(words)
     return out

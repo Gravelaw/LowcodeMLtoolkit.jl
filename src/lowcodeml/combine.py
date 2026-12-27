@@ -241,7 +241,13 @@ def save(
         warnings=[sql.TOTALS] if summary else [],
         later=found.get("later", [])
         + [w for x in found.get("links", []) for w in (x["time"] or x).get("almost", [])]
-        + [said for x in found.get("links", []) if (said := x["picked"] or x["maybe"])],
+        + [said for x in found.get("links", []) if (said := (x["time"] or {}).get("ties"))]
+        + [
+            said
+            for x in found.get("links", [])
+            for said in (x["picked"] or x["maybe"], x["whenever"])
+            if said
+        ],
         defaults=_defaults(store, found),
         came_from=found["came_from"],
         made=found["made"],
@@ -916,6 +922,9 @@ class _Table:
         self.maybe: dict[
             str, str
         ] = {}  # what only equal values say about its columns, see `origin.answers_of`
+        self.own: dict[
+            str, set[str]
+        ] = {}  # the dates that say when a value worked out with an answer was there
         self.asked = False  # whether the first table of all has a target
         self.links: list[_Link] = []
         self.steady = True  # its links neither repeat rows nor leave some out
@@ -962,6 +971,9 @@ class _Table:
                     self.made[name]["earlier"] = "before"
                 elif column in link.answers:
                     self.answers.add(name)
+                if column in link.wrongly_dated():
+                    self.answers.add(name)
+                    self.own[name] = set()
                 if link.picked:
                     self.answers.add(name)
             for column in link.recipe["fill"] or []:
@@ -1361,6 +1373,28 @@ class _Link:
             f"{'it is' if len(columns) == 1 else 'they are'} known by then."
         )
 
+    def wrongly_dated(self) -> list[str]:
+        """Columns that a query worked out with the target, and that are matched by a date which is not the one of
+        their values, such as the first one of each person. No comparison of moments keeps the answer out of them."""
+        if not self.time or self.picked or not self.other.asked:
+            return []
+        own, columns = self.other.own, [c for _, c, _ in self.wanted()]
+        columns += [
+            self.fills[c] for c in self.recipe["fill"] or [] if c in self.fills and c not in self.targets
+        ]
+        return [c for c in dict.fromkeys(columns) if c in own and self.recipe["dated"] not in own[c]]
+
+    def told_whenever(self) -> str | None:
+        if not (columns := self.wrongly_dated()):
+            return None
+        one = len(columns) == 1
+        return (
+            f"{in_time.few(columns)} of {self.other.label} {'was' if one else 'were'} worked out with what the project "
+            f"wants to find out, and {self.recipe['dated']} does not say when {'its' if one else 'their'} values were "
+            f"there. So {'it' if one else 'they'} can tell a model the answer, whichever row counts. Leave "
+            f"{'it' if one else 'them'} out unless {'it is' if one else 'they are'} known by then."
+        )
+
     def _tells_the_target(self) -> list[str]:
         """Columns that would hand a model the answer, in a match without time. The user knows if they come in time."""
         if not self.targets or not self.recipe["on"] or self.picked:  # `told_by_rows` speaks for all of them
@@ -1625,6 +1659,7 @@ class _Link:
             "suggested": self.suggested,
             "picked": self.told_by_rows(),
             "maybe": self.maybe_told(),
+            "whenever": self.told_whenever(),
             "linked": bool(self.facts),
             "repeated": self.repeated,
         }
@@ -1958,6 +1993,7 @@ class _Columns:
         answers: dict[str, set[str]] | None = None,
         targets: dict[str, set[str]] | None = None,
         maybe: dict[str, dict[str, str]] | None = None,
+        own: dict[str, dict[str, set[str]]] | None = None,
     ):
         self.db, self.asked, self.known = connection, recipe, known
         self.root = _Table(connection, [recipe["base"]])
@@ -1970,6 +2006,8 @@ class _Columns:
             other.answers = {c for name in other.names for c in (answers or {}).get(name, ())}
             other.targets = {c for name in other.names for c in (targets or {}).get(name, ())}
             other.maybe = {c: said for name in other.names for c, said in (maybe or {}).get(name, {}).items()}
+            for column, dates in (x for name in other.names for x in (own or {}).get(name, {}).items()):
+                other.own[column] = other.own.get(column, dates) & dates
             other.asked = bool(self.root.targets)
         self.found: dict[int, _Link] = {}  # the links by their place in the recipe
 
@@ -2068,6 +2106,7 @@ class _Columns:
         warnings = [w for i in sorted(self.found) for w in self.found[i].warnings()]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].told_by_rows())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].maybe_told())]
+        warnings += [w for i in sorted(self.found) if (w := self.found[i].told_whenever())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].later())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].lost())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].twice_summed())]

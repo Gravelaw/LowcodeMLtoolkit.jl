@@ -149,8 +149,33 @@ def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
         "columns": meta["columns"],
         "tables": parts,
         "spare": {},
+        "moments": _moments(meta["options"].get("combine") or {}, first, parts),
     }
     return recipe, versions
+
+
+def _moments(settings: dict, first: str, parts: dict) -> list[dict]:
+    """The matches by time in which the order of two rows of the same moment decides, see `ps.same_moment`."""
+    out = []
+    for link in settings.get("links", [settings] if settings.get("how") == "columns" else []):
+        side = [c for c, m in (link.get("measures") or {}).items() if {"last", "rows_back"} & {*m}]
+        if not link.get("dated") or (link["repeats"] == "summary" and not side):
+            continue
+        # None: every column that the tables have then
+        columns = side if link["repeats"] == "summary" else link.get("columns")
+        if columns is not None and link["repeats"] != "summary":
+            columns = [*columns, *(link.get("fill") or [])]
+        out.append(
+            {
+                "tables": link["tables"],
+                "on": link["on"] or [],
+                "dated": link["dated"],
+                "columns": columns,
+                "to_first": link.get("to", first) in (None, first),
+                "later": link["repeats"] == "summary",
+            }
+        )
+    return out
 
 
 def _types(meta: dict, entry: dict) -> dict[str, str]:
@@ -475,6 +500,8 @@ def open_originals(
             sources[name] = {"name": origin["name"], "sha256": origin["sha256"]}
         unusual: dict[str, str] = {}
         together = ps.put_together(recipe, found, work, unusual)
+        if words := unusual.pop(ps.MOMENT, None):  # nothing that differs from the training, so no drift
+            notes.append(words)
         notes += unusual.values()
         first = recipe["first"]
         before = found[first].select(pl.len()).collect().item()

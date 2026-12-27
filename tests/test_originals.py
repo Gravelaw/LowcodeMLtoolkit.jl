@@ -1,6 +1,7 @@
 """Predict from the original tables of a combination (FE-19)."""
 
 import asyncio
+import datetime as dt
 import json
 import os
 import random
@@ -908,3 +909,36 @@ def test_a_forecast_from_the_original_tables(tmp_path):
     p.predict(run, {"sales": tmp_path / "sales.csv"}, tmp_path / "b.csv")
     a, b = pl.read_csv(tmp_path / "a.csv"), pl.read_csv(tmp_path / "b.csv")
     assert a.equals(b) and a.height == 7
+
+
+def test_several_rows_at_the_same_moment_are_said(tmp_path):
+    rng = np.random.default_rng(2)
+    base = dt.datetime(2026, 1, 1)
+    n = 200
+    people = pl.DataFrame(
+        {"row": range(n), "who": range(n), "at": [base + dt.timedelta(days=9)] * n, "y": rng.normal(size=n)}
+    )
+    lab = pl.DataFrame({"who": range(n), "seen": [base] * n, "x": rng.normal(size=n)})
+    people.write_csv(tmp_path / "people.csv")
+    lab.write_csv(tmp_path / "lab.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "people.csv")
+    p.add(tmp_path / "lab.csv")
+    p.combine("people", "lab", on="who", known_by="at", dated="seen", repeats="latest", save="t")
+    p.roles("t", y="target", row="id", who="ignore", at="ignore")
+    p.split("t")
+    run = p.train("linear")
+    assert run["originals"]["ready"], run["originals"]
+    more = lab.head(3).with_columns(pl.col("x") + 1)
+    pl.concat([lab, more, lab[5:9]]).write_csv(tmp_path / "again.csv")
+    folder = p.store.path / "runs" / run["id"]
+    with originals.rows_of(
+        p.store, folder, {"people": tmp_path / "people.csv", "lab": tmp_path / "again.csv"}
+    ) as (_, said):
+        found = [w for w in said["notes"] if "at the same moment" in w]
+        assert len(found) == 1 and found[0].startswith("3 values of who have several rows in lab"), found
+        assert not said["unusual"]
+    with originals.rows_of(
+        p.store, folder, {"people": tmp_path / "people.csv", "lab": tmp_path / "lab.csv"}
+    ) as (_, said):
+        assert not any("at the same moment" in w for w in said["notes"])

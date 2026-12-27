@@ -724,6 +724,73 @@ def columns_read(
     return out
 
 
+def rows_behind(sql: str, columns: list[str]) -> dict[str, tuple[str | None, list[str] | None]]:
+    """For the columns of a query that is one plain SELECT, whether a value belongs to one row of the tables behind it.
+    First the column that it was taken from as it is, also as another type, or None. Then None if it comes from one
+    row, or else what the rows that it comes from have in common: the columns of GROUP BY, or nothing for a window."""
+    with duckdb.connect(":memory:") as parser:
+        parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+        totals = {
+            n
+            for (n,) in parser.execute(
+                "SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type = 'aggregate'"
+            ).fetchall()
+        }
+    mixed = {c: (None, []) for c in columns}
+    if parsed["error"] or len(parsed["statements"]) != 1:
+        return mixed
+    query = parsed["statements"][0]["node"]
+    if query["type"] != "SELECT_NODE":
+        return mixed
+    out = {c: (c, None) for c in columns}  # as `*` gives them
+    items, said = query["select_list"], {}
+
+    def taken(item: dict) -> str | None:
+        while item["class"] == "CAST":
+            item = item["child"]
+        if item["class"] != "COLUMN_REF":
+            return None
+        name = item["column_names"][-1]
+        return said[name.lower()][0] if name.lower() in said else name
+
+    def several(node) -> str | None:
+        """How the values of several rows go into one: by a window, by a total, or not at all."""
+        if isinstance(node, list):
+            found = {several(n) for n in node}
+        elif isinstance(node, dict):
+            name = (node.get("column_names") or [""])[-1].lower() if node.get("class") == "COLUMN_REF" else ""
+            if node.get("class") == "WINDOW" or (name in said and said[name][1] == []):
+                return "window"
+            found = {several(n) for n in node.values()}
+            if (node.get("class") == "FUNCTION" and node["function_name"].lower() in totals) or (
+                name in said and said[name][1]
+            ):
+                found.add("total")
+        else:
+            return None
+        return "window" if "window" in found else "total" if "total" in found else None
+
+    called = [
+        (i["alias"] or (i["column_names"][-1] if i["class"] == "COLUMN_REF" else "")).lower() for i in items
+    ]
+    keys = []
+    for key in query["group_expressions"]:
+        if key["class"] == "CONSTANT":  # the number of a column
+            place = str((key.get("literal") or {}).get("text") or (key.get("value") or {}).get("value"))
+            key = items[int(place) - 1] if place.isdigit() and 0 < int(place) <= len(items) else key
+        elif key["class"] == "COLUMN_REF" and (name := key["column_names"][-1].lower()) in called:
+            key = items[called.index(name)]
+        keys.append(taken(key))
+    if query["aggregate_handling"] == "FORCE_AGGREGATES":  # GROUP BY ALL
+        keys = [taken(i) for i in items if not several(i)]
+    keys = [k for k in keys if k]
+    for name, item in zip(called, items, strict=True):
+        if name:
+            how = several(item)
+            said[name] = (None if how else taken(item), None if not how else [] if how == "window" else keys)
+    return out | {c: said[c.lower()] for c in columns if c.lower() in said}
+
+
 def write(
     connection: duckdb.DuckDBPyConnection, sql: str, target: Path, limit: int | None, notes: list[str]
 ) -> Path:
