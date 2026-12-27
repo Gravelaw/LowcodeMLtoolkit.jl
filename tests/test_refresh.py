@@ -255,3 +255,26 @@ def test_update_on_the_page(page, workbench, shop, tmp_path):  # noqa: F811
     dialog.locator("input[type=file]").set_input_files(tmp_path / "files" / "sales.csv")
     expect(dialog.get_by_label("Table name for sales.csv")).to_have_value("sales")
     expect(dialog).to_contain_text("Replaces the 3 rows of sales")
+
+
+def test_a_full_disk_at_the_second_of_three_tables(tmp_path, capsys, monkeypatch):
+    """The message is about that table alone: the one before it is updated and stays so."""
+    made = lc.create(tmp_path / "three")
+    for name in "abc":
+        write(tmp_path / f"{name}.csv", MAY)
+        made.add(tmp_path / f"{name}.csv")
+        write(tmp_path / f"{name}.csv", JUNE)
+    one = refresh.refresh
+
+    def full(store, name, **more):
+        if name == "b":
+            raise project.no_room(store.path, OSError(28, "No space left on device"))
+        return one(store, name, **more)
+
+    monkeypatch.setattr(refresh, "refresh", full)
+    capsys.readouterr()
+    assert main(["refresh", "a", "b", "c", "-p", str(made.store.path)]) != 0
+    said = capsys.readouterr().err
+    assert "error: b: There is not enough free space on this disk, so this step changed nothing." in said
+    assert "Already done, and it stays: Updated a from a.csv: 5 rows now, 3 before. Not started: c." in said
+    assert [made.query(f"select count(*) n from {t}").item() for t in "abc"] == [5, 3, 3]
