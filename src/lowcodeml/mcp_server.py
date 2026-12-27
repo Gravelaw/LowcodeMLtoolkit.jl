@@ -1881,7 +1881,6 @@ def _projects_and_data(app: Server) -> None:
         return {"file": str(file)}
 
     def may_delete_saved(project: str, kind: str, name: str, ctx: Context) -> Elicit[Approval]:
-        library.get(kind, name)
         question = f"Delete all versions of '{name}' ({kind}) for all projects? Projects that use it keep their copy."
         return ask(ctx, question, f"run: ithax-ml saved delete {kind} {name}")
 
