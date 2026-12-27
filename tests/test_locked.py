@@ -570,6 +570,42 @@ def test_the_target_beside_the_values_of_another_row(project, query, asks):
     assert bool(data.unsure(p.store, "asked")) == asks
 
 
+PLAIN = "SELECT number, customer, size, price, churn FROM orders"
+
+
+@pytest.mark.parametrize(
+    ("second", "locked", "asks"),
+    [
+        ("SELECT number + 5000 AS number, customer, size, price, churn FROM orders", 400, False),
+        ("SELECT number + 5000 AS number, customer, size + 1 AS size, price, churn FROM orders", 200, True),
+        (PLAIN, 400, False),
+        (PLAIN + " WHERE price < 50", None, False),
+    ],
+)
+@pytest.mark.parametrize("how", ["stack", "with others", "one query", "a query on it"])
+def test_a_table_below_a_copy_of_itself(project, tmp_path, second, locked, asks, how):
+    p = project
+    if how == "one query":
+        p.save_query(f"{PLAIN} UNION ALL {second}", "doubled")
+    else:
+        p.save_query(second, "moved")
+        others = orders(0, 1000).with_columns(pl.col("number") + 9000, pl.col("size") * 3 + 1)
+        if how == "with others":
+            add(p, tmp_path, others, "others")
+        p.stack(["orders", "moved", *(["others"] if how == "with others" else [])], save="doubled")
+    if how == "a query on it":
+        p.save_query("SELECT *, price * 2 AS twice FROM doubled", "last")
+    p.split("orders")
+    table = "last" if how == "a query on it" else "doubled"
+    assert bool(data.unsure(p.store, table)) == asks
+    test, left = test_rows(p), shown(p, table)
+    assert not left & test
+    if not asks:
+        assert not left & {n + 5000 for n in test}
+        if locked:
+            assert p.store.table_entry(table)["locked"]["rows"] == locked
+
+
 def test_blanks_and_earlier_overviews_do_not_show_locked_rows(project):
     p = project
     p.save_query("SELECT churn * 2 AS money, size FROM orders", "asked")

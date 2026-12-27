@@ -322,6 +322,7 @@ p.open_chart("Fares by class")["result"]["sentence"]
 
 - Filters stand above the charts and act on all of them: ticks for labels, from and to for numbers and dates. A chart whose table does not have the column says "Not filtered by city". Click a bar or a box to keep its value, and the button "Show only Rome" below it sets the filter.
 - "Add a number" makes a tile such as "Rows in May 2024: 1,204, 6% fewer than in Apr 2024". It takes the last complete month, week or other period.
+- Drag the lower edge of a chart, or press the arrow keys on it, to make its row higher or lower. Two charts side by side share one height. A double click or Enter brings back the usual one. Heights stay in this browser.
 - "More" on a chart has Edit, Up, Down, its width, Copy and Remove, "Add to report", and a test that fits it. "Full screen" shows the other tools of the chart, such as zoom, Table and Download.
 - A dashboard keeps choices, never numbers, in `dashboards/` in the project. It always shows the tables as they are now, so a cleaning step changes its charts the next time it is opened. A chart that takes longer than 5 seconds is not drawn again by itself: it says what changed and has a button "Update". If a column is gone, its chart says which one.
 - "Save as a page" makes one HTML file with the pictures and the numbers behind them. Filters do not work in it.

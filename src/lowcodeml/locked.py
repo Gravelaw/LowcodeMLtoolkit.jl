@@ -52,25 +52,30 @@ def find(
         found = _match(store, rows, split, related)
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
         usual = of / max(total, 1)
-        times, moved = 0, False
+        uses = taken.Held()
         if related:
-            times, moved = taken.uses(
-                store, meta, split, {target for _, target in _variants(store, split, True)}
-            )
+            uses = taken.uses(store, meta, split, {target for _, target in _variants(store, split, True)})
         elif found is None and (behind := _through(store, meta, split)):
             # The table was made from one that is another file, but holds these test rows too.
-            related, times, moved, usual = True, *behind
+            related, uses, usual = True, *behind
         if found is None:
-            if not times:
+            if not uses.columns:
                 continue  # nothing of the target is in it
             if (found := _match_without_target(store, rows, split)) is None:
                 if own is None:
                     ask.append(name)
                 continue
         here, seen, target = found
-        if moved and own is None:
+        if uses.moved and own is None:
             ask.append(name)  # a window or the like put values of the target into other rows
+        if related and here.len() < usual * meta["rows"]:
+            here, seen = _renumbered(store, rows, split, here, seen)
         share = here.len() / max(meta["rows"], 1)
+        if related and own is None and name not in ask and uses.stacked:
+            # Parts below each other can hide that in one of them nothing was found.
+            fewest = usual - 3 * (usual * (1 - usual) / max(meta["rows"], 1)) ** 0.5
+            if (not uses.mixed and share < fewest) or _unclear_part(store, meta, name, split_id):
+                ask.append(name)
         if related:
             # A filter keeps about the same share of the test rows as of the others. Far from it, values were changed.
             slack = 5 / max(meta["rows"], 1)
@@ -78,7 +83,7 @@ def find(
                 if own is not None:
                     continue
                 everything = hidden | {target, ROW} >= set(rows.collect_schema())
-                if (target is None or times > 1 or everything) and name not in ask:
+                if (target is None or len(uses.columns) > 1 or everything) and name not in ask:
                     ask.append(name)  # what comes from the target can have another name here
                 if target is None:
                     continue
@@ -107,9 +112,9 @@ def find(
     }
 
 
-def _through(store: Store, meta: dict, split: dict) -> tuple[int, bool, float] | None:
-    """For a table made from another file that shares rows with this split: how often it takes the target of that file,
-    whether it moved its values, and which share of that file are test rows of the split."""
+def _through(store: Store, meta: dict, split: dict) -> tuple[taken.Held, float] | None:
+    """For a table made from another file that shares rows with this split: what it takes of the target of that file,
+    and which share of that file are test rows of the split."""
     shares: dict[str, float] = {}
 
     def there(name: str, before: dict) -> set[str] | None:
@@ -122,8 +127,63 @@ def _through(store: Store, meta: dict, split: dict) -> tuple[int, bool, float] |
         shares[name] = found[0].len() / max(before["rows"], 1)
         return {found[2]}
 
-    times, moved = taken.uses(store, meta, split, set(), there)
-    return (times, moved, max(shares.values())) if times and shares else None
+    uses = taken.uses(store, meta, split, set(), there)
+    return (uses, max(shares.values())) if uses.columns and shares else None
+
+
+def _renumbered(
+    store: Store, rows: pl.LazyFrame, split: dict, here: pl.Series, seen: int
+) -> tuple[pl.Series, int]:
+    """Also the test rows that got another number, such as those of a second copy of the table below the first. They
+    are looked for without the columns that only number the rows, when the others tell the test rows apart."""
+    found, columns = [here], [c for c in rows.collect_schema() if c != ROW]
+    roles = (store.manifest()["tables"].get(split["table"]) or {"roles": {}})["roles"]
+    for variant, _ in _variants(store, split, True):
+        kinds = variant.collect_schema()
+        common = [c for c in columns if c in kinds]
+        whole = [c for c in common if kinds[c].is_integer() or kinds[c] == pl.String]
+        if len(common) < 3:
+            continue
+        count, each = variant.select(pl.len()).collect().item(), {}
+        if whole:
+            each = variant.select(pl.col(whole).n_unique()).collect().row(0, named=True)
+        numbers = {c for c in common if roles.get(c) == "id" or each.get(c) == count}
+        rest = [c for c in common if c not in numbers]
+        if not numbers or len(rest) < 2:
+            continue
+        one, two = _comparable(rows, variant.rename({ROW: KEY}), rest)
+        if two.select(pl.struct(rest).n_unique()).collect().item() < APART * count:
+            continue
+        found.append(_rows_of(one.join(two, on=rest, how="semi", nulls_equal=True), ROW))
+        seen = max(
+            seen, two.join(one, on=rest, how="semi", nulls_equal=True).select(pl.len()).collect().item()
+        )
+    return pl.concat(found).unique(), seen
+
+
+def _unclear_part(store: Store, meta: dict, name: str, split_id: str) -> bool:
+    """Whether the test rows cannot be told in one of the tables that this one was made from."""
+    for part, was in meta["source"].get("inputs", {}).items():
+        if part not in store.manifest()["tables"] or part == name or was != tables.fingerprint(store, part):
+            continue
+        before = tables.table_meta(store, part)
+        if before["id"] == meta["id"] or not _there(store, before):
+            continue
+        rows = core.cast_table(tables.source_scan(store, part), before["types"])
+        found = find(store, before, rows, {name: split_id}) or {}
+        if found.get("ask") or found.get("unclear"):
+            return True
+    return False
+
+
+def _there(store: Store, meta: dict) -> bool:
+    """Whether the imported rows of a table are still on the disk."""
+    try:
+        return tables.source_file(store, meta["id"]).is_file()
+    except PipelineError as error:
+        if error.code != "deleted":
+            raise
+        return False
 
 
 def _match_without_target(
@@ -271,12 +331,9 @@ def for_others(store: Store, table: str, split_id: str) -> dict[str, dict | None
     out = {}
     for name in manifest["tables"]:
         meta = tables.table_meta(store, name)
-        try:
-            rows = core.cast_table(tables.source_scan(store, name), meta["types"])
-        except PipelineError as error:
-            if error.code != "deleted":
-                raise
+        if not _there(store, meta):
             continue
+        rows = core.cast_table(tables.source_scan(store, name), meta["types"])
         splits, own = candidates(after, name), None
         if name in after["locks"]:
             splits.pop(name, None)
