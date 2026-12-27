@@ -184,6 +184,8 @@ def test_saving_the_same_combination_again_keeps_the_test_rows_locked(visits, tm
     noisy = store_files.read(file).with_columns(pl.col("average_dose") * (1 + 1e-15))
     assert not noisy.equals(store_files.read(file))
     noisy.write_parquet(file)
+    about = file.with_name("meta.json")
+    about.write_text(json.dumps(json.loads(about.read_text()) | {"checksum": store_files.rows_sha256(noisy)}))
     again = visits.combine("patients", ["visits"], save="all", **settings)
     assert again["id"] == first["id"] and visits.store.manifest()["active_split"] == before
     assert store_files.read(data.source_file(visits.store, again["id"])).equals(noisy)
