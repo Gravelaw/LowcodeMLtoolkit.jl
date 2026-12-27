@@ -24,6 +24,7 @@ EQUAL = (
     "in {}. So their order in the file would decide. Add another column to the ORDER BY that tells them apart, or keep "
     "one of them."
 )
+MOMENT = "rows at the same moment"  # under which `put_together` says what `moment_words` found
 TIED = "<same place>"  # as in one_row.py
 MONTHS = [
     "January",
@@ -226,6 +227,87 @@ def unmatched(recipe: dict, files: dict[str, Path], together: Path, rows: int) -
     return out
 
 
+def same_moment(count: int, on: list[str], other: str, dated: str, later: bool = False) -> str:
+    """What to know if rows of `other` with the same match (`on`) and the same moment differ. Nothing but their order
+    in the file says which one counts. `later`: both count, but one of them as the last one."""
+    one = count == 1
+    who = f"value{'' if one else 's'} of {' and '.join(on)}" if on else f"moment{'' if one else 's'}"
+    return (
+        f"{count:,} {who} {'has' if one else 'have'} several rows in {other} at the same {f'moment ({dated})' if on else dated}"
+        f", and they differ. The one further down in the file counts{' as the later one' if later else ''}."
+    )
+
+
+def _comparable(name: str, types: tuple[str, str], loose: bool) -> str:
+    """A column to match on in the form in which "Combine tables" compares it with one of the other type."""
+    texts = [t == "VARCHAR" or t.startswith("ENUM") for t in types]
+    dates = [t == "DATE" or t.startswith("TIMESTAMP") for t in types]
+    if all(texts):
+        return f"lower(trim({quoted(name)}))" if loose else quoted(name)
+    if any(texts) and "BOOLEAN" not in types:
+        return f"TRY_CAST({quoted(name)} AS {'TIMESTAMP' if any(dates) else 'DECIMAL(38, 6)'})"
+    if all(dates):
+        return f"CAST({quoted(name)} AS TIMESTAMP)"
+    return (
+        quoted(name)
+        if types[0] == types[1] or not (any(texts) or any(dates))
+        else f"CAST({quoted(name)} AS VARCHAR)"
+    )
+
+
+def moment_words(recipe: dict, files: dict[str, Path]) -> list[str]:
+    """`same_moment` for new rows: a sentence for each table that was matched by time and has such rows."""
+    out = []
+    for link in recipe.get("moments", []):
+        read = [f"SELECT * FROM read_parquet({as_text(files[n])})" for n in link["tables"]]
+        source, base = f"({' UNION ALL BY NAME '.join(read)})", f"read_parquet({as_text(files[link['to']])})"
+        with duckdb.connect(":memory:") as connection:
+            here, there = (
+                {c: str(t) for c, t, *_ in connection.execute(f"DESCRIBE FROM {t}").fetchall()}
+                for t in (base, source)
+            )
+            on, dated = link["on"], link["dated"]
+            taken = [c for c in there if link["columns"] is None or c in link["columns"]]
+            columns = [c for c in taken if c != dated and c not in [b for _, b in on]]
+            if not columns or not {dated, *(b for _, b in on)} <= there.keys():
+                continue
+            # A column that has come from another match is not in the file, so its table names no match here.
+            asked, mine, theirs = all(a in here for a, _ in on), [], []
+            for i, (a, b) in enumerate(on):
+                types = here.get(a, there[b]), there[b]
+                mine.append(f"{_comparable(a, types, link['loose'])} AS __k{i}")
+                theirs.append(f"{_comparable(b, types, link['loose'])} AS __k{i}")
+            ks = [f"__k{i}" for i in range(len(on))]
+            differ = " OR ".join(
+                f"count(DISTINCT {quoted(c)}) > 1"
+                # Where the last value before goes on, a blank takes no place of a value.
+                + (
+                    ""
+                    if f"last_value({quoted(c)} IGNORE NULLS)" in recipe["query"]
+                    else f" OR count({quoted(c)}) BETWEEN 1 AND count(*) - 1"
+                )
+                for c in columns
+            )
+            rows = f"SELECT {', '.join([*theirs, f'{quoted(dated)} AS __at'])}, {', '.join(map(quoted, columns))} FROM {source}"
+            only = (
+                f" SEMI JOIN (SELECT {', '.join(mine)} FROM {base}) USING ({', '.join(ks)})"
+                if on and asked
+                else ""
+            )
+            filled = " AND ".join(f"{k} IS NOT NULL" for k in [*ks, "__at"])
+            matches = (
+                f"count(DISTINCT struct_pack({', '.join(f'{k} := {k}' for k in ks)}))" if on else "count(*)"
+            )
+            count = connection.execute(
+                f"SELECT {matches} FROM (SELECT {', '.join([*ks, '__at'])} FROM ({rows}){only} WHERE {filled} "
+                f"GROUP BY {', '.join([*ks, '__at'])} HAVING count(*) > 1 AND ({differ}))"
+            ).fetchone()[0]
+        if count:
+            names = [a for a, _ in on]
+            out.append(same_moment(count, names, " and ".join(link["tables"]), dated, link["later"]))
+    return out
+
+
 # ---- tables that were matched by time
 
 
@@ -380,6 +462,8 @@ def put_together(
     if said is not None:
         if column := equal_places(recipe, files, folder):
             raise PipelineError(EQUAL.format(column), "sources")
+        if words := moment_words(recipe, files):
+            said[MOMENT] = " ".join(words)
         late = late_words(recipe, files)
         for name, words in match_words(recipe, unmatched(recipe, files, out, rows), rows, late).items():
             late[name] = f"{late[name]} {words}" if name in late else words

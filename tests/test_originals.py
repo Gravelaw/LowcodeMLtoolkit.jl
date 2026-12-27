@@ -1,6 +1,7 @@
 """Predict from the original tables of a combination (FE-19)."""
 
 import asyncio
+import datetime as dt
 import json
 import os
 import random
@@ -17,7 +18,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import networks, one_row, originals
+from lowcodeml import data, networks, one_row, originals
 from lowcodeml import portable_sources as ps
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
@@ -1117,3 +1118,59 @@ def test_a_forecast_from_the_original_tables(tmp_path):
     p.predict(run, {"sales": tmp_path / "sales.csv"}, tmp_path / "b.csv")
     a, b = pl.read_csv(tmp_path / "a.csv"), pl.read_csv(tmp_path / "b.csv")
     assert a.equals(b) and a.height == 7
+
+
+def test_several_rows_at_the_same_moment_are_said(tmp_path):
+    rng = np.random.default_rng(2)
+    base = dt.datetime(2026, 1, 1)
+    n = 200
+    people = pl.DataFrame(
+        {"row": range(n), "who": range(n), "at": [base + dt.timedelta(days=9)] * n, "y": rng.normal(size=n)}
+    )
+    lab = pl.DataFrame({"who": range(n), "seen": [base] * n, "x": rng.normal(size=n)})
+    people.write_csv(tmp_path / "people.csv")
+    lab.write_csv(tmp_path / "lab.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "people.csv")
+    p.add(tmp_path / "lab.csv")
+    p.combine("people", "lab", on="who", known_by="at", dated="seen", repeats="latest", save="t")
+    p.roles("t", y="target", row="id", who="ignore", at="ignore")
+    p.split("t")
+    run = p.train("linear")
+    assert run["originals"]["ready"], run["originals"]
+    more = lab.head(3).with_columns(pl.col("x") + 1)
+    pl.concat([lab, more, lab[5:9]]).write_csv(tmp_path / "again.csv")
+    folder = p.store.path / "runs" / run["id"]
+    with originals.rows_of(
+        p.store, folder, {"people": tmp_path / "people.csv", "lab": tmp_path / "again.csv"}
+    ) as (_, said):
+        found = [w for w in said["notes"] if "at the same moment" in w]
+        assert len(found) == 1 and found[0].startswith("3 values of who have several rows in lab"), found
+        assert not said["unusual"]
+    with originals.rows_of(
+        p.store, folder, {"people": tmp_path / "people.csv", "lab": tmp_path / "lab.csv"}
+    ) as (_, said):
+        assert not any("at the same moment" in w for w in said["notes"])
+
+
+@pytest.mark.parametrize("way", ["capitals", "zeros"])
+def test_the_same_moment_is_counted_as_the_match_compares(tmp_path, way):
+    base, n = dt.datetime(2026, 1, 1), 60
+    mine = [f"p{i}" for i in range(n)] if way == "capitals" else list(range(n))
+    theirs = [f"P{i}" for i in range(n)] if way == "capitals" else [f"{i:05}" for i in range(n)]
+    again = [f"p{i} " for i in range(4)] if way == "capitals" else [str(i) for i in range(4)]
+    lc_people = pl.DataFrame({"who": mine, "at": [base + dt.timedelta(days=9)] * n})
+    lab = pl.DataFrame(
+        {"who": theirs + again, "seen": [base] * (n + 4), "x": [float(i) for i in range(n + 4)]}
+    )
+    p = lc.create(tmp_path / "p", task="regression")
+    for name, table in (("people", lc_people), ("lab", lab)):
+        table.write_parquet(tmp_path / f"{name}.parquet")
+        p.add(tmp_path / f"{name}.parquet")
+    way = {"on": "who", "known_by": "at", "dated": "seen", "repeats": "latest", "loose": way == "capitals"}
+    found = p.combine("people", "lab", **way)
+    p.combine("people", "lab", save="t", **way)
+    said = [w for w in found["warnings"] if "at the same moment" in w]
+    assert said and said[0].startswith("4 values of who")
+    recipe, _ = originals._recipe(p.store, data.table_meta(p.store, "t"))
+    assert ps.moment_words(recipe, {t: tmp_path / f"{t}.parquet" for t in ("people", "lab")}) == said

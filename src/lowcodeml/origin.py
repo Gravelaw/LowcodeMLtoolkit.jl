@@ -55,6 +55,12 @@ class _Trail:
     sources: set[tuple[str, str]] = field(
         default_factory=set
     )  # what a formula or a typed query read for this column alone, not for all columns of its table
+    same: tuple[str, str] | None = (
+        None  # the column that it was taken from as it is, or None if it was worked out
+    )
+    across: dict[tuple[str, str], set[tuple[str, str]]] = field(
+        default_factory=dict
+    )  # what a typed query used, with the columns that can be its date because they are from the same row
     unknown: list[str] = field(default_factory=list)  # why the trail ends
     made: str | None = None  # the last thing that gave it its values, if it did not come out of a file
     rule: str | None = None  # how "Combine tables" made it
@@ -70,6 +76,7 @@ class _Trail:
             chosen={*self.chosen},
             told={*self.told},
             sources={*self.sources},
+            across=dict(self.across),
             unknown=[*self.unknown],
         )
 
@@ -83,6 +90,19 @@ class _Trail:
         self.chosen |= other.chosen
         self.told |= other.told
         self.sources |= other.sources
+        self.mix(other.across)
+
+    def mix(self, across: dict[tuple[str, str], set[tuple[str, str]]]) -> None:
+        """The part of `also` that says which dates belong to what was used."""
+        for one, dates in across.items():
+            self.across[one] = self.across[one] & dates if one in self.across else dates
+
+    def misdated(self, date: _Trail | None) -> set[tuple[str, str]]:
+        """What a typed query used for this column although this date of its table is not the one of those values: a
+        date that was worked out, such as the first one of each person, or one from another row."""
+        if not date or not date.same:
+            return {*self.computed}
+        return {one for one, dates in self.across.items() if date.same not in dates}
 
     def then(self, table: str, words: str, kind: str) -> None:
         _add(self.path, [{"table": table, "words": words, "kind": kind}])
@@ -153,6 +173,8 @@ class Origins:
                     if any(source in behind for source, _ in (made.get(column) or {}).get("from", [])):
                         trail.chosen |= by
                         trail.told |= trail.computed
+                    if link.get("dated"):
+                        self._dated(trail, table, link, recipe.get("named") or {}, made.get(column))
             for link, by in zip(links, chose, strict=True):
                 if link["keep"] == "matching":  # which rows are left, the other table has decided
                     for trail in out.values():
@@ -185,9 +207,24 @@ class Origins:
             if column in out and not (made or "inputs" in source):
                 out[column] = _Trail(made=words)
                 out[column].then(table, words, "found")
+        typed = "inputs" in source and not (copied or made or "prepared" in source)
         for column, trail in out.items():
             trail.reads.add((table, column))
+            if not typed:
+                trail.same = trail.same or (table, column)
         return out
+
+    def _dated(self, trail: _Trail, table: str, link: dict, named: dict, made: dict | None) -> None:
+        """What a typed query used for a column that was matched by a date which is not the one of its values can come
+        from after the row, whatever that date says. What has its own date belongs to the row from now on."""
+        for name, column in (made or {}).get("from", []):
+            before = self._before(table, name) or {} if name in link["tables"] else {}
+            if column in before and before[column].computed:
+                used = before[column]
+                date = renames.since(self.store, name, named.get(name)).get(link["dated"], link["dated"])
+                wrong = used.misdated(before.get(date))
+                trail.told |= wrong
+                trail.across = {k: d for k, d in trail.across.items() if k in wrong or k not in used.across}
 
     def _chose(self, table: str, link: dict, named: dict) -> set[tuple[str, str]]:
         """What the rows of a linked table were chosen by. A condition counts for every column, so also for the ones
@@ -221,7 +258,22 @@ class Origins:
         others = {c.lower() for n, trails in before.items() for c in trails if (n, c.lower()) not in targets}
         whole = {c for _, c in targets} - others
         read = sql.columns_read(query, columns, every, whole) if query else dict.fromkeys(columns, every)
-        return {column: behind(names) for column, names in read.items()}
+        out = {column: behind(names) for column, names in read.items()}
+        rows = sql.rows_behind(query, columns, {n: list(t) for n, t in before.items()}) if query else None
+        known = {(n, c.lower()): t for n, trails in before.items() for c, t in trails.items()}
+        same = {c: known[one].same for c, (one, _) in (rows or {}).items() if one in known}
+        for column, trail in out.items():
+            if column not in (rows or {}):  # it can be from any row
+                trail.across = {one: set() for one in trail.computed}
+                continue
+            trail.same = (table, column) if same.get(column) else None
+            for name, called, dates in rows[column][1]:
+                used = known.get((name, called), _Trail())
+                for one in used.reads | used.computed:
+                    was = used.across.get(one)
+                    fits = {d for d in dates if same.get(d) and (was is None or same[d] in was)}
+                    trail.mix({one: {(table, d) for d in fits}})
+        return out
 
     def _answer(self, table: str, source: dict, column: str, features: list[str]) -> _Trail:
         """A group or a score that a run found."""
@@ -342,6 +394,7 @@ class Origins:
                         now[column].computed |= now[helper].computed
                         now[column].chosen |= now[helper].chosen
                         now[column].told |= now[helper].told
+                        now[column].mix(now[helper].across)
                         _add(now[column].unknown, now[helper].unknown)
                     now[column].then(table, step_told(core.only_for(step, {column}), self.store), "fix")
         return now
@@ -520,21 +573,22 @@ def _sentence(column: str, trail: _Trail) -> str:
     return out + "."
 
 
-def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict, dict]:
+def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict, dict, dict]:
     """For whoever combines these tables with `base`: per table its columns that hold a target, were made from one, or
     have the name of the one that `base` has, and per table its own targets. What was known before each row is no
     answer. Then what is only known by equal values, which can be chance, so it is a reason to warn and no more: per
     table its columns that a query made with such a column, each with a sentence about the two, or "" for all of them if
-    it chose the rows."""
+    it chose the rows. Last, per table its columns that a query worked out with an answer, each with the dates of that
+    table that say when its values were there."""
     all_ = Origins(store)
     if not any(all_.target_of(t) for t in all_.tables):
-        return {}, {}, {}
+        return {}, {}, {}, {}
     mine, answers = set(all_.target_of(base)), all_.answers(base)
     if mine:  # also by the name that the target has in its file: the other table may have the same file
         called = {n: c for c, n in tables.names_now(store, base).items()}
         mine |= {called[c] for c in mine if c in called}
     answers |= {(t, m) for t in all_.tables for m in mine} | all_.says_the_same(base)
-    out, maybe = {}, {}
+    out, maybe, own = {}, {}, {}
     for name in names:
         if name == base:
             continue
@@ -552,6 +606,11 @@ def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict, d
         }
         if not mine:
             continue
+        own[name] = {
+            c: {d for d, date in known.items() if not trail.misdated(date) & known_as}
+            for c, trail in known.items()
+            if trail.computed & known_as
+        }
         if same := all_.like_the_target(base, chose - known_as, rows=True):
             maybe[name] = {"": _same_said(same)}
             continue
@@ -569,7 +628,7 @@ def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict, d
             for c, t in known.items()
             if c not in out[name] and (t.chosen & rows.keys() or t.computed & told.keys())
         }
-    return out, {name: set(all_.target_of(name)) for name in names}, maybe
+    return out, {name: set(all_.target_of(name)) for name in names}, maybe, own
 
 
 def _same_said(pairs: dict) -> str:

@@ -100,6 +100,10 @@ ELSEWHERE = {
         ),
         *("outcomes.look", "similar.similar", "patterns._describe_unusual", "tryrow._about"),
     },
+    "it reads which columns a query groups by, and no row": {"sql.rows_behind"},
+    "it says how many matches have two rows of the same moment, and `gate._AT_ONE_MOMENT` takes the number out": {
+        "portable_sources.moment_words"
+    },
 }
 
 
