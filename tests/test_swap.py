@@ -137,6 +137,7 @@ SETUPS = {
         "stratified",
     ),
     "few words, a share of the variation": ("three", {"prep": {"text": "words", "max_words": 5, "pca": 0.9}}, "random"),
+    "a wider range, the same for all": ("numbers", {"range": {"share": 0.9, "width": "same"}, "prep": RICH}, "group"),
     "weights that only count in the scores": ("numbers", {"learn_weight": False}, "weight"),
     "weights of the rows, three classes": ("three", {}, "weight"),
     "costs of mistakes": (
@@ -177,6 +178,9 @@ NO_SETUP = {
     "within": "survival, which networks refuse",
     "directions": "refused in words, in the last test",
     "seeds": "refused in words, in the last test",
+    "from_trial": "in test_networks.py, for a drawing that was deleted since",
+    "continue_from": "in test_networks.py, for a drawing that was deleted since",
+    "link": "set by the two above",
 }
 GOALS = ["absolute", "percentage", "quantile", "poisson", "tweedie"]
 

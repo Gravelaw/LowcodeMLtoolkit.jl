@@ -158,15 +158,25 @@ def _survival_words(run: dict) -> str:
 
 def verdict(run: dict) -> dict:
     """What the run is worth. One that is no better than a simple guess says so first: other numbers can look good."""
-    plain = in_plain_words(run)
+    plain, around = in_plain_words(run), range_words(run)
     if beats_simple(run):
-        return {"better": True, "lead": plain, "more": ""}
+        return {"better": True, "lead": plain, "more": around}
     lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run)}."
     x = _confusion(run.get("curves") or {})
     if x and (said := x["true_positive"] + x["false_positive"]):
         share = pct(said / (said + x["false_negative"] + x["true_negative"]), 0)
         plain = f'It says "{_yes(run)}" for {share} of the rows. {plain}'
-    return {"better": False, "lead": lead, "more": plain}
+    return {"better": False, "lead": lead, "more": f"{plain} {around}".strip()}
+
+
+def range_words(run: dict) -> str:
+    """How well the ranges around predicted numbers held on rows that had no say in them."""
+    if not (found := run.get("range")):
+        return ""
+    said = f"Each answer comes with a range that should hold {pct(found['share'], 0)} of the real values."
+    if "inside" in found:
+        said += f" On {found['rows']:,} validation rows it held {pct(found['inside'], 0)}."
+    return said
 
 
 # ---- cautions
@@ -306,7 +316,7 @@ def _opening(store: Store, run: dict, split: dict | None, tested: dict | None) -
     if split and not split["rows"]["test"]:
         out.append("No rows were set aside for a final test.")
     out += [c["text"] for c in cautions(store, run) if c["about"] == "leak"]
-    return " ".join([*out, said["more"] or said["lead"]])
+    return " ".join([*out, *([said["lead"]] if said["better"] else []), said["more"]]).strip()
 
 
 def _how_tested(run: dict, split: dict | None, tested: dict | None) -> dict:

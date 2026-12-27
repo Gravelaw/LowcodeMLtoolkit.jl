@@ -639,9 +639,11 @@ def plain(graph: Any) -> dict:
     }
 
 
-def chosen(store: Store, params: dict, tried: dict | None) -> tuple[dict, dict, dict[str, dict]]:
+def chosen(
+    store: Store, params: dict, tried: dict | None, drawn: dict[str, dict] | None = None
+) -> tuple[dict, dict, dict[str, dict]]:
     """The settings, what is to be tried, and the drawings they name, all with exact versions. `tried` is a grid, or the
-    space of a search."""
+    space of a search. `drawn` holds drawings that an earlier run used, which may have been deleted since."""
     graphs: dict[str, dict] = {}
 
     def exact(ref: Any) -> str:
@@ -649,6 +651,9 @@ def chosen(store: Store, params: dict, tried: dict | None) -> tuple[dict, dict, 
             names = [n["name"] for n in list_networks(store)]
             known = f" Saved: {', '.join(names)}." if names else " Draw one first, or start from a template."
             raise PipelineError(f"Choose the network to train, with the setting network.{known}", "network")
+        if drawn and ref in drawn:
+            graphs[ref] = drawn[ref]
+            return ref
         one = get_network(store, ref)
         with pn.plainly():
             pn.take_apart(one["graph"])

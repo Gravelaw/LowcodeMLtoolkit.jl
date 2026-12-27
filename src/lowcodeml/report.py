@@ -861,6 +861,7 @@ def _scores(store: Store, result: dict) -> dict:
         score = row["score"] or {}
         rows.append(
             {"run": f"{row['run']}, {row['label']}", "mean": score.get("mean"), "sd": score.get("sd")}
+            | {"expected": row.get("expected")}
             | {"simple": run["baseline"].get(result["metric"]) if run.get("baseline") else None}
         )
         if "difference" in row:
@@ -871,6 +872,7 @@ def _scores(store: Store, result: dict) -> dict:
         {"key": "run", "label": "Run", "num": False},
         {"key": "mean", "label": name, "num": True},
         {"key": "sd", "label": "Spread between folds", "num": True},
+        {"key": "expected", "label": "Without the luck of the best trial", "num": True},
         {"key": "simple", "label": "Simple guess", "num": True},
     ]
     columns = [c for c in columns if any(r[c["key"]] is not None for r in rows)]
