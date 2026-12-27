@@ -1,0 +1,128 @@
+# The docs site. Built with `uv run scripts/docs.py`, which copies this file, the pages and the tokens to build/docs.
+# The address of the site stands only here.
+
+[project]
+site_name = "Ithax-ML"
+site_url = "https://gravelaw.github.io/ithax-ml/"
+site_description = "From a data file to an answer, a tested model or a forecast, on your own computer."
+repo_url = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl"
+repo_name = "GitHub"
+copyright = "Ithax-ML is free software under the GPL-3.0."
+docs_dir = "pages"
+site_dir = "site"
+extra_css = ["assets/tokens.css", "assets/site.css"]
+nav = [
+  { "Home" = "index.md" },
+  { "Start" = [
+    { "Install" = "start/install.md" },
+    { "Your first project" = "start/first-project.md" },
+    { "Find your way by role" = "start/roles.md" },
+    { "The five pages of the app" = "start/workbench.md" },
+    { "The practice data" = "start/practice.md" },
+  ] },
+  { "Data" = [
+    { "Bring it in" = [
+      "data/import.md",
+      "data/sql.md",
+      "data/new-file.md",
+      "data/contracts.md",
+    ] },
+    { "Get it in order" = [
+      "data/clean.md",
+      "data/blanks.md",
+      "data/columns.md",
+    ] },
+    { "Put it together" = [
+      "data/combine.md",
+      "data/reshape.md",
+      "data/match-by-time.md",
+    ] },
+    { "Look behind it" = [
+      "data/origin.md",
+      "data/storage.md",
+    ] },
+  ] },
+  { "Explore" = [
+    "explore/questions.md",
+    "explore/charts.md",
+    "explore/dashboards.md",
+    "explore/tests.md",
+    "explore/groups.md",
+    "explore/report.md",
+  ] },
+  { "Model" = [
+    { "Step by step" = [
+      "model/test-rows.md",
+      "model/prepare.md",
+      "model/train.md",
+      "model/tune.md",
+      "model/compare.md",
+      "model/explain.md",
+    ] },
+    { "Go further" = [
+      "model/scores.md",
+      "model/networks.md",
+      "model/forecasting.md",
+      "model/survival.md",
+    ] },
+  ] },
+  { "Use" = [
+    "use/versions.md",
+    "use/predict.md",
+    "use/serve.md",
+    "use/watch.md",
+    "use/library.md",
+    "assistants.md",
+  ] },
+  { "Reference" = [
+    { "Commands" = "reference/commands.md" },
+    { "Python" = "reference/python.md" },
+    { "Limits" = "limits.md" },
+    { "Changelog" = "changelog.md" },
+    { "Get help" = "help.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+logo = "assets/logo.svg"
+favicon = "assets/icon.svg"
+font = false
+features = [
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.instant",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+  "toc.follow",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Colours follow your system. Switch to light colours"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Light colours. Switch to dark colours"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Dark colours. Switch to the colours of your system"
+
+[project.markdown_extensions]
+attr_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+toc.permalink_title = "Link to this part"
+pymdownx.highlight = {}
+pymdownx.superfences = {}
