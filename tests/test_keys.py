@@ -265,6 +265,8 @@ def test_the_focus_is_not_hidden_on_a_small_screen(opened):
     page = opened(12)  # noqa: F811
     page.set_viewport_size({"width": 680, "height": 430})  # a window at 200%
     page.get_by_role("button", name="Clean this table").click()
+    expect(page.get_by_role("heading", level=1, name="Clean people")).to_be_visible()
+    expect(page.get_by_role("button", name="Tick all shown")).to_be_visible()
     page.get_by_role("grid", name="Columns of people").get_by_role("button", name="left", exact=True).focus()
     in_sight = """() => {
         const n = document.activeElement, at = n.getBoundingClientRect();
