@@ -536,12 +536,13 @@ def chosen_in(run: dict) -> dict | None:
     if len(trials) > 1:
         return {"run": run["id"], "of": len(trials)}
     came = run.get("picked") or run.get("settings_from")
-    return came and {"run": came["run"], "of": came["of"]}
+    return came and {k: came[k] for k in ("run", "of", "elsewhere") if k in came}
 
 
 def chosen_words(came: dict) -> str:
+    there = " in the project that the report came from" if came.get("elsewhere") else ""
     return (
-        f"Its settings were chosen among the {came['of']:,} trials of run {_plain(came['run'])}, so its validation "
+        f"Its settings were chosen among the {came['of']:,} trials of run {_plain(came['run'])}{there}, so its validation "
         "score can be slightly optimistic."
     )
 

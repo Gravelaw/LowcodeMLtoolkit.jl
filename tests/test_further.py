@@ -8,12 +8,14 @@ from test_forecasting import start as start_forecast
 from test_target import amounts
 from test_trust import BOOSTED, project
 
+import lowcodeml as lc
 from lowcodeml import (
     PipelineError,
     folds,
     further,
     kept,
     methods,
+    pack,
     renewal,
     report,
     summary,
@@ -402,3 +404,34 @@ def test_a_forecast_that_is_made_again_says_that_a_search_chose_its_settings(tmp
     made = training.get_run(p.store, renewal.training_again(p.store, old))
     assert made["settings_from"] == {"run": old["id"], "of": len(old["trials"])}
     assert any(n.startswith("Its settings were chosen among") for n in made["notes"])
+
+
+def test_equal_settings_from_a_search_and_by_hand_stay_two_runs(split):
+    split.train("logistic", grid={"C": [0.5, 1.0]})
+    winner = training.get_run(split.store, "0001")
+    split.train("logistic", params=winner["spec"]["params"])
+    split.split("people", seed=5)
+    found, by_hand = (
+        renewal.training_again(split.store, training.get_run(split.store, r)) for r in ("0001", "0002")
+    )
+    assert found != by_hand
+    for run, came in ((found, {"run": "0001", "of": 2}), (by_hand, None)):
+        assert further.chosen_in(training.get_run(split.store, run)) == came
+    assert renewal.training_again(split.store, winner) == found  # it is there already
+
+
+def test_a_report_that_is_repeated_elsewhere_knows_where_settings_came_from(split, csv, tmp_path):
+    winner = split.train("logistic", grid={"C": [0.5, 1.0]})
+    split.train(from_trial=(1, 3 - winner["best_trial"]))
+    split.train("lightgbm", params={"n_estimators": 10})
+    for run in (1, 2, 3):
+        split.add_to_report(f"Run {run}", "summary", run=run)
+    split.report().pack(tmp_path / "pack")
+    pack.repeat(tmp_path / "pack", csv.parent, tmp_path / "there")
+    store = lc.open(tmp_path / "there").store
+    runs = [training.get_run(store, r["id"]) for r in training.list_runs(store)]
+    said = [methods._tuned(r)[0] for r in runs if r["split"] != "of the pack"]
+    chosen = "among the 2 trials of run 1 in the project that the report came from"
+    assert [chosen in s for s in said].count(True) == 2 and said.count(
+        "Its settings were not searched for."
+    ) == 1

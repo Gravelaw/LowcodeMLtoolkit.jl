@@ -264,6 +264,7 @@ def _again_there(store: Store, run: dict, split: dict) -> str | None:
     }
     how |= {"learn_weight": spec.get("learn_weight", True), "seeds": spec.get("seeds", 1)}
     how |= {"target_scale": spec.get("target_scale"), "range": others.range_of(run)}
+    how["settings_from"] = further.chosen_in(run)
     for one in reversed(training.list_runs(store)):
         with contextlib.suppress(KeyError):
             if one["task"] == run["task"] and others._same(one, split, run["model"], spec["params"], how):
@@ -276,7 +277,7 @@ def _same_forecast(one: dict, run: dict, split: dict) -> bool:
     if one["task"] != "forecasting" or one["split"] != split["id"] or len(one["trials"]) > 1:
         return False
     alike = all(one["spec"][k] == run["spec"][k] for k in ("model", "params", "log_target", "seed"))
-    return alike and one["metric"] == run["metric"]
+    return alike and one["metric"] == run["metric"] and further.chosen_in(one) == further.chosen_in(run)
 
 
 def training_again(store: Store, run: dict, progress: Progress = silent, split: dict | None = None) -> str:
