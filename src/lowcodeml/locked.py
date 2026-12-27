@@ -214,8 +214,7 @@ def _of_prepared(store: Store, meta: dict, rows: pl.LazyFrame, split: dict) -> t
             return None, True
         if not _there(store, before):
             return None, True
-        file = tables.source_file(store, snapshot)
-        lf = core.cast_table(store_files.scan_source(file, before["dialect"]), before["types"])
+        lf = core.cast_table(tables.source_rows(store, snapshot), before["types"])
         found = find(store, before, lf, {split["table"]: split["id"]})
         if not found:
             return None, False
@@ -364,10 +363,9 @@ def _imported(store: Store, split: dict) -> pl.LazyFrame | None:
     """The table of a split as it was read from its file, before any cleaning. None when the file was deleted."""
     meta = tables.snapshot_meta(store, split["snapshot"])
     try:
-        path = tables.source_file(store, split["snapshot"])
+        return core.cast_table(tables.source_rows(store, split["snapshot"]), meta["types"])
     except PipelineError:
         return None
-    return core.cast_table(store_files.scan_source(path, meta["dialect"]), meta["types"])
 
 
 def _comparable(
