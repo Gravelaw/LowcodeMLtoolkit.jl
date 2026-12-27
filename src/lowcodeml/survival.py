@@ -763,7 +763,7 @@ def survival_curves(
             else f"{_median_words(one, time)} {_at_words(one, at)}"
             + (
                 f" Up to {show(base['upto'])}, it takes {one['average']['value']:.3g} on average."
-                if one["average"]["asked"]
+                if one.get("average", {}).get("asked")
                 else ""
             )
             + lasts,

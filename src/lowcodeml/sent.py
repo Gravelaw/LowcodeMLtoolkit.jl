@@ -80,6 +80,16 @@ SENT: dict[str, dict[str, str]] = {
     "save_reshape": {GATE: "rows"},
     "remove_table": {},
     "month_filters": {GROUPS: "after.** before.** months.** quarters.** years.**"},
+    "write_table": {ALL: "rows", SETTING: "columns sheets"},
+    "saved_things": {GATE: "values_in_it", SETTING: "**"},
+    "save_for_all_projects": {GATE: "values_in_it", SETTING: "**"},
+    "use_saved_fixes": {
+        GATE: "looked_at removed steps.** rows rows_before rows_after",
+        SETTING: "columns.** added names.** saved.**",
+    },
+    "add_saved_file": {GATE: "values_in_it", SETTING: "**"},
+    "write_saved_file": {SETTING: "**"},
+    "delete_saved_thing": {SETTING: "**"},
     # explore
     "overview": {
         ALL: f"{SCOPE} rows used columns pairs findings.** looked.** questions.** by_person.** rows_per_person total "
@@ -155,6 +165,7 @@ SENT: dict[str, dict[str, str]] = {
     "add_metric": {SETTING: "**"},
     "set_preparation": {SETTING: "**"},
     "preview_preparation": {ALL: "**"},
+    "prepared_table": {ALL: "rows notes columns.did", SETTING: "columns.**"},
     "network_options": {SETTING: "**"},
     "get_network": {SETTING: "**"},
     "check_network": {SETTING: "**"},

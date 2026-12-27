@@ -703,6 +703,9 @@ def _about_target(store: Store, table: str, facts: dict[str, dict], understand: 
     elif fact["kind"] == "number" and abs(fact.get("skew") or 0) > LONG_TAIL and fact["unique"] > 2:
         side = "high" if fact["skew"] > 0 else "low"
         middle, end = fact["quantiles"]["50%"], fact["quantiles"]["95%" if side == "high" else "5%"]
+        lf = tables.scoped_scan(store, table)[0]
+        if not all(counted.on_both_sides(store, table, lf, understand, [(None, middle), (None, end)])):
+            return out
         text = f"A few rows have a very {side} {understand}: the middle value is {show(middle)}, the {'highest' if side == 'high' else 'lowest'} 5% go beyond {show(end)}."
         out.append(_finding("long tail", 2, [understand], text, 0.0, chart={"across": understand}))
     return out

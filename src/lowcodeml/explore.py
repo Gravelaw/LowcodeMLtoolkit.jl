@@ -766,10 +766,17 @@ def last_periods(store: Store, table: str, date_column: str | None = None) -> di
         raise PipelineError(f"No column named '{date_column}'.", "column_missing")
     elif not schema[date_column].is_temporal():
         raise PipelineError(f"'{date_column}' is not a date.")
-    months, quarters, years = (
-        _filters(counted.enough(store, table, lf, [_key(f"{date_column}:{p}", schema)[1]]), date_column, p)
-        for p in ("month", "quarter", "year")
-    )
+
+    def filters(period: str) -> list[dict]:
+        try:
+            rows = counted.enough(store, table, lf, [_key(f"{date_column}:{period}", schema)[1]])
+        except (
+            PipelineError
+        ):  # such as two years, one of them with a few people: the months can still be said
+            return []
+        return _filters(rows, date_column, period)
+
+    months, quarters, years = map(filters, ("month", "quarter", "year"))
     full = [m for m in months if m["full"]]
     before, after = (full if len(full) >= 2 else months)[-2:] if len(months) >= 2 else (None, None)
     return {

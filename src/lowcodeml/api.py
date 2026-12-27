@@ -27,7 +27,7 @@ from typing import Any
 import psutil
 import scipy.stats  # noqa: F401  (jobs load it when they need it, but here nobody should wait for it)
 from fastapi import Body, FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -51,6 +51,7 @@ from . import (
     report,
     report_page,
     reshape,
+    reuse,
     scores,
     several,
     summary,
@@ -453,6 +454,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "suspects": training.open_suspects(store, run),
                     "inputs": list(core.read_inputs(run["spec"])) if "inputs" in run["spec"] else [],
                 }
+                | {"originals": run.get("originals")}
                 | ({"guess": forecasting.guess_of(run)} if run["task"] == "forecasting" else {})
                 | (
                     {"target": run["spec"]["target"], "risk_only": core.no_chances(run["spec"])}
@@ -477,6 +479,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "calmer": training.calmer(found["spec"], found.get("trees")),
             "verdict": summary.verdict(found),
             "cautions": summary.cautions(store, found),
+            "relies": summary.relies(store, found),
             "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
             if found["table"] in store.manifest()["tables"]
             else [],
@@ -594,6 +597,17 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.post("/api/projects/{project}/jobs/{job}/cancel")
     def cancel(project: str, job: str) -> dict:
         return runner.cancel(workspace.store(project), job)
+
+    @app.post("/api/numbers.xlsx")
+    def numbers_file(
+        title: str = Body(),
+        columns: list[dict] = Body(),
+        rows: list[dict] = Body(),
+        about: list[list[str]] = Body(default=[]),
+    ) -> Response:
+        """The numbers behind a chart, a test or a list, as an Excel file."""
+        made = data.numbers_excel(title, columns, rows, about)
+        return Response(made, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
     @app.get("/api/projects/{project}/exports/{name}")
     def download(project: str, name: str) -> FileResponse:
@@ -811,7 +825,7 @@ def _table(store: Store, name: str) -> dict:
         "log": log or [],
         # What fixes call otherwise than the file does: {name in the file: name now}.
         "renamed": {c: n for c, n in data.names_now(store, name).items() if c != n},
-        "original": {"rows": meta["rows"], "types": meta["types"]},
+        "original": {"rows": meta["rows"], "types": meta["types"], "imported": meta.get("imported")},
         "types": {c: t for c, t in data.table_types(store, name).items() if c not in hidden},
         "hidden": hidden,
         "roles": entry["roles"],
@@ -820,6 +834,8 @@ def _table(store: Store, name: str) -> dict:
         "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
+        "prep_from": entry.get("prep_from"),
+        "newer": reuse.newer(store, name),
         "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),

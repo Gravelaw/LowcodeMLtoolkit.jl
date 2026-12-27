@@ -5,6 +5,7 @@ import json
 import random
 import re
 
+import polars as pl
 import pytest
 from playwright.sync_api import expect
 from test_ui import page, workbench  # noqa: F401
@@ -324,3 +325,27 @@ def test_no_kind_of_chart_gives_away_what_is_left_out(page, workbench, staff):
         # The middle value of an odd number of rows is the value of one of them. Nothing else may be.
         assert len(told) <= 9, (f["chart"], told)
         assert not {*map(income, range(3)), *OF_ISLAND} & set(told), (f["chart"], told)
+
+
+def test_a_column_that_one_person_has_a_value_in_is_held_back(tmp_path):
+    """The rows are many, and still 64,738 is what one patient has."""
+    rows = [
+        {
+            "patient": f"P{i // 2}",
+            "left": "yn"[i % 4 // 2],
+            "age": 20 + i % 50,
+            "lab": 64738.0 if i < 2 else None,
+        }
+        for i in range(400)
+    ]
+    pl.DataFrame(rows, infer_schema_length=None).write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "staff.csv", "staff")
+    p.roles("staff", patient="group")
+    p.add_to_report("", "describe_groups", table="staff", columns=["age", "lab"], one_row="all")
+    [entry] = holds.holds(p.store)["entries"]
+    assert "lab in all rows: 1" in entry["groups"]["said"]
+    [kept] = report.findings(p.store)
+    text = json.dumps(holds.without(kept, {"rows": "hide", "groups": "hide"}, 5))
+    assert "64,738" not in text and "64738" not in text
+    assert "45" in text or "44" in text, "what enough people have stays"

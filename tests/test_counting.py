@@ -50,7 +50,7 @@ FILES = {
 # Functions that group rows and leave the counting to another one, by the reason why that is enough.
 ELSEWHERE = {
     "the function that calls it has left small groups out before": {
-        *("charts._by_group", "charts._boxes", "charts._levels", "cluster._groups", "describe._one_each"),
+        *("charts._by_group", "charts._boxes", "charts._levels", "describe._one_each"),
         *(
             "describe._measures",
             "explore._spans",

@@ -29,6 +29,26 @@ LEVEL = 0.95
 # ---- shared helpers
 
 
+def _of_enough(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    columns: list[str],
+    groups: Sequence[str],
+    counts: Sequence[str],
+) -> pl.LazyFrame:
+    """The rows without the labels of a few people, counted among the complete rows: those are what a test looks at.
+    A label that goes takes rows along, so another one can become small."""
+    if counted.least(store) is None:
+        return lf
+    while small := counted.rare(store, table, lf.drop_nulls(columns), columns, groups, counts):
+        lf = counted.without(lf, small)
+    complete = lf.drop_nulls(columns)
+    if complete.head(1).collect().height:
+        counted.enough(store, table, complete, [])  # stops where it is about a few people
+    return lf
+
+
 def _rows(
     store: Store,
     table: str,
@@ -53,7 +73,7 @@ def _rows(
         column, labels = only
         lf = lf.filter(_label(column, schema[column]).is_in(labels))
         scope["groups"] = f"{column}: {', '.join(labels)}"
-    lf = counted.labels(store, table, lf, columns, groups, counts)
+    lf = _of_enough(store, table, lf, columns, groups, counts)
     roles = store.table_entry(table)["roles"]
     id_column = next((c for c, r in roles.items() if r == "id" and c in schema), None)
     checks = []

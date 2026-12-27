@@ -19,6 +19,7 @@ dependencies = [
   "statsmodels>=0.14.4",
   "tomli-w>=1.1",
   "uvicorn>=0.32",
+  "xlsxwriter>=3.2.5",
 ]
 
 [project.optional-dependencies]

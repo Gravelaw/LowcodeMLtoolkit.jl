@@ -5,7 +5,7 @@ import json
 import numpy as np
 import polars as pl
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 import lowcodeml as lc
 from lowcodeml import PipelineError, data, origin
@@ -359,3 +359,111 @@ def test_moved_row_numbers_are_refused(tmp_path):
     )
     with pytest.raises(PipelineError, match="another row of the list, by 'row'"):
         p.read_list(1, tmp_path / "back.csv")
+
+
+def filled(made, tmp_path, say, change=lambda rows: rows, name="back.xlsx"):
+    """The Excel file as a person saves it: a verdict in each row, perhaps with the rows changed."""
+    book = load_workbook(made["path"])
+    page = book.worksheets[0]
+    head, *rows = [list(row) for row in page.iter_rows(values_only=True)]
+    for row in rows:
+        row[-1] = say(dict(zip(head, row, strict=True)))
+    for at, row in enumerate(change(rows), 2):
+        for column, value in enumerate(row, 1):
+            page.cell(at, column).value = value
+    book.save(tmp_path / name)
+    return tmp_path / name
+
+
+def test_an_excel_list_keeps_ids_and_offers_yes_and_no(tmp_path):
+    table, real = payments()
+    ids = [f"{i:07d}" if i % 2 else f"12345678901234{i:05d}" for i in range(table.height)]
+    answers = dict(zip(ids, real.values(), strict=True))
+    table = table.with_columns(
+        pl.Series("id", ids),
+        day=pl.date(2026, 1, 1) + pl.duration(days=pl.int_range(pl.len()) % 90),
+        at=pl.datetime(2026, 1, 1, 8) + pl.duration(minutes=pl.int_range(pl.len())),
+        paid=pl.int_range(pl.len()) % 3 == 0,
+    )
+    p = project(tmp_path, table)
+    p.types("payments", id="text")
+    p.roles("payments", id="id")
+    run = p.find_unusual("payments", handle="40/1000")
+    plain, made = p.make_list(run), p.make_list(run, kind="xlsx")
+    assert made["file"] == "payments to check.xlsx" and plain["file"] == "payments to check.csv"
+    assert any("Excel changes some ids" in n for n in plain["notes"]) and not made["notes"]
+
+    book = load_workbook(made["path"])
+    page, about = book.worksheets
+    head, *rows = page.iter_rows(values_only=True)
+    assert head[0] == "id" and head[-1] == "verdict" and {row[-1] for row in rows} == {None}
+    assert [row[0] for row in rows] == pl.read_csv(plain["path"], infer_schema=False)["id"].to_list()
+    (offered,) = page.data_validations.dataValidation
+    last = page.cell(1, len(head)).column_letter
+    assert (str(offered.sqref), offered.formula1) == (f"{last}2:{last}{len(rows) + 1}", '"yes,no"')
+    assert page.auto_filter.ref == f"A1:{last}{len(rows) + 1}"
+    said = " ".join(str(v) for row in about.iter_rows(values_only=True) for v in row).lower()
+    assert "yes or no" in said and not any(word in said for word in ("flag", "random", "score"))
+
+    # Sorted by a heading, every row stays whole. The verdicts are the same as from a CSV file.
+    back = filled(
+        made, tmp_path, lambda row: "yes" if answers[row["id"]] else "no",
+        lambda rows: sorted(rows, key=lambda row: row[1]),
+    )  # fmt: skip
+    judged(plain, answers).write_csv(tmp_path / "back.csv")
+    one, other = p.read_list(plain["list"], tmp_path / "back.csv"), p.read_list(made["list"], back)
+    assert one["words"] == other["words"] and one["share"] == other["share"]
+
+
+def test_verdicts_in_an_excel_file(checked, tmp_path):
+    """TRUE and 1 are a yes too, blank is nothing, and ids that moved by one row are refused."""
+    p, run, real = checked
+    made = p.make_list(run, kind="xlsx")
+    expected = sum(real[row] for row in pl.read_excel(made["path"])["id"])
+    ways = [("Yes", "No"), (True, False), (1, 0)]
+    for n, (yes, no) in enumerate(ways):
+        back = filled(made, tmp_path, lambda row, yes=yes, no=no: yes if real[row["id"]] else no)
+        found = p.read_list(made["list"], back, f"t{n}")
+        assert found["flagged"]["real"] + found["others"]["real"] == expected and not found["unchecked"]
+    with pytest.raises(PipelineError, match="No row has a verdict yet"):
+        p.read_list(made["list"], made["path"])
+
+    def moved(rows):
+        return [[a[0], *b[1:]] for a, b in zip(rows[1:] + rows[:1], rows, strict=True)]
+
+    back = filled(made, tmp_path, lambda row: "yes" if real[row["id"]] else "no", moved)
+    with pytest.raises(PipelineError, match="belong to another row of the list"):
+        p.read_list(made["list"], back)
+
+
+def test_an_excel_list_without_ids(tmp_path):
+    table, _ = payments()
+    p = project(tmp_path, table.drop("id"))
+    made = p.make_list(p.find_unusual("payments", handle="40/1000"), kind="xlsx")
+    back = filled(made, tmp_path, lambda row: "yes" if row["amount"] > 2 else "no")
+    assert p.read_list(1, back)["unchecked"] == 0
+
+
+def test_the_kind_of_a_list(checked, tmp_path, capsys):
+    p, run, _ = checked
+    for options, words in (
+        ({"kind": "parquet"}, "written as csv or xlsx"),
+        ({"kind": "xlsx", "file": "mine.csv"}, "does not end in .xlsx"),
+        ({"file": "mine.parquet"}, "must end in .csv or .xlsx"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            p.make_list(run, **options)
+    assert p.make_list(run, file="mine.xlsx")["path"].endswith("mine.xlsx")
+    assert main(["make-list", "1", "--kind", "xlsx", "--project", str(p.store.path)]) == 0
+    assert "payments to check.xlsx" in capsys.readouterr().out
+
+
+def test_a_list_that_cannot_be_written_is_not_kept(tmp_path):
+    table, _ = payments()
+    table = table.with_columns(note=pl.lit("x" * 33_000))
+    p = project(tmp_path, table, id="id", note="ignore")
+    run = p.find_unusual("payments", handle="40/1000")
+    with pytest.raises(PipelineError, match="longer text"):
+        p.make_list(run, kind="xlsx")
+    assert p.lists() == [] and not list((p.store.path / "exports").glob("*"))
+    assert p.make_list(run)["list"] == "0001"

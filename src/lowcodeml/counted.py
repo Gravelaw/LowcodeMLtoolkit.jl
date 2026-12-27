@@ -302,11 +302,74 @@ def least(store: Store) -> int | None:
     return holds.settings_of(report.words(store))["smallest"]
 
 
-def size(people: Iterable[str], known: pl.Expr | None = None) -> pl.Expr:
+def different(people: Iterable[str], known: pl.Expr | None = None) -> pl.Expr:
     """How many different people there are, or rows where nobody says who they are about."""
     if known is None:
         return pl.min_horizontal(pl.len(), *(pl.col(p).n_unique() for p in people))
     return pl.min_horizontal(known.sum(), *(pl.col(p).filter(known).n_unique() for p in people))
+
+
+def size(people: Iterable[str], known: pl.Expr | None = None) -> pl.Expr:
+    """How many people stand behind a number about these rows. Where one of them has more than half of the rows, the
+    number says what that one is like, so it counts as 1."""
+    people = list(people)
+    rows = pl.len() if known is None else known.sum()
+    found = different(people, known).cast(pl.Int64)
+    for p in people:
+        there = pl.col(p).is_not_null() if known is None else pl.col(p).is_not_null() & known
+        most = pl.col(p).filter(there).value_counts().struct.field("count").max().fill_null(0)
+        found = pl.when(most.cast(pl.Int64) * 2 > rows).then(1).otherwise(found)
+    return found.cast(pl.Int64)
+
+
+def thin(store: Store, table: str, lf: pl.LazyFrame, columns: Iterable[str] | None = None) -> set[str]:
+    """The columns in which only a few people have a value. Any number about such a column tells of them."""
+    fewest = least(store)
+    schema = lf.collect_schema()
+    columns = [c for c in columns or schema if c in schema]
+    if fewest is None or not columns:
+        return set()
+    who_ = [c for c in people(store, table) if c in schema]
+    known = {c: _there(c, schema) for c in columns}
+    blanks = lf.select(k.not_().sum().alias(c) for c, k in known.items()).collect(engine="streaming")
+    some = [c for c in columns if blanks[c][0]]  # a column without blanks has as many people as the table
+    if not some:
+        return set()
+    found = lf.select(size(who_, known[c]).alias(c) for c in some).collect(engine="streaming")
+    return {c for c in some if 0 < found[c][0] < fewest}
+
+
+def _there(column: str, schema: pl.Schema) -> pl.Expr:
+    there = pl.col(column).is_not_null()
+    return there & pl.col(column).is_not_nan() if schema[column].is_float() else there
+
+
+def on_both_sides(
+    store: Store, table: str, lf: pl.LazyFrame, column: str, marks: Sequence[tuple[pl.Expr | None, Any]]
+) -> list[bool]:
+    """For each quantile, whether enough people have a value up to it and enough from it on. Otherwise it is the value
+    of one of a few people. A mark is the rows that it is about, or None for all, and the quantile."""
+    fewest = least(store)
+    if fewest is None or not marks:
+        return [True] * len(marks)
+    schema = lf.collect_schema()
+    who_ = [c for c in people(store, table) if c in schema]
+    value = pl.col(column)
+    value = (value.to_physical() if schema[column].is_temporal() else value).cast(pl.Float64).fill_nan(None)
+    sides = []
+    for i, (rows, at) in enumerate(marks):
+        # An answer rounds its numbers, so the value itself may lie just beyond the one that is said.
+        room = 0.0 if at is None else abs(at) * ROUNDED
+        for side, far in (("low", value <= (at or 0) + room), ("high", value >= (at or 0) - room)):
+            far = far if rows is None else far & rows
+            sides.append(different(who_, far.fill_null(False)).alias(f"{side} {i}"))
+    found = lf.select(sides).collect(engine="streaming").row(0, named=True)
+    return [
+        at is None or min(found[f"low {i}"], found[f"high {i}"]) >= fewest for i, (_, at) in enumerate(marks)
+    ]
+
+
+ROUNDED = 5e-4  # four digits, as in "missing filled with 3070"
 
 
 def enough(
@@ -520,7 +583,8 @@ def few(store: Store, table: str, fewest: int) -> str:
     """Why nothing is left, and how a person can change that."""
     told = [c for c in people(store, table) if c not in closed(store)]
     unit = f"different {told[0]}" if told else "rows"
-    return f"No group here has at least {fewest} {unit}. {way_out(store, table)}"
+    alone = ", or one of them has more than half of the rows" if told else ""
+    return f"No group here has at least {fewest} {unit}{alone}. {way_out(store, table)}"
 
 
 def way_out(store: Store, table: str, column: str | None = None) -> str:
