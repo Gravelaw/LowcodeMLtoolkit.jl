@@ -666,6 +666,7 @@ class _Before:
             if fits:
                 typed.sink_parquet(view, row_group_size=store_files.together(len(types) + 1))
                 typed, self.view_types = store_files.scan(view), types
+        self.typed = typed
         said: dict = {"with": self.table}
         try:
             before, was = self.rows(), file_types(self.store, self.table)
