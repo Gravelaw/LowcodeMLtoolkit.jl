@@ -1615,7 +1615,7 @@ All of these take seconds for a million rows and a million visits, except the mo
 **Fill blanks from the other table.** If both tables have the column, tick it under "Fill their blanks, and add no second column". Only blanks get a value, from the same ID. A value that is there is never changed, and the page says how many differ. In Python: `fill=["sex", "birth_year"]`. If the value is in another row of the same table, fill it there with the cleaning step "Fill blanks from other rows". An average over all patients or products is a guess about somebody else, so use it last.
 **If a model learns from the result:**
 - **To predict from laboratory values**, start from the log and take the last result known by then. At the moment of a prediction, the model has the same.
-- **The answer itself never comes from the same moment.** A value of the same moment may be used, because a measurement is often entered together with the row. But if the other table also holds the target of your first table, or a column made from it, only another moment counts for that column. Where dates have no time of day, a day is one moment. The page says so. That also holds for what a typed query computes from the target, such as `round(y / 10)`. A column from another file that is almost the target (a likeness of 0.95 or more) is named, and you decide whether to keep it. If a query, a fix or a copy chose its rows by the target, such as `WHERE y > 55`, no row of the same moment counts at all, and neither the age nor the number of rows is added, because they can tell the answer too, also from a row of another moment. A match without time only warns about such columns and tables, because nobody can say there what was known by then.
+- **The answer itself never comes from the same moment.** A value of the same moment may be used, because a measurement is often entered together with the row. But if the other table also holds the target of your first table, or a column made from it, only another moment counts for that column. Where dates have no time of day, a day is one moment. The page says so. That also holds for what a typed query computes from the target, such as `round(y / 10)`. A column from another file that is almost the target (a likeness of 0.95 or more) is named, and you decide whether to keep it. If a query, a fix or a copy chose its rows by the target, such as `WHERE y > 55`, no row of the same moment counts at all, and neither the age nor the number of rows is added, because they can tell the answer too, also from a row of another moment. The columns are still added, but whether one is blank can tell the answer as well. So the page warns you, and training names them until you give them the use Not used or say that they are known by then. A match without time only warns about such columns and tables, because nobody can say there what was known by then.
 - **To predict the laboratory value itself**, start from the laboratory table, one row per result, and add a summary of the log before the *sample* was taken. If you start from the log, one result stands on thousands of rows. The app warns you, because the model then finds its answers again among the test rows.
 - **Give the ID the use "Group"** when you set test rows aside, so all rows of one product or patient are on one side. If tables only share the time, use "Time". The app says so if you forget it. An ID with many rows still counts more in the training and in the scores than one with few.
 - **New rows** have to be combined in the same way: `p.combine("log_may", "lab_may", like="log_with_lab", save="may")`, or `--like log_with_lab`. A saved model names the rule for each such column in its card, in its manifest and under `/v1/schema`. A single row that is sent over HTTP or a stream must already hold the last known value.
@@ -1711,6 +1711,10 @@ ithax-ml mcp my-projects --root path/to/data --setup
 
 `my-projects` is an existing folder that holds your projects. The assistant can import files from it and from each `--root`, and from nowhere else.
 
+**Check that the chat is connected before you start.** The chat has to list `ithax-ml` among its tools. In Claude Code, `/mcp` shows it. In any app you can ask "Which projects do I have in Ithax-ML?": a connected chat answers at once with `list_projects`. If it starts to look through folders or wants to run a command, it is not connected. A chat in another app, or one that reaches your computer from the web, may not have the connection that you set up in Claude Desktop.
+
+This matters, because "Results only", the questions below and the list of what an assistant did hold for the connection only. An assistant that may open files or run commands on your computer can go around all three: it can read the files of a project, or remove a table with the installed program, and nobody asks you. In such a chat, allow commands one by one, or don't use it for this data.
+
 **Ask for a result, not for a tool.**
 
 - "What is in the passengers table, and is anything wrong with it?"
@@ -1743,11 +1747,11 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | Turn free text into labels | Values that several rows share would be sent |
 | Take the names of columns from a row you name | A row of data would be sent as names |
 
-Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
+Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself. Without the connection there is no form and no refusal: see "Check that the chat is connected".
 
 **This setting is still being tested. Don't connect an assistant to a project with personal data.** Ordinary answers can still hold an exact value of one person, for example in a report or a chart with panels. This note goes once that is repaired.
 
-**What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it.
+**What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it. It holds only for a chat that is connected to Ithax-ML.
 
 | | Results only | Results and rows |
 | --- | --- | --- |
@@ -1759,7 +1763,8 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
-- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. For an assistant, a few names or numbers in a column called patient, client or name are taken for people too, if no other column says who the rows are about. Say it yourself to be sure.
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id, Kundennummer or matricule. Words for people are known in some twenty languages. For an assistant, a few names or numbers in a column called patient, client or name are taken for people too, if no other column says who the rows are about. Say it yourself to be sure.
+- If a table has codes or names that come back and nothing says what they are, an assistant gets no numbers from it until you say once what a row is about. The refusal names the columns. Under **Project settings and log**, tick those that name things, leave those that name people, and save. In the terminal: `ithax-ml assistants --things machines.unit`, or `--things` alone if they all name people. A code with fewer than 5 different values, single names with fewer than 20, and plain numbers under an unknown word are not asked about. If such a column names people, give it the use Group.
 - If a column with the use ID or Group names things, such as shops or machines, tick it under "Columns that stand for things, not people". Its values are then sent like any label, an assistant may forecast each shop, and a report counts rows instead of shops. The answer belongs to that column of that table. It stays when the column is renamed or copied, and another table with a column of the same name needs its own. Only you can say so, and a refusal tells you when it would help.
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - Small groups are left out before anything is worked out, drawn or written. So a sentence, a panel or a dashboard never rests on them. If a total would tell about the one that is gone, a second group is left out with it. To compare two larger groups, the assistant can name them.
@@ -1770,12 +1775,12 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 - From a report, the assistant gets a result only if the people behind it were counted when it was kept. If a result says "nobody counted the people", update it.
 - An answer that left something out says so under `not_sent`.
 - A table that lost the column of people sends only its columns and its number of rows, because nobody can tell how many people are behind it. An example is the average of each ward, made with "Combine tables", "Reshape" or SQL: a ward can have one patient. It does not matter who made the table, or if you set the use Group later. The same holds for every table that an assistant makes with its own SQL. You can allow the numbers under **Project settings and log**. A new version of the table asks again. A table that keeps the column of people needs no choice, and neither do cleaning steps.
-- The values that you typed into a fix or a filter stay here, since `income != 93101` names the income of somebody. The assistant sees `income != …`. It can keep such a fix by its number when it changes the others.
+- The values that you typed into a fix or a filter stay here, since `income != 93101` names the income of somebody. The assistant sees `income != …`, also in the sentences about where a column comes from, in saved fixes and in the filters of a dashboard. It can keep such a fix by its number when it changes the others.
+- If "Reshape" makes a column for each person, such as `points_Anna Smit`, the assistant sees that there is a column, but not its name.
 - Some columns can be closed fully. For an assistant they do not exist, not even their names.
 - When an assistant imports a file that another project knows, closed columns stay closed, and the uses ID and Group come along.
 - Numbers of rows below 5 are not told apart from none. A step that would mark fewer than 5 people, or copy one person's value to others, is refused.
 - **This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that must not leave, close the columns or use no assistant.** For example, two totals that differ by one person can be subtracted, and a query that fails or not answers yes or no.
-- Nor can it stop an assistant that may open files or run commands on your computer.
 
 ```
 ithax-ml assistants                      # what is sent, and who was here last

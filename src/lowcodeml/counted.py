@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import json
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
@@ -20,6 +21,7 @@ import polars as pl
 from . import data
 from .portable import ROW, PipelineError, names_after
 from .project import ACTOR, Store
+from .words import listed
 
 WHO = ("id", "group")  # roles of columns that say who a row is about
 FEW = 5
@@ -66,7 +68,99 @@ _AMOUNTS = re.compile(
     r"|^(?:n|nr|num|no|count|total|avg|average|mean|sum|share|percent)[ _.-].*s$|[^a-z](?:count|total|share|rate|percent)$",
     re.I,
 )
+# The same in other languages, as `_plain` writes a name: small letters without accents, in separate words. German and
+# Dutch write a number and whose it is in one word, such as Kundennummer. A word that is not here is no gap: then a
+# person is asked, see `unsaid`.
+_ELSEWHERE = "|".join(
+    (
+        # German
+        "patient(?:in|en|innen)?|kund|kunden?|kundin|klient(?:in|en)?|mitarbeiter(?:in|innen)?|mitarbeitende[rn]?|"
+        "beschaftigte[rn]?|angestellte[rn]?|arbeitnehmer(?:in)?|personal|person(?:en)?|mitglied(?:er)?|"
+        "teilnehmer(?:in)?|teilnehmende[rn]?|proband(?:in|en)?|versicherte[rn]?|versicherten|schuler(?:in)?|"
+        "schueler(?:in)?|studierende[rn]?|student(?:in|en)|arzt|arztin|aerztin|pfleger(?:in)?|lehrer(?:in)?|"
+        "fahrer(?:in)?|nutzer(?:in)?|benutzer(?:in)?|bewohner(?:in)?|einwohner|mieter(?:in)?|spieler(?:in)?|"
+        "verkaufer(?:in)?|verkaeufer(?:in)?|bearbeiter(?:in)?|sachbearbeiter(?:in)?|vertreter(?:in)?|kind(?:er)?|"
+        "burger|buerger|spender(?:in)?|besitzer(?:in)?|inhaber(?:in)?|(?:vor|nach|zu|familien)name[n]?",
+        # Dutch
+        "patienten|klant(?:en)?|clienten|medewerkers?|medewerkster|werknemers?|personeel|personeels|leden|lid|"
+        "deelnemers?|leerling(?:en)?|arts|artsen|huisarts|verpleegkundige|docent(?:en)?|chauffeurs?|gebruikers?|"
+        "bewoners?|huurders?|spelers?|verkopers?|verzekerden?|eigenaar|naam|(?:voor|achter)naam",
+        # French
+        "patiente?s?|clients?|cliente|employee?s?|salariee?s?|collaborat(?:eur|rice)s?|personnes?|membres?|adherente?s?|"
+        "participante?s?|sujets?|assuree?s?|eleves?|etudiante?s?|medecins?|infirmi(?:er|ere)s?|enseignante?s?|"
+        "conducteurs?|utilisat(?:eur|rice)s?|vendeurs?|vendeuses?|locataires?|joueurs?|enfants?|beneficiaires?|noms?|"
+        "prenoms?|agents?",
+        # Spanish, Portuguese, Italian
+        "pacientes?|clientes?|empleados?|empleadas?|trabajador(?:a|es)?|personas?|miembros?|participantes?|sujetos?|"
+        "asegurados?|alumnos?|alumnas?|estudiantes?|medicos?|medicas?|enfermer[oa]s?|conductor(?:es)?|usuarios?|"
+        "vendedor(?:a|es)?|jugador(?:es)?|ninos?|apellidos?|nombres?|funcionarios?|empregados?|colaborador(?:a|es)?|"
+        "pessoas?|membros?|alunos?|estudantes?|nomes?|sobrenomes?|pazient[ei]|client[ei]|dipendent[ei]|lavorator[ei]|"
+        "person[ae]|membr[oi]|partecipant[ei]|soggett[oi]|assicurat[oi]|student[ei]|medic[oi]|utent[ei]|cognom[ei]",
+        # Danish, Norwegian, Swedish, Finnish, Polish, Czech, Turkish, Indonesian
+        "pasient(?:er)?|kunder?|medarbejdere?|medarbeidere?|medarbetare|ansatte?|anstalld[ae]?|deltager[e]?|deltakere?|"
+        "deltagare|elever?|laege|lege|lakare|brugere?|brukere?|anvandare|(?:for|efter|etter)?namn|"
+        "(?:for|efter|etter)?navn|potilas|asiakas|tyontekija|henkilo|nimi|sukunimi|pacjent(?:ka)?|klient(?:ka)?|"
+        "pracowni(?:k|ca)|osoba|uczen|lekarz|imie|nazwisko|zakaznik|zamestnanec|jmeno|prijmeni|hasta|musteri|calisan|"
+        "kisi|ogrenci|doktor|isim|soyad|soyisim|pasien|pelanggan|karyawan|nama",
+        # other scripts
+        "患者|患者名|氏名|名前|姓名|客户|顾客|員工|员工|职工|学生|社員|従業員|顧客|会員|환자|이름|성명|고객|직원|학생|"
+        "пациент|клиент|сотрудник|работник|фамилия|имя|фио|участник|студент|ученик|врач|πελατης|ασθενης|ονομα|"
+        "المريض|مريض|العميل|عميل|الموظف|موظف|الاسم|اسم|מטופל|לקוח|עובד|שם",
+    )
+)
+_NUMBER_OF = (
+    r"(?:id|nr|no|num|nummer|nummern|numero|number|code|kode|codigo|codice|cod|key|kennung|kennzeichen|kennzahl|"
+    r"schlussel|schluessel|numer|cislo|numarasi|номер|код|番号|编号|編號|id番号|번호)"
+)
+_BY_WORD_ELSEWHERE = re.compile(rf"^(?:.*[^\w])?(?:{_ELSEWHERE})$")
+_BY_CODE_ELSEWHERE = re.compile(
+    rf"^(?:.*[^\w])?(?:{_ELSEWHERE}|matrikel|versicherungs|versicherten|sozialversicherungs|rentenversicherungs|konto|"
+    rf"steuer|haushalts?|fall|dossier|securite sociale|rekening|polis)s?[ .-]*{_NUMBER_OF}$"
+    rf"|^(?:.*[^\w])?{_NUMBER_OF}[ .]*(?:(?:de|del|du|di|do|da|des|d)[ .]*(?:la[ .]*|l[ .]*)?)?(?:{_ELSEWHERE})$"
+    r"|^(?:bsn|matricule|matricola|legajo|nir|nss|ipp|dni|nif|nie|cpf|rut|curp|pesel|cpr|personnummer|personnr|"
+    r"fodselsnummer|codice fiscale|numero de securite sociale|svnr|ahv|身份证|身份证号|снилс|инн)$"
+)
+_AMOUNTS_ELSEWHERE = re.compile(
+    r"^(?:anzahl|zahl|summe|anteil|aantal|som|nombre|nb|nbr|somme|cantidad|suma|quantidade|quantita|antal|antall|liczba|"
+    r"pocet|sayi|jumlah) "
+)
+# Words for things. A column called so is no question: its codes and names are those of shops, machines or places.
+_THINGS = re.compile(
+    r"(?:^|[^\w])(?:shop|store|branch|outlet|warehouse|product|item|article|sku|brand|model|make|machine|device|sensor|"
+    r"engine|station|site|plant|city|town|village|country|nation|region|state|province|district|county|area|zone|"
+    r"neighbou?rhood|location|place|airport|airline|flight|route|port|ship|vessel|vehicle|car|truck|category|type|kind|"
+    r"class|group|segment|tier|level|grade|status|stage|phase|channel|currency|unit|year|quarter|month|week|day|date|"
+    r"time|season|period|weather|department|dept|ward|room|team|division|industry|sector|school|college|university|"
+    r"hospital|clinic|company|supplier|vendor|manufacturer|language|colou?r|size|version|source|reason|method|material|"
+    r"species|breed|variety|genre|title|song|movie|book|game|opening|event|campaign|page|url|file|batch|lot|order|"
+    r"invoice|receipt|ticket|transaction|parcel|house|building|planet|star|gene|drug|test|treatment|arm|visit|"
+    r"diagnosis|disease|code|symptom|cabin)s?(?:$|[^\w])"
+)
 _FEW_NAMES, _FEW_NUMBERS = 5, 10  # fewer different ones in a column without "id" are kinds, not people
+
+
+def _plain(name: str) -> str:
+    """The name of a column in small letters without accents, and in separate words: PatientenNr as `patienten nr`."""
+    name = re.sub(r"(?<=[^\W\d_A-Z])(?=[A-Z])", " ", name).lower().translate(_LETTERS)
+    name = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", " ", unicodedata.normalize("NFC", name)).strip()
+
+
+_LETTERS = str.maketrans({"ß": "ss", "ø": "o", "ł": "l", "æ": "ae", "œ": "oe", "đ": "d", "ı": "i"})
+
+
+def _is_code(name: str) -> bool:
+    """Whether a column called this holds codes of people."""
+    return bool(_BY_CODE.search(name) or _BY_CODE_ELSEWHERE.search(_plain(name)))
+
+
+def _is_amount(name: str) -> bool:
+    return bool(_AMOUNTS.search(name) or _AMOUNTS_ELSEWHERE.search(_plain(name)))
+
+
+def _is_word(name: str) -> bool:
+    """Whether a column called this names people."""
+    return bool(_BY_WORD.search(name) or _BY_WORD_ELSEWHERE.search(_plain(name)))
 
 
 def stands_for(store: Store, table: str, seen: frozenset[str] = frozenset()) -> dict[str, str]:
@@ -122,6 +216,16 @@ def guessed(
 
     A column `patient` with three names can be three patients or three kinds of them. `from_the_first` takes them for
     patients."""
+    found, others = _guess(store, table, seen, from_the_first)
+    # A visit_id counts nobody where a patient_id does.
+    return found or (set() if who(store, table) else others)
+
+
+def _guess(
+    store: Store, table: str, seen: frozenset[str], from_the_first: bool, alone: bool = False
+) -> tuple[set[str], set[str]]:
+    """The columns that seem to name people, and those that only tell rows apart, such as visit_id. With `alone`, also
+    a column in which each is there once: such a list of people gives an average of the one who is alone in a ward."""
     tables = store.manifest()["tables"]
     lf, _ = data.scoped_scan(store, table)
     schema, now = lf.collect_schema(), data.names_now(store, table)
@@ -129,7 +233,9 @@ def guessed(
     settled = {*stands_for(store, table), *said, ROW}
     meta, seen = data.table_meta(store, table), seen | {table}
     before = {
-        t: guessed(store, t, seen, from_the_first) for t in behind(meta) if t in tables and t not in seen
+        t: _guess(store, t, seen, from_the_first, alone)[0] or guessed(store, t, seen, from_the_first)
+        for t in behind(meta)
+        if t in tables and t not in seen
     }
     copied = before.get((meta["source"].get("copied") or {}).get("table"), set())
     comes = {now.get(c, c) for c in meta["types"] if c in copied}
@@ -149,13 +255,13 @@ def guessed(
         for c in called
         if c in comes
         or (
-            (like(c, _BY_CODE.search) or like(c, _BY_WORD.search) or like(c, data.names_rows))
+            (like(c, _is_code) or like(c, _is_word) or like(c, data.names_rows))
             and not like(c, _OF_KINDS.search)
-            and not (schema[c].is_numeric() and all(map(_AMOUNTS.search, called[c])))
+            and not (schema[c].is_numeric() and all(map(_is_amount, called[c])))
         )
     ]
     if not names:
-        return set()
+        return set(), set()
     numbers = [c for c in names if schema[c].is_numeric()]
     counts = lf.select(
         *((pl.col(c) <= 0).any().alias(f"{i} none") for i, c in enumerate(names) if c in numbers),
@@ -167,11 +273,13 @@ def guessed(
     names_, numbers_ = (1, 1) if from_the_first else (_FEW_NAMES, _FEW_NUMBERS)
     for i, name in enumerate(names):
         rows, different = counts[f"{i}"], counts[f"{i} different"]
-        if different == rows:  # each is there once, so rows and people are the same number
+        if different == rows and not (
+            alone and rows
+        ):  # each is there once, so rows and people are the same number
             continue
-        if name in comes or like(name, _BY_CODE.search):
+        if name in comes or like(name, _is_code):
             found.add(name)
-        elif like(name, data.names_rows):
+        elif like(name, data.names_rows) and not like(name, _is_word):
             others.add(name)
         elif schema[name].is_numeric():
             # Beside a column that says who, one with zeros says how many: nobody is number 0.
@@ -181,8 +289,7 @@ def guessed(
                 found.add(name)
         elif schema[name] != pl.Boolean and different >= names_ and not data.names_kinds(lf, name):
             found.add(name)
-    # A visit_id counts nobody where a patient_id does.
-    return found or (set() if said else others)
+    return found, others
 
 
 def people(store: Store, table: str, unknown: bool | None = None) -> list[str]:
@@ -245,6 +352,113 @@ def _could_be_people(lf: pl.LazyFrame, settled: set[str]) -> list[str]:
     return sorted(c for c, n in found.items() if _MANY <= n["different"] < n["rows"] and n["called"] > 0.5)
 
 
+def unsaid(store: Store, table: str) -> list[str]:
+    """Columns with codes or names that come back, where nothing says whether they are people or things: neither a
+    person, nor a use, nor a name in any language that the program knows. Numbers about such a table wait until a person
+    says it, once."""
+    if stands_for(store, table) or who(store, table):
+        return []
+    state = json.dumps(
+        [str(store.path), table, store.manifest().get("active_split"), store.manifest()["tables"], "unsaid"],
+        sort_keys=True,
+        default=str,
+    )
+    if (kept := _kept.get(state)) is None:
+        found, others = _guess(store, table, frozenset(), True)
+        kept = [] if found else _open_names(data.scoped_scan(store, table)[0], others)
+        _kept[state] = kept
+    return kept
+
+
+def _open_names(lf: pl.LazyFrame, others: set[str]) -> list[str]:
+    """Columns of codes or names that several rows share, unless the column is called after a kind of thing."""
+    schema = lf.collect_schema()
+    texts = [
+        c
+        for c, kind in schema.items()
+        if (kind == pl.String or isinstance(kind, pl.Categorical | pl.Enum))
+        and c not in others
+        and not _THINGS.search(_plain(c))
+        and not _OF_KINDS.search(c)
+    ]
+    if not texts:
+        return []
+    asked = []
+    for c in texts:
+        one = pl.col(c).cast(pl.String).drop_nulls()
+        each = one.unique()
+        asked.append(
+            pl.struct(
+                one.len().alias("rows"),
+                one.n_unique().alias("different"),
+                each.str.contains(_FULL_NAME).mean().alias("names"),
+                (each.str.contains(_CODE) & ~each.str.contains(_MEASURED)).mean().alias("codes"),
+                (each.str.contains(_SHORT) & ~each.str.contains(_MEASURED)).mean().alias("short"),
+            ).alias(c)
+        )
+    found = lf.select(asked).collect(engine="streaming").row(0, named=True)
+    return sorted(
+        c
+        for c, n in found.items()
+        if 1 < n["different"] < n["rows"]
+        and (
+            n["names"] > 0.5
+            or (n["different"] >= FEW and n["codes"] > 0.5)
+            or (n["different"] >= _MANY and n["short"] > 0.5)
+        )
+    )
+
+
+_FULL_NAME = r"^\p{Lu}[\p{L}.'’-]*,? (?:\p{Ll}{1,4} ){0,2}\p{Lu}[\p{L}.'’-]*(?: \p{Lu}\S*)?$|^[\p{Lo}·]{2,5}$"
+_CODE = r"^\S*\d\S*$|^\S+@\S+$"
+_SHORT = r"^\S{1,30}(?: \S{1,30}){0,2}$"  # up to three words: a name of something, and no sentence
+
+
+def waits(store: Store, table: str, seen: frozenset[str] = frozenset()) -> dict[str, list[str]]:
+    """The tables, this one or those it was made from, of which a person has to say what a row is about."""
+    tables = store.manifest()["tables"]
+    if table in seen or table not in tables or data.table_meta(store, table)["id"] in allowed(store):
+        return {}
+    found = {table: own} if (own := unsaid(store, table)) else {}
+    for t in behind(data.table_meta(store, table)):
+        found |= waits(store, t, seen | {table})
+    return found
+
+
+def question(store: Store, asks: dict[str, list[str]]) -> str:
+    """What a person has to answer about these tables, and where."""
+    shut = closed(store)
+    named_ = [f"{t}.{c}" for t, columns in asks.items() for c in columns if c not in shut]
+    if not named_:
+        return f"Nobody said yet who or what a row of {listed([*asks])} is about. {ALLOW}"
+    one = len(named_) == 1
+    return (
+        f"Nobody said yet who or what a row of {listed([*asks])} is about, so only its columns and its number of rows "
+        f"are sent. Ask the user whether {listed(named_)} {'names' if one else 'name'} people, or things such as shops "
+        "or machines. They answer once, under Project settings and log, or with: ithax-ml assistants --things "
+        f"{' '.join(named_)}. That names those that are things. Without a name behind it, all are people."
+    )
+
+
+def lone(store: Store, table: str) -> set[str]:
+    """Every column that names people, also in a list with one row for each of them."""
+    named_ = _guess(store, table, frozenset(), True, alone=True)[0]
+    lf, _ = data.scoped_scan(store, table)
+    schema = lf.collect_schema()
+    others = {*stands_for(store, table), *who(store, table), *named_}
+    texts = [
+        c
+        for c, kind in schema.items()
+        if kind == pl.String and c not in others and not _THINGS.search(_plain(c))
+    ]
+    if texts:
+        full = lf.select(
+            (pl.col(c).drop_nulls().str.contains(_FULL_NAME).mean() > 0.5).alias(c) for c in texts
+        )
+        named_ |= {c for c, yes in full.collect(engine="streaming").row(0, named=True).items() if yes}
+    return named_ | names_people(store, table)
+
+
 def names_people(store: Store, table: str) -> set[str]:
     """Every column that says, or seems to say, who a row is about. An assistant changes nothing about them."""
     return who(store, table) | {*people(store, table, unknown=True)}
@@ -252,10 +466,12 @@ def names_people(store: Store, table: str) -> set[str]:
 
 def named(store: Store) -> list[tuple[str, str]]:
     """The columns that say who or what a row is about, by table: what a person can answer for."""
-    out = []
-    for table in store.manifest()["tables"]:
+    out, tables = [], store.manifest()["tables"]
+    used = {t for name in tables for t in behind(data.table_meta(store, name)) if t != name}
+    for table in tables:
         roles = store.table_entry(table)["roles"]
         known = {c for c, r in roles.items() if r in WHO} | names_people(store, table)
+        known |= {*unsaid(store, table), *(lone(store, table) if table in used else ())}
         out += [(table, c) for c in sorted(known | set(stands_for(store, table)))]
     return out
 
@@ -273,8 +489,11 @@ def answer(store: Store, wanted: Iterable[str]) -> None:
             "usage",
         )
 
+    # Whoever answers about a table sees all of its columns that are open, so the others name people.
+    open_ = {(t, c) for t in tables for c in unsaid(store, t)} - wanted
+
     def change(manifest: dict) -> None:
-        for table, column in wanted ^ before:
+        for table, column in (wanted ^ before) | open_:
             kept = manifest["tables"][table].setdefault("stands_for", {})
             kept[column] = THING if (table, column) in wanted else PERSON
 
@@ -715,6 +934,12 @@ def take_over(store: Store, table: str) -> list[str]:
 
 def is_unsure(store: Store, table: str) -> bool:
     """Whether nobody can tell how many people are behind this table, and no person allowed its numbers."""
+    if data.table_meta(store, table)["id"] in allowed(store):
+        return False
+    return _is_marked(store, table) or bool(waits(store, table))
+
+
+def _is_lost(store: Store, table: str) -> bool:
     return data.table_meta(store, table)["id"] not in allowed(store) and _is_marked(store, table)
 
 
@@ -725,7 +950,7 @@ def _is_marked(store: Store, table: str) -> bool:
     if meta["source"].get("unsure"):
         return True
     before = [t for t in behind(meta) if t in tables and t != table]
-    return any(is_unsure(store, t) for t in before) or _lost(store, table, meta)
+    return any(_is_lost(store, t) for t in before) or _lost(store, table, meta)
 
 
 def allowed(store: Store) -> list[str]:
@@ -746,7 +971,7 @@ def _lost(store: Store, name: str, meta: dict) -> bool:
     before = [t for t in behind(meta) if t in tables and t != name]
     if not (combine or reshape or options.get("sql")):
         return False
-    names = {t: found for t in before if (found := names_people(store, t))}
+    names = {t: found for t in before if (found := lone(store, t))}
     if not (combine or reshape):
         # Nobody can tell what a query did, only whether a column of that name is left.
         new = data.names_now(store, name).values() if name in tables else ()
@@ -765,7 +990,7 @@ def loses_people(store: Store, name: str, meta: dict) -> bool:
     """Asked once, when a table is made."""
     tables = store.manifest()["tables"]
     before = [t for t in behind(meta) if t in tables]
-    if any(is_unsure(store, t) for t in before):
+    if any(_is_lost(store, t) for t in before):
         return True
     options = meta["options"]
     combine, reshape = options.get("combine"), options.get("reshape")
