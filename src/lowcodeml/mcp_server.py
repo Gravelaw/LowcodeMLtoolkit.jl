@@ -316,8 +316,14 @@ _CHART_CUT = (
     "result.groups.*.shape",
     "result.groups.*.marks",
     "result.rings.*.lines",
-    "result.panels.*.result",
 )
+
+
+def _chart_view(drawn: dict) -> dict:
+    """A chart without its outlines. `gate` needs what a panel draws to judge its sentence, and then leaves it out."""
+    judged = (call := CALL.get()) and call.gate and call.gate.on
+    return prune(drawn, *_CHART_CUT, *(() if judged else ("result.panels.*.result",)))
+
 
 _IMPORT_CUT = (
     "source.sha256",
@@ -387,8 +393,8 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     },
     "clustermap": lambda r: prune(r, "row_tree", "column_tree"),
     "boxes": lambda r: prune(r, "groups.*.points"),
-    "chart": lambda r: prune(r, *_CHART_CUT),
-    "open_chart": lambda r: prune(r, *_CHART_CUT),
+    "chart": _chart_view,
+    "open_chart": _chart_view,
     "grouped_bars": lambda r: prune(r, "rows", "columns"),
     "describe_groups": lambda r: prune(r, "parts"),
     "compare_groups": lambda r: prune(r, "quantile_plot", "boxes"),
@@ -4130,7 +4136,8 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """The way of a column from its file through fixes, combined tables and copies, the columns made from it, and
         the runs and models that use it. `reads_target` names the target that went into it: a model that gets such a
-        column can look better than it is. `unknown` says where the trail ends, such as at a typed query."""
+        column can look better than it is. `rows_chosen_by` names the target that chose the rows of the table behind it, so
+        also a blank tells the answer. `unknown` says where the trail ends, such as at a typed query."""
         if not column.strip():
             return {c: o["sentence"] for c, o in origin.origins(app.store(project), table).items()}
         return app.act(project, "origin", table=table, column=column)

@@ -5,6 +5,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 import anyio
+import polars as pl
 from conftest import people
 from mcp import Client, StdioServerParameters
 from playwright.sync_api import expect
@@ -12,7 +13,7 @@ from test_captions import faults
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import assistants
+from lowcodeml import assistants, counted
 
 
 def open_settings(page, workbench):
@@ -27,6 +28,7 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     open_settings(page, workbench)
     expect(page.get_by_text("none yet")).to_be_visible()
     expect(page.get_by_text(assistants.TESTED)).to_be_visible()
+    expect(page.get_by_text(assistants.CONNECTED)).to_be_visible()
     copied = json.loads(page.get_by_label("Text to copy").inner_text())["mcpServers"]["ithax-ml"]
 
     async def first() -> str:
@@ -43,7 +45,7 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     assert line.startswith("claude mcp add --scope user ithax-ml -- ")
     assert line in assistants.how_to_connect(p.store.path.parent)
     for told in (assistants.how_to_connect(p.store.path.parent), assistants.in_words(p.assistants())):
-        assert assistants.TESTED in told
+        assert assistants.TESTED in told and assistants.CONNECTED in told
 
 
 def test_a_person_says_that_a_column_stands_for_things(page, workbench, tmp_path):
@@ -58,6 +60,22 @@ def test_a_person_says_that_a_column_stands_for_things(page, workbench, tmp_path
     page.get_by_role("button", name="Save the choice").click()
     expect(page.get_by_text("Saved. It holds from the next question on.")).to_be_visible()
     assert p.assistants()["things"] == ["people.age"]
+
+
+def test_a_person_says_once_what_a_row_is_about(page, workbench, tmp_path):
+    rows = [{"Werkster": f"{'abcd'[i % 4]}{i % 14:03}", "pay": 100 + i} for i in range(280)]
+    pl.DataFrame(rows).write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "projects" / "team")
+    p.add(tmp_path / "staff.csv", "staff")
+    open_settings(page, workbench)
+    asked = page.get_by_text("Who or what is a row about in staff? staff.Werkster holds codes or names")
+    expect(asked).to_be_visible()
+    assert "staff.Werkster" in assistants.in_words(p.assistants())
+    assert faults(page, '"#main"') == []
+    page.get_by_role("button", name="Save the choice").click()
+    expect(page.get_by_text("Saved. It holds from the next question on.")).to_be_visible()
+    expect(asked).to_have_count(0)
+    assert p.assistants()["asks"] == {} and counted.people(p.store, "staff") == ["Werkster"]
 
 
 def test_the_choice_and_the_record(page, workbench, tmp_path):

@@ -25,7 +25,7 @@ from .portable import (
     scale_of,
 )
 from .project import Store
-from .report import step_words
+from .report import step_told
 from .words import listed, num, plural
 
 OTHER_KIND = "Other kind of model"
@@ -337,7 +337,13 @@ def _rows(store: Store, one: dict, other: dict, add: Any) -> None:
         add("Import", a["snapshot"], b["snapshot"], lambda s: s[:12])
     mine, theirs = a["steps"], b["steps"]
     if mine != theirs:
-        add("Steps of the table", *("; ".join(map(step_words, s)) or "none" for s in (mine, theirs)))
+        add(
+            "Steps of the table",
+            *(
+                "; ".join(step_told({**one, "saved": None}, store) for one in s) or "none"
+                for s in (mine, theirs)
+            ),
+        )
     add("Target", a["target"], b["target"])
     names = {
         "strategy": "Way to split",
