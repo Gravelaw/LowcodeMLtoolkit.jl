@@ -7,6 +7,7 @@ import pytest
 import lowcodeml as lc
 from lowcodeml import summary
 from lowcodeml.portable import PipelineError
+from lowcodeml.project import ACTOR
 
 
 def _project(tmp_path, df, name="t", task="classification", **roles):
@@ -156,6 +157,12 @@ def test_a_group_with_one_outcome_has_no_odds_ratio(tmp_path):
     p = _project(tmp_path, df, task="analysis")
     with pytest.raises(PipelineError, match=r"None of the \d+ row.* with ward = C has the outcome 'yes'"):
         p.regression("t", "ill", ["ward", "age"])
+    who = ACTOR.set("an assistant")  # it would hear the outcome of everybody in ward C
+    try:
+        with pytest.raises(PipelineError, match="A group of ward has only one outcome"):
+            p.regression("t", "ill", ["ward", "age"])
+    finally:
+        ACTOR.reset(who)
     done = p.regression("t", "ill", ["ward", "age"], where='ward != "C"')
     assert all(np.isfinite(t["odds_interval"]).all() for t in done["terms"])
 

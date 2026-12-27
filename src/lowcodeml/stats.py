@@ -1182,7 +1182,9 @@ def regression(
     if len(y) <= x.shape[1] + 1:
         raise PipelineError(f"{len(y)} rows are too few for {x.shape[1]} terms.")
     if yes_no:
-        _every_group_has_both(df, factors, y, codes.say(known, outcome, values), compared, known)
+        _every_group_has_both(
+            df, factors, y, codes.say(known, outcome, values), compared, known, counted.least(store) is None
+        )
     covariance = (
         {
             "cov_type": "cluster",
@@ -1279,9 +1281,11 @@ def _every_group_has_both(
     said: list[str],
     compared: dict[str, str],
     known: dict | None,
+    named: bool,
 ) -> None:
     """In a group with one outcome only, the odds are 0 or endless. The calculation then stops anywhere, and gives a
-    number such as 0.000000000006 with a range from 0 to infinity."""
+    number such as 0.000000000006 with a range from 0 to infinity. An assistant isn't told which group it is (`named`),
+    because that says the outcome of everybody in it."""
     for f in factors:
         if core._is_numeric(df[f].dtype) and df[f].dtype != pl.Boolean:
             continue
@@ -1290,6 +1294,12 @@ def _every_group_has_both(
         alone = seen.filter((pl.col("yes") == 0) | (pl.col("yes") == pl.col("rows")))
         if alone.is_empty():
             continue
+        if not named:
+            raise PipelineError(
+                f"A group of {f} has only one outcome, so there is no odds ratio for it. A person can see on Explore "
+                "which one it is. Join it with another label, or leave its rows out.",
+                "separation",
+            )
         label, yes, rows = alone.row(0)
         others = f" The same goes for {alone.height - 1} more." if alone.height > 1 else ""
         base = " All others are compared with it." if compared.get(f) == label else ""

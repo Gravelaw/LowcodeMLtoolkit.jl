@@ -963,10 +963,9 @@ def check_written(formula: str, rows: pl.DataFrame) -> None:
                 return  # it has a message of its own
             if values.dtype.is_float() and len(values) and (values == values.round(0)).all():
                 said = re.sub(r"\bcol\('([^'\"\[\]\\]+)'\)", r"[\1]", ast.unparse(part))
-                shown = pl.select(pl.lit(values[0]).cast(pl.String)).item()
                 raise PipelineError(
-                    f"{name}(...) would write {values[0]:.0f} as '{shown}', because {said} can have decimals. Write "
-                    f"whole({said}) there, which gives '{values[0]:.0f}'."
+                    f"{name}(...) would write 5 as '5.0', because {said} can have decimals. Write whole({said}) there, "
+                    "which gives '5'."
                 )
 
 

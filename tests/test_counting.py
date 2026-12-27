@@ -64,6 +64,7 @@ ELSEWHERE = {
         *(
             "stats._repeated_check",
             "stats._matched",
+            "stats._every_group_has_both",
             "stats.factor_matrix",
             "survival._reach",
             "versus._labelled",
