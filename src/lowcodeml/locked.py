@@ -3,8 +3,9 @@ query. They are found by their values and stay out there as well. Row numbers of
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 import polars as pl
 
@@ -22,26 +23,42 @@ APART = 0.95  # of the test rows differ from each other in the columns by which 
 
 def candidates(manifest: dict, table: str, also: dict[str, str] | None = None) -> dict[str, str]:
     """The splits whose test rows this table can hold, by the table they were made from. `also` are locks of a table
-    that is just being replaced."""
-    before = manifest["tables"].get(table, {}).get("locked", {}).get("from", {})
-    known = {name: found["split"] for name, found in before.items()} | (also or {})
+    that is just being replaced. Test rows of an earlier split count as long as another table still leaves them out."""
+    known: dict[str, str] = {}
+    for name in sorted(
+        manifest["tables"], key=lambda name: name == table
+    ):  # what the table itself had comes last
+        held = manifest["tables"][name].get("locked", {}).get("from", {})
+        known |= {t: f["split"] for t, f in held.items() if name == table or t in manifest["tables"]}
+    known |= also or {}
     return known | {name: split for name, split in tables.locks(manifest).items() if name != table}
 
 
 def find(
-    store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str], own: list[str] | None = None
+    store: Store,
+    meta: dict,
+    rows: pl.LazyFrame,
+    splits: dict[str, str],
+    own: list[str] | None = None,
+    locks: dict[str, str] | None = None,
 ) -> dict | None:
     """Which rows of an imported table are test rows of these splits. `rows` are as imported, with row numbers.
 
     `own` are the splits of tables with the very same rows, for a table that has test rows itself: of another table it
-    leaves out what is found, and nothing is hidden or asked."""
+    leaves out what is found, and nothing is hidden or asked. `locks` are the splits in use, if others than now."""
+    in_use = set((locks or tables.locks(store.manifest())).values())
     parts, facts, hidden, unclear, ask = [], {}, set(), [], []
     for name, split_id in splits.items():
         folder = store.path / "splits" / split_id
         if not (folder / "split.json").is_file() or not store_files.find(folder / "test"):
             continue
         split = read_json(folder / "split.json")
-        if split_id in (own or []) and split["rows"]["test"]:
+        if name not in store.manifest()["tables"] and not _readable(store, split):
+            continue  # somebody removed the table, because its file cannot come back
+        same = (
+            split["snapshot"] == meta["id"] and split_id not in in_use
+        )  # the file from before an update, once more
+        if (split_id in (own or []) or same) and split["rows"]["test"]:
             here = _rows_of(store_files.scan(folder / "test"), ROW)
             parts.append(here)
             facts[name] = {"split": split_id, "found": here.len(), "of": here.len(), "related": True}
@@ -55,7 +72,7 @@ def find(
             place = here_too.get("number", ROW)
             if place in rows.collect_schema():
                 mine = pl.col(place).cast(pl.Int64, strict=False) - (1 if here_too else 0)
-                here = _rows_of(rows.filter(mine.is_in(numbers[1].implode())), ROW)
+                here = _rows_of(rows.filter(mine.is_in(numbers[1]().implode())), ROW)
                 parts.append(here)
                 facts[name] = {"split": split_id, "found": here.len(), "of": here.len(), "related": True}
                 continue
@@ -80,7 +97,7 @@ def find(
         usual = of / max(total, 1)
         uses = taken.Held()
         if related:
-            uses = taken.uses(store, meta, split, {target for _, target in _variants(store, split, True)})
+            uses = taken.uses(store, meta, split, {v.target for v in _variants(store, split, True)})
         elif found is None and (behind := _through(store, meta, split)):
             # The table was made from one that is another file, but holds these test rows too.
             related, uses, usual = True, *behind
@@ -156,7 +173,7 @@ def _through(store: Store, meta: dict, split: dict) -> tuple[taken.Held, float] 
             if not unclear and not (here is not None and here.len()):
                 return None
             shares[name] = here.len() / max(before["rows"], 1) if here is not None else 0.0
-            return taken.in_prepared(before, {target for _, target in _variants(store, split, True)})
+            return taken.in_prepared(before, {v.target for v in _variants(store, split, True)})
         found = _match(store, rows, split, False)
         if found is None or not found[0].len():
             return None
@@ -186,17 +203,22 @@ def came_prepared(store: Store, names: Iterable[str]) -> bool:
     return any(m["source"].keys() & {"prepared", "after_prepared"} for m in metas)
 
 
-def _numbers_behind(store: Store, split: dict) -> tuple[str, pl.Series] | None:
+def _numbers_behind(store: Store, split: dict) -> tuple[str, Callable[[], pl.Series]] | None:
     """For a split of a table that a model got: the import behind that table, and the numbers of the test rows there."""
-    source = tables.snapshot_meta(store, split["snapshot"])["source"]
-    if "prepared" not in source:
+    meta = tables.snapshot_meta(store, split["snapshot"])
+    if "prepared" not in meta["source"]:
         return None
-    imported, number = _imported(store, split), source["prepared"]["number"]
-    if number not in imported.collect_schema():
+    number = meta["source"]["prepared"]["number"]
+    if number not in meta["columns"]:
         return None
-    test = store_files.scan(tables.split_file(store, split["id"], "test")).select(ROW)
-    here = imported.join(test, on=ROW, how="semi").select(pl.col(number).cast(pl.Int64, strict=False) - 1)
-    return source["prepared"]["snapshot"], here.collect(engine="streaming")[number]
+
+    def there() -> pl.Series:
+        test = store_files.scan(tables.split_file(store, split["id"], "test")).select(ROW)
+        here = _imported(store, split).join(test, on=ROW, how="semi")
+        numbers = here.select(pl.col(number).cast(pl.Int64, strict=False) - 1)
+        return numbers.collect(engine="streaming")[number]
+
+    return meta["source"]["prepared"]["snapshot"], there
 
 
 def _of_prepared(store: Store, meta: dict, rows: pl.LazyFrame, split: dict) -> tuple[pl.Series | None, bool]:
@@ -231,12 +253,13 @@ def _renumbered(
     are looked for without the columns that only number the rows, when the others tell the test rows apart."""
     found, columns = [here], [c for c in rows.collect_schema() if c != ROW]
     roles = (store.manifest()["tables"].get(split["table"]) or {"roles": {}})["roles"]
-    for variant, _ in _variants(store, split, True):
-        kinds = variant.collect_schema()
-        common = [c for c in columns if c in kinds]
-        whole = [c for c in common if kinds[c].is_integer() or kinds[c] == pl.String]
+    for one_of in _variants(store, split, True):
+        common = [c for c in columns if c in one_of.columns]
         if len(common) < 3:
             continue
+        variant = one_of.rows()
+        kinds = variant.collect_schema()
+        whole = [c for c in common if kinds[c].is_integer() or kinds[c] == pl.String]
         count, each = variant.select(pl.len()).collect().item(), {}
         if whole:
             each = variant.select(pl.col(whole).n_unique()).collect().row(0, named=True)
@@ -286,11 +309,11 @@ def _match_without_target(
     tell the test rows apart."""
     columns = [c for c in rows.collect_schema() if c != ROW]
     here, seen = [], []
-    for variant, target in _variants(store, split, True):
-        common = [c for c in columns if c in variant.collect_schema() and c != target]
+    for variant in _variants(store, split, True):
+        common = [c for c in columns if c in variant.columns and c != variant.target]
         if len(common) < 2:
             continue
-        one, two = _comparable(rows, variant.rename({ROW: KEY}), common)
+        one, two = _comparable(rows, variant.rows().rename({ROW: KEY}), common)
         kinds, count = two.select(pl.struct(common).n_unique(), pl.len()).collect().row(0)
         if kinds < APART * count:
             continue
@@ -304,42 +327,57 @@ def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> tupl
     there. None if the two tables cannot hold the same rows."""
     columns = [c for c in rows.collect_schema() if c != ROW]
     here, seen, called = [], [], None
-    for variant, target in _variants(store, split, related):
-        theirs = [c for c in variant.collect_schema() if c != ROW]
-        common = [c for c in columns if c in theirs]
-        if target not in common or not _same_kind(columns, theirs, common, related):
+    for variant in _variants(store, split, related):
+        common = [c for c in columns if c in variant.columns]
+        if variant.target not in common or not _same_kind(columns, variant.columns, common, related):
             continue
-        called = target
-        one, two = _comparable(rows, variant.rename({ROW: KEY}), common)
+        called = variant.target
+        one, two = _comparable(rows, variant.rows().rename({ROW: KEY}), common)
         here.append(_rows_of(one.join(two, on=common, how="semi", nulls_equal=True), ROW))
         seen.append(_rows_of(two.join(one, on=common, how="semi", nulls_equal=True), KEY))
     return (pl.concat(here).unique(), pl.concat(seen).n_unique(), called) if called else None
 
 
-def _variants(store: Store, split: dict, related: bool) -> list[tuple[pl.LazyFrame, str]]:
-    """The test rows as another table can hold them, each with the name of the target: as they were in the file, and
-    after the cleaning. A fix can have given columns new names, before the split or since."""
-    test = store_files.scan(tables.split_file(store, split["id"], "test"))
-    test, target = test.drop(FOLD, strict=False), split["target"]
-    columns = tables.snapshot_meta(store, split["snapshot"])["columns"]
+class _Variant(NamedTuple):
+    """The test rows as another table can hold them. They are read only when the names of the columns fit, so that a
+    damaged file stops no table that has nothing to do with it."""
+
+    columns: list[str]
+    rows: Callable[[], pl.LazyFrame]
+    target: str
+
+
+def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
+    """The test rows with the name of the target: as they were in the file, and after the cleaning. A fix can have given
+    columns new names, before the split or since."""
+    test = store_files.scan(tables.split_file(store, split["id"], "test")).drop(FOLD, strict=False)
+    target, columns = split["target"], tables.snapshot_meta(store, split["snapshot"])["columns"]
     then = core.names_after(split["steps"], columns)
-    rows = _imported(store, split).join(test.select(ROW), on=ROW, how="semi")
-    out = [(rows, {n: c for c, n in then.items()}.get(target, target))]
+
+    def imported(names: dict[str, str]) -> pl.LazyFrame:
+        return _imported(store, split).join(test.select(ROW), on=ROW, how="semi").rename(names)
+
+    def in_file(names: dict[str, str], target: str) -> _Variant:
+        return _Variant([names.get(c, c) for c in columns], lambda: imported(names), target)
+
+    def cleaned(names: dict[str, str], target: str) -> _Variant:
+        there = [c for c in test.collect_schema() if c != ROW]
+        names = {a: b for a, b in names.items() if a in there}
+        return _Variant([names.get(c, c) for c in there], lambda: test.rename(names), target)
+
+    out = [in_file({}, {n: c for c, n in then.items()}.get(target, target))]
     if any(c != n for c, n in then.items()):
-        out.append((rows.rename(then), target))
+        out.append(in_file(then, target))
     if related:  # joins and queries read the cleaned rows
-        out.append((test, target))
+        out.append(cleaned({}, target))
     entry = store.manifest()["tables"].get(split["table"])
     since = {}
     if entry and entry["snapshot"] == split["snapshot"]:
         since = renames.changed(split["steps"], entry["steps"], columns)
     if since:
-        in_file = {c: since.get(n, n) for c, n in then.items()}
-        out.append((rows.rename(in_file), since.get(target, target)))
+        out.append(in_file({c: since.get(n, n) for c, n in then.items()}, since.get(target, target)))
         if related:
-            there = test.collect_schema()
-            names = {a: b for a, b in since.items() if a in there}
-            out.append((test.rename(names), since.get(target, target)))
+            out.append(cleaned(since, since.get(target, target)))
     return out
 
 
@@ -361,7 +399,22 @@ def _imported(store: Store, split: dict) -> pl.LazyFrame:
     that is in use. When it is gone or damaged all the same, it has to come back first: without it, nobody could tell
     which rows of another table are test rows."""
     meta = tables.snapshot_meta(store, split["snapshot"])
-    return core.cast_table(tables.source_rows(store, split["snapshot"]), meta["types"])
+    try:
+        return core.cast_table(tables.source_rows(store, split["snapshot"]), meta["types"])
+    except PipelineError as error:
+        raise PipelineError(
+            f"Test rows of '{split['table']}' may be in this table too, and that can only be seen with the file of "
+            f"'{split['table']}'. {error} If that is not possible, remove '{split['table']}' from the project: then its "
+            "test rows are no longer kept apart.",
+            error.code,
+        ) from error
+
+
+def _readable(store: Store, split: dict) -> bool:
+    try:
+        return tables.checked_source(store, split["snapshot"]).is_file()
+    except PipelineError:
+        return False
 
 
 def _comparable(
@@ -430,7 +483,10 @@ def for_others(store: Store, table: str, split_id: str) -> dict[str, dict | None
                 for other, s in splits.items()
                 if other in manifest["tables"] and tables.rows_alike(store, name, other)
             ]
-        found, was = find(store, meta, rows, splits, own), manifest["tables"][name].get("locked") or {}
+        found, was = (
+            find(store, meta, rows, splits, own, after["locks"]),
+            manifest["tables"][name].get("locked") or {},
+        )
         if found and was.get("fine") and {k: v for k, v in was.items() if k != "fine"} == found:
             asked = {s for s in found["ask"] if after["locks"].get(s) != tables.locks(manifest).get(s)}
             found |= {} if asked else {"fine": True}  # a yes holds until other rows are locked

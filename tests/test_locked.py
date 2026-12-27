@@ -168,11 +168,14 @@ def test_a_missing_or_damaged_original_comes_back_before_a_newer_file(tmp_path, 
     other = write(orders(seed=8), f"other.{kind}").read_bytes()
     if damage == "deleted":  # by hand: the app keeps the file of a table with test rows
         stored.unlink()
-        said = rf"deleted.*import orders\.{kind} again"
+        said = rf"deleted.*Import orders\.{kind} again"
     else:
         stored.write_bytes({"cut": whole[: len(whole) // 2], "empty": b"", "another": other}[damage])
         said = rf"copy of orders\.{kind} is damaged.*Import orders\.{kind} again"
     newer = write(orders(0, 1300), f"newer.{kind}")
+    p.add(
+        write(pl.DataFrame({"pet": ["cat", "dog"] * 20, "age": range(40)}), f"pets.{kind}"), "pets"
+    )  # others go on
     before = p.store.manifest()
     with pytest.raises(PipelineError, match=said):
         p.add(newer, name, **more)
@@ -181,6 +184,48 @@ def test_a_missing_or_damaged_original_comes_back_before_a_newer_file(tmp_path, 
     assert stored.read_bytes() == whole and test_rows(p) == test
     p.add(newer, name, **more)
     assert shown(p, name) == set(range(1300)) - test
+
+
+@pytest.mark.parametrize("damage", ["cut", "deleted"])
+@pytest.mark.parametrize("made", ["query", "copy"])
+def test_a_result_that_cannot_be_made_again_has_a_way_out(project, tmp_path, made, damage):
+    """The table behind it was updated, so making it again gives another table."""
+    p = project
+    if made == "query":
+        p.save_query("SELECT * FROM orders", "result")
+    else:
+        p.save_copy("orders", "result")
+    p.roles("result", churn="target", number="id")
+    p.split("result")
+    add(p, tmp_path, orders(0, 1100), "orders")
+    file = data.source_file(p.store, data.table_meta(p.store, "result")["id"])
+    whole = file.read_bytes()
+    file.unlink()
+    if damage == "cut":
+        file.write_bytes(whole[: len(whole) // 2])
+    pets = pl.DataFrame({"pet": ["cat", "dog"] * 20, "age": range(40), "weight": range(40)})
+    add(p, tmp_path, pets, "pets")  # nothing to do with it
+    for name in ("next", "orders"):
+        with pytest.raises(
+            PipelineError, match=r"Test rows of 'result' may be in.*remove 'result' from the project"
+        ):
+            add(p, tmp_path, orders(0, 1300), name)
+    actions.run_action(p.store, "remove_table", {"table": "result"})
+    for name in ("next", "orders"):
+        add(p, tmp_path, orders(0, 1300), name)
+        assert len(shown(p, name)) == 1300
+
+
+def test_the_old_file_of_an_updated_table_does_not_show_its_test_rows(project, tmp_path):
+    p = project
+    p.split("orders")
+    test = test_rows(p)
+    add(p, tmp_path, orders(0, 1300), "orders")
+    assert shown(p, "orders") == set(range(1300)) - test
+    p.add(tmp_path / "orders.csv", "old")
+    assert shown(p, "old") == set(range(1000)) - test
+    add(p, tmp_path, orders(0, 1200), "between")
+    assert shown(p, "between") == set(range(1200)) - test
 
 
 def test_a_split_of_the_joined_table_locks_its_parent(project):

@@ -95,7 +95,7 @@ def test_runs_that_need_the_rows(split, csv, tmp_path):
         lambda: p.export(run),
         lambda: p.final_evaluation(run),
     ):
-        with pytest.raises(PipelineError, match=r"import people\.csv again") as caught:
+        with pytest.raises(PipelineError, match=r"Import people\.csv again") as caught:
             ask()
         assert caught.value.code == "deleted"
     assert not (p.store.path / "evaluations.json").exists()

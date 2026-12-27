@@ -493,6 +493,21 @@ def test_a_damaged_table_that_the_app_wrote_is_noticed_and_made_again(
     assert (tmp_path / "after.csv").read_bytes() == (tmp_path / "before.csv").read_bytes()
 
 
+def test_a_damaged_saved_result_says_how_to_get_it_back(tmp_path):
+    p = lc.create(tmp_path / "project", task="analysis")
+    p.add(as_file(people(300), tmp_path / "people.csv"), "people")
+    run = p.find_groups("people", 3)
+    p.save_result(run, "groups")
+    kept = original(p, "groups")
+    rows = files.read(kept)
+    kept.unlink()
+    kept.write_bytes(b"")
+    with pytest.raises(PipelineError, match=r"is damaged.*Save this result again, under another name"):
+        data.source_scan(p.store, "groups")
+    p.save_result(run, "again")
+    assert files.read(original(p, "groups")).equals(rows)
+
+
 def test_a_text_file_from_before_its_checksum_was_noted_works_and_gets_one(tmp_path):
     file = as_file(people(50), tmp_path / "people.csv")
     p = lc.create(tmp_path / "project")

@@ -2128,22 +2128,30 @@ def checked_source(store: Store, snapshot: str) -> Path:
     give other rows without a word. A file is read for this once in each process."""
     file, meta = source_file(store, snapshot), snapshot_meta(store, snapshot)
     if is_damaged(file, meta):
-        source = meta["source"]
-        name = "several Parquet files" if "files" in source else source["name"]
-        if "inputs" in source:
-            again = "Make it again in the same way"
-        elif "copied" in source:  # a copy never replaces a table
-            again = (
-                f"Make a copy of '{source['copied']['table']}' again, with the same fixes and another name"
-            )
-        else:
-            again = f"Import {'the same files' if 'files' in source else name} again in the same way"
         raise PipelineError(
-            f"The project's copy of {name} is damaged, or somebody changed it: its checksum is another one than at the "
-            f"import. {again}, then everything goes on as before.",
+            f"The project's copy of {_called(meta)} is damaged, or somebody changed it: its checksum is another one than "
+            f"at the import. {_again(meta)}, then everything goes on as before.",
             "integrity",
         )
     return file
+
+
+def _called(meta: dict) -> str:
+    return "several Parquet files" if "files" in meta["source"] else meta["source"]["name"]
+
+
+def _again(meta: dict) -> str:
+    """How to get the rows of a table back."""
+    source, known = meta["source"], meta["source"].keys()
+    if "inputs" in known:
+        return "Make it again in the same way"
+    if "copied" in known:  # a copy never replaces a table
+        return f"Make a copy of '{source['copied']['table']}' again, with the same fixes and another name"
+    if (
+        "origins" in known and "prepared" not in known
+    ):  # groups, unusual rows, a comparison, rows with outcomes
+        return "Save this result again, under another name"
+    return f"Import {'the same files' if 'files' in known else source['name']} again in the same way"
 
 
 def is_damaged(file: Path, meta: dict) -> bool:
@@ -2164,8 +2172,8 @@ def source_file(store: Store, snapshot: str) -> Path:
     path = store_files.find(path) or path  # the project may have moved to the other form since
     if not path.is_file():
         raise PipelineError(
-            f"The rows behind this were deleted to free up disk space. To get them back, import "
-            f"{meta['source']['name']} again in the same way.",
+            f"The rows of {_called(meta)} were deleted, for example to free up disk space. {_again(meta)} to get them "
+            "back.",
             "deleted",
         )
     return path
