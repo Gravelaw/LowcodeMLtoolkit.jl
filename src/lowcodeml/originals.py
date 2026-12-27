@@ -30,7 +30,7 @@ OWN_NAMES = "With the original tables, every column needs the name it had. Renam
 TRIED = 200  # rows of the first table that are put together whole and in two halves
 PAIRS = 5  # for each column, so many times two rows with the same value, one for each half
 LOOKED = 50_000  # rows of the first table in which such pairs are looked for
-FORMAT = 2  # 1 was offered by a trial alone, which misses queries that look across rows
+FORMAT = 3  # before, some queries that look across rows were offered
 SAMPLE = 2000  # rows of the first table that tell how many usually find nothing in the others
 
 
@@ -83,8 +83,9 @@ def _checked(store: Store, meta: dict, spec: dict) -> dict:
         spare = _spare(recipe, made, answers)
         ignored = _ignored(recipe, meta["options"], made, set(needed))
         by_hand = "combine" not in meta["options"]
-        if by_hand:  # combinations made in the app look at one row at a time, and keep the order
-            _read(store, recipe, versions[recipe["first"]], list(needed))
+        if by_hand and meta["options"].get("reshape", {}).get("way") != "rows":
+            # What the app writes itself is known: `combine` and one row per column look at one row at a time.
+            recipe |= _read(store, recipe, versions[recipe["first"]], list(needed))
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
             found = _try(
                 store, recipe, versions, needed, spare, ignored, Path(folder), by_hand, bool(spec.get("id"))
@@ -221,19 +222,31 @@ def _ignored(recipe: dict, options: dict, made: dict, needed: set[str]) -> dict[
     return {t: c for t, c in out.items() if c}
 
 
-def _read(store: Store, recipe: dict, meta: dict, needed: list[str]) -> None:
-    """Refuse a query that looks across the rows of the first table, by reading it."""
+def _read(store: Store, recipe: dict, meta: dict, needed: list[str]) -> dict:
+    """Refuse a query that may look across the rows of the first table, by reading it. Returns what has to be looked at
+    in new files: the columns that name one row (`keys`), and whether rows are put in an order (`orders`)."""
     part = recipe["tables"][recipe["first"]]
     changed = {c for s in part["steps"] for c in core.changes(s)}
     names = core.names_after(part["steps"], part["types"]).items()
     kept = {now.lower(): c for c, now in names if now not in changed and c not in changed}
-    lf = stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"])
+    today = dict(names)
+    lf, keys = stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"]), []
 
     def alone(columns: list[str]) -> bool:
         found = sorted({kept[c] for c in columns if c in kept})
-        return bool(found) and lf.select(pl.struct(found).n_unique() == pl.len()).collect().item()
+        if not found:
+            return False
+        read = core.cast_table(
+            lf, {c: part["types"][c] for c in found}
+        )  # "1300 " and "1300.0" can be one number
+        if not read.select(pl.struct(found).n_unique() == pl.len()).collect().item():
+            return False
+        if (key := [today[c] for c in found]) not in keys:
+            keys.append(key)
+        return True
 
-    one_row.check(recipe["query"], list(recipe["tables"]), needed, alone)
+    orders = one_row.check(recipe["query"], list(recipe["tables"]), needed, alone)
+    return {"keys": keys, "orders": orders, "read": needed}
 
 
 def _try(
@@ -273,11 +286,19 @@ def _try(
             return pl.read_parquet(path, columns=wanted, glob=False, memory_map=False)
 
     whole = result(rows)
+    if by_hand and not has_id:
+        if whole.height != rows.height:
+            raise PipelineError(
+                f"Some rows of {first} have no row or several after the tables are put together. Set a column that "
+                "names the rows as the id, so that everybody sees which answer belongs to which row, and train again.",
+                "sources",
+            )
+        recipe = {**recipe, "each": True}
     if by_hand:
-        recipe = _in_order(recipe, lambda other: not _differ(whole, result(rows, other)), has_id)
+        recipe = _in_order(recipe, lambda other: not ps.differ(whole, result(rows, other)), has_id)
     if rows.height > 1:
         halves = pl.concat([result(rows.filter(half)), result(rows.filter(~half))])
-        if different := _differ(whole, halves):
+        if different := ps.differ(whole, halves):
             raise PipelineError(
                 f"The query looks across the rows of {first}: {different} when other rows come with it. So new files "
                 "must be put together first, all at once.",
@@ -295,13 +316,19 @@ def _try(
                 ps.read_table(name, rows_of_it, recipe).write_parquet(files[name])
         ps.combine(recipe, files, work / "together.parquet")
         missed = ps.unmatched(recipe, files, work / "together.parquet", some.height)
+        if recipe.get("orders"):
+            many = imported(first).head(LOOKED)
+            ps.read_table(first, many, recipe).write_parquet(files[first])
+            ps.combine(recipe, files, work / "many.parquet")
+            if column := ps.equal_places(recipe, files, work / "many.parquet"):
+                raise PipelineError(ps.EQUAL.format(column), "sources")
     recipe = {**recipe, "unmatched": {n: [count, some.height] for n, count in missed.items()}}
     both = {t: list(dict.fromkeys([*spare.get(t, []), *ignored.get(t, [])])) for t in recipe["tables"]}
     for absent in ({t: c for t, c in both.items() if c}, spare):
         if absent:
             less = {**recipe, "spare": absent}
             with suppress(PipelineError):
-                if not _differ(whole, result(rows, less, blank=absent)):
+                if not ps.differ(whole, result(rows, less, blank=absent)):
                     return less
     return recipe
 
@@ -350,28 +377,6 @@ def _tried(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.Series]:
     return df[order], pl.Series([half[at] for at in order], dtype=pl.Boolean)
 
 
-def _differ(one: pl.DataFrame, other: pl.DataFrame) -> str | None:
-    """What is not the same in two tables whose rows may lie in another order, up to the last digits."""
-    if one.height != other.height:
-        return "there are more or fewer rows"
-    numbers = [c for c, t in one.schema.items() if t.is_float()]
-    by = [c for c in one.columns if c not in numbers]
-    keys = [*map(pl.col, by), *(pl.col(c).round_sig_figs(6) for c in numbers)]
-    one, other = (f.sort(keys, nulls_last=True) if keys else f for f in (one, other))
-    for c in one.columns:
-        a, b = one[c], other[c]
-        if c in numbers:
-            a, b = a.fill_nan(None), b.fill_nan(None)
-            both = pl.DataFrame({"a": a, "b": b}).drop_nulls()
-            near = (pl.col("a") - pl.col("b")).abs() <= 1e-9 * pl.max_horizontal(1.0, pl.col("a").abs())
-            same = a.is_null().equals(b.is_null()) and both.select(near.all()).item()
-        else:
-            same = a.equals(b, null_equal=True)
-        if not same:
-            return f"{c} changes"
-    return None
-
-
 # ---- scoring
 
 
@@ -389,9 +394,9 @@ def recipe_of(folder: Path) -> dict:
             "sources",
         )
     recipe = read_json(path)
-    if recipe.get("format") == 1:
+    if recipe.get("format") in (1, 2):
         raise PipelineError(
-            "This model was trained before the app read the query for steps that look across rows, so its answers from "
+            "This model was trained before the app could tell which queries look across rows, so its answers from "
             "the original tables could be wrong. Train it again, or give one file with all columns.",
             "sources",
         )

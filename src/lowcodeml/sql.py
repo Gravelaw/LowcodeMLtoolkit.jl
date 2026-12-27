@@ -666,7 +666,11 @@ def columns_read(
         query["type"] != "SELECT_NODE"
         or query["cte_map"]["map"]
         or any(
-            n["type"] in hard or n.get("column_name_alias") or n.get("ref_type") == "NATURAL" for n in parts
+            not isinstance(n["type"], str)
+            or n["type"] in hard
+            or n.get("column_name_alias")
+            or n.get("ref_type") == "NATURAL"
+            for n in parts
         )
     ):
         return everything

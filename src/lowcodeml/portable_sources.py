@@ -18,6 +18,10 @@ except ImportError:  # in an export both files stand on their own
     import portable as core
 
 PipelineError = core.PipelineError
+EQUAL = (
+    "The query puts rows in an order in which some have the same place, such as two visits on one day, and {} "
+    "with their order in the file. Add a column to the ORDER BY that tells them apart, or keep one of them."
+)
 KEPT_TYPES = {
     "boolean",
     "tinyint",
@@ -82,12 +86,13 @@ def read_table(name: str, lf: pl.LazyFrame, recipe: dict) -> pl.DataFrame:
     return core.apply_steps(df, table["steps"], scoring=name == recipe["first"])[0].drop(core.ROW)
 
 
-def combine(recipe: dict, files: dict[str, Path], out: Path) -> None:
+def combine(recipe: dict, files: dict[str, Path], out: Path, settings: tuple[str, ...] = ()) -> None:
     """Run the query over these Parquet files, one per table. It can read them and write `out`, and nothing else. When
     the query hands on the number of each row of the first table (`row`), the result is in that order, without it."""
     row = recipe.get("row")
     with duckdb.connect(":memory:") as connection:
         for setting in (
+            *settings,
             "python_enable_replacements = false",
             "autoinstall_known_extensions = false",
             "autoload_known_extensions = false",
@@ -119,6 +124,64 @@ def combine(recipe: dict, files: dict[str, Path], out: Path) -> None:
         except duckdb.Error as error:
             text = str(error).splitlines()[0]
             raise PipelineError(f"The tables could not be put together: {text}", "sql") from error
+
+
+def differ(one: pl.DataFrame, other: pl.DataFrame) -> str | None:
+    """What is not the same in two tables whose rows may lie in another order, up to the last digits."""
+    if one.height != other.height:
+        return "there are more or fewer rows"
+    numbers = [c for c, t in one.schema.items() if t.is_float()]
+    by = [c for c in one.columns if c not in numbers]
+    keys = [*map(pl.col, by), *(pl.col(c).round_sig_figs(6) for c in numbers)]
+    one, other = (f.sort(keys, nulls_last=True) if keys else f for f in (one, other))
+    for c in one.columns:
+        a, b = one[c], other[c]
+        if c in numbers:
+            a, b = a.fill_nan(None), b.fill_nan(None)
+            both = pl.DataFrame({"a": a, "b": b}).drop_nulls()
+            near = (pl.col("a") - pl.col("b")).abs() <= 1e-9 * pl.max_horizontal(1.0, pl.col("a").abs())
+            same = a.is_null().equals(b.is_null()) and both.select(near.all()).item()
+        else:
+            same = a.equals(b, null_equal=True)
+        if not same:
+            return f"{c} changes"
+    return None
+
+
+def equal_places(recipe: dict, files: dict[str, Path], together: Path) -> str | None:
+    """What changes for the model (`read`: its columns) when the rows of the other tables lie in another order: two visits at the same
+    moment are both the last one, and nothing says which counts."""
+    folder, read = together.parent, recipe["read"]
+    now = pl.read_parquet(together, columns=read, glob=False, memory_map=False)
+    for turn in ("backwards", "mixed"):
+        moved = {}
+        for at, (name, path) in enumerate(files.items()):
+            moved[name] = path
+            if name != recipe["first"]:
+                df = pl.read_parquet(path, glob=False, memory_map=False)
+                df = df.reverse() if turn == "backwards" else df.sample(fraction=1, shuffle=True, seed=0)
+                moved[name] = folder / f"{turn}-{at}.parquet"
+                df.write_parquet(moved[name])
+        combine(recipe, moved, folder / f"{turn}.parquet", ("threads = 1",))
+        other = pl.read_parquet(folder / f"{turn}.parquet", columns=read, glob=False, memory_map=False)
+        if different := differ(now, other):
+            return different
+    return None
+
+
+def one_row_each(recipe: dict, df: pl.DataFrame) -> None:
+    """Refuse new rows of the first table in which columns repeat that named one row at training."""
+    first = recipe["first"]
+    for key in recipe.get("keys", []):
+        if not (twice := df.select(pl.struct(key).is_duplicated()).to_series()).any():
+            continue
+        rows = twice.arg_true()
+        same = rows.filter(df[rows].select(pl.struct(key) == pl.struct(key).first()).to_series())
+        said = " and ".join(f"{n + 1:,}" for n in same.head(2))
+        raise PipelineError(
+            f"{first}: {', '.join(key)} must be different in every row, as at training. Rows {said} have the same.",
+            "sources",
+        )
 
 
 def unmatched(recipe: dict, files: dict[str, Path], together: Path, rows: int) -> dict[str, int]:
@@ -193,12 +256,21 @@ def put_together(
             df.write_parquet(path)
             if name == recipe["first"]:
                 rows = df.height
+                one_row_each(recipe, df)
             if said is not None:
                 said |= sign_words(recipe, name, given)
             given = path
         files[name] = given
     out = folder / "together.parquet"
     combine(recipe, files, out)
+    if recipe.get("each") and pl.scan_parquet(out, glob=False).select(pl.len()).collect().item() != rows:
+        raise PipelineError(
+            f"Some rows of {recipe['first']} have no row or several after the tables are put together, so nobody could "
+            "see which answer belongs to which row. Set a column that names the rows as the id, and train again.",
+            "sources",
+        )
     if said is not None:
+        if recipe.get("orders") and (column := equal_places(recipe, files, out)):
+            raise PipelineError(EQUAL.format(column), "sources")
         said |= match_words(recipe, unmatched(recipe, files, out, rows), rows)
     return out

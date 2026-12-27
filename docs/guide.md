@@ -444,7 +444,9 @@ u["result"]["rebuilt"]  # how well each column comes back
 **From flagged rows to a model with a target.** Let somebody check the flagged rows, and learn from the verdicts.
 
 ```python
-made = p.make_list(u, kind="xlsx")  # an Excel file with all flagged rows, at most 500, and one random row for every five of them
+made = p.make_list(
+    u, kind="xlsx"
+)  # an Excel file with all flagged rows, at most 500, and one random row for every five of them
 # Write yes or no in the column "verdict", in Excel for example, and save the file.
 back = p.read_list(made["list"], "checked.xlsx")
 # "38 of 200 flagged rows were real, and 0 of 40 random ones. Up to 9% of the other rows may still be real."
@@ -816,7 +818,7 @@ ithax-ml score --model ill@production --inbox arrivals --out results
 
 With `--inbox` it waits for subfolders of `arrivals` that hold a file for each table, such as `may/patients.csv` and `may/visits.csv`, and scores each once. The files must have stayed the same for 10 seconds, so that none is read while it is being copied (`--settle` changes that). If a file changes, that folder is scored again. `--once` stops when nothing is left. `ithax-ml drift` takes `--table` too.
 
-This is refused when a row of the first table depends on other rows of it, such as a rank, "earlier orders of this customer" or a blank filled from the row before, because a new file may not hold those rows. The app reads the SQL for this and also puts some rows together twice, as a whole and in two halves. The run says why. In such a case, add the new files to the project together with the earlier rows, and predict from the finished table. It is also refused when one of the tables was itself made from others, or changed after they were put together. Predictions stand in the order of the first file. Columns that nothing uses may be missing from new files. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
+This is refused when a row of the first table depends on other rows of it, such as a rank, "earlier orders of this customer" or a blank filled from the row before, because a new file may not hold those rows. The app reads your SQL for this and lets through what it knows to be safe: formulas over one row, joins, and sums, counts, averages, the smallest and largest per id. `first`, `last` and `mode` need an ORDER BY inside them, and two rows of another table at the same place in an order, such as two visits on one day, are refused. The app also puts some rows together twice, as a whole and in two halves. The run says why. In such a case, add the new files to the project together with the earlier rows, and predict from the finished table. It is also refused when one of the tables was itself made from others, or changed after they were put together. Predictions stand in the order of the first file. Columns that nothing uses may be missing from new files. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 
@@ -1277,7 +1279,9 @@ To change it, open the network builder and begin with "Whole past", "Straight li
 
 ```python
 kept = p.keep_forecast(run, "sales")
-p.correct_forecast(kept, [{"time": "2024-05-01", "series": "Oslo", "value": 120, "reason": "a fair"}], by="Ann")
+p.correct_forecast(
+    kept, [{"time": "2024-05-01", "series": "Oslo", "value": 120, "reason": "a fair"}], by="Ann"
+)
 p.write_forecast(kept, "plan.csv")  # or fill in your_number and reason with Excel,
 p.correct_forecast(kept, "plan.csv", by="Ann")  # and take it over
 p.compare_forecast(kept, "sales_until_june")["result"]["words"]
@@ -1296,7 +1300,7 @@ Use this when the question is "how long until?": until a customer leaves, a mach
 **Dates instead of a time.** Give the day it started and the day it happened, which is blank where it has not happened yet. Also say until when you know about the others: one day for all, such as the day the data was taken, or a column with the day each was last seen. The app then makes both columns:
 
 ```python
-p.watched("customers", "joined", "left", "2025-01-01")             # days_watched and has_left
+p.watched("customers", "joined", "left", "2025-01-01")  # days_watched and has_left
 p.watched("visits", "first", "relapse", "last_visit", unit="months")
 ```
 
@@ -1358,7 +1362,9 @@ In the app, choose "Predict how long until something happens" as the purpose, th
 **Rows that are already under way.** For machines that have been running for some years, ask for the chance from now on. Name the column with how long each one has been there, and how far to look ahead:
 
 ```python
-p.predict(a, "machines_now.csv", "next.csv", since="age", ahead=2)  # the chance to fail within the next 2 years
+p.predict(
+    a, "machines_now.csv", "next.csv", since="age", ahead=2
+)  # the chance to fail within the next 2 years
 ```
 
 The answer is in the unit of the time column. Give the other columns as they were at the start of each row, not as they are today. The answer is blank for a row where that goes beyond the longest time in the training rows. In the app, answer "Have the new rows already been running for a while?" on the Deploy page. An exported model, the HTTP service and a stream take `--since age --ahead 2`.

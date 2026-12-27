@@ -2472,7 +2472,6 @@ def _run_saved(args: argparse.Namespace) -> Any:
         except UnicodeDecodeError as error:
             raise PipelineError(f"{args.file} is not a file of saved things.") from error
         return _kept(library.from_file(text, args.name))
-    library.get(args.kind, args.name)
     if not args.yes:
         raise PipelineError(
             f"This deletes all versions of {args.name}. Projects that use it keep their copy. Add --yes to go on.",
