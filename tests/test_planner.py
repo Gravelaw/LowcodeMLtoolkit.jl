@@ -251,6 +251,10 @@ def test_random_questions_have_the_same_answer(whole):
         ("select id from shop.orders where id = 1 or id = 2", ["id"], 1),
         ("select id from shop.orders where id = 1 or region = 'N'", ["id", "region"], 0),
         ("select id from shop.orders where id > 1e3", ["id"], 0),
+        ("select id from shop.orders where ts between '2025-04-02' and '2025-04-03'", ["id", "ts"], 2),
+        # Beside a real time, the zone in the text counts. Between two texts it does not.
+        ("select id from shop.orders where ts between '2025-04-02 00:00+05:30' and now()", ["id", "ts"], 0),
+        ("select id from shop.orders where ts in ('2025-04-02 00:00+05:30', now())", ["id", "ts"], 0),
     ],
 )  # fmt: skip
 def test_what_is_sent(sql, columns, where):
