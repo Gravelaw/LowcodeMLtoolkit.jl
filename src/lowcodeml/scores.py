@@ -20,7 +20,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code
+from . import own_code, store_files
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -605,6 +605,8 @@ def with_later(store: Store, run: dict) -> dict:
         run["summary"] |= {k: v for k, v in core.summarize(run["folds"]).items() if k == name}
         if later["baseline"]:
             run["baseline"] = {**run["baseline"], name: later["baseline"]}
+        if later.get("guess"):
+            run["simple_guess"] = {**run.get("simple_guess", {}), name: later["guess"]}
         if later["definition"]:
             mine = {**(run["spec"].get("metrics") or {}), name: later["definition"]}
             run["spec"] = {**run["spec"], "metrics": mine}
@@ -613,7 +615,27 @@ def with_later(store: Store, run: dict) -> dict:
 
 def same_meaning(metric: str, *runs: dict) -> bool:
     """Whether a score was worked out in one way for all these runs."""
+    if other_times(metric, list(runs)):
+        return False
     return len({digest((r["spec"].get("metrics") or {}).get(metric)) for r in runs}) == 1
+
+
+# Scores of survival models that are about the chosen time.
+BY_TIME = ("auc_by_time", "brier_by_time")
+
+
+def other_times(metric: str, runs: list[dict]) -> str | None:
+    """Why these runs cannot be compared by a score that is about one time, when each has another."""
+    if metric not in BY_TIME:
+        return None
+    times = {r["id"]: r["spec"]["times"][0] for r in runs}
+    if len(set(times.values())) < 2:
+        return None
+    each = ", ".join(f"run {k} for {num(v)}" for k, v in times.items())
+    return (
+        f"{name_of(metric)} is about one time, and these runs were scored for different ones: {each}. The later or "
+        "earlier time alone changes it. Compare them by the concordance, or train one of them again for the same time."
+    )
 
 
 def from_oof(oof: pl.DataFrame, spec: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -632,7 +654,7 @@ def from_oof(oof: pl.DataFrame, spec: dict) -> tuple[np.ndarray, np.ndarray]:
 def held_out(store: Store, run: dict) -> tuple[np.ndarray, np.ndarray, list[np.ndarray], np.ndarray | None]:
     """The real values of the validation rows, what the run said while they were held out, the rows of each fold, and
     how much each row counts, see `portable.row_weights`."""
-    oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
+    oof = store_files.read(store.path / "runs" / run["id"] / "oof")
     oof = oof.filter(pl.col("actual").is_not_null())
     actual, predicted = from_oof(oof, run["spec"])
     fold = oof[FOLD].to_numpy()
@@ -652,7 +674,7 @@ def _score_all(
 
 def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: Progress = silent) -> dict:
     """Give earlier runs the scores they lack, from their kept predictions. Nothing is trained again."""
-    from .training import get_run
+    from .training import _guesses, get_run
 
     done, runs = [], [get_run(store, r) for r in run_ids] if run_ids else _model_runs(store)
     for number, run in enumerate(runs):
@@ -666,8 +688,8 @@ def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: P
         lacks = [m for m in lacks if not m.startswith("top_") or int(m[4]) < len(spec["classes"])]
         if not new and not (lacks and "metrics" not in spec):  # runs from before these scores existed
             continue
-        path = store.path / "runs" / run["id"] / "oof.parquet"
-        if not path.is_file():
+        path = store.path / "runs" / run["id"] / "oof"
+        if not store_files.find(path):
             continue
         asked = {**spec, "metrics": new, "metric": None}
         own = scorers(store, asked, run["id"])
@@ -679,11 +701,13 @@ def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: P
             for r in folds
         ]
         base = _simple_scores(store, run, asked, own)
+        guesses = _guesses(asked, base)
         later = {
             name: {
                 "definition": new.get(name),
                 "folds": [f.get(name) for f in scores],
                 "baseline": base.get(name),
+                "guess": guesses.get(name),
             }
             for name in [*new, *lacks]
             if any(name in f for f in scores)
@@ -708,7 +732,7 @@ def _simple_scores(store: Store, run: dict, spec: dict, own: dict) -> dict:
             return core.summarize(pf.backtest(forecasting._panel(store, split), plain, own=own)["scores"])
         path = tables.split_file(store, split["id"], "dev")
         wanted = [ROW, FOLD, *core.answer_columns(spec), *training._weight_column(spec)]
-        df = pl.read_parquet(path, columns=wanted, glob=False)
+        df = store_files.read(path, wanted)
         rule = training.chooser(
             run.get("threshold_rule"), run["metric"], run["spec"], scorers(store, run["spec"], run["id"])
         )

@@ -16,10 +16,11 @@ jobs:
     outputs:
       code: ${{ steps.look.outputs.code }}
       # A pull request runs both systems and both versions once, and main all four combinations after the merge.
+      # The tests keep their tables as DuckDB files, as new projects do, on one system and as Parquet files on the other.
       machines: >-
         ${{ github.event_name == 'push'
-        && '[{"os": "ubuntu-latest", "python": "3.11"}, {"os": "ubuntu-latest", "python": "3.13"}, {"os": "windows-latest", "python": "3.11"}, {"os": "windows-latest", "python": "3.13"}]'
-        || '[{"os": "ubuntu-latest", "python": "3.13"}, {"os": "windows-latest", "python": "3.11"}]' }}
+        && '[{"os": "ubuntu-latest", "python": "3.11", "storage": "duckdb"}, {"os": "ubuntu-latest", "python": "3.13", "storage": "parquet"}, {"os": "windows-latest", "python": "3.11", "storage": "duckdb"}, {"os": "windows-latest", "python": "3.13", "storage": "parquet"}]'
+        || '[{"os": "ubuntu-latest", "python": "3.13", "storage": "parquet"}, {"os": "windows-latest", "python": "3.11", "storage": "duckdb"}]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +58,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run --no-sync pytest tests/test_design.py
 
-  # All tests, shared out over six machines for each system: .github/ci_parts.py.
+  # All tests, shared out over eight machines for each system: .github/ci_parts.py.
   part:
     name: part ${{ matrix.part }} (${{ matrix.machine.os }}, ${{ matrix.machine.python }})
     needs: changes
@@ -67,12 +68,13 @@ jobs:
       group: test-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ matrix.machine.os }}-${{ matrix.machine.python }}-${{ matrix.part }}
       cancel-in-progress: true
     runs-on: ${{ matrix.machine.os }}
-    timeout-minutes: 30
+    # On Windows a part takes 17 to 30 minutes, depending on the computer that GitHub gives.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         machine: ${{ fromJSON(needs.changes.outputs.machines) }}
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,15 +92,18 @@ jobs:
       # Another program that asks the server for assistants, as tests/test_second_client.py needs it. No script of a
       # package runs.
       - run: npm ci --ignore-scripts --no-audit --no-fund --prefix tests/second-client
-      - run: uv run --no-sync pytest -p ci_parts --part ${{ matrix.part }}/6
+      - run: uv run --no-sync pytest -p ci_parts --part ${{ matrix.part }}/8
         env:
           LOWCODEML_NEED_INSPECTOR: "1"
           PYTHONPATH: .github
           LOWCODEML_NEED_BROWSER: "1"
           LOWCODEML_NEED_TORCH: "1"
+          ITHAX_TEST_STORAGE: ${{ matrix.machine.storage }}
 
   # The result under one name for each system. It is green only if every part on every system is.
   test:
+    # Written out, because GitHub would put every value of a machine into the name, and main requires these names.
+    name: test (${{ matrix.os }}, ${{ matrix.python }})
     needs: [changes, part]
     if: always() && needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
@@ -115,3 +120,27 @@ jobs:
           test "$RESULT" = success
         env:
           RESULT: ${{ needs.part.result }}
+
+  # The one check that GitHub requires before a merge. It always runs, so it also reports when only documents changed,
+  # and it always has this name, whatever the systems and versions above are. A job that was skipped, stopped or failed
+  # against the plan makes it red.
+  all-checks:
+    name: all checks
+    needs: [changes, docs, part]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "Look for changes: $CHANGES (code changed: ${CODE:-unknown}). Documents: $DOCS. Tests: $PARTS."
+          test "$CHANGES" = success
+          case "$CODE" in
+            true) test "$PARTS" = success ;;
+            false) test "$DOCS" = success ;;
+            *) exit 1 ;;
+          esac
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          DOCS: ${{ needs.docs.result }}
+          PARTS: ${{ needs.part.result }}

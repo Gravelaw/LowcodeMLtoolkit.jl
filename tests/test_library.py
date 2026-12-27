@@ -8,6 +8,7 @@ import pytest
 
 import lowcodeml as lc
 from lowcodeml import data, library, networks, reuse, training
+from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
 FIXES = {"steps": [{"op": "derive", "name": "double", "formula": "age * 2"}], "columns": {"age": "number"}}
@@ -446,3 +447,78 @@ def test_the_command_line_saves_uses_and_deletes(split, tmp_path, capsys):
     run("train", "lightgbm", "--search-from", "few", *at)
     last = training.get_run(split.store, training.list_runs(split.store)[-1]["id"])
     assert last["id"] != first and last["tuning"]["saved"]["name"] == "few"
+
+
+def test_the_values_of_each_kind_of_model_can_be_saved(split):
+    given = {
+        "search": {
+            "trials": 4,
+            "models": ["lightgbm", "random_forest"],
+            "space": {"lightgbm.num_leaves": {"from": 4, "to": 16}},
+        },
+        "params": {"class_weight": "balanced", "lightgbm.n_estimators": 20, "random_forest.n_estimators": 10},
+    }
+
+    def tried(run):
+        return [{k: v for k, v in t.items() if k != "seconds"} for t in run["trials"]]
+
+    typed = split.train("auto", **given, threads=1)
+    split.save_for_all("search", "two kinds", model="auto", **given)
+    named = split.train("auto", search="two kinds", threads=1)
+    assert tried(named) == tried(typed) and named["tuning"]["saved"]["name"] == "two kinds"
+    reuse.save(split.store, "search", "of the run", **reuse.search_of_run(split.store, typed["id"]))
+    assert library.get("search", "of the run")["params"] == given["params"]
+    again = split.train("auto", search="of the run", threads=1)
+    assert tried(again) == tried(typed)
+    best = split.train(from_trial=f"{named['id']}:{named['best_trial']}")
+    assert not best.get("tuning") and best["summary"] == named["summary"]
+
+
+def test_going_on_keeps_where_the_values_came_from(split):
+    split.save_for_all("search", "few", **{k: v for k, v in SEARCH.items() if k != "task"})
+    library.save("preparation", "tens", {"prep": {"bins": 10}})
+    first = split.train("lightgbm", search="few", prep="tens", threads=1)
+    for kind, name in (("search", "few"), ("preparation", "tens")):
+        library.delete(kind, name)
+    more = split.train(continue_from=first["id"], search={"trials": 2})
+    assert (
+        more["tuning"]["saved"]["name"] == "few" and more["spec"]["prep_from"] == first["spec"]["prep_from"]
+    )
+    assert len(more["trials"]) == len(first["trials"]) + 2
+    one = split.train(from_trial=f"{more['id']}:1")
+    assert one["spec"]["prep_from"] == first["spec"]["prep_from"]
+
+
+def test_one_trial_of_a_grid_of_preparations_can_be_a_run(split):
+    library.save("preparation", "tens", {"prep": {"bins": 10}})
+    grid = {"prep": ["auto", "tens", {}], "prep.unusual": [False, True]}
+    run = split.train("logistic", grid=grid)
+    for trial in run["trials"]:
+        one = split.train(from_trial=f"{run['id']}:{trial['trial']}")
+        assert one["summary"][run["metric"]]["mean"] == pytest.approx(trial["mean"], abs=1e-12)
+        mark = one["spec"].get("prep_from")
+        assert (mark is not None) == (trial["prep"]["prep"] == "tens@1")
+        assert mark is None or bool(mark.get("changed")) == trial["prep"]["unusual"]
+
+
+def test_a_half_written_file_can_be_replaced_or_deleted(user_folder):
+    for name in ("Again", "Gone"):
+        library.save("fixes", name, FIXES)
+        (user_folder / "fixes" / name / "0001.json").write_text('{"name": "Ag', encoding="utf-8")
+    assert library.save("fixes", "Again", FIXES)["version"] == 2
+    assert main(["saved", "delete", "fixes", "Gone", "--yes"]) == 0
+    assert library.names("fixes") == ["Again"]
+    (user_folder / "fixes" / "Gone" / "last.json").write_text("", encoding="utf-8")
+    assert library.save("fixes", "Gone", FIXES)["name"] == "Gone"
+
+
+@pytest.mark.parametrize("steps", [5, [5], [{"op": "derive"}], None])
+def test_a_file_with_wrong_content_is_named_in_the_list(user_folder, steps):
+    library.save("fixes", "Good", FIXES)
+    (user_folder / "fixes" / "Odd").mkdir()
+    odd = {"name": "Odd", "version": 1, "created": "2026-12-26T00:00:00+00:00", "note": "", "steps": steps}
+    (user_folder / "fixes" / "Odd" / "0001.json").write_text(
+        json.dumps({**odd, "columns": {}}), encoding="utf-8"
+    )
+    found = {e["name"]: e for e in reuse.listed("fixes")}
+    assert found["Odd"]["damaged"] and "damaged" not in found["Good"]

@@ -14,12 +14,12 @@ uv run ruff check
 uv run pytest
 ```
 
-CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: the package is built. A test that reads a document belongs in that job, in `.github/workflows/ci.yml`.
+CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. The tests on Windows keep their tables as DuckDB files, as new projects do, and those on Linux as Parquet files (`ITHAX_TEST_STORAGE`). Each system shares the tests out over eight computers, and a part that takes longer than 45 minutes is stopped. After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: it builds the package, which reads the README, and runs `tests/test_design.py`. A test that reads a document belongs in that job, in `.github/workflows/ci.yml`. The check `all checks` gives the result of either way under one name, and is the one to require on GitHub.
 
 ## Rules that protect the results
 
 - **`portable.py`, `portable_forecast.py`, `portable_network.py` and `portable_sources.py` import nothing else from lowcodeml.** They are copied into the runs and exports that need them. A change there must keep old exports meaningful, because each run keeps its own copy.
-- **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
+- **Nothing before the final evaluation may open the stored test rows (`test.duckdb` or `test.parquet`).** `tests/test_leakage.py` proves this by deleting the file.
 - **Preparation learns from training rows only.** Table steps learn nothing from the data. `fill` with an average is the one exception, and only a project without models may use it.
 - **SQL only reads.** Every query goes through `sql._check`. Add to its lists only what cannot write a file, open one or run hidden SQL.
 - **An assistant never says yes for the user.** An MCP tool that cannot be undone asks through `ask`, and gets no argument that skips it. A new action for the workbench usually needs a tool too.
@@ -57,15 +57,23 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `project.py` | the project folder, its manifest and the audit log |
 | `store_files.py` | the stored rows of a project, in Parquet or DuckDB files: reading, writing, what makes two tables the same |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
+| `reading.py`, `look.py` | how a file is written and the questions where that is in doubt; a file as it would arrive, before it is added |
+| `statfiles.py` | files from SAS, SPSS and Stata: rows, texts of columns, names for codes, marked blanks |
+| `alone.py` | rows that find no match when tables are combined, and partners under nearly the same name |
+| `parts.py` | sheets, tables of a database, packed files and folders: each part a table, or all of them one |
+| `refresh.py`, `places.py` | reading the file or folder of a table again, and where it lay |
+| `storage.py` | the choice between Parquet and DuckDB files, moving a project from one to the other, saving all tables as files |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
 | `sql.py` | SQL over the project's tables, and what a query may do |
 | `sql_words.py` | mistakes in a query in plain words, with the place and the likely name; what each function does |
 | `queries.py` | choices to SQL and back, suggested links, saved and recent queries |
 | `combine.py` | putting tables together without SQL: suggested matches, honest counts, the query |
+| `matches.py` | the columns two tables were last matched on, and whether that still holds |
 | `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `overview.py` | what stands out in a table: findings, their next steps, one open question, and the quick first look |
+| `overview_again.py` | two overviews of a table beside each other: what is new, gone, changed or the same within chance |
 | `inside.py` | whether a link is the same inside each group and over time |
 | `blanks.py` | which columns are blank together, and what goes with their blanks |
 | `about.py` | what stands below the chart of one or two columns |
@@ -84,6 +92,13 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ranks.py` | the numbers of the rank tests: p-values and ranges from one source, shuffling, typical difference |
 | `survival.py` | time until something happens without a model: curves, tests, hazard ratios. The models are in `portable.py` |
 | `tryrow.py` | a row that is changed by hand, beside its first answer |
+| `side_by_side.py` | two runs: what was set otherwise, scores per fold, errors in common |
+| `weak.py` | groups for which the answers of a run could be put right |
+| `card.py` | what people say about a registered model: its use, its limits, whom to ask |
+| `draft.py` | tables made ready beside the present ones, and put in place in one change |
+| `again.py` | next month's file in the place of the old one, and everything made from the table made again |
+| `collected.py` | a live model trained again with the outcomes collected in use |
+| `against.py` | whether a version is better than another one, on rows that neither learned from |
 | `notes.py` | names, notes, tags and stars of runs |
 | `summary.py` | what a run is worth in words, its cautions by weight, and the whole result for the report |
 | `report.py` | the results kept for the report, from every door: their order, comments and requests, what they were made from, and whether that has changed |
@@ -109,6 +124,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `registry.py`, `export.py` | model versions, drift, lineage, standalone exports |
 | `actions.py`, `jobs.py`, `api.py`, `ui/` | the workbench |
 | `ui/tokens.css` | the design tokens: every colour, text size, distance, corner and shadow, with what it is for |
+| `ui/pages-add.js`, `ui/pages-look.js` | adding data: choosing files and folders, and the preview of a file with its questions, types and settings |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |

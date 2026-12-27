@@ -40,7 +40,7 @@ from test_weights import drawn, population
 from test_whole_rows import islands
 
 import lowcodeml as lc
-from lowcodeml import dashboards
+from lowcodeml import dashboards, store_files
 from lowcodeml.training import get_run
 
 expect.set_options(timeout=PATIENCE * 1000)
@@ -111,7 +111,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
 
     click("Add data…")
     page.set_input_files("input[type=file]", csv)
-    click("Import")
+    click("Add table")
     page.get_by_label("left is used as", exact=True).select_option("target")
     page.get_by_label("id is used as", exact=True).select_option("id")
     page.locator(".savebar").get_by_role("button", name="Save").click()
@@ -878,15 +878,15 @@ def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):
     uploads = []
     page.route(re.compile(r"/uploads\?"), uploads.append)  # not answered yet
     page.set_input_files("input[type=file]", tmp_path / "big.csv")
-    dialog.get_by_role("button", name="Import").click()
     expect(dialog.get_by_role("status").filter(has_text="Uploading big.csv")).to_be_visible()
     expect(dialog.get_by_role("progressbar")).to_be_visible()
-    dialog.locator(".stage").get_by_role("button", name="Cancel").click()
-    expect(dialog.get_by_role("progressbar")).to_be_hidden()
+    dialog.locator(".look .stage").get_by_role("button", name="Cancel").click()
+    expect(dialog.get_by_role("progressbar")).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Read the file")).to_be_visible()
     page.unroute(re.compile(r"/uploads\?"))
 
-    dialog.get_by_role("button", name="Import").click()
-    expect(dialog.locator(".stage")).to_contain_text("50%")
+    dialog.get_by_role("button", name="Add table").click()
+    expect(dialog.locator(".go .stage")).to_contain_text("50%")
     expect(page.locator(".going")).to_contain_text("50%")
     held.discard("import")
     expect(dialog).to_have_count(0)
@@ -947,25 +947,29 @@ def test_several_files_are_added_at_once(page, workbench, tmp_path):
     expect(dialog.get_by_label("Table name for track_2025.csv")).to_have_count(1)
     page.set_input_files("input[type=file]", [tmp_path / "players.csv", tmp_path / "broken.csv"])
 
-    dialog.get_by_label("Table name for broken.csv").fill("Track_2023")
-    dialog.get_by_role("button", name="Import 6 files").click()
-    expect(dialog).to_contain_text("Two files have the table name")
-    dialog.get_by_label("Table name for broken.csv").fill("broken")
-    dialog.get_by_role("button", name="Import 6 files").click()
-    expect(dialog).to_contain_text("4 of 6 files were added")
-    expect(chosen).to_contain_text("Added, 2 rows")
+    # Everything is looked at before anything is added.
     expect(chosen).to_contain_text("The file has no data rows.")
-    expect(page.locator("#top .tables")).to_contain_text("track_2022")  # already in the menu
-    expect(dialog.get_by_label("Row with the column names in players.csv")).to_have_value("3")
+    expect(chosen).to_contain_text("Another layout than the others: has no s, has name.")
+    dialog.get_by_role("button", name="Add 6 tables").click()
+    expect(dialog).to_contain_text("players.csv: Answer this first: Are the names in row 3?")
+    dialog.get_by_role("button", name="Yes, use row 3").click()
+    expect(dialog.get_by_label("Type of name")).to_be_visible()
+    dialog.get_by_role("button", name="Add 6 tables").click()
+    expect(dialog).to_contain_text("broken.csv cannot be read. Fix it or remove it.")
+    assert not p.store.manifest()["tables"]
     dialog.get_by_role("button", name="Remove broken.csv").click()
-    dialog.get_by_role("button", name="Import", exact=True).click()
+    dialog.get_by_label("Table name for players.csv").fill("Track_2023")
+    dialog.get_by_role("button", name="Add 5 tables").click()
+    expect(dialog).to_contain_text("Two files have the table name")
+    dialog.get_by_label("Table name for players.csv").fill("players")
+    dialog.get_by_role("button", name="Add 5 tables").click()
 
     expect(dialog.get_by_role("heading", name="5 tables added")).to_be_focused()
     assert p.frame("players")["name"].to_list() == ["Bo", "Ann"]
     dialog.get_by_role("button", name="Put them under each other…").click()
     expect(page.get_by_role("radio", name="Put tables under each other")).to_be_checked()
     expect(page.locator(".lead")).to_contain_text("The result has 7 rows")
-    assert not problems
+    assert all("422" in p for p in problems)  # the browser notes that broken.csv was refused
 
 
 def test_the_import_asks_about_names_and_lines(page, workbench, tmp_path):
@@ -979,18 +983,17 @@ def test_the_import_asks_about_names_and_lines(page, workbench, tmp_path):
     page.get_by_role("button", name="Add data…").first.click()
     dialog = page.get_by_role("dialog")
     page.set_input_files("input[type=file]", tmp_path / "lab.csv")
-    again = dialog.get_by_role("button", name="Import", exact=True)
-    again.click()
-    expect(dialog.get_by_label("Lines with too many values")).to_have_value("leave_out")
-    expect(dialog).to_contain_text("Line 5: 5,s1,0.71,9")
-    again.click()
-    few = dialog.get_by_label("Lines with fewer values than names")
-    few.select_option("Read these 19 lines, with blanks at the end")
-    again.click()
-    names = dialog.get_by_label("Are these the names of the columns?")
-    names.select_option("No, they are the first row of data")
-    expect(few).to_have_value("keep")
-    again.click()
+    many = dialog.get_by_role("group", name="Leave out this line?")
+    expect(many).to_contain_text("Line 5: 5,s1,0.71,9")
+    many.get_by_role("button", name="Leave it out").click()
+    expect(many).to_have_count(0)
+    dialog.get_by_role("group", name="Leave out these 19 lines?").get_by_role(
+        "button", name="Keep them"
+    ).click()
+    dialog.get_by_role("button", name="No, they are data").click()
+    expect(dialog.get_by_label("Type of column 1")).to_be_visible()
+    expect(dialog.locator(".notice.warn")).to_have_count(0)
+    dialog.get_by_role("button", name="Add table").click()
     expect(dialog).to_be_hidden()
     assert p.frame("lab").height == 198 and p.frame("lab").columns[1:] == ["column 1", "column 2", "column 3"]
 
@@ -1032,7 +1035,7 @@ def test_folders_show_what_they_hold(page, workbench, tmp_path):
     expect(dialog.get_by_label("Table name for a.csv")).to_have_value("a")
     expect(dialog.get_by_role("checkbox", name="a.csv")).to_be_focused()
     dialog.get_by_role("button", name="Choose the other 1 file").click()
-    expect(dialog.get_by_role("button", name="Import 2 files")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Add 2 tables")).to_be_visible()
     dialog.get_by_role("navigation", name="Path").get_by_role("button", name="projects").press("Enter")
     expect(entries.filter(has_text="data2 data files")).to_be_focused()
 
@@ -1042,7 +1045,7 @@ def test_folders_show_what_they_hold(page, workbench, tmp_path):
     dialog.get_by_role("searchbox", name="Search in this folder").fill("wave_1")
     expect(entries).to_have_count(3)
     dialog.get_by_role("button", name="Choose all 3 files found").click()
-    expect(dialog.get_by_role("button", name="Import 5 files")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Add 5 tables")).to_be_visible()
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
     page.get_by_role("button", name="Add data…").first.click()
@@ -1271,20 +1274,24 @@ def test_several_files_can_be_stopped_or_left_alone(page, workbench, tmp_path):
     waiting = []
     page.route(re.compile(r"/uploads\?name=b"), waiting.append)
     page.set_input_files("input[type=file]", files)
-    dialog.get_by_role("button", name="Import 3 files").click()
-    expect(dialog.locator(".stage")).to_contain_text("File 2 of 3: Uploading b.csv")
-    expect(dialog.get_by_role("button", name="Remove c.csv")).to_be_disabled()
-    dialog.locator(".stage").get_by_role("button", name="Cancel").click()
-    expect(dialog).to_contain_text("Stopped. 1 of 3 files was added.")
-    assert list(p.store.manifest()["tables"]) == ["a"]
+    dialog.get_by_role(
+        "button", name="b.csv", exact=False
+    ).first.click()  # the files are read one after another
+    dialog.locator(".look .stage:visible").get_by_role("button", name="Cancel").click()
+    expect(dialog.get_by_role("button", name="Read the file")).to_be_visible()
+    dialog.get_by_role("button", name="Add 3 tables").click()
+    expect(dialog.locator(".go .stage")).to_contain_text("b.csv: Uploading b.csv")
+    dialog.locator(".go .stage").get_by_role("button", name="Cancel").click()
+    expect(dialog).to_contain_text("Stopped. Nothing was added yet.")
+    assert not p.store.manifest()["tables"]
 
-    dialog.get_by_role("button", name="Import 2 files").click()
-    expect(dialog.locator(".stage")).to_contain_text("File 1 of 2: Uploading b.csv")
+    dialog.get_by_role("button", name="Add 3 tables").click()
+    expect(dialog.locator(".go .stage")).to_contain_text("b.csv: Uploading b.csv")
     dialog.get_by_role("button", name="Close", exact=True).click()
     page.goto(page.url.split("#")[0] + "#/two/data")
     expect(page.get_by_role("button", name="Project two")).to_be_visible()
     waiting[-1].continue_()
-    expect(page.locator("#toasts")).to_contain_text("3 files were added.")
+    expect(page.locator("#toasts")).to_contain_text("3 tables were added.")
     assert sorted(p.store.manifest()["tables"]) == ["a", "b", "c"]
     assert not other.store.manifest()["tables"]
     page.locator("#toasts").get_by_role("link", name="Open").click()
@@ -2262,7 +2269,7 @@ def test_whether_the_chances_of_a_model_of_time_were_right(page, tmp_path, workb
     p.split("old")
     run = p.train("cox", at=180)
     p.final_evaluation(run)
-    p.register(run, "leavers")
+    p.register(run, "leavers", meant_for="planning", not_meant_for="prices", contact="Ada")
     p.promote("leavers", 1, by="Test", reason="first")
     p.add(in_use(p, tmp_path, monkeypatch, "a"), "gone_by_now")
     page.goto(workbench)
@@ -3297,12 +3304,12 @@ def test_messages_come_back_after_files_were_added(page, workbench, csv, tmp_pat
     first = dialog.locator("input[aria-label^='Table name for']").first
     given = name.input_value()
     name.fill(first.input_value())
-    dialog.get_by_role("button", name="Import", exact=False).last.click()
+    dialog.get_by_role("button", name="Add 2 tables").click()
     expect(name).to_have_attribute("aria-invalid", "true")
     expect(name).to_be_focused()
     name.fill(given)
     page.keyboard.press("Escape")  # brings the message into the dialog, which then draws itself anew
-    dialog.get_by_role("button", name="Import", exact=False).last.click()
+    dialog.get_by_role("button", name="Add 2 tables").click()
     dialog.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("navigation", name="Tables").get_by_role("link", name="small").click()
     page.get_by_label("a is used as", exact=True).select_option("id")
@@ -3393,7 +3400,9 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     page.get_by_role("navigation").get_by_role("link", name="Deploy").click()
     page.get_by_role("link", name="Versions").click()
     expect(page.get_by_text("Version 3 went live on")).to_contain_text("number 3")
-    expect(page.get_by_text("Version 3 went live on")).to_contain_text("set aside: final evaluation")
+    expect(page.get_by_text("Version 3 went live on")).to_contain_text(
+        "set aside: says what it is for, final evaluation"
+    )
     page.get_by_role("button", name="Roll back…").click()
     box = page.get_by_role("dialog")
     expect(box).to_contain_text("Production goes from 3 back to 2")
@@ -3405,7 +3414,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     assert there.models()[0]["production"] == 2
     box.get_by_role("button", name="Cancel").click()
     expect(page.get_by_text("Version 2 was put back on")).to_contain_text(
-        "When it was promoted, 1 check failed"
+        "When it was promoted, 2 checks failed"
     )
     page.get_by_role("navigation", name="Show").get_by_role("link", name="Use").click()
 
@@ -3551,7 +3560,7 @@ def test_a_weak_match_and_a_replaced_table_say_so(page, workbench, tmp_path):
     dialog.get_by_role("button", name="Keep both towns").click()
     expect(dialog.get_by_label("Table name for towns.csv")).to_have_value("towns_2")
     page.set_input_files("input[type=file]", [tmp_path / "customers.csv"])
-    dialog.get_by_role("button", name="Import 2 files, replace 1 table").click()
+    dialog.get_by_role("button", name="Add 1 table, replace 1 table").click()
     title = dialog.get_by_role("heading", name="1 table added, 1 table replaced")
     expect(title).to_be_visible()
     assert p.frame("towns").height == 20 and p.frame("towns_2").height == 2
@@ -4066,9 +4075,19 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.get_by_text("Kinds of models", exact=True).click()
     for kind in ("XGBoost", "Random forest", "Support vector machine", "Neural network"):
         page.get_by_role("checkbox", name=re.compile(kind)).uncheck()
+    page.get_by_text("LightGBM", exact=True).last.click()
+    page.get_by_label("LightGBM, Leaves per tree: to").fill("20")
+    page.get_by_label("LightGBM, Share of rows per tree", exact=True).select_option("usual")
+    page.get_by_label("LightGBM, Size of a step", exact=True).select_option("fix")
+    page.get_by_label("LightGBM, Size of a step: value").fill("0.1")
+    page.get_by_label("How much outcomes count, for all of them").select_option("balanced")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(page.get_by_role("heading", name="What the search found in 14 trials")).to_be_visible()
+    found = p.runs()[-1]["tuning"]
+    assert found["space"]["lightgbm"]["num_leaves"] == {"from": 4, "to": 20}
+    assert found["fixed"]["lightgbm"] == {"class_weight": "balanced", "learning_rate": 0.1, "subsample": 1}
+    assert found["fixed"]["logistic"] == {"class_weight": "balanced"}
     for name in ("How the search went", "Score by kind of model"):
         expect(page.get_by_role("figure", name=name)).to_be_visible()
     page.get_by_text("All 14 trials, best first").click()
@@ -4097,6 +4116,26 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     expect(page.get_by_role("heading", name="Run 0003")).to_be_visible()
     assert p.runs()[-1]["tuning"]["ended"] == "stopped"
     expect(page.get_by_text("The search was ended by hand").first).to_be_visible()
+
+    # One trial as a model of its own, and a search that goes on.
+    page.get_by_role("region", name="Runs", exact=True).get_by_role("link", name="0002").click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
+    page.get_by_text("All 10 trials, best first").click()
+    other = next(
+        t["trial"] for t in run["trials"] if t["mean"] is not None and t["trial"] != run["best_trial"]
+    )
+    page.get_by_role("button", name=f"Choose trial {other}", exact=True).click()
+    page.get_by_role("button", name=f"Train trial {other}", exact=True).last.click()
+    expect(page.get_by_role("heading", name="Run 0004")).to_be_visible()
+    assert p.runs()[-1]["picked"] == {"run": "0002", "trial": other, "of": 10}
+    page.get_by_role("region", name="Runs", exact=True).get_by_role("link", name="0002").click()
+    page.get_by_role("button", name="Continue this search…").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_label("More trials")).to_have_value("20")
+    dialog.get_by_label("More trials").fill("2")
+    dialog.get_by_role("button", name="Continue", exact=True).click()
+    expect(page.get_by_role("heading", name="What the search found in 12 trials")).to_be_visible()
+    assert p.runs()[-1]["continues"] == {"run": "0002", "trials": 10, "more": 2, "left_out": 0}
     assert not problems, problems
 
 
@@ -4645,11 +4684,13 @@ def test_a_report_with_a_title_and_a_total_is_put_right_in_a_few_clicks(page, wo
     page.get_by_role("button", name="Add data…").first.click()
     dialog = page.get_by_role("dialog")
     page.set_input_files("input[type=file]", tmp_path / "sales.csv")
-    dialog.get_by_role("button", name="Import", exact=True).click()
     expect(dialog).to_contain_text("Are the names in row 4?")
-    expect(dialog.get_by_role("region", name="First rows of sales.csv")).to_contain_text("Made by hand")
-    assert not p.store.manifest()["tables"]
-    dialog.get_by_role("button", name="Yes, import from row 4").click()
+    expect(dialog.get_by_label("Row with the column names in sales.csv")).to_contain_text(
+        "Row 3: Made by hand"
+    )
+    expect(dialog.get_by_role("region", name="First rows of sales.csv")).to_contain_text("Region")
+    dialog.get_by_role("button", name="Yes, use row 4").click()
+    dialog.get_by_role("button", name="Add table").click()
     expect(dialog).to_have_count(0)
     assert p.frame("sales").columns[1:] == ["Region", "Amount"]
 
@@ -4728,9 +4769,9 @@ def test_a_row_is_tried_by_hand(page, workbench, tmp_path):
     expect(answer.locator(".lead")).to_contain_text("was ")
     expect(answer.get_by_text("far outside the training rows")).to_be_visible()
     expect(answer.get_by_text("not what would happen if you changed it")).to_be_visible()
-    known, locked = (p.store.path.glob(f"splits/*/{n}.parquet") for n in ("dev", "test"))
+    known, locked = (p.store.path.glob(f"splits/*/{n}.*") for n in ("dev", "test"))
     key = run["spec"]["id"]
-    mine, closed = (str(pl.read_parquet(next(f))[key][0]) for f in (known, locked))
+    mine, closed = (str(store_files.read(next(f))[key][0]) for f in (known, locked))
     page.get_by_label("Start from").select_option("own")
     page.get_by_role("textbox", name=key).last.fill(closed)
     page.get_by_role("button", name="Start from this row").click()
@@ -5580,6 +5621,42 @@ def test_cells_with_several_answers_and_dates_are_asked_about(page, workbench, t
     assert not problems, problems
 
 
+def test_a_predicted_number_has_a_range_on_every_page(page, workbench, tmp_path):
+    """Chosen under More, said on the run, beside a row that is tried, and as two columns in the file."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng = np.random.default_rng(2)
+    size = rng.normal(size=400)
+    homes = pl.DataFrame(
+        {"home": range(400), "size": size, "price": 100 + 20 * size + rng.normal(size=400) * 9}
+    )
+    homes.write_csv(tmp_path / "homes.csv")
+    homes[:30].drop("price").write_csv(tmp_path / "new.csv")
+    p = lc.create(tmp_path / "projects" / "ranges", task="regression")
+    p.add(tmp_path / "homes.csv")
+    p.add(tmp_path / "new.csv")
+    p.roles("homes", price="target", home="id")
+    p.split("homes")
+    page.goto(workbench)
+    page.get_by_role("link", name="ranges").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_text("More", exact=True).click()
+    page.get_by_label("Range around each answer").select_option("off")
+    expect(page.get_by_label("Width of the range")).to_be_hidden()
+    page.get_by_label("Range around each answer").select_option("0.9")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    expect(page.get_by_text("should hold 90% of the real values")).to_be_visible()
+    assert p.runs()[-1]["spec"]["range"] == {"share": 0.9, "width": "row"}
+    page.get_by_role("link", name="Predict new rows").first.click()
+    expect(page.get_by_label("Write", exact=True)).to_have_value("range")
+    page.get_by_role("combobox", name="Rows").select_option("new")
+    page.get_by_role("button", name="Predict", exact=True).click()
+    for name in ("price_low", "price_high"):
+        expect(page.get_by_role("columnheader", name=name)).to_be_visible()
+    assert not problems
+
+
 def test_totals_beside_the_series(page, workbench, tmp_path):
     """Choose what to add up by, see how good the totals are, and forecast one."""
     problems = []
@@ -5854,3 +5931,19 @@ def test_a_table_for_a_paper_goes_into_the_report(page, workbench, tmp_path):
     page.get_by_role("navigation").get_by_role("link", name="Report").click()
     expect(page.locator("#main")).to_contain_text("Adjusted (95% range)")
     assert not problems, problems
+
+
+def test_the_word_test_is_whole_in_the_row_strip(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "whole", task="regression")
+    long_tail(500).drop("w").write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", price="target")
+    p.split("t", folds=10, test_size=0.05)
+    page.set_viewport_size({"width": 1360, "height": 900})
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/whole/model'")
+    mark = page.locator(".strip-bar > .test")
+    expect(mark).to_be_visible()
+    assert mark.evaluate("(n) => [n, n.lastElementChild].every((one) => one.scrollWidth <= one.clientWidth)")
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.locator(".strip").screenshot(path=f"{folder}/strip.png")

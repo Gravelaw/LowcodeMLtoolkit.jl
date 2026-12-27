@@ -73,6 +73,8 @@ def test_every_door_writes_the_same_cells(kept, tmp_path):
     python = cells(kept.save_file("t", "one.xlsx")["path"])
     assert main(["save", "t", "--file", "two.xlsx", "-p", str(kept.store.path)]) == 0
 
+    kept.assistants(people=["t"])  # none of its columns names people
+
     async def ask():
         client, answers = connect(Server(Workspace(tmp_path / "work", [])).mcp)
         async with client:

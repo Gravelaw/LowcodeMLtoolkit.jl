@@ -12,6 +12,7 @@ results: `items` of a report says which entries it has and in which order. As lo
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import re
 import uuid
@@ -20,10 +21,10 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from . import blocks, captions, data, figures, holds, scores, sql, training
+from . import blocks, captions, data, figures, holds, scores, sql, training, weak
 from . import portable as core
 from .portable import PipelineError
-from .project import Store, digest, file_lock, now, read_json, write_json
+from .project import ACTOR, Store, digest, file_lock, now, read_json, write_json
 from .words import listed, num, plural
 
 FILE = "findings.json"
@@ -85,6 +86,41 @@ def step_words(step: dict) -> str:
     return f"run {step.get('function')}() from steps.py"
 
 
+_TYPED = re.compile(
+    r"""(?P<name>col\(\s*(?:"[^"]*"|'[^']*')\s*\)|\[[^\]]*\])"""
+    r"""|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
+)
+
+
+def told(formula: str, store: Store | None = None) -> str:
+    """A formula for whoever asks. An assistant that gets results only sees a sign in place of each value that somebody
+    typed: `income != 9310190` names the income of one person."""
+    if not _is_careful(store):
+        return formula
+    return _TYPED.sub(lambda found: found[0] if found["name"] else "…", formula)
+
+
+def _is_careful(store: Store | None) -> bool:
+    from . import counted
+
+    return bool(ACTOR.get()) if store is None else counted.least(store) is not None
+
+
+def step_told(step: dict, store: Store | None = None) -> str:
+    """A step of a table in words for whoever asks: see `told`. Without a project, such as for what is saved for all of
+    them, no assistant gets the values."""
+    if not _is_careful(store):
+        return step_said(step)
+    out = {**step, **{k: "…" for k in ("value", "below", "above") if k in step}}
+    if "formula" in step:
+        out["formula"] = told(step["formula"], store)
+    if step.get("values"):
+        out["values"] = {"…": "…"} if isinstance(step["values"], dict) else ["…"]
+    if "until" in step.get("watched", {}):
+        out["watched"] = {**step["watched"], "until": "…"}
+    return step_said(out)
+
+
 def step_said(step: dict) -> str:
     """A step of a table in words, with the saved fixes it was copied from."""
     mark = step.get("saved")
@@ -107,6 +143,7 @@ def made_from(store: Store, finding: dict) -> dict | None:
         rows = data.table_meta(store, name)["rows"] if log == [] else log[-1]["after"] if log else None
         steps = [step_said(s) for s in store.table_entry(name)["steps"]]
         out[name] = {"print": data.fingerprint(store, name), "steps": steps, "rows": rows}
+        out[name]["held"] = held_back(store, name)
         out[name] |= file_of(data.table_meta(store, name))
         if blank := made_blank(store, name):
             out[name]["made_blank"] = blank
@@ -159,6 +196,16 @@ def _of_run(store: Store, run_id: str) -> dict:
     return {run["table"]: out}
 
 
+def held_back(store: Store, table: str) -> str | None:
+    """Changes with the test rows that this table holds back, its own or those of another. None: it shows all rows."""
+    lock = data.lock_of(store, table)
+    if not lock:
+        return None
+    name = data.locked_name(store, table, lock)
+    split = read_json(store.path / "splits" / lock / "split.json")
+    return name if name != lock or split["rows"]["test"] else None
+
+
 def changed(store: Store, finding: dict) -> str | None:
     """One line about a result whose table is not the same any more."""
     known, now = store.manifest()["tables"], []
@@ -170,8 +217,19 @@ def changed(store: Store, finding: dict) -> str | None:
         elif older := data.outdated(store, name):
             verb = "has" if len(older) == 1 else "have"
             now.append(f"{' and '.join(older)} {verb} changed since the table {name} was made.")
-        if not finding.get("run") and _locked_later(store, name, finding):
-            now.append(f"It includes rows of {name} that were locked as test rows later.")
+        if finding.get("run"):
+            continue
+        if "held" not in was:  # kept by a version that did not write it down
+            if _locked_later(store, name, finding):
+                now.append(f"It includes rows of {name} that were locked as test rows later.")
+        elif (held := held_back(store, name)) != was["held"]:
+            now.append(
+                f"It includes rows of {name} that were locked as test rows later."
+                if not was["held"]
+                else f"Other rows of {name} are held back as test rows now."
+                if held
+                else f"It lacks rows of {name} that were test rows then and are none now."
+            )
     return " ".join(now) or None
 
 
@@ -185,8 +243,16 @@ def _locked_later(store: Store, table: str, finding: dict) -> bool:
 
 
 def before_the_lock(store: Store, finding: dict) -> bool:
+    """Whether a result may include rows that are locked as test rows now."""
     known = {} if finding.get("run") else store.manifest()["tables"]
-    return any(_locked_later(store, t, finding) for t in finding.get("made") or {} if t in known)
+
+    def includes(name: str, was: dict) -> bool:
+        if "held" not in was:  # kept by a version that did not write it down
+            return _locked_later(store, name, finding)
+        held = held_back(store, name)
+        return bool(held) and held != was["held"]
+
+    return any(includes(name, was) for name, was in (finding.get("made") or {}).items() if name in known)
 
 
 def same(a: dict, b: dict) -> bool:
@@ -541,6 +607,20 @@ def change_one(store: Store, key: str, what: Callable[[dict], None]) -> dict:
     return _change(store, change)
 
 
+def count_again(store: Store) -> None:
+    """Count the groups of the results again, after a person said what a column stands for. A result whose table is not
+    the same any more keeps its counts until it is updated."""
+
+    def change(items: list[dict]) -> list[dict]:
+        for f in blocks.results(items):
+            if f.get("facts") and f.get("made") == made_from(store, f):
+                f["facts"] = holds.facts(store, f) or {}
+        return items
+
+    if any(f.get("facts") for f in findings(store)):
+        _change(store, change)
+
+
 def _check_unchanged(what: str, stored: str, before: str | None) -> None:
     if before is not None and stored != before:
         raise PipelineError(
@@ -652,6 +732,11 @@ REPORTED = {
     "find_groups": "show_run",
     "summary": "summary",
     "try_row": "try_row",
+    "find_weak_spots": "weak_spots",
+    "score_by_group": "slices",
+    "largest_errors": "largest_errors",
+    "origin_of_predictions": "lineage",
+    "compare_versions": "compare_versions",
 }
 
 
@@ -682,7 +767,7 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
             raise PipelineError("summary needs a run, and can take parts.", "usage")
         found = summary(store, arguments["run"], arguments.get("parts"))
         return {**found, "request": found.get("request") or {"action": tool, "params": arguments}}
-    request = {"action": tool, "params": arguments}
+    request = {"action": tool, "params": {**arguments}}
     if tool == "try_row":
         from .tryrow import finding
 
@@ -694,6 +779,17 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
             raise PipelineError(f"{tool} needs one argument for the report: run.", "usage")
         of = _importance if tool == "importance" else _groups
         return {**of(store, arguments["run"]), "request": request}
+    if tool in _WRITTEN:
+        make = _WRITTEN[tool]
+        try:
+            inspect.signature(make).bind(store, **arguments)
+        except TypeError as error:
+            raise PipelineError(f"{tool}: {error}.", "usage") from error
+        return {**make(store, **arguments), "request": request}
+    if tool == "compare_runs" and arguments.pop("detail", False):
+        from .side_by_side import finding
+
+        return {**finding(store, **arguments), "request": request}
     if tool == "compare_runs":
         params = {"run_ids" if k == "runs" else k: v for k, v in arguments.items()}
         return {**_scores(store, run_action(store, "compare", params)), "request": request}
@@ -806,9 +902,11 @@ def _scores(store: Store, result: dict) -> dict:
     rows, lines = [], []
     for row, run in zip(result["runs"], runs, strict=True):
         score = row["score"] or {}
+        simple = (run.get("baseline") or {}).get(result["metric"])
         rows.append(
             {"run": f"{row['run']}, {row['label']}", "mean": score.get("mean"), "sd": score.get("sd")}
-            | {"simple": run["baseline"].get(result["metric"]) if run.get("baseline") else None}
+            | {"expected": row.get("expected")}
+            | {"simple": simple.get("mean") if isinstance(simple, dict) else simple}
         )
         if "difference" in row:
             clear = "clear" if row.get("clear") else "within noise"
@@ -818,6 +916,7 @@ def _scores(store: Store, result: dict) -> dict:
         {"key": "run", "label": "Run", "num": False},
         {"key": "mean", "label": name, "num": True},
         {"key": "sd", "label": "Spread between folds", "num": True},
+        {"key": "expected", "label": "Without the luck of the best trial", "num": True},
         {"key": "simple", "label": "Simple guess", "num": True},
     ]
     columns = [c for c in columns if any(r[c["key"]] is not None for r in rows)]
@@ -851,6 +950,79 @@ def _importance(store: Store, run_id: str | int) -> dict:
         "rows": [{k: f[k] for k in names} for f in found["features"]],
         "draw": _bars("feature", "shuffled", "how much worse the score gets when a column is shuffled"),
     }
+
+
+def _group_scores(store: Store, run: str | int, column: str) -> dict:
+    found, of = training.slices(store, run, column), training.get_run(store, run)
+    name = scores.name_of(found["metric"])
+    rows = [
+        {"group": g["value"], "rows": g["rows"], **{k: g["range"].get(k) for k in ("score", "low", "high")}}
+        for g in found["groups"]
+    ]
+    whole = found["all"]
+    heads = {"group": found["column"], "rows": "Rows", "score": name, "low": "From", "high": "To"}
+    return {
+        "title": f"{name} by {found['column']}, run {of['id']}",
+        "table": of["table"],
+        "run": of["id"],
+        "text": f"{name} in each group, with its 95% range. For all rows it is {num(whole['score'])}. Groups whose ranges "
+        "overlap may differ by chance only.",
+        "scope": f"Validation rows of split {of['split'][:8]}",
+        "method": of["label"],
+        "columns": [{"key": k, "label": v, "num": k != "group"} for k, v in heads.items()],
+        "rows": rows,
+    }
+
+
+def _worst_rows(store: Store, run: str | int, limit: int = 10) -> dict:
+    from .insight import largest_errors
+
+    of, found = training.get_run(store, run), largest_errors(store, run, limit)
+    shown = list(found[0]["values"])[:8] if found else []
+    keys = [f"in_{i}" for i in range(len(shown))]  # a column may be called "row" or "predicted"
+    rows = [
+        {
+            "row": e["row"] if e["id"] is None else e["id"],
+            "actual": e["actual"],
+            "predicted": e["predicted"],
+            **{k: e["values"][c] for k, c in zip(keys, shown, strict=True)},
+        }
+        for e in found
+    ]
+    heads = {"row": of["spec"]["id"] or "Row", "actual": "Really", "predicted": "Predicted"}
+    heads |= dict(zip(keys, shown, strict=True))
+    number = {k: all(isinstance(r[k], int | float | None) for r in rows) for k in heads}
+    return {
+        "title": f"Largest errors of run {of['id']}",
+        "table": of["table"],
+        "run": of["id"],
+        "text": "The rows that the model got most wrong while they were held out. Such a row is often a mistake in the data.",
+        "scope": f"Validation rows of split {of['split'][:8]}",
+        "method": of["label"],
+        "columns": [{"key": k, "label": v, "num": number[k]} for k, v in heads.items()],
+        "rows": rows,
+    }
+
+
+def _versions(store: Store, first: str, second: str | None = None) -> dict:
+    from .against import finding
+
+    return finding(store, first, second)
+
+
+def _origin(store: Store, file: str) -> dict:
+    from .registry import origin
+
+    return origin(store, file)
+
+
+_WRITTEN = {
+    "score_by_group": _group_scores,
+    "largest_errors": _worst_rows,
+    "find_weak_spots": weak.finding,
+    "origin_of_predictions": _origin,
+    "compare_versions": _versions,
+}
 
 
 def _groups(store: Store, run_id: str | int) -> dict:

@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, dashboards
+from lowcodeml import PipelineError, dashboards, store_files
 from lowcodeml.cli import main
 
 N = 4000
@@ -196,7 +196,7 @@ def test_long_lists_of_labels_are_searched(tmp_path):
 def test_locked_test_rows_never_appear(split):  # the project of conftest, with rows set aside
     p, left = (
         split,
-        pl.scan_parquet(next((split.store.path / "splits").glob("*/dev.parquet"))).collect().height,
+        store_files.count(next((split.store.path / "splits").glob("*/dev.*"))),
     )
     p.save_dashboard(
         "People", [p.chart("people", "city"), p.chart("people", "age", "income"), p.one_number("people")]

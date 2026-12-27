@@ -12,7 +12,8 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
-from . import data, figures, holds, report, training
+from . import data, figures, further, holds, report, training
+from . import portable as core
 from .portable import PipelineError
 from .portable_network import installed
 from .project import Store, now
@@ -74,7 +75,7 @@ def _runs(store: Store, action: str, params: dict) -> list[dict]:
 
 
 def _why_not_again(store: Store, run: dict) -> str | None:
-    if "spec" not in run or run["task"] == "clustering":
+    if "spec" not in run or run["task"] in core.PATTERN_TASKS:
         return f"Run {run['id']} looked for a pattern. Look again on the Model page, then add the new run."
     try:
         split = training.get_split(store)
@@ -226,14 +227,25 @@ def _lines(value: Any) -> bool:
 
 def _how(run: dict) -> dict:
     """What a run was trained with beside its own settings."""
+    rule = run.get("threshold_rule")
+    # "weights" is what the training finds by itself when nobody says a limit. A limit in numbers has no rule.
+    limit = None if rule == "weights" else rule or run["spec"].get("threshold")
     return {
-        **{"metric": run["metric"], "threshold": run.get("threshold_rule"), "threads": None},
+        **{"metric": run["metric"], "threshold": limit, "threads": None},
         **{
             "handle": run["spec"].get("handle"),
-            "at": run["spec"].get("at"),
+            "at": _time_of(run),
             "within": run["spec"].get("within"),
         },
     }
+
+
+def _time_of(run: dict) -> float | None:
+    """The time that the chances of a survival model are about, unless the program found it. Older runs do not say who
+    chose it, so it stays."""
+    if not core.is_survival(run["spec"]):
+        return None
+    return run["at"] if "at" in run else run["spec"]["times"][0]
 
 
 def _again_there(store: Store, run: dict, split: dict) -> str | None:
@@ -251,7 +263,8 @@ def _again_there(store: Store, run: dict, split: dict) -> str | None:
         k: spec.get(k) for k in ("prep", "features", "log_target", "seed", "calibrate", "smote", "directions")
     }
     how |= {"learn_weight": spec.get("learn_weight", True), "seeds": spec.get("seeds", 1)}
-    how["target_scale"] = spec.get("target_scale")
+    how |= {"target_scale": spec.get("target_scale"), "range": others.range_of(run)}
+    how["settings_from"] = further.chosen_in(run)
     for one in reversed(training.list_runs(store)):
         with contextlib.suppress(KeyError):
             if one["task"] == run["task"] and others._same(one, split, run["model"], spec["params"], how):
@@ -264,7 +277,7 @@ def _same_forecast(one: dict, run: dict, split: dict) -> bool:
     if one["task"] != "forecasting" or one["split"] != split["id"] or len(one["trials"]) > 1:
         return False
     alike = all(one["spec"][k] == run["spec"][k] for k in ("model", "params", "log_target", "seed"))
-    return alike and one["metric"] == run["metric"]
+    return alike and one["metric"] == run["metric"] and further.chosen_in(one) == further.chosen_in(run)
 
 
 def training_again(store: Store, run: dict, progress: Progress = silent, split: dict | None = None) -> str:
@@ -272,11 +285,15 @@ def training_again(store: Store, run: dict, progress: Progress = silent, split: 
     is trained if there is none yet. The old run stays."""
     from . import beside as others
 
+    if run["task"] in core.PATTERN_TASKS:
+        return _patterns_again(store, run, progress)
     split = split or training.get_split(store)
     if known := _again_there(store, run, split):
         return known
     if run["model"] == "custom_network" and installed():
         raise PipelineError("This network needs PyTorch. The old result stays.", "no_update")
+    if run["task"] == "forecasting":
+        return _forecast_again(store, run, split, progress)
     before = {r["id"] for r in training.list_runs(store)}
     if run["task"] == "forecasting":  # it has its own models, and no inputs or preparation
         spec = run["spec"]
@@ -292,6 +309,37 @@ def training_again(store: Store, run: dict, progress: Progress = silent, split: 
     if made["run"] not in before:
         store.audit("run trained again", run=made["run"], like=run["id"])
     return made["run"]
+
+
+def _forecast_again(store: Store, run: dict, split: dict, progress: Progress) -> str:
+    spec = run["spec"]
+    how = {"metric": run["metric"], "log_target": spec["log_target"], "seed": spec["seed"]}
+    how["settings_from"] = further.chosen_in(run)
+    made = training.train(
+        store, run["model"], params=spec["params"], split_id=split["id"], progress=progress, **how
+    )
+    store.audit("run trained again", run=made["id"], like=run["id"])
+    return made["id"]
+
+
+def _patterns_again(store: Store, run: dict, progress: Progress) -> str:
+    """Groups, or unusual rows, looked for in the rows of today. A number of groups that was found is found again."""
+    from . import patterns
+
+    spec, table = run["spec"], run["table"]
+    how = {k: spec[k] for k in ("features", "prep", "seed")} | {"method": run["model"], "progress": progress}
+    if run["task"] == "clustering":
+        found = run.get("chosen_by")
+        number = None if found else spec["params"]["groups"]
+        made = patterns.find_groups(store, table, number, metric=found, **how)
+    else:
+        case = run.get("known") or {}
+        known = {k: case[k] for k in ("column", "value")} if case else None
+        size = {"handle": run["handle"]} if run.get("handle") else {"share": spec["share"]}
+        more = {"known": known, "rest_checked": bool(case.get("rest_checked"))}
+        made = patterns.find_unusual(store, table, params=spec["params"], **size, **more, **how)
+    store.audit("run trained again", run=made["id"], like=run["id"])
+    return made["id"]
 
 
 # ---- the new one beside the old
@@ -341,21 +389,30 @@ def take(store: Store, key: str) -> dict:
     def swap(finding: dict) -> None:
         if not finding.get("next"):
             raise PipelineError("There is no update for this result. Make one first.", "stale")
-        found = beside(finding)
-        new = {**finding["next"], "id": finding["id"], "updated": report._moment()}
-        new.pop("locked_since", None)
-        new |= {k: finding[k] for k in KEPT_FROM_BEFORE if k in finding}
-        new["former"] = {"date": finding.get("created"), "lines": _former(finding)}
-        for part, old in zip(new.get("more") or [], finding.get("more") or [], strict=False):
-            if old.get("caption") and old.get("title") == part.get("title"):
-                part["caption"] = old["caption"]
+        new, found = in_place(finding)
         finding.clear()
-        finding.update({k: v for k, v in new.items() if v is not None})
+        finding.update(new)
         done.update(found)
 
     report.change_one(store, key, swap)
     store.audit("result of the report updated", result=done["title"], numbers=done["changed"])
     return {"id": key, **done}
+
+
+def in_place(finding: dict) -> tuple[dict, dict]:
+    """The new result as it stands in the place of the old one, with what stays of that, and the differences."""
+    found = beside(finding)
+    new = {**finding["next"], "id": finding["id"], "updated": report._moment()}
+    new.pop("locked_since", None)
+    new |= {
+        k: finding[k] for k in KEPT_FROM_BEFORE if k in finding and k not in finding["next"].get("own", ())
+    }
+    new.pop("own", None)
+    new["former"] = {"date": finding.get("created"), "lines": _former(finding)}
+    for part, old in zip(new.get("more") or [], finding.get("more") or [], strict=False):
+        if old.get("caption") and old.get("title") == part.get("title"):
+            part["caption"] = old["caption"]
+    return {k: v for k, v in new.items() if v is not None}, found
 
 
 def _former(finding: dict) -> list[str]:

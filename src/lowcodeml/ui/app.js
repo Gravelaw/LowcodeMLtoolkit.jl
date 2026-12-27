@@ -8,6 +8,7 @@ import { addData } from "./pages-add.js";
 import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { askDates } from "./pages-watched.js";
 import { toBoard } from "./pages-boards.js";
+import { storedTables } from "./pages-saved.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
 import { deployPage } from "./pages-deploy.js";
@@ -122,7 +123,7 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
     if (stays) return result;
   } catch (error) {
     if (always || mine === turn) {
-      const fits = error.code === "misfits" && (await askToFit(error, params.name));
+      const fits = error.code === "misfits" && (await askToFit(error, params.name ?? params.table));
       if (fits || (error.code === "unsure" && (await mayExplore(error)))) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
       throw error;
     }
@@ -440,10 +441,10 @@ function recentJobs() {
   return box;
 }
 const JOBS = {
-  import: "Import a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", profile: "Measure columns",
+  import: "Import a file", import_together: "Import several files as one table", refresh: "Update a table from its file", look: "Look into a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", alone: "Show rows without a match", save_alone: "Save rows without a match", suggest_names: "Look for nearly the same names", profile: "Measure columns",
   suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", blank_patterns: "Look at the blanks", compare_tables: "Compare two tables", about: "Look at a column", stands_out: "See what stands out", keep_differences: "Save rows as a table", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
-  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", prepared: "Show the table a model gets", save_prepared: "Write the table a model gets", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
-  add_outcomes: "Add outcomes", free_space: "Free up disk space",
+  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", prepared: "Show the table a model gets", save_prepared: "Write the table a model gets", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
+  add_outcomes: "Add outcomes", free_space: "Free up disk space", convert_storage: "Convert the stored tables", save_tables: "Save all tables as files",
 };
 /** Where the form of the Model page opens with the best settings that a tuning found before it was stopped. */
 const again = (project, job) => app.address("model", { job: job.id, reuse: 1 }, project);
@@ -537,7 +538,7 @@ function newProject() {
 
 async function projectPage() {
   const { machine, roots, version, workspace } = app.info;
-  const [audit, assistants] = await Promise.all([get(`${app.home()}/audit`), assistantSections(app)]);
+  const [audit, assistants, stored] = await Promise.all([get(`${app.home()}/audit`), assistantSections(app), app.act("storage")]);
   const purpose = select(Object.entries(TASK_WORDS), app.view.task);
   const gpu = h("span", null, button("Check", async () => {
     gpu.textContent = "Checking…";
@@ -554,11 +555,12 @@ async function projectPage() {
         toast("Saved.");
         app.reload();
       }, field("What do you want to do?", purpose, app.view.split && "Changing this clears the current split. Its test rows stay locked, except when you choose to answer questions about data. Then they can be seen again, and the project remembers it.")),
+      storedTables(app, stored),
       fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
     ], assistants), section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
-      h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
+      h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, how tables are stored, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
       audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them are in audit.jsonl in the project's folder.`)),
       !audit.intact && notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
       table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true, render: ({ detail }) => (detail.length > 300 ? fold(`${detail.slice(0, 160)}…`, detail) : detail) }], events, { label: "Audit log" }))],

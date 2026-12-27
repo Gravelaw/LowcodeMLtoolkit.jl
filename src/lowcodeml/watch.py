@@ -58,6 +58,8 @@ LINE = {
     "t": pl.Float64,
     "a": pl.String,
     "w": pl.Float64,  # what the row counts
+    "l": pl.Float64,  # the two ends of the range around a number
+    "u": pl.Float64,
     # For the time until something happens, where `a` of an outcome is that time:
     "e": pl.Float64,  # what ended it: 1 is the event of the model, 0 nothing yet
     "h": pl.Float64,  # how far ahead the chance of a row already under way looks
@@ -266,6 +268,9 @@ class Recorder:
             found = found.filter(pl.col("a").is_not_null())
         if core.WEIGHT in rows.columns:
             found, more = found.with_columns(w=rows[core.WEIGHT]), [*more, "w"]
+        if "around" in self.scorer.fitted:
+            low, high = (result[c] for c in core.range_columns(spec))
+            found, more = found.with_columns(l=low, u=high), [*more, "l", "u"]
         found = found.filter(pl.col("k").is_not_null())
         return found.select(
             pl.Series("k", _digests(found["k"]), dtype=pl.String), "at", pl.lit(stamp).alias("t"), "a", *more
@@ -305,8 +310,8 @@ def outcomes_of(
     Outcomes that the model does not know are counted in `strange`, and the other rows are used. Without it, or when
     nothing else is left, they are refused. For the time until something happens, `actual` is the column that says what
     happened, and `time` the one with how long it took."""
-    spec = scorer.spec
     if scorer.forecasts:
+        spec = scorer.spec
         panel = pf.build_panel(scorer.frame(lf), spec["split"], spec["target"])
         row, step = np.nonzero(np.isfinite(panel["y"]))
         names = pl.Series(np.array(panel["names"], dtype=object)[row], dtype=pl.String)
@@ -314,15 +319,14 @@ def outcomes_of(
             step + panel["first"], names if spec["split"].get("group") else None, spec["target"]
         )
         return _outcome_lines(keys, pl.Series("a", panel["y"][row, step]))
-    lasts = core.is_survival(spec)
-    key = key or spec.get("id") or "prediction_id"
-    actual = actual or (spec["event"]["column"] if lasts else spec["target"])
-    schema = lf.collect_schema()
-    in_file = core.names_before(spec["steps"], schema)  # the next file can have the names it always had
-    key, actual, time = (
-        c if c in schema else in_file.get(c, c) for c in (key, actual, time or spec["target"])
-    )
-    missing = [c for c in (key, actual, *([time] if lasts else [])) if c not in schema]
+    if core.is_survival(scorer.spec):
+        found = _survival_rows(scorer, lf, key, actual, time, strange)
+        return _outcome_lines(found["key"], found["a"], found["e"])
+    frame = outcome_rows(scorer, lf, key, actual, strange)
+    return _outcome_lines(frame["key"], frame["a"])
+
+
+def _no_column_missing(missing: list[str], schema: pl.Schema, lasts: bool) -> None:
     if missing:
         raise PipelineError(
             f"The outcomes have no column '{missing[0]}'. They need the id of each row and "
@@ -335,13 +339,56 @@ def outcomes_of(
             + f". Found: {', '.join(c for c in schema if c != ROW)}.",
             "column_missing",
         )
-    if lasts:
-        found = late.lines_of(spec, lf, key, actual, time, strange)
-        return _outcome_lines(found["key"], found["a"], found["e"])
+
+
+def _survival_rows(
+    scorer: Scorer,
+    lf: pl.LazyFrame,
+    key: str | None,
+    actual: str | None,
+    time: str | None,
+    strange: dict[str, int] | None,
+) -> pl.DataFrame:
+    """The rows that say how long it took and what happened."""
+    spec, schema = scorer.spec, lf.collect_schema()
+    in_file = core.names_before(spec["steps"], schema)
+    names = (
+        key or spec.get("id") or "prediction_id",
+        actual or spec["event"]["column"],
+        time or spec["target"],
+    )
+    key, actual, time = (c if c in schema else in_file.get(c, c) for c in names)
+    _no_column_missing([c for c in (key, actual, time) if c not in schema], schema, True)
+    return late.lines_of(spec, lf, key, actual, time, strange)
+
+
+def outcome_rows(
+    scorer: Scorer,
+    lf: pl.LazyFrame,
+    key: str | None = None,
+    actual: str | None = None,
+    strange: dict[str, int] | None = None,
+    need_key: bool = True,
+) -> pl.DataFrame:
+    """The rows that say what happened: `key` with their ids and `a` with the outcome in the form of the answers. When
+    ids are not needed, `key` can be blank."""
+    spec = scorer.spec
+    key, actual = key or spec.get("id") or "prediction_id", actual or spec["target"]
+    schema = lf.collect_schema()
+    in_file = core.names_before(spec["steps"], schema)  # the next file can have the names it always had
+    key, actual = (c if c in schema else in_file.get(c, c) for c in (key, actual))
+    _no_column_missing(
+        [c for c in (key, actual) if c not in schema and (need_key or c != key)], schema, False
+    )
+    if ROW not in schema:
+        lf = lf.with_row_index(ROW)
     known = tables.types_after(spec["steps"], spec["inputs"])
     kind = known.get(spec["id"], "text") if spec.get("id") else "text"
     frame = lf.select(
-        core.cast_expr(key, kind, schema[key]).alias("key"),
+        ROW,
+        (core.cast_expr(key, kind, schema[key]) if key in schema else pl.lit(None, dtype=pl.String)).alias(
+            "key"
+        ),
         core.clean_text(actual).alias("text"),
         (
             core.cast_expr(actual, spec["target_type"], schema[actual])
@@ -349,7 +396,7 @@ def outcomes_of(
             else pl.lit(None)
         ).alias("a"),
     ).collect()
-    frame = frame.filter(pl.col("key").is_not_null() & pl.col("text").is_not_null())
+    frame = frame.filter(pl.col("text").is_not_null() & (pl.col("key").is_not_null() | (not need_key)))
     if spec["task"] == "classification":
         if blank := [_as_read(old) for old, new in (spec.get("outcomes") or {}).items() if not new]:
             frame = frame.filter(~_plainly(pl.col("text")).is_in(blank))  # these were unknown in training too
@@ -366,7 +413,7 @@ def outcomes_of(
             f"Expected: {expected}.",
             "type_mismatch",
         )
-    return _outcome_lines(frame["key"], frame["a"])
+    return frame
 
 
 def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:
@@ -375,6 +422,12 @@ def _class_numbers(text: pl.Series, spec: dict) -> pl.Series:
     for names in (spec["classes"], spec.get("labels") or []):
         for i, name in enumerate(names):
             numbers.setdefault(_as_read(name), float(i))
+    if (
+        spec["target_type"] == "boolean"
+    ):  # a table made from another holds true and false, and new files yes and no
+        for i, words in enumerate((core.NO, core.YES)):
+            for word in words:
+                numbers.setdefault(word, float(i))
     # The names in new files are often the old ones. An old name goes first, as it did in training.
     old = {
         _as_read(k): numbers[_as_read(v)]
@@ -715,6 +768,7 @@ def live_use(
         "accuracy": None,
         "chances": None,  # for the time until something happens, what was said beside what happened
         "columns": [],
+        "collected": 0,
         "last_day": max(days, default=None),
         "checked": now(),
     }
@@ -726,6 +780,7 @@ def live_use(
     elif out["arrival"] and answers.height:
         answers, out["question"] = _hear_silence(answers, out["arrival"], scorer.spec)
         out["silent"] = int(answers["silent"].sum())
+        out["collected"] = int(answers["real"].is_not_null().sum())
     out["every"] = every = every or _usual_period(sizes, 1 if forecasts else min_rows)
     starts = sorted({_start(day, every) for day in sizes})
     out["left_out"] = max(0, len(starts) - MOST_PERIODS)
@@ -869,6 +924,12 @@ def _matched(folder: Path) -> pl.DataFrame:
     return _lines(folder, "answers").join(real, on="k", how="left")
 
 
+def with_silence(store: Store, model: str, path: Path) -> pl.DataFrame:
+    """The answers of one version with what happened, where silence counts as "it did not happen" if somebody said so."""
+    scorer = Scorer(path, model)
+    return _hear_silence(_matched(live_folder(path)), arrival(store, model), scorer.spec)[0]
+
+
 def _start(day: str, every: str) -> str:
     if every == "month":
         return day[:7] + "-01"
@@ -962,6 +1023,12 @@ def _accuracy(
         return out
     some = known[core.some_rows(known.height, SCORED_ROWS, 0)]
     said, real, weight = _said(some, spec), some["real"].cast(pl.Float64).to_numpy(), _counts(some)
+    if around := scorer.fitted.get("around"):
+        whole = some.filter(pl.col("l").is_not_null() & pl.col("u").is_not_null())
+        if whole.height >= MIN_KNOWN:
+            happened, much = whole["real"].cast(pl.Float64), whole["w"].fill_null(1.0)
+            held = ((happened >= whole["l"]) & (happened <= whole["u"])).cast(pl.Float64)
+            out |= {"inside": float((held * much).sum() / much.sum()), "promised": around["share"]}
     if said.ndim == 1:
         out |= {
             "average_answer": float(np.average(said, weights=weight)),

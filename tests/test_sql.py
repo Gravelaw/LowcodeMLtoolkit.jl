@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, data, sql
+from lowcodeml import PipelineError, data, sql, store_files
 from lowcodeml.cli import main
 
 
@@ -26,7 +26,7 @@ def shop(tmp_path):
 
 
 def snapshot_files(p) -> dict:
-    found = [f for folder in ("data", "splits") for f in (p.store.path / folder).rglob("*.parquet")]
+    found = [f for folder in ("data", "splits") for f in (p.store.path / folder).rglob("*.*")]
     return {f: hashlib.sha256(f.read_bytes()).hexdigest() for f in found}
 
 
@@ -145,15 +145,15 @@ def test_python_variables_are_not_tables(shop):
 def test_the_test_rows_stay_locked(split):
     active = split.store.manifest()["active_split"]["id"]
     folder = split.store.path / "splits" / active
-    locked = set(pl.read_parquet(folder / "test.parquet")["id"])
+    locked = set(store_files.read(folder / "test")["id"])
     seen = split.query("SELECT * FROM people")
     assert "__fold" not in seen.columns
     assert not locked & set(seen["id"])
     assert "80 test rows are left out" in sql.query(split.store, "SELECT 1 FROM people")["note"]
-    for path in (folder / "test.parquet", folder / "dev.parquet"):
+    for path in (store_files.find(folder / part) for part in ("test", "dev")):
         with pytest.raises(PipelineError):
             split.query(f"SELECT * FROM '{path.as_posix()}'")
-    (folder / "test.parquet").unlink()
+    store_files.find(folder / "test").unlink()
     assert split.query("SELECT count(*) n FROM people")["n"].to_list() == [320]
 
 
@@ -224,7 +224,7 @@ def test_duckdb_files(tmp_path, name):
     with duckdb.connect(str(tmp_path / name)) as db:
         db.execute("CREATE SCHEMA s; CREATE TABLE s.b AS SELECT 1 AS y")
         db.execute(f"CREATE VIEW leak AS SELECT * FROM read_text('{(tmp_path / name).as_posix()}')")
-    with pytest.raises(PipelineError, match=r"Tables: a, leak, s\.b"):
+    with pytest.raises(PipelineError, match=r"3 tables: a, leak, s\.b"):
         p.add(tmp_path / name, "t")
     p.add(tmp_path / name, "t", sql="SELECT x * 10 AS y FROM a WHERE x > 0")
     assert p.frame("t")["y"].to_list() == [10, 20]

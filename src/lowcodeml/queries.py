@@ -20,7 +20,7 @@ from pathlib import Path
 import duckdb
 import polars as pl
 
-from . import data, sql
+from . import data, matches, sql, store_files
 from .combine import MEASURES, _Link, _Table
 from .portable import PipelineError
 from .project import Store, file_lock, now, read_json, write_json
@@ -89,7 +89,13 @@ def try_query(store: Store, text: str, recipe: dict | None = None, limit: int = 
 
 
 def suggest_link(store: Store, table: str, to: list[str]) -> dict:
-    """The columns that most likely link a table to one of `to`, by their names and values."""
+    """The columns that linked a table to one of `to` before, otherwise those that most likely do, by their names and
+    values."""
+    kinds, before = _kinds(store, [*to, table]), matches.kept(store)
+    for name in to:
+        link = matches.between(before, name, table)
+        if link and link["on"] and matches.fits(link, kinds[name], kinds[table]):
+            return {"to": name, "on": link["on"], "before": True}
     with (
         sql.workspace(store) as folder,
         sql.session(store, [*to, table], Path(folder)) as (connection, _, _),
@@ -366,7 +372,7 @@ def _kinds(store: Store, names: list[str]) -> Kinds:
     for name in names:
         store.table_entry(name)
         path, hidden, _ = data.scoped_file(store, name)
-        schema = pl.scan_parquet(path, glob=False).collect_schema()
+        schema = store_files.scan(path).collect_schema()
         out[name] = {c: _word(t) for c, t in schema.items() if c not in hidden}
     return out
 

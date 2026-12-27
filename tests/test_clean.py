@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import data, space
+from lowcodeml import data, space, store_files
 from lowcodeml.clean import blank_map, count_blanks, fill_effect
 from lowcodeml.forecasting import history_plan
 from lowcodeml.portable import ROW, PipelineError, formula_columns
@@ -325,14 +325,14 @@ def test_a_cleaned_table_shows_its_fixes_after_a_split_too(messy):
     """The rows of a split made before a fix show the table without it. Its test rows stay locked."""
     store = messy.store
     split = messy.split("t")
-    test = pl.read_parquet(store.path / "splits" / split["id"] / "test.parquet")[ROW]
+    test = store_files.read(store.path / "splits" / split["id"] / "test")[ROW]
     messy.steps("t", FIXES)
 
     seen, _ = data.scoped_scan(store, "t")
     seen = seen.collect()
     assert "late" in seen.columns and not seen["round"].null_count()
     assert seen.height > 0 and not set(seen[ROW]) & set(test)
-    everything = pl.read_parquet(data.view_path(store, "t"))
+    everything = store_files.read(data.view_path(store, "t"))
     assert set(everything[ROW]) - set(seen[ROW]) == set(everything[ROW]) & set(test)
     count = messy.query("SELECT count(*) AS n, count(late) AS filled FROM t").row(0, named=True)
     assert count["n"] == seen.height
@@ -343,7 +343,7 @@ def test_a_cleaned_table_shows_its_fixes_after_a_split_too(messy):
     assert "late" not in imported["columns"] and any(r["round"] is None for r in imported["rows"])
     # The copy without the test rows is in use, and an old one after the next change.
     mine = data.learn_file(data.view_path(store, "t"), split["id"])
-    assert mine.exists() and mine not in space._old_copies(store, store.manifest())
+    assert (mine := store_files.find(mine)) and mine not in space._old_copies(store, store.manifest())
     messy.steps("t", FIXES[:1])
     assert mine in space._old_copies(store, store.manifest())
 
@@ -379,7 +379,7 @@ def test_a_copy_keeps_the_fixes_and_the_first_table_can_go_back(messy, tmp_path)
     assert entry["steps"] == [] and entry["roles"] == {"made": "target", "id": "id", "late": "ignore"}
     assert entry["prep"]["numeric_missing"] == "mean"
     source = data.table_meta(store, "t cleaned")["source"]
-    assert source["copied"] == {"table": "t", "steps": FIXES}
+    assert source["copied"] == {"table": "t", "steps": FIXES, "types": {"speed": "number"}}
     assert source["origins"] == data.origins(data.table_meta(store, "t"))  # still known to be the same rows
 
     first = store.table_entry("t")

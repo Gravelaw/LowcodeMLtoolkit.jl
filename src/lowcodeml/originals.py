@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +18,9 @@ import duckdb
 import polars as pl
 
 from . import data as tables
+from . import in_time, one_row, sql
 from . import portable as core
 from . import portable_sources as ps
-from . import sql
 from . import store_files as stored
 from .portable import ROW, PipelineError
 from .project import Store, digest, read_json, write_json
@@ -28,6 +28,9 @@ from .project import Store, digest, read_json, write_json
 FILE = "sources.json"
 OWN_NAMES = "With the original tables, every column needs the name it had. Rename it in the file."
 TRIED = 200  # rows of the first table that are put together whole and in two halves
+PAIRS = 5  # for each column, so many times two rows with the same value, one for each half
+LOOKED = 50_000  # rows of the first table in which such pairs are looked for
+FORMAT = 3  # before, some queries that look across rows were offered
 SAMPLE = 2000  # rows of the first table that tell how many usually find nothing in the others
 
 
@@ -66,7 +69,9 @@ def _checked(store: Store, meta: dict, spec: dict) -> dict:
     answers = [] if spec["task"] in core.PATTERN_TASKS else core.answer_columns(spec)
     names = {now: c for c, now in core.names_after(spec["steps"], recipe["columns"]).items()}
     answers = [names[a] for a in answers if a in names]
-    key = digest([recipe, sorted(needed), answers])  # the same table is trained on many times
+    key = digest(
+        [recipe, sorted(needed), answers, bool(spec.get("id"))]
+    )  # the same table is trained on many times
     kept = store.path / "data" / meta["id"] / f"sources-{key[:16]}.json"
     if kept.is_file():
         said = read_json(kept)
@@ -74,9 +79,17 @@ def _checked(store: Store, meta: dict, spec: dict) -> dict:
             raise PipelineError(said["why"], "sources")
         return said
     try:
-        spare = _spare(store, recipe, meta["source"].get("made", {}), answers)
+        made = meta["source"].get("made", {})
+        spare = _spare(recipe, made, answers)
+        ignored = _ignored(recipe, meta["options"], made, set(needed))
+        by_hand = "combine" not in meta["options"]
+        if by_hand and meta["options"].get("reshape", {}).get("way") != "rows":
+            # What the app writes itself is known: `combine` and one row per column look at one row at a time.
+            recipe |= _read(store, recipe, versions[recipe["first"]], list(needed))
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
-            found = _try(store, recipe, versions, needed, spare, Path(folder))
+            found = _try(
+                store, recipe, versions, needed, spare, ignored, Path(folder), by_hand, bool(spec.get("id"))
+            )
     except PipelineError as error:
         write_json(kept, {"why": str(error)})
         raise
@@ -120,27 +133,75 @@ def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
             "signs": _signs(store, one, steps),
             "dialect": {k: v for k, v in one["dialect"].items() if k in ("separator", "quote")},
         }
-    first = first_table(query, list(parts))
+    first = one_row.first_table(query, list(parts))
     if filled := [
-        c
-        for s in parts[first]["steps"]
-        if s["op"] == "fill" and s.get("how") and not core.reads_neighbours(s)
-        for c in s["columns"]
+        c for s in parts[first]["steps"] if s["op"] == "fill" and s.get("how") for c in s["columns"]
     ]:
         raise PipelineError(
-            f"Blanks of {', '.join(filled)} in {first} were filled from all of its rows, which new files do not have. "
+            f"Blanks of {', '.join(filled)} in {first} were filled from other rows of it, which new files may not have. "
             "Leave them blank there and let the preparation of the model fill them.",
             "sources",
         )
     recipe = {
-        "format": 1,
+        "format": FORMAT,
         "query": query,
         "first": first,
         "columns": meta["columns"],
         "tables": parts,
         "spare": {},
+        "moments": _moments(meta["options"].get("combine") or {}, first),
+        "times": _times(meta["options"].get("combine") or {}),
     }
     return recipe, versions
+
+
+def _moments(settings: dict, first: str) -> list[dict]:
+    """The matches by time in which the order of two rows of the same moment decides, see `ps.same_moment`."""
+    out = []
+    for link in settings.get("links", [settings] if settings.get("how") == "columns" else []):
+        side = [c for c, m in (link.get("measures") or {}).items() if {"last", "rows_back"} & {*m}]
+        if not link.get("dated") or (link["repeats"] == "summary" and not side):
+            continue
+        # None: every column that the tables have then
+        columns = side if link["repeats"] == "summary" else link.get("columns")
+        if columns is not None and link["repeats"] != "summary":
+            columns = [*columns, *(link.get("fill") or [])]
+        out.append(
+            {
+                "tables": link["tables"],
+                "on": link["on"] or [],
+                "dated": link["dated"],
+                "columns": columns,
+                "to": link.get("to") or first,
+                "loose": bool(link.get("loose")),
+                "later": link["repeats"] == "summary",
+            }
+        )
+    return out
+
+
+def _times(combined: dict) -> list[dict]:
+    """How tables were matched by time, to notice a new file that ends before the new rows."""
+    out = []
+    for link in combined.get("links", [combined] if combined.get("how") == "columns" else []):
+        if link.get("repeats") and in_time.used(link):
+            out.append(
+                {
+                    k: link.get(k)
+                    for k in ("tables", "repeats", "known_by", "dated", "until", "back", "delay", "rows_back")
+                }
+                | {"to": link.get("to") or combined["base"]}
+            )
+    return out
+
+
+def _learned_times(recipe: dict, files: dict[str, Path]) -> list[dict]:
+    out = []
+    for time in recipe["times"]:
+        dates = pl.read_parquet_schema(files[time["to"]])[time["known_by"]].is_temporal()
+        back, delay = (in_time.length(time[k], dates) for k in ("back", "delay"))
+        out.append({**time, "dates": dates, "back": back, "delay": delay or 0})
+    return ps.learn_times(out, files)
 
 
 def _types(meta: dict, entry: dict) -> dict[str, str]:
@@ -152,7 +213,9 @@ def _signs(store: Store, meta: dict, steps: list[dict]) -> dict[str, list[str]]:
     columns, known = core.amount_columns({"inputs": meta["types"], "steps": steps}), meta.get("signs", {})
     rest = [c for c in columns if c not in known]
     found = (
-        core.signs_of(core.scan(tables.source_file(store, meta["id"]), meta["dialect"]), rest) if rest else {}
+        core.signs_of(stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"]), rest)
+        if rest
+        else {}
     )
     return {c: known.get(c, found.get(c)) for c in columns}
 
@@ -169,43 +232,7 @@ def _version(store: Store, name: str, was: str) -> dict | None:
     return None
 
 
-def first_table(query: str, names: list[str]) -> str:
-    """The table whose rows the result has: the first one that the query reads from."""
-    with duckdb.connect(":memory:") as parser:
-        parsed = json.loads(
-            parser.execute(
-                "SELECT json_serialize_sql(?::VARCHAR, skip_null := true, skip_empty := true)", [query]
-            ).fetchone()[0]
-        )
-    folded = {n.lower(): n for n in names}
-
-    def look(node: dict, known: dict[str, dict]) -> str | None:
-        known = {
-            **known,
-            **{e["key"].lower(): e["value"]["query_node"] for e in node.get("cte_map", {}).get("map", [])},
-        }
-        if node["type"] != "SELECT_NODE":
-            raise PipelineError(
-                "The query puts rows of several tables under each other. New rows of one of them can be scored as they "
-                "are.",
-                "sources",
-            )
-        part = node.get("from_table", {})
-        while part.get("type") == "JOIN":
-            part = part["left"]
-        if part.get("type") == "SUBQUERY":
-            return look(part["subquery"]["node"], known)
-        name = str(part.get("table_name", "")).lower()
-        if name in known:
-            return look(known[name], {k: v for k, v in known.items() if k != name})
-        return folded.get(name)
-
-    if not (found := look(parsed["statements"][0]["node"], {})):
-        raise PipelineError("It is not clear which table the rows of the query come from.", "sources")
-    return found
-
-
-def _spare(store: Store, recipe: dict, made: dict, answers: list[str]) -> dict[str, list[str]]:
+def _spare(recipe: dict, made: dict, answers: list[str]) -> dict[str, list[str]]:
     """The columns of the tables that hold the answer, by their names in the file. New rows do not have them."""
     out: dict[str, list[str]] = {}
     for answer in answers:
@@ -218,22 +245,80 @@ def _spare(store: Store, recipe: dict, made: dict, answers: list[str]) -> dict[s
     return {t: c for t, c in out.items() if c}
 
 
+def _ignored(recipe: dict, options: dict, made: dict, needed: set[str]) -> dict[str, list[str]]:
+    """Columns that new files may lack because the model never sees them: no fix, no connection between the tables and
+    no formula names them, and nothing that the model reads was made from them."""
+    query = recipe["query"].lower()
+    if "combine" in options:
+        settings = {k: v for k, v in options["combine"].items() if k not in ("measures", "named")}
+        named = json.dumps(settings, ensure_ascii=False).lower()
+    elif "reshape" in options or any(w in query for w in ("columns", "pivot", "natural")):
+        return {}
+    else:
+        named = query
+    used = {(t, c) for n in needed & made.keys() for t, c in made[n]["from"]}
+    out = {}
+    for table, part in recipe["tables"].items():
+        steps = json.dumps(part["steps"], ensure_ascii=False).lower()
+        others = {c.lower() for t, p in recipe["tables"].items() if t != table for c in p["types"]}
+        out[table] = [
+            c
+            for c in part["types"]
+            if c not in needed
+            and (table, c) not in used
+            and c.lower() not in others
+            and c.lower() not in named
+            and c.lower() not in steps
+        ]
+    return {t: c for t, c in out.items() if c}
+
+
+def _read(store: Store, recipe: dict, meta: dict, needed: list[str]) -> dict:
+    """Refuse a query that may look across the rows of the first table, by reading it. Returns what has to be looked at
+    in new files: the columns that name one row (`keys`), and whether rows are put in an order (`orders`)."""
+    part = recipe["tables"][recipe["first"]]
+    changed = {c for s in part["steps"] for c in core.changes(s)}
+    names = core.names_after(part["steps"], part["types"]).items()
+    kept = {now.lower(): c for c, now in names if now not in changed and c not in changed}
+    today = dict(names)
+    lf, keys = stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"]), []
+
+    def alone(columns: list[str]) -> bool:
+        found = sorted({kept[c] for c in columns if c in kept})
+        if not found:
+            return False
+        read = core.cast_table(
+            lf, {c: part["types"][c] for c in found}
+        )  # "1300 " and "1300.0" can be one number
+        if not read.select(pl.struct(found).n_unique() == pl.len()).collect().item():
+            return False
+        if (key := [today[c] for c in found]) not in keys:
+            keys.append(key)
+        return True
+
+    orders = one_row.check(recipe["query"], list(recipe["tables"]), needed, alone)
+    return {"keys": keys, "orders": orders, "read": needed}
+
+
 def _try(
     store: Store,
     recipe: dict,
     versions: dict[str, dict],
     needed: dict,
     spare: dict[str, list[str]],
+    ignored: dict[str, list[str]],
     folder: Path,
+    by_hand: bool,
+    has_id: bool,
 ) -> dict:
     """Refuse a query that gives a row another answer when other rows come with it, by trying it."""
     first, wanted = recipe["first"], list(needed)
 
     def imported(name: str) -> pl.LazyFrame:
-        return core.scan(tables.source_file(store, versions[name]["id"]), versions[name]["dialect"])
+        return stored.scan_source(tables.source_file(store, versions[name]["id"]), versions[name]["dialect"])
 
     current = {n for n, meta in versions.items() if meta["id"] == store.table_entry(n)["snapshot"]}
-    rows = imported(first).head(TRIED).collect().drop(ROW)
+    rows, half = _tried(imported(first).head(LOOKED).collect().drop(ROW))
     ready: dict[str, Any] = {}
     for at, name in enumerate(n for n in recipe["tables"] if n != first):
         if name not in current:
@@ -242,20 +327,29 @@ def _try(
         ready[name] = folder / f"ready-{at}.parquet"  # the project may keep its rows in another form
         stored.scan(tables.view_path(store, name)).sink_parquet(ready[name])
 
-    def result(some: pl.DataFrame, recipe: dict = recipe, blank: bool = False) -> pl.DataFrame:
+    def result(some: pl.DataFrame, recipe: dict = recipe, blank: dict | None = None) -> pl.DataFrame:
         given = {**ready, first: some.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64)).lazy()}
-        if blank:
-            for table, columns in spare.items():
-                lf = given[first] if table == first else imported(table)
-                given[table] = lf.drop(columns)
+        for table, columns in (blank or {}).items():
+            lf = given[first] if table == first else imported(table)
+            given[table] = lf.drop(columns)
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
             path = ps.put_together(recipe, given, Path(folder))
             return pl.read_parquet(path, columns=wanted, glob=False, memory_map=False)
 
     whole = result(rows)
+    if by_hand and not has_id:
+        if whole.height != rows.height:
+            raise PipelineError(
+                f"Some rows of {first} have no row or several after the tables are put together. Set a column that "
+                "names the rows as the id, so that everybody sees which answer belongs to which row, and train again.",
+                "sources",
+            )
+        recipe = {**recipe, "each": True}
+    if by_hand:
+        recipe = _in_order(recipe, lambda other: not ps.differ(whole, result(rows, other)), has_id)
     if rows.height > 1:
-        halves = pl.concat([result(rows.gather_every(2)), result(rows.gather_every(2, 1))])
-        if different := _differ(whole, halves):
+        halves = pl.concat([result(rows.filter(half)), result(rows.filter(~half))])
+        if different := ps.differ(whole, halves):
             raise PipelineError(
                 f"The query looks across the rows of {first}: {different} when other rows come with it. So new files "
                 "must be put together first, all at once.",
@@ -272,39 +366,91 @@ def _try(
                 files[name] = work / f"table-{at}.parquet"
                 ps.read_table(name, rows_of_it, recipe).write_parquet(files[name])
         ps.combine(recipe, files, work / "together.parquet")
+        recipe = {**recipe, "times": _learned_times(recipe, files)}
         missed = ps.unmatched(recipe, files, work / "together.parquet", some.height)
+        if recipe.get("orders"):
+            many = imported(first).head(LOOKED)
+            ps.read_table(first, many, recipe).write_parquet(files[first])
+            recipe = {**recipe, "ties": _guarded(recipe, files)}
+            if column := ps.equal_places(recipe, files, work):
+                raise PipelineError(ps.EQUAL.format(column), "sources")
     recipe = {**recipe, "unmatched": {n: [count, some.height] for n, count in missed.items()}}
-    if spare:
-        less = {**recipe, "spare": spare}
-        try:
-            same = not _differ(whole, result(rows, less, blank=True))
-        except PipelineError:
-            same = False
-        if same:
-            return less
+    both = {t: list(dict.fromkeys([*spare.get(t, []), *ignored.get(t, [])])) for t in recipe["tables"]}
+    for absent in ({t: c for t, c in both.items() if c}, spare):
+        if absent:
+            less = {**recipe, "spare": absent}
+            with suppress(PipelineError):
+                if not ps.differ(whole, result(rows, less, blank=absent)):
+                    return less
     return recipe
 
 
-def _differ(one: pl.DataFrame, other: pl.DataFrame) -> str | None:
-    """What is not the same in two tables whose rows may lie in another order, up to the last digits."""
-    if one.height != other.height:
-        return "there are more or fewer rows"
-    numbers = [c for c, t in one.schema.items() if t.is_float()]
-    by = [c for c in one.columns if c not in numbers]
-    keys = [*map(pl.col, by), *(pl.col(c).round_sig_figs(6) for c in numbers)]
-    one, other = (f.sort(keys, nulls_last=True) if keys else f for f in (one, other))
-    for c in one.columns:
-        a, b = one[c], other[c]
-        if c in numbers:
-            a, b = a.fill_nan(None), b.fill_nan(None)
-            both = pl.DataFrame({"a": a, "b": b}).drop_nulls()
-            near = (pl.col("a") - pl.col("b")).abs() <= 1e-9 * pl.max_horizontal(1.0, pl.col("a").abs())
-            same = a.is_null().equals(b.is_null()) and both.select(near.all()).item()
-        else:
-            same = a.equals(b, null_equal=True)
-        if not same:
-            return f"{c} changes"
-    return None
+def _guarded(recipe: dict, files: dict[str, Path]) -> list[str]:
+    with duckdb.connect(":memory:") as empty:
+        for name, path in files.items():
+            number = (
+                f", 0::BIGINT AS {ps.quoted(recipe['row'])}"
+                if name == recipe["first"] and "row" in recipe
+                else ""
+            )
+            left_out = f" EXCLUDE ({ROW})" if ROW in pl.read_parquet_schema(path) else ""
+            empty.execute(
+                f"CREATE TABLE {ps.quoted(name)} AS SELECT *{left_out}{number} FROM read_parquet({ps.as_text(path)}) LIMIT 0"
+            )
+
+        def works(query: str) -> bool:
+            try:
+                empty.sql(query)
+            except duckdb.Error:
+                return False
+            return True
+
+        columns = [c for path in files.values() for c in pl.read_parquet_schema(path) if c != ROW]
+        return one_row.guarded(recipe["query"], recipe["read"], columns, works)
+
+
+def _in_order(recipe: dict, same: Callable[[dict], bool], has_id: bool) -> dict:
+    """The recipe with a query that hands on the number of each row, so that every answer stands where its row was.
+    `same` tells whether a recipe gives the same rows as this one."""
+    if written := one_row.numbered(recipe["query"], list(recipe["tables"]), recipe["columns"]):
+        out = {**recipe, "query": written[0], "row": written[1]}
+        with suppress(PipelineError):
+            if same(out):
+                return out
+    if has_id:
+        return recipe
+    raise PipelineError(
+        "The query gives its rows in an order of its own, so nobody could see which answer belongs to which row. Set a "
+        "column that names the rows as the id, and train again.",
+        "sources",
+    )
+
+
+def _tried(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.Series]:
+    """Rows to put together whole and in two halves, and which are in the first half: the first ones of the table, and
+    for each column some that have the same value in both halves, such as two orders of one customer."""
+    half = {at: at % 2 == 0 for at in range(min(TRIED, df.height))}
+    for column in df.columns:
+        places = (
+            df.select(pl.col(column).alias("value"), pl.int_range(pl.len()).alias("at"))
+            .drop_nulls("value")
+            .group_by("value", maintain_order=True)
+            .agg(pl.col("at").head(2))
+            .filter(pl.col("at").list.len() == 2)["at"]
+        )
+        found = sum(
+            half.get(a, 0) + half.get(b, 0) == 1 for a, b in places.head(TRIED) if {a, b} <= half.keys()
+        )
+        for a, b in places:
+            if found >= PAIRS:
+                break
+            if a not in half or b not in half:
+                if a not in half:
+                    half[a] = not half[b] if b in half else True
+                half.setdefault(b, not half[a])
+                found += 1
+    order = sorted(half)
+    return df[order], pl.Series([half[at] for at in order], dtype=pl.Boolean)
 
 
 # ---- scoring
@@ -324,11 +470,18 @@ def recipe_of(folder: Path) -> dict:
             "sources",
         )
     recipe = read_json(path)
-    if recipe.get("format") != 1 or recipe["first"] not in recipe["tables"]:
+    if recipe.get("format") in (1, 2) or (recipe.get("orders") and "ties" not in recipe):
+        raise PipelineError(
+            "This model was trained before the app could tell which queries look across rows, so its answers from "
+            "the original tables could be wrong. Train it again, or give one file with all columns.",
+            "sources",
+        )
+    if recipe.get("format") != FORMAT or recipe["first"] not in recipe["tables"]:
         raise PipelineError(
             "The recipe of the tables is from an incompatible version of Ithax-ML.", "integrity"
         )
-    sql._check(recipe["query"])
+    for query in (recipe["query"], *recipe.get("ties", [])):
+        sql._check(query)
     return recipe
 
 
@@ -339,6 +492,11 @@ def rows_of(
     """The rows for a model, put together from new rows of the original tables, and what is said about them."""
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
         yield open_originals(store, folder, given, options)(Path(work))
+
+
+def _by_time(query: str) -> bool:
+    """Whether Combine tables wrote this query and matched rows by time."""
+    return '"__nr"' in query and any(w in query for w in (" AS known", '"__at"', ") o\n    ON "))
 
 
 def open_originals(
@@ -376,7 +534,14 @@ def open_originals(
             sources[name] = {"name": origin["name"], "sha256": origin["sha256"]}
         unusual: dict[str, str] = {}
         together = ps.put_together(recipe, found, work, unusual)
+        if words := unusual.pop(ps.MOMENT, None):  # nothing that differs from the training, so no drift
+            notes.append(words)
         notes += unusual.values()
+        if "times" not in recipe and _by_time(recipe["query"]):
+            notes.append(
+                "This model was trained before the app could notice that a table ends before the new rows. Look yourself "
+                "whether each table reaches up to them, or train it again."
+            )
         first = recipe["first"]
         before = found[first].select(pl.len()).collect().item()
         after = pl.scan_parquet(together, glob=False).select(pl.len()).collect().item()

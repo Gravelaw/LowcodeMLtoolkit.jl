@@ -12,12 +12,14 @@ from sklearn.mixture import GaussianMixture
 from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, actions, registry
+from lowcodeml import PipelineError, actions, registry, store_files
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
+
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
 
 ROWS = 600
 
@@ -62,7 +64,7 @@ def unusual(shop):
 
 
 def answers(p, run) -> pl.DataFrame:
-    return pl.read_parquet(p.store.path / "runs" / run["id"] / "rows.parquet")
+    return store_files.read(p.store.path / "runs" / run["id"] / "rows")
 
 
 # ---- the methods
@@ -170,10 +172,10 @@ def test_roles_decide_which_columns_count(shop):
 
 def test_test_rows_stay_out(tmp_path, split):
     active = split.store.manifest()["active_split"]["id"]
-    (split.store.path / "splits" / active / "test.parquet").unlink()
+    store_files.find(split.store.path / "splits" / active / "test").unlink()
     run = split.find_groups("people", 3)
     assert run["rows"] == 320 and run["split"] == active and "left" not in run["spec"]["inputs"]
-    dev = pl.read_parquet(split.store.path / "splits" / active / "dev.parquet")
+    dev = store_files.read(split.store.path / "splits" / active / "dev")
     locked = next(i for i in range(400) if i not in set(dev["__row"]))
     odd = split.find_unusual("people")
     with pytest.raises(PipelineError, match="learned from"):
@@ -256,10 +258,11 @@ def test_kept_as_a_table(shop, groups, unusual):
 
 
 def test_versions_gates_and_drift(shop, groups, unusual, tmp_path):
-    shop.register(groups, "kinds")
+    shop.register(groups, "kinds", **SAID)
     gates = {g["gate"]: g["passed"] for g in registry.gates(shop.store, "kinds", 1)}
     assert gates == {
         "intact": True,
+        "says what it is for": True,
         "stable": True,
         "clearer than in shuffled data": True,
         "clearer than one cloud": True,
@@ -490,9 +493,8 @@ def test_known_cases_check_the_result_and_never_change_it(search, capsys):
     plain = p.find_unusual("pay", handle="20/1000", features=abc)
     # The known column stays out, also when it is named as an input.
     run = p.find_unusual("pay", handle=(20, 1000), features=[*abc, "fraud"], known="fraud=1")
-    for name in ("model.json", "rows.parquet"):
-        both = [(p.store.path / "runs" / r["id"] / name).read_bytes() for r in (plain, run)]
-        assert both[0] == both[1]
+    both = [(p.store.path / "runs" / r["id"] / "model.json").read_bytes() for r in (plain, run)]
+    assert both[0] == both[1] and answers(p, plain).equals(answers(p, run))
     assert plain["result"] == run["result"] and plain["known"] is None
     assert any("'fraud' holds the known cases and was left out" in n for n in run["notes"])
     known = run["known"]
@@ -866,7 +868,7 @@ def test_weighted_groups_downstream(tmp_path):
     table.drop("stands_for").write_csv(tmp_path / "new.csv")
     p.predict(run, tmp_path / "new.csv", tmp_path / "said.csv")
     assert pl.read_csv(tmp_path / "said.csv")["group"].to_list() == answers(p, run)["answer"].to_list()
-    p.register(run, "kinds")
+    p.register(run, "kinds", meant_for="planning", not_meant_for="prices", contact="Ada")
     p.promote("kinds", 1, by="sam", reason="first")
     assert "of the weight" in (registry.resolve(p.store, "kinds@1") / "CARD.md").read_text("utf-8")
     assert p.drift("kinds", tmp_path / "people.csv", min_rows=100)["prediction"]["psi"] == pytest.approx(0)

@@ -27,8 +27,7 @@ import polars as pl
 import psutil
 
 from . import data as tables
-from . import portable as core
-from . import renames
+from . import renames, store_files
 from .portable import PipelineError
 from .portable_sources import as_text as _text
 from .portable_sources import plain_types, quoted
@@ -51,7 +50,7 @@ def query(store: Store, sql: str, limit: int = 200) -> dict:
     limit = min(max(limit, 1), MAX_ROWS)
     with workspace(store) as folder:
         result, notes, scope, names = _run(store, sql, Path(folder), limit + 1)
-        df = pl.read_parquet(result, glob=False)
+        df = store_files.read(result)
     return {
         "columns": df.columns,
         "rows": tables.json_rows(df.head(limit)),
@@ -203,8 +202,12 @@ def keep_result(
             raise PipelineError(f"The query reads '{name}' itself. Choose another name.", "exists")
         inputs = {n: tables.fingerprint(store, n) for n in names}
         if name in known and (same := _same_rows(store, name, inputs, result)):
+            result.unlink()
+            result, before = work / same.name, tables.table_meta(store, name)["source"]
             shutil.copyfile(same, result)
-        sha, size = core.sha256_file(result), result.stat().st_size
+            sha, size = before["sha256"], before["bytes"]
+        else:
+            sha, size = store_files.rows_sha256(result), result.stat().st_size
         meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = inputs
         meta["source"]["origins"] = _origins(store, names)
@@ -212,10 +215,13 @@ def keep_result(
             meta["source"]["made"] = made
         if without := _without(store, names):
             meta["source"]["without"] = without
-        kept = pl.scan_parquet(result, glob=False).collect_schema().names()
+        kept = store_files.scan(result).collect_schema().names()
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if came_from is None:
             defaults["codes"] = _codes(store, names, result, kept)
+            said = [store.table_entry(n).get("titles", {}) for n in names]
+            same = {c: {t[c] for t in said if c in t} for c in kept}
+            defaults["titles"] = {c: t.pop() for c, t in same.items() if len(t) == 1}
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if made_up := _guessed(store, names, kept, came_from or {}):
@@ -272,10 +278,10 @@ def _same_rows(store: Store, name: str, inputs: dict[str, str], result: Path) ->
     Threads add decimals in another order each time, so an average differs after about 15 digits. That is the same
     table: a new one would throw away the test rows that were set aside, and show them."""
     meta = tables.table_meta(store, name)
-    old = store.path / "data" / meta["id"] / meta["file"]
-    if meta["source"]["inputs"] != inputs or not old.is_file():
+    old = store_files.find(store.path / "data" / meta["id"] / "source")
+    if meta["source"]["inputs"] != inputs or not old:
         return None
-    before, after = (pl.scan_parquet(p, glob=False) for p in (old, result))
+    before, after = (store_files.scan(p) for p in (old, result))
     schema = after.collect_schema()
     if before.collect_schema() != schema:
         return None
@@ -330,7 +336,7 @@ def _codes(store: Store, names: list[str], result: Path, kept: list[str]) -> dic
 
 
 def _no_new_values(before: Path, after: Path, column: str, numbers: bool = True) -> bool:
-    was, now = (pl.scan_parquet(p, glob=False) for p in (before, after))
+    was, now = (store_files.scan(p) for p in (before, after))
     if column not in was.collect_schema() or (numbers and not now.collect_schema()[column].is_numeric()):
         return False
     kind = pl.Float64 if now.collect_schema()[column].is_numeric() else pl.String
@@ -386,7 +392,7 @@ def _run(
     `watched` is around the work, with the connection that does it.
     """
     known = store.manifest()["tables"]
-    wanted = _check(sql, _careful(store))
+    wanted = _check(sql, _careful(store), inside=True)
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
     with session(store, names, folder, sql) as (connection, notes, scope), watched(connection):
@@ -410,7 +416,7 @@ def session(
         if ACTOR.get():
             tables.wait_for_yes(store, name)
         path, hidden, scope = tables.scoped_file(store, name)
-        columns = [*pl.scan_parquet(path, glob=False).collect_schema()]
+        columns = [*store_files.scan(path).collect_schema()]
         views[name] = (path, [*hidden, *(c for c in columns if c in closed and c not in hidden)])
         scopes.append(f"{name}: {scope['note']}")
         columns = [c.lower() for c in columns]
@@ -421,10 +427,8 @@ def session(
     notes += _test_row_notes(store, names)
     with _connect(folder, [path for path, _ in views.values()]) as connection:
         for name, (path, hidden) in views.items():
-            columns = ", ".join(map(quoted, hidden))
-            connection.execute(
-                f"CREATE VIEW {quoted(name)} AS SELECT * EXCLUDE ({columns}) FROM read_parquet({_text(path)})"
-            )
+            rows = store_files.query_of(connection, path, hidden)
+            connection.execute(f"CREATE VIEW {quoted(name)} AS {rows}")
         _lock(connection)
         try:
             yield connection, notes, "; ".join(scopes)
@@ -506,26 +510,57 @@ def _test_row_notes(store: Store, names: list[str]) -> list[str]:
 # ---- DuckDB files
 
 
-def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[str]]:
-    """Read one query, or the only table, from a DuckDB file. The file is opened for reading only."""
+def _inside(connection: duckdb.DuckDBPyConnection) -> list[tuple[str, tuple[str, str], int | None, int]]:
+    """The tables and views of a DuckDB file: name, place, rows if known, and number of columns."""
+    found = connection.execute(
+        "SELECT schema_name, table_name, estimated_size, column_count FROM duckdb_tables() WHERE NOT internal "
+        "UNION ALL SELECT schema_name, view_name, NULL, column_count FROM duckdb_views() WHERE NOT internal "
+        "ORDER BY 1, 2"
+    ).fetchall()
+    return [(t if s == "main" else f"{s}.{t}", (s, t), rows, columns) for s, t, rows, columns in found]
+
+
+def tables_inside(source: Path, work: Path) -> list[dict]:
+    """What a DuckDB file holds, without reading any rows."""
+    try:
+        with _connect(work, [], source) as connection:
+            _lock(connection)
+            return [{"name": n, "rows": rows, "columns": c} for n, _, rows, c in _inside(connection)]
+    except duckdb.Error as error:
+        raise explained(error, "") from error
+
+
+def copy_duckdb(
+    source: Path, work: Path, sql: str | None, table: str | None = None, limit: int | None = None
+) -> tuple[Path, list[str]]:
+    """Read one query or table from a DuckDB file, which is opened for reading only. Without either, its only table."""
+    from .parts import several
+
     if sql:
         _check(sql)
+    if log := store_files.change_log(source):
+        raise PipelineError(
+            f"Another program has changes to this database that are not in it yet, in {log.name}. Close the program that "
+            "uses it first, then add the file again.",
+            "file_open",
+        )
     notes: list[str] = []
     try:
         with _connect(work, [], source) as connection:
             _lock(connection)
             if not sql:
-                found = connection.execute(
-                    "SELECT schema_name, table_name FROM duckdb_tables() WHERE NOT internal UNION ALL "
-                    "SELECT schema_name, view_name FROM duckdb_views() WHERE NOT internal ORDER BY ALL"
-                ).fetchall()
-                names = [t if s == "main" else f"{s}.{t}" for s, t in found]
-                if len(found) != 1:
+                found = _inside(connection)
+                places = {name: place for name, place, _, _ in found}
+                if not found:
+                    raise PipelineError("The database holds no tables.", "empty")
+                if table is None and len(found) > 1:
+                    raise several([{"name": n, "rows": r, "columns": c} for n, _, r, c in found], "tables")
+                if table is not None and table not in places:
                     raise PipelineError(
-                        f"Choose what to read with an SQL query. Tables: {', '.join(names) or 'none'}."
+                        f"No table named '{table}'. Tables: {', '.join(places)}.", "not_found"
                     )
-                sql = f"SELECT * FROM {'.'.join(map(quoted, found[0]))}"
-            return write(connection, sql, work / "source.parquet", None, notes), notes
+                sql = f"SELECT * FROM {'.'.join(map(quoted, places[table or found[0][0]]))}"
+            return write(connection, sql, work / "source.parquet", limit, notes), notes
     except duckdb.Error as error:
         raise explained(error, sql or "") from error
 
@@ -534,15 +569,15 @@ def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[s
 
 
 def _connect(folder: Path, readable: list[Path], database: Path | None = None) -> duckdb.DuckDBPyConnection:
-    connection = duckdb.connect(str(database or ":memory:"), read_only=database is not None)
+    # Not afterwards: opening a file can already ask for an extension, and DuckDB would fetch it from the internet.
+    offline = {"autoinstall_known_extensions": False, "autoload_known_extensions": False}
+    connection = duckdb.connect(str(database or ":memory:"), read_only=database is not None, config=offline)
     output = folder / "out"
     output.mkdir()
     # Beyond this DuckDB continues on disk. Background jobs are stopped at 75% of the memory.
     memory = int(psutil.virtual_memory().total * 0.5 / 2**20)
     for setting in (
         "python_enable_replacements = false",  # otherwise a query could read variables of this program
-        "autoinstall_known_extensions = false",
-        "autoload_known_extensions = false",
         f"memory_limit = '{memory}MiB'",
         f"temp_directory = {_text(folder / 'spill')}",
         f"allowed_paths = [{', '.join(map(_text, readable))}]",
@@ -563,9 +598,12 @@ def syntax(sql: str) -> dict:
         return json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
 
 
-def _check(sql: str, careful: bool = False) -> set[str]:
+def _check(sql: str, careful: bool = False, inside: bool = False) -> set[str]:
     """Refuse everything but one reading query. Returns the table names in it, also names it defines itself. With
-    `careful` it may not write values into the text of an error either."""
+    `careful` it may not write values into the text of an error either.
+
+    `inside` a project, tables have one name. With a database in front, a query could reach the file behind a table and
+    see its hidden columns."""
     if not sql.strip():
         raise PipelineError("Write a query first, such as SELECT * FROM my_table.")
     parsed = syntax(sql)
@@ -598,6 +636,13 @@ def _check(sql: str, careful: bool = False) -> set[str]:
             if careful and str(node.get("function_name")).lower() == "error":
                 raise PipelineError("error() is not available here.", "forbidden")
             if kind == "BASE_TABLE":
+                place = [node.get("catalog_name") or "memory", node.get("schema_name") or "main"]
+                if inside and [p.lower() for p in place] != ["memory", "main"]:
+                    raise PipelineError(
+                        f"Write the name of a table alone, without '{node.get('catalog_name') or node['schema_name']}.' "
+                        "in front. SQL reads the tables of this project.",
+                        "forbidden",
+                    )
                 names.add(node["table_name"])
             for item in node.values():
                 walk(item)
@@ -649,7 +694,11 @@ def columns_read(
         query["type"] != "SELECT_NODE"
         or query["cte_map"]["map"]
         or any(
-            n["type"] in hard or n.get("column_name_alias") or n.get("ref_type") == "NATURAL" for n in parts
+            not isinstance(n["type"], str)
+            or n["type"] in hard
+            or n.get("column_name_alias")
+            or n.get("ref_type") == "NATURAL"
+            for n in parts
         )
     ):
         return everything
@@ -718,6 +767,151 @@ def columns_read(
         else:
             out[column] = anything
     return out
+
+
+def rows_behind(
+    sql: str, columns: list[str], tables: dict[str, list[str]]
+) -> dict[str, tuple[tuple[str, str] | None, list[tuple[str, str, set[str]]]]] | None:
+    """For the columns of a query that is one plain SELECT, from which rows of its `tables` the values come. First the
+    table and column that it was taken from as it is, also as another type, or None. Then each column that it was made
+    from, with its table and those columns of the result that belong to the same row, so that one of them can be its
+    date. For a total, those are the columns of GROUP BY. A window has none. None: the query is more than that."""
+    with duckdb.connect(":memory:") as parser:
+        parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+        totals = {
+            n
+            for (n,) in parser.execute(
+                "SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type = 'aggregate'"
+            ).fetchall()
+        }
+    if parsed["error"] or len(parsed["statements"]) != 1:
+        return None
+    query = parsed["statements"][0]["node"]
+    if query["type"] != "SELECT_NODE" or query["cte_map"]["map"]:
+        return None
+    named = {n.lower(): n for n in tables}
+    has = {n: {c.lower() for c in tables[n]} for n in tables}
+    of: dict[
+        str, str
+    ] = {}  # the table behind each name that the query uses for one. A table can be there twice
+    equal: list[set[tuple[str, str]]] = []  # columns that hold the same in each row, as a join asked for it
+
+    def found(ref: dict) -> list[tuple[str, str]]:
+        """The columns that a name stands for: several only if a join made them one."""
+        *before, name = (n.lower() for n in ref["column_names"])
+        among = before[-1:] if before and before[-1] in of else list(of)
+        return [(a, name) for a in among if name in has[of[a]]]
+
+    def same(*refs: tuple[str, str]) -> None:
+        touched = [e for e in equal if e & {*refs}]
+        equal[:] = [e for e in equal if e not in touched] + [{*refs}.union(*touched)]
+
+    def asked(condition: dict | None) -> None:
+        if condition and condition["type"] == "CONJUNCTION_AND":
+            for child in condition["children"]:
+                asked(child)
+        elif condition and condition["type"] == "COMPARE_EQUAL":
+            sides = [plain(condition[k]) for k in ("left", "right")]
+            if all(sides):
+                same(*sides)
+
+    def join(part: dict) -> bool:
+        if part["type"] == "BASE_TABLE" and part["table_name"].lower() in named:
+            of[(part["alias"] or part["table_name"]).lower()] = named[part["table_name"].lower()]
+            return True
+        if part["type"] != "JOIN" or not (join(part["left"]) and join(part["right"])):
+            return False
+        for column in part["using_columns"]:
+            same(*[(a, column.lower()) for a in of if column.lower() in has[of[a]]])
+        return True
+
+    def plain(item: dict) -> tuple[str, str] | None:
+        """The column that a value is, also as another type or as its day."""
+        while item["class"] == "CAST" or (
+            item["class"] == "FUNCTION"
+            and item["function_name"].lower() == "date_trunc"
+            and "'day'" in json.dumps(item["arguments"][0]).lower().replace('"', "'")
+        ):
+            item = item["child"] if item["class"] == "CAST" else item["arguments"][1].get("expression")
+        if item["class"] != "COLUMN_REF":
+            return None
+        if refs := found(item):
+            return refs[0]
+        return said[item["column_names"][-1].lower()][0] if item["column_names"][-1].lower() in said else None
+
+    def read(node, how: str = "row") -> list[tuple[str, str, str]]:
+        """The columns in an expression, each with whether a value of its own row, a total or a window reads it."""
+        if isinstance(node, list):
+            return [r for n in node for r in read(n, how)]
+        if not isinstance(node, dict):
+            return []
+        if node.get("class") == "COLUMN_REF":
+            if refs := found(node):
+                return [(*r, how) for r in refs[:1]]
+            made = said.get(node["column_names"][-1].lower(), (None, []))[1]
+            return [(a, c, max(h, how, key=order.index)) for a, c, h in made]
+        if node.get("class") == "WINDOW":
+            how = "window"
+        elif node.get("class") == "FUNCTION" and node["function_name"].lower() in totals:
+            how = max("total", how, key=order.index)
+        return [r for n in node.values() for r in read(n, how)]
+
+    order, said = ["row", "total", "window"], {}
+    if not join(query["from_table"]):
+        return None
+    conditions = [query["where_clause"]]
+    parts = [query["from_table"]]
+    while parts:
+        if (part := parts.pop())["type"] == "JOIN":
+            conditions.append(part["condition"])
+            parts += [part["left"], part["right"]]
+    for condition in conditions:
+        asked(condition)
+    out: dict[str, tuple] = {}
+    stars = []
+    for item in query["select_list"]:
+        if item["class"] == "STAR":
+            stars += [item["relation_name"].lower()] if item["relation_name"] else list(of)
+            continue
+        name = (item["alias"] or (item["column_names"][-1] if item["class"] == "COLUMN_REF" else "")).lower()
+        if name:
+            said[name] = out[name] = (plain(item), read(item))
+    for column in (c.lower() for c in columns):
+        if column not in out and (one := next(((a, column) for a in stars if column in has[of[a]]), None)):
+            out[column] = (one, [(*one, "row")])
+    keys = []
+    for key in query["group_expressions"]:
+        if key["class"] == "CONSTANT":  # the number of a column
+            place = str((key.get("literal") or {}).get("text") or (key.get("value") or {}).get("value"))
+            key = query["select_list"][int(place) - 1] if place.isdigit() else key
+        keys.append(plain(key))
+    if query["aggregate_handling"] == "FORCE_AGGREGATES":  # GROUP BY ALL
+        keys = [one for one, uses in out.values() if one and all(how == "row" for *_, how in uses)]
+
+    def alike(one: tuple[str, str]) -> set[tuple[str, str]]:
+        return next((e for e in equal if one in e), {one})
+
+    def beside(table: str, how: str) -> set[str]:
+        """The columns of the result that a value of this table has beside it, in its own row or in all of a total."""
+        return {
+            c
+            for c, (one, _) in out.items()
+            if one
+            and how != "window"
+            and any(a == table for a, _ in alike(one))
+            and (how == "row" or alike(one) & {k for k in keys if k})
+        }
+
+    written = {c.lower(): c for c in columns}
+    return {
+        c: (
+            one and (of[one[0]], one[1]),
+            [(of[a], n, {written[x] for x in beside(a, how) if x in written}) for a, n, how in uses],
+        )
+        for x, c in written.items()
+        for one, uses in [out.get(x, (None, None))]
+        if uses is not None
+    }
 
 
 def write(

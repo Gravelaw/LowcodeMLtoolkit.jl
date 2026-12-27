@@ -165,7 +165,7 @@ def test_a_model_that_only_ranks_can_be_put_to_use(project):
     project.split("people", positive="relapse", ended_by="died")
     run = project.train("cox")
     project.final_evaluation(run["id"], by="Ana")
-    project.register(run["id"], "ranks")
+    project.register(run["id"], "ranks", meant_for="planning", not_meant_for="prices", contact="Ada")
     folder = project.store.path / "models" / "ranks" / "0001"
     assert registry.verify(folder)["gap"] <= 1e-9
     assert project.promote("ranks", 1, by="Ana", reason="first")

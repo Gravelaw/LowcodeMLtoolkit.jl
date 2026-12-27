@@ -21,7 +21,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import library
+from . import library, store_files
 from . import portable as core
 from . import portable_forecast as pf
 from . import portable_network as pn
@@ -639,9 +639,11 @@ def plain(graph: Any) -> dict:
     }
 
 
-def chosen(store: Store, params: dict, tried: dict | None) -> tuple[dict, dict, dict[str, dict]]:
+def chosen(
+    store: Store, params: dict, tried: dict | None, drawn: dict[str, dict] | None = None
+) -> tuple[dict, dict, dict[str, dict]]:
     """The settings, what is to be tried, and the drawings they name, all with exact versions. `tried` is a grid, or the
-    space of a search."""
+    space of a search. `drawn` holds drawings that an earlier run used, which may have been deleted since."""
     graphs: dict[str, dict] = {}
 
     def exact(ref: Any) -> str:
@@ -649,6 +651,9 @@ def chosen(store: Store, params: dict, tried: dict | None) -> tuple[dict, dict, 
             names = [n["name"] for n in list_networks(store)]
             known = f" Saved: {', '.join(names)}." if names else " Draw one first, or start from a template."
             raise PipelineError(f"Choose the network to train, with the setting network.{known}", "network")
+        if drawn and ref in drawn:
+            graphs[ref] = drawn[ref]
+            return ref
         one = get_network(store, ref)
         with pn.plainly():
             pn.take_apart(one["graph"])
@@ -695,7 +700,7 @@ def _look(
     store = Store(path)
     split, settings = training.get_split(store, split_id), json.loads(prep)
     names, target = list(features), split["target"]
-    lf = pl.scan_parquet(tables.split_file(store, split_id, "dev"), glob=False)
+    lf = store_files.scan(tables.split_file(store, split_id, "dev"))
     height = split["rows"]["dev"]
     if height > LOOK_ROWS:
         lf = lf.gather_every(math.ceil(height / LOOK_ROWS))
@@ -723,7 +728,7 @@ def _look(
     labels = [s["name"] for s in state if s["kind"] in ("codes", "target")]
     counts = {}
     if labels:
-        whole = pl.scan_parquet(tables.split_file(store, split_id, "dev"), glob=False)
+        whole = store_files.scan(tables.split_file(store, split_id, "dev"))
         counts = whole.select(pl.col(c).n_unique() for c in labels).collect().row(0, named=True)
     tails, bent = [], []
     x = core.apply_prep(df, state)[0]

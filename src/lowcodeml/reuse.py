@@ -16,7 +16,7 @@ from .formulas import kind_of
 from .library import ANY, stamp
 from .portable import ROW, PipelineError
 from .project import Store, digest
-from .report import step_words
+from .report import step_told
 
 LOOK_AT = 1000  # rows that show what saved fixes give
 SHOWN = 5
@@ -76,6 +76,7 @@ def search_of(store: Store, model: str, search: dict | None = None, params: dict
 
 def search_of_run(store: Store, run_id: str) -> dict:
     """What `search_of` is asked for to keep the values that a run tried."""
+    from . import tuning
     from .training import get_run
 
     run = get_run(store, run_id)
@@ -85,8 +86,17 @@ def search_of_run(store: Store, run_id: str) -> dict:
     if hunt["auto"]:
         spaces = list(hunt["space"].values())
         ways = {k: v for k, v in spaces[0].items() if k.startswith("prep.")}
-        search |= {"models": list(hunt["space"]), **({"space": ways} if ways else {})}
-        return {"model": "auto", "search": search}
+        search |= {"models": list(hunt["space"])}
+        params, task = {}, run["task"]
+        for kind, stays in hunt.get("fixed", {}).items():  # what all kinds aim for is said once
+            params |= {k if k in tuning.AIMS else f"{kind}.{k}": v for k, v in stays.items()}
+        for kind, space in hunt["space"].items():
+            own = {k: v for k, v in space.items() if k not in ways}
+            usual = {k: tuning.shown(v) for k, v in tuning.usual_space(kind, task).items()}
+            if own != {k: v for k, v in usual.items() if f"{kind}.{k}" not in params}:
+                ways |= {f"{kind}.{k}": v for k, v in own.items()}
+        search |= {"space": ways} if ways else {}
+        return {"model": "auto", "search": search, "params": params}
     [(model, space)] = hunt["space"].items()
     stays = hunt.get("stays")
     if stays is None:  # a run from before this was written down
@@ -139,7 +149,7 @@ def _said(value: Any) -> str:
 def told(kind: str, content: dict) -> dict:
     """The content in words, and the columns it needs."""
     if kind == "fixes":
-        words = [step_words(s) for s in content["steps"]]
+        words = [step_told(s) for s in content["steps"]]
     elif kind == "preparation":
         usual, prep = {**core.DEFAULT_PREP, **core.MORE_PREP}, content["prep"]
         words = [f"{k}: {v}" for k, v in prep.items() if k != "columns" and v != usual[k]]
@@ -335,7 +345,7 @@ def use_fixes(
     touched = [*dict.fromkeys([*(names[c] for c in needed), *(names[c] for c in made)])]
     shown = done.select([c for c in touched if c in done.columns]).unique(maintain_order=True).head(SHOWN)
     return {
-        "words": [step_words(s) for s in new],
+        "words": [step_told({**s, "saved": None}, store) for s in new],
         "rows": tables.json_rows(shown),
         "removed": sum(e["before"] - e["after"] for e in log),
         "looked_at": rows.height,
@@ -435,13 +445,25 @@ def split_search(model: str, task: str, params: dict | None, search: Any) -> tup
         if "space" in now:
             now["space"] = {k: v for k, v in now["space"].items() if k not in (params or {})}
     kept = {k: v for k, v in given.items() if k != "network"}
-    same = now == found["search"] and _full(model, task, kept) == _full(model, task, found["params"])
+    if model == "auto":
+        same = _each(task, kept, now) == _each(task, found["params"], found["search"])
+    else:
+        same = now == found["search"] and _full(model, task, kept) == _full(model, task, found["params"])
     return given, now, {**found, "mark": _mark(ref, found, not same)}
+
+
+def _each(task: str, params: dict, search: dict) -> tuple:
+    """What a search over several kinds of models does. A page names every setting of a kind, a command only some."""
+    from . import tuning
+
+    plan = tuning.plan("auto", task, params, search, 0)
+    stays = {kind: _full(kind, task, plan.own.get(kind, {})) for kind in plan.models}
+    return plan.trials, plan.minutes, plan.trial_seconds, plan.stack, sorted(plan.models), plan.space, stays
 
 
 def _full(model: str, task: str, params: dict) -> dict:
     """The settings with the usual ones filled in, because a page sends all of them and a command only some."""
-    if model in ("auto", "custom_network"):
+    if model == "custom_network":
         return params
     if task == "forecasting":
         return portable_forecast.check_forecaster(model, params)
