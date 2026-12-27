@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 import zipfile
+from datetime import datetime, timedelta
+from pathlib import Path
 
 import duckdb
 import numpy as np
@@ -380,6 +382,10 @@ PICKED = [  # one row, or one value `x`, `y` per person: `{k}` is the place, `{o
     row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) WHERE rn <= {k} GROUP BY id)""",
     """(SELECT id, max(x) AS x, sum(y * rn) AS y FROM (SELECT id, kind AS x, cost AS y,
     row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) GROUP BY id)""",
+    """(SELECT id, max(x) AS x, sum(y) AS y FROM (SELECT id, kind AS x, cost AS y,
+    row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) WHERE rn < {k} + 0 OR rn < 3 GROUP BY id)""",
+    """(SELECT id, max(kind) AS x, sum(cost) AS y FROM (FROM visits
+    QUALIFY row_number() OVER (PARTITION BY id ORDER BY {o}) BETWEEN {k} AND 3) GROUP BY id)""",
     "(SELECT DISTINCT ON (id) id, kind AS x, cost AS y FROM visits ORDER BY id, {o})",
     "(SELECT DISTINCT ON (id) id, kind AS x, * EXCLUDE (id, kind), cost AS y FROM visits ORDER BY 1, {o})",
     """(SELECT DISTINCT id, first_value(kind) OVER (PARTITION BY id ORDER BY {o}) AS x,
@@ -412,6 +418,17 @@ MADE = [
 ]
 
 
+WHOLE = [  # the row as one value, which reads every column
+    "struct_extract(v, 'kind') AS a, 1 AS b",
+    "to_json(v) AS a, 1 AS b",
+    "1 AS a, length(v::VARCHAR) AS b",
+]
+LAST = [
+    "(SELECT * FROM visits QUALIFY row_number() OVER (PARTITION BY id ORDER BY {o}) = {k})",
+    "(SELECT DISTINCT ON (id) * FROM visits ORDER BY id, {o})",
+]
+
+
 def any_query(draw) -> str:
     places = {
         "o": draw.choice(
@@ -428,6 +445,9 @@ def any_query(draw) -> str:
         on = draw.choice(["ON v.id = p.id AND v.day <= p.day", "USING (id, day)"])
         made = made.replace("v.x", "v.kind").replace("v.y", "v.cost")
         return f"SELECT p.id, {made} FROM patients p ASOF LEFT JOIN visits v {on}"
+    if kind < 0.4:
+        last = draw.choice(LAST).format(**places)
+        return f"SELECT p.id, {draw.choice(WHOLE)} FROM patients p LEFT JOIN {last} v ON v.id = p.id"
     return f"SELECT p.id, {made} FROM patients p LEFT JOIN {draw.choice(PICKED).format(**places)} v ON v.id = p.id"
 
 
@@ -469,6 +489,15 @@ def test_no_answer_depends_on_the_order_of_a_file(tmp_path):
     found = [in_all_orders(tmp_path, seed) for seed in range(40)]
     assert [query for query, why, differs in found if differs and not why] == []
     assert sum(why is None for _, why, _ in found) > 15  # and it does not simply refuse everything
+
+
+@pytest.mark.parametrize("asked", ["rn < 3", "rn <= 2", "rn BETWEEN 1 AND 2"])
+def test_only_ties_at_the_places_asked_for_count(tmp_path, asked):
+    query = f"""SELECT p.id, v.kind FROM patients p LEFT JOIN (SELECT id, max(kind) AS kind FROM (SELECT *, row_number()
+    OVER (PARTITION BY id ORDER BY day DESC) AS rn FROM visits) WHERE {asked} GROUP BY id) v ON v.id = p.id"""
+    known = [(1, 9, "a", 5.0, 1), (1, 8, "b", 5.0, 2)]
+    assert tied(tmp_path, query, [*known, (1, 1, "a", 5.0, 3), (1, 1, "b", 5.0, 4)])[1] is None
+    assert tied(tmp_path, query, [*known, (1, 8, "c", 5.0, 3)])[1] == "kind"
 
 
 def test_ranks_and_running_totals_take_equal_places_together(tmp_path):
@@ -737,6 +766,184 @@ def test_a_packed_model_and_the_command(clinic, tmp_path, monkeypatch, capsys):
     line = ["score", "--model", str(pack), "--in", str(inbox / "broken" / "patients.parquet")]
     assert main([*line, "--table", f"visits={files['visits']}", "--out", "d.csv"]) == 3
     assert "is not a Parquet file" in capsys.readouterr().err
+
+
+DAY = 86400
+
+
+@pytest.fixture(scope="module")
+def cards(tmp_path_factory):
+    """Payments of 60 cards over 60 days, and the ones from 27 February on as new rows."""
+    folder, rng = tmp_path_factory.mktemp("cards"), random.Random(1)
+    start, rows = datetime(2025, 1, 1), []
+    for card in range(60):
+        for day in range(60):
+            busy = rng.random() < 0.05
+            for _ in range(rng.randint(5, 9) if busy else rng.randint(0, 2)):
+                moment = start + timedelta(days=day, seconds=rng.randrange(DAY))
+                fraud = "yes" if busy and rng.random() < 0.7 else "no"
+                rows.append((card, moment, round(rng.uniform(5, 50), 2), fraud))
+    rows.sort(key=lambda r: r[1])
+    full = pl.DataFrame(rows, schema=["card", "moment", "amount", "fraud"], orient="row").with_row_index(
+        "payment"
+    )
+    new = pl.col("moment") >= datetime(2025, 2, 27)
+    full.write_csv(folder / "full.csv")
+    full.filter(~new).write_csv(folder / "hist.csv")
+    full.filter(new).drop("fraud").write_csv(folder / "new.csv")
+    full.filter(new).write_csv(folder / "only new.csv")
+    return folder
+
+
+def by_time(folder, where, **settings):
+    p = lc.create(where, task="classification")
+    p.add(folder / "hist.csv", "payments")
+    p.add(folder / "hist.csv", "earlier")
+    p.combine("payments", "earlier", save="ready", on="card", known_by="moment", dated="moment", **settings)
+    p.roles("ready", payment="id", fraud="target", moment="time", card="ignore")
+    p.split("ready", strategy="time", folds=3)
+    run = p.train("logistic")
+    assert run["originals"]["ready"], run["originals"]
+    return p, run
+
+
+SUMMARY = {"repeats": "summary", "measures": {"amount": ["total", "average"]}}
+
+
+@pytest.mark.parametrize(
+    ("settings", "begins"),
+    [
+        (SUMMARY | {"back": "1 days"}, "rows from 26 February 2025, 0"),
+        (SUMMARY | {"back": "7 days"}, "rows from 20 February 2025, 0"),
+        (SUMMARY | {"back": "30 days"}, "rows from 28 January 2025, 0"),
+        (SUMMARY, "rows from 1 January 2025, 0"),
+        ({"repeats": "latest"}, None),
+    ],
+)
+def test_a_table_that_ends_before_the_new_rows_is_named(cards, tmp_path, settings, begins):
+    p, run = by_time(cards, tmp_path / "p", **settings)
+
+    def said(**files) -> str:
+        given = {"payments": cards / "new.csv"} | {k: cards / f"{v}.csv" for k, v in files.items()}
+        return " ".join(p.predict(run, given, tmp_path / "out.csv")["notes"])
+
+    count = pl.read_csv(cards / "new.csv").height
+    for notes in (said(), said(earlier="hist")):
+        assert "earlier ends on 26 February 2025, 23:" in notes
+        assert f"All {count} rows of payments are later" in notes and "earlier begins" not in notes
+    notes = said(earlier="only new")
+    assert "earlier ends" not in notes
+    assert begins in notes if begins else "earlier begins" not in notes
+    notes = said(earlier="full")
+    assert "earlier ends" not in notes and "earlier begins" not in notes
+
+
+def test_every_way_to_predict_says_that_a_table_ends_too_early(cards, tmp_path, capsys):
+    p, run = by_time(cards, tmp_path / "p", **SUMMARY, back="7 days")
+    out = p.export(run, tmp_path / "exported")
+    folder = Path(out["path"] if isinstance(out, dict) else out)
+    given = [f"payments={cards / 'new.csv'}", f"earlier={cards / 'hist.csv'}"]
+    done = subprocess.run(
+        [sys.executable, "predict.py", *given], cwd=folder, capture_output=True, text=True, encoding="utf-8"
+    )
+    assert done.returncode == 0, done.stderr
+    assert "earlier ends on 26 February 2025" in done.stdout
+
+    p.register(run, "fraud")
+    line = ["score", "--project", str(p.store.path), "--model", "fraud@1", "--in", str(cards / "new.csv")]
+    line += ["--table", f"earlier={cards / 'hist.csv'}", "--out", str(tmp_path / "b.csv")]
+    capsys.readouterr()
+    assert main(line) == 0
+    told = capsys.readouterr()
+    assert "earlier ends on 26 February 2025" in told.out + told.err
+
+    # A model from before says that it cannot tell.
+    path = p.store.path / "runs" / run["id"] / "sources.json"
+    recipe = json.loads(path.read_text(encoding="utf-8"))
+    del recipe["times"]
+    path.write_text(json.dumps(recipe), encoding="utf-8")
+    files = {"payments": cards / "new.csv", "earlier": cards / "hist.csv"}
+    assert "trained before the app could notice" in " ".join(
+        p.predict(run, files, tmp_path / "a.csv")["notes"]
+    )
+
+
+def test_the_nearest_row_a_period_and_numbers_that_count_up(tmp_path):
+    rng = np.random.default_rng(2)
+    at = np.arange(400)
+    people = pl.DataFrame({"nr": at, "step": at * 10, "ill": rng.choice(["yes", "no"], 400)})
+    people.write_csv(tmp_path / "people.csv")
+    people.with_columns(pl.col("step") + 4000).drop("ill").write_csv(tmp_path / "new.csv")
+    other = pl.DataFrame({"begin": at * 10, "end": at * 10 + 9, "heat": rng.normal(0, 1, 400).round(2)})
+    other.write_csv(tmp_path / "heat.csv")
+    for settings in ({"repeats": "nearest"}, {"repeats": "period", "until": "end"}):
+        p = lc.create(tmp_path / settings["repeats"], task="classification")
+        p.add(tmp_path / "people.csv")
+        p.add(tmp_path / "heat.csv")
+        p.combine("people", "heat", save="ready", on=[], known_by="step", dated="begin", **settings)
+        p.roles("ready", nr="id", ill="target")
+        p.split("ready")
+        run = p.train("logistic")
+        assert run["originals"]["ready"], run["originals"]
+        notes = " ".join(p.predict(run, {"people": tmp_path / "people.csv"}, tmp_path / "a.csv")["notes"])
+        assert "heat ends" not in notes and "heat begins" not in notes
+        if settings["repeats"] == "nearest":
+            notes = " ".join(p.predict(run, {"people": tmp_path / "new.csv"}, tmp_path / "a.csv")["notes"])
+            assert (
+                "heat ends on 3,990. All 400 rows of people are later, so what they get may be out of date"
+                in notes
+            )
+        else:  # nothing covers any of the new rows, and that is why
+            with pytest.raises(
+                PipelineError, match=r"No row of people finds anything in heat\. heat ends on 3,999"
+            ):
+                p.predict(run, {"people": tmp_path / "new.csv"}, tmp_path / "a.csv")
+
+
+def test_one_hole_in_the_past_does_not_silence_the_note(tmp_path):
+    def at(days):
+        return pl.Series([float(d * DAY) for d in days])
+
+    daily = [d for d in range(400) if d % 7 < 5]
+    assert ps.quiet(at(daily)) == 3 * DAY
+    assert ps.quiet(at([d for d in daily if not 100 < d < 160])) == 3 * DAY
+    assert ps.quiet(at([d for d in daily if not (100 < d < 160 or 200 < d < 230)])) == 3 * DAY
+    assert ps.quiet(at([0, 31, 59, 90, 120, 151] * 3)) == 31 * DAY  # many rows on one day are one moment
+    assert ps.quiet(at([5])) is None
+
+    # Of a few stretches nobody can say which are usual.
+    assert ps.quiet(at([0, 40, 60, 62, 63])) == 40 * DAY
+
+    # Monthly results that arrive on time are enough for daily rows. When two months are missing, they are not.
+    months = [datetime(2024 + m // 12, m % 12 + 1, 1) for m in range(14)]
+    days = [datetime(2025, 2, 3) + timedelta(days=d) for d in range(24)]
+    files = {"days": tmp_path / "d.parquet", "results": tmp_path / "r.parquet"}
+    pl.DataFrame({"day": days}).write_parquet(files["days"])
+    pl.DataFrame({"day": months}).write_parquet(files["results"])
+    time = {
+        "tables": ["results"],
+        "to": "days",
+        "known_by": "day",
+        "dated": "day",
+        "until": None,
+        "rows_back": None,
+    }
+    time |= {"repeats": "summary", "dates": True, "back": 90 * DAY, "delay": 0}
+    recipe = {"times": ps.learn_times([time], files)}
+    assert ps.late_words(recipe, files) == {}
+    pl.DataFrame({"day": months[:-2]}).write_parquet(files["results"])
+    said = ps.late_words(recipe, files)["results"]
+    assert said.startswith("results ends on 1 December 2024. All 24 rows of days are later")
+    # The last value needs one earlier row, not all of them. Rows without a date are no later rows.
+    pl.DataFrame({"day": [*days, *[None] * 6]}).write_parquet(files["days"])
+    said = ps.late_words(recipe, files)["results"]
+    assert "24 of 30 rows of days are later" in said
+    recipe["times"][0]["repeats"] = "latest"
+    pl.DataFrame({"day": [datetime(2025, 1, d) for d in range(1, 30)]}).write_parquet(files["results"])
+    recipe["times"][0]["quiet"] = float(DAY)
+    assert "begins" not in ps.late_words(recipe, files).get("results", "")
+    recipe["times"][0]["repeats"] = "summary"
+    assert "results begins on 1 January 2025" in ps.late_words(recipe, files)["results"]
 
 
 def test_ids_that_match_nothing_are_noticed(clinic, tmp_path):
