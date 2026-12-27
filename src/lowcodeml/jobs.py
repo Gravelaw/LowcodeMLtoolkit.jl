@@ -17,7 +17,7 @@ from pathlib import Path
 
 import psutil
 
-from . import kept
+from . import counted, kept
 from .folds import MEMORY_LIMIT, kill_tree, kill_workers, tree
 from .portable import PipelineError
 from .project import ACTOR, Store, now, read_json, write_json
@@ -354,10 +354,12 @@ def work(project: str, job_id: str) -> int:
     progress.trials = folder / kept.TRIALS  # each finished trial is written there at once
     progress("Starting")
     ACTOR.set(request.get("by"))
+    counted.COUNTS.set(counts := [])
     try:
         status |= {
             "state": "succeeded",
             "result": run_action(store, request["kind"], request["params"], progress),
+            "counts": counts,
         }
     except PipelineError as error:
         status |= {

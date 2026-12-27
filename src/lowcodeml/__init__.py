@@ -82,7 +82,7 @@ class Project:
 
         In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
         back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
-        summarizes only the time before each row, and last=20 puts the last 20 rows before it side by side. on=[] matches
+        summarizes only the time before each row, and rows_back=20 puts the last 20 rows before it side by side. on=[] matches
         by time alone.
 
         `like` takes all settings from a saved combination, for new tables of the same kind: base and tables stand
@@ -419,8 +419,8 @@ class Project:
     ) -> dict:
         """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
         "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that an
-        assistant made with SQL and whose numbers it may receive. `things` names columns with the use ID or Group
-        that stand for things, such as shops, and not for people."""
+        assistant made with SQL and whose numbers it may receive. `things` names columns that stand for
+        things, such as shops, and not for people, each as "table.column"."""
         from . import assistants
 
         if any(v is not None for v in (send, never, keep_days, allow, things)):

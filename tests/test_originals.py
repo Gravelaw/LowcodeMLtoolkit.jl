@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import networks
+from lowcodeml import networks, one_row, originals
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.registry import lineage
@@ -134,16 +134,170 @@ def test_a_query_by_hand(clinic, tmp_path):
 @pytest.mark.parametrize(
     ("more", "ending", "words"),
     [
-        (", rank() OVER (ORDER BY p.age) AS place", "", "place changes"),
-        (", p.age - avg(p.age) OVER () AS older", "", "older changes"),
+        (", rank() OVER (ORDER BY p.age) AS place", "", "place is worked out from several of them"),
+        (", p.age - avg(p.age) OVER () AS older", "", "older is worked out from several of them"),
         ("", "UNION ALL SELECT *, 1.0, 1.0 FROM patients", "under each other"),
-        ("", "WHERE p.age > (SELECT avg(age) FROM patients)", "more or fewer rows"),
+        ("", "WHERE p.age > (SELECT avg(age) FROM patients)", "reads patients more than once"),
+        ("", "ORDER BY p.age LIMIT 1000", "a certain number"),
+        (", max(p.age) OVER (PARTITION BY p.city) AS top", "", "top is worked out"),
     ],
 )
 def test_a_query_that_looks_across_the_first_table_is_refused(clinic, tmp_path, more, ending, words):
     run = by_hand(clinic, more, ending).train("logistic")
     assert not run["originals"]["ready"] and words in run["originals"]["why"]
     with pytest.raises(PipelineError, match=re.escape(run["originals"]["why"][:30])):
+        clinic.predict(run, {"patients": tmp_path / "patients.csv"}, tmp_path / "x.csv")
+
+
+def orders(people, times):
+    """Every customer comes back, but not within the first rows."""
+    rng = np.random.default_rng(3)
+    who = np.concatenate([rng.permutation(people) for _ in range(times)])
+    price = rng.gamma(2, 30, len(who)).round(2)
+    return pl.DataFrame(
+        {
+            "order": np.arange(len(who)),
+            "customer": who,
+            "price": price,
+            "back": np.where(price + rng.normal(0, 20, len(who)) > 55, "yes", "no"),
+        }
+    )
+
+
+def test_earlier_orders_of_a_customer_are_noticed_when_the_first_rows_are_all_different(tmp_path):
+    p = lc.create(tmp_path / "shop", task="classification")
+    orders(1200, 2).write_csv(tmp_path / "orders.csv")
+    pl.DataFrame({"customer": range(1200), "since": range(1200)}).write_csv(tmp_path / "customers.csv")
+    p.add(tmp_path / "orders.csv")
+    p.add(tmp_path / "customers.csv")
+    p.save_query(
+        """SELECT o.*, c.since, count(*) OVER (PARTITION BY o.customer ORDER BY o."order") - 1 AS earlier
+        FROM orders o LEFT JOIN customers c ON c.customer = o.customer""",
+        "all",
+    )
+    p.roles("all", back="target", order="id")
+    p.split("all")
+    assert "earlier is worked out from several" in p.train("logistic")["originals"]["why"]
+    # A trial alone notices it too, because it puts orders of the same customer in both halves.
+    rows, half = originals._tried(orders(1200, 2))
+    both = set(rows.filter(half)["customer"]) & set(rows.filter(~half)["customer"])
+    assert len(both) >= originals.PAIRS and rows.height < 300
+
+
+def test_a_fill_from_the_same_person_is_no_part_of_new_files(clinic, tmp_path):
+    clinic.steps(
+        "patients", [{"op": "fill", "columns": ["age"], "how": "forward", "within": ["city"], "order": "id"}]
+    )
+    why = combined(clinic).train("logistic")["originals"]["why"]
+    assert "Blanks of age in patients were filled from other rows" in why
+
+
+HARMLESS = [
+    "SELECT p.id, p.age, p.city, p.ill, avg(v.cost) AS cost FROM patients p LEFT JOIN visits v USING (id) GROUP BY ALL",
+    "SELECT p.id, p.age, p.ill, avg(v.cost) AS cost FROM patients p LEFT JOIN visits v ON v.id = p.id GROUP BY 1, 2, p.ill",
+    """WITH a AS (SELECT *, age * 2 AS twice FROM patients) SELECT a.*, v.cost FROM a LEFT JOIN visits v ON v.id = a.id
+    QUALIFY row_number() OVER (PARTITION BY a.id ORDER BY v.cost DESC) = 1""",
+    "SELECT p.*, (SELECT count(*) FROM visits v WHERE v.id = p.id) AS times FROM patients p",
+]
+
+
+@pytest.mark.parametrize("query", HARMLESS)
+def test_a_total_per_row_of_the_first_table_is_no_look_across_rows(clinic, tmp_path, query):
+    clinic.save_query(query, "all")
+    run = ready(clinic).train("logistic")
+    assert run["originals"]["ready"], run["originals"]
+    files = {"patients": tmp_path / "patients.csv", "visits": tmp_path / "visits.csv"}
+    clinic.predict(run, "all", tmp_path / "a.csv")
+    clinic.predict(run, files, tmp_path / "b.csv")
+    same(tmp_path / "a.csv", tmp_path / "b.csv")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Harmless names on the outside, other things under them.
+        "WITH a AS (SELECT city AS id, age, ill FROM patients) SELECT id, max(ill) ill, sum(age) age FROM a GROUP BY id",
+        "SELECT p.*, n FROM patients p JOIN (SELECT city, count(*) n FROM patients GROUP BY 1) c USING (city)",
+        "SELECT p.city, any_value(p.ill) ill, avg(v.cost) cost FROM patients p JOIN visits v USING (id) GROUP BY 1",
+        "SELECT p.*, row_number() OVER () AS nr, nr * 2 AS twice FROM patients p",
+        "SELECT DISTINCT ON (p.age) p.* FROM patients p",
+    ],
+)
+def test_other_ways_to_look_across_rows(query):
+    needed = ["age", "cost", "n", "twice"]
+    with pytest.raises(PipelineError, match=r"across the rows of patients|more than once"):
+        one_row.check(query, ["patients", "visits"], needed, lambda columns: "id" in columns)
+
+
+def test_answers_stand_in_the_order_of_the_file(clinic, tmp_path):
+    by_hand(clinic)
+    clinic.roles("all", id="ignore")
+    clinic.split("all")
+    run = clinic.train("logistic")
+    assert run["originals"]["ready"], run["originals"]
+    out = tmp_path / "x.csv"
+    clinic.predict(
+        run, {"patients": tmp_path / "patients.csv", "visits": tmp_path / "visits.csv"}, out, output="both"
+    )
+    assert "id" not in pl.read_csv(out).columns
+    one = clinic.predict  # each row alone gives the answer that stands in its place
+    people = pl.read_csv(tmp_path / "patients.csv")
+    for at in (0, 17, 160, 299):
+        people[at : at + 1].write_csv(tmp_path / "one.csv")
+        one(
+            run,
+            {"patients": tmp_path / "one.csv", "visits": tmp_path / "visits.csv"},
+            tmp_path / "y.csv",
+            output="both",
+        )
+        assert pl.read_csv(tmp_path / "y.csv").rows() == [pl.read_csv(out).row(at)]
+
+
+def test_a_query_whose_order_cannot_be_kept_needs_an_id(clinic):
+    clinic.save_query(
+        "SELECT COLUMNS('.*'), 1 AS one FROM patients SEMI JOIN visits ON visits.id = patients.id", "all"
+    )
+    assert ready(clinic).train("logistic")["originals"]["ready"]
+    clinic.roles("all", id="ignore")
+    clinic.split("all")
+    assert "Set a column that names the rows as the id" in clinic.train("logistic")["originals"]["why"]
+
+
+@pytest.mark.parametrize("hand", [False, True])
+def test_columns_that_the_model_ignores_may_be_absent(tmp_path, hand):
+    p = lc.create(tmp_path / "work" / "clinic", task="classification")
+    people = patients(300).with_columns(phone=pl.lit("x") + pl.col("id").cast(pl.String))
+    people.write_csv(tmp_path / "patients.csv")
+    visits(people["id"]).with_columns(nurse=pl.lit("Ann")).write_csv(tmp_path / "visits.csv")
+    p.add(tmp_path / "patients.csv")
+    p.add(tmp_path / "visits.csv")
+    if hand:
+        by_hand(p)
+        p.roles("all", phone="ignore")
+    else:
+        p.combine(
+            "patients", "visits", save="all", on="id", measures={"pain": ["average"], "cost": ["average"]}
+        )
+        ready(p, phone="ignore")
+    p.split("all")
+    run = p.train("logistic")
+    assert run["originals"]["ready"], run["originals"]
+    asked = {t["name"]: t["columns"] for t in run["originals"]["tables"]}
+    assert asked == {"patients": ["id", "age", "city"], "visits": ["id", "pain", "cost"]}
+    files = new_files(tmp_path / "new")
+    p.predict(run, files, tmp_path / "a.csv")
+    pl.read_csv(files["patients"]).drop("age").write_csv(files["patients"])
+    with pytest.raises(PipelineError, match="the column age is missing"):
+        p.predict(run, files, tmp_path / "a.csv")
+
+
+def test_a_model_from_before_the_query_was_read_says_to_train_again(clinic, tmp_path):
+    run = combined(clinic).train("logistic")
+    path = next((clinic.store.path / "runs").glob("*/sources.json"))
+    path.write_text(
+        json.dumps({**json.loads(path.read_text(encoding="utf-8")), "format": 1}), encoding="utf-8"
+    )
+    with pytest.raises(PipelineError, match="Train it again"):
         clinic.predict(run, {"patients": tmp_path / "patients.csv"}, tmp_path / "x.csv")
 
 
@@ -353,7 +507,7 @@ def test_groups_from_the_original_tables(clinic, tmp_path):
     q.steps("patients", [{"op": "fill", "columns": ["age"], "how": "mean"}])
     q.combine("patients", "visits", save="all", on="id")
     why = q.find_groups("all", groups=3)["originals"]["why"]
-    assert "Blanks of age in patients were filled from all" in why
+    assert "Blanks of age in patients were filled from other rows" in why
 
 
 def test_a_recipe_from_somebody_else_reaches_no_files(clinic, tmp_path):

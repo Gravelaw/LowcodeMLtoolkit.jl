@@ -315,7 +315,7 @@ OTHER_FILES = {
     "data.py": 4,  # many files of the user as one, and typed rows on their way into the project
     "originals.py": 4,  # rows for one trial of the query behind a table, which goes along with models
     "portable.py": 1,  # goes along with saved models, so it knows no project
-    "portable_sources.py": 8,  # goes along too
+    "portable_sources.py": 9,  # goes along too
     "prepared.py": 1,  # a file that somebody takes away
     "reshape.py": 1,  # a preview
     "samples.py": 3,  # rows for a quick first look, which can be made again at any time

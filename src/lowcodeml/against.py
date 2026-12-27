@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import data, store_files, training
+from . import counted, data, store_files, training
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
@@ -87,6 +87,8 @@ def compare_versions(
             "verdict": "unknown",
             "note": f"Only {plural(out['rows'], 'row')} remain that neither version learned from. It needs {core.LEAST_ROWS}.",
         }
+    elif few := _few(store, new, rows, keep, source):
+        out |= {"verdict": "unknown", "note": few}
     else:
         if source is None:  # its own score there comes first, and that records the look
             training.final_evaluation(store, new.run, by)
@@ -167,6 +169,25 @@ def _test_rows(store: Store, new: Scorer) -> pl.DataFrame:
             real=pl.Series(core.real_values(test, {**new.spec, "log_target": False}), dtype=pl.Float64),
         )
     )
+
+
+def _few(store: Store, new: Scorer, rows: pl.DataFrame, keep: np.ndarray, source: str | None) -> str | None:
+    """For an assistant: whether the rows that neither version learned from are about too few people."""
+    fewest = counted.least(store)
+    if fewest is None:
+        return None
+    people = [c for c in core.as_names(_blocks_by(store, new, rows).get("group")) if c in rows.columns]
+    left = rows.filter(pl.Series(keep))
+    table = source if source is not None else (_split(store, new) or {}).get("table")
+    if table in store.manifest()["tables"]:
+        lf = data.scoped_scan(store, table)[0]
+        names = [c for c in counted.people(store, table) if c in lf.collect_schema()]
+        who = lf.select(pl.col(ROW).alias("row"), *(pl.col(c).alias(f"who {c}") for c in names))
+        left = left.join(who.collect(), on="row", how="left")
+        people += [f"who {c}" for c in names]
+    if left.select(counted.size(people)).item() >= fewest:
+        return None
+    return "The rows that neither version learned from are about too few people to tell an assistant."
 
 
 def _wanted(new: Scorer, key: str | None, actual: str | None) -> list[str]:

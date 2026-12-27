@@ -7,6 +7,7 @@ import pytest
 import lowcodeml as lc
 from lowcodeml import against, registry, store_files
 from lowcodeml.portable import PipelineError
+from lowcodeml.project import ACTOR
 
 
 def people(rows, start=0, seed=0, slope=1.0):
@@ -61,6 +62,22 @@ def test_test_rows_stay_closed_when_too_few_would_remain(shop, tmp_path):
     found = shop.compare_versions("churn@3")
     assert found["verdict"] == "unknown" and "Only 24 rows remain" in found["words"]
     assert "test rows opened" not in [e["event"] for e in shop.store.audit_log()]
+
+
+def test_an_assistant_hears_nothing_about_a_few_people(shop, tmp_path):
+    """300 rows that neither version knows, of three patients."""
+    march = people(300, 5000, 9).with_columns(patient=pl.format("p{}", pl.col("id") % 3))
+    march.write_csv(tmp_path / "march.csv")
+    shop.add(tmp_path / "march.csv")
+    shop.roles("march", id="id", patient="group", y="target")
+    assert shop.compare_versions("churn@2", source="march")["verdict"] == "better"
+    who = ACTOR.set("an assistant")
+    try:
+        found = shop.compare_versions("churn@2", source="march")
+        assert shop.compare_versions("churn@2")["verdict"] == "better"
+    finally:
+        ACTOR.reset(who)
+    assert found["verdict"] == "unknown" and "too few people" in found["words"] and "lead" not in found
 
 
 def test_the_same_model_twice_is_no_different(shop):

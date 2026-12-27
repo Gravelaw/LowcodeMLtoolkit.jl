@@ -120,21 +120,28 @@ def look(store: Store, table: str, suggested: dict, facts: list[dict]) -> list[d
                 best.setdefault(looked[at][0], int(at))
         named = view._said(store, table, lf)
         for number, at in best.items():
-            groups[number]["link"] = _in_amounts(
-                view, named, groups[number], names[looked[at][1]], found[at], shown, at, different
+            column = names[looked[at][1]]
+            link = _in_amounts(
+                store, table, view, named, groups[number], column, found[at], shown, at, different
             )
+            if link["sides"]:  # an assistant gets none where a side is about a few people
+                groups[number]["link"] = link
     for group in groups:
         group["compared"] = len(names)
         group["text"], group["clue"], group["why"] = _words(view, group)
     return groups
 
 
-def _in_amounts(view, lf: pl.LazyFrame, group: dict, column: str, link, shown, at: int, different: dict):
+def _in_amounts(
+    store, table, view, lf: pl.LazyFrame, group: dict, column: str, link, shown, at: int, different: dict
+):
     """How often the group is blank for low and high values of the other column, or for two of its labels."""
     rows = lf.with_columns(pl.col(group["columns"][0]).is_null().alias(_BLANK))
     if different.get(column, 0) <= PLAN and not rows.collect_schema()[column].is_temporal():
         rows = rows.with_columns(pl.col(column).cast(pl.String))
-    amount = view.amounts(rows, {"columns": [column, _BLANK], "target": _BLANK, "form": "groups"})
+    amount = view.amounts(
+        store, table, rows, {"columns": [column, _BLANK], "target": _BLANK, "form": "groups"}
+    )
     return {
         "column": column,
         "strength": round(float(link.strength), 4),

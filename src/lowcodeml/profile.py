@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import re
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +15,7 @@ from . import store_files
 from .data import MAX_CLASSES
 from .folds import at_once, free_memory
 from .portable import ROW, PipelineError
-from .project import Progress, Store, digest, read_json, silent, write_json
+from .project import Progress, Store, Threads, digest, read_json, silent, write_json
 
 SAMPLE = 200_000  # rows used for relationships between columns; column facts always use every row
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
@@ -182,7 +181,7 @@ def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress)
 
     # Sorting a column takes one core and up to 80 bytes per row. Beside a training, one at a time.
     fit = int(free_memory() / (lf.select(pl.len()).collect().item() * 80 + 1))
-    with ThreadPoolExecutor(max(1, min(at_once(), fit))) as pool:
+    with Threads(max(1, min(at_once(), fit))) as pool:
         found = [pool.submit(look, n) for n in missing]
         try:
             for done, (name, one) in enumerate(zip(missing, found, strict=True)):

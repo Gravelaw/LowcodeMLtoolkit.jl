@@ -9,10 +9,16 @@ from it, until a person allows its numbers.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterable
+import contextvars
+import json
+import re
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any
+
+import polars as pl
 
 from . import data
-from .portable import PipelineError, names_after
+from .portable import ROW, PipelineError, names_after
 from .project import ACTOR, Store
 
 WHO = ("id", "group")  # roles of columns that say who a row is about
@@ -32,14 +38,67 @@ def _links(recipe: dict) -> Iterable[tuple[list[str], list]]:
         yield link.get("tables") or [link.get("table")], link.get("on") or []
 
 
+PERSON, THING = "person", "thing"
+ALLOW = "A person can allow it in the project settings."
+
+# Words for people. A column called one of these, or one of these with "id", "no" or "code" behind it, names people.
+_PEOPLE = (
+    "patient|u?subj|subject|person|participant|player|customer|client|user|member|student|pupil|employee|staff|worker|"
+    "athlete|respondent|child|donor|animal|mouse|doctor|physician|nurse|teacher|driver|passenger|owner|tenant|resident|"
+    "citizen|beneficiary|insured|voter|applicant|candidate|borrower|guest|visitor|subscriber|(?:full|last|sur)[ _]?name"
+)
+_BY_WORD = re.compile(rf"^(?:(?:.*[^a-z])?(?:{_PEOPLE})s?|names?)$", re.I)  # `name` alone, but not city_name
+_BY_CODE = re.compile(
+    rf"^(?:.*[^a-z])?(?:(?:{_PEOPLE}|account|household|family|case|person(?:al|nel)|insurance|passport)s?[ _.-]*"
+    r"(?:id|no|nr|num|number|code|key|#)|mrn|nhs|ssn|pid|usubjid|subjid)$",
+    re.I,
+)
+# Numbers of kinds, such as category_id. Several rows share one because they are alike.
+_OF_KINDS = re.compile(
+    r"(?:^|[^a-z])(?:type|kind|group|class|segment|tier|level|cluster|category|grade|status|state|country|region|city|"
+    r"language|currency|gender|sex|arm|cohort|label|reason)[ _.-]*id$",
+    re.I,
+)
+# Amounts, such as number_of_patients, n_customers, patient_count and days_since_staff. A count is not a person.
+_AMOUNTS = re.compile(
+    r"(?:^|[^a-z])(?:number|count|total|share|percent|rate|amount|sum|average|mean|seconds?|minutes?|hours?|days?|weeks?|"
+    r"months?|years?|time)s?[ _.-]+(?:of|since|per|before|after|until|between|with|from)(?:[^a-z]|$)"
+    r"|^(?:n|nr|num|no|count|total|avg|average|mean|sum|share|percent)[ _.-].*s$|[^a-z](?:count|total|share|rate|percent)$",
+    re.I,
+)
+_FEW_NAMES, _FEW_NUMBERS = 5, 10  # fewer different ones in a column without "id" are kinds, not people
+
+
+def stands_for(store: Store, table: str, seen: frozenset[str] = frozenset()) -> dict[str, str]:
+    """What a person answered about the columns of this table: each value is a person, or a thing such as a shop.
+
+    An answer belongs to a column of one table. It follows the column under a new name, into a copy and through a join.
+    It does not go to another table by the name of a column, because that can hold other values."""
+    tables = store.manifest()["tables"]
+    if table in seen or table not in tables:
+        return {}
+    meta, now, seen = data.table_meta(store, table), data.names_now(store, table), seen | {table}
+    source, found = meta["source"], {}
+    before = {t: stands_for(store, t, seen) for t in behind(meta) if t != table}
+    if copied := (source.get("copied") or {}).get("table"):
+        found = {now.get(c, c): a for c, a in before.get(copied, {}).items() if c in meta["types"]}
+    for column, made in (source.get("made") or {}).items():
+        answers = {before.get(t, {}).get(c) for t, c in made["from"]} if not made["how"] else set()
+        if PERSON in answers or answers == {THING}:
+            found[now.get(column, column)] = PERSON if PERSON in answers else THING
+    return found | tables[table].get("stands_for", {})
+
+
 def who(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set[str]:
     """The columns that say who a row is about: those with such a use here, in any other table under the same name, or
-    in a table that this one was made from."""
+    in a table that this one was made from. Not those of which a person said that they stand for things."""
     tables = store.manifest()["tables"]
     types, now = data.table_types(store, table), data.names_now(store, table)
     found = {c for t in tables.values() for c, r in t["roles"].items() if r in WHO and c in types}
+    answers = stands_for(store, table)
+    found |= {c for c, a in answers.items() if a == PERSON}
     if table in seen:
-        return found
+        return found - {c for c, a in answers.items() if a == THING}
     meta, seen = data.table_meta(store, table), seen | {table}
     before = {t: who(store, t, seen) for t in behind(meta) if t in tables and t != table}
     for old in set().union(*before.values()):
@@ -50,18 +109,506 @@ def who(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set[str
     for matched, on in _links(meta["options"].get("combine") or {}):
         ids = set().union(*(before.get(t, set()) for t in matched if t))
         found |= {now.get(a, a) for a, b in on if b in ids}
-    return found & set(types) - things(store)
+    return found & set(types) - {c for c, a in answers.items() if a == THING}
 
 
-def things(store: Store) -> set[str]:
-    """Columns with the use ID or Group that a person said stand for things, such as shops, and not for people."""
-    return set((store.manifest().get("assistants") or {}).get("things") or [])
+def guessed(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set[str]:
+    """Columns that look like they say who or what a row is about, where nobody said so. An answer or a use settles it.
+
+    The name that a column had in the file counts too, and so does what its values are called in the table they come
+    from: a new name makes nobody disappear."""
+    tables = store.manifest()["tables"]
+    lf, _ = data.scoped_scan(store, table)
+    schema, now = lf.collect_schema(), data.names_now(store, table)
+    said = who(store, table)
+    settled = {*stands_for(store, table), *said, ROW}
+    meta, seen = data.table_meta(store, table), seen | {table}
+    before = {t: guessed(store, t, seen) for t in behind(meta) if t in tables and t not in seen}
+    copied = before.get((meta["source"].get("copied") or {}).get("table"), set())
+    comes = {now.get(c, c) for c in meta["types"] if c in copied}
+    for column, made in (meta["source"].get("made") or {}).items():
+        if not made["how"] and any(c in before.get(t, ()) for t, c in made["from"]):
+            comes.add(now.get(column, column))
+    called = {c: {c} for c in schema if c not in settled and not isinstance(schema[c], pl.List | pl.Struct)}
+    for old, name in now.items():
+        if name in called:
+            called[name].add(old)
+
+    def like(column: str, wanted: Callable[[str], Any]) -> bool:
+        return any(wanted(name) for name in called[column])
+
+    names = [
+        c
+        for c in called
+        if c in comes
+        or (
+            (like(c, _BY_CODE.search) or like(c, _BY_WORD.search) or like(c, data.names_rows))
+            and not like(c, _OF_KINDS.search)
+            and not (schema[c].is_numeric() and all(map(_AMOUNTS.search, called[c])))
+        )
+    ]
+    if not names:
+        return set()
+    numbers = [c for c in names if schema[c].is_numeric()]
+    counts = lf.select(
+        *((pl.col(c) <= 0).any().alias(f"{i} none") for i, c in enumerate(names) if c in numbers),
+        *(pl.col(c).count().alias(f"{i}") for i, c in enumerate(names)),
+        *(pl.col(c).drop_nulls().n_unique().alias(f"{i} different") for i, c in enumerate(names)),
+    )
+    counts = counts.collect(engine="streaming").row(0, named=True)
+    found, others = set(), set()
+    for i, name in enumerate(names):
+        rows, different = counts[f"{i}"], counts[f"{i} different"]
+        if different == rows:  # each is there once, so rows and people are the same number
+            continue
+        if name in comes or like(name, _BY_CODE.search):
+            found.add(name)
+        elif like(name, data.names_rows):
+            others.add(name)
+        elif schema[name].is_numeric():
+            # Beside a column that says who, one with zeros says how many: nobody is number 0.
+            amount = data.counts_things(lf, name) or (said and counts[f"{i} none"])
+            if different >= _FEW_NUMBERS and not amount:
+                found.add(name)
+        elif different >= _FEW_NAMES and not data.names_kinds(lf, name):
+            found.add(name)
+    # A visit_id counts nobody where a patient_id does.
+    return found or (set() if said else others)
 
 
-def named(store: Store) -> list[str]:
-    """The columns that say who or what a row is about, in any table."""
-    tables = store.manifest()["tables"].values()
-    return sorted({c for t in tables for c, r in t["roles"].items() if r in WHO})
+def people(store: Store, table: str, unknown: bool | None = None) -> list[str]:
+    """The columns by which people are counted: those that say who a row is about, where several rows can be about the
+    same one. What nobody said, but the names and values of a column do, counts too. With `unknown`, as for every
+    assistant, columns of codes or names count if there is nothing better: they could be people."""
+    unknown = least(store) is not None if unknown is None else unknown
+    manifest = store.manifest()
+    split = manifest.get("active_split")
+    state = json.dumps(
+        [str(store.path), table, split, manifest["tables"], bool(ACTOR.get()), unknown],
+        sort_keys=True,
+        default=str,
+    )
+    if (found := _kept.get(state)) is not None:
+        return found
+    lf, _ = data.scoped_scan(store, table)
+    schema = lf.collect_schema()
+    said = sorted(c for c in who(store, table) if c in schema)
+    repeats = [(pl.col(c).count() > pl.col(c).drop_nulls().n_unique()).alias(c) for c in said]
+    more = lf.select(repeats).collect(engine="streaming").row(0, named=True) if said else {}
+    found = sorted({c for c in said if more[c]} | guessed(store, table))
+    if unknown and not found:
+        found = _could_be_people(lf, {*stands_for(store, table), *said, ROW})
+    if len(_kept) > 200:
+        _kept.clear()
+    _kept[state] = found
+    return found
+
+
+_kept: dict[str, list[str]] = {}
+
+
+# Codes with a digit in them, addresses, and names of two or three words: what a person is called in a table.
+_CALLED = r"^\S*\d\S*$|^\S+@\S+$|^\p{Lu}\S+(?: \p{Lu}\S*){1,2}$"
+_MEASURED = r"^\d+[.,:/ -][\d.,:/ -]*$"  # a date, a time or an amount, kept as text
+_MANY = 20  # with fewer different ones, a column of codes holds kinds, such as wards
+
+
+def _could_be_people(lf: pl.LazyFrame, settled: set[str]) -> list[str]:
+    """Columns of many codes or names that come back in several rows, of which nobody knows what they stand for."""
+    schema = lf.collect_schema()
+    texts = [
+        c for c, kind in schema.items() if kind == pl.String and c not in settled and not _OF_KINDS.search(c)
+    ]
+    if not texts:
+        return []
+    asked = [
+        pl.struct(
+            pl.col(c).count().alias("rows"),
+            pl.col(c).drop_nulls().n_unique().alias("different"),
+            (one.str.contains(_CALLED) & ~one.str.contains(_MEASURED)).mean().alias("called"),
+        ).alias(c)
+        for c, one in ((c, pl.col(c).drop_nulls().unique()) for c in texts)
+    ]
+    found = lf.select(asked).collect(engine="streaming").row(0, named=True)
+    return sorted(c for c, n in found.items() if _MANY <= n["different"] < n["rows"] and n["called"] > 0.5)
+
+
+def names_people(store: Store, table: str) -> set[str]:
+    """Every column that says, or seems to say, who a row is about. An assistant changes nothing about them."""
+    return who(store, table) | guessed(store, table) | {*people(store, table, unknown=True)}
+
+
+def named(store: Store) -> list[tuple[str, str]]:
+    """The columns that say who or what a row is about, by table: what a person can answer for."""
+    out = []
+    for table in store.manifest()["tables"]:
+        roles = store.table_entry(table)["roles"]
+        known = {c for c, r in roles.items() if r in WHO} | names_people(store, table)
+        out += [(table, c) for c in sorted(known | set(stands_for(store, table)))]
+    return out
+
+
+def answer(store: Store, wanted: Iterable[str]) -> None:
+    """Keep which columns stand for things, each written as `table.column`. The list replaces the one before. A column
+    that is no longer on it stands for people, also where the table that it came from says otherwise."""
+    tables = store.manifest()["tables"]
+    wanted = {_of_table(store, name) for name in wanted}
+    before = {(t, c) for t in tables for c in things(store, t)}
+    if wrong := sorted(wanted - before - set(named(store))):
+        raise PipelineError(
+            f"Nothing says that '{wrong[0][1]}' in '{wrong[0][0]}' names people, so its values are treated like any "
+            "label already.",
+            "usage",
+        )
+
+    def change(manifest: dict) -> None:
+        for table, column in wanted ^ before:
+            kept = manifest["tables"][table].setdefault("stands_for", {})
+            kept[column] = THING if (table, column) in wanted else PERSON
+
+    store.update(change)
+
+
+def _of_table(store: Store, name: str) -> tuple[str, str]:
+    """The table and the column of `table.column`. Without a table, the only one that has such a column."""
+    tables = {t: data.table_types(store, t) for t in store.manifest()["tables"]}
+    for table, types in tables.items():
+        if name.startswith(f"{table}.") and (column := name[len(table) + 1 :]) in types:
+            return table, column
+    holding = [t for t, types in tables.items() if name in types]
+    if len(holding) == 1:
+        return holding[0], name
+    if holding:
+        raise PipelineError(
+            f"Several tables have a column '{name}'. Say which one, such as {holding[0]}.{name}.", "usage"
+        )
+    raise PipelineError(f"No table has a column '{name}'. Write it as TABLE.COLUMN.", "column_missing")
+
+
+def things(store: Store, table: str) -> set[str]:
+    """Columns of which a person said that they stand for things, such as shops, and not for people."""
+    return {c for c, a in stands_for(store, table).items() if a == THING}
+
+
+# ---- groups
+
+# The counts of people that the numbers of one call rest on. Every function below adds what it counted. The gate sends
+# a number about groups only when there is such a count: see `gate.NUMBERS`.
+COUNTS: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar("COUNTS", default=None)
+
+
+def note(table: str, by: Iterable[Any] = (), left_out: bool = False) -> None:
+    """The people behind the numbers of this call were counted: in `by` groups, or all of them."""
+    if (counts := COUNTS.get()) is not None:
+        note = {"table": table, "by": [str(b) for b in by], "left_out": left_out}
+        if note not in counts:
+            counts.append(note)
+
+
+def least(store: Store) -> int | None:
+    """The smallest group that whoever asks may hear a number about. None for a person: they see every row."""
+    from . import holds, report
+
+    if not ACTOR.get() or (store.manifest().get("assistants") or {}).get("send") == "rows":
+        return None
+    return holds.settings_of(report.words(store))["smallest"]
+
+
+def different(people: Iterable[str], known: pl.Expr | None = None) -> pl.Expr:
+    """How many different people there are, or rows where nobody says who they are about."""
+    if known is None:
+        return pl.min_horizontal(pl.len(), *(pl.col(p).n_unique() for p in people))
+    return pl.min_horizontal(known.sum(), *(pl.col(p).filter(known).n_unique() for p in people))
+
+
+def size(people: Iterable[str], known: pl.Expr | None = None) -> pl.Expr:
+    """How many people stand behind a number about these rows. Where one of them has more than half of the rows, the
+    number says what that one is like, so it counts as 1."""
+    people = list(people)
+    rows = pl.len() if known is None else known.sum()
+    found = different(people, known).cast(pl.Int64)
+    for p in people:
+        there = pl.col(p).is_not_null() if known is None else pl.col(p).is_not_null() & known
+        most = pl.col(p).filter(there).value_counts().struct.field("count").max().fill_null(0)
+        found = pl.when(most.cast(pl.Int64) * 2 > rows).then(1).otherwise(found)
+    return found.cast(pl.Int64)
+
+
+def thin(store: Store, table: str, lf: pl.LazyFrame, columns: Iterable[str] | None = None) -> set[str]:
+    """The columns in which only a few people have a value. Any number about such a column tells of them."""
+    fewest = least(store)
+    schema = lf.collect_schema()
+    columns = [c for c in columns or schema if c in schema]
+    if fewest is None or not columns:
+        return set()
+    who_ = [c for c in people(store, table) if c in schema]
+    known = {c: _there(c, schema) for c in columns}
+    blanks = lf.select(k.not_().sum().alias(c) for c, k in known.items()).collect(engine="streaming")
+    some = [c for c in columns if blanks[c][0]]  # a column without blanks has as many people as the table
+    if not some:
+        return set()
+    found = lf.select(size(who_, known[c]).alias(c) for c in some).collect(engine="streaming")
+    return {c for c in some if 0 < found[c][0] < fewest}
+
+
+def _there(column: str, schema: pl.Schema) -> pl.Expr:
+    there = pl.col(column).is_not_null()
+    return there & pl.col(column).is_not_nan() if schema[column].is_float() else there
+
+
+def on_both_sides(
+    store: Store, table: str, lf: pl.LazyFrame, column: str, marks: Sequence[tuple[pl.Expr | None, Any]]
+) -> list[bool]:
+    """For each quantile, whether enough people have a value up to it and enough from it on. Otherwise it is the value
+    of one of a few people. A mark is the rows that it is about, or None for all, and the quantile."""
+    fewest = least(store)
+    if fewest is None or not marks:
+        return [True] * len(marks)
+    schema = lf.collect_schema()
+    who_ = [c for c in people(store, table) if c in schema]
+    value = pl.col(column)
+    value = (value.to_physical() if schema[column].is_temporal() else value).cast(pl.Float64).fill_nan(None)
+    sides = []
+    for i, (rows, at) in enumerate(marks):
+        # An answer rounds its numbers, so the value itself may lie just beyond the one that is said.
+        room = 0.0 if at is None else abs(at) * ROUNDED
+        for side, far in (("low", value <= (at or 0) + room), ("high", value >= (at or 0) - room)):
+            far = far if rows is None else far & rows
+            sides.append(different(who_, far.fill_null(False)).alias(f"{side} {i}"))
+    found = lf.select(sides).collect(engine="streaming").row(0, named=True)
+    return [
+        at is None or min(found[f"low {i}"], found[f"high {i}"]) >= fewest for i, (_, at) in enumerate(marks)
+    ]
+
+
+ROUNDED = 5e-4  # four digits, as in "missing filled with 3070"
+
+
+def enough(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    keys: Iterable[pl.Expr | str],
+    known: pl.Expr | None = None,
+    sets: Sequence[pl.LazyFrame] = (),
+) -> pl.LazyFrame:
+    """The rows without the groups of a few people. **Everything that groups rows calls this first**, with the same keys
+    and before it takes columns away. So an average, a sentence, a panel or a report never sees such a group.
+
+    A person sees every group: then these are the same rows. `known` says which rows have a value to work with. With
+    `sets`, such as the rows before and after a day, a group must be large enough in each of them that has it."""
+    fewest = least(store)
+    if fewest is None:
+        return lf
+    names = [k if isinstance(k, str) else k.meta.output_name(raise_if_undetermined=False) for k in keys]
+    keys = [(pl.col(k) if isinstance(k, str) else k).alias(f"__key {i}") for i, k in enumerate(keys)]
+    schema = lf.collect_schema()
+    who_ = [c for c in people(store, table) if c in schema]
+    if keys:
+        rows = pl.len() if known is None else known.sum()
+        found = [part.group_by(keys).agg(__n=size(who_, known), __rows=rows) for part in sets or (lf,)]
+        small = _with_company(pl.concat(found).collect(engine="streaming"), fewest)
+        note(table, names, bool(small.height))
+        if not small.height:
+            return lf
+        kept = lf.with_columns(keys).join(
+            small.lazy(), on=small.columns, how="anti", nulls_equal=True, maintain_order="left"
+        )
+        kept = kept.drop(small.columns)
+        if kept.select(pl.len()).collect(engine="streaming").item():
+            return kept
+    elif lf.select(size(who_, known)).collect(engine="streaming").item() >= fewest:
+        note(table)
+        return lf
+    raise PipelineError(few(store, table, fewest), "not_sent")
+
+
+def _with_company(groups: pl.DataFrame, fewest: int) -> pl.DataFrame:
+    """The groups to leave out: those of a few people, and as many others as it takes that a small one cannot be worked
+    out from a total. `groups`: the keys, with `__n` people and `__rows` rows."""
+    from . import holds
+
+    keys = groups.columns[:-2]
+    groups = groups.group_by(keys).agg(pl.col("__n").min(), pl.col("__rows").sum()).sort(keys)
+    few_ = [i for i, n in enumerate(groups["__n"]) if n < fewest]
+    if not few_:
+        return groups.head(0).select(keys)
+    gone, counts = set(few_), groups["__rows"].to_list()
+    if len(keys) > 1 and groups.height <= MOST_CELLS:
+        lines = [tuple(map(repr, line)) for line in groups.select(keys).iter_rows()]
+        # A label that is left out where it stands alone has no total that anybody hears.
+        unheard = [
+            _with_company(groups.group_by(k).agg(pl.col("__n", "__rows").sum()), fewest)[k] for k in keys
+        ]
+        gone = holds._alike(lines, counts, gone, tuple({repr(v) for v in one} for one in unheard))
+    elif len(keys) > 1:
+        gone = _in_twos(groups.select(keys), counts, gone)
+    # What all of them have together must be about enough people as well.
+    people_, others = (
+        groups["__n"].to_list(),
+        sorted(set(range(groups.height)) - gone, key=lambda i: counts[i]),
+    )
+    held = sum(people_[i] for i in gone)
+    while others and (held < fewest or len(gone) < 2):
+        gone.add(others[0])
+        held += people_[others.pop(0)]
+    return groups.select(keys)[sorted(gone)]
+
+
+MOST_CELLS = 2_000  # more groups by two or three labels are checked in a simpler way
+
+
+def _in_twos(keys: pl.DataFrame, counts: list[int], gone: set[int]) -> set[int]:
+    """At least two groups are left out under every label, so that its total does not tell the one."""
+    gone, lines = set(gone), [keys[c].to_list() for c in keys.columns]
+    while True:
+        before = len(gone)
+        for labels_ in lines:
+            under: dict[Any, list[int]] = {}
+            for i, label in enumerate(labels_):
+                under.setdefault(label, []).append(i)
+            for places in under.values():
+                left = sorted((i for i in places if i not in gone), key=lambda i: counts[i])
+                if len(places) - len(left) == 1 and left:
+                    gone.add(left[0])
+        if len(gone) == before:
+            return gone
+
+
+def labels(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    columns: Iterable[str],
+    groups: Iterable[str] = (),
+    counts: Iterable[str] = (),
+) -> pl.LazyFrame:
+    """The rows with a blank in place of every label that only a few people share: for work that looks at many columns
+    at once, such as links, factors and descriptions. `groups` are those whose groups are compared, also when they hold
+    numbers: then a small one cannot be worked out from the others. `counts`: the same, where only rows are counted."""
+    return without(lf, rare(store, table, lf, columns, groups, counts))
+
+
+def rare(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    columns: Iterable[str],
+    groups: Iterable[str] = (),
+    counts: Iterable[str] = (),
+) -> dict[str, pl.Series]:
+    """For each of these columns the labels that whoever asks must not hear about."""
+    fewest = least(store)
+    if fewest is None:
+        return {}
+    groups, wanted = set(groups), list(dict.fromkeys([*columns, *groups, *counts]))
+    schema, all_kinds, found = lf.collect_schema(), {*groups, *counts}, {}
+    who_ = [c for c in people(store, table) if c in schema]
+    for column in wanted:
+        kind = schema.get(column)
+        words = kind in (pl.String, pl.Boolean) or isinstance(kind, pl.Categorical | pl.Enum)
+        if kind is None or column in who_ or not (words or column in all_kinds):
+            continue
+        sizes = lf.group_by(column).agg(__n=size(who_), __rows=pl.len()).collect(engine="streaming")
+        lone = sizes.filter(pl.col("__n") < fewest) if column not in groups else _with_company(sizes, fewest)
+        if (small := lone[column].drop_nulls()).len():
+            found[column] = small
+    note(table, wanted, bool(found))
+    return found
+
+
+def without(lf: pl.LazyFrame, labels: dict[str, pl.Series]) -> pl.LazyFrame:
+    """The rows with a blank in place of these labels."""
+    there = lf.collect_schema()
+    return lf.with_columns(
+        pl.when(~pl.col(c).is_in(small.implode())).then(pl.col(c)).alias(c)
+        for c, small in labels.items()
+        if c in there
+    )
+
+
+def left_out() -> str:
+    """Why so few groups are left to compare in this call, if small ones were left out before."""
+    if not any(one["left_out"] for one in COUNTS.get() or ()):
+        return ""
+    return (
+        " Groups of a few people were left out before, and one more where a total would tell about them. "
+        "Name the groups to compare."
+    )
+
+
+def is_enough(store: Store, table: str, lf: pl.LazyFrame, known: pl.Expr | None = None) -> bool:
+    """Whether a number about these rows is about enough people for whoever asks."""
+    try:
+        enough(store, table, lf, [], known)
+    except PipelineError:
+        return False
+    return True
+
+
+def classes(
+    store: Store, table: str, lf: pl.LazyFrame, value: pl.Expr, edges: Sequence[float], by: str | None = None
+) -> list[float]:
+    """The ends of the classes of a histogram, joined until each has enough people, for each group of `by`."""
+    fewest = least(store)
+    if fewest is None or len(edges) < 3:
+        return list(edges)
+    who_ = [c for c in people(store, table) if c in lf.collect_schema()]
+    inner = list(edges[1:-1])
+    at = {"__at": _place(value, inner), "__by": pl.col(by) if by else pl.lit(0)}
+    read = lf.filter(value.is_not_null() & value.is_between(edges[0], edges[-1]))
+    # For each group, a list of the classes: the people in each, by every column that names them, or its rows.
+    groups: dict[Any, list[list]] = {}
+    marks = who_ or [None]
+    for number, mark in enumerate(marks):
+        inside = pl.len() if mark is None else pl.col(mark).unique()
+        for place, group, held in (
+            read.group_by(**at).agg(__in=inside).collect(engine="streaming").iter_rows()
+        ):
+            places = groups.setdefault(group, [[() for _ in marks] for _ in range(len(edges) - 1)])
+            places[place][number] = held
+    ends, start, together = [edges[0]], 0, {}
+    for i in range(1, len(edges)):
+        for group, places in groups.items():
+            so_far = together.setdefault(group, [0 if m is None else set() for m in marks])
+            for number, held in enumerate(places[i - 1]):
+                if marks[number] is None:
+                    so_far[number] += held or 0
+                else:
+                    so_far[number].update(held)
+        sizes = [min(n if isinstance(n, int) else len(n) for n in held) for held in together.values()]
+        if any(sizes) and all(n == 0 or n >= fewest for n in sizes):
+            ends.append(edges[i])
+            start, together = i, {}
+    note(table, [by or "classes"])
+    if start < len(edges) - 1:  # what is left at the end joins the last class
+        ends = [*ends[:-1], edges[-1]] if len(ends) > 1 else [edges[0], edges[-1]]
+    return ends
+
+
+def _place(value: pl.Expr, inner: list[float]) -> pl.Expr:
+    """The number of the class of a value. The last class holds its upper end, as NumPy counts."""
+    return pl.sum_horizontal([pl.lit(0), *((value >= edge).cast(pl.Int32) for edge in inner)])
+
+
+def few(store: Store, table: str, fewest: int) -> str:
+    """Why nothing is left, and how a person can change that."""
+    told = [c for c in people(store, table) if c not in closed(store)]
+    unit = f"different {told[0]}" if told else "rows"
+    alone = ", or one of them has more than half of the rows" if told else ""
+    return f"No group here has at least {fewest} {unit}{alone}. {way_out(store, table)}"
+
+
+def way_out(store: Store, table: str, column: str | None = None) -> str:
+    """How a person can allow what was refused."""
+    counted_by = [column] if column else people(store, table)
+    known = [c for t, c in named(store) if t == table and c in counted_by and c not in closed(store)]
+    if not known:
+        return ALLOW
+    return (
+        f"If each {known[0]} is a thing, such as a shop or a machine, and not a person, the user can say so under "
+        f"Project settings and log, or with: ithax-ml assistants --things {table}.{known[0]}"
+    )
 
 
 def closed(store: Store) -> set[str]:

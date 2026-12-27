@@ -77,7 +77,7 @@ def _one(store: Store, table: str, lf, scope: dict, column: str, waits: bool, pr
         overview._comparable(store, table, facts, set())[0],
     )
     if column in usable and not codes.is_label(store, table, column):
-        shape = overview._shape(lf, facts, [column])
+        shape = overview._shape(store, table, lf, facts, [column])
         out["odd"] += [f["sentence"] for f in shape if f["sentence"] not in out["odd"]][:2]
     if waits:
         out["note"] = f"Set test rows aside, then see what goes with {column}."
@@ -166,7 +166,7 @@ def _two(store: Store, table: str, lf: pl.LazyFrame, first: str, second: str) ->
         link["inside"] = inside.notes(df, whole, [(0, 1)], [*few, *dated])[0]
     named = overview._said(store, table, lf)
     rows = {"most_rows": per, "used": df.height, "rows": df.height}
-    said = overview._link_finding(named, named.collect_schema(), link, rows, 3)
+    said = overview._link_finding(store, table, named, named.collect_schema(), link, rows, 3)
     out |= {k: said[k] for k in ("word", "hint", "rows")}
     test = said["next"][0]
     out["test"] = (

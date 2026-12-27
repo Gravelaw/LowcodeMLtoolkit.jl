@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import blanks, clean, codes, explore, inside, links, measures, samples
+from . import blanks, clean, codes, counted, explore, inside, links, measures, samples
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -428,7 +428,7 @@ def _text(value: Any) -> str:
     return show(value) if isinstance(value, float) else str(value)
 
 
-def amounts(lf: pl.LazyFrame, link: dict) -> dict:
+def amounts(store: Store, table: str, lf: pl.LazyFrame, link: dict) -> dict:
     """What a link means in shares and averages: of the rows as they are, without weights. For a number the lowest and
     the highest fifth are compared, for labels the two that differ most."""
     schema = lf.collect_schema()
@@ -439,26 +439,31 @@ def amounts(lf: pl.LazyFrame, link: dict) -> dict:
 
     if not number(b) and number(a) and not link["target"]:
         a, b = b, a  # averages of the number in each label
-    rows = lf.select(a, b).drop_nulls()
-    counted = None
+    whole = lf.drop_nulls([a, b])
+    outcome = None
     if number(b) and not (link["target"] and link["form"] == "labels"):
         kind = schema[b]
         inner = pl.col(b).to_physical() if kind.is_temporal() else pl.col(b)
         what = inner.cast(pl.Float64).fill_nan(None).mean()
     else:
-        counted = _outcome_of(rows, b)
-        what = (pl.col(b) == counted).mean()
+        outcome = _outcome_of(whole, b)
+        what = (pl.col(b) == outcome).mean()
     if number(a):
-        edges, dated = _spread(rows, a)
+        edges, dated = _spread(whole, a)
         inner = (pl.col(a).to_physical() if dated else pl.col(a)).cast(pl.Float64)
         parts = pl.when(inner <= edges[0]).then(0).when(inner >= edges[1]).then(1).otherwise(None)
+        nothing = {"across": a, "of": b, "counted": outcome, "sides": []}
+        try:
+            rows = counted.enough(store, table, whole, [parts])
+        except PipelineError:
+            return nothing
         groups = rows.group_by(parts.alias("part")).agg(pl.len().alias("rows"), what.alias("value"))
         found = {r["part"]: r for r in groups.collect(engine="streaming").to_dicts()}
         ends = [found.get(0), found.get(1)]
         if None in ends or edges[0] == edges[1]:
-            return {"across": a, "of": b, "counted": counted, "sides": []}
+            return nothing
         plain = (
-            rows.select(
+            whole.select(
                 pl.col(a).quantile(0.2, "nearest").alias("0"), pl.col(a).quantile(0.8, "nearest").alias("1")
             )
             .collect(engine="streaming")
@@ -470,7 +475,11 @@ def amounts(lf: pl.LazyFrame, link: dict) -> dict:
             {"name": name, "end": end, "rows": e["rows"], "value": e["value"]}
             for name, end, e in zip(("lowest", "highest"), plain, ends, strict=True)
         ]
-        return {"across": a, "of": b, "counted": counted, "sides": sides}
+        return {"across": a, "of": b, "counted": outcome, "sides": sides}
+    try:
+        rows = counted.enough(store, table, whole, [a])
+    except PipelineError:  # no label that enough people share
+        return {"across": a, "of": b, "counted": outcome, "sides": []}
     groups = (
         rows.group_by(a)
         .agg(pl.len().alias("rows"), what.alias("value"))
@@ -478,12 +487,12 @@ def amounts(lf: pl.LazyFrame, link: dict) -> dict:
     )
     table = groups.collect(engine="streaming").sort(["value", a])
     if table.height < 2:
-        return {"across": a, "of": b, "counted": counted, "sides": []}
+        return {"across": a, "of": b, "counted": outcome, "sides": []}
     sides = [
         {"name": "label", "label": r[a], "rows": r["rows"], "value": r["value"]}
         for r in (table.row(-1, named=True), table.row(0, named=True))
     ]
-    return {"across": a, "of": b, "counted": counted, "sides": sides}
+    return {"across": a, "of": b, "counted": outcome, "sides": sides}
 
 
 def in_words(amount: dict, link: dict, schema: pl.Schema) -> str:
@@ -623,8 +632,10 @@ def _sure(link: dict, found: dict) -> dict:
     }
 
 
-def _link_finding(lf: pl.LazyFrame, schema: pl.Schema, link: dict, found: dict, group: int) -> dict:
-    amount = amounts(lf, link)
+def _link_finding(
+    store: Store, table: str, lf: pl.LazyFrame, schema: pl.Schema, link: dict, found: dict, group: int
+) -> dict:
+    amount = amounts(store, table, lf, link)
     a, b = amount["across"], amount["of"]
     numbers = {
         c: (schema[c].is_numeric() or schema[c].is_temporal()) and schema[c] != pl.Boolean for c in (a, b)
@@ -669,6 +680,11 @@ def _about_target(store: Store, table: str, facts: dict[str, dict], understand: 
         return out
     if fact["kind"] == "category" and 2 <= fact["unique"] <= links.OUTCOMES and fact["count"]:
         least = min(fact["top"], key=lambda t: t["count"]) if fact.get("top") else None
+        rows = tables.scoped_scan(store, table)[0]
+        if least and not counted.is_enough(
+            store, table, rows.filter(pl.col(understand).cast(pl.String) == str(least["value"]))
+        ):
+            return out
         if least and least["count"] / fact["count"] < RARE:
             said = codes.say(codes.codes_of(store, table), understand, [least["value"]])[0]
             if tables.table_types(store, table).get(understand) == "boolean":  # as in every other sentence
@@ -687,6 +703,9 @@ def _about_target(store: Store, table: str, facts: dict[str, dict], understand: 
     elif fact["kind"] == "number" and abs(fact.get("skew") or 0) > LONG_TAIL and fact["unique"] > 2:
         side = "high" if fact["skew"] > 0 else "low"
         middle, end = fact["quantiles"]["50%"], fact["quantiles"]["95%" if side == "high" else "5%"]
+        lf = tables.scoped_scan(store, table)[0]
+        if not all(counted.on_both_sides(store, table, lf, understand, [(None, middle), (None, end)])):
+            return out
         text = f"A few rows have a very {side} {understand}: the middle value is {show(middle)}, the {'highest' if side == 'high' else 'lowest'} 5% go beyond {show(end)}."
         out.append(_finding("long tail", 2, [understand], text, 0.0, chart={"across": understand}))
     return out
@@ -732,12 +751,12 @@ def _over_time(store: Store, table: str, understand: str | None, schema: pl.Sche
     ]
     if understand in schema and schema[understand].is_numeric():
         lf, _ = tables.scoped_scan(store, table)
+        parts = [core.filter_rows(lf, p["formula"]) for p in (before, after)]
+        if not all(counted.is_enough(store, table, p, pl.col(understand).is_not_null()) for p in parts):
+            return out
         means = [
-            core.filter_rows(lf, p["formula"])
-            .select(pl.col(understand).cast(pl.Float64).fill_nan(None).mean())
-            .collect()
-            .item()
-            for p in (before, after)
+            p.select(pl.col(understand).cast(pl.Float64).fill_nan(None).mean()).collect().item()
+            for p in parts
         ]
         if None not in means:
             text = f"The average {understand} is {show(means[1])} in {after['label']} and {show(means[0])} in {before['label']}. Not tested."
@@ -818,7 +837,7 @@ def _blank(groups: list[dict]) -> list[dict]:
     return out
 
 
-def _shape(lf: pl.LazyFrame, facts: list[dict], names: list[str]) -> list[dict]:
+def _shape(store: Store, table: str, lf: pl.LazyFrame, facts: list[dict], names: list[str]) -> list[dict]:
     """Values far beyond the others, and columns with many labels."""
     out, limits = [], {}
     for f in facts:
@@ -833,7 +852,7 @@ def _shape(lf: pl.LazyFrame, facts: list[dict], names: list[str]) -> list[dict]:
             if q1 < q3 and (f["min"] < low or f["max"] > high):
                 limits[f["name"]] = (low, high)
     if limits:
-        counted = (
+        found = (
             lf.select(
                 *((pl.col(c) < low).sum().alias(f"{c} low") for c, (low, _) in limits.items()),
                 *((pl.col(c) > high).sum().alias(f"{c} high") for c, (_, high) in limits.items()),
@@ -843,7 +862,9 @@ def _shape(lf: pl.LazyFrame, facts: list[dict], names: list[str]) -> list[dict]:
         )
         count = {f["name"]: f["count"] for f in facts}
         for c, (low, high) in limits.items():
-            below, above = counted[f"{c} low"], counted[f"{c} high"]
+            below, above = found[f"{c} low"], found[f"{c} high"]
+            if not counted.is_enough(store, table, lf.filter((pl.col(c) < low) | (pl.col(c) > high))):
+                continue
             sides = [f"below {show(low)}"] * bool(below) + [f"above {show(high)}"] * bool(above)
             verb = "has" if below + above == 1 else "have"
             text = f"{_plural(below + above, 'row')} {verb} a {c} far from the others: {' or '.join(sides)}."
@@ -899,6 +920,7 @@ def _key(store: Store, table: str, understand: str | None, where: str | None) ->
         _task(store),
         understand,
         _split(store, table),
+        *([counted.least(store), counted.people(store, table)] if counted.least(store) else []),
         *([where] if where else []),
         *([{"unsure": unsure}] if (unsure := tables.unsure(store, table)) else []),
     ]
@@ -957,14 +979,15 @@ def overview(
     are set aside. With `where`, only of the rows for which this formula is true."""
     understand, where = _asked(store, table, understand), _only_where(store, table, where)
     place = _place(store, table, understand, where)
-    if place.is_file():
+    if place.is_file():  # it was counted when it was made: the same rows for the same kind of reader
+        counted.note(table, ["kept"])
         return _shown(store, read_json(place))
     if where:
         progress("Reading only the rows of the filter")
     with tables.only_rows(table, where):
         result = _look(store, table, understand, where, progress)
     result = _about(result, where)
-    write_json(place, result)
+    write_json(place, result | ({"small_groups_out": True} if counted.least(store) else {}))
     return _shown(store, result)
 
 
@@ -1004,7 +1027,9 @@ def _look(store: Store, table: str, understand: str | None, where: str | None, p
     found = strongest(store, table, facts["columns"], understand)
     mixed = measures.mixed(store, table)
     own = None if (understand or target) in mixed else understand or target
-    findings = _about_target(store, table, by_name, own) + _together(_said(store, table, lf), found)
+    findings = _about_target(store, table, by_name, own) + _together(
+        store, table, _said(store, table, lf), found
+    )
     progress("Looking for faults")
     suggested = clean.suggest(store, table)
     findings += _wrong(suggested, facts["columns"], scope["total"], chosen)
@@ -1015,7 +1040,7 @@ def _look(store: Store, table: str, understand: str | None, where: str | None, p
     findings += _blank(blanks.look(store, table, suggested, facts["columns"]))
     usable, _ = _comparable(store, table, facts["columns"], set())
     usable = [c for c in usable if not codes.is_label(store, table, c)]
-    findings += _shape(lf, facts["columns"], usable)
+    findings += _shape(store, table, lf, facts["columns"], usable)
     findings = _in_turn(findings)
     _hand_over(store, table, findings, target)
     person = tables.person_of(store, table, lf)
@@ -1087,7 +1112,7 @@ def _first(store: Store, table: str, understand: str | None) -> dict | None:
     some = samples.some_rows(store, table, names, FIRST)
     facts = [{"name": c, "type": types.get(c, "derived"), **describe(some[c])} for c in names]
     found = strongest(store, table, facts, understand, FIRST)
-    findings = _in_turn(_together(_said(store, table, some.lazy()), found))
+    findings = _in_turn(_together(store, table, _said(store, table, some.lazy()), found))
     _hand_over(store, table, findings, _target(store, table)[0])
     more = {"columns": facts, "maybe_codes": [], "questions": [], "first": some.height}
     return _put_together(store, table, understand, scope, found, findings) | _plain(more)
@@ -1099,12 +1124,12 @@ def _said(store: Store, table: str, lf: pl.LazyFrame) -> pl.LazyFrame:
     return codes.named(lf, known, list(known), in_order=True)
 
 
-def _together(lf: pl.LazyFrame, found: dict) -> list[dict]:
+def _together(store: Store, table: str, lf: pl.LazyFrame, found: dict) -> list[dict]:
     """The findings about links: with the column to understand, between others, and families that say the same."""
     schema, families = lf.collect_schema(), found.get("families", [])
     apart = [k for k in found["links"] if not any(set(k["columns"]) <= set(f) for f in families)]
-    out = [_link_finding(lf, schema, k, found, 2) for k in found.get("with", [])[:4]]
-    out += [_link_finding(lf, schema, k, found, 3) for k in apart[:4]]
+    out = [_link_finding(store, table, lf, schema, k, found, 2) for k in found.get("with", [])[:4]]
+    out += [_link_finding(store, table, lf, schema, k, found, 3) for k in apart[:4]]
     for names in families:
         text = f"The columns {_several(names)} say nearly the same."
         out.append(
@@ -1168,13 +1193,15 @@ def kept_overview(
     will do and is marked; not one from before another split, because it may tell of rows that are test rows now."""
     understand, where = _asked(store, table, understand), _only_where(store, table, where)
     place = _place(store, table, understand, where)
-    if place.is_file():
+    if place.is_file():  # it was counted when it was made: the same rows for the same kind of reader
+        counted.note(table, ["kept"])
         return _shown(store, read_json(place))
     earlier = [read_json(p) for p in samples.folder(store).glob(f"{table}-*.json")] if old else []
     same = [
         e
         for e in earlier
-        if (e["table"], e["understand"], e.get("where"), e["split"], e.get("locked"))
+        if e.get("small_groups_out", False) == bool(counted.least(store))  # an assistant's has fewer findings
+        and (e["table"], e["understand"], e.get("where"), e["split"], e.get("locked"))
         == (table, understand, where, _split(store, table), _locked(store, table))
     ]
     return _shown(store, max(same, key=lambda e: e["made"])) | {"old": True} if same else None

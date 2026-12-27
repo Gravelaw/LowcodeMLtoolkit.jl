@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import cluster, codes, patterns, renames, store_files
+from . import cluster, codes, counted, patterns, renames, store_files
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -443,15 +443,18 @@ def partial_dependence(
     sample = _sample(store, run, rows)
     much = _weights(sample, spec)
     present = sample[column].drop_nulls()
+    careful = counted.least(store)
+    if careful:  # then the values to try are none that only a few people have
+        present = _shared(store, run, sample, column, careful)
     if present.is_empty():
         raise PipelineError(f"'{column}' has no values in these rows.")
     dtype = present.dtype
     kind = "date" if dtype.is_temporal() else "number" if dtype.is_numeric() else "label"
     if kind == "label":
         counts = present.value_counts(name="__rows").sort(["__rows", column], descending=[True, False])
-        chosen, counted = counts[column].head(MAX_LABELS), counts["__rows"].to_list()
+        chosen, sizes = counts[column].head(MAX_LABELS), counts["__rows"].to_list()
     else:
-        chosen, counted = _grid(present, points), None
+        chosen, sizes = present if careful else _grid(present, points), None
 
     def average(value: Any) -> float:
         same = sample.with_columns(pl.lit(value, dtype=dtype).alias(column))
@@ -459,7 +462,7 @@ def partial_dependence(
 
     shown = [r[column] for r in tables.json_rows(chosen.to_frame(column))]
     line = [
-        {"value": s, "prediction": average(v), **({"rows": counted[i]} if counted else {})}
+        {"value": s, "prediction": average(v), **({"rows": sizes[i]} if sizes else {})}
         for i, (s, v) in enumerate(zip(shown, chosen, strict=True))
     ]
     usual = predict(sample)
@@ -479,6 +482,40 @@ def partial_dependence(
         "rows": sample.height,
         "labels_left_out": counts.height - len(chosen) if kind == "label" else 0,
     }
+
+
+def _shared(store: Store, run: dict, sample: pl.DataFrame, column: str, fewest: int) -> pl.Series:
+    """The values of a column to try without telling about one person: labels that enough people have, and round steps
+    through the range that numbers have without the `fewest` people at each end."""
+    table = run["table"]
+    rows = (
+        _dev(store, run)
+        .join(sample.lazy().select(ROW), on=ROW, how="semi")
+        .filter(pl.col(column).is_not_null())
+    )
+    schema = rows.collect_schema()
+    if not (schema[column].is_numeric() or schema[column].is_temporal()):
+        kept = counted.enough(store, table, rows, [column])
+        return kept.select(column).collect()[column]
+    if schema[column].is_integer() and rows.select(pl.col(column).n_unique()).collect().item() <= 12:
+        kept = counted.enough(store, table, rows, [column])
+        return kept.select(pl.col(column).unique().sort()).collect()[column]
+    kept = counted.enough(store, table, rows, [])
+    number = pl.col(column).to_physical().cast(pl.Float64)
+    low, high = -np.inf, np.inf
+    for person in [p for p in counted.people(store, table) if p in schema] or [ROW]:
+        each = np.sort(kept.group_by(person).agg(number.mean()).collect()[column].to_numpy())
+        if len(each) < 3 * fewest:
+            raise PipelineError(counted.few(store, table, 3 * fewest), "not_sent")
+        low, high = max(low, each[fewest]), min(high, each[-1 - fewest])
+    counted.note(table, [column])
+    steps = np.linspace(low, high, 12)[1:-1] if high > low else np.array([])
+    if not schema[column].is_integer() and not schema[column].is_temporal() and len(steps):
+        steps = np.round(steps, max(0, 2 - int(np.floor(np.log10(high - low)))))
+    values = pl.Series(column, steps, dtype=pl.Float64)
+    if schema[column].is_integer() or schema[column].is_temporal():
+        values = values.round().cast(pl.Int64)
+    return values.cast(schema[column]).unique().sort()
 
 
 def _grid(present: pl.Series, points: int) -> pl.Series:
