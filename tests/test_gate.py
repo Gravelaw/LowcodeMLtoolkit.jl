@@ -311,6 +311,7 @@ async def test_no_answer_holds_a_planted_text(answers):
             "score_by_group",
             "chart",
             "survival_factors",
+            "time_from_dates",
         ),
         *(
             "compare_unusual",
@@ -369,7 +370,8 @@ async def test_every_call_is_written_down_without_values(answers):
 
 async def test_a_kept_forecast_shows_no_real_values(tmp_path):
     """What happened is a value of the table. How large the errors were may be told."""
-    (tmp_path / "work").mkdir()
+    for folder in ("work", "shared"):
+        (tmp_path / folder).mkdir()
     p = lc.create(tmp_path / "work" / "demo", task="forecasting")
     days = [dt.date(2024, 1, 1) + dt.timedelta(days=i) for i in range(130)]
     sold = pl.DataFrame({"day": days, "sold": [100.0 + i % 7 for i in range(130)]})
@@ -382,7 +384,7 @@ async def test_a_kept_forecast_shows_no_real_values(tmp_path):
     p.split("before", horizon=10)
     run = p.train("ets")["id"]
     kept = {**P, "forecast": "0001"}
-    change = {"time": "2024-05-09", "value": 103}
+    change = {"time": "2024-05-09", "value": 103, "reason": "a fair"}
     calls = [
         ("keep_forecast", {**P, "run": run, "table": "before"}),
         ("correct_forecast", {**kept, "changes": [change], "by": "Ana"}),
@@ -391,9 +393,24 @@ async def test_a_kept_forecast_shows_no_real_values(tmp_path):
         ("kept_forecasts", P),
     ]
     found = await ask(server(tmp_path), calls)
-    assert [error for _, error, _ in found] == [False] * 5, found
+    assert not [text for _, error, text in found if error]
     assert not any("98765" in text or "98,765" in text for _, _, text in found)
     assert json.loads(found[2][2])["result"]["known"] == 1
+
+
+async def test_times_from_dates_name_no_row(p, tmp_path):
+    days = staff().with_columns(
+        gone=pl.when(pl.col("id") % 3 > 0).then(pl.col("start") + pl.duration(days=9))
+    )
+    days[40, "gone"] = dt.date(1999, 9, 9)  # before its start
+    days.select("id", "start", "gone").write_csv(tmp_path / "days.csv")
+    p.add(tmp_path / "days.csv", "days")
+    asked = {**P, "table": "days", "start": "start", "end": "gone", "until": "2025-06-01"}
+    [(_, error, text)] = await ask(server(tmp_path), [("time_from_dates", asked)])
+    assert not error, text
+    found = json.loads(text)
+    assert "It happened in" in found["says"] and "1999" not in text
+    assert all("examples" not in one for one in found["problems"])
 
 
 async def test_one_person_gives_no_number(p, tmp_path):
