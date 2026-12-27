@@ -958,7 +958,7 @@ async def test_a_contract_does_not_answer_about_one_person(p, tmp_path):
         asked = {**P, "folder": "shared", "file": "staff.csv", "contract": contract}
         [(_, error, text)] = await ask(app, [("check_file", asked)])
         assert not error, text
-        told.append(text)
+        told.append(re.sub(r'"contract_sha256":"\w+"', "", text))  # of what the assistant wrote itself
     assert told[0] == told[1] and "fewer than 5 rows, or none" in told[0]
     assert '"rows":[' not in told[0]
 
