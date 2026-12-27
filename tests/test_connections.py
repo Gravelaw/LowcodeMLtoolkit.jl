@@ -21,7 +21,7 @@ from conftest import PATIENCE, until
 from standin import StandIn
 
 import lowcodeml as lc
-from lowcodeml import connections, passwords, remote, source_helper
+from lowcodeml import connections, data, passwords, remote, source_helper
 from lowcodeml.actions import run_action
 from lowcodeml.cli import main
 from lowcodeml.jobs import FINISHED, JobRunner, get_job
@@ -561,4 +561,7 @@ def test_every_reading_mode_of_an_account_can_copy(server, tmp_path, own):
     server.readonly = own
     connections.save(server.connection(), PASSWORD)
     made = lc.create(tmp_path / "modes", task="regression")
-    assert remote.copy_table(made.store, "shop", "shop.customers")["rows"] == 50
+    done = remote.copy_table(made.store, "shop", "shop.customers")
+    assert done["rows"] == 50
+    source = data.table_meta(made.store, "customers")["source"]
+    assert source["rows_sha256"] == source["sha256"], "a checksum of rows, and of no file that was given"
