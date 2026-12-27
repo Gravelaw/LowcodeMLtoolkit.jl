@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import actions, blanks, data, locked, overview, space, store_files
+from lowcodeml import actions, blanks, data, locked, overview, space, store_files, summary
 from lowcodeml.portable import PipelineError
 
 
@@ -1037,10 +1037,10 @@ def test_new_test_rows_of_a_newer_file_end_the_old_ones(project, tmp_path):
     assert not shown(p, "first") & (test_rows(p, first) | test_rows(p))
 
 
-@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("seed", range(8))
 def test_files_in_any_order(tmp_path, seed):
-    """Files are added, updated, renamed, removed and put back. No row that was a test row comes into sight without a
-    note."""
+    """Files are added, updated, renamed, removed and put back, and tables get test rows of their own. No row that was
+    a test row comes into sight, until its table gets new ones."""
     rng = np.random.default_rng(seed)
     p = lowcodeml.create(tmp_path / "p", task="regression")
     every, names, test, done = orders(0, 600), ["a", "b", "c"], set(), []
@@ -1049,10 +1049,15 @@ def test_files_in_any_order(tmp_path, seed):
     p.roles("a", churn="target", number="id")
     p.split("a", seed=seed)
     test = test_rows(p, data.locks(p.store.manifest())["a"])
+    live = {data.locks(p.store.manifest())["a"]: ("a", test)}
     files, told = [tmp_path / "first.csv"], {}
     for turn in range(14):
         there, name = list(p.store.manifest()["tables"]), str(rng.choice(names))
-        do = str(rng.choice(["new", "back", "back", "update", "remove", "copy", "query", "rename"]))
+        do = str(
+            rng.choice(
+                ["new", "back", "back", "update", "remove", "copy", "query", "rename", "split", "split"]
+            )
+        )
         if do in ("new", "update"):
             first, last = sorted(rng.choice(np.arange(0, 1300, 50), 2, replace=False))
             frame = orders(int(first), int(last))
@@ -1072,6 +1077,17 @@ def test_files_in_any_order(tmp_path, seed):
                 actions.remove_table(p.store, str(rng.choice(there)))
             elif do == "update" and name in there:
                 told[name] = p.add(files[-1], name=name, keep_test_rows=True)["notes"]
+            elif do == "split" and name in there:
+                roles = p.store.table_entry(name)["roles"]
+                if "target" not in roles.values():
+                    p.roles(name, churn="target", number="id")
+                new = p.split(name, seed=turn)["id"]
+                line = [e for e in p.store.audit_log() if e["event"] == "split created"][-1]
+                assert all(live[s][0] == name for s in line["ends"] if s in live)
+                live = {s: v for s, v in live.items() if s not in line["ends"]} | {
+                    new: (name, test_rows(p, new))
+                }
+                test = set().union(*(v[1] for v in live.values()))
             elif do == "rename" and name in there:
                 p.rename(name, {str(rng.choice(["size", "churn", "price"])): f"new{turn}"})
             elif there and name not in there:
@@ -1079,7 +1095,7 @@ def test_files_in_any_order(tmp_path, seed):
                 told[name] = told.get(source, [])
                 p.save_copy(source, name) if do == "copy" else p.save_query(f"SELECT * FROM {source}", name)
         except PipelineError as error:
-            assert error.code in ("empty", "column_missing", "test_rows"), error
+            assert error.code in ("empty", "column_missing", "test_rows", "too_few", "invalid"), error
         done.append((do, name))
         for table in p.store.manifest()["tables"]:
             seen = shown(p, table) & test
@@ -1122,3 +1138,42 @@ def test_deleted_files_and_another_purpose_end_the_lock(project, tmp_path):
     actions.set_task(p.store, "regression")
     p.add(tmp_path / "orders.csv")
     assert len(shown(p, "orders")) == 1000
+
+
+def test_a_score_says_when_its_test_rows_are_open(project, tmp_path):
+    p = project
+
+    def said(run):
+        return next(m for m in summary.summary(p.store, run)["more"] if m["key"] == "tested")["text"]
+
+    def scored(seed):
+        p.split("orders", seed=seed)
+        run = p.train("ridge")["id"]
+        p.final_evaluation(run)
+        assert "no longer closed" not in said(run)
+        return run
+
+    first = scored(1)
+    second = scored(2)
+    assert "no longer closed: new ones were set aside for orders since" in said(first)
+    add(p, tmp_path, orders(0, 1200), "orders")
+    assert "no longer closed" not in said(second)  # they stay locked in the newer rows
+    actions.set_task(p.store, "analysis")
+    assert "the purpose of the project was changed" in said(second)
+    actions.set_task(p.store, "regression")
+    assert "the purpose of the project was changed" in said(second)
+
+
+def test_the_same_file_in_three_tables(project, tmp_path):
+    """Two of them have test rows of their own: the third leaves out both, also when the first of them goes."""
+    p = project
+    for name in ("second", "third"):
+        p.add(tmp_path / "orders.csv", name=name)
+    p.roles("second", churn="target", number="id")
+    p.split("orders", seed=1)
+    p.split("second", seed=2)
+    both = test_rows(p) | test_rows(p, data.locks(p.store.manifest())["second"])
+    assert shown(p, "third") == set(range(1000)) - both
+    assert f"the {len(both)} test rows are left out" in data.scoped_file(p.store, "third")[2]["note"]
+    actions.remove_table(p.store, "orders")
+    assert shown(p, "third") == shown(p, "second") == set(range(1000)) - both

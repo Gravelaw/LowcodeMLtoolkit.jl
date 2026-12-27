@@ -659,6 +659,7 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
         and _code_sha(store, split["steps"]) == split["code_sha256"]
         and tables.file_types(store, split["table"]) == split["types"]
     )
+    split["open"] = locked.why_open(store, split) if split["evaluations"] else None
     return split
 
 

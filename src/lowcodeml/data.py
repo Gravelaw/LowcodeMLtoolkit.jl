@@ -3615,10 +3615,18 @@ def lock_of(store: Store, table: str) -> str | None:
     found = locks(store.manifest())
     if table in found:
         return found[table]
-    if same := next((split for other, split in found.items() if rows_alike(store, table, other)), None):
-        return same
+    if same := alike_splits(store, table):
+        return same[0]
     held = held_rows(store, table)
     return next((f["split"] for f in held["from"].values() if not f.get("unclear")), None) if held else None
+
+
+def alike_splits(store: Store, table: str) -> list[str]:
+    """The splits in use of tables with the very same rows, for a table that has no test rows of its own."""
+    found = locks(store.manifest())
+    if table in found:
+        return []
+    return [split for other, split in found.items() if rows_alike(store, table, other)]
 
 
 _made_again: ContextVar[str | None] = ContextVar("made_again", default=None)
@@ -3653,7 +3661,8 @@ def locked_files(store: Store, table: str, split_id: str) -> list[Path]:
     if held := held_rows(store, table):
         return [locked.file_of(store, held["id"])]
     others = _of_other_splits(store, table)
-    return [split_file(store, split_id, "test"), *([others] if others else [])]
+    splits = dict.fromkeys([split_id, *alike_splits(store, table)])
+    return [*(split_file(store, s, "test") for s in splits), *([others] if others else [])]
 
 
 def _of_other_splits(store: Store, table: str) -> Path | None:
@@ -3668,8 +3677,8 @@ def locked_name(store: Store, table: str, split_id: str) -> str:
         [first, *more] = [*held["from"].values()] or [{}]
         # The very rows of a split keep its name when its table goes, so nothing counts as changed then.
         return first["split"] if first.get("same") and not more else held["id"]
-    others = _of_other_splits(store, table)
-    return digest([split_id, others.stem]) if others else split_id
+    others, more = _of_other_splits(store, table), alike_splits(store, table)[1:]
+    return digest([split_id, *more, *([others.stem] if others else [])]) if others or more else split_id
 
 
 def splits_of(store: Store, table: str) -> list[str]:
@@ -3677,14 +3686,18 @@ def splits_of(store: Store, table: str) -> list[str]:
     if not (lock := lock_of(store, table)):
         return []
     held = store.table_entry(table).get("locked", {}).get("from", {})
-    return list(dict.fromkeys([lock, *(f["split"] for f in held.values() if not f.get("unclear"))]))
+    return list(
+        dict.fromkeys(
+            [lock, *alike_splits(store, table), *(f["split"] for f in held.values() if not f.get("unclear"))]
+        )
+    )
 
 
 def test_count(store: Store, table: str, split: dict) -> int:
     """How many rows of this table are locked."""
     if held := held_rows(store, table):
         return held["rows"]
-    if not _of_other_splits(store, table):
+    if not _of_other_splits(store, table) and len(alike_splits(store, table)) < 2:
         return split["rows"]["test"]
     return _locked_rows(locked_files(store, table, split["id"])).select(pl.len()).collect().item()
 

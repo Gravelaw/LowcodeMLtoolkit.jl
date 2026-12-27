@@ -48,15 +48,22 @@ def ended(store: Store, manifest: dict, made: dict | None = None) -> list[Ended]
         found[line["split"]] = {"table": line["table"], "over": False}
     of = {}
     for split in found:
-        folder = store.path / "splits" / split
-        if (folder / "split.json").is_file() and store_files.find(folder / "test"):
-            of[split] = read_json(folder / "split.json")["snapshot"]
+        if snapshot := _snapshot(store, split):
+            of[split] = snapshot
     last, in_use = {snapshot: split for split, snapshot in of.items()}, tables.locks(manifest).values()
     return [
         Ended(split, found[split]["table"], snapshot, found[split]["over"], last[snapshot] == split)
         for split, snapshot in of.items()
         if split not in in_use
     ]
+
+
+def _snapshot(store: Store, split: str) -> str | None:
+    """The rows that a split was made from. None when somebody deleted its files."""
+    folder = store.path / "splits" / split
+    if (folder / "split.json").is_file() and store_files.find(folder / "test"):
+        return read_json(folder / "split.json")["snapshot"]
+    return None
 
 
 def candidates(
@@ -75,6 +82,26 @@ def candidates(
             name, more = f"earlier rows of {e.table}" + (f" ({more})" if more > 1 else ""), more + 1
         before[name] = e.split
     return before | used
+
+
+def holds(store: Store) -> list[str]:
+    """Every split whose test rows are locked somewhere, or would be when they come back."""
+    manifest = store.manifest()
+    return [*tables.locks(manifest).values(), *(e.split for e in ended(store, manifest) if not e.over)]
+
+
+def why_open(store: Store, split: dict) -> str | None:
+    """What stands beside a score when its test rows are no longer closed. The score stays as it was."""
+    manifest, said = store.manifest(), None
+    if split["id"] in tables.locks(manifest).values() or not split["rows"]["test"]:
+        return None
+    if not _snapshot(store, split["id"]):
+        said = "their files were deleted"
+    elif split["id"] in manifest.get("released", []):
+        said = "the purpose of the project was changed to answering questions about data"
+    elif any(e.split == split["id"] and e.over for e in ended(store, manifest)):
+        said = f"new ones were set aside for {split['table']} since"
+    return said and f"These test rows are no longer closed: {said}. The score is from before."
 
 
 def _held_splits(held: dict | None) -> dict[str, tuple[str, int]]:
@@ -120,7 +147,7 @@ def find(
     parts, facts, hidden, unclear, ask = [], {}, set(), [], []
     for name, split_id in splits.items():
         folder = store.path / "splits" / split_id
-        if not (folder / "split.json").is_file() or not store_files.find(folder / "test"):
+        if not _snapshot(store, split_id):
             continue
         split = read_json(folder / "split.json")
         if split["table"] not in store.manifest()["tables"] and not _readable(store, split):
