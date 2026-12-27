@@ -1701,6 +1701,7 @@ def _projects_and_data(app: Server) -> None:
         """Steps can give new names, or take away one that a person gave."""
         try:
             store = app.store(project)
+            steps = data.steps_meant(store, table, steps)
             columns = [*data.table_meta(store, table)["types"]]
             question = _new_names(
                 store, table, renames.changed(store.table_entry(table)["steps"], steps, columns)
@@ -1743,10 +1744,11 @@ def _projects_and_data(app: Server) -> None:
             ),
         ],
     ) -> dict:
-        """Replace all cleaning steps of a table. describe_project shows the current ones; include those that
-        should stay. Returns the number of rows before and after each step."""
+        """Replace all cleaning steps of a table. describe_project shows the current ones. Include those that
+        should stay, such as {"step": 2} for the second one as it is now. Returns the number of rows before and after each step."""
         approved(answer)
-        return app.act(project, "steps", table=table, steps=steps)
+        meant = data.steps_meant(app.store(project), table, steps)
+        return app.act(project, "steps", table=table, steps=meant)
 
     @app.tool("Rename columns")
     def rename_columns(
@@ -3836,8 +3838,8 @@ def _operations(app: Server) -> None:
         ] = None,
     ) -> dict:
         """Puts the new file in the place of the old one and makes all again that was made from the table: tables,
-        charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `says` of each table,
-        `fixed` and `left`."""
+        charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `says` of each table and
+        of those `beside`, `fixed` and `left`."""
         approved(answer)
         path = str(app.file(project, folder or "", file)) if file else None
         fits = {"accept_blanks": accept_blanks, "own_types": own_types}

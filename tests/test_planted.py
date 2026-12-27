@@ -320,6 +320,31 @@ def test_a_wrong_tool_that_is_listed_gives_nobody_away(careful, monkeypatch, wro
         assert re.search(r'"mean": \d|"\d\d": \d', said), "groups of enough people are still said"
 
 
+WRITTEN = {
+    "ward": ["Lone-ward (20)", "Lone-w…", "lone ward", "ward: Lone-ward", "LONE-WARD", "Lone-ward, all rows"],
+    "age": ["97.00", "97 years", "over 90", "96 to 98", "ninety-seven", "9.7e1"],
+}
+
+
+@pytest.mark.parametrize("key", WRITTEN)
+def test_a_label_that_nobody_can_read_takes_its_number_along(careful, monkeypatch, key):
+    """A wrongly counted tool that writes its labels in its own way, or beside its numbers."""
+    monkeypatch.setitem(sent.SENT, "listed", {sent.GROUPS: "**"})
+    asked, fine = {"table": "staff", "by": key}, {"ward": "North", "age": "42"}[key]
+    lone, value = WRITTEN[key], OWN[key]
+    answers = [{"groups": [{"label": w, "mean": value}, {"label": fine, "mean": 2500.5}]} for w in lone]
+    side = {"labels": [{"ward": "Lone-ward", "age": "97"}[key], fine], "means": [value, 2500.5]}
+    for answer in [*answers, side]:
+        counted.COUNTS.set([{"table": "staff", "by": [key], "left_out": False}])
+        who = ACTOR.set("an assistant")
+        try:
+            said = json.dumps(gate.Gate(careful, asked).clean("listed", asked, answer))
+        finally:
+            ACTOR.reset(who)
+            counted.COUNTS.set(None)
+        assert not SEEN.search(said) and "2500.5" in said, (answer, said)
+
+
 def test_weak_spots_are_groups_of_enough_people(table, tmp_path, monkeypatch):
     """What was found for a person is kept, and an assistant that asks later hears less of it."""
     p = lc.create(tmp_path / "p", task="classification")

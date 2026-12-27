@@ -402,8 +402,8 @@ class Project:
         things: list[str] | None = None,
     ) -> dict:
         """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
-        "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that an
-        assistant made with SQL and whose numbers it may receive. `things` names columns that stand for
+        "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that do
+        not show how many people are behind them, and whose numbers may be sent. `things` names columns that stand for
         things, such as shops, and not for people, each as "table.column"."""
         from . import assistants
 

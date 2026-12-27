@@ -6,13 +6,13 @@ from __future__ import annotations
 
 import math
 
-from scipy.stats import norm
+from scipy.stats import norm, t
 
 from . import data as tables
 from . import overview, samples
 from .links import LIMIT
 from .portable import PipelineError
-from .project import Progress, Store, read_json, silent
+from .project import Progress, Store, read_json, silent, write_json
 
 ALPHA = 0.05
 WIDTH = 2 * 1.96  # standard errors from the lower to the upper end of a range
@@ -20,6 +20,7 @@ WORDS = {"changed": "Changed", "new": "New", "gone": "Gone", "same": "The same w
 _MONTHS = ("period", "period average")  # they compare two months of one table, and are other months each time
 _SHAPES = ("many labels", "long tail")
 _OWN_LIMIT = 1.2
+FEW = 50  # persons, or rows; with fewer, false changes are common
 _WEAK = "too weak to be listed"
 _FEWER = "Findings about {target} are left out, because other rows are locked as test rows now."
 _NOT_LOOKED = (
@@ -114,16 +115,38 @@ def _counted(kept: dict, kind: str, columns: list[str], finding: dict | None) ->
     return (0, total) if kind == "far values" and fact["kind"] == "number" else None
 
 
-def _chance_of_counts(was: tuple[int, int], now_: tuple[int, int], kind: str) -> float:
-    """The chance (p-value) of two shares this far apart when nothing changed, with the correction for small counts."""
+def _alike(before: dict, after: dict, kind: str, column: str | None) -> tuple[float, float, float]:
+    """How many rows of a person count as one, before and now, and the degrees of freedom. A side without a measure, such
+    as one without a blank, takes that of the other, and at last all rows of a person count as one."""
+    sides = [k.get("alike") or {} for k in (before, after)]
+    if not any(sides):
+        return 1.0, 1.0, math.inf
+    own = [k.get("each", {}).get(f"{kind} {column}") for k in sides]
+    most = [k.get("rows") for k in sides]
+    known = own if any(own) else most
+    a, b = (one or other for one, other in (known, known[::-1]))
+    persons = [k["persons"] for k in sides if k]
+    return a, b, sum(persons) * 2 / len(persons) - 2
+
+
+def _chance_of_counts(
+    was: tuple[int, int],
+    now_: tuple[int, int],
+    kind: str,
+    alike: tuple[float, float, float] = (1, 1, math.inf),
+) -> float:
+    """The chance (p-value) of two shares this far apart when nothing changed, with the correction for small counts.
+    Rows of one person are alike, so there are fewer of them to count on than there seem to be."""
     (a, m), (b, n) = was, now_
+    a, m, b, n = a / alike[0], m / alike[0], b / alike[1], n / alike[1]
     share = (a + b) / (m + n)
     if not 0 < share < 1:
         return 1.0
     apart = max(abs(a / m - b / n) - (1 / m + 1 / n) / 2, 0)
     # The limit of a far value comes from the rows themselves, so its count moves more than a plain one.
     wider = _OWN_LIMIT if kind == "far values" else 1.0
-    return float(2 * norm.sf(apart / (wider * math.sqrt(share * (1 - share) * (1 / m + 1 / n)))))
+    error = wider * math.sqrt(share * (1 - share) * (1 / m + 1 / n))
+    return float(2 * t.sf(apart / error, alike[2]))
 
 
 def _chance_of_clues(was: dict | None, now_: dict | None, before: int, after: int) -> float:
@@ -178,6 +201,11 @@ def since(
         store, table, overview._asked(store, table, understand), overview._only_where(store, table, where)
     )
     after = read_json(place)
+    if "alike" not in after:  # kept by a version that did not measure it, and its rows are still here
+        with tables.only_rows(table, overview._only_where(store, table, where)):
+            rows = tables.scoped_scan(store, table)[0]
+            after["alike"] = overview.alike_within(rows, after["looked"]["person"], after["columns"])
+        write_json(place, after)
     return _compared(store, before, after) | {"choice": [_about(k) for k in choice]}
 
 
@@ -271,7 +299,8 @@ def _compared(store: Store, before: dict, after: dict) -> dict:
                 _counted(after, one["kind"], one["columns"], new),
             )
             if a and b:
-                chances[key], counts_[key] = _chance_of_counts(a, b, one["kind"]), (a, b)
+                alike = _alike(before, after, one["kind"], next(iter(one["columns"]), None))
+                chances[key], counts_[key] = _chance_of_counts(a, b, one["kind"], alike), (a, b)
                 if one["kind"] == "blanks":  # two looks at one finding, so either must be twice as sure
                     clue = _chance_of_clues(old, new, a[1], b[1])
                     chances[key] = min(1.0, 2 * min(chances[key], clue))
@@ -310,6 +339,10 @@ def _compared(store: Store, before: dict, after: dict) -> dict:
         line["kind"] != "link" and line["id"] not in counts_ and line["status"] == "changed" for line in lines
     ):
         notes.append("Some findings are compared by their words, without a test.")
+    persons = [k["alike"]["persons"] for k in (before, after) if k.get("alike")]
+    if min([*persons, before["scope"]["total"], after["scope"]["total"]]) < FEW:
+        what = "persons" if persons else "rows"
+        notes.append(f"Fewer than {FEW} {what} are behind an overview, so what changed is uncertain.")
     order = [*WORDS]
     lines.sort(key=lambda line: order.index(line["status"]))
     counts = {s: sum(line["status"] == s for line in lines) for s in order}
