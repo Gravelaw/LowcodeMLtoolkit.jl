@@ -34,6 +34,7 @@ from . import (
 )
 from . import portable as core
 from .data import table_name
+from .jobs import limited
 from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
@@ -3176,14 +3177,29 @@ def _tell_unfinished(folder: str) -> None:
         )
 
 
+def _tell_memory(args: argparse.Namespace, why: str) -> None:
+    if getattr(args, "json", False):
+        print(json.dumps({"error": why, "code": "memory", "details": []}), flush=True)
+    else:
+        print(f"error: {why}", file=sys.stderr, flush=True)
+    if args.command == "train":
+        _tell_unfinished(args.project)
+        sys.stderr.flush()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     as_json = getattr(args, "json", False)
     for stream in (sys.stdout, sys.stderr):  # Windows consoles may default to an older encoding
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    # Only a program of its own may be ended, not a notebook that calls this. What keeps running has jobs of its own, or
+    # must go on answering.
+    alone = argv is None and args.command not in ("ui", "mcp", "serve", "stream")
+    limit = limited(lambda why: _tell_memory(args, why), EXIT["memory"])
     try:
-        result, code = run(args)
+        with limit if alone else contextlib.nullcontext():
+            result, code = run(args)
     except PipelineError as error:
         code = EXIT.get(error.code, 3)
         if as_json:

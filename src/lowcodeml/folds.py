@@ -485,8 +485,17 @@ def tree(pid: int) -> list[psutil.Process]:
 
 def kill_tree(pid: int) -> None:
     """End a process and all that it started. They are paused first, so that none can start another meanwhile."""
+    _kill(pid, set())
+
+
+def kill_workers() -> None:
+    """End all that this process started, but not itself."""
+    _kill(os.getpid(), {os.getpid()})
+
+
+def _kill(pid: int, spare: set[int]) -> None:
     killed: dict[int, psutil.Process] = {}
-    while fresh := [p for p in tree(pid) if p.pid not in killed]:
+    while fresh := [p for p in tree(pid) if p.pid not in killed and p.pid not in spare]:
         for process in fresh:
             killed[process.pid] = process
             with contextlib.suppress(psutil.Error):

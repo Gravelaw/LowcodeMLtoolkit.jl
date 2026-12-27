@@ -1256,8 +1256,10 @@ The record holds counts, the answers, the outcomes and checksums of ids, not the
 | 4 | a gate failed |
 | 5 | drift alert |
 | 6 | a model file was damaged or changed, or needs `--allow-code` |
-| 7 | out of memory |
+| 7 | out of memory, or stopped before the memory was full |
 | 8 | project busy or changed, try again |
+
+**Too large for the memory.** Work on the command line stops at the same limit as a job in the app: three quarters of the computer's memory, with all its processes together. It says so, ends with code 7 and never leaves half a run or table. Trials that a tuning finished are kept, and the message shows the best one. Use fewer columns or rows. There is no such limit in Python, where the work is part of your own program, nor for `ui`, `mcp`, `serve` and `stream`, which keep running; jobs started from `ui` and `mcp` have it.
 
 ## Combine tables
 

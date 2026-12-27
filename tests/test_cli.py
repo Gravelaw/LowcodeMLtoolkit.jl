@@ -1,15 +1,20 @@
 """The command line, mostly its exit codes, because schedulers act on them."""
 
 import json
+import os
+import subprocess
+import sys
 from importlib import metadata
 
 import polars as pl
+import psutil
 import pytest
 from conftest import people
 from test_visits import trial
 
 import lowcodeml as lc
 from lowcodeml.cli import main
+from lowcodeml.folds import MEMORY_LIMIT, usable_cores
 from lowcodeml.project import Store
 
 
@@ -103,6 +108,64 @@ def test_out_of_memory(cli, monkeypatch):
 
     monkeypatch.setattr("lowcodeml.training.train", full)
     assert main(["train", "logistic"]) == 7
+
+
+def alone(store, *words: str, limit: int) -> subprocess.CompletedProcess:
+    """A command as a program of its own, which may use so many MB."""
+    return subprocess.run(
+        [sys.executable, "-c", "import sys; from lowcodeml.cli import main; sys.exit(main())", *words],
+        cwd=store.path,
+        env={**os.environ, MEMORY_LIMIT: str(limit << 20)},
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+
+
+LONG = ("train", "lightgbm", "--grid", "n_estimators=" + ",".join(str(2000 + i) for i in range(100)))
+
+
+def test_a_run_ends_before_the_memory_is_full(split):
+    ended = alone(split.store, *LONG, limit=40)
+    assert ended.returncode == 7, ended.stderr
+    assert "needed more than the 0.0 GB memory limit" in ended.stderr
+    assert ended.stdout == ""
+    ended = alone(split.store, *LONG, "--json", limit=40)
+    assert (ended.returncode, json.loads(ended.stdout)["code"]) == (7, "memory")
+    assert split.runs() == []
+    split.train("logistic")  # the project is not left busy
+
+
+def test_the_memory_of_the_workers_counts(split):
+    """The first process stays small. Its workers together need too much, and end with it."""
+    if usable_cores() < 2:
+        pytest.skip("one core: there are no workers")
+    code = (
+        "import subprocess, sys\n"
+        "from lowcodeml.jobs import limited\n"
+        "with limited(lambda why: print(why, flush=True), 7):\n"
+        "    worker = subprocess.Popen([sys.executable, '-c', 'x = bytearray(900 << 20); input()'],"
+        " stdin=subprocess.PIPE)\n"
+        "    print(worker.pid, flush=True)\n"
+        "    worker.wait()\n"
+        "print('went on')\n"
+    )
+    limit = {**os.environ, MEMORY_LIMIT: str(800 << 20)}
+    ended = subprocess.run(
+        [sys.executable, "-c", code], env=limit, capture_output=True, text=True, timeout=60
+    )
+    pid, why = ended.stdout.splitlines()
+    assert (ended.returncode, "0.8 GB memory limit" in why) == (7, True)
+    assert not psutil.pid_exists(int(pid)) or psutil.Process(int(pid)).status() == psutil.STATUS_ZOMBIE
+
+
+def test_a_run_within_the_limit_is_left_alone(split, monkeypatch):
+    ended = alone(split.store, "train", "logistic", "--json", limit=8000)
+    assert (ended.returncode, json.loads(ended.stdout)["id"]) == (0, "0001"), ended.stderr
+    # Called from Python, such as in a notebook, it must never end the process.
+    monkeypatch.setenv(MEMORY_LIMIT, "1")
+    monkeypatch.chdir(split.store.path)
+    assert main(["train", "logistic"]) == 0
 
 
 def test_stream_from_standard_input(cli, monkeypatch, tmp_path):
