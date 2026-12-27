@@ -20,6 +20,7 @@ from . import (
     combine,
     data,
     figures,
+    further,
     holds,
     networks,
     own_code,
@@ -187,7 +188,12 @@ def _runs(store: Store, findings: list[dict]) -> list[dict]:
 
 def _run(run: dict) -> dict:
     """What it takes to train the run again. No curve goes along, because its points can be single rows."""
-    return {**{k: run[k] for k in _OF_A_RUN if k in run}, "split": run["split"]}
+    came = further.chosen_in(run)
+    return {
+        **{k: run[k] for k in _OF_A_RUN if k in run},
+        **({"settings_from": {**came, "elsewhere": True}} if came else {}),
+        "split": run["split"],
+    }
 
 
 def _tested(store: Store, run: dict) -> bool:
@@ -407,8 +413,13 @@ def _project(content: dict, folder: Path, files: Path, place: Path, progress: Pr
         store.update(settle)
     for split in content["splits"]:
         progress(f"Setting rows of {split['table']} aside", None)
-        training.make_split(store, split["table"], **split["settings"])
+        _set_aside(store, split)
     return store
+
+
+def _set_aside(store: Store, split: dict) -> None:
+    """The same test rows. A pack from before groups were placed in another way does not say so."""
+    training.make_split(store, split["table"], **{"balanced": True, **split["settings"]})
 
 
 def _train(store: Store, content: dict, progress: Progress) -> dict[str, str]:
@@ -431,7 +442,7 @@ def _train(store: Store, content: dict, progress: Progress) -> dict[str, str]:
     for key, run in content["runs"].items():
         progress(f"Training run {key} again", None)
         split = before[run["split"]]
-        training.make_split(store, split["table"], **split["settings"])  # the open one is trained on
+        _set_aside(store, split)  # the open one is trained on
         renamed[key] = renewal.training_again(store, {**run, "id": key, "split": "of the pack"}, progress)
         if key in content["tested"]:
             training.final_evaluation(store, renamed[key], by="ithax-ml repeat")

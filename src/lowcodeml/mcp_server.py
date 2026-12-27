@@ -75,7 +75,7 @@ from . import (
 )
 from . import methods as how_made
 from .actions import run_action, set_task
-from .api import Workspace, _import_source, _table
+from .api import Workspace, _import_source, _import_sources, _table
 from .gate import Gate, told
 from .jobs import FINISHED, JobRunner, get_job, job_folder
 from .portable import (
@@ -106,7 +106,7 @@ GRAPH = (
 INSTRUCTIONS = """\
 Ithax-ML works on tables on the user's computer: import, explore, test, train, explain, forecast, deploy.
 
-Order: list_projects, then create_project or describe_project. list_files, import_file, profile_table, \
+Order: list_projects, then create_project or describe_project. list_files, look_at_file, import_file, profile_table, \
 suggest_cleaning, set_columns (types, and roles such as target, id, group, time). For a model: split_data, model_options, \
 train_model (search finds good settings), compare_runs, explain_model.
 
@@ -338,15 +338,32 @@ _IMPORT_CUT = (
 )
 VIEWS: dict[str, Callable[[Any], Any]] = {
     "import": lambda r: prune(r, *_IMPORT_CUT),
+    "import_together": lambda r: prune(r, *_IMPORT_CUT),
+    "refresh": lambda r: prune(r, *_IMPORT_CUT),
+    # Values stay out: an assistant needs the names, the types and what is in doubt.
+    "look": lambda r: prune(r, "rows", "misfits.examples", "questions.*.details"),
     "save_query": lambda r: prune(r, *_IMPORT_CUT),
     "save_result": lambda r: prune(r, *_IMPORT_CUT),
     "read_list": lambda r: prune(r, "judge"),
     "lists": lambda r: [prune(one, "checked.*.judge") for one in r],
     "save_combine": lambda r: prune(r, *_IMPORT_CUT),
+    "save_alone": lambda r: prune(r, *_IMPORT_CUT),
+    "suggest_names": lambda r: prune(r, "choices"),
     "combine": lambda r: (
         {
             k: r[k]
-            for k in ("ready", "sentence", "warnings", "recipe", "rows", "left", "right", "partly")
+            for k in (
+                "ready",
+                "sentence",
+                "warnings",
+                "recipe",
+                "rows",
+                "left",
+                "right",
+                "partly",
+                "perhaps",
+                "mixed",
+            )
             if k in r
         }
         | ({"links": [_link_view(x) for x in r["links"]]} if len(r.get("links", [])) > 1 else {})
@@ -590,6 +607,9 @@ class Link(InTime):
     measures: Annotated[dict[str, list[str]] | None, Field(description="As in the recipe")] = None
     columns: Annotated[list[str] | None, Field(description="As in the recipe")] = None
     loose: Annotated[bool, Field(description="As in the recipe")] = False
+    same: Annotated[
+        dict[str, dict[str, str]] | None, Field(description="As in the recipe, by column of `to`")
+    ] = None
     renew: Annotated[
         bool, Field(description="Suggest again what to do with columns that come from tables behind this one")
     ] = False
@@ -638,10 +658,30 @@ class Recipe(InTime):
         None
     )
     loose: Annotated[bool, Field(description="Ignore capitals and spaces when matching text")] = False
+    same: Annotated[
+        dict[str, dict[str, str]] | None,
+        Field(
+            description="Names spelled differently: {column of base: {name there: name in the other table}}. Only pairs "
+            "that the user agreed to"
+        ),
+    ] = None
     links: Annotated[
         list[Link] | None,
         Field(
             description="Settings for each added table on its own. Then only base goes beside it, no tables"
+        ),
+    ] = None
+    rename: Annotated[
+        dict[str, dict[str, str]] | None,
+        Field(
+            description="With rows: {table: {its column: the name in the others}}, for the pairs in `perhaps` that the user "
+            "says are the same"
+        ),
+    ] = None
+    read: Annotated[
+        dict[str, Literal["number", "text"]] | None,
+        Field(
+            description="With rows, for the columns in `mixed`: read the texts as numbers, or keep the column as text"
         ),
     ] = None
     alike: Annotated[
@@ -699,6 +739,18 @@ class Sample(BaseModel):
     values: Annotated[list[str] | None, Field(description="With chosen: the values to look for")] = None
 
 
+Sheet = Annotated[
+    str | None,
+    Field(description="Sheet of a workbook (the first if left out), table of a database or file in a zip"),
+]
+HeaderRow = Annotated[int | None, Field(description="Row with the column names; 0 when the file has none")]
+NameRows = Annotated[
+    Literal[1, 2] | None, Field(description="2 when the names stand in two rows, such as 2023 over Q1")
+]
+FileTypes = Annotated[
+    dict[str, str] | None,
+    Field(description="Types for columns, by their names in the file; leave_out keeps a column out of use"),
+]
 Accept = Annotated[
     list[str] | None,
     Field(
@@ -736,7 +788,7 @@ def _outcome(what: str) -> None:
 # Where the names stand that a call may have missed. For all others that is describe_project.
 NEXT = {
     **dict.fromkeys(("create_project", "list_files"), "list_projects"),
-    "import_file": "list_files",
+    **dict.fromkeys(("import_file", "import_together", "look_at_file"), "list_files"),
     **dict.fromkeys(("train_model", "preview_preparation", "add_metric"), "model_options"),
     **dict.fromkeys(("check_network", "save_network"), "network_options"),
     **dict.fromkeys(("read_dashboard", "add_to_dashboard"), "list_dashboards"),
@@ -750,6 +802,9 @@ _TOOL_OF = {
     "profile": "profile_table",
     "preview_step": "preview_table_step",
     "combine": "try_combine",
+    "look": "look_at_file",
+    "refresh": "refresh_table",
+    "save_alone": "save_unmatched",
 }
 
 
@@ -942,7 +997,7 @@ class Server:
             text = advice.mistakes(cause.errors(include_url=False), self.inputs(call.tool))
         else:
             if isinstance(cause, PipelineError) and call.gate:
-                cause = advice.helped(call.gate.judge.store, cause, call.asked)
+                cause = call.gate.plainly(advice.helped(call.gate.judge.store, cause, call.asked))
             text = _words(cause) if isinstance(cause, PipelineError) else str(error)
             text = text.removeprefix(f"Error executing tool {call.tool}: ")
         if call.gate and getattr(cause, "code", "") not in ("not_sent", "closed"):
@@ -1054,6 +1109,14 @@ class Server:
         split = training.get_split(store) if store.manifest().get("active_split") else None
         return split if split and split["rows"]["test"] else None
 
+    def sources(self, project: str, folder: str, path: str, files: str | None) -> dict:
+        """The files that become one table: those in a subfolder, or the one that holds several tables."""
+        if self.workspace.resolve(folder, path).is_dir():
+            wanted = {"folder": {"root": folder, "path": path}, "files": files}
+            return _import_sources(self.workspace, self.store(project), wanted)
+        file = self.file(project, folder, path)
+        return {"sources": [{"path": str(file)}], "source": file.name}
+
     def file(self, project: str, folder: str, file: str) -> Path:
         """A data file to import. The inside of a project is closed: the locked test rows are a file there."""
         store = self.store(project)
@@ -1064,6 +1127,11 @@ class Server:
                 "Files inside a project cannot be imported, except from exports.", "forbidden"
             )
         return path
+
+
+def _sha256(path: Path) -> str:
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _against(store: Store, table: str) -> dict[str, str]:
@@ -1243,7 +1311,12 @@ def _projects_and_data(app: Server) -> None:
             "project": project,
             "task": manifest["task"],
             "folder": str(store.path),
-            "tables": {name: prune(table, *cut) | ties[name] for name, table in tables.items()},
+            "tables": {
+                name: prune(table, *cut)
+                | ties[name]
+                | ({"can_refresh": True} if "place" in manifest["tables"][name] else {})
+                for name, table in tables.items()
+            },
             "split": split and view("split", split) | {"stale": split["stale"]},
             "runs": sorted(runs, key=lambda r: r["id"], reverse=True),
             "hidden_runs": len(every) - len(runs),
@@ -1255,8 +1328,39 @@ def _projects_and_data(app: Server) -> None:
         folder: Annotated[str, Field(description="Name of a folder from list_projects")],
         path: Annotated[str, Field(description="Subfolder, relative to that folder")] = "",
     ) -> dict:
-        """Data files that can be imported: CSV, TSV, Excel, JSON, Parquet, SQLite and DuckDB."""
+        """Data files that can be imported: CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS and Stata, also as .gz and .zip."""
         return workspace.list(folder, path)
+
+    @app.tool("Look at a file before it is imported", reads=True)
+    async def look_at_file(
+        project: Project,
+        folder: Annotated[str, Field(description="Name of a folder from list_projects")],
+        file: Annotated[str, Field(description="Path of the file, relative to that folder")],
+        ctx: Context,
+        sheet: Sheet = None,
+        header_row: HeaderRow = None,
+        name_rows: NameRows = None,
+        separator: str | None = None,
+        encoding: str | None = None,
+        types: FileTypes = None,
+    ) -> dict:
+        """Names, types, number of rows and what is in doubt, without adding anything. Each of the `questions` has the
+        `setting` that answers it: ask the user, then pass it to import_file. `parts` are the sheets, tables or files
+        inside. Values are not shown."""
+        path = str(app.file(project, folder, file))
+        options = {"sheet": sheet, "header_row": header_row, "name_rows": name_rows, "separator": separator}
+        return await app.job(ctx, project, "look", path=path, **options, encoding=encoding, types=types)
+
+    def heading(name: str, header_row: int | None, name_rows: int | None) -> str | None:
+        """What to ask before an assistant says where the names stand: a row of data would be sent as names."""
+        if not header_row and name_rows != 2:
+            return None
+        first = header_row or 1
+        rows = f"rows {first} and {first + 1}" if name_rows == 2 else f"row {first}"
+        return (
+            f"Take the names of the columns of {name} from {rows}? The assistant receives the names, so say no if "
+            f"{rows} {'hold' if name_rows == 2 else 'holds'} data."
+        )
 
     def may_import(
         project: str,
@@ -1266,6 +1370,7 @@ def _projects_and_data(app: Server) -> None:
         replace: bool,
         ctx: Context,
         header_row: int | None = None,
+        name_rows: int | None = None,
     ) -> Approval | Elicit[Approval]:
         try:
             path, split = app.file(project, folder, file), app.locked(project)
@@ -1273,19 +1378,12 @@ def _projects_and_data(app: Server) -> None:
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         asked = app.replacing(project, table, replace, ctx)
-        if header_row and careful:  # a row of data as heading would send that row as names of columns
-            question = (
-                f"Take the names of the columns of {path.name} from row {header_row}? The assistant receives the "
-                f"names, so say no if row {header_row} holds data."
-            )
-            if asked is not ALREADY:
-                question = f"{asked.message} {question}"
+        if careful and (named := heading(path.name, header_row, name_rows)):
+            question = named if asked is ALREADY else f"{asked.message} {named}"
             return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
         if split is None or asked is not ALREADY:
             return asked
-        with open(path, "rb") as handle:
-            known = hashlib.file_digest(handle, "sha256").hexdigest()
-        if known not in split.get("origins", [split["source_sha256"]]):
+        if _sha256(path) not in split.get("origins", [split["source_sha256"]]):
             return ALREADY
         question = (
             f"Import {path.name} once more, as '{table}'? '{split['table']}' was made from the same file, so the new "
@@ -1307,10 +1405,17 @@ def _projects_and_data(app: Server) -> None:
         like: Annotated[
             str | None, Field(description="Reuse types, roles and steps of this earlier table")
         ] = None,
-        sheet: Annotated[str | None, Field(description="Excel sheet; the first if left out")] = None,
-        header_row: Annotated[
-            int | None, Field(description="Row with the column names; 0 when the file has none")
+        sheet: Sheet = None,
+        header_row: HeaderRow = None,
+        name_rows: NameRows = None,
+        skip_below: Annotated[
+            int | None, Field(description="Rows below the names that hold no data, such as units")
         ] = None,
+        missing_codes: Annotated[
+            Literal["blank", "keep"] | None,
+            Field(description="Codes that an SPSS file marks as missing: blank if left out"),
+        ] = None,
+        types: FileTypes = None,
         separator: str | None = None,
         encoding: str | None = None,
         sql: Annotated[
@@ -1333,11 +1438,116 @@ def _projects_and_data(app: Server) -> None:
         approved(answer)
         path = str(app.file(project, folder, file))
         options = {"like": like, "sheet": sheet, "header_row": header_row, "separator": separator}
+        options |= {"name_rows": name_rows, "skip_below": skip_below, "types": types or None}
+        options["missing_codes"] = missing_codes
         options |= {"short_lines": short_lines, "long_lines": long_lines}
         options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(
             ctx, project, "import", path=path, name=table, **options, encoding=encoding, sql=sql
         )
+
+    def may_import_together(
+        project: str,
+        folder: str,
+        path: str,
+        table: str,
+        replace: bool,
+        ctx: Context,
+        header_row: int | None = None,
+        name_rows: int | None = None,
+    ) -> Approval | Elicit[Approval]:
+        """As for one file: a source of locked test rows is only read again when the user agrees."""
+        try:
+            sources, split = app.sources(project, folder, path, None), app.locked(project)
+            careful = assistants.settings(app.store(project))["send"] != "rows"
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        for one in sources["sources"] if split else []:
+            file = Path(one["path"])
+            if split and _sha256(file) in split.get("origins", [split["source_sha256"]]):
+                question = (
+                    f"Import {file.name} once more, into '{table}'? '{split['table']}' was made from the same file, so "
+                    f"the new table shows its {split['rows']['test']:,} locked test rows, and they are no longer a fair "
+                    "last check."
+                )
+                return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
+        asked = app.replacing(project, table, replace, ctx)
+        if careful and (named := heading(sources["source"], header_row, name_rows)):
+            question = named if asked is ALREADY else f"{asked.message} {named}"
+            return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
+        return asked
+
+    @app.tool("Import several files or sheets as one table", risky=True)
+    async def import_together(
+        project: Project,
+        folder: Annotated[str, Field(description="Name of a folder from list_projects")],
+        path: Annotated[
+            str, Field(description="A workbook, database, zip or subfolder, relative to that folder")
+        ],
+        table: Annotated[str, Field(description="Name for the new table")],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_import_together)],
+        parts: Annotated[
+            list[str] | None,
+            Field(description="Only these sheets, tables or files in a zip; all if left out"),
+        ] = None,
+        files: Annotated[str | None, Field(description='In a subfolder: a pattern such as "*.csv"')] = None,
+        same: Annotated[
+            dict[str, str] | None,
+            Field(description="Columns that some parts call otherwise: {name there: name here}"),
+        ] = None,
+        differ: Annotated[
+            Literal["keep"] | None,
+            Field(description="Put parts with other columns together all the same. Ask the user first"),
+        ] = None,
+        header_row: HeaderRow = None,
+        name_rows: NameRows = None,
+        like: str | None = None,
+        replace: Replace = False,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
+    ) -> dict:
+        """Put the sheets of a workbook, or the files of a folder, under each other as one table. Its column `from_file`
+        names the part of each row. It stops when parts have other columns: tell the user which ones."""
+        approved(answer)
+        found = app.sources(project, folder, path, files)
+        if parts:
+            if len(found["sources"]) > 1:
+                raise PipelineError("`parts` are inside one file. For a folder use `files`.", "usage")
+            found["sources"] = [{**found["sources"][0], "sheet": p} for p in parts]
+        options = {"like": like, "same": same or None, "differ": differ, "header_row": header_row}
+        options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        return await app.job(
+            ctx, project, "import_together", name=table, **found, **options, name_rows=name_rows
+        )
+
+    def may_refresh(project: str, table: str, ctx: Context) -> Approval | Elicit[Approval]:
+        try:
+            store = app.store(project)
+            workspace.may_refresh(store, table)
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        question = (
+            f"Read the file of the table '{table}' in the project '{project}' once more? If it changed, the table gets "
+            f"its new rows, and a split made from the old ones ends. Earlier runs keep their results."
+        )
+        return ask(ctx, question, f"press Update under File on the table, or use: ithax-ml refresh {table}")
+
+    @app.tool("Update a table from its file", risky=True)
+    async def refresh_table(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_refresh)],
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
+    ) -> dict:
+        """Read the file or folder of a table again, for tables with `can_refresh`. When `fresh` is false nothing was new
+        and nothing changed. Otherwise tell the user what `said` and `compared.says` say, and which tables are
+        `now_outdated`."""
+        approved(answer)
+        fits = {"accept_blanks": accept_blanks or False, "own_types": own_types or False}
+        return await app.job(ctx, project, "refresh", table=table, **fits)
 
     @app.tool("Profile a table", reads=True)
     async def profile_table(
@@ -1935,9 +2145,51 @@ def _projects_and_data(app: Server) -> None:
     ) -> dict:
         """Put tables together without SQL. Shows how many rows match, warnings and a few rows, which `sample`
         can choose; nothing is saved. Leave settings out to have them suggested, and tell the user what was
-        suggested. With tables of different kinds the recipe comes back with `links`, one for each kind."""
+        suggested; `before` says that it is the match of the last combination that was kept. With tables of different
+        kinds the recipe comes back with `links`, one for each kind."""
         rows = sample.model_dump() if sample else None
         return await app.job(ctx, project, "combine", **recipe.model_dump(), sample=rows)
+
+    @app.tool("Find names that nearly match", reads=True)
+    async def suggest_names(
+        project: Project,
+        recipe: Recipe,
+        ctx: Context,
+        of: Annotated[
+            str | None, Field(description="With several added tables: the one that is meant")
+        ] = None,
+        column: Annotated[
+            str | None, Field(description="Column of base with the names, if several columns are matched")
+        ] = None,
+        spelling: Annotated[
+            Literal["normal", "loose"], Field(description="loose: more typing errors")
+        ] = "normal",
+        accept_time: Annotated[bool, Field(description="Also compare very many names")] = False,
+    ) -> dict:
+        """For rows without a match: names of the other table that are nearly the same. This only proposes. Ask the user
+        which pairs are the same, then put those into `same` of the recipe. Where `to` is null, two are as close."""
+        options = {"of": of, "column": column, "spelling": spelling, "accept_time": accept_time}
+        return await app.job(ctx, project, "suggest_names", **recipe.model_dump(), **options)
+
+    @app.tool("Keep rows without a match as a table", risky=True)
+    async def save_unmatched(
+        project: Project,
+        recipe: Recipe,
+        table: Annotated[str, Field(description="Name for the new table")],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_save)],
+        side: Annotated[
+            Literal["first", "other"],
+            Field(description="first: rows of base. other: rows of the added table"),
+        ] = "first",
+        of: Annotated[
+            str | None, Field(description="With several added tables: the one that is meant")
+        ] = None,
+        replace: Replace = False,
+    ) -> dict:
+        """Keep the rows that a combination finds no match for, so that the user can look at them and repair them."""
+        approved(answer)
+        return await app.job(ctx, project, "save_alone", name=table, side=side, of=of, **recipe.model_dump())
 
     @app.tool("Save a combination as a table", risky=True)
     async def save_combine(
