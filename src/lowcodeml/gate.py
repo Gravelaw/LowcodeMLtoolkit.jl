@@ -1401,11 +1401,14 @@ _OF_FILE: dict[str, list[tuple[re.Pattern, str]]] = {
 
 
 def _new_file(gate: Gate, asked: dict, result: dict) -> dict:
-    """What differs from the file before. A blank or a new label can be that of one person, so its rows stay uncounted."""
+    """What differs from the file before. A blank or a new label can be that of one person, so its rows stay uncounted.
+    A file can be about one person, too, so of the files of a table only their number is told."""
 
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
-            return {k: walk(v) for k, v in node.items()}
+            parts = {k for k, v in node.items() if k == "files" and isinstance(v, list | tuple)}
+            gate.held += len(parts)
+            return {k: len(v) if k in parts else walk(v) for k, v in node.items()}
         if isinstance(node, list | tuple):
             return [walk(v) for v in node]
         if not isinstance(node, str):

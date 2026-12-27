@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 
 import polars as pl
 import pytest
 from test_gate import NO, P, T, ask, server
 
 import lowcodeml as lc
+from lowcodeml import counted
 
 ROW = r"Hansen|Moreau|Fossum|9310190|8450077"
 FOLDER = {"folder": "shared"}
@@ -152,3 +154,42 @@ async def test_texts_that_could_be_numbers_are_not_shown(home):
     )
     assert not error and "Hansen" not in text and "9310190" not in text, text
     assert json.loads(text)["mixed"] == [{"column": "pay", "numbers_in": ["a"], "text_in": ["b"]}]
+
+
+async def test_one_file_for_each_person(home):
+    folder = home / "shared" / "patients"
+    folder.mkdir()
+    people = ("Anna Hansen", "Luc Moreau", "Ida Fossum", "Per Lund", "Eva Berg", "Jon Dahl", "Kim Vik")
+    for i, name in enumerate(people):
+        rows = "\n".join(f"{n},{n * 1.5}" for n in range(1131 + i))
+        (folder / f"{name}.csv").write_text(f"day,pay\n{rows}\n")
+    app, p = server(home), lc.open(home / "work" / "demo")
+    calls = [("import_together", {**P, **FOLDER, "path": "patients", "table": "all"})]
+    look = [("describe_project", P), ("refresh_table", {**P, "table": "all"})]
+    made = await ask(app, calls + look, answered=False)
+    assert counted.candidates(p.store, "all")["from_file"], "the files are called after people"
+    counted.answer(p.store, ["all.from_file"])
+    with (folder / "Kim Vik.csv").open("a") as file:
+        file.write("9999,1\n")
+    made += await ask(app, look[::-1], answered=False)
+    for tool, error, text in made:
+        assert not error, text
+        assert not re.search(rf"\b113\d\b|{'|'.join(n.split()[1] for n in people)}", text), (tool, text)
+    assert json.loads(made[-1][2])["tables"]["all"]["source"]["files"] == 7
+
+
+@pytest.mark.parametrize(
+    "names, people",
+    [
+        (("may.csv", "june.csv", "july 2.csv"), False),
+        (("a.xlsx, Anna Hansen", "b.xlsx, Luc Moreau", "Vik, Kim.sas7bdat"), True),
+    ],
+)
+def test_files_of_people_by_their_names(home, monkeypatch, names, people):
+    p = lc.open(home / "work" / "demo")
+    pl.DataFrame({"x": range(30), "of": [names[i % 3] for i in range(30)]}).write_csv(home / "a.csv")
+    p.add(home / "a.csv", "a")
+    meta = counted.data.table_meta(p.store, "a")
+    meta["source"]["part_column"] = "of"
+    monkeypatch.setattr(counted.data, "table_meta", lambda store, table: meta)
+    assert counted._files_of_people(p.store, "a") == ({"of"} if people else set())
