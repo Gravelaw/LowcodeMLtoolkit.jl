@@ -1,7 +1,7 @@
 name: Release
 
-# A tag such as v0.2.0b1 on main publishes to PyPI, once the owner approves it in the environment "pypi".
-# Started by hand, it publishes a trial to TestPyPI, once the owner approves it in the environment "testpypi".
+# A tag such as v0.2.0b1 on main publishes to PyPI. Started by hand, it publishes a trial to TestPyPI.
+# It waits for an approval only if the environment "pypi" or "testpypi" names a reviewer.
 # There is no stored password: PyPI trusts this file in this repository (trusted publishing). Do not rename it.
 on:
   push:
