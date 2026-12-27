@@ -1225,11 +1225,15 @@ def test_a_worked_out_target_behind_a_query_on_the_combined_table(noisy, tmp_pat
         p.save_query(f"SELECT * FROM {table}", f"{table}_all")
         p.save_query(f"SELECT * FROM {table}_all WHERE x < 8", f"{table}_some")
         for name in (table, f"{table}_all", f"{table}_some"):
-            split, run, _ = warned(p, name, "goal")
             # Of two columns that made the target, one alone need not tell it, unless it chose the rows.
             told = inside == "best" or goal == "y * 2"
-            assert (split, "noise" in run) == (told, told), name
-            assert "x" not in run
+            if name.endswith("some"):
+                split, run, _ = warned(p, name, "goal")
+                assert (split, "noise" in run, "x" in run) == (told, told, False), name
+                continue
+            p.roles(name, goal="target")
+            found = p.origin(name, "noise")
+            assert bool(found["rows_chosen_by"] or found["reads_target"]) == told, name
 
 
 def test_many_columns_are_compared_and_an_equal_one_changes_nothing(tmp_path):
