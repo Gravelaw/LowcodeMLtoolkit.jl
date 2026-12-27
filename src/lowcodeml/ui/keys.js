@@ -35,7 +35,7 @@ export const stopIn = (node) => node?.closest("[data-one-stop]")?.querySelector(
  */
 export function oneStop(root, { lines, head = () => null, grid, label, each = "lines", name }) {
   const hint = Object.assign(document.createElement("p"), { className: "keys", id: `keys-${(count += 1)}` });
-  let at = null, wish = null, writing = false, before = "", byLine = false, typed = "", last = 0;
+  let at = null, wish = null, writing = false, before = "", byLine = false, typed = "", last = 0, open = null;
   root.dataset.oneStop = "";
 
   const controls = (line) => (line ? [...line.querySelectorAll(USED)].filter((n) => n.type !== "hidden" && !line.contains(n.closest("[popover]"))) : []);
@@ -46,6 +46,8 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
     return true;
   };
   const usable = (line) => controls(line).filter(seen);
+  /** The lines with something to use. Looked up once, until the list changes: with hundreds of lines it takes a while. */
+  const inUse = () => (open ??= lines().filter((line) => usable(line).length));
   /** The place of a control in its line: the column of a table, then its order in the cell. */
   const slot = (line, n) => {
     const cell = n.closest("td, th");
@@ -64,7 +66,8 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
   };
   const chosen = () => lines().flatMap(controls).find((n) => n.type === "radio" && n.checked && seen(n));
   /** Exactly one control can be reached with the Tab key. Runs again whenever the list changes. */
-  function settle(next) {
+  function settle() {
+    open = null;
     const body = lines().flatMap(controls), all = [...controls(head()), ...body];
     if (grid) {
       body.length ? grid.setAttribute("role", "grid") : grid.removeAttribute("role");
@@ -75,8 +78,7 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
     hint.textContent = body.length ? `Up and Down for ${each}, ${across ? "Left and Right in a line, " : ""}letters for a name, Enter to change, Tab to go on` : "Left and Right for the headings, Tab to go on";
     if (!all.length) return void (at = null);
     const here = new Set(all), was = places.get(label);
-    if (next) at = next;
-    else if (!here.has(at) || !seen(at)) at = chosen() ?? (was && all.find((n) => nameOf(n) === was && seen(n))) ?? first() ?? all[0];
+    if (!here.has(at) || !seen(at)) at = chosen() ?? (was && all.find((n) => nameOf(n) === was && seen(n))) ?? first() ?? all[0];
     for (const n of all) {
       const mine = n === at;
       if (n.tabIndex !== (mine ? 0 : -1)) n.tabIndex = mine ? 0 : -1;
@@ -84,35 +86,68 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
       else if (n.dataset.stop) delete n.dataset.stop;
     }
   }
+  /** The stop goes from one control to another, and nothing else is touched. */
+  function moveTo(next) {
+    if (next === at) return;
+    if (at) {
+      at.tabIndex = -1;
+      delete at.dataset.stop;
+    }
+    at = next;
+    at.tabIndex = 0;
+    at.dataset.stop = "here";
+  }
+  /** Something that sticks to the edge of the screen, such as a panel or a row of buttons, may lie over the control. */
+  function uncover(n) {
+    for (const block of ["center", "start"]) {
+      const { left, top, width, height } = n.getBoundingClientRect(), over = document.elementFromPoint(left + width / 2, top + height / 2);
+      if (over && (n.contains(over) || over.contains(n))) return;
+      n.scrollIntoView({ block, inline: "nearest" });
+    }
+  }
+  /** `line` is where the keyboard is, or null. The room for the words about the keys stays, so that nothing moves away from the mouse. */
+  let marked = null;
+  function mark(line) {
+    marked?.classList.remove("here");
+    marked = line;
+    line?.classList.add("here");
+    hint.classList.toggle("on", Boolean(line));
+    if (line) hint.classList.add("room");
+  }
   const lineOf = (n) => [head(), ...lines()].find((line) => line?.contains(n));
 
   root.addEventListener("focusin", ({ target }) => {
     const line = lineOf(target);
     if (!line || !controls(line).includes(target)) return;
     if (!byLine) wish = slot(line, target);
-    byLine = false;
     writing = target.matches(WRITTEN) && pressed !== null && (pressed === target || pressed.closest?.("label")?.contains(target) === true);
     before = target.value;
-    if (target !== at) settle(target);
+    moveTo(target);
+    if (pressed === null) {
+      mark(line);
+      if (!byLine) requestAnimationFrame(() => document.activeElement === target && uncover(target));
+    }
     places.set(label, nameOf(target));
-    const all = lines().filter((l) => usable(l).length), number = all.indexOf(line) + 1;
+    const all = inUse(), number = all.indexOf(line) + 1;
     place.textContent = [target.getAttribute("aria-description"), number && `${number} of ${all.length}`].filter(Boolean).join(", ");
     describe(target, true);
   });
   root.addEventListener("focusout", ({ target, relatedTarget }) => {
     if (target.matches(USED)) describe(target, false);
     writing = false;
-    const back = !root.contains(relatedTarget) && chosen(); // browsers only stop at the round button that is chosen
-    if (back && back !== at) settle(back);
+    mark(null);
+    const back = at?.type === "radio" && !root.contains(relatedTarget) && chosen(); // browsers only stop at the round button that is chosen
+    if (back) moveTo(back);
   });
 
   function go(line) {
     const to = beside(line);
     if (!to) return;
-    settle(to); // the styles keep the stop clear of the headings when it is scrolled to
+    moveTo(to); // the styles keep the stop clear of the headings when it is scrolled to
     byLine = true;
     to.focus();
     byLine = false;
+    uncover(to);
   }
   root.addEventListener("keydown", (e) => {
     const { target, key } = e, line = lineOf(target);
@@ -155,7 +190,7 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
     if (key.length === 1) {
       if (text) return void (writing = true);
       done();
-      const now = performance.now(), all = lines().filter((l) => usable(l).length), begin = all.indexOf(line);
+      const now = performance.now(), all = inUse(), begin = all.indexOf(line);
       typed = now - last > PAUSE ? key : typed + key;
       last = now;
       const one = [...typed].every((c) => c === typed[0]) ? typed[0] : typed; // the same letter again: the next one with it
@@ -165,14 +200,16 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
     if (key === "ArrowLeft" || key === "ArrowRight") {
       const all = usable(line), next = all[all.indexOf(target) + (key === "ArrowLeft" ? -1 : 1)];
       if (next || list || text || target.type === "radio") done(); // past the end, the keys move a wide table
-      if (next) settle(next);
-      return next?.focus();
+      if (!next) return;
+      moveTo(next);
+      next.focus();
+      return uncover(next);
     }
     const step = { ArrowUp: -1, ArrowDown: 1, PageUp: -PAGE, PageDown: PAGE }[key];
     if (!step && key !== "Home" && key !== "End") return;
     done();
     writing = false;
-    const all = lines().filter((l) => usable(l).length), now = all.indexOf(line);
+    const all = inUse(), now = all.indexOf(line);
     if (!all.length) return;
     const to = step ? now + step : key === "Home" ? 0 : all.length - 1;
     if (step === -1 && now <= 0) return usable(head()).length && line !== head() ? go(head()) : undefined;

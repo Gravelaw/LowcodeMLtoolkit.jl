@@ -242,3 +242,34 @@ def test_a_line_that_the_keys_lead_to_is_in_sight(opened):
     ]:
         press(page, key)
         assert page.evaluate(clear), f"after {key}: {here(page)}"
+
+
+def test_a_click_below_a_list_does_not_miss(opened):
+    page = opened(12)  # noqa: F811
+    page.get_by_role("button", name="code", exact=True).click()
+    page.get_by_role("button", name=re.compile("Name the codes of code")).click()
+    dialog = page.get_by_role("dialog")
+    fields, cancel = dialog.get_by_role("textbox"), dialog.get_by_role("button", name="Cancel")
+    for by_mouse in (True, False):
+        fields.first.click() if by_mouse else fields.nth(1).press("ArrowUp")
+        page.keyboard.type("n")
+        before = cancel.bounding_box()
+        page.mouse.move(before["x"] + 5, before["y"] + before["height"] * 0.9)
+        page.mouse.down()
+        assert cancel.bounding_box() == before
+        page.mouse.move(5, 5)  # let go elsewhere: this was no click
+        page.mouse.up()
+
+
+def test_the_focus_is_not_hidden_on_a_small_screen(opened):
+    page = opened(12)  # noqa: F811
+    page.set_viewport_size({"width": 680, "height": 430})  # a window at 200%
+    page.get_by_role("button", name="Clean this table").click()
+    page.get_by_role("grid", name="Columns of people").get_by_role("button", name="left", exact=True).focus()
+    in_sight = """() => {
+        const n = document.activeElement, at = n.getBoundingClientRect();
+        return n.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2));
+    }"""
+    for key in ["ArrowDown"] * 11 + ["ArrowLeft"] + ["ArrowUp"] * 11:
+        press(page, key)
+        assert page.evaluate(in_sight), f"after {key}: {here(page)}"

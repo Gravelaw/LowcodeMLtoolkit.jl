@@ -2360,9 +2360,12 @@ tr.on td:last-child {
   color: var(--soft);
   font-size: var(--text-small);
 }
-.choices:has([data-stop]:focus-visible) + .keys,
-.scroll:has([data-stop]:focus-visible) > .keys {
+.keys.room {
   display: block;
+  visibility: hidden; /* its room stays, so that a click on what is below does not miss */
+}
+.keys.on {
+  visibility: visible;
 }
 .scroll > .keys {
   position: sticky;
@@ -2381,7 +2384,7 @@ tr.on td:last-child {
 table [data-stop]:focus-visible {
   outline-offset: -2px; /* a cell hides what goes beyond it */
 }
-tr:not(.more):has([data-stop]:focus-visible) > * {
+tr.here > * {
   background: var(--tint);
 }
 tr.more td {
