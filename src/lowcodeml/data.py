@@ -1174,6 +1174,14 @@ def _detect_separator(head: str, header_row: int) -> str:
     return best
 
 
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _set_apart_by_spaces(head: str) -> str | None:
     """What stands between the columns of a file that is aligned with spaces: two or more, or at least one. Every line
     needs as many values as the others, and no other separator may split them."""
@@ -1182,7 +1190,11 @@ def _set_apart_by_spaces(head: str) -> str | None:
         return None
     for apart in (r" {2,}", r" +"):
         widths = {len(re.split(apart, line)) for line in lines}
-        if len(widths) == 1 and widths.pop() >= 2:
+        if len(widths) != 1 or max(widths) < 2:
+            continue
+        # A single space also stands within a name, so then most of the columns have to be numbers.
+        last = re.split(apart, lines[-1])
+        if apart == r" {2,}" or 2 * sum(map(_is_number, last)) > len(last):
             return apart
     return None
 

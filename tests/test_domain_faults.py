@@ -5,6 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import portable as core
 from lowcodeml import summary
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import ACTOR
@@ -313,6 +314,12 @@ def test_the_last_day_of_a_series_is_asked_about_and_the_day_is_not(tmp_path):
     assert sorted(s["column"] for s in asked) == ["days", "last"]
     assert "Together with cycle" in asked[0]["evidence"]
     assert not p.train("linear", features=["cycle", "heat"])["suspects"]
+    p.roles("t", engine=None)
+    p.split("t")
+    assert sorted(s["column"] for s in p.train("linear", features=["cycle", "last", "days"])["suspects"]) == [
+        "days",
+        "last",
+    ]
 
 
 def test_components_are_changed_as_they_are_made():
@@ -365,3 +372,83 @@ def test_equal_answers_to_a_few_questions_are_no_copies(tmp_path):
     assert not [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
     assert p.related_rows("t")["copies"] == 0
     assert not any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+def _alike(kind: str, n: int = 600) -> pl.DataFrame:
+    """Different people, wards or products whose columns go together."""
+    rng = np.random.default_rng(1)
+    if kind == "ages":
+        age = rng.integers(20, 70, n)
+        return pl.DataFrame(
+            {
+                "age": age,
+                "born": 2024 - age,
+                "sex": rng.choice(["f", "m"], n),
+                "ill": rng.choice(["y", "n"], n),
+            }
+        )
+    if kind == "wards":
+        ward = rng.integers(0, 12, n)
+        facts = {"ward": ward, "beds": ward * 3 + 10, "floor": ward // 3, "head": ward % 5}
+        return pl.DataFrame({**facts, "sex": rng.choice(["f", "m"], n), "ill": rng.choice(["y", "n"], n)})
+    if kind == "sales":
+        product = rng.integers(0, 40, n)
+        return pl.DataFrame(
+            {"product": product, "price": product * 1.5 + 3, "ill": np.where(product % 3, "y", "n")}
+        )
+    if kind == "marks":
+        one, two = rng.integers(0, 5, (2, n))
+        return pl.DataFrame({"one": one, "two": two, "total": one + two, "ill": rng.choice(["y", "n"], n)})
+    mood = rng.normal(size=n)  # a survey whose questions ask about the same
+    return pl.DataFrame(
+        {f"q{i}": np.clip(np.round(mood + rng.normal(0, 0.4, n)), -2, 2).astype(int) for i in range(8)}
+    ).with_columns(ill=pl.Series(rng.choice(["y", "n"], n)))
+
+
+@pytest.mark.parametrize("kind", ["ages", "wards", "survey", "sales", "marks"])
+def test_different_people_with_alike_data_are_no_copies(tmp_path, kind):
+    p = _project(tmp_path, _alike(kind).with_row_index("nr", offset=1), ill="target")
+    assert not [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
+    assert p.related_rows("t")["copies"] == 0
+    assert not any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+def test_copies_of_people_with_many_facts_are_found(tmp_path):
+    rng = np.random.default_rng(2)
+    df = _alike("ages").with_columns(
+        height=pl.Series(rng.normal(170, 9, 600).round(1)), town=pl.Series(rng.integers(0, 90, 600))
+    )
+    df = pl.concat([df, df.sample(60, seed=1)]).sample(fraction=1, shuffle=True, seed=3)
+    p = _project(tmp_path, df.with_row_index("nr", offset=1), ill="target")
+    assert [f["rows"] for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"] == [60]
+    assert any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+def test_years_say_when_and_name_nothing(tmp_path):
+    rng = np.random.default_rng(0)
+    year = np.sort(rng.integers(1990, 2024, 800))
+    facts = rng.normal(size=(40, 2))[year - 1990].round(3)
+    df = pl.DataFrame(
+        {
+            "year": year,
+            "price": facts[:, 0],
+            "rate": facts[:, 1],
+            "x": rng.normal(size=800),
+            "y": rng.choice(["a", "b"], 800),
+        }
+    )
+    asked = _project(tmp_path, df, y="target").related_rows("t")["questions"]
+    assert [(q["column"], q["use"]) for q in asked] == [("year", "time")]
+
+
+def test_a_list_of_names_stays_one_column(tmp_path):
+    names = [f"{a} {b}" for a in ("Anna", "Ben", "Cleo") for b in ("Smith", "Jones", "Li")]
+    (tmp_path / "t.csv").write_text("full name\n" + "\n".join(names) + "\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv")
+    assert p.frame("t").columns[1:] == ["full name"]
+
+
+def test_an_old_model_with_a_column_called_true_goes_on():
+    rows = pl.DataFrame({"true": [1, 2], "TRUE": [5, 6]})
+    assert rows.select(v=core.compile_formula("true + TRUE", rows.schema))["v"].to_list() == [6, 8]

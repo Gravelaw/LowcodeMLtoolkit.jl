@@ -438,6 +438,9 @@ def _add_up(df: pl.DataFrame, target: str, names: list[str], within: str | None)
     if within in df.columns:
         steady = df.group_by(within).agg(pl.col(called).drop_nulls().n_unique()).select(called).max().row(0)
         asked = [c for c, n in zip(called, steady, strict=True) if n <= 1] or called
+    else:  # without a group: one that holds still over many rows while another one moves on
+        moves = df.select((pl.col(c) != pl.col(c).shift()).mean() for c in called).row(0)
+        asked = [c for c, m in zip(called, moves, strict=True) if m <= 0.5 * max(moves)] or called
     said = {
         c: f"Together with {listed([o for o in called if o != c])} it gives {target} exactly, by adding and subtracting."
         for c in asked

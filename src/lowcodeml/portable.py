@@ -838,9 +838,7 @@ def compile_formula(formula: str, schema: pl.Schema, functions: dict[str, Callab
     def walk(node: ast.expr) -> pl.Expr:
         if isinstance(node, ast.Constant) and isinstance(node.value, str | int | float | bool | None):
             if isinstance(node.value, bool) and node.kind in schema:
-                raise PipelineError(
-                    f"The table has a column called {node.kind}. Write [{node.kind}] for the column."
-                )
+                return column(node.kind)  # models from before true and false were words; see `check_written`
             return literal(node.value)
         if isinstance(node, ast.Name):
             return column(node.id)
@@ -952,6 +950,10 @@ def check_written(formula: str, rows: pl.DataFrame) -> None:
             "Combine tables for the smallest or largest value of a person, shop or day."
         )
     for node in ast.walk(_parse_formula(formula)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, bool) and node.kind in rows.columns:
+            raise PipelineError(
+                f"The table has a column called {node.kind}. Write [{node.kind}] for the column."
+            )
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
             continue
         name = node.func.id

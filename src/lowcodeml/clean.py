@@ -133,7 +133,12 @@ def suggest(
                 "rows": repeated,
                 "text": f"{repeated:,} rows are exact copies of another row"
                 + (f", apart from {listed(apart)}" if apart else ""),
-                "why": "Copies count twice in every total, and a model may be tested on rows it has seen.",
+                "why": "Copies count twice in every total, and a model may be tested on rows it has seen."
+                + (
+                    " Leave them if they are different things with the same values, such as two people or two sales."
+                    if apart
+                    else ""
+                ),
                 "steps": [{"op": "dedupe", **({"columns": compared} if apart else {})}],
             }
         )

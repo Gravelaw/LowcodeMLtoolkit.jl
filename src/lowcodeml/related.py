@@ -20,10 +20,16 @@ SAMPLE = 50_000  # rows that the comparison within values looks at; the rows of 
 STEADY = 0.9  # of the spread of a column that lies between the values, not within them
 MOST_NAMES, MOST_COLUMNS = 20, 60  # columns that are looked at when no name says what a row is about
 FEWEST_MOMENTS = 10
+SURELY = 10  # times as many equal rows as chance makes, or nobody is called a copy
+ENOUGH_PAIRS = 100  # pairs of rows that are the same in some columns, to say how often they are in one more
 COPIED = 0.01  # from this share of the test rows on, copies of rows to learn from are told
 _THINGS = re.compile(
     r"^(patient|subject|person|player|customer|client|user|member|student|employee|household|participant)"
     r"([ _.-]?(no|nr|num|number|name|code|key))?$",
+    re.IGNORECASE,
+)
+_TIMES = re.compile(
+    r"(^|[^a-z])(year|yr|quarter|month|week|weekday|day|date|hour|minute|second|time|period|cycle)s?([^a-z]|$)",
     re.IGNORECASE,
 )
 _BIRTH = re.compile(r"birth|born|dob([^a-z]|$)", re.IGNORECASE)
@@ -66,19 +72,47 @@ def _checksums(store: Store, table: str) -> pl.Series | None:
 
 def alike_by_chance(store: Store, table: str, repeated: int) -> bool:
     """Whether about so many rows can be the same by chance, as in a survey with three questions: then they are other
-    people with the same answers, and no copies."""
+    people with the same answers, and no copies.
+
+    Columns go together, such as age and year of birth, or two marks and their total. So each column counts with its
+    highest chance of being the same in two rows that are the same in some columns before it. Only the different rows
+    are looked at: copies would make their own values look usual."""
     lf = store_files.scan(tables.view_path(store, table))
     beside = tables.beside_rows(store, table)
     columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
     rows = lf.select(pl.len()).collect().item()
-    some = lf.select(columns).gather_every(rows // SAMPLE + 1).collect(engine="streaming")
-    same = 1.0
-    for c in columns:
-        counts = some.group_by(c).len()["len"].cast(pl.Float64)
-        same *= float((counts * (counts - 1)).sum()) / max(some.height * (some.height - 1), 1)
-        if not same:
+    if (
+        2 * repeated > rows
+    ):  # a few kinds of rows over and over, such as sales with only their product and its price
+        return True
+    some = lf.select(columns).gather_every(rows // SAMPLE + 1).collect(engine="streaming").unique()
+
+    every = max(some.height * (some.height - 1), 1)
+
+    def pairs(by: list[str]) -> float:
+        """The share of pairs of rows that are the same in these columns."""
+        counts = some.group_by(by).len()["len"].cast(pl.Float64)
+        return float((counts * (counts - 1)).sum()) / every
+
+    def by_chance(same: float) -> bool:
+        return repeated <= SURELY * rows * -np.expm1(-same * rows)
+
+    alone = {c: pairs([c]) for c in columns}
+    both, before = 1.0, []
+    for c in sorted(columns, key=alone.__getitem__):  # those that tell most first, so few pairs are looked at
+        chance, known = alone[c], []
+        while left := [b for b in before if b not in known]:
+            tried = [(pairs([*known, b, c]), pairs([*known, b]), b) for b in left]
+            tried = [(same / of, b) for same, of, b in tried if of * every >= ENOUGH_PAIRS]
+            if not tried or max(tried)[0] < 1.2 * chance:
+                break
+            chance, name = max(tried)
+            known.append(name)
+        both *= min(chance, 1.0)
+        if not by_chance(both):
             return False
-    return repeated <= 3 * rows * -np.expm1(-same * rows)
+        before.append(c)
+    return True
 
 
 def copied_tests(store: Store, table: str, used: pl.Series, test: np.ndarray) -> int:
@@ -155,7 +189,10 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
     rest = [c for c in usable if c not in named and roles.get(c) != "ignore"]
     words = [c for c in rest if schema[c] == pl.String]
     # A number can name a school as well. Its size then says nothing, which `_names` checks.
-    numbers = [c for c in rest if kinds.get(c) == "integer"]
+    numbers = [c for c in rest if kinds.get(c) == "integer" and not _TIMES.search(c)]
+    if numbers:  # years are no names either, whatever the column is called
+        ends = lf.select(pl.col(c).is_between(1800, 2100).all() for c in numbers).collect(engine="streaming")
+        numbers = [c for c, years in zip(numbers, ends.row(0), strict=True) if not years]
     counts = _partners(lf, [*named, *words[:MOST_NAMES], *([] if named else numbers[:MOST_NAMES])])
     if not counts:
         return []
