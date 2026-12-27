@@ -23,7 +23,7 @@ from typing import Any
 
 import polars as pl
 
-from . import codes, counted, data, doors, holds, registry, testlog, training
+from . import codes, counted, data, doors, holds, registry, store_files, testlog, training
 from .assistants import settings
 from .explore import _key, filtered, period_name, with_parts
 from .portable import ROW, ROW_REMOVING, PipelineError
@@ -445,8 +445,7 @@ class Gate:
                 continue
             try:
                 before, after = (
-                    pl.scan_parquet(data._view(store, table, steps[:n]), glob=False)
-                    for n in (number, number + 1)
+                    store_files.scan(data._view(store, table, steps[:n])) for n in (number, number + 1)
                 )
                 wrong = self._singles_out(table, step, before, after, names, who, least)
             except (PipelineError, pl.exceptions.PolarsError, OSError, KeyError, TypeError):
@@ -1542,7 +1541,7 @@ def _run(gate: Gate, asked: dict, result: dict) -> dict:
     groups, sizes = found["groups"], [g["rows"] for g in found["groups"]]
     people = dict.fromkeys(range(len(groups)), 0)
     with contextlib.suppress(OSError, PipelineError, pl.exceptions.PolarsError):
-        rows = pl.scan_parquet(gate.judge.store.path / "runs" / result["id"] / "rows.parquet", glob=False)
+        rows = store_files.scan(gate.judge.store.path / "runs" / result["id"] / "rows")
         lf, _ = data.scoped_scan(gate.judge.store, table)
         each = (
             rows.select(ROW, "group")

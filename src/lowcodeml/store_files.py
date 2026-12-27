@@ -40,6 +40,7 @@ BLOCK = 122_880  # rows that DuckDB keeps together
 STEP = 4 * BLOCK  # rows at a time when a DuckDB file is read bit by bit
 CELLS = 30_000_000  # values that are written together. More would not fit in the memory below for very wide tables
 MEMORY = 2**30  # what DuckDB may use while it writes
+_PLACE = "__place"
 SMALL = 500_000  # bytes. Below this a file gets small blocks, else 100 rows would take 0.8 MB
 
 
@@ -112,6 +113,20 @@ def read(path: Path, columns: list[str] | None = None) -> pl.DataFrame:
         return rows.read(columns).rechunk()  # in one piece, so that sums agree to the last digit
 
 
+def at(rows: Path | pl.LazyFrame, places: pl.Series, columns: list[str]) -> pl.DataFrame:
+    """A few rows by their places, counted from 0, in the order of `places`. From a DuckDB file only the parts around
+    them are read. Everything else is read whole."""
+    order = pl.DataFrame({_PLACE: places.cast(pl.Int64)})
+    if isinstance(rows, Path) and _is_duckdb(path := _there(rows)):
+        with _opened(path) as opened:
+            found = opened.at(places, columns)
+    else:
+        lf = scan(rows) if isinstance(rows, Path) else rows
+        lf = lf.select(columns).with_row_index(_PLACE).with_columns(pl.col(_PLACE).cast(pl.Int64))
+        found = lf.filter(pl.col(_PLACE).is_in(order[_PLACE].implode())).collect(engine="streaming")
+    return order.join(found, on=_PLACE, how="left", maintain_order="left").drop(_PLACE)
+
+
 def schema(path: Path) -> pl.Schema:
     """Names and types of the columns."""
     if not _is_duckdb(path := _there(path)):
@@ -156,9 +171,25 @@ class _Rows:
         end = self.height if end is None else end
         if not columns:
             return pl.DataFrame(height=end - start)
-        asked = ", ".join(f"{quoted(self.names[c])} AS c{i}" for i, c in enumerate(columns))
         where = "" if (start, end) == (0, self.height) else f" WHERE rowid >= {start} AND rowid < {end}"
-        df = pl.DataFrame(self.connection.sql(f"SELECT {asked} FROM {self.table}{where}"))
+        asked = ", ".join(self._asked(columns))
+        return self._typed(
+            pl.DataFrame(self.connection.sql(f"SELECT {asked} FROM {self.table}{where}")), columns
+        )
+
+    def at(self, places: pl.Series, columns: list[str]) -> pl.DataFrame:
+        """The rows at these places in any order, with their place in front."""
+        asked = ", ".join(["rowid", *self._asked(columns)])
+        # A list inside IN (...) makes DuckDB read far more than a list that is joined.
+        wanted = f"SELECT unnest([{', '.join(map(str, places))}]::BIGINT[])"
+        df = pl.DataFrame(self.connection.sql(f"SELECT {asked} FROM {self.table} WHERE rowid IN ({wanted})"))
+        return self._typed(df[:, 1:], columns).insert_column(0, df.to_series(0).alias(_PLACE))
+
+    def _asked(self, columns: list[str]) -> list[str]:
+        return [f"{quoted(self.names[c])} AS c{i}" for i, c in enumerate(columns)]
+
+    def _typed(self, df: pl.DataFrame, columns: list[str]) -> pl.DataFrame:
+        """With the true names and types."""
         df.columns = columns
         changed = {c: t for c, t in zip(columns, df.dtypes, strict=True) if t != self.types[c]}
         return df.with_columns(_as_was(c, t, self.types[c]) for c, t in changed.items()) if changed else df

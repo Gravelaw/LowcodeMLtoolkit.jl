@@ -326,3 +326,21 @@ def test_only_one_module_knows_how_rows_are_stored():
         if file.name != "store_files.py" and (n := len(calls.findall(file.read_text(encoding="utf-8")))):
             found[file.name] = n
     assert found == OTHER_FILES
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_few_rows_come_in_the_order_they_are_asked_for(store, form):
+    rows = every_kind()
+    file = stored(store, form, rows)
+    for places, columns in (([2, 0], rows.columns), ([1], ["deep", "label", "text"]), ([], ["whole"])):
+        found = files.at(file, pl.Series(places, dtype=pl.UInt32), columns)
+        wanted = rows.select(columns)[places] if places else rows.select(columns).clear()
+        assert found.schema == wanted.schema and found.equals(wanted)
+    # More rows than DuckDB keeps together, and names that it uses itself.
+    n = 2 * files.BLOCK + 5
+    large = pl.DataFrame({"rowid": range(n, 0, -1), "c0": range(n), "RowId": [str(i % 7) for i in range(n)]})
+    file = stored(store, form, large, "large")
+    places = [n - 1, *random.Random(4).sample(range(n - 1), 300)]
+    assert files.at(file, pl.Series(places), ["RowId", "rowid", "c0"]).equals(
+        large.select("RowId", "rowid", "c0")[places]
+    )

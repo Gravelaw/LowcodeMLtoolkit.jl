@@ -2963,7 +2963,6 @@ def _as_imported(store: Store, table: str) -> tuple[pl.LazyFrame, dict]:
 
 
 TOP_ROWS = 100_000  # so many first rows of a sorted table are found without sorting all of it
-_PLACE = "__place"
 
 
 def preview(
@@ -2977,7 +2976,12 @@ def preview(
 ) -> dict:
     """Some rows of a table as it is now, or as it was when it was `imported`. `sort` names a column: then all
     rows are put in its order first, blanks last, and rows with the same value stay as they are in the table."""
-    lf, scope = _as_imported(store, table) if imported else scoped_scan(store, table)
+    if imported:
+        lf, scope = _as_imported(store, table)
+        stored = lf
+    else:
+        stored, hidden, scope = scoped_file(store, table)
+        lf = store_files.scan(stored).drop(set(hidden) - {ROW})
     offset, limit = max(offset, 0), min(max(limit, 1), 1000)
     if sort is None:
         df = lf.slice(offset, limit).collect()
@@ -2995,10 +2999,7 @@ def preview(
             places = places.collect(engine="streaming")
             places = places.sort("value", descending=down, nulls_last=True, maintain_order=True)
             places = places.slice(offset, limit)
-        order = places.select(pl.col("place").alias(_PLACE))
-        rows = lf.with_row_index(_PLACE).filter(pl.col(_PLACE).is_in(order[_PLACE].implode()))
-        df = order.join(rows.collect(engine="streaming"), on=_PLACE, how="left", maintain_order="left")
-        df = df.drop(_PLACE)
+        df = store_files.at(stored, places["place"], lf.collect_schema().names())
     return {"columns": [c for c in df.columns if c != ROW], "rows": json_rows(df), "offset": offset, **scope}
 
 
