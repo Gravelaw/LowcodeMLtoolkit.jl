@@ -457,7 +457,7 @@ def as_kept(df: pl.DataFrame, types: dict[str, str], before: pl.DataFrame | None
             if found.null_count() == df[column].null_count():
                 df = df.with_columns(found)
         if kind in CLOCK_TYPES and column in df.columns and df.schema[column] == pl.Float64:
-            found = df.select(_clock(column, pl.Float64()).alias(column))
+            found = df.select(clock(column, pl.Float64()).alias(column))
             if found.select(pl.col(column).cast(pl.Int64) / 3.6e12)[column].equals(df[column]):
                 df = df.with_columns(found[column])
         if kind in EXACT_TYPES and column in df.columns and df[column].dtype.is_float():
@@ -529,7 +529,7 @@ def _in_the_zone(name: str, zone: str, dtype: pl.DataType) -> pl.Expr:
     return _parse_moments(clean_text(name), zone)
 
 
-def _clock(name: str, dtype: pl.DataType) -> pl.Expr:
+def clock(name: str, dtype: pl.DataType) -> pl.Expr:
     """A time of day, from text such as 16:55, 16:55:52 or 4:55 PM, or from a number of hours."""
     source = pl.col(name)
     if dtype == pl.Time:
@@ -554,7 +554,7 @@ def as_clocks(df: pl.DataFrame, types: dict[str, str]) -> pl.DataFrame:
     hours = [
         c for c, k in types.items() if k in CLOCK_TYPES and c in df.columns and df.schema[c].is_numeric()
     ]
-    return df.with_columns(_clock(c, df.schema[c]).alias(c) for c in hours) if hours else df
+    return df.with_columns(clock(c, df.schema[c]).alias(c) for c in hours) if hours else df
 
 
 def _length(name: str, unit: float, dtype: pl.DataType) -> pl.Expr:
@@ -586,7 +586,7 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType, *, exact: bool = False) 
         value = _in_the_zone(name, zone, dtype)
         return (value if exact else value.dt.replace_time_zone(None)).alias(name)
     if kind in CLOCK_TYPES:
-        value = _clock(name, dtype)
+        value = clock(name, dtype)
         return (value if exact else value.cast(pl.Int64) / 3.6e12).alias(name)
     if kind in LENGTHS:
         return _length(name, LENGTHS[kind], dtype).alias(name)

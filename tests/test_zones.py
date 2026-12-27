@@ -211,3 +211,56 @@ def test_new_rows_from_the_original_tables_match_by_exact_keys_as_by_numbers(tmp
         p.predict(run["id"], {n: tmp_path / f"{n}.csv" for n in "ab"}, out)
         made.append(out.read_bytes())
     assert made[0] == made[1]
+
+
+def test_two_tables_are_compared_by_the_moment_and_the_clock_and_kept_rows_stay_exact(tmp_path):
+    def write(name, rows, late=()):
+        pl.DataFrame(
+            {
+                "id": range(rows),
+                "at": [f"2026-03-{1 + i % 28:02d}T10:{i % 60:02d}:00Z" for i in range(rows)],
+                "clock": [f"{(i + (i in late)) % 24:02d}:30:00" for i in range(rows)],
+                "wait": [i * 1.5 for i in range(rows)],
+                "paid": [f"${i}.10" for i in range(rows)],
+            }
+        ).write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv", name)
+
+    p = lc.create(tmp_path / "p", task="analysis")
+    write("old", 60)
+    write("new", 70, late=[3])
+    p.types("new", at="datetime:Europe/Berlin", clock="time", wait="duration_min")
+    p.types("old", at="datetime:America/New_York")
+    found = p.compare_tables("new", "old", by=["id"])
+    # The same moments in two zones are equal, and so are a time of day and its text.
+    assert (found["rows"]["new"], found["rows"]["changed"], found["rows"]["same"]) == (10, 1, 59)
+    assert found["rows"]["examples"]["changed"][0]["cells"] == [
+        {"column": "clock", "now": "04:30:00", "before": "03:30:00"}
+    ]
+    about = {c["column"]: c["text"] for c in found["columns"]}
+    assert about["clock"] == "It holds times of day now, text before."
+    p.keep_differences("new", "old", "new", "fresh", by=["id"])
+    assert p.types("fresh") == p.types("new") | {"paid": "decimal_2"}
+    p.keep_differences("new", "old", "changed", "moved", by=["id"])
+    assert p.frame("moved")["clock"].to_list() == [4.5]
+    assert p.types("moved")["at"] == "datetime:Europe/Berlin"
+
+
+def test_unusual_rows_are_kept_with_their_exact_types(tmp_path):
+    rows = 200
+    pl.DataFrame(
+        {
+            "at": [f"2026-03-{1 + i % 28:02d}T10:{i % 60:02d}:00Z" for i in range(rows)],
+            "clock": [f"{i % 24:02d}:30:00" for i in range(rows)],
+            "wait": [(i * 37 % 50) * 1.5 for i in range(rows)],
+            "paid": [f"${i * 13 % 90}.10" for i in range(rows)],
+        }
+    ).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", at="datetime:Europe/Berlin", clock="time", wait="duration_min")
+    run = p.find_unusual("t", features=["clock", "wait", "paid"])
+    p.save_result(run["id"] if isinstance(run, dict) else run.id, "kept")
+    before, after = p.types("t"), p.types("kept")
+    assert {c: after[c] for c in ("at", "clock", "wait")} == {c: before[c] for c in ("at", "clock", "wait")}
+    assert after["paid"] in ("amount_2", "decimal_2")

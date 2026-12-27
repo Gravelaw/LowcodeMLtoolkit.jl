@@ -1482,6 +1482,9 @@ def keep_rows(
     """Store rows of the table a run searched, with new columns, as a table that knows where it comes from. Columns
     keep their types and roles, unless `types` or `roles` say otherwise."""
 
+    was = tables.types_after(run["steps"], run["types"])
+    kept = core.as_kept(kept, was)
+
     def fetch(work: Path) -> tuple[Path, dict]:
         file = store_files.write(store, kept, work / "source")
         title = f"run {run['id']} on {run['table']}"
@@ -1501,11 +1504,11 @@ def keep_rows(
 
     before = store.manifest()["tables"].get(run["table"], {}).get("roles", {})
     made = tables.add_table(store, name, fetch, options={})
-    # Labels stay labels, also when they are written as numbers.
+    # Labels stay labels, also when they are written as numbers, and lengths of time keep their unit.
     types = {
         c: t
-        for c, t in tables.types_after(run["steps"], run["types"]).items()
-        if t in core.WORD_TYPES | core.YES_NO_TYPES and c in made["columns"]
+        for c, t in was.items()
+        if t in core.WORD_TYPES | core.YES_NO_TYPES | {*core.LENGTHS} and c in made["columns"]
     } | (types or {})
     if types:
         tables.set_types(store, name, types)
