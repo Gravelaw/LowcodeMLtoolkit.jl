@@ -26,8 +26,9 @@ FILE = "assistant.jsonl"
 MISSING = 'This needs the mcp extra. Install it with: uv tool install "./LowcodeMLtoolkit.jl[mcp]"'
 GOES_TO = "What it receives goes to the company behind its language model."
 CANNOT = (
-    "This cannot stop an assistant that may open files or run commands on this computer, and two totals that differ by "
-    "one person can be subtracted."
+    "This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that "
+    "must not leave, close the columns or use no assistant. Nor can it stop an assistant that may open files or run "
+    "commands on this computer."
 )
 
 
@@ -43,6 +44,7 @@ def settings(store: Store) -> dict:
         "send": found["send"] if chosen else USUAL,
         "chosen": chosen,
         "never": list(found.get("never") or []),
+        "things": sorted(counted.things(store)),
         "keep_days": found.get("keep_days", KEEP),
         "smallest": holds.settings_of(report.words(store))["smallest"],
         "allowed": [t for t in counted.unsure(store) if not counted.is_unsure(store, t)],
@@ -55,10 +57,12 @@ def choose(
     never: list[str] | None = None,
     keep_days: int | None = None,
     allow: list[str] | None = None,
+    things: list[str] | None = None,
 ) -> dict:
     """Save what assistants may receive. Only a person can call this: no tool of the MCP server leads here. `allow`
     names the tables whose numbers may be sent although nobody can tell how many people are behind them. It holds for
-    their rows as they are now."""
+    their rows as they are now. `things` names the columns with the use ID or Group that stand for things, such as shops,
+    and not for people."""
     if send is not None and send not in SEND:
         raise PipelineError(f"send must be one of: {', '.join(SEND)}.", "usage")
     if keep_days is not None and (
@@ -79,6 +83,11 @@ def choose(
         if wrong := [t for t in allow if t not in counted.unsure(store)]:
             raise PipelineError(f"The numbers of {listed(wrong)} are sent already.", "usage")
 
+    if things is not None and (
+        wrong := [c for c in things if c not in counted.named(store) and c not in before["things"]]
+    ):
+        raise PipelineError(f"No table has a column '{wrong[0]}' with the use ID or Group.", "column_missing")
+
     def change(manifest: dict) -> None:
         new = {
             "tables": None
@@ -87,6 +96,7 @@ def choose(
             "send": send,
             "never": None if never is None else list(dict.fromkeys(never)),
             "keep_days": keep_days,
+            "things": None if things is None else list(dict.fromkeys(things)),
         }
         manifest[SECTION] = {
             **(manifest.get(SECTION) or {}),
@@ -102,6 +112,7 @@ def choose(
             never=after["never"],
             keep=after["keep_days"],
             allowed=after["allowed"],
+            things=after["things"],
         )
     return after
 
@@ -188,6 +199,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         **settings(store),
         "columns": sorted({c for t in store.manifest()["tables"] for c in data.table_types(store, t)}),
         "unsure": counted.unsure(store),
+        "about": sorted({*counted.named(store), *settings(store)["things"]}),
         "total": len(calls),
         "calls": calls[-last:][::-1],
         "seen": {k: calls[-1][k] for k in ("app", "time")} if calls else None,
@@ -269,6 +281,10 @@ def in_words(found: dict) -> str:
     lines = [f"An assistant receives: {SEND[found['send']]}. {GOES_TO}"]
     if found["never"]:
         lines.append(f"Never sent, not even the name: {', '.join(found['never'])}.")
+    if found["things"]:
+        lines.append(
+            f"Things and not people: {', '.join(found['things'])}. Their values are sent like any label."
+        )
     if waiting := [t for t in found["unsure"] if t not in found["allowed"]]:
         lines.append(
             f"No numbers are sent about {listed(waiting)}: an assistant made it, and nobody can tell how many people are "
