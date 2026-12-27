@@ -15,6 +15,7 @@ from lowcodeml import (
     dashboards,
     data,
     figures,
+    methods,
     report,
     reshape,
     several,
@@ -651,6 +652,13 @@ def test_a_result_is_marked_when_other_rows_are_held_back(tmp_path):
     second = keep("Second")
     p.again("t", tmp_path / "t.csv")
     assert "held back" in report.changed(p.store, second) and report.changed(p.store, first) is None
+    assert report.before_the_lock(p.store, second) and not report.before_the_lock(p.store, first)
+    p.add_to_report("On t itself", "summarize", table="t", by=["day"], value="cents")
+    assert "Charts and tests did not use them." in str(methods.methods(p.store))
+    # The split of these rows is older than the result, and still not the one it was made with.
+    p.again("t", tmp_path / "more.csv", results_too=False)
+    assert "may have used some of these" in str(methods.methods(p.store))
+    p.again("t", tmp_path / "t.csv")
     old = {
         **first,
         "made": {k: {a: b for a, b in v.items() if a != "held"} for k, v in first["made"].items()},

@@ -243,8 +243,16 @@ def _locked_later(store: Store, table: str, finding: dict) -> bool:
 
 
 def before_the_lock(store: Store, finding: dict) -> bool:
+    """Whether a result may include rows that are locked as test rows now."""
     known = {} if finding.get("run") else store.manifest()["tables"]
-    return any(_locked_later(store, t, finding) for t in finding.get("made") or {} if t in known)
+
+    def includes(name: str, was: dict) -> bool:
+        if "held" not in was:  # kept by a version that did not write it down
+            return _locked_later(store, name, finding)
+        held = held_back(store, name)
+        return bool(held) and held != was["held"]
+
+    return any(includes(name, was) for name, was in (finding.get("made") or {}).items() if name in known)
 
 
 def same(a: dict, b: dict) -> bool:
