@@ -1070,8 +1070,9 @@ def _how_to_install() -> str:
     if not __package__:  # an export
         return "Install it with: pip install torch"
     return (
-        "Install the app once more with it, in the folder where you did that before: "
-        'uv tool install --torch-backend auto "./LowcodeMLtoolkit.jl[networks]"'
+        "Install the app once more with it: "
+        "uv tool install --torch-backend auto "
+        '"ithax-ml[networks] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"'
     )
 
 

@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.look.outputs.code }}
+      package: ${{ steps.look.outputs.package }}
       # A pull request runs both systems and both versions once, and main all four combinations after the merge.
       # The tests keep their tables as DuckDB files, as new projects do, on one system and as Parquet files on the other.
       machines: >-
@@ -29,6 +30,7 @@ jobs:
       - id: look
         env:
           # For a pull request HEAD is its merge with main, so the first parent is main.
+          EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
         run: |
           if files=$(git diff --name-only --no-renames "$BEFORE" HEAD); then
@@ -37,6 +39,10 @@ jobs:
             if [ -n "$files" ] && ! grep -qvE '^(docs/.+|[^/]+\.md)$' <<< "$files"; then
               echo "code=false" >> "$GITHUB_OUTPUT"
               exit
+            fi
+            # The package is built and installed on each system if a pull request may break that, and on main always.
+            if [ "$EVENT" = push ] || grep -qE '^(pyproject\.toml|\.github/.+|scripts/.+)$' <<< "$files"; then
+              echo "package=true" >> "$GITHUB_OUTPUT"
             fi
           fi
           echo "code=true" >> "$GITHUB_OUTPUT"
@@ -100,6 +106,12 @@ jobs:
           LOWCODEML_NEED_TORCH: "1"
           ITHAX_TEST_STORAGE: ${{ matrix.machine.storage }}
 
+  # The package as a new user gets it, on Linux, Windows and a Mac: package.yml.
+  package:
+    needs: changes
+    if: needs.changes.outputs.package == 'true'
+    uses: ./.github/workflows/package.yml
+
   # The result under one name for each system. It is green only if every part on every system is.
   test:
     # Written out, because GitHub would put every value of a machine into the name, and main requires these names.
@@ -126,16 +138,16 @@ jobs:
   # against the plan makes it red.
   all-checks:
     name: all checks
-    needs: [changes, docs, part]
+    needs: [changes, docs, part, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - run: |
-          echo "Look for changes: $CHANGES (code changed: ${CODE:-unknown}). Documents: $DOCS. Tests: $PARTS."
+          echo "Look for changes: $CHANGES (code changed: ${CODE:-unknown}). Documents: $DOCS. Tests: $PARTS. Package: $PACKAGE."
           test "$CHANGES" = success
           case "$CODE" in
-            true) test "$PARTS" = success ;;
+            true) test "$PARTS" = success && { test "$PACKAGE" = success || test "$TRY,$PACKAGE" = ,skipped; } ;;
             false) test "$DOCS" = success ;;
             *) exit 1 ;;
           esac
@@ -144,3 +156,5 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           DOCS: ${{ needs.docs.result }}
           PARTS: ${{ needs.part.result }}
+          TRY: ${{ needs.changes.outputs.package }}
+          PACKAGE: ${{ needs.package.result }}
