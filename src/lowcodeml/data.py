@@ -473,14 +473,21 @@ def _known_again(store: Store, meta: dict, was: dict | None) -> None:
                 "locked in it too."
             )
         elif was and "prepared" in was["source"]:
-            run, table = was["source"]["of_run"]["run"], was["source"]["of_run"]["table"]
-            meta["notes"].append(
-                f"This file isn't recognised as the table that the model of run {run} got, because it was changed. "
-                f"Test rows of {table} in it are no longer hidden. To hide them, save the table of the run again and "
-                "add that file."
-            )
+            meta["notes"].append(not_known_again(was, "are no longer"))
     elif locked.came_prepared(store, counted.behind(meta)):
         source["after_prepared"] = True
+
+
+CHANGED = "This file isn't recognised as the table that the model of run"
+
+
+def not_known_again(was: dict, state: str) -> str:
+    """What is lost when another file takes the place of a prepared table. `state` says since when."""
+    of = was["source"]["of_run"]
+    return (
+        f"{CHANGED} {of['run']} got, because it was changed. Test rows of {of['table']} in it {state} hidden. To hide "
+        "them, save the table of the run again and add that file."
+    )
 
 
 def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progress) -> dict | None:

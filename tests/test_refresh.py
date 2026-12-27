@@ -255,3 +255,29 @@ def test_update_on_the_page(page, workbench, shop, tmp_path):  # noqa: F811
     dialog.locator("input[type=file]").set_input_files(tmp_path / "files" / "sales.csv")
     expect(dialog.get_by_label("Table name for sales.csv")).to_have_value("sales")
     expect(dialog).to_contain_text("Replaces the 3 rows of sales")
+
+
+def test_the_page_says_when_test_rows_would_show(page, workbench, tmp_path):  # noqa: F811
+    """A changed file in place of the table that a model got: said in the preview, and in the answer of an update."""
+    p = lc.create(tmp_path / "projects" / "shop", task="regression")
+    rows = pl.DataFrame({"size": range(400), "price": [i * 7 % 90 for i in range(400)]})
+    rows.write_csv(tmp_path / "orders.csv")
+    p.add(tmp_path / "orders.csv", "orders")
+    p.roles("orders", price="target")
+    p.split("orders", seed=1)
+    file = tmp_path / "projects" / "got.csv"
+    p.save_prepared(p.train("linear"), file)
+    p.add(file, "got")
+    write(file, "\n".join(file.read_text("utf-8").splitlines()[:300]) + "\n")
+    page.goto(workbench)
+    page.goto(f"{workbench.split('#')[0]}#/shop/data?table=got")
+    page.get_by_role("button", name="File").first.click()
+    group = page.get_by_role("group", name="File")
+    group.get_by_role("button", name="Take another file…").click()
+    dialog = page.get_by_role("dialog", name="Add data")
+    dialog.locator("input[type=file]").set_input_files(file)
+    expect(dialog).to_contain_text("Test rows of orders in it would not be hidden")
+    dialog.get_by_role("button", name="Remove").click()
+    dialog.get_by_role("button", name="Close").click()
+    group.get_by_role("button", name="Update got from its file").click()
+    expect(page.locator("body")).to_contain_text("Test rows of orders in it are no longer hidden")

@@ -150,6 +150,7 @@ def _shown(
         "questions": questions[:MOST_QUESTIONS],
         "settings": how,
         "notes": meta["notes"] + notes,
+        "warnings": [],
         "part": None if whole else "Read from the start, the middle and the end of the file.",
     }
 

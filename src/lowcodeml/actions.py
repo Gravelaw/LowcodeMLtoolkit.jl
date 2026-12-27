@@ -41,6 +41,7 @@ from . import (
     formulas,
     insight,
     library,
+    locked,
     look,
     matches,
     measures,
@@ -87,7 +88,7 @@ from . import (
     weak,
 )
 from . import rules as table_rules
-from .portable import PipelineError
+from .portable import PipelineError, sha256_file
 from .profile import profile
 from .project import TASKS, Store, check_name
 from .scoring import Scorer
@@ -133,7 +134,11 @@ def look_at_file(
         options = data.settings_like(store, like, Path(path)) | given
         before = lambda found: data.types_like(store, entry, found)  # noqa: E731
     say = progress or training.silent
-    return look.look(path, folder=store.path / ".tmp", before=before, progress=say, **options)
+    seen = look.look(path, folder=store.path / ".tmp", before=before, progress=say, **options)
+    was = data.table_meta(store, like) if like else {"source": {}}
+    if "prepared" in was["source"] and not locked.known_file(store, sha256_file(path)):
+        seen["warnings"] = [data.not_known_again(was, "would not be")]
+    return seen
 
 
 def import_together(

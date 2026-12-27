@@ -4416,7 +4416,7 @@ def show_found(seen: dict) -> str:
         f"does not fit: {c}, {f['count']:,} of {f['of']:,} values, such as {f['examples'][0]['value']}"
         for c, f in seen["misfits"].items()
     ]
-    return "\n".join([*lines, *(f"note: {n}" for n in seen["notes"])])
+    return "\n".join([*lines, *(f"note: {n}" for n in [*seen["warnings"], *seen["notes"]])])
 
 
 def show_saved(one: dict) -> str:
