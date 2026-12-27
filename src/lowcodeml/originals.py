@@ -154,7 +154,8 @@ def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
 
 
 def _types(meta: dict, entry: dict) -> dict[str, str]:
-    return {**meta["types"], **{c: t for c, t in entry["types"].items() if c in meta["types"]}}
+    types = {**meta["types"], **{c: t for c, t in entry["types"].items() if c in meta["types"]}}
+    return {c: core.read_as(t) for c, t in types.items()}  # a value with one more place still counts
 
 
 def _signs(store: Store, meta: dict, steps: list[dict]) -> dict[str, list[str]]:

@@ -41,9 +41,7 @@ def test_money_is_exact_in_a_new_table_and_sums_to_the_cent(tmp_path):
         "e": "amount_2",
     }
     assert stored(p, "t")["b"] == pl.Decimal(18, 3) and p.frame("t").schema["b"] == pl.Float64
-    found = p.query(
-        "SELECT sum(a) = 0.5 AS a, sum(b) = 3605.015 AS b, sum(c) = 43.5 AS c FROM t"
-    )
+    found = p.query("SELECT sum(a) = 0.5 AS a, sum(b) = 3605.015 AS b, sum(c) = 43.5 AS c FROM t")
     assert found.row(0) == (True, True, True)
 
 
@@ -139,3 +137,16 @@ def test_steps_calculate_in_the_usual_size(tmp_path):
     assert p.frame("t")["twice"].to_list() == [200, 240]
     data.write_file(p.store, "t", tmp_path / "out.parquet")
     assert pl.read_parquet_schema(tmp_path / "out.parquet")["a"] == pl.Int8
+
+
+def test_a_project_with_newer_types_tells_an_older_app(tmp_path):
+    (tmp_path / "t.csv").write_text("a,b\n1,2\n3,4\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    before = p.store.manifest()["format_version"]
+    assert before in (1, 2)
+    p.types("t", a="number")
+    assert p.store.manifest()["format_version"] == before
+    p.types("t", b="uint8")
+    assert p.store.manifest()["format_version"] == 3
+    assert lc.open(tmp_path / "p").types("t")["b"] == "uint8"

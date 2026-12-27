@@ -156,6 +156,13 @@ SIZES = frozenset(n for n, t in REGISTER.items() if t.read_as and t.family != "e
 TYPES = {name: t.words for name, t in REGISTER.items()}
 
 
+def names_of_types() -> str:
+    """All names in one line, the exact decimals with 2 places standing for the others."""
+    return ", ".join(n for n, t in REGISTER.items() if t.family != "exact" or n.endswith("_2")) + (
+        f" (exact with {PLACES[0]} to {PLACES[-1]} places)"
+    )
+
+
 def read_as(kind: str) -> str:
     """The type in which models and tests read a column of this one."""
     return REGISTER[kind].read_as or kind if kind in REGISTER else kind

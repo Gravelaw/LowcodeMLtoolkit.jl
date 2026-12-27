@@ -1412,7 +1412,9 @@ def _projects_and_data(app: Server) -> None:
             dict[str, str] | None,
             Field(
                 description="Column to type: integer, number, amount ($1,200.50), amount_comma (1.200,50), boolean, "
-                "date, date_dmy, date_mdy, datetime, category, text"
+                "date, date_dmy, date_mdy, datetime, category, text. Exact decimals, for money: decimal_2, amount_2 or "
+                "amount_comma_2, with 1 to 9 as the number of places. Sizes: int8, int16, int32, uint8, uint16, uint32, "
+                "float32, only when another program needs them"
             ),
         ] = None,
         roles: Annotated[

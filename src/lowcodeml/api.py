@@ -294,7 +294,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             },
             "tasks": TASKS,
             "types": TYPES,
-            "families": {name: t.family for name, t in REGISTER.items()},
+            "families": {
+                name: "decimal" if t.family == "exact" else t.family for name, t in REGISTER.items()
+            },
             "kinds": {
                 name: {
                     "base": core.ways_of(name)[0],
@@ -302,6 +304,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "example": t.example,
                     "native": core.native(name),
                     "sql": t.duckdb,
+                    "size": name in core.SIZES,
+                    "places": getattr(t.polars, "scale", None),
                 }
                 for name, t in REGISTER.items()
             },

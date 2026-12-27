@@ -2171,18 +2171,32 @@ def rows_deleted(store: Store, run: dict) -> bool:
         return True
 
 
-def ways_written(store: Store, table: str, column: str, kind: str) -> dict:
+def _places_kept(lf: pl.LazyFrame, column: str, dtype: pl.DataType, ways: list[str]) -> str:
+    """The exact decimal with the fewest places, two or more, that leaves out the fewest values."""
+    written = [way.rpartition("_")[0] for way in ways]
+    tries = [f"{way}_{n}" for n in core.PLACES if n > 1 for way in written]
+    fits = lf.select(core.cast_expr(column, t, dtype).count().alias(t) for t in tries).collect(
+        engine="streaming"
+    )
+    return max(tries, key=lambda t: fits[t].item())  # the first of several that are alike
+
+
+def ways_written(store: Store, table: str, column: str, kind: str, places: bool = False) -> dict:
     """How well the values of a column fit each way of writing a type, such as day first or month first. `best` leaves
-    out the fewest values. `open` says that another way fits as well and reads some values differently, as 01/02/2024."""
+    out the fewest values. `open` says that another way fits as well and reads some values differently, as 01/02/2024.
+    With `places`, an exact decimal gets as many places as the values need."""
     known, now = table_types(store, table), names_now(store, table)
     _check_columns([column], known)
     if kind not in core.TYPES:
-        raise PipelineError(f"Unknown type '{kind}'. Use one of: {', '.join(core.TYPES)}.")
+        raise PipelineError(f"Unknown type '{kind}'. Use one of: {core.names_of_types()}.")
     lf, ways = source_scan(store, table), core.ways_of(kind)
     if len(ways) == 1:
         return {"best": ways[0], "ways": [], "open": False}
     source = next(c for c, n in now.items() if n == column)
     dtype = lf.collect_schema()[source]
+    if places and kind in core.EXACT_TYPES:
+        ways = core.ways_of(_places_kept(lf, source, dtype, ways))
+        kind = ways[0]
     read = lf.select(core.cast_expr(source, way, dtype).alias(way) for way in ways)
     pairs = list(itertools.combinations(ways, 2))
     counts = (

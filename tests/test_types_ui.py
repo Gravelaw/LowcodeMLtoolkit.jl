@@ -24,7 +24,7 @@ def test_a_type_is_chosen_apart_from_the_way_of_writing(page, workbench, tmp_pat
     page.get_by_role("link", name="demo").first.click()
     page.get_by_role("link", name=re.compile("^t")).first.click()
     kind = page.get_by_label("Type of sent", exact=True)
-    expect(kind.locator("optgroup")).to_have_count(4)
+    expect(kind.locator("optgroup")).to_have_count(5)
     assert {"Whole number (Int64)", "Date and time (Datetime)"} <= {
         *kind.locator("option").all_text_contents()
     }
@@ -43,4 +43,29 @@ def test_a_type_is_chosen_apart_from_the_way_of_writing(page, workbench, tmp_pat
     expect(page.get_by_text("Saved in t.")).to_be_visible()
     types = p.store.manifest()["tables"]["t"]["types"]
     assert (types["sent"], types["paid"]) == ("date_dmy", "date_mdy")
+    assert not problems
+
+
+def test_an_exact_decimal_gets_the_places_that_its_values_need(page, workbench, tmp_path):  # noqa: F811
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "t.csv").write_text('paid,rate\n"€ 1.200,50",0.125\n"€ 3,10",1.5\n"€ 7",20\n')
+    p = lc.create(tmp_path / "projects" / "demo", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    assert p.types("t") == {"paid": "amount_comma_2", "rate": "number"}
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("link", name=re.compile("^t")).first.click()
+    expect(page.get_by_label("Type of paid", exact=True)).to_have_value("decimal_2")
+    rate = page.get_by_label("Type of rate", exact=True)
+    rate.select_option("decimal_2")
+    page.get_by_role("button", name="rate", exact=True).click()
+    expect(page.get_by_label("Places")).to_have_value("3")
+    expect(page.get_by_text("Kept as Decimal(18, 3) in Polars and as DECIMAL(18,3) in SQL.")).to_be_visible()
+    page.get_by_label("Places").select_option("4")
+    page.screenshot(path=tmp_path / "places.png")
+    page.get_by_role("button", name=re.compile("^Save")).click()
+    expect(page.get_by_text("Saved in t.")).to_be_visible()
+    assert p.types("t")["rate"] == "decimal_4"
     assert not problems

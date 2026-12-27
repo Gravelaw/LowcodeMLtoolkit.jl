@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeGroups, kindOfType, writtenAs, url, when, isType } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeGroups, inList, withPlaces, kindOfType, writtenAs, url, when, isType } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -382,7 +382,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       edit(c, { type });
       unsure.delete(c.column);
       again(c);
-      if (writtenAs(type).length) app.act("ways_written", { table: name, column: c.column, kind: type }).then((r) => {
+      if (writtenAs(type).length) app.act("ways_written", { table: name, column: c.column, kind: type, places: true }).then((r) => {
         if (now(c).type !== type) return; // changed again in the meantime
         edit(c, { type: r.best });
         r.open ? unsure.add(c.column) : unsure.delete(c.column);
@@ -422,7 +422,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
       }, "text", { "aria-expanded": String(open.has(c.column)) })), findingWords(found.get(c.column) ?? [])] },
-      { key: "type", label: "Type", render: (c) => c.type ? [select([...typeGroups(), ...(isType(now(c).type, "text", "label") ? [["units", "Numbers with units…"]] : [])], kindOfType(now(c).type).base, (type) => {
+      { key: "type", label: "Type", render: (c) => c.type ? [select([...typeGroups(), ...(isType(now(c).type, "text", "label") ? [["units", "Numbers with units…"]] : [])], inList(now(c).type), (type) => {
         if (type !== "units") return retype([c], type);
         again(c);
         openClean(app, name, [c.column], "units");
@@ -543,12 +543,12 @@ export function columnPicture(app, p, f) {
 }
 
 function detail(app, p, f, warnings = [], c, edit, draw, info, how) {
-  const unused = info.roles[c.column] === "ignore";
+  const unused = info.roles[c.column] === "ignore", kept = how && kindOfType(how.type);
   return h("div", { class: "form" },
     warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
     h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(`What ${f.name} means`, () => openNames(app, p.table, f.name))),
-    how && writtenAs(how.type).length > 0 && h("div", { class: "row" }, field("Written as", select(writtenAs(how.type), how.type, how.write), "How the file writes these values. It does not change how they are kept.")),
-    columnPicture(app, p, f), how && h("p", null, h("small", null, `Kept as ${kindOfType(how.type).native} in Polars and as ${kindOfType(how.type).sql} in SQL.`)), whereFrom(app, p.table, c.column));
+    how && writtenAs(how.type).length > 0 && h("div", { class: "row" }, field("Written as", select(writtenAs(how.type), how.type, how.write), "How the file writes these values. It does not change how they are kept."), kept.places != null && field("Places", select(Array.from({ length: 9 }, (_, i) => [String(i + 1), String(i + 1)]), String(kept.places), (n) => how.write(withPlaces(how.type, n))), "Places after the point. A value with more places does not fit.")),
+    columnPicture(app, p, f), how && h("p", null, h("small", null, `Kept as ${kept.native} in Polars and as ${kept.sql} in SQL.${kept.places != null ? " Sums are exact. Models read it as a usual decimal number." : kept.size ? " Written files have this size. The app calculates with the usual one, so nothing overflows." : ""}`)), whereFrom(app, p.table, c.column));
 }
 
 /** Where a column comes from, in one sentence, and what uses it. */

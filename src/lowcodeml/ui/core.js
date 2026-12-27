@@ -160,8 +160,17 @@ export const typeWords = (type) => {
 /** What a type is stored as: `base` without its way of writing, `native` in Polars and `sql` in DuckDB. */
 export const kindOfType = (type) => kinds[type];
 const GROUPS = [["Numbers", "whole", "decimal"], ["Yes or no", "yes or no"], ["Time", "date", "moment"], ["Words", "label", "text"]];
+const EXACT = "decimal_2"; // stands for every number of places in the list
+/** The type in the list that a type belongs to, without its way of writing and its places. */
+export const inList = (type) => (kinds[type].places == null ? kinds[type].base : EXACT);
 /** The types that a person can choose, in groups, each with its name in Polars. */
-export const typeGroups = () => GROUPS.map(([group, ...wanted]) => ({ group, options: Object.keys(kinds).filter((k) => kinds[k].base === k && isType(k, ...wanted)).map((k) => [k, kinds[k].called === kinds[k].native ? kinds[k].called : `${kinds[k].called} (${kinds[k].native})`]) }));
+export const typeGroups = () => {
+  const listed = Object.keys(kinds).filter((k) => inList(k) === k);
+  const named = (k) => { const { called, native, places } = kinds[k]; return [k, places != null ? "Exact decimal, for money (Decimal)" : called === native ? called : `${called} (${native})`]; };
+  return [...GROUPS.map(([group, ...wanted]) => ({ group, options: listed.filter((k) => isType(k, ...wanted) && !kinds[k].size).map(named) })), { group: "Other sizes, for other programs", options: listed.filter((k) => kinds[k].size).map(named) }];
+};
+/** An exact decimal with another number of places, written in the same way. */
+export const withPlaces = (type, places) => type.replace(/\d$/, places);
 /** The ways to write a type, as choices, or none when there is only one. */
 export const writtenAs = (type) => {
   const ways = Object.keys(kinds).filter((k) => kinds[k].base === kinds[type].base);
