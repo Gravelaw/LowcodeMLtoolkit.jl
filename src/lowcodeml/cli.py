@@ -281,7 +281,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow",
         nargs="*",
         metavar="TABLE",
-        help="tables that an assistant made with SQL and whose numbers it may receive. The list replaces the one before",
+        help="tables that do not show how many people are behind them, and whose numbers may be sent. The list replaces the one before",
     )
     p.add_argument(
         "--things",

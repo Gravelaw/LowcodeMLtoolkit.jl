@@ -2310,6 +2310,26 @@ def step_kind(step: dict) -> str:
     }[op]()
 
 
+def steps_meant(store: Store, table: Any, steps: Any) -> Any:
+    """The steps with those of now in place of `{"step": 2}`. An assistant does not see every value in them, so it names
+    those that stay by their number."""
+    if table not in store.manifest()["tables"] or not isinstance(steps, list):
+        return steps
+    from .words import plural
+
+    now_, out = store.table_entry(table)["steps"], []
+    for step in steps:
+        number = step.get("step") if isinstance(step, dict) and "op" not in step else None
+        if number is not None:
+            if not isinstance(number, int) or not 1 <= number <= len(now_):
+                raise PipelineError(
+                    f"There is no step {number}. {table} has {plural(len(now_), 'step')}.", "usage"
+                )
+            step = now_[number - 1]
+        out.append(step)
+    return out
+
+
 def step_log(store: Store, table: str) -> list[dict] | None:
     """Row counts before and after each step, or None when the steps have not run on these rows yet."""
     steps = store.table_entry(table)["steps"]
