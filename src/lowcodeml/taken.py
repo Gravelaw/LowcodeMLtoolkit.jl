@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import duckdb
@@ -29,7 +29,7 @@ _ROWS = re.compile(r"\b(?:where|having|qualify|on|using)\b", re.IGNORECASE)
 
 
 @dataclass
-class _Held:
+class Held:
     """What a table has of the target, by the names its columns have when a query reads them."""
 
     columns: set[str] = field(default_factory=set)
@@ -37,6 +37,8 @@ class _Held:
     changed: bool = False  # since it was read, so it can have had a column that is gone
     unknown: bool = False  # nobody can say what it was, or which column a name meant
     moved: bool = False  # values of the target can stand in other rows than their own
+    stacked: bool = False  # these rows stand in it more than once, below each other
+    mixed: bool = False  # and other rows too
 
 
 def _made(source: dict) -> bool:
@@ -50,7 +52,7 @@ class _Search:
         self.known = store.manifest()["tables"]
         self.open: list[str] = []
 
-    def before(self, meta: dict) -> dict[str, _Held]:
+    def before(self, meta: dict) -> dict[str, Held]:
         """The tables that this one was made from, with what they have of the target."""
         source, files = meta["source"], tables.origins(meta)
         copied = source.get("copied") or source.get("of_run")
@@ -60,14 +62,14 @@ class _Search:
         out = {}
         for name, was in made_from.items():
             if name not in self.known or name in self.open:
-                out[name] = _Held(unknown=True)
+                out[name] = Held(unknown=True)
                 continue
             there = tables.table_meta(self.store, name)
             changed = bool(was) and was != tables.fingerprint(self.store, name)
             shared = files.keys() & tables.origins(there).keys()
             if not shared:  # another table has this name now, or it never had anything of these files
                 if changed or not was:
-                    out[name] = _Held(unknown=True)
+                    out[name] = Held(unknown=True)
                 continue
             if all(self.split["id"] in files[sha] for sha in shared):
                 continue  # its test rows were left out when it was read
@@ -81,7 +83,7 @@ class _Search:
             )
         return out
 
-    def of(self, name: str, meta: dict, steps: list[dict]) -> _Held:
+    def of(self, name: str, meta: dict, steps: list[dict]) -> Held:
         self.open.append(name)
         try:
             raw = self.raw(name, meta)
@@ -92,24 +94,34 @@ class _Search:
             held.columns |= self.targets | after(raw, self.split["steps"]).columns
         return held
 
-    def raw(self, name: str, meta: dict) -> _Held:
+    def raw(self, name: str, meta: dict) -> Held:
         """The same by the names in its file, before any fix."""
         columns, source = set(meta["types"]), meta["source"]
         made = _made(source)
         mine = not made and tables.origins(meta).keys() & self.split.get("origins", {}).keys()
         if meta["id"] == self.split["snapshot"] or mine:
             now = core.names_after(self.split["steps"], meta["types"])
-            return _Held({c for c in columns if {c, now.get(c, c)} & self.targets}, columns)
+            return Held({c for c in columns if {c, now.get(c, c)} & self.targets}, columns)
         if not made and self.there and (found := self.there(name, meta)):
-            return _Held(found, columns)
-        return self.taken(meta) if made else _Held(every=columns)
+            return Held(found, columns)
+        return self.taken(meta) if made else Held(every=columns)
 
-    def taken(self, meta: dict) -> _Held:
+    def taken(self, meta: dict) -> Held:
         """What the recipe of a table takes from those before it."""
         columns, source = set(meta["types"]), meta["source"]
         before = self.before(meta)
-        out = _Held(every=columns, moved=any(h.moved for h in before.values()))
-        everything = _Held(set(columns), columns, moved=out.moved)
+        out = Held(
+            every=columns,
+            moved=any(h.moved for h in before.values()),
+            stacked=any(h.stacked for h in before.values()),
+            mixed=any(h.mixed for h in before.values()),
+        )
+        everything = replace(out, columns=set(columns))
+        text = meta["options"].get("sql")
+        if text and any(h.columns for h in before.values()):
+            moves, parts, mixed = self.reads(text, before)
+            out.stacked, out.mixed = out.stacked or parts > 1, out.mixed or mixed
+            everything = replace(out, columns=set(columns))
         if not any(h.columns or h.unknown or h.changed for h in before.values()):
             # Only the files are known, not how it was made of them, such as the rows that differ between two tables.
             told = any(k in source for k in ("inputs", "copied", "of_run"))
@@ -129,14 +141,14 @@ class _Search:
                     if t in before
                 ):
                     out.columns.add(column)
-        elif not (text := meta["options"].get("sql")):
+        elif not text:
             return everything
         else:
             out.columns = self.by_query(text, columns, before)
-            out.moved |= bool(out.columns) and self.moves(text, before)
+            out.moved |= bool(out.columns) and (moves or not any(h.columns for h in before.values()))
         return out
 
-    def by_query(self, text: str, columns: set[str], before: dict[str, _Held]) -> set[str]:
+    def by_query(self, text: str, columns: set[str], before: dict[str, Held]) -> set[str]:
         names = set().union(*(h.columns for h in before.values()))
         rest = _without_left_out(names, text)
         named = _mentions(names, rest) or _EVERY.search(rest) or _whole_row(before, rest)
@@ -150,13 +162,14 @@ class _Search:
         read = queries.columns_read(text, sorted(columns), every)
         return {c for c in columns if c not in read or read[c] & low}
 
-    def moves(self, text: str, before: dict[str, _Held]) -> bool:
+    def reads(self, text: str, before: dict[str, Held]) -> tuple[bool, int, bool]:
         """Whether a query can put the target of one row beside the values of another: with a window function that
-        reads it, or by reading these rows twice, unless both are matched by the id of a row."""
+        reads it, or by reading these rows twice, unless both are matched by the id of a row. Then how many parts with
+        these rows it puts below each other, and whether it puts others there too."""
         with duckdb.connect(":memory:") as parser:
             said = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [text]).fetchone()[0])
         if said["error"]:
-            return True
+            return True, 1, False
         names = {n.lower() for h in before.values() for n in h.columns}
         ids = {c.lower() for c, r in self.known[self.split["table"]]["roles"].items() if r == "id"}
         # Only in a table that no query made is the id surely that of the row.
@@ -187,6 +200,8 @@ class _Search:
                 a[-1].lower() == b[-1].lower() and a[-1].lower() in ids and a[:-1] != b[:-1] for a, b in pairs
             )
 
+        stacks: list[tuple[int, bool]] = []
+
         def reads(node: Any) -> bool:
             """Whether something in a window function is the target, or every column, or a whole row."""
             if isinstance(node, list):
@@ -211,7 +226,9 @@ class _Search:
                 return known.get(name, 0)
             rest = [v for k, v in node.items() if k != "cte_map"]
             if node.get("type") == "SET_OPERATION_NODE":
-                return max(times(n, known) for n in node["children"])
+                each = [times(n, known) for n in node["children"]]
+                stacks.append((sum(map(bool, each)), not all(each)))
+                return max(each)
             return sum(times(v, known) for v in rest) - (node.get("type") == "JOIN" and by_id(node))
 
         def inside(node: Any) -> list[dict]:
@@ -224,12 +241,12 @@ class _Search:
         given = [n for n in parts if n.get("class") and n.get("alias")]
         while new := {n["alias"].lower() for n in given if reads(n)} - names:
             names |= new  # the target under a name that the query itself gives
-        if any(n.get("class") == "WINDOW" and reads(n) for n in parts):
-            return True
-        return times(query, dict.fromkeys(whole, 1)) > 1
+        moves = any(n.get("class") == "WINDOW" and reads(n) for n in parts)
+        moves |= times(query, dict.fromkeys(whole, 1)) > 1
+        return moves, max((n for n, _ in stacks), default=1), any(mixed for _, mixed in stacks)
 
 
-def after(held: _Held, steps: list[dict]) -> _Held:
+def after(held: Held, steps: list[dict]) -> Held:
     """What the fixes of a table make of it."""
     has, every = set(held.columns), set(held.every)
     for step in steps:
@@ -245,14 +262,14 @@ def after(held: _Held, steps: list[dict]) -> _Held:
                 has.discard(step["name"])
         elif (core.step_columns(step) or set()) & has:
             has |= core.changes(step) & every
-    return _Held(has, every, moved=held.moved)
+    return replace(held, columns=has, every=every)
 
 
 def _mentions(names: set[str], text: str) -> bool:
     return any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, re.IGNORECASE) for n in names)
 
 
-def _whole_row(before: dict[str, _Held], text: str) -> bool:
+def _whole_row(before: dict[str, Held], text: str) -> bool:
     """Whether a query takes a whole row as one value: `SELECT to_json(o) FROM orders o`."""
     called = {
         n
@@ -279,15 +296,11 @@ def _without_left_out(names: set[str], text: str) -> str:
     return text
 
 
-def uses(
-    store: Store, meta: dict, split: dict, targets: set[str], there: Callable | None = None
-) -> tuple[int, bool]:
-    """How many columns of a table can hold something of the target of a split, taken directly or through tables
-    between, and whether values of it can stand in other rows.
+def uses(store: Store, meta: dict, split: dict, targets: set[str], there: Callable | None = None) -> Held:
+    """What a table can hold of the target of a split, taken directly or through tables between.
 
     `there` says for another file what its target is called, when it holds test rows of the split too."""
     source = meta["source"]
     if not any(k in source for k in ("inputs", "copied", "of_run", "origins")):
-        return 0, False
-    held = _Search(store, split, targets, there).taken(meta)
-    return len(held.columns), held.moved
+        return Held()
+    return _Search(store, split, targets, there).taken(meta)
