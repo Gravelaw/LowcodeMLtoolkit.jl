@@ -3,7 +3,6 @@ query. They are found by their values and stay out there as well. Row numbers of
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -11,9 +10,9 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
-from . import renames, taken
+from . import renames, store_files, taken
 from .portable import FOLD, ROW, PipelineError
-from .project import Store, digest, read_json, replace, write_json
+from .project import Store, digest, read_json, write_json
 
 ENOUGH = 0.5  # of the test rows, before a file counts as a newer version
 TOO_MANY = 2  # times as many rows as expected: then rows cannot be told apart by their values
@@ -39,11 +38,11 @@ def find(
     parts, facts, hidden, unclear, ask = [], {}, set(), [], []
     for name, split_id in splits.items():
         folder = store.path / "splits" / split_id
-        if not (folder / "split.json").is_file() or not (folder / "test.parquet").is_file():
+        if not (folder / "split.json").is_file() or not store_files.find(folder / "test"):
             continue
         split = read_json(folder / "split.json")
         if split_id in (own or []) and split["rows"]["test"]:
-            here = _rows_of(pl.scan_parquet(folder / "test.parquet", glob=False), ROW)
+            here = _rows_of(store_files.scan(folder / "test"), ROW)
             parts.append(here)
             facts[name] = {"split": split_id, "found": here.len(), "of": here.len(), "related": True}
             continue
@@ -195,7 +194,7 @@ def _numbers_behind(store: Store, split: dict) -> tuple[str, pl.Series] | None:
     number = source["prepared"]["number"]
     if number not in imported.collect_schema():
         return None
-    test = pl.scan_parquet(store.path / "splits" / split["id"] / "test.parquet", glob=False).select(ROW)
+    test = store_files.scan(tables.split_file(store, split["id"], "test")).select(ROW)
     here = imported.join(test, on=ROW, how="semi").select(pl.col(number).cast(pl.Int64, strict=False) - 1)
     return source["prepared"]["snapshot"], here.collect(engine="streaming")[number]
 
@@ -207,8 +206,7 @@ def _of_prepared(store: Store, meta: dict, rows: pl.LazyFrame, split: dict) -> t
     if number not in rows.collect_schema():
         return None, True
     if snapshot == split["snapshot"]:
-        folder = store.path / "splits" / split["id"]
-        test, unclear = _rows_of(pl.scan_parquet(folder / "test.parquet", glob=False), ROW), False
+        test, unclear = _rows_of(store_files.scan(tables.split_file(store, split["id"], "test")), ROW), False
     else:
         try:
             before = tables.snapshot_meta(store, snapshot)
@@ -216,12 +214,12 @@ def _of_prepared(store: Store, meta: dict, rows: pl.LazyFrame, split: dict) -> t
             return None, True
         if not _there(store, before):
             return None, True
-        file = store.path / "data" / snapshot / before["file"]
-        lf = core.cast_table(core.scan(file, before["dialect"]), before["types"])
+        file = tables.source_file(store, snapshot)
+        lf = core.cast_table(store_files.scan_source(file, before["dialect"]), before["types"])
         found = find(store, before, lf, {split["table"]: split["id"]})
         if not found:
             return None, False
-        test = pl.read_parquet(file_of(store, found["id"]))[ROW]
+        test = store_files.read(file_of(store, found["id"]))[ROW]
         unclear = any(found.get(k) for k in ("ask", "unclear", "hidden"))
     here = rows.filter((pl.col(number).cast(pl.Int64, strict=False) - 1).is_in(test.implode()))
     return _rows_of(here, ROW), unclear
@@ -273,7 +271,13 @@ def _unclear_part(store: Store, meta: dict, name: str, split_id: str) -> bool:
 
 
 def _there(store: Store, meta: dict) -> bool:
-    return (store.path / "data" / meta["id"] / meta["file"]).is_file()
+    """Whether the imported rows of a table are still on the disk."""
+    try:
+        return tables.source_file(store, meta["id"]).is_file()
+    except PipelineError as error:
+        if error.code != "deleted":
+            raise
+        return False
 
 
 def _match_without_target(
@@ -316,7 +320,7 @@ def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> tupl
 def _variants(store: Store, split: dict, related: bool) -> list[tuple[pl.LazyFrame, str]]:
     """The test rows as another table can hold them, each with the name of the target: as they were in the file, and
     after the cleaning. A fix can have given columns new names, before the split or since."""
-    test = pl.scan_parquet(store.path / "splits" / split["id"] / "test.parquet", glob=False)
+    test = store_files.scan(tables.split_file(store, split["id"], "test"))
     test, target = test.drop(FOLD, strict=False), split["target"]
     columns = tables.snapshot_meta(store, split["snapshot"])["columns"]
     then = core.names_after(split["steps"], columns)
@@ -359,8 +363,11 @@ def _rows_of(lf: pl.LazyFrame, column: str) -> pl.Series:
 def _imported(store: Store, split: dict) -> pl.LazyFrame | None:
     """The table of a split as it was read from its file, before any cleaning. None when the file was deleted."""
     meta = tables.snapshot_meta(store, split["snapshot"])
-    path = store.path / "data" / split["snapshot"] / meta["file"]
-    return core.cast_table(core.scan(path, meta["dialect"]), meta["types"]) if path.is_file() else None
+    try:
+        path = tables.source_file(store, split["snapshot"])
+    except PipelineError:
+        return None
+    return core.cast_table(store_files.scan_source(path, meta["dialect"]), meta["types"])
 
 
 def _comparable(
@@ -380,17 +387,15 @@ def _comparable(
 
 def _keep(store: Store, rows: pl.Series) -> str:
     name = digest([rows.len(), *map(int, rows)])
-    path = file_of(store, name)
-    if not path.exists():
-        path.parent.mkdir(exist_ok=True)
-        temporary = path.with_name(f"{uuid.uuid4().hex}.tmp")
-        rows.to_frame(ROW).write_parquet(temporary)
-        replace(temporary, path)
+    if not store_files.find(place := file_of(store, name)):
+        place.parent.mkdir(exist_ok=True)
+        store_files.write(store, rows.to_frame(ROW), place)
     return name
 
 
 def file_of(store: Store, name: str) -> Path:
-    return store.path / "locked" / f"{name}.parquet"
+    """The place of the numbers of locked rows."""
+    return store.path / "locked" / name
 
 
 def words(name: str, found: dict | None) -> list[str]:

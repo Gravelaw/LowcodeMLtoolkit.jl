@@ -6,14 +6,14 @@ import pytest
 
 import lowcodeml as lc
 from lowcodeml import portable as core
-from lowcodeml import training
+from lowcodeml import store_files, training
 
 
 def test_each_group_has_the_range_of_its_own_rows(split, monkeypatch):
     run = split.train("logistic")
     found = split.slices(run, "city")
     oof = split.out_of_fold(run).sort("__row")
-    dev = pl.read_parquet(split.store.path / "splits" / run["split"] / "dev.parquet").sort("__row")
+    dev = store_files.read(split.store.path / "splits" / run["split"] / "dev").sort("__row")
     one = found["groups"][0]
     rows = oof.filter(dev["city"] == one["value"])
 

@@ -25,7 +25,7 @@ from typing import Any
 
 import polars as pl
 
-from . import locked, own_code, renames
+from . import locked, own_code, renames, store_files
 from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
@@ -159,7 +159,7 @@ def add_table(
         meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
         try:
             progress("Counting the rows")
-            lf = core.scan(source, meta["dialect"])
+            lf = store_files.scan_source(source, meta["dialect"])
             meta["rows"] = lf.select(pl.len()).collect(engine="streaming").item()
             schema = lf.collect_schema()
             columns = [c for c in schema if c != ROW]
@@ -200,7 +200,7 @@ def add_table(
             if view.exists():  # keep it under the name that a table with these types looks for
                 kept = work / _view_name(view_types, [], "")
                 with contextlib.suppress(OSError):
-                    replace(view, kept)
+                    store_files.take(store, view, kept)
                     write_json(kept.with_suffix(".json"), [])
         except pl.exceptions.PolarsError as error:
             message = f"The file could not be read: {_first_line(error)}."
@@ -218,9 +218,19 @@ def add_table(
             for k, v in meta["options"].items()
         }
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], settings, *made_from])
-        meta["id"], meta["file"] = snapshot, source.name
+        meta["id"] = snapshot
         held = _held(store, name, meta, lf, progress)
         meta["notes"] += locked.words(name, held)
+        stored = store_files.find(store.path / "data" / snapshot / "source")
+        if given(meta):  # stays as it is, like a text file
+            if stored and _damaged(stored, meta):
+                replace(source, stored)  # the file that is imported again repairs it
+        elif (
+            source.suffix in store_files.FORMS.values() and not stored
+        ):  # everything above reads the given file
+            progress("Storing the rows")
+            source = store_files.take(store, source, work / "source")
+        meta["file"] = source.name
         write_json(work / "meta.json", meta)
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
         store.update(
@@ -419,12 +429,12 @@ class _Before:
         types = {**found, **taken}
         self.view_types = found
         if view.exists():
-            typed = _with_types(pl.scan_parquet(view, glob=False), found, lf, types)
+            typed = _with_types(store_files.scan(view), found, lf, types)
         else:
             typed = core.cast_table(lf, types)
             if fits:
-                typed.sink_parquet(view)
-                typed, self.view_types = pl.scan_parquet(view, glob=False), types
+                typed.sink_parquet(view, row_group_size=store_files.together(len(types) + 1))
+                typed, self.view_types = store_files.scan(view), types
         said: dict = {"with": self.table}
         try:
             before = self.rows()
@@ -560,7 +570,7 @@ def _name_table(
     """Put the finished files in place and the table in the manifest."""
     snapshot = meta["id"]
     (store.path / "data").mkdir(exist_ok=True)
-    fill_folder(work, store.path / "data" / snapshot, meta["file"])
+    fill_folder(work, store.path / "data" / snapshot, "source")
     entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
     old, before = manifest["tables"].get(like or name), manifest["tables"].get(name)
     if old:
@@ -714,6 +724,18 @@ def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent)
 def new_meta(name: str, sha: str, size: int, dialect: dict, notes: list[str]) -> dict:
     source = {"name": name, "sha256": sha, "bytes": size}
     return {"source": source, "dialect": dialect, "notes": notes, "likely_header": None, "first_rows": []}
+
+
+def given(meta: dict) -> bool:
+    """Whether the stored rows of a snapshot are a Parquet file just as somebody imported it. Such a file is never
+    written again, also not in another form. What the app made, or put together from several files, says so."""
+    source = meta["source"]
+    made = {"files", "inputs", "origins", "copied", "collected", "rows_sha256"}
+    if (
+        "prepared" in source
+    ):  # a file of ours that came back, which knows its origins, see `locked.known_file`
+        made.remove("origins")
+    return source["name"].lower().endswith(".parquet") and not made & source.keys()
 
 
 def _copy(source: Path, target: Path, progress: Progress) -> tuple[str, int]:
@@ -1366,7 +1388,11 @@ def _copy_duckdb(source: Path, work: Path, options: dict, original: Path) -> tup
     from .sql import copy_duckdb
 
     sha, size = core.sha256_file(source), source.stat().st_size
-    target, notes = copy_duckdb(source, work, options["sql"])
+    if not options["sql"] and store_files.ours(source):  # a table that was saved here as a DuckDB file
+        target, notes = work / "source.parquet", []
+        store_files.save_as(store_files.scan(source), target)
+    else:
+        target, notes = copy_duckdb(source, work, options["sql"])
     return target, new_meta(original.name, sha, size, {}, notes)
 
 
@@ -1604,7 +1630,8 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
             pl.col(f"{i}" if guesses[c] == "text" else f"{i}|typed").alias(c) for i, c in enumerate(names)
         ]
         part = view.with_suffix(".part")
-        plans.append(typed.select(ROW, *final).sink_parquet(part, lazy=True))
+        size = store_files.together(len(final) + 1)
+        plans.append(typed.select(ROW, *final).sink_parquet(part, row_group_size=size, lazy=True))
     try:
         found = pl.collect_all(plans, engine="streaming")[0].row(0, named=True)
     except (OSError, pl.exceptions.ComputeError):
@@ -1873,7 +1900,7 @@ def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[
     Without the use Id (`marked`) the name must say so, and the values must look like it. Either nearly all are
     different, so a repeat is a copy, or things have several rows, such as a video on each day. A few values, such as
     category_id, are labels."""
-    lf = pl.scan_parquet(view_path(store, table), glob=False)
+    lf = store_files.scan(view_path(store, table))
     roles = store.table_entry(table)["roles"]
     names = [c for c in lf.collect_schema() if c == marked or (names_things(c) and c not in roles)]
     if not names:
@@ -2063,13 +2090,14 @@ def fingerprint(store: Store, table: str) -> str:
 
 def source_scan(store: Store, table: str) -> pl.LazyFrame:
     meta = table_meta(store, table)
-    return core.scan(source_file(store, meta["id"]), meta["dialect"])
+    return store_files.scan_source(source_file(store, meta["id"]), meta["dialect"])
 
 
 def source_file(store: Store, snapshot: str) -> Path:
     """The imported rows of a snapshot."""
     meta = snapshot_meta(store, snapshot)
     path = store.path / "data" / snapshot / meta["file"]
+    path = store_files.find(path) or path  # the project may have moved to the other form since
     if not path.is_file():
         raise PipelineError(
             f"The rows behind this were deleted to free up disk space. To get them back, import "
@@ -2082,8 +2110,8 @@ def source_file(store: Store, snapshot: str) -> Path:
 def split_file(store: Store, split_id: str, part: str) -> Path:
     """The rows of a split: `dev` to learn from, or the locked `test`."""
     folder = store.path / "splits" / split_id
-    path = folder / f"{part}.parquet"
-    if not path.is_file() and (folder / "split.json").is_file():
+    path = store_files.find(folder / part)
+    if not path and (folder / "split.json").is_file():
         split = read_json(folder / "split.json")
         source_file(store, split["snapshot"])  # says how to get everything back when the import is gone too
         raise PipelineError(
@@ -2092,7 +2120,7 @@ def split_file(store: Store, split_id: str, part: str) -> Path:
             f"{split['settings']['folds']} folds.",
             "deleted",
         )
-    return path
+    return path or folder / f"{part}.parquet"
 
 
 def rows_deleted(store: Store, run: dict) -> bool:
@@ -2221,7 +2249,7 @@ def rows_per_id(store: Store, table: str) -> dict | None:
     group = next((c for c, r in store.table_entry(table)["roles"].items() if r == "group"), None)
     if group is None:
         return None
-    lf = pl.scan_parquet(view_path(store, table), glob=False).select(group).drop_nulls()
+    lf = store_files.scan(view_path(store, table)).select(group).drop_nulls()
     counts = lf.group_by(group).len("rows").select(pl.col("rows").cast(pl.Float64)).collect()["rows"]
     if not len(counts):
         return None
@@ -2386,13 +2414,12 @@ def _copy_rows(store: Store, seen: Store, table: str, name: str, progress: Progr
     entry, source = seen.table_entry(table), table_meta(seen, table)["source"]
     progress("Applying the fixes")
     view, types = view_path(seen, table), table_types(seen, table)
-    columns = [c for c in pl.scan_parquet(view, glob=False).collect_schema() if c != ROW]
+    columns = [c for c in store_files.scan(view).collect_schema() if c != ROW]
 
     def fetch(work: Path) -> tuple[Path, dict]:
         progress("Writing the new table")
-        file = work / "source.parquet"
-        pl.scan_parquet(view, glob=False).drop(ROW).sink_parquet(file)
-        meta = new_meta(f"copy of {table}", core.sha256_file(file), file.stat().st_size, {}, [])
+        file = store_files.write(store, store_files.scan(view).drop(ROW), work / "source")
+        meta = new_meta(f"copy of {table}", store_files.rows_sha256(file), file.stat().st_size, {}, [])
         meta["source"]["copied"] = {"table": table, "steps": entry["steps"], "types": entry["types"]}
         meta["source"]["origins"] = origins(table_meta(seen, table))
         if made_up := {c: how for c, how in guessed(seen, table, steps=True).items() if c in columns}:
@@ -2581,34 +2608,19 @@ def _about_table(store: Store, table: str, rows: int) -> list[tuple[str, Any]]:
 
 
 def save_file(store: Store, table: str, name: str, progress: Progress = silent) -> dict:
-    """Write a table as it is now, with every row, to a CSV, Excel or Parquet file in the exports folder."""
+    """Write a table as it is now, with every row, to a CSV, Excel, Parquet or DuckDB file in the exports folder."""
     store.table_entry(table)
     kind = Path(name).suffix.lower()
     if Path(name.replace("\\", "/")).name != name or name.startswith("."):
         raise PipelineError("The file needs a plain name, without a folder.", "usage")
     check_name(Path(name).stem, "file name")
-    if kind not in (".csv", ".xlsx", ".parquet"):
-        raise PipelineError("The name must end in .csv, .xlsx or .parquet.", "usage")
+    if kind not in (".csv", ".xlsx", ".parquet", ".duckdb"):
+        raise PipelineError("The name must end in .csv, .xlsx, .parquet or .duckdb.", "usage")
     out = store.path / "exports" / name
     if out.exists():
         raise PipelineError(f"There is already a file {out}. Choose another name.", "exists")
     progress("Applying the fixes")
-    lf = pl.scan_parquet(view_path(store, table), glob=False).drop(ROW)
-    for folder in (out.parent, store.path / ".tmp"):
-        folder.mkdir(exist_ok=True)
-    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{kind}"
-    progress("Writing the file")
-    rows, notes = lf.select(pl.len()).collect().item(), []
-    try:
-        if kind == ".csv":
-            lf.sink_csv(temporary, include_bom=True)  # without the mark, Excel misreads letters such as ø
-        elif kind == ".xlsx":
-            notes = write_excel(lf, temporary, _about_table(store, table, rows), table)
-        else:
-            lf.sink_parquet(temporary)
-        replace(temporary, out)
-    finally:
-        temporary.unlink(missing_ok=True)
+    rows, notes = write_file(store, table, out, progress)
     store.audit("table written to a file", table=table, file=name, rows=rows)
     if held := can_show(store, table):
         notes = [*notes, f"{table} has every row{held}."]
@@ -2642,6 +2654,26 @@ def numbers_excel(title: str, columns: list[dict], rows: list[dict], about: list
             pl.DataFrame(cells).lazy(), path, [("Title", title), *said, ("Written", now())], "Numbers"
         )
         return path.read_bytes()
+
+
+def write_file(store: Store, table: str, out: Path, progress: Progress = silent) -> tuple[int, list[str]]:
+    """Write every row of a table as it is now to a .csv, .xlsx, .parquet or .duckdb file. Returns how many there are,
+    and notes about columns that had to become text."""
+    lf = store_files.scan(view_path(store, table)).drop(ROW)
+    for folder in (out.parent, store.path / ".tmp"):
+        folder.mkdir(exist_ok=True)
+    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{out.suffix}"
+    progress("Writing the file")
+    rows, notes = lf.select(pl.len()).collect().item(), []
+    try:
+        if out.suffix == ".xlsx":
+            notes = write_excel(lf, temporary, _about_table(store, table, rows), table)
+        else:
+            store_files.save_as(lf, temporary)
+        replace(temporary, out)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return rows, notes
 
 
 def fills_ahead(steps: list[dict], task: str, *, now: bool = False) -> list[dict]:
@@ -2689,7 +2721,7 @@ def move_fills(store: Store, table: str) -> list[dict]:
     undone = fills_ahead(entry["steps"], task)
     if not undone:
         return []
-    types = pl.scan_parquet(view_path(store, table), glob=False).collect_schema()
+    types = store_files.scan(view_path(store, table)).collect_schema()
     answers = {c for c, r in entry["roles"].items() if r in ("target", "event")}
     own = {c: dict(s) for c, s in entry.get("prep", {}).get("columns", {}).items()}
     for step in fills_ahead(entry["steps"], task, now=True):
@@ -2826,7 +2858,7 @@ def _steps_file(store: Store) -> Path:
 
 
 def view_file(store: Store, table: str, steps: list[dict]) -> Path:
-    """Where the typed rows of a table are kept. The name changes with everything that shapes them."""
+    """The place of the typed rows of a table. The name changes with everything that shapes them."""
     code = _steps_file(store)
     uses_code = any(s.get("op") == "python" for s in steps)
     sha = core.sha256_file(code) if uses_code and code.is_file() else ""
@@ -2839,33 +2871,22 @@ def view_file(store: Store, table: str, steps: list[dict]) -> Path:
 
 
 def _view_name(types: dict[str, str], steps: list[dict], code_sha256: str) -> str:
-    return f"view-{digest([types, steps, code_sha256, pl.__version__])}.parquet"
+    return f"view-{digest([types, steps, code_sha256, pl.__version__])}"
 
 
 def _view(store: Store, table: str, steps: list[dict]) -> Path:
-    """Typed rows after the table steps, as Parquet. Built once and reused until something changes."""
-    path, types = view_file(store, table, steps), file_types(store, table)
+    """Typed rows after the table steps. Built once and reused until something changes."""
+    place, types = view_file(store, table, steps), file_types(store, table)
     code = _steps_file(store)
-    if path.with_suffix(".json").exists():
-        return path
-    (store.path / ".tmp").mkdir(exist_ok=True)
-    temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}.parquet"  # two processes may build the same view
-    typed, log = _typed_rows(store, table, types), []
-    try:
-        if steps:
-            if any(s.get("op") == "python" for s in steps) and code.is_file():
-                own_code.require(code)
-            df, log = core.apply_steps(typed.collect(), steps, code=code)
-            df.write_parquet(temporary)
-        else:
-            typed.sink_parquet(temporary)
-        replace(temporary, path)
-    except PermissionError:  # Windows: the same view, finished by another process, is already being read
-        if not path.exists():
-            raise
-    finally:
-        temporary.unlink(missing_ok=True)
-    write_json(path.with_suffix(".json"), log)
+    if place.with_suffix(".json").exists() and (kept := store_files.find(place)):
+        return kept
+    rows, log = _typed_rows(store, table, types), []
+    if steps:
+        if any(s.get("op") == "python" for s in steps) and code.is_file():
+            own_code.require(code)
+        rows, log = core.apply_steps(rows.collect(), steps, code=code)
+    path = store_files.write(store, rows, place)
+    write_json(place.with_suffix(".json"), log)
     return path
 
 
@@ -2874,12 +2895,33 @@ def _typed_rows(store: Store, table: str, types: dict[str, str]) -> pl.LazyFrame
     come from there, because reading them from the imported file again takes several times as long."""
     source, meta = source_scan(store, table), table_meta(store, table)
     for known in (types, meta["types"]):
-        kept = store.path / "data" / meta["id"] / _view_name(known, [], "")
-        if not (kept.is_file() and kept.with_suffix(".json").exists()):
+        place = store.path / "data" / meta["id"] / _view_name(known, [], "")
+        kept = store_files.find(place)
+        if not (kept and place.with_suffix(".json").exists()):
             continue
         if any(known.get(c) == t for c, t in types.items()):
-            return _with_types(pl.scan_parquet(kept, glob=False), known, source, types)
+            if any(known.get(c) != t for c, t in types.items()):
+                _as_given(store, meta)
+            return _with_types(store_files.scan(kept), known, source, types)
+    _as_given(store, meta)
     return core.cast_table(source, types)
+
+
+def _damaged(file: Path, meta: dict) -> bool:
+    return (
+        given(meta) and file.suffix == ".parquet" and store_files.is_changed(file, meta["source"]["sha256"])
+    )
+
+
+def _as_given(store: Store, meta: dict) -> None:
+    """Refuse an imported Parquet file that somebody changed since, before typed rows are made from it."""
+    if _damaged(source_file(store, meta["id"]), meta):
+        name = meta["source"]["name"]
+        raise PipelineError(
+            f"The project's copy of {name} is damaged, or somebody changed it: its checksum is another one than at the "
+            f"import. Import {name} again in the same way, then everything goes on as before.",
+            "integrity",
+        )
 
 
 def _with_types(
@@ -2996,9 +3038,7 @@ def test_count(store: Store, table: str, split: dict) -> int:
 
 
 def _locked_rows(files: list[Path]) -> pl.LazyFrame:
-    return pl.concat(
-        [pl.scan_parquet(f, glob=False).select(pl.col(ROW).cast(pl.UInt32)) for f in files]
-    ).unique()
+    return pl.concat([store_files.scan(f).select(pl.col(ROW).cast(pl.UInt32)) for f in files]).unique()
 
 
 def unsure(store: Store, table: str) -> list[str]:
@@ -3084,38 +3124,31 @@ def only_of(store: Store, table: str, path: Path) -> str:
 def _only_file(store: Store, table: str, where: str, whole: tuple[Path, list[str], dict]) -> tuple:
     """The rows to explore of which a formula is true, kept beside the samples like a table of their own."""
     path, hidden, found = whole
-    lf = pl.scan_parquet(path, glob=False).drop(set(hidden) - {ROW})
+    lf = store_files.scan(path).drop(set(hidden) - {ROW})
     folder = store.path / "overviews" / "only"
-    place = folder / f"{only_of(store, table, path)}{digest(where)}.parquet"
-    if not place.is_file():
-        rows = core.filter_rows(lf, where)
+    begins = only_of(store, table, path)
+    place = folder / f"{begins}{digest(where)}"
+    file = store_files.find(place)
+    if not file:
         folder.mkdir(parents=True, exist_ok=True)
         write_atomic(folder.parent / ".gitignore", "*\n")
-        temporary = folder / f"{uuid.uuid4().hex}.tmp"
-        try:
-            rows.sink_parquet(temporary)
-            replace(temporary, place)
-        except PermissionError:  # Windows: another process finished the same file and reads it
-            if not place.exists():
-                raise
-        finally:
-            temporary.unlink(missing_ok=True)
-        mine = sorted(folder.glob(f"{only_of(store, table, path)}*.parquet"), key=lambda p: p.stat().st_mtime)
-        for old in mine[:-ONLY_KEPT]:
-            for file in folder.glob(f"{old.stem}*"):
+        file = store_files.write(store, core.filter_rows(lf, where), place)
+        mine = [p for p in folder.glob(f"{begins}*") if p.suffix in store_files.FORMS.values()]
+        for old in sorted(mine, key=lambda p: p.stat().st_mtime)[:-ONLY_KEPT]:
+            for part in folder.glob(f"{old.stem}*"):
                 with contextlib.suppress(OSError):  # Windows: still being read
-                    file.unlink()
-    kept = pl.scan_parquet(place, glob=False).select(pl.len()).collect().item()
+                    part.unlink()
+    kept = store_files.count(file)
     if not kept:
         raise PipelineError("No rows match the filter.", "empty")
     _, _, left_out = found["note"].partition("; ")
     note = f"{kept:,} of {found['total']:,} rows, where {where}"
     note = f"{note}; {left_out}" if left_out else note
-    return place, [ROW], found | {"filter": where, "of": found["total"], "total": kept, "note": note}
+    return file, [ROW], found | {"filter": where, "of": found["total"], "total": kept, "note": note}
 
 
 def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, list[str], dict]:
-    """The Parquet file with the rows to explore, and its columns that are not data. Once a split exists, the
+    """The stored file with the rows to explore, and its columns that are not data. Once a split exists, the
     test rows are left out unless `scope="all"`. Inside `only_rows` it holds only those."""
     whole, only = _whole_file(store, table, scope), _only.get()
     return (
@@ -3140,7 +3173,7 @@ def _whole_file(store: Store, table: str, scope: str) -> tuple[Path, list[str], 
         found = {"scope": "development rows", "total": split["rows"]["dev"], "note": note}
         return split_file(store, lock, "dev"), [ROW, core.FOLD], found
     path = view_path(store, table)
-    rows = pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
+    rows = store_files.count(path)
     note = f"all {rows:,} rows"
     if without := table_meta(store, table)["source"].get("without"):
         note += f", made without the {' and '.join(without)}"
@@ -3157,7 +3190,7 @@ def hidden_columns(store: Store, table: str) -> tuple[list[str], str]:
     held = held_rows(store, table) or {}
     if not held.get("hidden"):
         return [], ""
-    there = pl.scan_parquet(view_path(store, table), glob=False).collect_schema()
+    there = store_files.scan(view_path(store, table)).collect_schema()
     now = names_now(store, table)  # what is kept has the names of the file
     hidden = [now.get(c, c) for c in held["hidden"] if now.get(c, c) in there]
     said = (
@@ -3186,31 +3219,23 @@ def rows_apart(store: Store, tables: list[str]) -> str:
 
 
 def learn_file(view: Path, split_id: str) -> Path:
-    """Where the rows of a changed table are kept without the test rows of a split made before the change."""
-    return view.with_name(f"{view.stem}-without-{split_id}.parquet")
+    """The place of the rows of a changed table without the test rows of a split made before the change."""
+    return view.with_name(f"{view.stem}-without-{split_id}")
 
 
 def _changed_since(store: Store, table: str, split: dict) -> tuple[Path, list[str], dict]:
     """The table as it is now, for a split that was made before its types or steps changed. The rows of the
     split would show the table without that change. Its test rows stay out."""
     view = view_path(store, table)
-    path = learn_file(view, locked_name(store, table, split["id"]))
+    place = learn_file(view, locked_name(store, table, split["id"]))
     own = not split["stale"] and split["table"] == table  # then rows without a target are left out as before
-    if not path.exists():
-        temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}.parquet"
-        temporary.parent.mkdir(exist_ok=True)
-        try:
-            rows = split_file(store, split["id"], "dev") if own else view
-            _without_test_rows(store, table, pl.scan_parquet(rows, glob=False), split["id"]).sink_parquet(
-                temporary
-            )
-            replace(temporary, path)
-        except PermissionError:  # Windows: another process finished the same file and reads it
-            if not path.exists():
-                raise
-        finally:
-            temporary.unlink(missing_ok=True)
-    rows = pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
+    path = store_files.find(place)
+    if not path:
+        rows = split_file(store, split["id"], "dev") if own else view
+        path = store_files.write(
+            store, _without_test_rows(store, table, store_files.scan(rows), split["id"]), place
+        )
+    rows = store_files.count(path)
     as_now = "" if own else " of the table as it is now"
     note = f"{rows:,} rows{as_now}; the {test_count(store, table, split):,} test rows are left out"
     apart = [ROW, core.FOLD] if own else [ROW]
@@ -3234,13 +3259,13 @@ def _without_test_rows(store: Store, table: str, lf: pl.LazyFrame, split_id: str
 def scoped_scan(store: Store, table: str, scope: str = "auto") -> tuple[pl.LazyFrame, dict]:
     """The same rows as a lazy table, with their row numbers."""
     path, hidden, found = scoped_file(store, table, scope)
-    return pl.scan_parquet(path, glob=False).drop(set(hidden) - {ROW}), found
+    return store_files.scan(path).drop(set(hidden) - {ROW}), found
 
 
 def rows_at(store: Store, table: str, at: int) -> tuple[pl.LazyFrame, str]:
     """The rows as they are before the table step number `at`, counted from 0, without locked test rows."""
     steps = store.table_entry(table)["steps"][:at]
-    lf, held = pl.scan_parquet(_view(store, table, steps), glob=False), held_rows(store, table)
+    lf, held = store_files.scan(_view(store, table, steps)), held_rows(store, table)
     if lock := lock_of(store, table):
         lf = _without_test_rows(store, table, lf, lock)
     now = core.names_after(steps, table_meta(store, table)["types"])
@@ -3264,7 +3289,6 @@ def _as_imported(store: Store, table: str) -> tuple[pl.LazyFrame, dict]:
 
 
 TOP_ROWS = 100_000  # so many first rows of a sorted table are found without sorting all of it
-_PLACE = "__place"
 
 
 def preview(
@@ -3278,7 +3302,12 @@ def preview(
 ) -> dict:
     """Some rows of a table as it is now, or as it was when it was `imported`. `sort` names a column: then all
     rows are put in its order first, blanks last, and rows with the same value stay as they are in the table."""
-    lf, scope = _as_imported(store, table) if imported else scoped_scan(store, table)
+    if imported:
+        lf, scope = _as_imported(store, table)
+        stored = lf
+    else:
+        stored, hidden, scope = scoped_file(store, table)
+        lf = store_files.scan(stored).drop(set(hidden) - {ROW})
     offset, limit = max(offset, 0), min(max(limit, 1), 1000)
     if sort is None:
         df = lf.slice(offset, limit).collect()
@@ -3296,10 +3325,7 @@ def preview(
             places = places.collect(engine="streaming")
             places = places.sort("value", descending=down, nulls_last=True, maintain_order=True)
             places = places.slice(offset, limit)
-        order = places.select(pl.col("place").alias(_PLACE))
-        rows = lf.with_row_index(_PLACE).filter(pl.col(_PLACE).is_in(order[_PLACE].implode()))
-        df = order.join(rows.collect(engine="streaming"), on=_PLACE, how="left", maintain_order="left")
-        df = df.drop(_PLACE)
+        df = store_files.at(stored, places["place"], lf.collect_schema().names())
     return {"columns": [c for c in df.columns if c != ROW], "rows": json_rows(df), "offset": offset, **scope}
 
 

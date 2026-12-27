@@ -15,6 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import store_files
 from .portable import PipelineError
 from .project import Store
 
@@ -223,7 +224,7 @@ class Project:
         return save_copy(self.store, table, name, restore)
 
     def save_file(self, table: str, name: str) -> dict:
-        """Write a table as it is now to a .xlsx, .csv or .parquet file in the exports folder of the project."""
+        """Write a table as it is now to a .xlsx, .csv, .parquet or .duckdb file in the exports folder of the project."""
         from .data import save_file
 
         return save_file(self.store, table, name)
@@ -392,6 +393,21 @@ class Project:
         from .data import scoped_scan
 
         return scoped_scan(self.store, table, scope)[0].collect()
+
+    def save_tables(self, kind: str = "parquet") -> dict:
+        """Write every table to a file of its own, in a new folder of the exports: "parquet", "csv" or "duckdb"."""
+        from .storage import save_tables
+
+        return save_tables(self.store, kind)
+
+    def storage(self, form: str | None = None, *, convert: bool = False) -> dict:
+        """How the project keeps its tables. Choose "duckdb" or "parquet" for what is stored from now on, and with
+        `convert` also move the tables that are stored already."""
+        from . import storage
+
+        if convert:
+            return storage.convert_storage(self.store, form=form)
+        return storage.set_storage(self.store, form) if form else storage.storage(self.store)
 
     def assistants(
         self,
@@ -1111,13 +1127,9 @@ class Project:
 
     def out_of_fold(self, run: dict | str | int) -> pl.DataFrame:
         """Row number, fold, actual value and out-of-fold prediction, for your own diagnostics."""
-        import polars as pl
-
         from .training import get_run
 
-        return pl.read_parquet(
-            self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof.parquet", glob=False
-        )
+        return store_files.read(self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof")
 
     def final_evaluation(self, run: dict | str | int, by: str = "") -> dict:
         from .training import final_evaluation

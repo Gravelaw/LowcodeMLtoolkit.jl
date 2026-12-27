@@ -13,7 +13,7 @@ from test_trust import BOOSTED, project
 
 import lowcodeml as lc
 from lowcodeml import data as tables
-from lowcodeml import networks, registry, training, watch
+from lowcodeml import networks, registry, store_files, training, watch
 from lowcodeml import portable as core
 from lowcodeml.portable import PipelineError
 from lowcodeml.scoring import Scorer, score_file
@@ -328,12 +328,12 @@ def test_one_id_with_most_of_the_rows_leaves_no_fold_empty(tmp_path, on):
     frame = pl.concat([frame, *[frame.filter(pl.col("patient") == "p03")] * 200])
     p = once(tmp_path / "p", frame, on, test_size=0.2)
     folder = p.store.path / "splits" / training.get_split(p.store)["id"]
-    parts = pl.read_parquet(folder / "dev.parquet").group_by(core.FOLD)
+    parts = store_files.read(folder / "dev").group_by(core.FOLD)
     ids = parts.agg(pl.col("patient").n_unique())["patient"]
     assert len(ids) == 3 and ids.min() >= 1
     if on:  # the shares are those of the patients
         assert ids.to_list() == [16, 16, 16]
-        assert pl.read_parquet(folder / "test.parquet")["patient"].n_unique() == 12
+        assert store_files.read(folder / "test")["patient"].n_unique() == 12
     assert p.train("ridge")["folds"]
 
 
@@ -345,7 +345,7 @@ def test_each_id_counts_once_from_the_choice_to_the_model_in_use(tmp_path):
     p = once(tmp_path / "all", frame, test_size=0.2, how="random")
     assert tables.rows_per_id(p.store, "t")["uneven"]
     split = training.get_split(p.store)
-    dev = pl.read_parquet(p.store.path / "splits" / split["id"] / "dev.parquet")
+    dev = store_files.read(p.store.path / "splits" / split["id"] / "dev")
     each = dev.drop_nulls("patient").group_by("patient").agg(pl.col(split["weight"]).sum())
     assert each[split["weight"]].to_numpy() == pytest.approx(1.0)
     assert (

@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import counted, data, scores, training
+from . import counted, data, scores, store_files, training
 from . import portable as core
 from .describe import person_of
 from .portable import FOLD, ROW, PipelineError
@@ -57,7 +57,7 @@ def _of_enough(store: Store, found: dict) -> dict:
         for group in found[kind]:
             rows = rows or _Rows(store, run, found["asked"]["seed"])
             codes, names = rows.codes(group["column"])
-            table = pl.scan_parquet(rows.path, glob=False)
+            table = store_files.scan(rows.path)
             code = pl.DataFrame({ROW: rows.numbers, "__part": codes})
             table = table.join(code.lazy(), on=ROW)
             here = pl.col("__part") == names.index(group["value"])
@@ -155,9 +155,9 @@ class _Rows:
     def __init__(self, store: Store, run: dict, seed: int):
         self.run, self.spec = run, run["spec"]
         self.store, self.path = store, data.split_file(store, run["split"], "dev")
-        oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
+        oof = store_files.read(store.path / "runs" / run["id"] / "oof")
         oof = oof.filter(pl.col("actual").is_not_null())
-        numbers = pl.read_parquet(self.path, columns=[ROW], glob=False)[ROW]
+        numbers = store_files.read(self.path, [ROW])[ROW]
         # Where each answer stands in the table: columns are read one after the other, so that a large table fits.
         self.at = None
         if not numbers.equals(oof[ROW]):
@@ -198,17 +198,17 @@ class _Rows:
             names = [how["group"]] if isinstance(how["group"], str) else list(how["group"])
         else:
             entry = self.store.manifest()["tables"].get(run["table"], {"roles": {}})
-            person = person_of(pl.scan_parquet(self.path, glob=False), entry["roles"], None)
+            person = person_of(store_files.scan(self.path), entry["roles"], None)
             if not person:
                 return None
             names = [person]
-        rows = pl.read_parquet(self.path, columns=names, glob=False)
+        rows = store_files.read(self.path, names)
         codes = rows.select(pl.struct(names).rank("dense")).to_series().to_numpy().astype(np.int64) - 1
         return codes if self.at is None else codes[self.at.to_numpy()]
 
     def columns(self, asked: list[str] | None) -> list[str]:
         """The columns whose groups are looked at: all that do not name single rows."""
-        spec, schema = self.spec, pl.scan_parquet(self.path, glob=False).collect_schema()
+        spec, schema = self.spec, store_files.scan(self.path).collect_schema()
         if asked:
             if gone := [c for c in asked if c not in schema]:
                 raise PipelineError(f"No column named '{gone[0]}'.", "column_missing")
@@ -225,7 +225,7 @@ class _Rows:
 
     def codes(self, name: str) -> tuple[np.ndarray, list[str]]:
         """The group of each row by one column, as a number, and the names of the groups. -1: in none of them."""
-        column = pl.read_parquet(self.path, columns=[name], glob=False).to_series()
+        column = store_files.read(self.path, [name]).to_series()
         column = column if self.at is None else column[self.at]
         kind = column.dtype
         numeric = kind.is_float() or (kind.is_numeric() and column.n_unique() > 30)

@@ -27,7 +27,11 @@ def items(p) -> dict:
 
 
 def rows_on_disk(p) -> list:
-    return [f for f in p.store.path.rglob("*") if f.suffix in (".parquet", ".csv") and "runs" not in f.parts]
+    return [
+        f
+        for f in p.store.path.rglob("*")
+        if f.suffix in (".parquet", ".duckdb", ".csv") and "runs" not in f.parts
+    ]
 
 
 def test_nothing_in_use_is_offered(split):

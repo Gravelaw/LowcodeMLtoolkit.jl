@@ -444,7 +444,9 @@ u["result"]["rebuilt"]  # how well each column comes back
 **From flagged rows to a model with a target.** Let somebody check the flagged rows, and learn from the verdicts.
 
 ```python
-made = p.make_list(u, kind="xlsx")  # an Excel file with all flagged rows, at most 500, and one random row for every five of them
+made = p.make_list(
+    u, kind="xlsx"
+)  # an Excel file with all flagged rows, at most 500, and one random row for every five of them
 # Write yes or no in the column "verdict", in Excel for example, and save the file.
 back = p.read_list(made["list"], "checked.xlsx")
 # "38 of 200 flagged rows were real, and 0 of 40 random ones. Up to 9% of the other rows may still be real."
@@ -545,7 +547,7 @@ p.steps(
 
 ```python
 p.save_copy("passengers", "passengers cleaned")  # restore=True also undoes the steps on the first table
-p.save_file("passengers", "cleaned.xlsx")  # into the exports folder; .csv and .parquet work too
+p.save_file("passengers", "cleaned.xlsx")  # into the exports folder; .csv, .parquet and .duckdb work too
 ```
 
 On the command line: `ithax-ml save passengers --as "passengers cleaned"` or `--file cleaned.xlsx`. To predict new files, train on the first table: its models repeat the steps on every new file, and models of a copy do not.
@@ -561,6 +563,19 @@ The table keeps its blanks. `p.prep("passengers", {"numeric_missing": "auto"})` 
 **Choosing among many columns.** Wherever you choose several columns, there is a search, numbered columns can be ticked as a whole, and what you chose stays in view above the list.
 
 Where models learn, filling with an average, scaling (standardizing) and encoding are not steps, because they learn from many rows. They are under "4 Prepare for models" on the same page, and learn from the training rows only.
+
+**How tables are stored.** A project keeps the rows of its tables and splits as DuckDB or as Parquet files. New projects use DuckDB files, and projects from before keep their Parquet files until you change that. Every number, model and query is the same in both. Programs that use DuckDB 1.4 or newer can open the DuckDB files, and most data tools can open Parquet. Reading and training take about as long in both. Writing a large table takes longer as a DuckDB file: with 5 million rows and 50 columns, an import took 3 seconds in both, the first query after it 8 seconds instead of 4, and a split 17 instead of 8. Which one takes less room depends on the data. The choice is under "Project settings and log", "Stored tables", and there you can also save all tables as files.
+
+Imported files stay as they were given, also Parquet files in a project with DuckDB files. The app never writes to them. What it reads, splits and makes from them is stored in the form of the project. Before it works out the rows of an imported Parquet file again, it compares the checksum with the one from the import. If somebody changed the file, the app says so, and importing the same file again repairs it. The size of a table, under "Where?" on the Data page, and "Free up disk space" count the imported file and what was made from it.
+
+```python
+p.storage("duckdb", convert=True)  # or "parquet"; without convert, only for what is stored from now on
+p.save_tables("parquet")  # one file for each table, in a new folder of the exports; "csv" and "duckdb" too
+```
+
+On the command line: `ithax-ml storage duckdb --convert` and `ithax-ml save-all --kind parquet`. Converting leaves imported files out. It goes one file at a time and checks every value before the old file goes. It needs free space for a second copy of the largest file. You can stop it at any time and go on later. It names every file that could not be converted, and then ends with code 1. A table that a DuckDB file cannot hold exactly, such as one with whole numbers of 128 bits, stays a Parquet file. A project that has used DuckDB files can never again be opened by versions of the app from before this choice, also after going back to Parquet.
+
+A project folder can come from somebody else. A DuckDB file in it that holds anything but the rows that the app wrote, such as a view, is refused, because a view could read other files of yours. So is one with a file beside it whose name ends in `.wal`: another program left changes there. A DuckDB file of another program can be added once that program is closed.
 
 **Free up disk space.** A project keeps its own copy of every file you add. It also keeps a typed copy for each change of types or steps, and the rows of each split. To remove a table, point at it in the menu and press the bin beside its name, or use "Details…" on the Data page. You see what used it before you confirm. Removing a table keeps its files, because runs may need them. *Disk space* in the menu lists what no table uses any more.
 
@@ -1500,8 +1515,10 @@ Give full paths, also for `ithax-ml` itself, because a schedule starts in anothe
 | 4 | a gate failed |
 | 5 | drift alert |
 | 6 | a model file was damaged or changed, or needs `--allow-code` |
-| 7 | out of memory |
+| 7 | out of memory, or stopped before the memory was full |
 | 8 | project busy or changed, try again |
+
+**Too large for the memory.** Work on the command line stops at the same limit as a job in the app: three quarters of the computer's memory, with all its processes together. It says so, ends with code 7 and never leaves half a run or table. Trials that a tuning finished are kept, and the message shows the best one. Use fewer columns or rows. There is no such limit in Python, where the work is part of your own program, nor for `ui`, `mcp`, `serve` and `stream`, which keep running; jobs started from `ui` and `mcp` have it.
 
 ## Combine tables
 
@@ -1728,7 +1745,7 @@ This matters, because "Results only", the questions below and the list of what a
 
 | About | Tools |
 | --- | --- |
-| Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
+| Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `storage`, `change_storage`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
 | Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
 | Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
 | Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
@@ -1742,6 +1759,7 @@ This matters, because "Results only", the questions below and the list of what a
 | Score on the test rows | It is only honest once, and it is recorded |
 | Make a version live, or roll back | It changes what others use |
 | Remove or replace a table | Later work would use other rows |
+| Change how tables are stored | Every stored table is moved, and older versions of the app cannot open DuckDB files |
 | Replace a title or summary that you wrote for the report | They are your words |
 | Split again, change the task or the target, or import the split file once more | The locked test rows could be seen |
 | Take the use Group or ID away from a column, or count people by one more | It no longer knows who a number is about |

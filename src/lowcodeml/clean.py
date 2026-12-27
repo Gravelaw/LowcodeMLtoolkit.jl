@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import contextlib
 import re
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from . import data as tables
 from . import portable as core
-from . import renames
+from . import renames, store_files
 from .measures import LIMIT
 from .portable import ROW, PipelineError
 from .profile import describe, known_facts
@@ -93,9 +94,12 @@ def _rows(store: Store, table: str) -> tuple[pl.LazyFrame, str]:
     return lf, scope["note"]
 
 
-def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -> dict:
+def suggest(
+    store: Store, table: str, progress=lambda stage, share=None: None, *, about: str | None = None
+) -> dict:
     """Look through a table for what usually needs cleaning. Every finding says what was seen. A finding with
-    `steps`, `types` or `roles` can be fixed with exactly those; the others need a choice."""
+    `steps`, `types` or `roles` can be fixed with exactly those; the others need a choice. With `about`, only the
+    findings that name this column, without reading what cannot lead to one."""
     lf, note = _rows(store, table)
     schema = lf.collect_schema()
     names = [c for c in schema if c != ROW]
@@ -112,8 +116,10 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
 
     progress("Looking for repeated rows", 0.0)
     # A checksum per row keeps memory low, because the whole table is never held at once.
-    facts = known_facts(tables.scoped_file(store, table)[0])
-    if repeated := _copies(lf, names, facts, total):
+    file = tables.scoped_file(store, table)[0]
+    facts = known_facts(file)
+    needed, beside = _needed_for(about, names, facts) if about else (set(names), set(names))
+    if not about and (repeated := _copies(lf, names, facts, total)):
         found.append(
             {
                 "kind": "repeated rows",
@@ -124,7 +130,7 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
                 "steps": [{"op": "dedupe"}],
             }
         )
-    totals = _total_row(lf, schema, fixed)
+    totals = _total_row(file, lf, schema, fixed) if not about or schema[about] == pl.String else []
     found += totals
     for number, name in enumerate(names):
         progress(f"Looking at {name}", (number + 1) / (len(names) + 1))
@@ -133,13 +139,15 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
             if fact["unique"] == 1 and task != "analysis" and not roles.get(name):
                 useless["constant"].append(name)
                 continue
-            if name in fixed or not _worth_reading(name, fact):
+            if name in fixed or name not in needed or not _worth_reading(name, fact):
                 continue
             if schema[name] == pl.String and fact["unique"] == len(fact["top"]):
                 counts = [(t["value"], t["count"]) for t in fact["top"]]
                 known = pl.DataFrame(counts, {"value": pl.String, "rows": pl.UInt32}, orient="row")
                 found += _in_labels(name, known, imported.get(name))
                 continue
+        if name not in needed and name not in beside:
+            continue
         column = lf.select(name, ROW).collect()
         missing = column[name].is_null()
         count = int(missing.sum())
@@ -166,7 +174,7 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         if not count and task != "analysis" and not roles.get(name) and (values == values[0]).all():
             useless["constant"].append(name)
             continue
-        if name in fixed:
+        if name in fixed or name not in needed:
             continue
         if values.dtype == pl.String:
             if any(name in t["columns"] for t in totals):
@@ -176,11 +184,13 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         elif values.dtype.is_numeric():
             found += _in_numbers(name, values)
     found += [_leave_out(kind, columns, total) for kind, columns in useless.items() if columns]
-    found += _dates(lf, schema, roles)
+    found += _dates(lf, schema, roles, about)
     if blanks:
         found.append(_blanks(lf, blanks, total) | {"unused": unused})
     kinds = {c: _kind(schema[c]) for c in names}
     found = _broken_rules(store, table) + _per_family(found)
+    if about:
+        found = [f for f in found if about in f["columns"]]
     return {
         "table": table,
         "rows": total,
@@ -191,6 +201,19 @@ def suggest(store: Store, table: str, progress=lambda stage, share=None: None) -
         "found": found,
         "limits": LIMITS,
     }
+
+
+def _needed_for(column: str, names: list[str], facts: dict[str, dict]) -> tuple[set[str], set[str]]:
+    """The columns to look at for the findings about one: itself and the others of its family, which share a finding.
+    And those whose blanks count: columns are told together when they are blank in the same rows."""
+    family = _family(column)
+    needed = {column, *(n for n in names if family and _family(n) == family)}
+    if any(n not in facts for n in names):
+        return needed, set(names)
+    if not facts[column]["missing"]:
+        return needed, set()
+    counts = {facts[n]["missing"] for n in needed} - {0}
+    return needed, {n for n in names if facts[n]["missing"] in counts}
 
 
 def _broken_rules(store: Store, table: str) -> list[dict]:
@@ -249,15 +272,18 @@ def _says_total(values: pl.Series) -> pl.Series:
     return plain.is_in(list(TOTAL_WORDS)).fill_null(False)
 
 
-def _total_row(lf: pl.LazyFrame, schema: pl.Schema, fixed: list[str]) -> list[dict]:
+def _total_row(file: Path, lf: pl.LazyFrame, schema: pl.Schema, fixed: list[str]) -> list[dict]:
     """The last row, when it says "Total" and one of its numbers is the sum of all rows above. Both are needed: a
     customer can be called Total, and a last value can be as large as all others by chance."""
-    last = lf.filter(pl.col(ROW) == pl.col(ROW).max()).collect(engine="streaming")
     labels = [c for c in schema if schema[c] == pl.String and c not in fixed]
-    label = next((c for c in labels if last.height and _says_total(last[c])[0]), None)
+    if not labels or (at := store_files.read(file, [ROW])[ROW].arg_max()) is None:
+        return []
+    last = store_files.at(file, pl.Series([at]), labels)
+    label = next((c for c in labels if _says_total(last[c])[0]), None)
     if label is None:
         return []
     word = last[label][0].strip()
+    last = store_files.at(file, pl.Series([at]), list(schema))
     numbers = [c for c in schema if c != ROW and schema[c].is_numeric() and last[c][0]]
     here = f"lower(strip({_in_formula(label)}))"
     formula = f'is_missing({_in_formula(label)}) or {here} != "{word.lower()}"'
@@ -683,20 +709,22 @@ def _short_and_long(name: str, known: pl.DataFrame) -> list[dict]:
     ]
 
 
-def _dates(lf: pl.LazyFrame, schema: pl.Schema, roles: dict) -> list[dict]:
+def _dates(lf: pl.LazyFrame, schema: pl.Schema, roles: dict, about: str | None = None) -> list[dict]:
     """Dates and times that the app does not see as such: a time of day beside its date, a date in an unusual form,
     and the seconds or milliseconds that computers count from 1970. Each comes with a new column that is a date."""
     names = [c for c in schema if c != ROW and roles.get(c) not in ("ignore", "target", "id")]
     days = [c for c in names if schema[c] == pl.Date]
     found = []
     for name in names:
+        if about not in (None, name) and not (about in days and schema[name] == pl.String):
+            continue  # a time of day also names the date beside it
         if schema[name].is_integer() or schema[name].is_float():
             found += _computer_time(lf, name) or _odd_date(lf, name, schema)
         elif schema[name] == pl.String:
-            first = lf.select(pl.col(name).drop_nulls().head(200)).collect()[name]
+            first = _first(lf, name, 200)[name]
             if first.len() and first.str.contains(CLOCK).all():
                 found += _time_of_day(lf, name, days, list(schema))
-            elif first.len() and first.str.contains(r"\d{2}").all():
+            elif about in (None, name) and first.len() and first.str.contains(r"\d{2}").all():
                 found += _odd_date(lf, name, schema)
     return [
         f for f in found if f.get("steps", [{}])[0].get("name") not in schema
@@ -727,6 +755,11 @@ def _time_of_day(lf: pl.LazyFrame, name: str, days: list[str], order: list[str])
         f"{day}_with_time",
         f"with_time({_in_formula(day)}, {_in_formula(name)})",
     )
+
+
+def _first(lf: pl.LazyFrame, name: str, rows: int) -> pl.DataFrame:
+    """The first values of a column. Written like this, reading stops as soon as they are there."""
+    return lf.select(name).filter(pl.col(name).is_not_null()).head(rows).collect(engine="streaming")
 
 
 def _computer_time(lf: pl.LazyFrame, name: str) -> list[dict]:
@@ -762,9 +795,12 @@ def _computer_time(lf: pl.LazyFrame, name: str) -> list[dict]:
 
 def _odd_date(lf: pl.LazyFrame, name: str, schema: pl.Schema) -> list[dict]:
     """A column whose every value is a date in one of DATE_FORMS. Several forms can fit, such as 24.01.02."""
-    if schema[name].is_float() or lf.select(pl.col(name).drop_nulls().head(1)).collect().is_empty():
+    if schema[name].is_float():
         return []
-    one = lf.select(pl.col(name).drop_nulls().first().cast(pl.String).str.strip_chars()).collect().item()
+    first = _first(lf, name, 1)
+    if first.is_empty():
+        return []
+    one = first.select(pl.col(name).cast(pl.String).str.strip_chars()).item()
     if not (forms := [f for f in DATE_FORMS if re.fullmatch(_shape(f), one)]):
         return []
     values = lf.select(pl.col(name).drop_nulls().cast(pl.String).str.strip_chars().alias("v")).collect()
@@ -864,9 +900,11 @@ def _in_units(name: str, values: pl.Series, schema: pl.Schema) -> list[dict]:
     if not first.len() or 2 * first.str.contains(r"^\s*[+-]?[\d.,]+\s*[^\d\s.,]").sum() < first.len():
         return []
     number, unit = core.with_unit(pl.col("v"))
-    seen = values.alias("v").to_frame().select("v", n=number, u=unit)
-    counts = seen.filter(pl.col("n").is_not_null() & pl.col("u").is_not_null())["u"].value_counts(sort=True)
-    found = {u: n for u, n in counts.sort(["count", "u"], descending=[True, False]).iter_rows()}
+    each = values.alias("v").to_frame().lazy().group_by("v").agg(rows=pl.len())  # a text is read once
+    seen = each.select("v", "rows", n=number, u=unit).collect(engine="streaming")
+    read = seen.filter(pl.col("n").is_not_null() & pl.col("u").is_not_null())
+    counts = read.group_by("u").agg(pl.col("rows").sum())
+    found = {u: n for u, n in counts.sort(["rows", "u"], descending=[True, False]).iter_rows()}
     bare = found.pop("", 0)
     kind = next((k for k in core.UNITS.values() if next(iter(found), None) in k), None)
     if not kind:
@@ -875,17 +913,18 @@ def _in_units(name: str, values: pl.Series, schema: pl.Schema) -> list[dict]:
     rows, new = sum(found.values()), f"{name}_in_{next(iter(found))}"
     if rows < 10 or rows + bare < 0.9 * values.len() or any(c.startswith(f"{name}_in_") for c in schema):
         return []
-    bad = seen.filter(pl.col("n").is_null() | pl.col("u").is_null() | ~pl.col("u").is_in([*found, ""]))["v"]
+    bad = seen.filter(pl.col("n").is_null() | pl.col("u").is_null() | ~pl.col("u").is_in([*found, ""]))
+    unread = int(bad["rows"].sum())
     text = f"{name} holds numbers with units: {', '.join(f'{n:,} {u}' for u, n in found.items())}"
     text += f", and {bare:,} without one" if bare else ""
     why = "As text it has no average and cannot be compared. The fix makes a new column in one unit."
-    if bad.len():
+    if unread:
         few = (
             "1 value cannot be read and becomes"
-            if bad.len() == 1
-            else f"{bad.len():,} values cannot be read and become"
+            if unread == 1
+            else f"{unread:,} values cannot be read and become"
         )
-        why += f" {few} blank, such as {_quoted(bad.unique().sort().head(3).to_list())}."
+        why += f" {few} blank, such as {_quoted(bad['v'].sort().head(3).to_list())}."
     if bare:
         why += " Numbers without a unit stay blank, unless you say what they are in."
     step = {"op": "derive", "name": new, "formula": f'in_unit({_in_formula(name)}, "{next(iter(found))}")'}

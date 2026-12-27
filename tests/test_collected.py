@@ -9,7 +9,7 @@ import pytest
 from test_against import people
 
 import lowcodeml as lc
-from lowcodeml import collected, data, training
+from lowcodeml import collected, data, store_files, training
 from lowcodeml.portable import PipelineError
 
 
@@ -50,7 +50,7 @@ def test_the_new_version_learns_from_the_old_rows_and_the_new_ones(shop, march, 
     assert out["left_out"] == {"without a known outcome": 50}
     assert "learned from 250 new rows" in out["words"] and "not in production" in out["words"]
 
-    table = pl.read_parquet(data.view_path(shop.store, out["table"]), glob=False)
+    table = store_files.read(data.view_path(shop.store, out["table"]))
     assert out["table"] == "customers_with_outcomes" and table.height == 850
     new = table.filter(pl.col("id") >= 1000).sort("id")
     assert new["y"].to_list() == (march["y"].head(250) == "yes").to_list()
@@ -122,7 +122,7 @@ def test_numbers_and_steps_come_back_as_they_were(tmp_path):
     fresh = people(50, 900, 4).with_columns(price=pl.col("x") * 3 + pl.col("z")).drop("y")
     fresh.write_csv(tmp_path / "new.csv")
     out = p.renew("price@1", str(tmp_path / "new.csv"), save="all_homes")
-    table = pl.read_parquet(data.view_path(p.store, "all_homes"), glob=False)
+    table = store_files.read(data.view_path(p.store, "all_homes"))
     assert out["rows"] == table.height == 350
     assert np.allclose(table.tail(50)["price"], fresh["price"]) and "both" in table.columns
 

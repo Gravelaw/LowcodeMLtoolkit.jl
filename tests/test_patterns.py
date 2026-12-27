@@ -12,7 +12,7 @@ from sklearn.mixture import GaussianMixture
 from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, actions, registry
+from lowcodeml import PipelineError, actions, registry, store_files
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.scoring import Scorer, score_file
@@ -64,7 +64,7 @@ def unusual(shop):
 
 
 def answers(p, run) -> pl.DataFrame:
-    return pl.read_parquet(p.store.path / "runs" / run["id"] / "rows.parquet")
+    return store_files.read(p.store.path / "runs" / run["id"] / "rows")
 
 
 # ---- the methods
@@ -172,10 +172,10 @@ def test_roles_decide_which_columns_count(shop):
 
 def test_test_rows_stay_out(tmp_path, split):
     active = split.store.manifest()["active_split"]["id"]
-    (split.store.path / "splits" / active / "test.parquet").unlink()
+    store_files.find(split.store.path / "splits" / active / "test").unlink()
     run = split.find_groups("people", 3)
     assert run["rows"] == 320 and run["split"] == active and "left" not in run["spec"]["inputs"]
-    dev = pl.read_parquet(split.store.path / "splits" / active / "dev.parquet")
+    dev = store_files.read(split.store.path / "splits" / active / "dev")
     locked = next(i for i in range(400) if i not in set(dev["__row"]))
     odd = split.find_unusual("people")
     with pytest.raises(PipelineError, match="learned from"):
@@ -493,9 +493,8 @@ def test_known_cases_check_the_result_and_never_change_it(search, capsys):
     plain = p.find_unusual("pay", handle="20/1000", features=abc)
     # The known column stays out, also when it is named as an input.
     run = p.find_unusual("pay", handle=(20, 1000), features=[*abc, "fraud"], known="fraud=1")
-    for name in ("model.json", "rows.parquet"):
-        both = [(p.store.path / "runs" / r["id"] / name).read_bytes() for r in (plain, run)]
-        assert both[0] == both[1]
+    both = [(p.store.path / "runs" / r["id"] / "model.json").read_bytes() for r in (plain, run)]
+    assert both[0] == both[1] and answers(p, plain).equals(answers(p, run))
     assert plain["result"] == run["result"] and plain["known"] is None
     assert any("'fraud' holds the known cases and was left out" in n for n in run["notes"])
     known = run["known"]

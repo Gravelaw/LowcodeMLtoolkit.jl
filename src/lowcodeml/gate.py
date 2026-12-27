@@ -38,6 +38,7 @@ from . import (
     reuse,
     rules,
     sent,
+    store_files,
     testlog,
     training,
 )
@@ -543,8 +544,7 @@ class Gate:
                 continue
             try:
                 before, after = (
-                    pl.scan_parquet(data._view(store, table, steps[:n]), glob=False)
-                    for n in (number, number + 1)
+                    store_files.scan(data._view(store, table, steps[:n])) for n in (number, number + 1)
                 )
                 wrong = self._singles_out(table, step, before, after, names, who, least)
             except (PipelineError, pl.exceptions.PolarsError, OSError, KeyError, TypeError):
@@ -2009,7 +2009,7 @@ def _run(gate: Gate, asked: dict, result: dict) -> dict:
     groups, sizes = found["groups"], [g["rows"] for g in found["groups"]]
     people = dict.fromkeys(range(len(groups)), 0)
     with contextlib.suppress(OSError, PipelineError, pl.exceptions.PolarsError):
-        rows = pl.scan_parquet(gate.judge.store.path / "runs" / result["id"] / "rows.parquet", glob=False)
+        rows = store_files.scan(gate.judge.store.path / "runs" / result["id"] / "rows")
         lf, _ = data.scoped_scan(gate.judge.store, table)
         each = (
             rows.select(ROW, "group")
@@ -2069,7 +2069,7 @@ def _thin_cells(gate: Gate, result: dict, table: str) -> set[tuple[str, int]]:
     if not columns:
         return set()
     try:
-        rows = pl.scan_parquet(gate.judge.store.path / "runs" / result["id"] / "rows.parquet", glob=False)
+        rows = store_files.scan(gate.judge.store.path / "runs" / result["id"] / "rows")
         people = gate.judge.about(table)["people"]
         sizes = [counted.size(people, pl.col(c).is_not_null()).alias(f"n{i}") for i, c in enumerate(columns)]
         each = rows.select(ROW, "group").join(lf, on=ROW, how="left").group_by("group").agg(sizes)

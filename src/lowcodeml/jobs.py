@@ -12,12 +12,13 @@ import threading
 import time
 import traceback
 import uuid
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import psutil
 
 from . import counted, kept
-from .folds import MEMORY_LIMIT, kill_tree, tree
+from .folds import MEMORY_LIMIT, kill_tree, kill_workers, tree
 from .portable import PipelineError
 from .project import ACTOR, Store, now, read_json, write_json
 
@@ -33,6 +34,17 @@ BESIDE_MEMORY = 2 * 2**30
 ONE_THREAD = dict.fromkeys(
     ("POLARS_MAX_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"), "1"
 )
+
+
+def most_memory() -> int:
+    """Bytes that heavy work may use, all its processes together. A quarter of the machine stays free, so that the
+    system never has to kill anything itself."""
+    return int(psutil.virtual_memory().total * 0.75 / 2**20) * 2**20
+
+
+def _needed_more(limit: int) -> str:
+    size = f"{limit / 2**30:.1f} GB"
+    return f"Stopped: it needed more than the {size} memory limit. Use fewer columns or rows."
 
 
 def job_folder(store: Store, job_id: str) -> Path:
@@ -81,8 +93,7 @@ class JobRunner:
     gets one thread and little memory. When memory is short it makes way and starts again afterwards, never the other."""
 
     def __init__(self, memory_limit_mb: int | None = None):
-        # Leave a quarter of the machine free, so the system never has to kill anything itself.
-        self.limit = (memory_limit_mb or int(psutil.virtual_memory().total * 0.75 / 2**20)) * 2**20
+        self.limit = memory_limit_mb * 2**20 if memory_limit_mb else most_memory()
         self._queue: queue.Queue = queue.Queue()
         self._beside: queue.Queue = queue.Queue()
         self._busy = threading.Event()  # the first lane has work
@@ -213,9 +224,7 @@ class JobRunner:
         elif job_id in self._made_way and get_job(store, job_id)["state"] not in FINISHED:
             return  # it starts again when the other job is done
         elif too_much:
-            limit = f"{self.limit / 2**30:.1f} GB"
-            message = f"Stopped: it needed more than the {limit} memory limit. Use fewer columns or rows."
-            _finish(store, job_id, "failed", {"message": message, "code": "memory"})
+            _finish(store, job_id, "failed", {"message": _needed_more(self.limit), "code": "memory"})
         elif get_job(store, job_id)["state"] in FINISHED:
             pass
         elif self._closing or process.returncode in TOLD_TO_STOP:
@@ -283,6 +292,38 @@ def _memory(pid: int) -> int:
         with contextlib.suppress(psutil.Error):
             total += process.memory_info().rss
     return total
+
+
+@contextlib.contextmanager
+def limited(tell: Callable[[str], None], code: int) -> Iterator[None]:
+    """The limit of a background job, for work in this process, which has no runner to watch it. Work that needs more
+    cannot be interrupted, so `tell` gets the reason and then this process ends with `code`, its workers first."""
+    before = os.environ.get(MEMORY_LIMIT)
+    limit = int(before or most_memory())
+    os.environ[MEMORY_LIMIT] = str(limit)  # the work plans with it, and starts fewer workers
+    done, telling = threading.Event(), threading.Lock()
+
+    def watch() -> None:
+        pause = 0.2
+        while not done.wait(pause):
+            began = time.perf_counter()
+            used = _memory(os.getpid())
+            pause = max(0.2, 50 * (time.perf_counter() - began))  # looking takes 2% of a core at most
+            if used > limit and telling.acquire(blocking=False):
+                try:
+                    tell(_needed_more(limit))
+                finally:
+                    kill_workers()
+                    os._exit(code)
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()
+        telling.acquire()  # never returns once the reason is being told: only one of the two may have the last word
+        if before is None:
+            os.environ.pop(MEMORY_LIMIT, None)
 
 
 def work(project: str, job_id: str) -> int:
