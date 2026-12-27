@@ -28,6 +28,7 @@ def about(
 ) -> dict:
     """One column: its blanks, odd values, the five columns that go with it most and its last months. With `second`,
     how strongly the two go together, in one sentence, and whether that is more than chance."""
+    tables.wait_for_yes(store, table)
     where = overview._only_where(store, table, where)
     with tables.only_rows(table, where):
         lf, scope = tables.scoped_scan(store, table)

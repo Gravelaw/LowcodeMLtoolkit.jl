@@ -37,6 +37,8 @@ def compare(
     column that names the rows of both is looked for. Locked test rows of either table are in neither."""
     if table == other:
         raise PipelineError("Choose two different tables.", "usage")
+    for one in (table, other):
+        tables.wait_for_yes(store, one)
     progress("Reading both tables")
     new, scope = tables.scoped_scan(store, table)
     old, before = tables.scoped_scan(store, other)

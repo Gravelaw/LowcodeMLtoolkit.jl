@@ -427,6 +427,8 @@ def session(
         )
     notes, scopes, views, closed = [], [], {}, _closed(store)
     for name in names:
+        if ACTOR.get():
+            tables.wait_for_yes(store, name)
         path, hidden, scope = tables.scoped_file(store, name)
         columns = [*pl.scan_parquet(path, glob=False).collect_schema()]
         views[name] = (path, [*hidden, *(c for c in columns if c in closed and c not in hidden)])

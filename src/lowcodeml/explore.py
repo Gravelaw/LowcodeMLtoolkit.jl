@@ -47,6 +47,7 @@ def filtered(
 ) -> tuple[pl.LazyFrame, dict]:
     """Rows to answer a question with, and `scope`: which rows those are, in words a report can print. The columns in
     `names` are used as labels, so their codes give way to the names that they have. A filter is about the codes."""
+    tables.wait_for_yes(store, table)
     lf, scope = tables.scoped_scan(store, table)
     if where:
         lf = core.filter_rows(lf, where)
