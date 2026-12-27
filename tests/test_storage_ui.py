@@ -50,7 +50,8 @@ def test_tables_can_be_moved_and_saved(page, workbench, tmp_path, monkeypatch): 
     assert not problems
 
 
-def test_imported_parquet_files_stay_and_the_page_says_so(page, workbench, tmp_path):  # noqa: F811
+def test_imported_parquet_files_stay_and_the_page_says_so(page, workbench, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(project, "STORAGE", "duckdb")
     pl.DataFrame({"id": range(2000), "total": range(2000)}).write_parquet(tmp_path / "sales.parquet")
     p = lc.create(tmp_path / "projects" / "demo")
     p.add(tmp_path / "sales.parquet")
