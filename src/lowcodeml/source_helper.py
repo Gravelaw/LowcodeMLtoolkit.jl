@@ -830,6 +830,7 @@ class Helper:
         self.trusted = _trusted(first["folder"], self.connection)
         self.source: Any = None
         self.stopping = False
+        self.over = threading.Event()  # the request that was running has ended
         self.halting: list[threading.Thread] = []
         self.files: tuple[Path, ...] = ()  # half made
 
@@ -1070,16 +1071,25 @@ class Helper:
             path.unlink(missing_ok=True)
 
     def halt(self) -> threading.Thread:
-        """Stop without waiting for it."""
-        thread = threading.Thread(target=self.stop, daemon=True)
+        """Stop without waiting for it. Said again until the request has ended: between two queries there is nothing to
+        stop on the server, and the next one would run."""
+
+        def until_it_ends() -> None:
+            self.stop()
+            while not self.over.wait(0.5):
+                self.stop()
+
+        thread = threading.Thread(target=until_it_ends, daemon=True)
         self.halting.append(thread)
         thread.start()
         return thread
 
     def ready(self) -> None:
         """Before the next request. A stop that is still under way would hit that one, too."""
+        self.over.set()
         while self.halting:
             self.halting.pop().join(10)
+        self.over.clear()
         self.stopping = False
         if isinstance(self.source, ClickHouse):
             self.source.stopped = False
@@ -1125,6 +1135,7 @@ def main() -> None:
     current: list[int] = [0]
     helper: list[Helper] = []
     turn = threading.Lock()  # a stop is for the request that is running, not for the next one
+    ended: set[int] = set()  # requests that were stopped, maybe before their turn came
 
     def say(answer: dict) -> None:
         with lock, contextlib.suppress(OSError, ValueError):
@@ -1136,6 +1147,7 @@ def main() -> None:
             asked = json.loads(line)
             if asked["do"] == "stop":
                 with turn:
+                    ended.add(asked["id"])
                     if helper and asked["id"] == current[0]:
                         helper[0].halt()
                 continue
@@ -1166,11 +1178,15 @@ def main() -> None:
             while not waiting:
                 arrived.wait()
             asked = waiting.pop(0)
-        current[0] = asked["id"]
         try:
-            if not helper:
-                helper.append(Helper(first, say))
-            helper[0].ready()
+            with turn:
+                if helper:
+                    helper[0].ready()
+                current[0] = asked["id"]
+                if asked["id"] in ended:
+                    raise Problem("stopped")
+                if not helper:
+                    helper.append(Helper(first, say))
             answer = {"done": getattr(helper[0], asked["do"])(**asked["with"])}
         except Problem as problem:
             answer = {
@@ -1184,6 +1200,8 @@ def main() -> None:
         except Exception as error:
             said = f"{type(error).__name__}: {error}"
             answer = {"error": "server", "text": scrub(said, first["connection"], first["password"])[:500]}
+        if helper:
+            helper[0].over.set()
         if answer.get("error") == "lost":  # the next request connects anew
             helper.clear()
         with turn:

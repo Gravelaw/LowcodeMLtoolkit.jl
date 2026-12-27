@@ -43,9 +43,11 @@ class _Helper:
     def __init__(self, connection: dict, password: str):
         self.name, self.mark = connection["name"], _mark(connection, password)
         self.lock = threading.Lock()  # one request at a time
+        self.writing = threading.Lock()  # a stop is written while a request waits
         self.used = time.monotonic()
         self.number = 0
         self.stopping = False
+        self.stops = 0  # how often somebody pressed stop
         self.folder = tempfile.mkdtemp(prefix="ithax-ml-")
         environment = {k: v for k, v in passwords.clean_environment().items() if not k.startswith("PG")}
         self.process = subprocess.Popen(
@@ -70,17 +72,28 @@ class _Helper:
 
     def _write(self, value: dict) -> None:
         try:
-            self.process.stdin.write(json.dumps(value) + "\n")
-            self.process.stdin.flush()
+            with self.writing:
+                self.process.stdin.write(json.dumps(value) + "\n")
+                self.process.stdin.flush()
         except (OSError, ValueError):
             raise connections.problem(self.name, "helper") from None
 
-    def ask(self, do: str, wait: float, told: Callable[[dict], None] | None = None, **params: Any) -> dict:
-        """Send one request and wait. A helper that doesn't answer in time is ended."""
+    def ask(
+        self,
+        do: str,
+        wait: float,
+        told: Callable[[dict], None] | None = None,
+        stops: int | None = None,
+        **params: Any,
+    ) -> dict:
+        """Send one request and wait. A helper that doesn't answer in time is ended. `stops` is the count from when the work
+        began that this request is a part of: a stop between two of its requests ends it, too."""
         with self.lock:
             self.number += 1
             self.stopping, mine = False, self.number
             self._write({"id": mine, "do": do, "with": params})
+            if stops not in (None, self.stops):
+                self.stop()
             until = (
                 time.monotonic() + wait + 25
             )  # the server's own limit comes first; connecting may take a while
@@ -114,6 +127,7 @@ class _Helper:
 
     def stop(self) -> None:
         """Stop what is running, on the server too."""
+        self.stops += 1
         if self.lock.locked():
             self.stopping = True
             with contextlib.suppress(PipelineError):
@@ -374,6 +388,7 @@ def copy_table(
     connections.require(store, connection, [full])
     server = connections.get(connection)
     helper = _helper(server)
+    stops = helper.stops
     left_out: list[str] = []
     listed_ = list_columns(connection, place)["columns"]
     offered = [c["name"] for c in listed_]
@@ -432,6 +447,7 @@ def copy_table(
             "seconds": COPY,
             "most": None if large else ASK_BYTES,
             "ids": way.get("id") or [],
+            "stops": stops,
         }
         done: dict = {"full": None}
         if way.get("until") and old:

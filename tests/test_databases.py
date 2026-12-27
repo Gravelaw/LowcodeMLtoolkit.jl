@@ -478,11 +478,20 @@ def slow(server) -> Server:
     return server
 
 
-@pytest.mark.parametrize("early", [False, True], ids=["copying", "asking"])
+@pytest.mark.parametrize("early", [None, "asking", "between"], ids=["copying", "asking", "between"])
 def test_stop_reaches_the_server(slow, project, monkeypatch, early):
-    """Also when the stop comes while the copy still asks how much there is."""
+    """Also when the stop comes while the copy still asks how much there is, or between two of its questions."""
     found = {}
-    if early:
+    if early == "between":
+        estimate = remote.estimate
+
+        def then_stopped(*args):
+            about = estimate(*args)
+            remote.stop("shop")
+            return about
+
+        monkeypatch.setattr(remote, "estimate", then_stopped)
+    if early == "asking":
         ask = remote._Helper.ask
 
         def stopped(self, do, *args, **more):
