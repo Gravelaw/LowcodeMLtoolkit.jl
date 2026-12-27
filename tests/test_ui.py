@@ -1824,6 +1824,30 @@ def test_removing_a_table_and_freeing_its_space(page, workbench, csv, tmp_path):
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
 
 
+def test_a_project_for_analysis_shows_and_offers_the_uses_that_count_there(page, workbench, tmp_path):
+    (tmp_path / "t.csv").write_text(
+        "person,day,heavy,value\n" + "".join(f"p{i % 5},2024-01-{i % 28 + 1:02},1.5,{i}\n" for i in range(40))
+    )
+    project = lc.create(tmp_path / "projects" / "demo", task="analysis")
+    project.add(tmp_path / "t.csv", name="visits")
+    project.roles("visits", person="group", heavy="weight")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("navigation", name="Tables").get_by_role("link", name="visits").click()
+
+    def shown(column):
+        return page.get_by_label(f"{column} is used as", exact=True)
+
+    expect(shown("person").locator("option:checked")).to_have_text("Group: rows that belong together")
+    expect(shown("heavy").locator("option:checked")).to_have_text("Weight of the row")  # set from Python
+    expect(shown("value").locator("option", has_text="Weight")).to_have_count(0)
+    shown("day").select_option("time")
+    page.keyboard.press("Control+s")
+    expect(page.get_by_role("button", name="Save Ctrl S")).to_have_count(0)
+    expect(shown("day").locator("option:checked")).to_have_text("Time: the date of the row")
+    assert project.store.manifest()["tables"]["visits"]["roles"]["day"] == "time"
+
+
 def test_a_table_is_removed_from_the_menu(page, workbench, csv, tmp_path):
     """By pointer and by keys, never without a question, and without losing what is typed on the page."""
     problems = []
