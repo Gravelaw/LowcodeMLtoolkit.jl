@@ -399,6 +399,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--scheduled", action="store_true", help="for a schedule: try again when a server is away")
     p.add_argument(
+        "--with",
+        dest="given",
+        action="append",
+        type=passwords.place,
+        metavar="NAME=PATH",
+        help="for a schedule: ITHAX_ML_HOME or a variable that names a password file, only for this run",
+    )
+    p.add_argument(
         "--everything",
         action="store_true",
         help="copy all rows, also where only what changed is copied otherwise",
@@ -3994,6 +4002,7 @@ def _tell_unfinished(folder: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    os.environ.update(getattr(args, "given", None) or [])
     passwords.take_environment()  # before anything else is started
     as_json = getattr(args, "json", False)
     for stream in (sys.stdout, sys.stderr):  # Windows consoles may default to an older encoding
