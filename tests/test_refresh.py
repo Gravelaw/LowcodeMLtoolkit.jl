@@ -278,3 +278,30 @@ def test_a_full_disk_at_the_second_of_three_tables(tmp_path, capsys, monkeypatch
     assert "error: b: There is not enough free space on this disk, so this step changed nothing." in said
     assert "Already done, and it stays: Updated a from a.csv: 5 rows now, 3 before. Not started: c." in said
     assert [made.query(f"select count(*) n from {t}").item() for t in "abc"] == [5, 3, 3]
+
+
+def test_the_page_says_when_test_rows_would_show(page, workbench, tmp_path):  # noqa: F811
+    """A changed file in place of the table that a model got: said in the preview, and in the answer of an update."""
+    p = lc.create(tmp_path / "projects" / "shop", task="regression")
+    rows = pl.DataFrame({"size": range(400), "price": [i * 7 % 90 for i in range(400)]})
+    rows.write_csv(tmp_path / "orders.csv")
+    p.add(tmp_path / "orders.csv", "orders")
+    p.roles("orders", price="target")
+    p.split("orders", seed=1)
+    file = tmp_path / "projects" / "got.csv"
+    p.save_prepared(p.train("linear"), file)
+    p.add(file, "got")
+    write(file, "\n".join(file.read_text("utf-8").splitlines()[:300]) + "\n")
+    page.goto(workbench)
+    page.goto(f"{workbench.split('#')[0]}#/shop/data?table=got")
+    page.get_by_role("button", name="File").first.click()
+    group = page.get_by_role("group", name="File")
+    group.get_by_role("button", name="Take another file…").click()
+    dialog = page.get_by_role("dialog", name="Add data")
+    dialog.locator("input[type=file]").set_input_files(file)
+    expect(dialog).to_contain_text("Test rows of orders in it would not be hidden")
+    dialog.get_by_role("button", name="Close").click()
+    expect(page.locator("body")).to_contain_text("Press Close again")
+    dialog.get_by_role("button", name="Close").click()
+    group.get_by_role("button", name="Update got from its file").click()
+    expect(page.locator("body")).to_contain_text("Test rows of orders in it are no longer hidden")

@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, data
+from lowcodeml import PipelineError, data, origin
 from lowcodeml.cli import main
 
 START = dt.datetime(2026, 3, 1, 6)
@@ -554,10 +554,10 @@ def test_the_last_rows_need_to_know_what_came_last(line):
 
 
 def fits(then, now, how, back):
-    """Whether a row at `now` can use what was known `then`."""
-    if then > now or back is None:
-        return then <= now
-    return now - then < back if how == "summary" else now - then <= back
+    """Whether a row at `now` can use what was known `then`. A summary does not count the same moment."""
+    if then > now or (how == "summary" and then == now) or back is None:
+        return then < now or (how == "latest" and then == now)
+    return now - then <= back
 
 
 def test_rows_that_no_row_can_use_are_counted(tmp_path):
@@ -694,3 +694,562 @@ def test_the_answer_under_another_name_is_found(tmp_path, how):
     assert t["state"][0] == (None if how == "latest" else w["state"][1])
     assert t["state"][1] == w["state"][0]
     assert p.combine("v", "w", **asked)["rules"]["state"].endswith("never from the same moment")
+
+
+FROM_THE_TARGET = {
+    "rounded": 'SELECT who, "at", round(y / 10) AS band FROM v',
+    "above": 'SELECT who, "at", y > 55 AS band FROM v',
+    "mixed": 'SELECT who, "at", y + x AS band FROM v',
+    "by its new name": 'SELECT who, "at", y / 10 AS part, floor(part) AS band FROM v',
+    "by which rows are there": 'SELECT who, "at", 1 AS band FROM v WHERE y > 55',
+    "in two steps": 'WITH s AS (SELECT *, y - 3 AS less FROM v) SELECT who, "at", round(less / 9) AS band FROM s',
+    "under the name of another": 'WITH s AS (SELECT who, "at", round(y / 10) AS x FROM v) SELECT * FROM s',
+    "in a query inside": 'SELECT * FROM (SELECT who, "at", round(y / 10) AS x FROM v)',
+    "with union": 'SELECT who, "at", round(y / 10) AS x FROM v UNION ALL SELECT who, "at", x FROM v WHERE false',
+    "with replace": "SELECT * EXCLUDE (y) REPLACE (round(y / 10) AS x) FROM v",
+    "by a join on a range": 'SELECT v.who, v."at", b.name AS band FROM v JOIN bands b ON v.y >= b.low AND v.y < b.high',
+    "by which rows have noise": 'SELECT who, "at", x AS band FROM v WHERE y > 55',
+    "by the best rows": 'SELECT who, "at", x AS band FROM v ORDER BY y DESC LIMIT 200',
+    "by a rank": 'SELECT who, "at", x AS band FROM v QUALIFY row_number() OVER (PARTITION BY who ORDER BY y) < 9',
+    "by the names in common": 'SELECT who, "at", name AS band FROM v NATURAL JOIN names',
+    "without a name": 'SELECT who, "at", round(y / 10) FROM v',
+}
+
+
+@pytest.fixture
+def noisy(tmp_path):
+    chance = random.Random(8)
+    rows = [(w, at(2 * i), chance.random() * 9, chance.gauss(50, 10)) for w in range(20) for i in range(20)]
+    v = pl.DataFrame(rows, schema=["who", "at", "x", "y"], orient="row")
+    bands = {
+        "low": [10 * i for i in range(10)],
+        "high": [10 * i + 10 for i in range(10)],
+        "name": list(range(10)),
+    }
+    p = project(tmp_path, task="regression", v=v, bands=bands)
+    v.select("y", name=pl.col("y").rank()).write_parquet(tmp_path / "names.parquet")
+    p.add(tmp_path / "names.parquet")
+    p.roles("v", y="target")
+    return p, v
+
+
+@pytest.mark.parametrize("way", FROM_THE_TARGET)
+def test_what_a_query_computes_from_the_target_waits_too(noisy, way):
+    p, v = noisy
+    p.save_query(FROM_THE_TARGET[way], "q")
+    band = read(p, "q").columns[-1]
+    asked = {"on": "who", "known_by": "at", "dated": "at"}
+    p.combine("v", "q", **asked, repeats="latest", columns=[band], save="t")
+    p.combine("v", "q", **asked, repeats="summary", same_day=True, measures={band: ["last"]}, save="s")
+    q = read(p, "q").select("who", known="at", band=band).sort("known")
+    wanted = v.sort("at").join_asof(
+        q, left_on="at", right_on="known", by="who", allow_exact_matches=False, check_sortedness=False
+    ).sort("who", "at")["band"]  # fmt: skip
+    for table, column in (("t", f"{band}_q" if band in v.columns else band), ("s", None)):
+        found = read(p, table).sort("who", "at")
+        column = column if column in found.columns else found.columns[-1]
+        assert found[column].to_list() == wanted.to_list(), table
+
+
+def test_a_query_leaves_the_other_columns_as_they_are(noisy):
+    p, _ = noisy
+    p.save_query('SELECT who, "at", x, x * 2 AS twice, round(y / 10) AS band, 7 AS seven FROM v', "q")
+    asked = {"on": "who", "repeats": "latest", "known_by": "at", "dated": "at"}
+    rules = p.combine("v", "q", **asked, columns=["x", "twice", "band", "seven"])["rules"]
+    assert [c for c, rule in rules.items() if "never from the same" in rule] == ["band"]
+
+
+@pytest.mark.parametrize("how", ["latest", "summary"])
+def test_almost_the_target_is_named_and_kept(noisy, tmp_path, how):
+    p, v = noisy
+    chance = random.Random(4)
+    near = v.select(
+        "who", "at", level=pl.col("y").round(0), other=pl.col("x"),
+        half=pl.col("y") + pl.Series([chance.gauss(0, 10) for _ in range(v.height)]),
+    )  # fmt: skip
+    near.write_parquet(tmp_path / "near.parquet")
+    p.add(tmp_path / "near.parquet")
+    asked = {"on": "who", "repeats": how, "known_by": "at", "dated": "at"}
+    columns = ["level", "other", "half"]
+    asked |= (
+        {"columns": columns}
+        if how == "latest"
+        else {"measures": {c: ["last"] for c in columns}, "same_day": True}
+    )
+    said = [w for w in p.combine("v", "near", **asked)["warnings"] if "almost the same" in w]
+    assert len(said) == 1 and said[0].startswith("level of near says almost the same as y at the same moment")
+    assert "half" not in said[0] and "other" not in said[0]
+    p.combine("v", "near", **asked, save="t")
+    t = read(p, "t")
+    level = "level" if how == "latest" else "last_level"
+    assert t[level].to_list() == near["level"].to_list()  # a warning, and the choice stays with the user
+    assert any("almost the same" in n for n in data.table_meta(p.store, "t")["notes"])
+    if how == "summary":
+        assert not any(
+            "almost" in w for w in p.combine("v", "near", **asked | {"same_day": False})["warnings"]
+        )
+
+
+def test_almost_the_same_labels(tmp_path):
+    chance = random.Random(6)
+    v = pl.DataFrame({
+        "who": [i // 20 for i in range(600)], "at": [at(i % 20) for i in range(600)],
+        "y": ["yes" if chance.random() < 0.1 else "no" for _ in range(600)],
+    })  # fmt: skip
+    w = v.select(
+        "who", "at", state=pl.when(pl.int_range(600).is_in([5, 90]))
+        .then(pl.lit("ill")).when(y="yes").then(pl.lit("ill")).otherwise(pl.lit("well")),
+        always=pl.when(pl.int_range(600) % 50 == 0).then(pl.lit("b")).otherwise(pl.lit("a")),
+    )  # fmt: skip
+    p = project(tmp_path, task="classification", v=v, w=w)
+    p.roles("v", y="target")
+    found = p.combine(
+        "v", "w", on="who", repeats="latest", known_by="at", dated="at", columns=["state", "always"]
+    )
+    said = [w for w in found["warnings"] if "almost the same" in w]
+    assert len(said) == 1 and "state of w" in said[0] and "always" not in said[0]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("v", "l"),
+        ("r", "w"),
+        ("a", "l"),
+        ("l", "r"),
+        ("first", "found"),
+        ("b", "theirs"),
+        ("o", "other"),
+        ("n", "a_of"),
+    ],
+)
+def test_no_name_of_a_table_gets_in_the_way(tmp_path, names):
+    first, other = names
+    log = {"id": [1, 1, 2, 3], "at": [at(0), at(3), at(1), at(1)], "y": [1.0, 2.0, 3.0, 4.0]}
+    lab = {"id": [1, 2, 9], "when": [at(1), at(0), at(0)], "size": [5.0, 6.0, 7.0]}
+    p = project(tmp_path, task="regression", **{first: log, other: lab})
+    p.roles(first, y="target")
+    asked = {"on": [["id", "id"]], "known_by": "at", "dated": "when"}
+    for how, column, wanted in (
+        ("latest", "size", [None, 5, 6, None]),
+        ("summary", "last_size", [None, 5, 6, None]),
+        ("nearest", "size", [5, 5, 6, None]),
+    ):
+        more = {"measures": {"size": ["last"]}} if how == "summary" else {}
+        found = p.combine(first, other, repeats=how, **asked, **more)
+        assert found["left"]["matched"] == sum(x is not None for x in wanted), how
+        p.combine(first, other, repeats=how, **asked, **more, save=f"t_{how}")
+        assert read(p, f"t_{how}")[column].to_list() == wanted
+    assert p.combine(first, other)["ready"]
+
+
+@pytest.mark.parametrize("back", [None, "5 hours", "3 hours"])
+def test_the_sentence_counts_unused_rows_of_a_summary(tmp_path, back):
+    chance, hours = random.Random(2), "0 hours" if back is None else back
+    mine = [(chance.randint(1, 5), chance.randint(0, 40)) for _ in range(30)]
+    theirs = [(chance.randint(1, 6), chance.randint(0, 45)) for _ in range(80)]
+    p = project(
+        tmp_path,
+        l={"id": [i for i, _ in mine], "at": [at(h) for _, h in mine]},
+        r={"id": [i for i, _ in theirs], "at": [at(h) for _, h in theirs], "x": [1.0] * len(theirs)},
+    )
+    found = p.combine(
+        "l", "r", on="id", repeats="summary", known_by="at", dated="at", back=back, measures={"x": ["last"]}
+    )
+    most, there = int(hours.split()[0]) or 99, {i for i, _ in mine}
+    unused = sum(i in there and not any(i == j and 0 < h - g <= most for j, h in mine) for i, g in theirs)
+    assert unused and f"{unused} of the 80 rows of r are not used" in found["sentence"]
+    assert any(w.startswith(f"{unused} rows of r come") for w in found["warnings"])
+
+
+def test_a_query_that_does_not_read_the_target_gives_all(noisy):
+    p, _ = noisy
+    asked = {"on": "who", "repeats": "latest", "known_by": "at", "dated": "at"}
+    for query in (
+        'WITH s AS (SELECT who, "at", x * 2 AS twice FROM v) SELECT who, "at", twice FROM s',
+        'SELECT who, "at", twice FROM (SELECT who, "at", x * 2 AS twice FROM v)',
+        'SELECT v.who, v."at", b.name FROM v JOIN bands b ON v.x >= b.low AND v.x < b.high',
+        'SELECT who, "at", count(*) AS n FROM v GROUP BY who, "at"',
+        'SELECT who, "at", x AS noise FROM v WHERE y IS NOT NULL AND x > 3 ORDER BY y',
+    ):
+        p.save_query(query, "q")
+        found = p.combine("v", "q", **asked)
+        assert not any("never from the same" in rule for rule in found["rules"].values()), query
+
+
+CHOSEN = {
+    "condition": 'SELECT who, "at", x AS noise FROM v WHERE y > 55',
+    "limit": 'SELECT who, "at", x AS noise FROM v ORDER BY y DESC LIMIT 150',
+    "one per day": 'SELECT DISTINCT ON (who, date_trunc(\'day\', "at")) who, "at", x AS noise FROM v '
+    "ORDER BY who, date_trunc('day', \"at\"), y DESC",
+    "a query on a query": 'SELECT who, "at", noise FROM first WHERE high IS NOT NULL',
+    "fix": None,
+    "copy": None,
+    "combined": None,
+}
+
+
+@pytest.mark.parametrize("way", CHOSEN)
+def test_rows_chosen_by_the_target_do_not_tell_it(noisy, tmp_path, way):
+    """Noise that is only there where the target is high. No value comes from the same moment,
+    and neither an age nor a number of rows is there to tell."""
+    p, v = noisy
+    p.save_query('SELECT who, "at", CASE WHEN y > 55 THEN 1 END AS high, x AS noise FROM v', "first")
+    if query := CHOSEN[way]:
+        p.save_query(query, "q")
+    else:
+        v.write_parquet(tmp_path / "w.parquet")
+        p.add(tmp_path / "w.parquet", "q" if way == "fix" else "w")
+        p.steps("q" if way == "fix" else "w", [{"op": "filter", "formula": "y > 55"}])
+        if way == "copy":
+            p.save_copy("w", "q")
+        if way == "combined":
+            p.save_query(CHOSEN["condition"], "high")
+            v.select("who", "at", free="x").write_parquet(tmp_path / "plain.parquet")
+            p.add(tmp_path / "plain.parquet")
+            on = [["who", "who"], ["at", "at"]]
+            p.combine("plain", "high", on=on, keep="matching", repeats="each", save="q")
+    column = next(c for c in ("free", "noise", "x") if c in read(p, "q").columns)
+    q = [(r["who"], r["at"], r[column]) for r in read(p, "q").iter_rows(named=True)]
+    asked = {"on": "who", "known_by": "at", "dated": "at"}
+    rows = v.select("who", "at").rows()
+
+    own = {"__row", *v.columns}
+
+    def hours(a, b):
+        return (a - b).total_seconds() / 3600
+
+    for how in ("latest", "nearest"):
+        p.combine("v", "q", **asked, repeats=how, columns=[column], age=True, save=f"t_{how}")
+        t = read(p, f"t_{how}")
+        wanted = []
+        for who, now in rows:
+            there = [r for r in q if r[0] == who and (r[1] < now if how == "latest" else r[1] != now)]
+            best = min(there, key=lambda r: (abs(hours(now, r[1])), r[1]), default=None)
+            wanted.append(None if best is None else best[2])
+        assert [c for c in t.columns if c not in own] == t.columns[-1:]  # one new column, and it is no age
+        assert t[t.columns[-1]].to_list() == [w if w is None else pytest.approx(w) for w in wanted], how
+    summary = {"repeats": "summary", "measures": {column: ["average"]}}
+    p.combine("v", "q", **asked, **summary, same_day=True, save="s")
+    s = read(p, "s")
+    assert [c for c in s.columns if c not in own] == [f"average_{column}"]
+    for row, (who, now) in zip(s[f"average_{column}"], rows, strict=True):
+        before = [r[2] for r in q if r[0] == who and r[1] < now]
+        assert row == (pytest.approx(sum(before) / len(before)) if before else None)
+    beside = {"repeats": "summary", "measures": {column: ["rows_back"]}, "rows_back": 2, "age": True}
+    p.combine("v", "q", **asked, **beside, save="b")
+    assert [c for c in read(p, "b").columns if c not in own] == [f"{column}_back_1", f"{column}_back_2"]
+    p.combine("v", "q", on="who", **summary, save="n")  # without time
+    assert [c for c in read(p, "n").columns if c not in own] == [f"average_{column}"]
+    p.combine("v", "q", on="who", repeats="summary", measures={})  # nothing to add is no failure
+    for more in ({"repeats": "latest"}, {"repeats": "summary", "same_day": True}, {"repeats": "summary"}):
+        found = p.combine("v", "q", **asked, **more)
+        assert any("no age and no number of rows is added" in w for w in found["warnings"]), more
+        assert found["links"][0]["picked"]
+    p.roles("v", y=None)  # nothing to find out, so nothing to hide
+    p.combine("v", "q", **asked, repeats="latest", columns=[column], age=True, save="free")
+    assert "hours_since_q" in read(p, "free").columns
+
+
+def test_a_period_chosen_by_the_target_does_not_tell_it(noisy):
+    p, _ = noisy
+    p.save_query(
+        'SELECT who, "at" AS starts, "at" + INTERVAL 1 HOUR AS ends, x AS noise FROM v WHERE y > 55', "q"
+    )
+    asked = {"on": "who", "repeats": "period", "known_by": "at", "dated": "starts", "until": "ends"}
+    found = p.combine("v", "q", **asked)
+    assert found["left"]["matched"] == 0 and not found["ready"]  # the rows are two hours apart
+
+
+def test_a_match_without_time_warns_of_the_answer(noisy, tmp_path):
+    p, v = noisy
+    near = v.select("who", "at", level=pl.col("y").round(0), other="x", again=pl.col("y") * 2)
+    near.write_parquet(tmp_path / "near.parquet")
+    p.add(tmp_path / "near.parquet")
+    p.save_query('SELECT who, "at", round(y / 10) AS band, x * 2 AS twice FROM v', "q")
+    p.save_query('SELECT who, "at", x * 2 AS twice FROM v WHERE y > 55', "high")
+    p.save_query('SELECT who, "at", x * 2 AS twice FROM v', "plain")
+    on = [["who", "who"], ["at", "at"]]
+
+    def said(other, **more):
+        found = p.combine("v", other, on=on, repeats="each", **more)
+        return " ".join(w for w in found["warnings"] if "the answer" in w), found
+
+    words, found = said("q")
+    assert words.startswith("band of q is what the project wants to find out, or can be made from it.")
+    assert (
+        "twice" not in words and "band" in found["recipe"]["columns"] if found["recipe"]["columns"] else True
+    )
+    words, _ = said("near")
+    assert (
+        "again of near is what" in words
+        and "level of near says almost the same as y for the same who and at" in words
+    )
+    assert "other" not in words
+    assert "Which rows high has depends on" in said("high")[0]
+    assert not said("plain")[0]
+    p.combine("v", "near", on=on, repeats="each", save="t")
+    assert read(p, "t")["level"].to_list() == near["level"].to_list()  # the choice stays with the user
+    assert any("almost the same" in n for n in data.table_meta(p.store, "t")["notes"])
+    p.roles("v", y=None)
+    assert not said("near")[0]
+
+
+@pytest.mark.parametrize("target", [True, False])
+def test_a_blank_from_rows_chosen_by_the_target_is_named(tmp_path, target):
+    """One row per person is kept: the one with the highest target. Pure noise from it is blank where that row is."""
+    chance = random.Random(3)
+    rows = [
+        (w, at(5 * i + chance.random()), chance.random(), chance.gauss(0, 1), chance.random())
+        for w in range(150)
+        for i in range(chance.choice((2, 3)))
+    ]
+    v = pl.DataFrame(rows, schema=["who", "at", "x", "y", "z"], orient="row")
+    p = project(tmp_path, task="regression", v=v)
+    p.roles("v", y="target", who="group", at="ignore")
+    first = "y" if target else "z"
+    p.save_query(
+        f'SELECT DISTINCT ON (who) who, "at" AS seen, x AS noise, x * 2 AS more FROM v ORDER BY who, {first} DESC',
+        "best",
+    )
+    asked = {"on": "who", "known_by": "at", "dated": "seen"}
+    ways = {
+        "nearest": {**asked, "repeats": "nearest"},
+        "latest": {**asked, "repeats": "latest"},
+        "average": {**asked, "repeats": "summary"},
+        "beside": {**asked, "repeats": "summary", "measures": {"noise": ["rows_back"]}, "rows_back": 2},
+        "untimed": {"on": "who", "repeats": "each"},
+    }
+    for name, way in ways.items():
+        found = p.combine("v", "best", **way)
+        said = [w for w in found["warnings"] if "tell a model the answer, also by a blank" in w]
+        assert len(said) == target, (name, found["warnings"])
+        p.combine("v", "best", **way, save=name)
+        noted = [w for w in data.table_meta(p.store, name)["notes"] if "also by a blank" in w]
+        assert len(noted) == target, name
+        new = [c for c in read(p, name).columns if "noise" in c or "more" in c]
+        assert new, name
+        for column in new:  # still added, and named where the model learns
+            assert p.origin(name, column)["rows_chosen_by"] == ("y of v" if target else None)
+        assert not p.origin(name, "x")["rows_chosen_by"]
+        p.roles(name, y="target", who="group", at="ignore")
+        warned = [w for w in p.split(name)["warnings"] if "chosen by the target" in w]
+        assert len(warned) == target, name
+        assert all(f"'{c}'" in w for w in warned for c in new)
+    if not target:
+        return
+    near = read(p, "nearest").join(v.select("who", "at", "y"), on=["who", "at"], suffix="_own")
+    blank = near["noise"].is_null()
+    assert (
+        near.filter(blank)["y"].mean() > near.filter(~blank)["y"].mean() + 0.5
+    )  # this is what a model would find
+    p.split("nearest")
+    run = p.train("linear")
+    assert {s["column"] for s in run["suspects"]} == {"noise", "more"}
+    assert "chosen by the target (y of v)" in run["suspects"][0]["evidence"]
+    data.set_known_before(p.store, "nearest", ["noise", "more"])
+    assert not any("chosen by the target" in w for w in p.split("nearest")["warnings"])
+    # The trail goes on: through a new name, a fix, a copy, and a second table.
+    p.steps(
+        "latest",
+        [
+            {"op": "derive", "name": "again", "formula": "noise + 1"},
+            {"op": "rename", "names": {"more": "extra"}},
+        ],
+    )
+    p.save_copy("latest", "kept")
+    assert all(p.origin("kept", c)["rows_chosen_by"] for c in ("noise", "again", "extra"))
+    p.steps("best", [{"op": "rename", "names": {"who": "person", "seen": "day"}}])
+    assert p.origin("average", "average_noise")["rows_chosen_by"]
+
+
+@pytest.mark.parametrize("way", ["file again", "file again, new name", "arg_max", "arg_max of file again"])
+def test_training_names_what_another_file_or_a_figure_tells(noisy, tmp_path, way):
+    """The page knows the target also by its name, and what a query worked out with it. So does the training."""
+    p, v = noisy
+    v.write_parquet(tmp_path / "again.parquet")
+    p.add(tmp_path / "again.parquet")
+    base, target, source = "v", "y", "again" if "again" in way else "v"
+    if way == "file again, new name":
+        p.steps("v", [{"op": "rename", "names": {"y": "result"}}])
+        target = "result"
+    p.roles("v", **{target: "target"})
+    figure = "arg_max" in way
+    p.save_query(
+        f"SELECT who, arg_max(x, y) AS noise, max(x) AS most FROM {source} GROUP BY who"
+        if figure
+        else f"SELECT DISTINCT ON (who) who, x AS noise FROM {source} ORDER BY who, y DESC",
+        "best",
+    )
+    found = p.combine(base, "best", on="who", repeats="each")
+    assert any("noise" in w or "Each of its columns" in w for w in found["warnings"])
+    p.combine(base, "best", on="who", repeats="each", save="t")
+    p.roles("t", **{target: "target", "who": "ignore", "at": "ignore"})
+    warned = [w for w in p.split("t")["warnings"] if "'noise'" in w and f"target (y of {source})" in w]
+    assert len(warned) == 1
+    told = p.origin("t", "noise")
+    assert told["reads_target" if figure else "rows_chosen_by"] == f"y of {source}"
+    named = {s["column"] for s in p.train("linear")["suspects"]}
+    assert named == {"noise"}  # not `most`, which has nothing to do with the target, nor `x`
+    data.set_known_before(p.store, "t", ["noise"])
+    assert not any("'noise'" in w for w in p.split("t")["warnings"])
+
+
+def test_a_value_from_before_the_row_is_not_named(noisy):
+    p, _ = noisy
+    p.save_query('SELECT who, "at", round(y / 10) AS band FROM v', "q")
+    p.combine("v", "q", on="who", known_by="at", dated="at", repeats="latest", columns=["band"], save="t")
+    p.roles("t", y="target", who="ignore", at="ignore")
+    assert not any("'band'" in w for w in p.split("t")["warnings"])
+    assert not p.train("linear")["suspects"]
+
+
+BEST = 'SELECT DISTINCT ON (who) who, "at" AS seen, x AS noise FROM {} ORDER BY who, {} DESC'
+ASKED = {"on": "who", "known_by": "at", "dated": "seen", "repeats": "latest"}
+
+
+def warned(p, table, target):
+    """What the split, the run and the origin say about the noise, after the target is chosen."""
+    p.roles(table, **{target: "target", "who": "ignore", "at": "ignore"})
+    split = any("'noise'" in w and "the target" in w for w in p.split(table)["warnings"])
+    run = {s["column"] for s in p.train("linear")["suspects"]}
+    return split, run, bool(p.origin(table, "noise")["rows_chosen_by"])
+
+
+def test_a_query_on_a_combined_table_keeps_the_mark(noisy):
+    p, _ = noisy
+    p.save_query(BEST.format("v", "y"), "best")
+    p.combine("v", "best", **ASKED, save="t")
+    p.save_query("SELECT * FROM t WHERE x < 8", "again")
+    p.save_query("SELECT * FROM v WHERE x < 8", "plain")
+    assert warned(p, "again", "y") == (True, {"noise"}, True)
+    assert not p.origin("again", "x")["rows_chosen_by"]
+
+
+@pytest.mark.parametrize("way", ["query", "formula", "two columns"])
+def test_rows_chosen_by_what_the_target_was_worked_out_from(noisy, way):
+    p, _ = noisy
+    p.roles("v", y="ignore")
+    goal = "y - x" if way == "two columns" else "y * 2"
+    if way == "query":
+        p.save_query(f"SELECT *, {goal} AS goal FROM v", "g")
+    else:
+        p.steps("v", [{"op": "derive", "name": "goal", "formula": goal}])
+        p.save_copy("v", "g")
+    p.roles("g", goal="target", y="ignore")
+    p.save_query(BEST.format("v", "y"), "best")
+    p.save_query(
+        BEST.format("v", '"at"'), "last"
+    )  # the last row of each one has nothing to do with the target
+    found = p.combine("g", "best", **ASKED, save="t")
+    assert "hours_since_best" not in read(p, "t").columns, found
+    p.roles("t", y="ignore")
+    assert warned(p, "t", "goal") == (True, {"noise"}, True)
+    p.combine("g", "last", **ASKED, save="u")
+    assert "hours_since_last" in read(p, "u").columns
+    p.roles("u", y="ignore")
+    assert warned(p, "u", "goal") == (False, set(), False)
+
+
+@pytest.mark.parametrize("order", ["same", "other"])
+def test_the_same_file_with_another_name_for_the_target(noisy, tmp_path, order):
+    p, v = noisy
+    other = v.rename({"y": "outcome"}).with_columns(rank=pl.int_range(1, v.height + 1))
+    (other if order == "same" else other.sample(fraction=1, shuffle=True, seed=1)).write_parquet(
+        tmp_path / "other.parquet"
+    )
+    p.add(tmp_path / "other.parquet")
+    p.save_query(BEST.format("other", "outcome"), "best")
+    p.save_query(BEST.format("other", "x"), "most")
+    p.save_query("SELECT who, arg_max(x, outcome) AS noise FROM other GROUP BY who", "figure")
+    p.combine("v", "best", **ASKED, save="t")
+    said = [w for w in p.combine("v", "best", **ASKED)["warnings"] if "has the same values as y of v" in w]
+    assert len(said) == 1 and "outcome of other" in said[0]
+    assert said[0] in data.table_meta(p.store, "t")["notes"]
+    assert "hours_since_best" in read(p, "t").columns  # equal values can be chance, so nothing is left out
+    assert warned(p, "t", "y") == (True, {"noise", "hours_since_best"}, True)
+    p.combine("v", "most", **ASKED, save="u")
+    assert "hours_since_most" in read(p, "u").columns
+    assert warned(p, "u", "y") == (False, set(), False)
+    p.combine("v", "figure", on="who", repeats="each", save="f")
+    said = p.combine("v", "figure", on="who", repeats="each")["warnings"]
+    assert any("So noise of figure may tell a model the answer" in w for w in said)
+    assert warned(p, "f", "y") == (True, {"noise"}, False)
+
+
+def test_equal_columns_of_small_tables_or_counts_are_chance():
+    a, whole = pl.Series([0.5, 1.5] * 100), pl.Series(range(200))
+    assert origin._equal(a, a) and not origin._equal(a, a.reverse())  # two values can be equal by chance
+    assert origin._equal(whole, whole) and not origin._equal(whole, whole.reverse())  # row numbers
+    broken = whole / 7
+    assert origin._equal(broken, broken.shuffle(1)) and not origin._equal(broken, broken + 1)
+    assert not origin._equal(broken, broken.head(150))
+
+
+def test_a_forecast_names_what_the_target_chose(tmp_path):
+    chance = random.Random(5)
+    days = [START + dt.timedelta(days=i) for i in range(120)]
+    v = {
+        "day": days,
+        "month": [d.month for d in days],
+        "y": [chance.gauss(50, 9) for _ in days],
+        "x": [chance.random() for _ in days],
+    }
+    p = project(tmp_path, task="forecasting", v=v)
+    p.roles("v", y="target", day="time")
+    p.save_query("SELECT day, x AS noise FROM v WHERE y > 50", "best")
+    p.combine("v", "best", on="day", repeats="each", save="t")
+    p.roles("t", y="target", day="time", noise="ahead", x="ignore", month="ignore")
+    p.split("t", horizon=7)
+    assert any(
+        n.startswith("'noise': It comes from a table whose rows") for n in p.train("last_value")["notes"]
+    )
+
+
+@pytest.mark.parametrize("source", ["v", "again", "other"])
+@pytest.mark.parametrize("goal", ["y * 2", "y - x"])
+def test_a_worked_out_target_behind_a_query_on_the_combined_table(noisy, tmp_path, goal, source):
+    p, v = noisy
+    p.roles("v", y="ignore")
+    if source != "v":
+        v.rename({"y": "outcome"} if source == "other" else {}).write_parquet(tmp_path / f"{source}.parquet")
+        p.add(tmp_path / f"{source}.parquet")
+    y = "outcome" if source == "other" else "y"
+    p.save_query(f'SELECT who, "at", x, {goal} AS goal FROM v', "g")
+    p.roles("g", goal="target")
+    p.save_query(BEST.format(source, y), "best")
+    p.save_query(f"SELECT who, arg_max(x, {y}) AS noise FROM {source} GROUP BY who", "figure")
+    p.combine("g", "best", **ASKED, save="t")
+    p.combine("g", "figure", on="who", repeats="each", save="f")
+    for table, inside in (("t", "best"), ("f", "figure")):
+        p.save_query(f"SELECT * FROM {table}", f"{table}_all")
+        p.save_query(f"SELECT * FROM {table}_all WHERE x < 8", f"{table}_some")
+        for name in (table, f"{table}_all", f"{table}_some"):
+            # Of two columns that made the target, one alone need not tell it, unless it chose the rows.
+            told = inside == "best" or goal == "y * 2"
+            if name.endswith("some"):
+                split, run, _ = warned(p, name, "goal")
+                assert (split, "noise" in run, "x" in run) == (told, told, False), name
+                continue
+            p.roles(name, goal="target")
+            found = p.origin(name, "noise")
+            assert bool(found["rows_chosen_by"] or found["reads_target"]) == told, name
+
+
+def test_many_columns_are_compared_and_an_equal_one_changes_nothing(tmp_path):
+    chance = random.Random(4)
+    who = [w for w in range(100) for _ in range(3)]
+    v = {"who": who, "at": [at(i) for i in range(300)], "y": [chance.gauss(0, 1) for _ in who]}
+    wide = {**v, **{f"c{i}": [chance.random() for _ in who] for i in range(70)}, "zz": v["y"]}
+    del wide["y"]
+    p = project(tmp_path, task="regression", v=v, wide=wide)
+    p.save_query(
+        'WITH a AS (SELECT * FROM wide) SELECT who, "at" AS seen, c1 AS noise FROM a WHERE zz > 0', "best"
+    )
+    p.combine("v", "best", **ASKED, save="before")
+    p.roles("v", y="target")
+    found = p.combine("v", "best", **ASKED)
+    assert any("zz of wide has the same values as y of v" in w for w in found["warnings"])
+    p.combine("v", "best", **ASKED, save="t")
+    assert read(p, "t").equals(read(p, "before"))
+    assert warned(p, "t", "y")[1] >= {"noise"}

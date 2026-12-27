@@ -17,7 +17,7 @@ from conftest import PATIENCE, until
 from standin import StandIn
 
 import lowcodeml as lc
-from lowcodeml import combine, connections, data, pipelines, remote, rules, space
+from lowcodeml import combine, connections, data, pipelines, remote, rules, space, store_files
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -57,7 +57,7 @@ def store(two, tmp_path):
 
 
 def rows(store, table):
-    return pl.read_parquet(data.view_path(store, table)).drop("__row")
+    return store_files.read(data.view_path(store, table)).drop("__row")
 
 
 def refused(code):
@@ -197,9 +197,9 @@ def test_old_versions_go_and_what_a_model_needs_stays(store, two):
             (store.path / "splits" / "s" / "split.json").write_text(
                 json.dumps({"id": "s", "snapshot": seen[0]})
             )
-    there = [(store.path / "data" / s / "source.parquet").is_file() for s in seen]
+    there = [bool(store_files.find(store.path / "data" / s / "source")) for s in seen]
     assert there == [True, False, True, True]
-    assert all((store.path / "data" / s / "source.parquet").is_file() for s in first), (
+    assert all(bool(store_files.find(store.path / "data" / s / "source")) for s in first), (
         "not made by the pipeline"
     )
     assert all((store.path / "data" / s / "meta.json").is_file() for s in seen)
@@ -441,7 +441,7 @@ def test_a_stop_at_any_moment_leaves_all_old_or_all_new(store, two, tmp_path):
         assert pipelines.refresh(store, "daily")["result"] in ("done", "nothing new")
         assert rows(store, "customers").height == 398 - (STOPS - 1) % 40 - 355
         assert "cut off" in {r["result"] for r in pipelines.history(store, "daily")}
-        stored = {p.parent.name for p in (store.path / "data").glob("*/*.parquet")}
+        stored = {p.parent.name for p in (store.path / "data").glob("*/source.*")}
         used = {e["snapshot"] for e in entries(store).values()} | pipelines.kept_rows(store)
         assert stored <= used | by_hand, "rows that a killed run made and nobody uses are gone"
     finally:

@@ -13,11 +13,12 @@ import time
 import uuid
 from pathlib import Path
 
-from . import data, pipelines, registry, training, watch
+from . import data, editions, pipelines, registry, training, watch
 from . import portable as core
 from .jobs import busy_elsewhere
 from .portable import PipelineError
 from .project import Store, file_lock, held, read_json, replace
+from .words import plural
 
 ABANDONED = 24 * 3600  # seconds after which an unfinished file in .tmp belongs to nobody
 RECORDS = {"meta.json", "split.json"}
@@ -39,13 +40,17 @@ def disk_space(store: Store) -> dict:
 
 def free_space(store: Store, items: list[str], accept_losses: bool = False) -> dict:
     """Delete items of `disk_space` for good. Items that runs still need are refused unless `accept_losses`."""
-    if not items:
-        raise PipelineError("Choose what to delete.", "usage")
-    with held(store.path / ".pipeline.lock", pipelines.BUSY):  # its new tables have no name yet
+    # New versions of tables that are made ready look unused until they are in place.
+    with held(
+        store.path / ".pipeline.lock",
+        "Tables of this project are being updated. Try again when that is done.",
+    ):
         return _free_space(store, items, accept_losses)
 
 
 def _free_space(store: Store, items: list[str], accept_losses: bool) -> dict:
+    if not items:
+        raise PipelineError("Choose what to delete.", "usage")
     if job := busy_elsewhere(store):
         raise PipelineError(
             f"Something is still running in this project ({job['kind'].replace('_', ' ')}). "
@@ -174,6 +179,18 @@ def _unused(store: Store) -> list[dict]:
             "runs": [],
         }
     )
+    if kept := editions.editions(store):
+        found.append(
+            {
+                "id": "editions",
+                "kind": "editions",
+                "title": "Saved files of the report",
+                "about": f"{plural(len(kept), 'edition')}, each as it was sent",
+                "paths": sorted((store.path / editions.FOLDER).glob("[0-9]*")),
+                "runs": [],
+                "loses": "You can no longer look up what an earlier file said. The report itself stays.",
+            }
+        )
     for record in watch.records(store):
         found.append(
             {
@@ -192,7 +209,7 @@ def _unused(store: Store) -> list[dict]:
         item["models"] = _models(store, item["runs"]) if item["runs"] else []
         item["loses"] = item.get("loses") or _losses(item, item.pop("exports", True))
         # Everything else can be made again from the import and the settings.
-        item["safe"] = item["kind"] not in ("table", "live") and not item["runs"]
+        item["safe"] = item["kind"] not in ("table", "live", "editions") and not item["runs"]
     return sorted((i for i in found if i["paths"]), key=lambda i: -i["bytes"])
 
 
@@ -246,7 +263,7 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
         )
         stems.add(view.stem)
         if lock := data.lock_of(store, table):
-            stems.add(data.learn_file(view, (data.held_rows(store, table) or {}).get("id", lock)).stem)
+            stems.add(data.learn_file(view, data.locked_name(store, table, lock)).stem)
     old = [
         path
         for snapshot, stems in current.items()

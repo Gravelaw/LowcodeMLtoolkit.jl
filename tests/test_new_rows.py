@@ -12,7 +12,7 @@ import standin
 from standin import StandIn
 
 import lowcodeml as lc
-from lowcodeml import connections, data, new_rows, pipelines, remote
+from lowcodeml import connections, data, new_rows, pipelines, remote, store_files
 from lowcodeml.portable import PipelineError
 
 WAY = {"changed": "updated", "id": "id"}
@@ -166,7 +166,7 @@ def test_texts_of_a_database_stay_texts(server, tmp_path, monkeypatch):
     monkeypatch.setitem(standin.TABLES, ("shop", "texts"), ("", kinds, texts))
     project = lc.create(tmp_path / "p")
     made = project.add("shop:shop.texts", "texts")
-    seen = pl.read_parquet(data.view_path(project.store, "texts"))
+    seen = store_files.read(data.view_path(project.store, "texts"))
     assert seen["code"].to_list() == ["1.10", "1.1", "(1)"] and seen["point"].to_list() == ["(1,2)"] * 3
     assert any("'none': 2 texts say that there is no value" in n for n in made["notes"])
 

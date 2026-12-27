@@ -77,6 +77,9 @@ class _Part:
         if self.model["kind"] == "random_forest" or self.model.get("of", self.model["kind"]) == "lightgbm":
             splits = [b.feature_importance("split") for b in core.load_boosters(self.model, self.x.shape[1])]
             self.used = np.sum(splits, axis=0) > 0
+        elif self.model["kind"] == "steps":  # the last column of its trees is the step
+            [trees] = core.load_boosters(self.model["inside"], self.x.shape[1] + 1)
+            self.used = trees.feature_importance("split")[:-1] > 0
 
     def touched(self, columns: set[str]) -> tuple[list[int], list[dict], list[str]]:
         """Matrix columns that depend on these inputs, the entries of the preparation that make them, and the
@@ -104,7 +107,8 @@ class _Part:
 def columns_read(fitted: dict) -> set[str]:
     """Every column that a fitted model looks at, by its preparation."""
     found: set[str] = set()
-    for part in core.members_of(fitted) or [fitted]:
+    size = (fitted.get("around") or {}).get("size")  # it learned how hard a row is from the same columns
+    for part in [*(core.members_of(fitted) or [fitted]), *([size] if size else [])]:
         entries = [s for s in part.get("prep") or [] if s["kind"] not in ("dropped", "empty")]
         numbers = {s["name"]: s for s in entries if s["kind"] == "number"}
         found |= set().union(*(_reads(s, numbers) for s in entries))

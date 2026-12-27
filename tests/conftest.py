@@ -9,6 +9,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import project as folders
 
 # How long a test waits for something that goes on by itself: a job, a saved table, words on a page. Waiting ends
 # as soon as it is there, so only a test that fails takes this long. The checks run on slow, busy computers, so
@@ -50,6 +51,14 @@ def people(rows: int = 400, seed: int = 0) -> pl.DataFrame:
             "left": np.where(left, "yes", "no"),
         }
     )
+
+
+@pytest.fixture(autouse=True, scope="session")
+def storage():
+    """ITHAX_TEST_STORAGE=parquet runs every test with new projects that keep their tables in that form."""
+    if form := os.environ.get("ITHAX_TEST_STORAGE"):
+        folders.STORAGE = form
+    return folders.STORAGE
 
 
 @pytest.fixture(autouse=True)
@@ -104,3 +113,19 @@ def project(tmp_path, csv):
 def split(project):
     project.split("people")
     return project
+
+
+@pytest.fixture
+def made_up_weights(tmp_path_factory, monkeypatch, user_folder):
+    """A small file of random numbers in place of the pretrained model. Gives the file; nothing is in its place yet."""
+    from made_up_weights import CONFIG, write
+
+    from lowcodeml import portable_chronos, pretrained
+
+    path = write(tmp_path_factory.mktemp("weights") / "model.safetensors")
+    entry = pretrained.MODELS[pretrained.NAME]
+    small = {"config": CONFIG, "bytes": path.stat().st_size, "sha256": portable_chronos.checksum(path)}
+    monkeypatch.setitem(pretrained.MODELS, pretrained.NAME, {**entry, **small})
+    monkeypatch.setattr(portable_chronos, "PLACES", portable_chronos.PLACES[:1])
+    monkeypatch.setattr(portable_chronos, "_read", {})
+    return path

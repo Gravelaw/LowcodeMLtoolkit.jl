@@ -24,7 +24,7 @@ import pytest
 from conftest import until
 
 import lowcodeml as lc
-from lowcodeml import connections, data, passwords, pipelines, remote
+from lowcodeml import connections, data, passwords, pipelines, remote, store_files
 from lowcodeml.portable import PipelineError
 from lowcodeml.source_helper import ClickHouse, engine
 from lowcodeml.sources import KINDS, clickhouse_rule
@@ -193,7 +193,7 @@ def _connect(server: Server, password: str = PASSWORD, **more) -> None:
 
 def _copied(project, **options) -> pl.DataFrame:
     done = remote.copy_table(project.store, "shop", "ithax_test.odd", "odd", **options)
-    return pl.read_parquet(project.store.path / "data" / done["id"] / done["file"]), done
+    return store_files.read(data.source_file(project.store, done["id"])), done
 
 
 def test_every_difficult_value_arrives_as_it_is(odd, project):
@@ -398,7 +398,7 @@ def test_dates_beyond_the_calendar_and_rights_that_are_gone(postgres, project):
     )
     _connect(postgres)
     done = remote.copy_table(project.store, "shop", "ithax_test.far", "far")
-    seen = pl.read_parquet(data.view_path(project.store, "far"))
+    seen = store_files.read(data.view_path(project.store, "far"))
     assert [str(v) for v in seen["day"]] == ["None", "None", "9999-12-31"]
     assert [str(v)[:10] for v in seen["stamp"]] == ["None", "None", "0001-01-01"]
     assert seen["moment"].null_count() == 2

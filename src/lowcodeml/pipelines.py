@@ -33,6 +33,7 @@ from . import (
     alerts,
     combine,
     connections,
+    counted,
     locked,
     new_rows,
     passwords,
@@ -153,12 +154,12 @@ def _make_again(store: Store, table: str, progress: Progress) -> None:
     elif way == "sql":
         sql.save_query(store, meta["options"]["sql"], table)
     elif way == "copy":
-        tables.save_copy(store, meta["source"]["copied"]["table"], table, again=True, progress=progress)
+        tables.copy_again(store, table, progress)
 
 
 def _rows(store: Store, table: str) -> int:
     """Rows after the fixes. This also builds what a page shows first."""
-    return pl.scan_parquet(tables.view_path(store, table), glob=False).select(pl.len()).collect().item()
+    return files.count(tables.view_path(store, table))
 
 
 # ---- the settings
@@ -639,6 +640,11 @@ def _questions(draft: Draft, steps: list[str]) -> list[dict]:
             entry.pop("unsure", None)
             if found := locked.doubts(draft.start, t, entry):
                 entry["unsure"] = found
+            held, was = entry.get("locked", {}), draft.start["tables"][t].get("locked", {})
+            if was.get("fine") and {*held.get("ask", [])} <= {*was["ask"]}:
+                held["fine"] = (
+                    True  # a person said that it may be explored, and nothing else can hide in it now
+                )
 
     draft.update(change)
     return [q for t in steps if (q := locked.question(draft.now, t))]
@@ -647,8 +653,12 @@ def _questions(draft: Draft, steps: list[str]) -> list[dict]:
 def _same(one: dict | None, other: dict | None) -> bool:
     """Whether two entries stand for the same rows and settings. When a file was last looked at does not count, nor
     whether a question about the test rows was answered."""
-    apart = {"place": None, "unsure": None}
-    return one is not None and other is not None and one | apart == other | apart
+
+    def rows(entry: dict) -> dict:
+        locked_ = {k: v for k, v in (entry.get("locked") or {}).items() if k != "fine"}
+        return entry | {"place": None, "unsure": None, "locked": locked_}
+
+    return one is not None and other is not None and rows(one) == rows(other)
 
 
 def _marks(store: Store, draft: Draft, steps: list[str]) -> None:
@@ -1264,16 +1274,19 @@ def in_words(
     answers: str | None = None,
 ) -> list[str]:
     """What a run does, one line per step. The same for the page, screen readers, the command line and assistants."""
-    out, later = [], []
+    out, later, careful = (
+        [],
+        [],
+        counted.least(store) is not None,
+    )  # then no value that a person typed is said
     for t in chain(store, table):
         entry, meta, way = store.table_entry(t), tables.table_meta(store, t), _way(store, t)
         if way == "remote":
             source = meta["source"]["remote"]
             count = len(meta["columns"])
             columns = f"{count} {'column' if count == 1 else 'columns'}"
-            out.append(
-                f"Copy {source['table']} from {source['connection']} as {t}: {columns}, {source['where'] or 'all rows'}"
-            )
+            rows = "some of the rows" if careful and source["where"] else source["where"] or "all rows"
+            out.append(f"Copy {source['table']} from {source['connection']} as {t}: {columns}, {rows}")
             if how := (changed_only or {}).get(t):
                 out[-1] += (
                     f". Only what changed by {how['changed']}: look back {_days(how['back'])}, compare the list of "
@@ -1298,7 +1311,8 @@ def in_words(
         if entry["steps"]:
             out.append(f"Fix {t}: {'; '.join(tables.step_kind(s) for s in entry['steps'])}")
         said = [
-            core.rule_words(r) + ("" if r.get("level") == "stop" else " (only a warning)")
+            ("one of its rules" if careful else core.rule_words(r))
+            + ("" if r.get("level") == "stop" else " (only a warning)")
             for r in entry.get("rules", [])
         ]
         if least and (t in later or t == table):

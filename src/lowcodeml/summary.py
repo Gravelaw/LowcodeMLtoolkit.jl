@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import data, scores, training
+from . import data, forecasting, scores, training, weak
 from .portable import (
     PATTERN_TASKS,
     PipelineError,
@@ -22,6 +22,7 @@ from .portable import (
 )
 from .project import Store
 from .report import groups_words
+from .side_by_side import beside_words
 from .words import listed, num, pct, plural
 
 LEVELS = {"stop": "Do not use yet", "care": "Read with care", "know": "Good to know"}
@@ -31,19 +32,21 @@ PARTS = {
     "scores": "Scores beside the simple guess",
     "runs": "Other runs on the same rows",
     "columns": "What it relies on",
+    "weak": "Where it is weakest",
     "needs": "Columns that new rows need",
 }
 _ON_ITS_OWN = re.compile(r"^By .+?, this model is not better than .+?\.(\s+|$)")
 # How much a note of a run weighs. What nobody thought of here is read with care, so a new note cannot go unnoticed.
 _STOP = ("this model is not better than", "no clearer than in shuffled data", data.NOT_KNOWN_YET)
 _KNOW = re.compile(
-    r"left out: |was left out\b|^Used the preparation saved|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
+    r"left out: |was left out\b|^Used the (saved preparation|preparation saved)|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|^Continues |^Its settings were chosen among|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
-    r"^Forecasts use past values|rows are flagged, more than asked|^The answer is yes from a chance|counts? the same\b|"
+    r"^Forecasts use past values|from the latest part of the history only|^Not used: |^This model does not use |^In this average, |^Left out of the average: |values to learn from lay more than|rows are flagged, more than asked|"
+    r"^The answer is yes from a chance|counts? the same\b|"
     r"^Left out, because another|^No two columns say|^Every .+ has the same number of rows|^All weights in|"
     r"^The trials learned with one seed|^The best model is not a boosted tree|^The first fold learned from|"
-    r"^Used [\d,]+ trees, the usual|Its chances were corrected afterwards|^With a direction, each split|^Learned .+ The answers stand for the average|"
+    r"^Used [\d,]+ trees, the usual|^Used [\d,]+ steps and not|^A stack gives each model its share by|Its chances were corrected afterwards|^With a direction, each split|^Learned .+ The answers stand for the average|"
     r"^Each row counts by|^Each '.+' counts once|^Every row counted the same\. |^The model keeps [\d,]+ averages"
 )
 
@@ -51,15 +54,24 @@ _KNOW = re.compile(
 # ---- one sentence
 
 
-def simplest(task: str) -> str:
-    """The simplest answer, which every model has to beat."""
-    ways = {"forecasting": "repeating the last season", "survival": "giving every row the same curve"}
-    return ways.get(task, "always predicting the average")
+def simplest(run: dict, metric: str | None = None) -> str:
+    """The simplest answer, which every model has to beat by this score."""
+    if run["task"] == "forecasting":
+        return forecasting.guess_of(run)["label"]
+    if run["task"] == "survival":
+        return "giving every row the same curve"
+    return f"always predicting {training.simplest(run, _way(run, metric))}"
+
+
+def _way(run: dict, metric: str | None = None) -> str | None:
+    """What the single number is for a score, see `training.GUESSES`."""
+    return run.get("simple_guess", {}).get(metric or run["metric"])
 
 
 def beats_simple(run: dict) -> bool:
     metric, base = run["metric"], run.get("baseline")
-    if run["model"] == "baseline" or not base or metric not in run["summary"] or metric not in base:
+    itself = forecasting.is_guess(run) if run["task"] == "forecasting" else run["model"] == "baseline"
+    if itself or not base or metric not in run["summary"] or metric not in base:
         return True
     return mean_loss(metric, run["summary"], run["spec"]) < mean_loss(metric, base, run["spec"])
 
@@ -81,10 +93,12 @@ def in_plain_words(run: dict) -> str:
         ) + (f" {known_words(run['known'])}" if run.get("known") else "")
     target = spec["target"]
     if task == "forecasting":
-        return (
-            f"On average the forecast of {target} is {num(summary['mae']['mean'], 3)} off. Repeating the last season "
-            f"is {num(base['mae']['mean'], 3)} off."
-        )
+        text = f"On average the forecast of {target} is {num(summary['mae']['mean'], 3)} off."
+        if forecasting.is_guess(run):
+            return f"{text} It is the best of the simple guesses, which every model has to beat."
+        simple = simplest(run)
+        text += f" {simple[0].upper()}{simple[1:]} is {num(base['mae']['mean'], 3)} off."
+        return f"{text} {forecasting.verdict_words(run)}".strip()
     if task == "survival":
         return _survival_words(run)
     if task == "regression":
@@ -96,7 +110,7 @@ def in_plain_words(run: dict) -> str:
         )
         if run["model"] == "baseline":
             return text
-        return f"{text} Always guessing the average is {num(base['mae']['mean'], 3)} off."
+        return f"{text} Always guessing {training.simplest(run, _way(run, 'mae'))} is {num(base['mae']['mean'], 3)} off."
     if curves.get("classes"):
         return (
             f"The answer is right for {pct(summary['accuracy']['mean'], 0)} of the rows. Always the most common one "
@@ -144,18 +158,30 @@ def _survival_words(run: dict) -> str:
 
 def verdict(run: dict) -> dict:
     """What the run is worth. One that is no better than a simple guess says so first: other numbers can look good."""
-    plain = in_plain_words(run)
+    plain, around = in_plain_words(run), range_words(run)
     if beats_simple(run):
-        return {"better": True, "lead": plain, "more": ""}
-    lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run['task'])}."
+        return {"better": True, "lead": plain, "more": around}
+    lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run)}."
     x = _confusion(run.get("curves") or {})
     if x and (said := x["true_positive"] + x["false_positive"]):
         share = pct(said / (said + x["false_negative"] + x["true_negative"]), 0)
         plain = f'It says "{_yes(run)}" for {share} of the rows. {plain}'
-    return {"better": False, "lead": lead, "more": plain}
+    return {"better": False, "lead": lead, "more": f"{plain} {around}".strip()}
+
+
+def range_words(run: dict) -> str:
+    """How well the ranges around predicted numbers held on rows that had no say in them."""
+    if not (found := run.get("range")):
+        return ""
+    said = f"Each answer comes with a range that should hold {pct(found['share'], 0)} of the real values."
+    if "inside" in found:
+        said += f" On {found['rows']:,} validation rows it held {pct(found['inside'], 0)}."
+    return said
 
 
 # ---- cautions
+
+ASKED = 3  # inputs of a run that are asked about at once
 
 
 def _weight(note: str) -> str:
@@ -183,9 +209,15 @@ def cautions(store: Store, run: dict) -> list[dict]:
             names = listed([s["column"] for s in out])
             text = f"It still learned from {names}, which you left out since. Do not trust its scores. Train again."
             found.append({"level": "stop", "about": "leak", "text": text})
-        if not suspects and (column := _leans(store, run)):
-            text = f"It leans mostly on {column}. Would you know {column} before {target}?"
-            found.append({"level": "care", "about": "leans", "text": text})
+        if columns := relies(store, run):
+            these = "it" if len(columns) == 1 else "these"
+            text = f"It relies most on {listed(columns)}. Do you know {these} before {target}?"
+            level = (
+                "care"
+                if _leans(run) and columns[0] == run["explanation"]["permutation"][0]["feature"]
+                else "know"
+            )
+            found.append({"level": level, "about": "relies", "text": text})
     for note in notes:
         about = "worse" if _ON_ITS_OWN.match(note) else None
         found.append({"level": _weight(note), "about": about, "text": note})
@@ -193,18 +225,25 @@ def cautions(store: Store, run: dict) -> list[dict]:
     return sorted(found, key=lambda c: order.index(c["level"]))
 
 
-def _leans(store: Store, run: dict) -> str | None:
-    """The one column that a run cannot do without, when nobody has vouched for it."""
+def relies(store: Store, run: dict) -> list[str]:
+    """The inputs a run relies on most, up to three, of which nobody has said yet whether they are known before the
+    outcome. No measure can tell: likes and comments explain views well, and only come with them."""
+    top = [p for p in (run.get("explanation") or {}).get("permutation") or [] if p["importance"] > 0][:ASKED]
+    tables = store.manifest()["tables"]
+    if run["model"] == "baseline" or run["task"] in ("forecasting", *PATTERN_TASKS):
+        return []
+    if not top or run["table"] not in tables or not beats_simple(run):
+        return []
+    done = {s["column"] for s in run.get("suspects") or []}  # these have a question of their own
+    done |= {c for c, role in tables[run["table"]]["roles"].items() if role == "ignore"}
+    done |= {*data.known_before(store, run["table"], run["spec"]["target"])}
+    return [p["feature"] for p in top if p["feature"] not in done]
+
+
+def _leans(run: dict) -> bool:
+    """Whether a run can hardly do without its first input."""
     top = run["explanation"]["permutation"]
-    if run["model"] == "baseline" or run["task"] == "forecasting" or len(top) < 2 or not beats_simple(run):
-        return None
-    first, second = top[0], top[1]
-    if first["importance"] <= 0 or first["importance"] < 5 * second["importance"]:
-        return None
-    if run["table"] not in store.manifest()["tables"]:
-        return first["feature"]
-    known = data.known_before(store, run["table"], run["spec"]["target"])
-    return None if first["feature"] in known else first["feature"]
+    return len(top) > 1 and top[0]["importance"] >= 5 * top[1]["importance"]
 
 
 def of_notes(notes: list[str]) -> list[dict]:
@@ -233,7 +272,8 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
         "scores": _scores(run, tested),
         "runs": _other_runs(store, run) if "runs" in wanted else None,
         "columns": _relied_on(run),
-        "needs": {"text": f"{', '.join(read_inputs(run['spec']))}."},
+        "weak": weak.part(found) if (found := weak.kept(store, run["id"])) else None,
+        "needs": {"text": _needs(run)},
     }
     more = [{"key": p, "title": PARTS[p], **made[p]} for p in wanted if made[p]]
     checksum = sha256_file(store.path / "runs" / run["id"] / "model.json")
@@ -250,6 +290,13 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
         "saved": {"split": run["split"], "model_sha256": checksum, "compared": compared},
         "request": {"action": "summary", "params": {"run": run["id"], "parts": wanted}},
     }
+
+
+def _needs(run: dict) -> str:
+    text = f"{', '.join(read_inputs(run['spec']))}."
+    if run["task"] == "forecasting" and (plan := forecasting.pf.used_ahead(run["spec"])):
+        text += f" For the periods to forecast, rows with {', '.join(plan)} filled in and {run['spec']['target']} blank."
+    return text
 
 
 def _tested(run: dict, split: dict | None) -> dict | None:
@@ -269,7 +316,7 @@ def _opening(store: Store, run: dict, split: dict | None, tested: dict | None) -
     if split and not split["rows"]["test"]:
         out.append("No rows were set aside for a final test.")
     out += [c["text"] for c in cautions(store, run) if c["about"] == "leak"]
-    return " ".join([*out, said["more"] or said["lead"]])
+    return " ".join([*out, *([said["lead"]] if said["better"] else []), said["more"]]).strip()
 
 
 def _how_tested(run: dict, split: dict | None, tested: dict | None) -> dict:
@@ -324,7 +371,9 @@ def _scores(run: dict, tested: dict | None) -> dict:
     if run["metric"] == "bias":
         note = f"Bias: {about}."
     if run["task"] not in PATTERN_TASKS:
-        note += f" The simple guess is {simplest(run['task'])}."
+        note += f" The simple guess is {simplest(run)}."
+        if run.get("simple_guess") and not _way(run):
+            note += " Scores that count the plain distance are compared with the middle value or the best single number."
     return {"text": _range_words(tested.get("range")), "note": note, "columns": columns, "rows": rows}
 
 
@@ -363,17 +412,7 @@ def _other_runs(store: Store, run: dict, most: int = 5) -> dict | None:
     for row in found["runs"]:
         said = "this run"
         if row["run"] != run["id"]:
-            difference = row.get("difference")
-            better = "better" if difference and (difference > 0) == up else "worse"
-            said = (
-                "the same"
-                if not difference
-                else f"clearly {better}"
-                if row.get("clear")
-                else f"{better}, but it won a search here, so it may be luck"
-                if row.get("chosen_here")
-                else f"{better}, could be chance"
-            )
+            said = beside_words(row, up)
         rows.append(
             {
                 "id": row["run"],

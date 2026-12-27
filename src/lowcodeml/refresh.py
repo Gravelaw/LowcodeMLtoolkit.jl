@@ -124,6 +124,7 @@ def _done(table: str, made: dict, before: str, name: str, more: str = "") -> dic
     if made["id"] == before:
         return {"said": f"Nothing new: {name} holds the same rows."}
     rows, was = made["rows"], made["replaced"]
+    more += "".join(f" {n}" for n in made["notes"] if n.startswith(data.CHANGED))
     return made | {
         "fresh": True,
         "said": f"Updated {table} from {name}: {rows:,} row{'s' * (rows != 1)} now, {was:,} before.{more}",

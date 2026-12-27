@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import re
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -12,14 +11,17 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import store_files
 from .data import MAX_CLASSES
 from .folds import at_once, free_memory
 from .portable import ROW, PipelineError
-from .project import Progress, Store, digest, read_json, silent, write_json
+from .project import Progress, Store, Threads, digest, read_json, silent, write_json
 
 SAMPLE = 200_000  # rows used for relationships between columns; column facts always use every row
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
 _TARGET_NAMES = re.compile(r"(^|[^a-z])(target|label|outcome|response|class|y)$", re.IGNORECASE)
+NEARLY_SAME = 0.99  # of the rows with one value leave nothing to learn
+FEW_CLASSES = 20
 _VERSION = digest([core.sha256_file(__file__), pl.__version__, np.__version__], 8)
 
 
@@ -35,15 +37,10 @@ def profile(
     progress("Reading the table")
     # One look for the file and its rows: a fix that is saved meanwhile leads to another file, and facts are kept by file.
     rows, hidden, scope = tables.scoped_file(store, table)
-    lf = pl.scan_parquet(rows, glob=False).drop(set(hidden) - {ROW})
+    lf = store_files.scan(rows).drop(set(hidden) - {ROW})
     schema = lf.collect_schema()
     names = columns or [c for c in schema if c != ROW]
-    unknown = [c for c in names if c not in schema]
-    if unknown:
-        raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
-    types = tables.table_types(store, table)
-    measured = _measure(rows, lf, names, progress)
-    facts = [{"name": n, "type": types.get(n, "derived"), **measured[n]} for n in names]
+    facts = _facts(store, table, rows, lf, names, progress)
     roles = store.table_entry(table)["roles"]
     target = next((c for c, r in roles.items() if r == "target"), None)
     task = store.manifest()["task"]
@@ -64,6 +61,24 @@ def profile(
     out["likely_targets"] = _likely_targets(facts, task)
     out["maybe_codes"] = _maybe_codes(facts, roles)
     return out
+
+
+def column_facts(store: Store, table: str, progress: Progress = silent) -> list[dict]:
+    """Only the facts of each column in scope, for whoever needs no comparison with the target and no warnings."""
+    progress("Reading the table")
+    rows, hidden, _ = tables.scoped_file(store, table)
+    lf = store_files.scan(rows).drop(set(hidden) - {ROW})
+    return _facts(store, table, rows, lf, [c for c in lf.collect_schema() if c != ROW], progress)
+
+
+def _facts(
+    store: Store, table: str, rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress
+) -> list[dict]:
+    schema = lf.collect_schema()
+    if unknown := [c for c in names if c not in schema]:
+        raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
+    types, measured = tables.table_types(store, table), _measure(rows, lf, names, progress)
+    return [{"name": n, "type": types.get(n, "derived"), **measured[n]} for n in names]
 
 
 def _unfit_target(fact: dict, task: str) -> str | None:
@@ -95,6 +110,40 @@ def _likely_targets(facts: list[dict], task: str) -> list[dict]:
     for fact, why in named + last:
         if "unfit_target" not in fact and not tables.names_rows(fact["name"]):
             found.setdefault(fact["name"], {"column": fact["name"], "why": why})
+    return list(found.values())[:5]
+
+
+def could_predict(facts: list[dict], roles: dict, leave: set[str], links_of: dict[str, int]) -> list[dict]:
+    """Columns that a model could predict in a table without a target, each with the reason. Never what names a row, is
+    (nearly) the same everywhere, or was worked out from others (`leave`). `links_of` says how many columns go with
+    each, because what goes with nothing cannot be predicted."""
+    found = {}
+    fit = {}
+    for f in facts:
+        name = f["name"]
+        if name in leave or tables.names_rows(name) or roles.get(name) in ("id", "group", "ignore", "weight"):
+            continue
+        most = max((t["count"] for t in f.get("top") or []), default=0)
+        if f["unique"] < 2 or most > NEARLY_SAME * max(f["count"], 1) or f["count"] < 2 * f["missing"]:
+            continue
+        if f["kind"] == "number":
+            fit[name] = "regression" if f["unique"] > 2 else "classification"
+        elif f["kind"] == "category" and f["unique"] <= FEW_CLASSES:
+            fit[name] = "classification"
+    last = facts[-1]["name"] if facts else None
+    several = sorted((c for c in fit if links_of.get(c, 0) > 1), key=lambda c: -links_of[c])
+    named = [c for c in fit if _TARGET_NAMES.search(c)]
+    for name in [*named, *([last] if last in fit else []), *several]:
+        n = links_of.get(name, 0)
+        goes = f"{n} other column{' goes' if n == 1 else 's go'} with it." if n else ""
+        why = (
+            "Its name says so."
+            if name in named
+            else "It is the last column, where the answer often is."
+            if name == last
+            else ""
+        )
+        found.setdefault(name, {"column": name, "why": f"{why} {goes}".strip(), "task": fit[name]})
     return list(found.values())[:5]
 
 
@@ -132,7 +181,7 @@ def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress)
 
     # Sorting a column takes one core and up to 80 bytes per row. Beside a training, one at a time.
     fit = int(free_memory() / (lf.select(pl.len()).collect().item() * 80 + 1))
-    with ThreadPoolExecutor(max(1, min(at_once(), fit))) as pool:
+    with Threads(max(1, min(at_once(), fit))) as pool:
         found = [pool.submit(look, n) for n in missing]
         try:
             for done, (name, one) in enumerate(zip(missing, found, strict=True)):
@@ -292,7 +341,10 @@ def _relations(
     df = _sampled(lf, [*both, *names], total).drop_nulls(both)
     if df.height < links.FEWEST:
         return []
-    ready = [links.values_of(df[c]) for c in names]
+    ready = {c: links.values_of(df[c]) for c in names}
+    # A text with thousands of values is closer to a name. A table with a column for each would fill the memory.
+    names = [c for c, (values, number) in ready.items() if number or values.max(initial=0) < links.LABELS]
+    ready = [ready[c] for c in names]
     table = links.Table([v for v, _ in ready], [number for _, number in ready], names=names)
     if len(both) == 2 and core._is_numeric(df[target].dtype):
         value = tables.likely_event(tables.event_values(df[event]))
@@ -304,8 +356,8 @@ def _relations(
         found = links.with_target(table, df[target])
     out = [
         {"column": name, "strength": abs(link.strength), "form": link.form}
-        for name, (values, number), link in zip(names, ready, found, strict=True)
-        if (number or values.max(initial=0) < links.LABELS) and not np.isnan(link.strength)
+        for name, link in zip(names, found, strict=True)
+        if not np.isnan(link.strength)
     ]
     return sorted(out, key=lambda r: -r["strength"])
 

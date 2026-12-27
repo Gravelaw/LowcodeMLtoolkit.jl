@@ -137,6 +137,8 @@ export function num(value, digits = 4) {
   if (size >= 1000) return value.toLocaleString("en-US", { maximumFractionDigits: size >= 1e5 ? 0 : 1 });
   return value.toLocaleString("en-US", { maximumSignificantDigits: digits });
 }
+/** A share in words, such as 8 in 10. */
+export const inTen = (share) => (Math.abs(share * 10 - Math.round(share * 10)) < 1e-9 ? `${Math.round(share * 10)} in 10` : `${Math.round(share * 100)} in 100`);
 export const pct = (share, digits = 1) => (share == null ? "–" : `${(100 * share).toFixed(digits)}%`);
 export const pText = (p) => (p == null ? "–" : p < 0.0001 ? "< 0.0001" : p.toFixed(4));
 export const range = (pair) => (pair ? `${num(pair[0])} to ${num(pair[1])}` : "–");
@@ -492,8 +494,10 @@ let choices = 0;
  * The actions of a part that are seldom needed, behind one button "More". A head shows three buttons at most, and the
  * others stand in here. Use buttons and links as for `section`.
  */
-export function more(...items) {
-  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id }, h("span", { class: "word" }, "More"), h("span", { class: "arrow", "aria-hidden": "true" }));
+export const more = (...items) => menuOf("More", items);
+/** The same with another word on the button, and `opts` for its attributes. */
+export function menuOf(words, items, opts = {}) {
+  const id = `choice-${(choices += 1)}`, opener = h("button", { type: "button", popovertarget: id, ...opts }, h("span", { class: "word" }, words), h("span", { class: "arrow", "aria-hidden": "true" }));
   const menu = h("div", { id, popover: "auto", class: "menu of-actions" }, items);
   const place = () => beneath(menu, opener);
   menu.addEventListener("toggle", (e) => {
@@ -834,7 +838,7 @@ export function precision(values, name) {
   let largest = 0;
   for (const v of numbers) largest = Math.max(largest, Math.abs(v));
   const digits = Math.min(6, Math.max(0, 3 - Math.floor(Math.log10(largest || 1))));
-  return (v) => (typeof v !== "number" || (v !== 0 && Math.abs(v) < 0.5 * 10 ** -digits) || largest >= 1e9 ? num(v)
+  return (v) => (typeof v !== "number" || (v !== 0 && Math.abs(v) < 0.5 * 10 ** -digits) || largest >= 1e9 ? num(Math.abs(v) >= 1e9 && Math.abs(v) < 1e15 ? Math.round(v) : v) // not 2.06e+9 beside 2,140,549,626
     : v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 }
 const cell = (v) => (v == null ? h("i", null, "blank") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
@@ -948,10 +952,10 @@ export function save(content, name) {
 // ---- background jobs
 
 /** Jobs that a page starts by itself. */
-export const QUIET = new Set(["profile", "suggest_cleaning", "related_rows", "overview", "look"]);
+export const QUIET = new Set(["profile", "suggest_cleaning", "related_rows", "overview", "about", "look"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 /** Whether a job tries several settings, so that it can end early with the best so far. */
-const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.model === "auto");
+const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.continue_from || params?.model === "auto");
 /** Jobs that are still going, by id. The top bar draws them; `changed` and `words`, the name of a kind of job, are set by app.js. */
 export const jobs = { going: new Map(), changed: () => {}, again: () => null, words: (kind) => kind };
 /** One job runs at a time. The title of the one that `job` waits for, which may have been started in another tab. */

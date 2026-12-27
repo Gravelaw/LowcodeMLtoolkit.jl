@@ -120,3 +120,20 @@ def test_rows_that_do_not_fit_stand_apart(page, workbench, shop, tmp_path):  # n
         page.get_by_role("button", name="Save the description of the service (OpenAPI)").click()
     about = json.loads(got.value.path().read_text())
     assert about["components"]["schemas"]["Row"]["properties"]["income"]["type"] == "number"
+
+
+def test_a_live_model_learns_from_the_collected_outcomes(page, workbench, shop, tmp_path):  # noqa: F811
+    asked = [newcomers(1200, number, 10_000 * (number + 1)) for number in range(10)]
+    pl.concat(asked).drop("left").write_csv(tmp_path / "asked.csv")
+    shop.add(tmp_path / "asked.csv")
+    page.goto(workbench)
+    page.goto(workbench.split("#")[0] + "#/shop/deploy?tab=watch")
+    main = page.locator("#main")
+    main.get_by_text(re.compile("^Train again with .* collected outcomes")).click()
+    picture(page, "train-again")
+    main.get_by_role("button", name="Train again").click()
+    expect(main.get_by_text(re.compile("^churn@3 learned from"))).to_be_visible(timeout=60_000)
+    expect(main.get_by_text(re.compile("^Every known outcome is yes, and for "))).to_be_visible()
+    picture(page, "trained-again")
+    main.get_by_role("link", name="Compare it with the live version").click()
+    expect(main.get_by_role("button", name="Compare churn version 3 with the live version")).to_be_visible()

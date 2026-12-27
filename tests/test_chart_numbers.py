@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError
+from lowcodeml import PipelineError, store_files
 from lowcodeml.charts import averages, boxes, class_edges, crossing, density, grouped_bars, histogram
 from lowcodeml.stats import compare_groups
 
@@ -148,7 +148,7 @@ def test_bars_of_two_labels_add_up(mixed):
     assert all(sum(g["values"]) == g["total"] for g in stacked["groups"])
 
     total = grouped_bars(mixed, "t", "town", "region", how="sum", value="visits", form="stacked")
-    frame = pl.read_parquet(next(mixed.path.glob("data/*/*.parquet")))
+    frame = store_files.read(next(mixed.path.glob("data/*/view-*[!n]")))
     want = dict(frame.group_by("town").agg(pl.col("visits").sum()).iter_rows())
     assert {int(g["name"]): g["total"] for g in total["groups"]} == {int(g["name"]): want[int(g["name"])] for g in total["groups"]}  # fmt: skip
     mean = grouped_bars(mixed, "t", "member", "region", how="mean", value="visits")

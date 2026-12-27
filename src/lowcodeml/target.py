@@ -9,6 +9,7 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import store_files
 from .features import histogram
 from .portable import PipelineError
 from .project import Store
@@ -56,7 +57,7 @@ def look(store: Store, split_id: str | None = None) -> dict:
     if store.manifest()["task"] != "regression":
         raise PipelineError("Only a target of numbers can be learned on another scale.", "usage")
     name = split["target"]
-    lf = pl.scan_parquet(tables.split_file(store, split["id"], "dev"), glob=False)
+    lf = store_files.scan(tables.split_file(store, split["id"], "dev"))
     y = lf.select(pl.col(name).cast(pl.Float64)).collect()[name].to_numpy()
     return {"target": name, "rows": len(y), "as_it_is": histogram(y), **about(y, name)}
 

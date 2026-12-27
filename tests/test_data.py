@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, data, profile
+from lowcodeml import PipelineError, data, profile, store_files
 from lowcodeml import portable as core
 
 
@@ -506,7 +506,7 @@ def test_an_import_goes_on_without_the_typed_rows(tmp_path, monkeypatch, trouble
         def held(source, target):
             raise PermissionError(13, "The file is used by another process")
 
-        monkeypatch.setattr(data, "replace", held)
+        monkeypatch.setattr(store_files, "replace", held)
     else:
         monkeypatch.setattr(data, "free_memory", lambda: 1000.0)
     added = project.add(tmp_path / "a.csv", "a")
@@ -532,12 +532,12 @@ def test_a_large_import_writes_the_typed_rows_at_once(tmp_path, monkeypatch):
     _awkward(12_000).select(keep).sink_csv(tmp_path / "a.csv")
     project = lc.create(tmp_path / "p")
     folder = project.store.path / "data" / project.add(tmp_path / "a.csv", "a")["id"]
-    (written,) = folder.glob("view-*.parquet")
+    written = store_files.find(next(folder.glob("view-*.json")).with_suffix(""))
     assert data.view_path(project.store, "a") == written
-    at_import = pl.read_parquet(written)
+    at_import = store_files.read(written)
     written.with_suffix(".json").unlink()
     written.unlink()
-    assert pl.read_parquet(data.view_path(project.store, "a")).equals(at_import)
+    assert store_files.read(data.view_path(project.store, "a")).equals(at_import)
 
 
 def test_a_type_or_a_step_changed_later_gives_the_rows_of_a_fresh_import(tmp_path, monkeypatch):
@@ -556,7 +556,7 @@ def test_a_type_or_a_step_changed_later_gives_the_rows_of_a_fresh_import(tmp_pat
         return core.apply_steps(typed, store.table_entry("a")["steps"])[0]
 
     def rows() -> pl.DataFrame:
-        return pl.read_parquet(data.view_path(store, "a"))
+        return store_files.read(data.view_path(store, "a"))
 
     project.steps("a", steps)
     assert rows().equals(fresh()) and asked == []
@@ -730,7 +730,7 @@ def test_all_rows_are_sorted_not_only_those_on_the_page(tmp_path, monkeypatch):
     p.roles("t", spent="target")
     p.steps("t", [{"op": "drop_missing", "columns": ["spent"]}])
     p.split("t")
-    locked = pl.read_parquet(data.split_file(p.store, p.store.manifest()["active_split"]["id"], "test"))
+    locked = store_files.read(data.split_file(p.store, p.store.manifest()["active_split"]["id"], "test"))
     for imported in (False, True):
         seen = data.preview(p.store, "t", 0, 1000, imported, "spent", True)["rows"]
         assert seen and not {r["place"] for r in seen} & set(locked["place"])
@@ -763,3 +763,13 @@ def test_names_far_down_are_among_the_rows_shown():
     assert [r["row"] for r in shown] == list(range(16, 24)) and shown[5]["cells"] == ["id", "price"]
     # The first of these rows is row 11 of a sheet that was read from there.
     assert [r["row"] for r in data._first_rows(rows[10:], 21, 11)] == list(range(16, 24))
+
+
+def test_a_file_that_is_there_already_is_not_stored_again(tmp_path, monkeypatch):
+    """A name for the same rows needs no second copy, and in the form of DuckDB writing one takes the longest."""
+    pl.DataFrame({"a": [1, 2]}).write_parquet(tmp_path / "a.parquet")
+    p = lc.create(tmp_path / "p")
+    first = p.add(tmp_path / "a.parquet", "one")
+    monkeypatch.setattr(store_files, "take", lambda *_: pytest.fail("stored again"))
+    assert p.add(tmp_path / "a.parquet", "two")["id"] == first["id"]
+    assert p.query("select sum(a) from two").item() == 3

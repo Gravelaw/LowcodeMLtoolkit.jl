@@ -30,6 +30,7 @@ from lowcodeml import (
     ranks,
     report,
     sql,
+    store_files,
     training,
 )
 from lowcodeml import portable as core
@@ -40,6 +41,8 @@ from lowcodeml.project import read_json, write_json
 from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
+
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
 
 WHO = {"by": "dana", "reason": "test"}
 
@@ -73,7 +76,7 @@ def turned(tmp_path):
 
 def test_a_model_that_loses_to_the_average_on_the_test_rows_is_stopped(turned):
     run = turned.train("ridge")
-    turned.register(run, "m")
+    turned.register(run, "m", **SAID)
     found = turned.final_evaluation(run)
     assert found["simple"][run["metric"]] < found["scores"][run["metric"]]
     gates = {g["gate"]: g["passed"] for g in reg.gates(turned.store, "m", 1)}
@@ -87,15 +90,15 @@ def test_a_model_that_loses_to_the_average_on_the_test_rows_is_stopped(turned):
 
 def test_the_guess_is_worked_out_for_scores_from_before(turned):
     run = turned.train("ridge")
-    turned.register(run, "m")
+    turned.register(run, "m", **SAID)
     turned.final_evaluation(run)
     path = turned.store.path / "evaluations.json"
     seen = json.loads(path.read_text())
     path.write_text(json.dumps([{k: v for k, v in e.items() if k != "simple"} for e in seen]))
     split = training.get_split(turned.store)
     guess = training.simple_on_test(turned.store, run, split)
-    dev = pl.read_parquet(data.split_file(turned.store, split["id"], "dev"))["y"]
-    test = pl.read_parquet(data.split_file(turned.store, split["id"], "test"))["y"]
+    dev = store_files.read(data.split_file(turned.store, split["id"], "dev"))["y"]
+    test = store_files.read(data.split_file(turned.store, split["id"], "test"))["y"]
     assert guess["rmse"] == pytest.approx(float(((test - dev.mean()) ** 2).mean() ** 0.5))
     assert "better than the average on the test rows" in failed_gates(turned)
 
@@ -199,6 +202,30 @@ def test_forty_people_with_five_rows_each_are_named(tmp_path):
     p.add(file(tmp_path, "days", {**columns, "score": person / 10 + rng.normal(size=200, scale=0.1)}))
     said = failed(p.compare_groups("days", "score", "arm")["checks"])["repeated rows"]
     assert "200 rows have only 40 different values of person_id" in said
+
+
+@pytest.mark.parametrize(
+    ("name", "values", "warns"),
+    [
+        ("customer", ["Type 1", "Type 2", "Type 3", "Type 4"], False),
+        ("customer", [1, 2, 3], False),
+        ("person", [1, 2, 3, 4, 5], False),
+        ("customer", ["C-101", "C-102", "C-103", "C-104"], True),
+        ("customer_id", [1, 2, 3], True),
+        ("patient", [1, 2, 3, 4, 5], True),
+    ],
+)
+def test_kinds_of_customers_are_no_people(tmp_path, name, values, warns):
+    rng = np.random.default_rng(0)
+    p = lc.create(tmp_path / "p")
+    who = rng.integers(0, len(values), 400)
+    columns = {
+        name: [values[i] for i in who],
+        "arm": rng.choice(["a", "b"], 400),
+        "score": rng.normal(size=400),
+    }
+    p.add(file(tmp_path, "t", columns))
+    assert ("repeated rows" in failed(p.compare_groups("t", "score", "arm")["checks"])) == warns
 
 
 @pytest.mark.parametrize("name", ["kepid", "patient", "Player"])
@@ -389,7 +416,9 @@ def test_finished_trials_are_told_when_a_tuning_is_stopped(split):
     assert found["state"] == "cancelled"
     assert found["kept"]["trials"] >= 2
     lines = [json.loads(line) for line in path.read_text().splitlines()][1:]
-    assert found["kept"]["best"]["mean"] == min(t["mean"] for t in lines)
+    assert found["kept"]["best"]["mean"] == min(
+        t["mean"] for t in lines if "mean" in t
+    )  # not of one cut short
     assert "Log loss" in found["kept"]["said"] or "log loss" in found["kept"]["said"].lower()
     assert jobs.list_jobs(split.store)[0]["kept"] == found["kept"]
     best = found["kept"]["best"]
@@ -436,6 +465,12 @@ def test_a_stopped_command_tells_where_its_trials_are(split, capsys):
     process = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     until(lambda: kept.unfinished(split.store) or process.poll() is not None, "a file of the search")
     assert process.poll() is None
+    process.send_signal(
+        signal.SIGINT
+    )  # the first one asks for the best so far, the second one ends it at once
+    first = process.stderr.readline()
+    while first and "Press Ctrl+C again" not in first:
+        first = process.stderr.readline()
     process.send_signal(signal.SIGINT)
     _, said = process.communicate(timeout=PATIENCE)
     assert process.returncode == 130
@@ -725,7 +760,7 @@ def locked(tmp_path):
     p.save_query("SELECT * FROM rows WHERE number >= 0", "joined")
     p.split("rows")
     split = p.store.manifest()["active_split"]["id"]
-    test = pl.read_parquet(p.store.path / "splits" / split / "test.parquet")["number"]
+    test = store_files.read(p.store.path / "splits" / split / "test")["number"]
     return p, set(test.to_list())
 
 

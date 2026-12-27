@@ -140,6 +140,7 @@ def test_no_number_of_a_test_changes(project, asked):
     before = QUESTIONS[asked](project.store)
     name_all(project)
     after = QUESTIONS[asked](project.store)
+    after.pop("earlier", None)  # how it compares with the first time
     assert numbers(before) == numbers(after)
     assert any(n in json.dumps(after, default=str) for n in ("Drug", "Phase III", "Dead"))
 

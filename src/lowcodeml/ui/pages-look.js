@@ -263,6 +263,7 @@ export function preview(file, app, project, around) {
     if (view.parts.length > 1 && !view.chosen.sql) parts.push(partList());
     if (view.error) parts.push(problem(view.error), view.error.code === "offline" && h("div", { class: "row" }, button("Read it again", () => view.read())));
     if (view.more) parts.push(view.more);
+    for (const said of view.seen?.warnings ?? []) parts.push(notice("warn", said));
     if (view.fits) parts.push(notice("warn", `${label} does not fit yet. Nothing was added. Choose what happens to these values, then press the button again.`), view.fits.node);
     parts.push(...view.open().slice(0, 3).map(questionNode));
     if (view.seen && !view.error) parts.push(rowsNode(), ...below());

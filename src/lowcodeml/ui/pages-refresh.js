@@ -5,12 +5,12 @@ import { addData } from "./pages-add.js";
 const day = (iso) => new Date(iso).toLocaleDateString([], { dateStyle: "medium" });
 
 /** Where the rows of a table came from, with a button that looks there again. A file that was sent has no place.
- *  `details` is the button for all the rest. */
-export function fromWhere(app, name, info, details) {
+ *  `rest` are the buttons after those. */
+export function fromWhere(app, name, info, rest) {
   const { place, source } = info, said = h("div", { role: "status", style: { flex: "1 0 100%" } });
-  if (source.inputs || source.copied || source.remote) return [details];
+  if (source.inputs || source.copied || source.remote) return rest;
   const byHand = (file, words) => button(words, () => addData(app, { as: name, file }), "text");
-  if (!place) return [byHand(null, "Update from a newer file…"), details];
+  if (!place) return [byHand(null, "Update from a newer file…"), ...rest];
   const update = button("Update", async () => {
     update.disabled = true;
     said.replaceChildren();
@@ -29,5 +29,5 @@ export function fromWhere(app, name, info, details) {
       update.disabled = false;
     }
   }, "", { "aria-label": `Update ${name} from its ${place.kind === "folder" ? "folder" : "file"}` });
-  return [h("p", null, "From ", h("code", null, place.path), place.more > 0 && ` and ${plural(place.more, "more part")}`, `, read ${day(info.imported)} `, h("small", null, `${plural(info.original.rows, "row")}, ${size(source.bytes)}`)), update, byHand(null, "Take another file…"), details, said];
+  return [h("p", null, "From ", h("code", null, place.path), place.more > 0 && ` and ${plural(place.more, "more part")}`, `, read ${day(info.imported)} `, h("small", null, `${plural(info.original.rows, "row")}, ${size(source.bytes)}`)), update, byHand(null, "Take another file…"), ...rest, said];
 }

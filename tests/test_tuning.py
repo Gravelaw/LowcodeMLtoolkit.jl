@@ -13,7 +13,7 @@ from test_jobs import wait
 from test_leakage import split_folder
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, folds, jobs, training, tuning
+from lowcodeml import PipelineError, folds, jobs, store_files, training, tuning
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 
@@ -85,7 +85,7 @@ def test_the_best_kinds_are_tried_together_at_the_end(split):
 
 
 def test_a_search_works_without_the_test_rows(split):
-    (split_folder(split) / "test.parquet").unlink()
+    store_files.find(split_folder(split) / "test").unlink()
     run = split.tune(trials=6, models=["logistic", "lightgbm"], stack=True)
     assert run["tuning"]["said"]
 
@@ -138,7 +138,10 @@ def test_every_usual_range_is_allowed():
         ("lightgbm", {"space": {"prep.columns": [{}]}}, "single columns"),
         ("lightgbm", {"stack": True}, "auto"),
         ("baseline", True, "nothing to search"),
-        ("auto", {"space": {"C": [1, 2]}}, "chosen for you"),
+        ("auto", {"space": {"C": [1, 2]}}, "say whose setting it is"),
+        ("auto", {"space": {"svm.class_weight": ["none"]}}, "set once for all kinds"),
+        ("auto", {"space": {"stack.combine": ["average"]}}, "not among the kinds"),
+        ("auto", {"space": {"lightgbm.num_leaves": [0, 8]}}, "num_leaves"),
         ("auto", {"models": ["ridge"]}, "does not support classification"),
         ("auto", {"models": ["stack"]}, "stack"),
         ("auto", {"models": ["logistic"], "stack": True}, "at least two"),
@@ -234,10 +237,13 @@ def test_a_forecast_is_searched_too(tmp_path):
     assert run["model"] in ("last_value", "ridge", "lightgbm")
     scored = [t["mean"] for t in run["trials"] if t["mean"] is not None]
     assert run["trials"][run["best_trial"] - 1]["mean"] == min(scored)
+    # Smoothing has no settings to try. When it leads, the search goes on with the others.
+    more = p.tune(trials=8, models=["last_value", "ets", "arima", "ridge", "lightgbm"])
+    assert (more["model"], len(more["trials"])) == ("ets", 8)
     one = p.tune("ridge", trials=5)
     assert one["trials"][0]["params"] == {} or "alpha" in one["spec"]["params"]
-    with pytest.raises(PipelineError, match="cannot be stacked"):
-        p.tune(trials=8, stack=True)
+    both = p.tune(trials=6, models=["last_value", "ets", "ridge"], stack=True)
+    assert both["tuning"]["asked"]["stack"]
     with pytest.raises(PipelineError, match="no preparation"):
         p.tune("ridge", trials=8, space={"prep.bins": [0, 4]})
 
@@ -301,10 +307,66 @@ def test_forecasts_have_no_limit_for_one_trial():
 def test_fewer_rows_are_explained_when_there_is_little_time(split):
     run = split.train("lightgbm", params={"n_estimators": 20})
     folder = split.store.path / "splits" / run["split"]
-    df = pl.read_parquet(folder / "dev.parquet")
+    df = store_files.read(folder / "dev")
     fitted = json.loads((split.store.path / "runs" / run["id"] / "model.json").read_text())
     df = pl.concat([df] * (1 + 40_000 // df.height))
     truth = core.real_values(df, fitted["spec"])
     many, few = (training.explain(df, fitted, truth, "log_loss", seconds=s) for s in (None, 0.0))
     assert many["rows"] > few["rows"] == training.EXPLAIN_LEAST
     assert {p["feature"] for p in few["permutation"]} == {p["feature"] for p in many["permutation"]}
+
+
+def test_each_kind_can_have_settings_of_its_own(split):
+    plain = split.tune(trials=8, models=["logistic", "lightgbm"])
+    same = split.tune(trials=8, models=["logistic", "lightgbm"], params={})
+    assert tried(plain) == tried(same)
+    run = split.tune(
+        trials=12,
+        models=["logistic", "lightgbm", "neural_network"],
+        space={"lightgbm.num_leaves": {"from": 3, "to": 9}},
+        params={"class_weight": "balanced", "lightgbm.learning_rate": 0.1, "logistic.C": 0.5},
+    )
+    assert {t["model"] for t in run["trials"]} == {"logistic", "lightgbm"}
+    assert any("Neural network knows no weights per outcome" in n for n in run["notes"])
+    assert run["tuning"]["unfit"][0]["model"] == "neural_network"
+    for t in run["trials"]:
+        assert t["params"]["class_weight"] == "balanced"
+        if t["model"] == "lightgbm":
+            assert t["params"]["learning_rate"] == 0.1
+            assert t["params"]["max_depth"] == -1  # naming one setting to try means only that one
+        else:
+            assert t["params"]["C"] == 0.5
+    leaves = [t["params"]["num_leaves"] for t in run["trials"] if t["model"] == "lightgbm"]
+    assert len(set(leaves)) > 2 and all(3 <= n <= 9 for n in leaves[1:])
+    assert run["tuning"]["space"]["logistic"] == {}
+    more = split.tune(continue_from=run, trials=2)
+    assert more["trials"][-1]["params"]["class_weight"] == "balanced"
+
+
+def test_the_goal_is_asked_once_for_all_kinds():
+    plan = tuning.plan(
+        "auto",
+        "regression",
+        {"objective": "quantile", "quantile": 0.9},
+        {"models": ["ridge", "quantile", "lightgbm"]},
+        500,
+    )
+    assert plan.models == ["quantile", "lightgbm"]
+    assert plan.fixed_of("lightgbm") == {"objective": "quantile", "quantile": 0.9}
+    assert plan.fixed_of("quantile") == {"quantile": 0.9}
+    assert plan.unfit == [
+        {"model": "ridge", "why": "Ridge regression has no goal to choose, so it cannot aim for quantile."}
+    ]
+    refused = [
+        ({"class_weight": "balanced"}, {"stack": True}, "cannot aim for class_weight"),
+        ({"lightgbm.class_weight": "balanced"}, {}, "set once"),
+        ({"C": 1.0}, {}, "say whose"),
+        ({"svm.C": 1.0}, {}, "not among"),
+        ({"lightgbm.num_leaves": 9}, {"space": {"lightgbm.num_leaves": [4, 8]}}, "has a value"),
+        ({"lightgbm.num_leaves": 0}, {}, "num_leaves"),
+    ]
+    for params, search, words in refused:
+        with pytest.raises(PipelineError, match=words):
+            tuning.plan("auto", "classification", params, {"models": ["logistic", "lightgbm"], **search}, 500)
+    with pytest.raises(PipelineError, match="None of these kinds"):
+        tuning.plan("auto", "regression", {"objective": "absolute"}, {"models": ["ridge"]}, 500)

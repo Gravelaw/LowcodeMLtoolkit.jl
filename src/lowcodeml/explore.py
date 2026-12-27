@@ -8,11 +8,12 @@ import json
 import keyword
 import math
 import re
+from collections.abc import Sequence
 
 import numpy as np
 import polars as pl
 
-from . import codes
+from . import codes, counted, testlog
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -47,6 +48,7 @@ def filtered(
 ) -> tuple[pl.LazyFrame, dict]:
     """Rows to answer a question with, and `scope`: which rows those are, in words a report can print. The columns in
     `names` are used as labels, so their codes give way to the names that they have. A filter is about the codes."""
+    tables.wait_for_yes(store, table)
     lf, scope = tables.scoped_scan(store, table)
     if where:
         lf = core.filter_rows(lf, where)
@@ -70,6 +72,28 @@ def _key(item: str, schema: pl.Schema) -> tuple[str, pl.Expr]:
             raise PipelineError(f"'{name}' is not a date, so it cannot be grouped by {period}.")
         return item, pl.col(name).dt.truncate(PERIODS[period]).cast(pl.Date).alias(item)
     raise PipelineError(f"No column named '{item}'.", "column_missing")
+
+
+def groups_of(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    scope: dict,
+    keys: list[str | None],
+    value: str | None = None,
+    sets: Sequence[pl.LazyFrame] = (),
+) -> tuple[pl.LazyFrame, dict]:
+    """The rows to put into groups by these keys, such as `region` and `signup:month`, and which rows those are. For an
+    assistant the groups of a few people are gone, so that nothing made from the groups can tell of them: see
+    `counted.enough`."""
+    schema = lf.collect_schema()
+    known = pl.col(value).is_not_null() if value else None
+    kept = counted.enough(store, table, lf, [_key(k, schema)[1] for k in keys if k], known, sets)
+    if kept is lf:
+        return lf, scope
+    total = kept.select(pl.len()).collect(engine="streaming").item()
+    note = f"{scope['note']}; groups of fewer than {counted.least(store)} are left out"
+    return kept, scope | {"total": total, "note": note}
 
 
 def part_of(item: str | None, schema: pl.Schema) -> str | None:
@@ -214,11 +238,13 @@ def summarize(
     where: str | None = None,
     limit: int = 200,
     chart: bool = False,
+    scale: bool = False,
 ) -> dict:
     """A pivot-style table: one row per group, with the number of rows behind every figure.
 
     With `chart` nothing of a time series is cut off: there is room for every period, a longer period is taken when
     there are too many, and a date with a second column also gives `lines`, one for each of the largest groups.
+    With `scale` the first column has steps in an order, such as visits, and gets the same lines.
     `signup:hour` and `signup:weekday` put the same hours or weekdays of all dates together.
     A date written as `signup:fit` gets the month, or the week or the day when there are few months.
     """
@@ -241,6 +267,7 @@ def summarize(
         limit = MAX_PLACES
         by, longer = _fitting(lf, by, schema)
         notes += longer
+    lf, scope = groups_of(store, table, lf, scope, by, value if how != "rows" else None)
     keys = [_key(b, schema) for b in by]
     name = "rows" if how == "rows" else f"{how} of {value}"
     figures = [pl.len().alias("rows")]
@@ -287,6 +314,10 @@ def summarize(
         out["unfinished"] = list(ends)
         if chart:
             out |= _lines(df, dated[0], next((b for b in by if b != dated[0]), None), name, how)
+    if chart and scale and not dated:
+        out |= _over_scale(df, by, name, how)
+        out["ordered_by_number"] = True
+        out["rows"] = tables.json_rows(df.sort([n for n, _ in keys], nulls_last=True).head(limit))
     weekday = next((b for b in by if part_of(b, tables_only) == "weekday"), None)
     if weekday and how in ("rows", "sum") and (text := _whole_weeks(lf, weekday)):
         notes.append(text)
@@ -296,6 +327,20 @@ def summarize(
     if text := doubts(lf, [c for c in (value if how != "rows" else None, *by) if c]):
         out["doubt"] = text
     return out | {"notes": notes}
+
+
+def _over_scale(df: pl.DataFrame, by: list[str], measure: str, how: str) -> dict:
+    """What a chart over the steps of a scale draws, such as visit 1 to 5: only the steps that there are."""
+    known = df.drop_nulls(by[0]).sort(by[0])
+    places = known[by[0]].unique(maintain_order=True)
+    out: dict = {"scale": by[0], "places": [str(p) for p in places], "unfinished": []}
+    if len(by) == 1:
+        return out
+    parts = _lines(known, by[0], by[1], measure, how, out["places"])
+    for line in parts["lines"]:
+        for row in line["rows"]:
+            row[by[0]] = str(row[by[0]])
+    return out | parts
 
 
 def _every_place(df: pl.DataFrame, item: str, part: str, counted: str | None) -> pl.DataFrame:
@@ -354,16 +399,21 @@ def _fitting(lf: pl.LazyFrame, by: list[str], schema: pl.Schema) -> tuple[list[s
     return out, notes
 
 
-def _lines(df: pl.DataFrame, time: str, label: str | None, measure: str, how: str) -> dict:
+def _lines(
+    df: pl.DataFrame, time: str, label: str | None, measure: str, how: str, given: list[str] | None = None
+) -> dict:
     """What a chart over time draws: every period from the first to the last, also those without rows, and with a
     second column the largest groups as a line each."""
     known = df.drop_nulls(time)
     if not known.height:
         return {"places": []}
-    period = time.rpartition(":")[2]
-    places, last = [known[time].min()], known[time].max()
-    while places[-1] < last:
-        places.append(_next(places[-1], period))
+    if given:
+        places = given
+    else:
+        period = time.rpartition(":")[2]
+        places, last = [known[time].min()], known[time].max()
+        while places[-1] < last:
+            places.append(_next(places[-1], period))
     out: dict = {"places": [str(p) for p in places]}
     if label is None:
         return out
@@ -435,6 +485,7 @@ def scatter(
     }
 
 
+@testlog.logged
 def explain_change(
     store: Store,
     table: str,
@@ -464,6 +515,10 @@ def explain_change(
     for s in segments:
         if s not in schema:
             raise PipelineError(f"No column named '{s}'.", "column_missing")
+    # A segment of a few people in one of the two sets stays out of both, or its figure there would be theirs.
+    for s in segments:
+        sets = [core.filter_rows(lf, formula) for formula in (before, after)]
+        lf, scope = groups_of(store, table, lf, scope, [s], value, sets)
 
     warnings, frames, periods = [], [], []
     for name, formula in (("Before", before), ("After", after)):
@@ -515,7 +570,7 @@ def explain_change(
     used = old["rows"] + new["rows"]
     scope["note"] += f"; before is {before} ({old['rows']:,} rows), after is {after} ({new['rows']:,} rows)"
     # The log holds the comparison of the averages: that is the inference, also when totals are shown.
-    recorded = stats._record(
+    recorded = testlog.record(
         store,
         table,
         {
@@ -711,7 +766,17 @@ def last_periods(store: Store, table: str, date_column: str | None = None) -> di
         raise PipelineError(f"No column named '{date_column}'.", "column_missing")
     elif not schema[date_column].is_temporal():
         raise PipelineError(f"'{date_column}' is not a date.")
-    months, quarters, years = (_filters(lf, date_column, p) for p in ("month", "quarter", "year"))
+
+    def filters(period: str) -> list[dict]:
+        try:
+            rows = counted.enough(store, table, lf, [_key(f"{date_column}:{period}", schema)[1]])
+        except (
+            PipelineError
+        ):  # such as two years, one of them with a few people: the months can still be said
+            return []
+        return _filters(rows, date_column, period)
+
+    months, quarters, years = map(filters, ("month", "quarter", "year"))
     full = [m for m in months if m["full"]]
     before, after = (full if len(full) >= 2 else months)[-2:] if len(months) >= 2 else (None, None)
     return {

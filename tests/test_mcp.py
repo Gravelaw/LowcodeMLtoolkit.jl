@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from pathlib import Path
 
 import anyio
 import polars as pl
@@ -12,7 +13,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import mcp_server, report, report_page
+from lowcodeml import assistants, mcp_server, networks, report, report_page, store_files
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
@@ -23,9 +24,18 @@ from lowcodeml.project import Store
 pytestmark = pytest.mark.anyio
 
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def rows_allowed(monkeypatch):
+    """These projects may send rows. What leaves a project that may not is the subject of test_gate.py."""
+    monkeypatch.setattr(assistants, "USUAL", "rows")
 
 
 @pytest.fixture
@@ -120,6 +130,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         assert (await call("list_projects"))["projects"] == []
         assert (await call("list_files", folder="shared"))["entries"][0]["name"] == "people.csv"
         await load(call)
+        lc.open(home / "work" / "demo").assistants(
+            send="rows"
+        )  # the person's choice holds from the next call on
         assert (await call("profile_table", project="demo", table="people"))["target"] == "left"
         found = await call("suggest_cleaning", project="demo", table="people")
         assert [f["columns"] for f in found["found"]] == [["age"]]
@@ -161,7 +174,7 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         await call("final_evaluation", project="demo", run=first["id"])  # only shows the stored scores
         assert asked == []
 
-        await call("register_model", project="demo", run=first["id"], name="churn")
+        await call("register_model", project="demo", run=first["id"], name="churn", **SAID)
         assert all(g["passed"] for g in await call("check_model", project="demo", name="churn", version=1))
         await call("promote_model", project="demo", name="churn", version=1, reason="better than guessing")
         assert "version 1 of the model 'churn'" in asked.pop()
@@ -181,6 +194,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         told = await call("outcomes_arrive", project="demo", model="churn", silence="no", after=14)
         assert told == {"arrive": "all", "silence": "no", "after": 14}
         assert "no news means that it did not happen" in asked.pop()
+        until = {"project": "demo", "model": "churn", "complete": "2025-01-31"}
+        assert "until something happens" in await call.refused("outcomes_arrive", **until)
+        assert "everything that happened until 2025-01-31 is in the outcomes" in asked.pop()
         seen = await call("describe_project", project="demo")
         assert seen["models"][0]["production"] == 1
         assert len(seen["runs"]) == 3
@@ -195,7 +211,9 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         tables = (await call("describe_project", project="demo"))["tables"]
         assert tables["picked"]["made_from"] == tables["picked"]["removed_sources"] == ["copy"]
     log = lc.open(home / "work" / "demo").store.audit_log()
-    assert [e["by"] for e in log if "by" in e] == ["Ada (asked by an assistant)"] * 2
+    asked = "Ada (asked by an assistant)"
+    assert [e["by"] for e in log if e.get("by") != "an assistant" and "by" in e] == [asked] * 2
+    assert {"table imported", "model trained"} & {e["event"] for e in log if e.get("by") == "an assistant"}
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -209,7 +227,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
     p.split("people")
     run = p.train("logistic")["id"]
     p.final_evaluation(run)
-    p.register(run, "churn")
+    p.register(run, "churn", **SAID)
     p.promote("churn", 1, by="Ada", reason="first")
     p.register(run, "churn")
     p.promote("churn", 2, by="Ada", reason="second")
@@ -227,6 +245,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             "rollback_model": {"name": "churn", "reason": "I like it"},
             "remove_table": {"table": "people"},
             "free_disk_space": {"items": [unused["id"]]},
+            "change_storage": {"form": "duckdb"},
             "import_file": {"folder": "shared", "file": "people.csv", "table": "people", "replace": True},
             "set_project_task": {"task": "analysis"},
             "split_data": {"table": "people", "seed": 7},
@@ -266,7 +285,10 @@ async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
     client, asked = connect(server(home).mcp, YES)
     async with client:
         call = Assistant(client, asked)
-        assert (await call("promote_model", **go, waive=True))["waived"] == ["final evaluation"]
+        assert (await call("promote_model", **go, waive=True))["waived"] == [
+            "says what it is for",
+            "final evaluation",
+        ]
         assert "WARNING" in asked[0]
 
 
@@ -283,6 +305,43 @@ async def test_disk_space_is_freed_after_a_yes(home):
         assert (await call("free_disk_space", project="demo", items=[item["id"]]))["freed"] > 0
         assert "for good? people (" in asked[0]
     assert p.disk_space()["items"] == []
+
+
+async def test_tables_are_moved_to_the_other_form_after_a_yes(home):
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "people.csv", "people")
+    rows, other = p.frame("people"), {"parquet": "duckdb", "duckdb": "parquet"}[p.storage()["form"]]
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        done = await call("change_storage", project="demo", form=other)
+        assert done["converted"] == 1 and "Keep the tables of the project 'demo' as" in asked[0]
+        assert ("can never open the project again" in asked[0]) == (other == "duckdb")
+        assert (await call("storage", project="demo"))["other_form"] == 0
+    assert p.frame("people").equals(rows)
+
+
+async def test_the_user_reads_what_they_accept_with_a_new_file(home):
+    at = {"project": "demo", "table": "people"}
+    client, asked = connect(server(home).mcp, NO)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        await call.refused("do_again", **at)
+        assert "repeat rows" not in asked[-1] and "visit_4" not in asked[-1]
+        await call.refused("do_again", **at, accept_repeats=True, new_columns="fold")
+        assert (
+            "let combinations repeat rows, so that totals can count the same row more than once" in asked[-1]
+        )
+        assert "make rows of new numbered columns" in asked[-1]
+        await call.refused("do_again", **at, new_columns="leave")
+        assert "leave new numbered columns" in asked[-1] and "repeat rows" not in asked[-1]
+    client, asked = connect(server(home).mcp)  # an app that cannot ask names the whole command
+    async with client:
+        said = await Assistant(client, asked).refused(
+            "do_again", **at, accept_repeats=True, new_columns="fold"
+        )
+        assert "again people --accept-repeats --new-columns fold -p" in said
 
 
 async def test_the_model_cannot_answer_for_the_user(home):
@@ -343,7 +402,8 @@ async def test_locked_test_rows_cannot_be_reached_by_a_detour(home, split):
     async with client:
         call = Assistant(client, asked)
         take = {"project": "demo", "table": "again", "folder": root}
-        for inside in (f"demo/splits/{active}/test.parquet", "demo/data"):
+        locked = store_files.find(split.store.path / "splits" / active / "test").name
+        for inside in (f"demo/splits/{active}/{locked}", "demo/data"):
             await call.refused("import_file", **take, file=inside)
         assert asked == []
         assert "said no" in await call.refused("import_file", **take, file="people.csv")
@@ -414,9 +474,10 @@ async def test_questions_and_the_report(home):
         assert odd["result"]["top"][0]["reasons"]
         assert await call("get_run", project="demo", run=odd["id"]) == odd
         made = await call("make_check_list", project="demo", run=odd["id"], rows=3)
-        sheet = pl.read_csv(made["path"], infer_schema=False)
-        sheet.with_columns(verdict=pl.Series(["yes", *["no"] * (sheet.height - 1)])).write_csv(made["path"])
-        where = {"folder": "work", "file": f"demo/exports/{made['file']}"}
+        assert made["file"].endswith(".xlsx")
+        sheet, back = pl.read_excel(made["path"]), Path(made["path"]).with_name("checked.csv")
+        sheet.with_columns(verdict=pl.Series(["yes", *["no"] * (sheet.height - 1)])).write_csv(back)
+        where = {"folder": "work", "file": "demo/exports/checked.csv"}
         back = await call("read_check_list", project="demo", number=made["list"], **where)
         assert back["words"].endswith("real.") and back["table"] == "people checked" and "judge" not in back
         assert (await call("check_lists", project="demo"))[0]["checked"][0]["words"] == back["words"]
@@ -636,6 +697,27 @@ async def test_forecasting(home):
         ahead = await call("forecast", project="demand", table="sales", run=run["id"])
         assert ahead["forecast"][0]["time"] == "2024-05-20"
         assert len(ahead["forecast"]) == 7
+        kept = await call("keep_forecast", project="demand", table="sales", run=run["id"])
+        change = {"time": kept["rows"][0]["time"], "value": 70, "reason": "a fair"}
+        await call("correct_forecast", project="demand", forecast="0001", changes=[change], by="Ann")
+        for days, name in ((147, "later.csv"), (147, "../secret_sales.csv")):
+            rows = [
+                {"day": start + datetime.timedelta(i), "units": 50 + i % 7 + i * 0.1} for i in range(days)
+            ]
+            pl.DataFrame(rows).write_csv(home / "shared" / name)
+        await call("import_file", project="demand", folder="shared", file="later.csv", table="later")
+        judged = await call("compare_forecast", project="demand", forecast="0001", table="later")
+        assert "raised the error" in judged["result"]["words"]
+        assert len((await call("kept_forecasts", project="demand"))["forecasts"]) == 1
+        # A path is no table: files outside the approved folders stay closed.
+        secret = str(home / "secret_sales.csv")
+        assert "No table named" in await call.refused(
+            "compare_forecast", project="demand", forecast="0001", table=secret
+        )
+        print(
+            "SCORE",
+            await call.refused("score_table", project="demand", table=secret, out="x.csv", run=run["id"]),
+        )
 
 
 async def test_time_until_something_happens(home):
@@ -731,7 +813,7 @@ async def test_a_table_of_a_database_needs_a_yes(home, monkeypatch):
                 known = await call("list_databases")
                 assert known == [{"name": "shop", "kind": "clickhouse"}]
                 assert (await call("list_database_tables", connection="shop", search="buys"))["tables"] == [
-                    {"table": "shop.customers", "rows": 50, "about": "Who buys"}
+                    {"table": "shop.customers", "rows": "about 50", "about": "Who buys"}
                 ]
                 columns = (await call("describe_database_table", connection="shop", table="shop.orders"))[
                     "columns"
@@ -793,7 +875,7 @@ async def test_setup_shows_full_paths(home, capsys):
     assert config["command"] == sys.executable
     assert config["args"][-3:] == [str(folder), "--root", str(home / "shared")]
     assert "claude mcp add" in text
-    assert "sent to the company" in text
+    assert "goes to the company" in text
 
 
 async def test_scores_of_the_users_own(home):
@@ -900,3 +982,71 @@ async def test_a_table_is_read_again_from_its_file(home, monkeypatch):
             assert "until a person" in await call.refused("split_data", project="demo", table="towns")
         store.update(lambda m: m["tables"]["towns"]["place"].update(path=str(home / "elsewhere.csv")))
         assert "outside the folders" in await call.refused("refresh_pipeline", project="demo", name="nightly")
+
+
+async def test_an_assistant_reuses_work_from_another_project(home, user_folder):
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        steps = [
+            {"op": "filter", "formula": "age > 20"},
+            {"op": "derive", "name": "old", "formula": "age * 2"},
+        ]
+        await call("set_table_steps", project="demo", table="people", steps=steps)
+        what = {"project": "demo", "kind": "fixes", "name": "grown up", "table": "people"}
+        first = await call("save_for_all_projects", **what)
+        assert first["saved"] is False and first["values"][0]["values"] == [20]
+        made = await call("save_for_all_projects", **what, values_seen=True)
+        assert made["version"] == 1
+        await call("set_table_steps", project="demo", table="people", steps=[])
+        use = {"project": "demo", "table": "people", "name": "grown up"}
+        tried = await call("use_saved_fixes", **use, save=False)
+        assert tried["removed"] > 0 and tried["rows"]
+        assert (await call("use_saved_fixes", **use))["added"] == 2
+        seen = await call("saved_things", project="demo", table="people")
+        assert [s["name"] for s in seen["saved"]] == ["grown up"]
+        await call("write_saved_file", project="demo", kind="fixes", name="grown up")
+        (file,) = (home / "work" / "demo" / "exports").glob("*.fixes.json")
+        (home / "shared" / "sent.json").write_text(file.read_text())
+        added = await call("add_saved_file", project="demo", folder="shared", file="sent.json", name="sent")
+        assert (added["name"], added["version"]) == ("sent", 1)
+        assert asked == []
+        await call("delete_saved_thing", project="demo", kind="fixes", name="sent")
+        assert "Delete all versions of 'sent'" in asked[0]
+        await call("set_preparation", project="demo", table="people", prep={"bins": 4})
+        await call("save_for_all_projects", project="demo", kind="preparation", name="few", table="people")
+        await call("set_preparation", project="demo", table="people", prep=None)
+        await call("split_data", project="demo", table="people")
+        run = await call("train_model", project="demo", model="logistic", prep="few@1")
+        assert any("few, version 1" in n for n in run["notes"])
+
+
+async def test_an_assistant_changes_a_network_and_trains_it(torch, tmp_path):
+    """Read, change one block, check, save, train. The first version stays as it was."""
+    p = lc.create(tmp_path / "work" / "team", task="classification")
+    people(200).write_csv(tmp_path / "people.csv")
+    p.add(tmp_path / "people.csv")
+    p.roles("people", left="target", id="id")
+    p.split("people", folds=3)
+    p.save_network("own", networks.template("simple"))
+    first = p.network("own@1")
+    async with Client(Server(Workspace(tmp_path / "work")).mcp) as client:
+        call = Assistant(client, [])
+        graph = (await call("get_network", project="team", network="own"))["graph"]
+        block = next(b for b in graph["nodes"] if b["kind"] == "dense")
+        block["settings"] = {**block.get("settings", {}), "units": 7}
+        said = await call("check_network", project="team", graph=graph)
+        assert said["ready"] and not [p for p in said["problems"] if p["level"] != "warn"]
+        made = await call("save_network", project="team", name="own", graph=graph, note="Seven units")
+        assert made["version"] == 2
+        run = await call(
+            "train_model",
+            project="team",
+            model="custom_network",
+            params={"network": "own", "max_epochs": 3},
+        )
+        newest = await call("get_network", project="team", network="own")
+    assert next(b for b in newest["graph"]["nodes"] if b["id"] == block["id"])["settings"]["units"] == 7
+    assert p.network("own@1") == first
+    assert "own" in str(p.runs()[0]) and run

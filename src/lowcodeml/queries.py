@@ -20,7 +20,7 @@ from pathlib import Path
 import duckdb
 import polars as pl
 
-from . import data, matches, sql
+from . import data, matches, sql, store_files
 from .combine import MEASURES, _Link, _Table
 from .portable import PipelineError
 from .project import Store, file_lock, now, read_json, write_json
@@ -372,7 +372,7 @@ def _kinds(store: Store, names: list[str]) -> Kinds:
     for name in names:
         store.table_entry(name)
         path, hidden, _ = data.scoped_file(store, name)
-        schema = pl.scan_parquet(path, glob=False).collect_schema()
+        schema = store_files.scan(path).collect_schema()
         out[name] = {c: _word(t) for c, t in schema.items() if c not in hidden}
     return out
 

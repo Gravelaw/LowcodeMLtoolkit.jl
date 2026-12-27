@@ -32,7 +32,7 @@ export function panels(title, parts, { column, own = false }) {
     }
     return known.get(key);
   };
-  const svg = plot(title, (view) => {
+  const svg = plot(`${parts[0].svg.plot.kind} side by side`, title, (view) => {
     const t = view.text ?? 1, wide = view.wide ?? 640, whole = own ? {} : ranges(view), first = parts[0].svg.plot.made;
     const across = perRow(parts.length, wide, (first.can?.least ? LIST : NARROW) * t), down = Math.ceil(parts.length / across), cell = (wide - GAP * (across - 1)) / across, head = HEAD * t;
     const tall = view.tall ? Math.floor(view.tall / down - head - GAP) : first.can?.least || !first.can?.tall ? undefined : 230 * t;

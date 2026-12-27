@@ -17,6 +17,7 @@ import random
 import tempfile
 from pathlib import Path
 
+from . import counted
 from .data import import_table
 from .portable import PipelineError
 from .project import Progress, Store, silent
@@ -103,4 +104,5 @@ def start(path: str | Path = NAME, progress: Progress = silent) -> tuple[Store, 
         with tempfile.TemporaryDirectory() as folder:
             for name, file in write(Path(folder)).items():
                 import_table(store, file, name, progress=progress)
+        counted.as_it_looks(store)
     return store, made
