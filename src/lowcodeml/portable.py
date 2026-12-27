@@ -48,6 +48,9 @@ NULL_TOKENS = ["", "na", "n/a", "nan", "null", "none", "#n/a", "-", "?"]
 _NULL_SPELLINGS = sorted(
     {"".join(s) for token in NULL_TOKENS for s in itertools.product(*({c, c.upper()} for c in token))}
 )
+_BLANKS = pl.lit(
+    pl.Series(_NULL_SPELLINGS)
+).implode()  # made once: a wide table asks for it thousands of times
 TYPES = {
     "integer": "whole numbers",
     "number": "decimal numbers",
@@ -107,7 +110,7 @@ def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
 
 def clean_text(name: str) -> pl.Expr:
     value = pl.col(name).cast(pl.String).str.strip_chars()
-    return pl.when(value.is_in(_NULL_SPELLINGS)).then(None).otherwise(value)
+    return pl.when(value.is_in(_BLANKS)).then(None).otherwise(value)
 
 
 def _first_fit(value: pl.Expr, attempts: list[Callable[[pl.Expr], pl.Expr]], dtype: Any) -> pl.Expr:
@@ -116,7 +119,10 @@ def _first_fit(value: pl.Expr, attempts: list[Callable[[pl.Expr], pl.Expr]], dty
 
     def read(column: pl.Series) -> pl.Series:
         rest, places = column.alias("v").to_frame(), None
-        if column.len() <= 10_000:  # too few to win back the cost of asking several times
+        if column.len() <= 10_000:  # too few to win back the cost of asking more than twice
+            first = rest.select(attempts[0](pl.col("v")).alias("v"))["v"]
+            if first.null_count() == column.null_count():
+                return first
             return rest.select(pl.coalesce(attempt(pl.col("v")) for attempt in attempts).alias("v"))["v"]
         out = pl.Series("v", [], dtype=dtype)
         for number, attempt in enumerate(attempts):

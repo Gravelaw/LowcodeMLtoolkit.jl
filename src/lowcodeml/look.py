@@ -41,7 +41,8 @@ def look(
 
     `columns` have the type `found` and the one in use. `rows` are the first ones, with the values that do not fit
     their type as written, named in `misfits`. `rows_in_file` is a number or, unless `exact`, an estimate. `questions`
-    have the `setting` that answers each of them and its likely answer, with which the rows are shown. `settings` say
+    have the `setting` that answers each of them and its likely answer, with which the rows are shown. Only a question
+    about `types` leaves the file as it is until somebody answers. `settings` say
     for each one if it was found or chosen. `before` says which types a known table brings along, by the types found.
     `folder` is where a working copy may lie for a moment.
     """
@@ -103,9 +104,10 @@ def _shown(
         raise likely or PipelineError("The file has no data rows.", "empty")
     if pieces:
         frame = pl.concat([frame, _more_rows(pieces, meta, work, frame)])
+    doubts: list[dict] = []
     try:
         found, notes = data.infer_types(
-            frame.lazy(), frame.height, prefer_comma=meta["dialect"].get("separator") == ";"
+            frame.lazy(), frame.height, prefer_comma=meta["dialect"].get("separator") == ";", doubts=doubts
         )
     except pl.exceptions.PolarsError as error:
         raise PipelineError(
@@ -114,6 +116,8 @@ def _shown(
     if "header_row" not in settings and meta.get("header") and data._header_is_data(meta["header"], found):
         raise data._ask_names(meta["header"])
     types = {**(before(found) if before else {}), **types}
+    settled = {d["note"] for d in doubts if d["column"] in types}
+    notes = [n for n in notes if n not in settled]
     chosen, unused = data._chosen_types({c: t for c, t in types.items() if c in found}, found)
     used = {**found, **chosen}
     misfits = core.cast_failures(frame.lazy(), {c: t for c, t in chosen.items() if t != found[c]}, 3)
@@ -147,7 +151,7 @@ def _shown(
         ],
         "rows": _cells(first, used),
         "misfits": {c: {**f, "of": frame.height} for c, f in misfits.items()},
-        "questions": questions[:MOST_QUESTIONS],
+        "questions": [*questions, *_type_questions(doubts, types, found, frame)][:MOST_QUESTIONS],
         "settings": how,
         "notes": meta["notes"] + notes,
         "warnings": [],
@@ -155,14 +159,56 @@ def _shown(
     }
 
 
+def _type_questions(
+    doubts: list[dict], types: dict[str, str], found: dict[str, str], frame: pl.DataFrame
+) -> list[dict]:
+    """Columns that can be read in two ways, one question for all with the same doubt. The file can be added without an
+    answer: the rows are shown as they would then be read. The answer is a type, so it stands under `types`."""
+    out = []
+    for code, words in (
+        (
+            "day_or_month",
+            "Does the day or the month come first in {}? {} can be both, so it stays text until you say.",
+        ),
+        ("thousands", "Does the dot in {} separate thousands? {} is read with a decimal point."),
+    ):
+        open_ = [d for d in doubts if d["code"] == code and d["column"] not in types]
+        if not open_:
+            continue
+        details = []
+        for one in open_:
+            value = core.clean_text(one["column"])
+            if code == "day_or_month":  # 03/03/2024 would show no difference
+                parts = value.str.extract_groups(r"^(\d+)\D+(\d+)").struct
+                value = pl.coalesce(value.filter(parts[0] != parts[1]).first(), value.drop_nulls().first())
+            else:
+                value = value.drop_nulls().first()
+            shown = frame.select(value).item()
+            now = found[one["column"]]
+            details.append({"column": one["column"], "value": shown, "types": one["types"], "now": now})
+        names = ", ".join(d["column"] for d in details)
+        kinds = " or ".join(f"{t} ({core.TYPES[t]})" for t in open_[0]["types"])
+        out.append(
+            {
+                "code": code,
+                "text": f"{words.format(names, details[0]['value'])} Choose the type {kinds}.",
+                "setting": {"types": {d["column"]: d["types"][0] for d in details}},
+                "details": details,
+            }
+        )
+    return out
+
+
 def _cells(first: pl.DataFrame, types: dict[str, str]) -> list[dict]:
     """The first rows as their types read them. A value that does not fit is `{"raw": …}`, as written."""
-    typed = data.json_rows(core.cast_table(first.lazy(), types).collect().drop(ROW))
-    lost = core.cast_failures(first.lazy(), types, SHOWN)
-    for column, fault in lost.items():
+    typed = core.cast_table(first.lazy(), types).collect().drop(ROW)
+    rows = data.json_rows(typed)
+    # Only a blank can be a value that did not fit, and most columns have none in so few rows.
+    doubtful = {c: t for c, t in types.items() if typed[c].null_count() > first[c].null_count()}
+    for column, fault in core.cast_failures(first.lazy(), doubtful, SHOWN).items():
         for one in fault["examples"]:
-            typed[one["row"] - 1 - first[ROW][0]][column] = {"raw": one["value"]}
-    return typed
+            rows[one["row"] - 1 - first[ROW][0]][column] = {"raw": one["value"]}
+    return rows
 
 
 def takes_long(path: Path) -> bool:

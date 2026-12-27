@@ -158,6 +158,8 @@ def _sheets(path: Path, progress: Progress) -> list[dict]:
     try:
         raw = path.read_bytes()
         book = fastexcel.read_excel(raw)
+        if len(book.sheet_names) == 1:  # nothing to choose, so its rows are read only once, by who wants them
+            return [{"name": book.sheet_names[0], "rows": None, "columns": None}]
         found = []
         for at, name in enumerate(book.sheet_names):
             progress(f"Reading the sheet {name}", at / len(book.sheet_names))

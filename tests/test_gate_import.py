@@ -211,3 +211,19 @@ async def test_rows_at_the_same_moment_are_told_without_their_number(home):
     assert not any(error for _, error, _ in found), found
     assert "Some values of patient have several rows in labs" in found[0][2]
     assert not any("1 value of patient" in text for _, _, text in found)
+
+
+async def test_a_doubt_about_dates_names_the_columns_and_no_value(home):
+    lines(home, "visits.csv", "day;price", *(f"0{i}/03/2024;1.00{i}" for i in range(1, 9)))
+    lines(home, "bare.csv", "05/03/2024;1.005", *(f"0{i}/03/2024;1.00{i}" for i in range(1, 9)))
+    asks = [("look_at_file", {**P, **FOLDER, "file": n}) for n in ("visits.csv", "bare.csv")]
+    asks.append(("look_at_file", {**asks[0][1], "types": {"day": "date_dmy", "price": "number"}}))
+    (_, _, seen), (_, _, bare), (_, _, told) = await ask(server(home), asks)
+    questions = json.loads(seen)["questions"]
+    assert [q["setting"] for q in questions] == [
+        {"types": {"day": "date_dmy"}},
+        {"types": {"price": "number"}},
+    ]
+    assert "/03/2024" not in seen and "1.00" not in seen
+    assert "05/03/2024" not in bare and "1.005" not in bare
+    assert json.loads(told)["questions"] == []
