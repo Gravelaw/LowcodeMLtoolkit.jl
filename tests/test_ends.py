@@ -4,10 +4,13 @@ One person earns by far the most and one the least, one came first and one last,
 and three people have blanks. A new tool fails here until it has calls in `calls`, or a reason in `OTHERWISE`."""
 
 import datetime as dt
+import gzip
 import re
+import zipfile
 
 import polars as pl
 import pytest
+import xlsxwriter
 from test_gate import anyio_backend, ask, server  # noqa: F401
 from test_mcp import NO
 
@@ -38,7 +41,7 @@ OTHERWISE = {
         *("save_for_all_projects", "use_saved_fixes"),
     },
     "it is about single rows, so it is refused, which tests/test_gate.py checks": {
-        *("explain_prediction", "largest_errors", "rows_to_handle"),
+        *("explain_prediction", "largest_errors", "rows_to_handle", "suggest_names"),
     },
     "it needs a forecast of one series": {
         *("backtest", "forecast", "keep_forecast", "kept_forecasts", "correct_forecast", "compare_forecast"),
@@ -90,6 +93,19 @@ def bare_files(made: pl.DataFrame, folder) -> None:
     made.select("nurse", "ward", "left").write_csv(folder / "bare_text.csv", include_header=False)
     made.select("nurse", "hired").write_csv(folder / "bare_dates.csv", include_header=False)
     made.write_excel(folder / "bare.xlsx", include_header=False)
+    text = (folder / "bare_text.csv").read_bytes()
+    (folder / "bare_packed.csv.gz").write_bytes(gzip.compress(text))
+    with zipfile.ZipFile(folder / "bare_packed.zip", "w") as packed:
+        packed.writestr("inside/first.csv", text)
+    with zipfile.ZipFile(folder / "bare_parts.zip", "w") as packed:
+        for name in ("first.csv", "second.csv"):
+            packed.writestr(name, text)
+    (folder / "bare_folder").mkdir(exist_ok=True)
+    for name in ("first.csv", "second.csv"):
+        (folder / "bare_folder" / name).write_bytes(text)
+    with xlsxwriter.Workbook(folder / "bare_sheets.xlsx") as book:
+        for name in ("first", "second"):
+            made.select("nurse", "ward", "left").write_excel(book, name, include_header=False)
 
 
 def looks(column: str) -> list[tuple[str, dict]]:
@@ -110,6 +126,12 @@ def looks(column: str) -> list[tuple[str, dict]]:
         ("check_rules", {**T, "rules": [{"column": c, "max": 5}]}),
         ("set_table_rules", {**T, "rules": [{"column": c, "max": 5}]}),
         ("stands_out", {**T, "value": c}),
+    ]
+
+
+def drawn(column: str) -> list[tuple[str, dict]]:
+    c = column
+    return [
         *(
             ("chart", {**T, "across": c, "kind": k})
             for k in ("histogram", "bars", "box", "steps", "cumulative", "line")
@@ -209,6 +231,8 @@ def whole(part: str) -> list[tuple[str, dict]]:
     sql = "SELECT * FROM staff"
     wide = {"table": "staff", "way": "columns", "row": ["left"], "names": "ward", "values": ["pay"]}
     if part == "look":
+        return []
+    if part == "tables":
         return [
             ("describe_project", P),
             ("list_files", {"folder": "shared"}),
@@ -226,6 +250,15 @@ def whole(part: str) -> list[tuple[str, dict]]:
             ("saved_charts", P),
             ("check_file", {**P, **NEXT, "contract": CONTRACT}),
             ("look_at_new_file", {**T, **NEXT}),
+            ("look_at_file", {**P, **NEXT}),
+            *(("look_at_file", {**P, "folder": "shared", "file": f}) for f in BARE),
+            *(("look_at_file", {**P, "folder": "shared", "file": f, "like": "staff"}) for f in BARE),
+            ("import_together", {**P, "folder": "shared", "path": "halves", "table": "halves"}),
+            ("profile_table", {**P, "table": "halves"}),
+            ("refresh_table", {**P, "table": "halves"}),
+            ("refresh_table", {**P, "table": "changed"}),
+            ("save_unmatched", {**P, "recipe": UNMATCHED, "table": "rest"}),
+            ("profile_table", {**P, "table": "rest"}),
             *(("check_file", {**P, "folder": "shared", "file": f, "contract": CONTRACT}) for f in BARE),
             *(("look_at_new_file", {**T, "folder": "shared", "file": f}) for f in BARE),
             *(("do_again", {**T, "folder": "shared", "file": f}) for f in BARE),
@@ -294,6 +327,7 @@ def whole(part: str) -> list[tuple[str, dict]]:
     ]
 
 
+UNMATCHED = {"base": "staff", "tables": ["short"], "on": [["badge", "badge"]]}
 BEFORE = [
     ("split_data", {**T, "test_size": 0}),
     ("set_preparation", {**T, "prep": {"outliers": "iqr"}}),
@@ -301,19 +335,22 @@ BEFORE = [
     ("train_model", {**P, "model": "logistic"}),
     ("train_model", {**P, "model": "random_forest"}),
 ]
-BARE = ("bare.csv", "bare_text.csv", "bare_dates.csv", "bare.xlsx")
+BARE = (
+    *("bare.csv", "bare_text.csv", "bare_dates.csv", "bare.xlsx", "bare_packed.csv.gz", "bare_packed.zip"),
+)
+SEVERAL = ("bare_folder", "bare_parts.zip", "bare_sheets.xlsx")
 
 
-def calls(part: str) -> list[tuple[str, dict]]:
-    each = {"look": looks, "tests": tried_on, "models": models}[part]
+def calls(part: str, columns: tuple[str, ...] = COLUMNS) -> list[tuple[str, dict]]:
+    each = {"look": looks, "tables": drawn, "tests": tried_on, "models": models}[part]
     return [
         *(BEFORE if part == "models" else ()),
-        *(one for c in COLUMNS for one in each(c)),
+        *(one for c in columns for one in each(c)),
         *whole(part),
     ]
 
 
-PARTS = ("look", "tests", "models")
+PARTS = ("look", "tables", "tests", "models")
 
 
 def test_every_tool_is_called_or_has_a_reason():
@@ -334,6 +371,11 @@ async def test_the_ends_and_the_name_never_leave(tmp_path, part, people):
     made.with_columns(pl.col("bonus") + 1).write_csv(tmp_path / "old.csv")
     made.with_columns(pl.col("bonus") + 2).write_csv(shared / "next.csv")
     bare_files(made, shared)
+    (shared / "halves").mkdir()
+    made.head(made.height // 2).write_csv(shared / "halves" / "first.csv")
+    made.tail(made.height - made.height // 2).write_csv(shared / "halves" / "second.csv")
+    made.filter(pl.col("badge") % 2 == 0).write_csv(tmp_path / "short.csv")
+    made.write_csv(shared / "changed.csv")
     visits = made.with_columns(
         visit=pl.int_range(pl.len()).over("badge") % 3 + 1,
         arm=pl.lit("a") + (pl.col("badge") % 2).cast(pl.String),
@@ -344,8 +386,17 @@ async def test_the_ends_and_the_name_never_leave(tmp_path, part, people):
         p.add(tmp_path / f"{name}.csv", name)
         p.roles(name, left="target")
     p.roles("old", left=None, ward="target")
-    p.assistants(people=[f"{t}.{c}" for t in ("staff", "old", "visits") for c in ("badge", "nurse")])
-    asked = calls(part)
+    p.add(tmp_path / "short.csv", "short")
+    p.add(shared / "changed.csv", "changed")
+    (shared / "bare.csv").replace(shared / "changed.csv")  # it came again, without the names of its columns
+    bare_files(made, shared)
+    p.assistants(
+        people=[
+            f"{t}.{c}" for t in ("staff", "old", "visits", "short", "changed") for c in ("badge", "nurse")
+        ]
+    )
+    # Each kind of column once is enough for the larger table, which is there for limits such as shares of the rows.
+    asked = calls(part, COLUMNS if people == 19 else ("badge", "nurse", "pay", "hired", "bonus"))
     # The number of rows of the three people without a bonus, and that of the others.
     blanks = made["bonus"].null_count()
     few = re.compile(
@@ -407,16 +458,44 @@ def test_a_wrong_tool_cannot_tell_the_ends(tmp_path, monkeypatch, people):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("file", BARE)
+@pytest.mark.parametrize("file", [*BARE, *SEVERAL])
 async def test_a_first_row_of_data_waits_for_a_person(tmp_path, file):
     """The user says no, so no value of the first row comes back as the name of a column."""
     for name in ("work", "shared"):
         (tmp_path / name).mkdir()
     bare_files(staff(19), tmp_path / "shared")
     lc.create(tmp_path / "work" / "demo", task="classification")
+    shared = {**P, "folder": "shared", "table": "new"}
     asked = [
-        ("import_file", {**P, "folder": "shared", "file": file, "table": "new"}),
+        ("import_together", {**shared, "path": file})
+        if file in SEVERAL
+        else ("import_file", {**shared, "file": file}),
         ("describe_project", P),
     ]
     for _, _, text in await ask(server(tmp_path), asked, reply=NO):
         assert not PLANTED.search(text), text
+
+
+@pytest.mark.anyio
+async def test_a_file_that_came_back_without_names_is_not_read(tmp_path):
+    """A table is updated from its file or folder, and the new rows begin with one of data."""
+    shared = tmp_path / "shared"
+    for folder in (tmp_path / "work", shared, shared / "few"):
+        folder.mkdir()
+    made = staff(19).select("nurse", "ward", "left")
+    bare_files(staff(19), shared)
+    for name in ("text.csv", "few/a.csv", "few/b.csv"):
+        made.sample(300, seed=len(name) + ord(name[-5])).write_csv(shared / name)
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(shared / "text.csv", "text")
+    together = ("import_together", {**P, "folder": "shared", "path": "few", "table": "few"})
+    assert not (await ask(server(tmp_path), [together]))[0][1]
+    both = [("refresh_table", {**P, "table": t}) for t in ("text", "few")]
+    made.head(200).write_csv(shared / "text.csv")
+    made.head(200).write_csv(shared / "few" / "c.csv")
+    assert [error for _, error, _ in await ask(server(tmp_path), both)] == [False, False]
+    for name in ("text.csv", "few/c.csv"):
+        (shared / name).write_bytes((shared / "bare_text.csv").read_bytes())
+    for _, error, text in await ask(server(tmp_path), [*both, ("describe_project", P)]):
+        assert not PLANTED.search(text), text
+        assert not error or "that row can be one of data" in text, text

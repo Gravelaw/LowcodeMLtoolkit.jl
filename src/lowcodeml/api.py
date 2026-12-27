@@ -43,10 +43,13 @@ from . import (
     formulas,
     further,
     holds,
+    look,
     made_up,
     methods,
+    parts,
     patterns,
     pretrained,
+    refresh,
     registry,
     renewal,
     report,
@@ -89,9 +92,10 @@ from .project import (
     slow_drive,
 )
 from .serve import STOP_SECONDS
+from .statfiles import CATALOG
 
 UI = Path(__file__).parent / "ui"
-DATA_FILES = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
+DATA_FILES = parts.data_files() | parts.PACKED
 NO_DATA = {
     "node_modules",
     "__pycache__",
@@ -109,12 +113,15 @@ STATUS = {
     "stale": 409,
     "locked": 409,
     "exists": 409,
+    "being_written": 409,
     "too_large": 413,
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
 NOT_FROM_BROWSER = {
     "import": {"path"},
+    "import_together": {"place"},
+    "look": {"path", "folder"},
     "read_list": {"path", "options"},
     "look_again": {"path"},
     "again": {"path"},
@@ -174,13 +181,36 @@ class Workspace:
             raise PipelineError("That path is outside the approved folder.", "forbidden")
         return path
 
+    def place(self, entry: dict) -> dict:
+        """Where the file of a table is, for the page that updates it. `file` opens the same one in "Add data"."""
+        if not (place := entry.get("place")):
+            return {}
+        path = place.get("path") or place["sources"][0]["path"]
+        out = {"kind": place["kind"], "path": path, "more": len(place.get("sources", [0])) - 1}
+        for name, root in self.roots.items():
+            if place["kind"] == "file" and Path(path).is_relative_to(root):
+                out["file"] = {"root": name, "file": Path(path).relative_to(root).as_posix()}
+        return {"place": out}
+
+    def may_refresh(self, store: Store, table: str) -> None:
+        """Every file of the table lies in an approved folder. The command line may have added it from elsewhere."""
+        for path in refresh.paths_of(refresh.place_of(store, table)):
+            real = path.resolve()
+            if not any(real.is_relative_to(root) for root in self.roots.values()):
+                raise PipelineError(
+                    f"{path.name} is outside the folders that the app may read here. Start it with --root for that "
+                    "folder, or use ithax-ml refresh.",
+                    "forbidden",
+                )
+            outside_projects(real.parent)
+
     def list(self, root: str, relative: str) -> dict:
         folder = self.resolve(root, relative)
         if not folder.is_dir():
             raise PipelineError("That folder does not exist.", "not_found")
         entries, until = [], time.monotonic() + 0.5
         for entry in sorted(os.scandir(folder), key=lambda e: e.name.lower()):
-            if entry.name.startswith("."):
+            if entry.name.startswith((".", parts.OPEN_IN_OFFICE)):
                 continue
             try:
                 if entry.is_dir():
@@ -217,7 +247,7 @@ def _peek(folder: os.DirEntry, until: float) -> dict:
                     if time.monotonic() > until:
                         return {"files": None, "data": True if count else None}
                     project |= entry.name == "project.toml"
-                    if entry.name.startswith(".") or entry.name.lower() in NO_DATA:
+                    if entry.name.startswith((".", parts.OPEN_IN_OFFICE)) or entry.name.lower() in NO_DATA:
                         continue
                     if entry.is_symlink() or getattr(entry, "is_junction", bool)():
                         sure = False
@@ -404,11 +434,15 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
             "practice": bool(manifest.get("practice")),
             "who_is_who": assistants.open_question(store),
-            "tables": {name: _table(store, name) for name in manifest["tables"]},
+            "tables": {
+                name: _table(store, name) | workspace.place(entry)
+                for name, entry in manifest["tables"].items()
+            },
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
             "codes": {n: t["codes"] for n, t in manifest["tables"].items() if "codes" in t},
+            "titles": {n: t["titles"] for n, t in manifest["tables"].items() if "titles" in t},
             "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
             "checked": [n for n in manifest["tables"] if data.was_checked(store, n)],
@@ -565,8 +599,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.post("/api/projects/{project}/uploads", status_code=201)
     async def upload(project: str, name: str, request: Request) -> dict:
         store = workspace.store(project)
-        if Path(name).suffix.lower() not in DATA_FILES or name != Path(name.replace("\\", "/")).name:
-            raise PipelineError("Use a CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB file.", "unsupported")
+        if (
+            Path(name).suffix.lower() not in DATA_FILES | {CATALOG}
+            or name != Path(name.replace("\\", "/")).name
+        ):
+            raise PipelineError(
+                "Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file.",
+                "unsupported",
+            )
         key = uuid.uuid4().hex
         folder = store.path / ".tmp" / f"upload-{key}"
         folder.mkdir(parents=True)
@@ -585,6 +625,24 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise
         return {"upload": key, "name": name, "bytes": size}
 
+    @app.delete("/api/projects/{project}/uploads/{key}")
+    def forget_upload(project: str, key: str) -> dict:
+        """The file is not wanted after all, or every part of it is in the project."""
+        folder = workspace.store(project).path / ".tmp" / f"upload-{key}"
+        if key.isalnum():
+            shutil.rmtree(folder, ignore_errors=True)
+        return {"forgotten": key}
+
+    @app.post("/api/projects/{project}/look")
+    def look_at(project: str, params: dict = Body()) -> dict:
+        """A file before it is added. One that takes long is read by a job, and the answer says which."""
+        store = workspace.store(project)
+        params = {k: v for k, v in params.items() if k not in NOT_FROM_BROWSER["look"]}
+        found = _import_source(workspace, store, params)
+        if look.takes_long(Path(found["path"])):
+            return {"job": runner.submit(store, "look", found, f"Look into {Path(found['path']).name}")}
+        return run_action(store, "look", found)
+
     @app.post("/api/projects/{project}/jobs", status_code=202)
     def start(
         project: str, kind: str = Body(), params: dict = Body(default={}), title: str | None = Body(None)
@@ -597,10 +655,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
         if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
             raise PipelineError("Choose a table of this project.")
-        if kind in ("import", "read_list") or (
+        if kind in ("import", "look", "read_list") or (
             kind in ("look_again", "again") and params.keys() & {"upload", "root", "file"}
         ):
             params = _import_source(workspace, store, dict(params))
+        if kind == "refresh":
+            workspace.may_refresh(store, params.get("table", ""))
+        if kind == "import_together":
+            params = _import_sources(workspace, store, dict(params))
         return runner.submit(store, kind, params, title)
 
     @app.get("/api/projects/{project}/jobs")
@@ -882,6 +944,8 @@ def _settings(run: dict) -> dict:
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
+    if "catalog" in params:
+        params = {**params, "catalog": _catalog(workspace, store, params["catalog"])}
     if key := params.pop("upload", None):
         folder = store.path / ".tmp" / f"upload-{key}"
         files = list(folder.iterdir()) if str(key).isalnum() and folder.is_dir() else []
@@ -902,6 +966,53 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
             f"Choose one file. There is no {path.name} here.{near([path.name], files)}", "not_found"
         )
     return {**params, "path": str(path)}
+
+
+def _catalog(workspace: Workspace, store: Store, given: dict | None) -> str | None:
+    """The file with the names for the codes of a SAS file. The browser names an upload or an approved folder, no path."""
+    if given is None:
+        return None
+    if not isinstance(given, dict):
+        raise PipelineError("catalog can only be a path on the command line.", "forbidden")
+    return _import_source(workspace, store, {k: given[k] for k in ("upload", "root", "file") if k in given})[
+        "path"
+    ]
+
+
+def _import_sources(workspace: Workspace, store: Store, params: dict) -> dict:
+    """Several files, or all those in an approved folder that have a name like `files`."""
+    wanted, folder = params.pop("sources", None), params.pop("folder", None)
+    if folder is not None:
+        root = folder.get("root", "")
+        place = workspace.resolve(root, folder.get("path", ""))
+        outside_projects(place)
+        pattern = params.pop("files", None)
+        found = parts.files_in(place, pattern, workspace.roots[root])
+        together = {"path": str(place), "files": pattern}
+        return {
+            **params,
+            "sources": [{"path": str(p)} for p in found],
+            "source": place.name,
+            "folder": together,
+        }
+    if not isinstance(wanted, list) or not wanted:
+        raise PipelineError("Choose at least one file.")
+    sources = []
+    for one in wanted[: parts.MOST_FILES]:
+        found = _import_source(workspace, store, {k: one[k] for k in ("upload", "root", "file") if k in one})
+        kept = {k: one[k] for k in ("sheet", "settings") if one.get(k)}
+        if "catalog" in (own := kept.get("settings", {})):
+            kept["settings"] = {**own, "catalog": _catalog(workspace, store, own["catalog"])}
+        sources.append({"path": found["path"], **kept})
+    names = list(dict.fromkeys(Path(s["path"]).name for s in sources))
+    return {**params, "sources": sources, "source": names[0] if len(names) == 1 else f"{len(names)} files"}
+
+
+def outside_projects(folder: Path) -> None:
+    """The inside of a project is closed: the locked test rows are a file there."""
+    home = next((p for p in (folder, *folder.parents) if (p / "project.toml").is_file()), None)
+    if home and folder not in (home, home / "exports"):
+        raise PipelineError("Files inside a project cannot be imported, except from exports.", "forbidden")
 
 
 def _tidy(project: Path) -> None:

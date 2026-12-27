@@ -8,7 +8,20 @@ from test_forecasting import start as start_forecast
 from test_target import amounts
 from test_trust import BOOSTED, project
 
-from lowcodeml import PipelineError, folds, further, kept, training, tuning
+import lowcodeml as lc
+from lowcodeml import (
+    PipelineError,
+    folds,
+    further,
+    kept,
+    methods,
+    pack,
+    renewal,
+    report,
+    summary,
+    training,
+    tuning,
+)
 from lowcodeml.cli import main
 
 SMALL = {"n_estimators": {"from": 10, "to": 40}, "num_leaves": {"from": 3, "to": 15}}
@@ -353,3 +366,72 @@ def test_forecasts_put_together_go_on_too(tmp_path, monkeypatch):
     assert tried(p.train(continue_from=unfinished(p))) == tried(whole)
     more = p.train(continue_from=whole["id"], search={"trials": 2})
     assert sum(t["model"] == "average" for t in more["trials"]) == 1
+
+
+def test_a_run_whose_settings_came_out_of_a_search_says_so_everywhere(split):
+    split.train("lightgbm", search={"trials": 3}, params={"n_estimators": 15}, threads=1)
+    split.train(from_trial=(1, 2))
+    split.train("logistic")
+    more = split.train(continue_from=1, search={"trials": 2})
+    [note] = [n for n in more["notes"] if n.startswith("Continues run 1")]
+    assert summary._weight(note) == "know"
+    split.split("people", seed=5)
+    came = {"run": "0001", "of": 3}
+    for run in ("0001", "0002"):  # the winner, and a trial that was picked by hand
+        old = training.get_run(split.store, run)
+        made = training.get_run(split.store, renewal.training_again(split.store, old))
+        assert made["settings_from"] == came and further.chosen_in(made) == came
+        [note] = [n for n in made["notes"] if "chosen among the 3 trials of run 1" in n]
+        assert summary._weight(note) == "know"
+        assert methods._tuned(made) == [note] == methods._tuned(training.get_run(split.store, "0002"))
+    alone = training.get_run(split.store, "0003")
+    made = training.get_run(split.store, renewal.training_again(split.store, alone))
+    assert "settings_from" not in made and methods._tuned(made) == ["Its settings were not searched for."]
+
+
+def test_the_report_shows_the_simple_guess_as_a_number(split):
+    for model in ("logistic", "lightgbm"):
+        split.train(model)
+    found = report._scores(split.store, split.compare(1, 2))
+    assert all(isinstance(r["simple"], float) for r in found["rows"])
+
+
+def test_a_forecast_that_is_made_again_says_that_a_search_chose_its_settings(tmp_path):
+    p = start_forecast(tmp_path, shops())
+    p.split("sales", horizon=4, folds=3)
+    old = p.tune("ridge", trials=3)
+    p.split("sales", horizon=3, folds=3)
+    made = training.get_run(p.store, renewal.training_again(p.store, old))
+    assert made["settings_from"] == {"run": old["id"], "of": len(old["trials"])}
+    assert any(n.startswith("Its settings were chosen among") for n in made["notes"])
+
+
+def test_equal_settings_from_a_search_and_by_hand_stay_two_runs(split):
+    split.train("logistic", grid={"C": [0.5, 1.0]})
+    winner = training.get_run(split.store, "0001")
+    split.train("logistic", params=winner["spec"]["params"])
+    split.split("people", seed=5)
+    found, by_hand = (
+        renewal.training_again(split.store, training.get_run(split.store, r)) for r in ("0001", "0002")
+    )
+    assert found != by_hand
+    for run, came in ((found, {"run": "0001", "of": 2}), (by_hand, None)):
+        assert further.chosen_in(training.get_run(split.store, run)) == came
+    assert renewal.training_again(split.store, winner) == found  # it is there already
+
+
+def test_a_report_that_is_repeated_elsewhere_knows_where_settings_came_from(split, csv, tmp_path):
+    winner = split.train("logistic", grid={"C": [0.5, 1.0]})
+    split.train(from_trial=(1, 3 - winner["best_trial"]))
+    split.train("lightgbm", params={"n_estimators": 10})
+    for run in (1, 2, 3):
+        split.add_to_report(f"Run {run}", "summary", run=run)
+    split.report().pack(tmp_path / "pack")
+    pack.repeat(tmp_path / "pack", csv.parent, tmp_path / "there")
+    store = lc.open(tmp_path / "there").store
+    runs = [training.get_run(store, r["id"]) for r in training.list_runs(store)]
+    said = [methods._tuned(r)[0] for r in runs if r["split"] != "of the pack"]
+    chosen = "among the 2 trials of run 1 in the project that the report came from"
+    assert [chosen in s for s in said].count(True) == 2 and said.count(
+        "Its settings were not searched for."
+    ) == 1

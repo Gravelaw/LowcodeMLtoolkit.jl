@@ -354,7 +354,15 @@ def _all_known(text: str, more: Iterable[str]) -> bool:
 # answers holds more than names of columns and numbers of rows.
 SHAPE_ONLY = {
     *("query", "save_query", "describe_project", "profile_table", "disk_space", "free_disk_space"),
-    *("remove_table", "set_columns", "rename_columns", "set_table_steps", "save_combine", "save_reshape"),
+    *(
+        "remove_table",
+        "set_columns",
+        "rename_columns",
+        "set_table_steps",
+        "save_combine",
+        "save_reshape",
+        "save_unmatched",
+    ),
 }
 
 LABELS = ("name", "value", "group", "label", "term", "place", "segment", "first", "second", "column")
@@ -425,11 +433,12 @@ _ENDS = {
 }
 
 # Tools that put a file into the project. What they did is said also while nobody has answered who the rows are about.
-SAVES = {"import_file", "do_again"}
+SAVES = {"import_file", "import_together", "refresh_table", "do_again"}
 
 ROWS_OF: dict[str, str] = {
     "explain_prediction": "Why one row got its answer shows the values of that row.",
     "largest_errors": "The largest errors are single rows.",
+    "suggest_names": "Names without a match are values of single rows. A person can compare them under Combine tables.",
 }
 # Tools whose answers hold names of files and projects, and nothing from a table.
 PLAIN = {
@@ -790,6 +799,34 @@ class Gate:
                 if re.search(rf"(?<!\w){re.escape(column)}(?!\w)", text):
                     raise PipelineError(f"No column named '{column}'.", "closed")
 
+    def _may_name(self, names: Iterable[str]) -> list[str]:
+        """Names of columns, parts or files that nobody imported yet. What is sent here is known from then on. Names
+        that look like people, or like numbers of them, stay here."""
+        names = [str(n) for n in names]
+        people = {*counted.called_like_people(names)}
+        fine = [
+            n for n in names if n not in people and n not in self.judge.closed and not _LONG_NUMBER.search(n)
+        ]
+        self.held += len(names) - len(fine)
+        self.said.update(w for n in fine for w in _words(n))
+        return fine
+
+    def plainly(self, error: PipelineError) -> PipelineError:
+        """An error about a file without the values that it shows to a person. Line numbers and names of columns stay."""
+        text = str(error)
+        if not self.on or error.code not in _OF_FILE:
+            return error
+        for shown, instead in _OF_FILE[error.code]:
+            text = shown.sub(instead, text)
+        columns = []
+        for one in error.details:
+            if isinstance(one, dict):
+                columns += [*one.get("lacks", ()), *one.get("more", ()), *_listed(one.get("column"))]
+                columns += [n for pair in (one.get("renamed") or {}).items() for n in pair]
+                self._may_name([*_listed(one.get("part")), *one.get("same_file", ())])
+        self._may_name(dict.fromkeys(columns))
+        return PipelineError(text, error.code)
+
     # ---- after
 
     def clean(self, tool: str, asked: dict, result: Any) -> Any:
@@ -1013,6 +1050,11 @@ class Gate:
                 self.held += 1
                 self._typed[node] = text
             return text
+        if (
+            isinstance(node, str) and " counts as " in node
+        ):  # two spellings of a name that a person took for one
+            self.held += 1
+            return re.sub(r"(^|; )[^;]* counts as .*", r"\1some names count as others", node, flags=re.S)
         if isinstance(node, str) and " rows, where " in node:  # the note of a chart says its filter
             return _FILTERED.sub(lambda found: self._masked(found[0]), node)
         return node
@@ -1421,6 +1463,7 @@ class Gate:
             node = plain
         if (key in _OF_PROGRAM or key in self.judge.tables) and _HEX.fullmatch(node):
             return node
+        node = _AT_ONE_MOMENT.sub(r"Some \1s\2 have several rows in", node)
         said = node if self._known(node, whole=key not in _FIXED) else self._sentences(node)
         if said != node:
             self.held += 1
@@ -1673,15 +1716,42 @@ def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
     return _new_file(gate, asked, {**result, "results": results, "beside": beside})
 
 
-_FEW_ROWS = re.compile(r"(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)")
+# How many people have two rows of the same moment, see `portable_sources.same_moment`.
+_AT_ONE_MOMENT = re.compile(r"\b\d[\d,]* (value|moment)s?((?: of .{1,200}?)?) (?:has|have) several rows in")
+_FEW_ROWS = re.compile(
+    r"(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
+)
+_LONG_NUMBER = re.compile(r"(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{4,}")
+# What an error about a file shows of its rows, and what stands there instead.
+_OF_FILE: dict[str, list[tuple[re.Pattern, str]]] = {
+    "names_or_data": [
+        (re.compile(r"Are these the names of the columns: .*\? They look", re.S), "The first row looks")
+    ],
+    "two_rows": [
+        (re.compile(r"(Do the names stand in two rows, \d+ and \d+): .*\? If so", re.S), r"\1? If so")
+    ],
+    **{key: [(re.compile(r" ?\bLine [\d,]+: .*", re.S), "")] for key in ("long_lines", "short_lines")},
+    "encoding": [
+        (re.compile(r"The file reads \".*\" as cp1252\.", re.S), "The letters can be read in two ways.")
+    ],
+    "misfits": [(re.compile(r"[\d,]+ of [\d,]+ values are"), "some values are")],
+    **{
+        key: [(re.compile(r"((?:could|can)(?: not|not) be read|valid JSON)\b.*", re.S), r"\1.")]
+        for key in ("unreadable", "schema")
+    },
+    **{key: [] for key in ("title_rows", "parts_differ", "decimal_mark")},
+}
 
 
 def _new_file(gate: Gate, asked: dict, result: dict) -> dict:
-    """What differs from the file before. A blank or a new label can be that of one person, so its rows stay uncounted."""
+    """What differs from the file before. A blank or a new label can be that of one person, so its rows stay uncounted.
+    A file can be about one person, too, so of the files of a table only their number is told."""
 
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
-            return {k: walk(v) for k, v in node.items()}
+            parts = {k for k, v in node.items() if k == "files" and isinstance(v, list | tuple)}
+            gate.held += len(parts)
+            return {k: len(v) if k in parts else walk(v) for k, v in node.items()}
         if isinstance(node, list | tuple):
             return [walk(v) for v in node]
         if not isinstance(node, str):
@@ -1693,6 +1763,97 @@ def _new_file(gate: Gate, asked: dict, result: dict) -> dict:
     result = walk(result)
     if asked.get("table") in gate.judge.tables:
         result = gate.without_rare(asked["table"], result)
+    return _count(gate, asked, result)
+
+
+def _updated(gate: Gate, asked: dict, result: dict) -> dict:
+    """A table that was read again from its file."""
+    least = gate.judge.smallest
+    said = re.sub(
+        r"\b(\d+)(?= rows? now| before\.)",
+        lambda n: f"fewer than {least}" if 0 < int(n[0]) < least else n[0],
+        re.sub(r"(?<=\d),(?=\d{3})", "", result["said"]),
+    )
+    return _new_file(gate, asked, {**result, "said": said})
+
+
+def _all_unknown_text(gate: Gate, result: dict) -> bool:
+    """Whether the first row of a file can be one of data: every column holds text, and none has a name known here."""
+    if not data.may_lack_names(result["file"]) or not data._all_text(
+        {c["name"]: c["type"] for c in result["columns"]}
+    ):
+        return False
+    store = gate.judge.store
+    return not any(
+        c["name"] in data.table_types(store, t) for c in result["columns"] for t in gate.judge.tables
+    )
+
+
+def _looked(gate: Gate, asked: dict, result: dict) -> dict:
+    """A file that is in no project yet, so nobody has said who its rows are about: its columns, what is in doubt, and
+    roughly how many rows it has."""
+    questions = []
+    for one in result["questions"]:
+        asks = gate.plainly(PipelineError(one["text"], one["code"], one.get("details", [])))
+        questions.append({"code": one["code"], "text": str(asks), "setting": one["setting"]})
+    gate.held += 1
+    out = {k: result[k] for k in ("file", "bytes", "exact") if k in result} | {"questions": questions}
+    out["settings"] = {k: v for k, v in result["settings"].items() if k != "sql"}
+    if _whole(rows := result["rows_in_file"]):
+        out["rows"] = _about(rows) if rows >= gate.judge.smallest else f"fewer than {gate.judge.smallest}"
+    names = {*gate._may_name(p["name"] for p in result["parts"])}
+    out["parts"] = [
+        {"name": p["name"]}
+        | ({"rows": _about(p["rows"])} if _whole(p["rows"]) and p["rows"] >= gate.judge.smallest else {})
+        for p in result["parts"]
+        if p["name"] in names
+    ]
+    doubt = any(q["code"] == "names_or_data" for q in questions) and asked.get("header_row") is None
+    if not doubt and asked.get("header_row") is None and _all_unknown_text(gate, result):
+        doubt = True
+        questions.append(
+            {
+                "code": "names_or_data",
+                "text": "Every column holds text, so nobody can tell whether the first row has the names of the columns or "
+                "is one of data. Ask the user.",
+                "setting": "header_row",
+            }
+        )
+    if doubt or asked.get("header_row") or asked.get("name_rows") == 2:  # a row that the assistant has chosen
+        return out | {"columns": f"{len(result['columns'])} columns. Their names may be the values of a row."}
+    names = {*gate._may_name(c["name"] for c in result["columns"])}
+    out["columns"] = [{k: c[k] for k in ("name", "type")} for c in result["columns"] if c["name"] in names]
+    out["does_not_fit"] = [c for c in result["misfits"] if c in names]
+    return out
+
+
+def _matched(gate: Gate, asked: dict, result: dict) -> dict:
+    """A combination that was tried. Spellings that a person took for the same name, and texts that would become
+    numbers, are values of rows."""
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            out = {k: walk(v) for k, v in node.items()}
+            if isinstance(pairs := out.get("same"), dict) and not _in_words(pairs) <= gate.said:
+                gate.held += 1
+                out["same"] = "names that a person has matched"
+            return out
+        return [walk(v) for v in node] if isinstance(node, list | tuple) else node
+
+    result = walk(result)
+    for one in result.get("mixed") or []:
+        gate.held += 1
+        plain = f"{one['column']} is number in some tables and text in others. See `read`."
+        result = _replaced(result, one["said"], plain)
+    if "mixed" in result:
+        result["mixed"] = [
+            {
+                "column": m["column"],
+                "numbers_in": m["numbers_in"],
+                "text_in": [t["table"] for t in m["text_in"]],
+            }
+            for m in result["mixed"]
+        ]
     return _count(gate, asked, result)
 
 
@@ -2573,6 +2734,9 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "preview_table_step": _tried,
     "suggest_cleaning": _count,
     "import_file": _new_file,
+    "import_together": _new_file,
+    "refresh_table": _updated,
+    "look_at_file": _looked,
     "look_at_new_file": _new_file,
     "do_again": _made_again,
     "model_card": _card,
@@ -2588,8 +2752,9 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "split_data": _few_classes,
     "check_file": _checked,
     "draft_contract": _contract,
-    "try_combine": _count,
+    "try_combine": _matched,
     "save_reshape": _count,
+    "save_unmatched": _count,
     "rows_to_handle": _handled,
     "test_log": _tests_of,
     "check_lists": _verdicts,
