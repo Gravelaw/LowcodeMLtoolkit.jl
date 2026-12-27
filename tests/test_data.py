@@ -497,7 +497,7 @@ def test_an_import_goes_on_without_the_typed_rows(tmp_path, monkeypatch, trouble
         def held(source, target):
             raise PermissionError(13, "The file is used by another process")
 
-        monkeypatch.setattr(store_files.shutil, "move", held)
+        monkeypatch.setattr(store_files, "replace", held)
     else:
         monkeypatch.setattr(data, "free_memory", lambda: 1000.0)
     added = project.add(tmp_path / "a.csv", "a")

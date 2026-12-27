@@ -37,7 +37,7 @@ from polars.io.plugins import register_io_source
 
 from . import portable as core
 from .portable import PipelineError
-from .project import Store, file_lock, patiently
+from .project import Store, file_lock, patiently, replace
 
 FORMS = {"duckdb": ".duckdb", "parquet": ".parquet"}
 BLOCK = 122_880  # rows that DuckDB keeps together
@@ -398,10 +398,13 @@ def take(store: Store, file: Path, place: Path) -> Path:
     """Make a finished Parquet or DuckDB file of ours the stored rows of a place, in the form that the project uses.
     The file is moved, and may already lie at the place."""
     with _work(store) as work:
-        file = Path(shutil.move(file, work / f"given{file.suffix}"))
-        if not _is_duckdb(file):
-            return _keep(file, place, work, form(store))
-        return _name_it(file, place, "duckdb") if form(store) == "duckdb" else write(store, scan(file), place)
+        given = work / f"given{file.suffix}"
+        replace(file, given)
+        if not _is_duckdb(given):
+            return _keep(given, place, work, form(store))
+        return (
+            _name_it(given, place, "duckdb") if form(store) == "duckdb" else write(store, scan(given), place)
+        )
 
 
 def change(store: Store, file: Path) -> Path:
@@ -567,7 +570,7 @@ def give_name(new: Path, to: Path) -> Path:
         if to.exists():
             new.unlink(missing_ok=True)
         else:
-            patiently(lambda: os.replace(new, to))
+            replace(new, to)
     return to
 
 
