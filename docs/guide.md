@@ -150,7 +150,7 @@ p.add("titanic.csv", "passengers")
 p.profile("passengers")
 ```
 
-**Open a messy file.** The separator, the encoding and the column types are detected from every row. Results list what was guessed under `notes`.
+**Open a messy file.** The separator, the encoding and the column types are detected from every row. A file whose columns are set apart by spaces opens too. The word "none" is read as a blank; where it can be an answer, such as no other illness, a note counts the rows and says how to get it back. Results list what was guessed under `notes`.
 
 | Situation | Option |
 | --- | --- |
@@ -635,6 +635,7 @@ On the command line: `ithax-ml test visits trial pressure --patient patient --ar
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.
 - **Repeated ids are refused**, because the rows are not independent. When a column such as `video_id` has several rows per value, the checks say so, because the p-value can then be far too small. Test a table with one row per value, or use `cluster` in a regression.
+- **A group in which nobody, or everybody, has the outcome** has no odds ratio. The regression then stops, names the group and its number of rows, and asks you to join it with another label or to leave its rows out.
 - **Ranks answer in chances.** "A value from trt2 is larger than one from trt1 84% of the time." The range and the p-value come from the same calculation, so they cannot disagree. For the same people measured twice you get the typical difference and its range.
 - **Several rows of one person.** Give the column that names the person the use Group. The comparison by rank then shows no p-value until you say which row stands for each person: `one_row="first"`, `"last"` or `"average"`.
 - **Every test is logged** with all its settings, the statistic, the size of the effect, the versions and a fingerprint of the table. `p.test_log()` and the list of tests under the answer on Explore show them with p-values that allow for how many tests there were (Holm).
