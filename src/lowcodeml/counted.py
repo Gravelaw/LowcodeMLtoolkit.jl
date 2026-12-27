@@ -410,7 +410,8 @@ def candidates(store: Store, table: str) -> dict[str, bool]:
             asked.append(pl.struct(facts).alias(c))
         about = lf.select(asked).collect(engine="streaming").row(0, named=True)
     said = who(store, table)
-    likely = {c for c in lone(store, table) if c in said or not _is_thing(c)} | {
+    files = _files_of_people(store, table)  # called from_file, and yet each file can be one person
+    likely = {c for c in lone(store, table) if c in said or c in files or not _is_thing(c)} | {
         c for c in columns if about[c]["different"] >= FEW and _is_short(c) and _names_rows(about[c], c)
     }
     # Where nothing is called after people, each column of codes or names could be the one.
@@ -528,6 +529,7 @@ _FULL_NAME = (
     r"^\p{Lu}[\p{L}.'’-]*,? (?:\p{Ll}{1,4} ){0,2}\p{Lu}[\p{L}.'’-]*(?: \p{Lu}\S*)?$"
     r"|^[\p{Lo}·][\p{Lo}\p{M}·]{1,14}(?: [\p{Lo}\p{M}·]{1,15}){0,3}$"
 )
+_ENDINGS = r"(?:\.[A-Za-z][A-Za-z0-9]{1,8}){1,2}$"  # of a file: .csv, .csv.gz, .sas7bdat
 _NAME_PART = r"[^\W\d_a-z][^\W\d_]*"
 _LIKE_A_NAME = re.compile(rf"^{_NAME_PART},? (?:[a-z]{{1,4}} ){{0,2}}{_NAME_PART}(?: {_NAME_PART})?$")
 _CODE = r"^\S*\d\S*$|^\S+@\S+$"
@@ -621,7 +623,19 @@ def lone(store: Store, table: str) -> set[str]:
             (pl.col(c).drop_nulls().str.contains(_FULL_NAME).mean() > 0.5).alias(c) for c in texts
         )
         named_ |= {c for c, yes in full.collect(engine="streaming").row(0, named=True).items() if yes}
-    return named_ | names_people(store, table)
+    return named_ | _files_of_people(store, table) | names_people(store, table)
+
+
+def _files_of_people(store: Store, table: str) -> set[str]:
+    """The column with the file or sheet of each row, if most are called after people, such as Anna Hansen.csv."""
+    column = data.table_meta(store, table)["source"].get("part_column")
+    column = data.names_now(store, table).get(column, column)
+    lf, _ = data.scoped_scan(store, table)
+    if column is None or lf.collect_schema().get(column) != pl.String:
+        return set()
+    parts = lf.select(pl.col(column).drop_nulls().unique()).collect(engine="streaming")[column]
+    parts = parts.str.replace(r"^.*\.[A-Za-z0-9]+, ", "").str.replace(_ENDINGS, "")
+    return {column} if (parts.str.contains(_FULL_NAME).mean() or 0) > 0.5 else set()
 
 
 def names_people(store: Store, table: str) -> set[str]:
