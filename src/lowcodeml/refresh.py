@@ -10,7 +10,7 @@ from pathlib import Path
 from . import data, parts, places
 from . import portable as core
 from .portable import PipelineError
-from .project import Store, digest, held
+from .project import Store, digest, held, no_room
 
 Progress = data.Progress
 AWAY = "not_reached"  # the code when a file, a folder or a server is not there
@@ -50,6 +50,8 @@ def refresh(
                 f"{name} may not be read. Is it open in another program, or have you no right to it?", AWAY
             ) from error
         except OSError as error:
+            if full := no_room(store.path, error):
+                raise full from error
             raise PipelineError(
                 f"The file of '{table}' could not be read: {error.strerror}.", AWAY
             ) from error

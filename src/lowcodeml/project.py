@@ -68,16 +68,30 @@ def check_name(name: str, what: str = "name") -> str:
 NO_ROOM = 50_000_000  # bytes of free space below which a disk counts as full
 
 
-def no_room(path: Path) -> PipelineError | None:
+def no_room(path: Path, error: BaseException) -> PipelineError | None:
     """What to say when something failed and the disk is full. The programs that write often do not say so: what they wrote
-    is cut off, and whoever reads it back takes it for a wrong file."""
-    with contextlib.suppress(OSError):
-        if shutil.disk_usage(path).free < NO_ROOM:
-            return PipelineError(
-                "There is not enough free space on this disk, so nothing was changed. Free some space and try again.",
-                "disk",
-            )
-    return None
+    is cut off, and whoever reads it back takes it for a wrong file. By then the space can be free again, because what was begun is
+    deleted, so the words of the `error` count too."""
+    if isinstance(error, PipelineError) and error.code in (
+        "disk",
+        "source",
+    ):  # it says so already, or a server is full
+        return None
+    said, one = False, error
+    while one is not None and not said:
+        said = (
+            re.search(r"no space left|not enough space|disk (is )?full", str(one), re.IGNORECASE) is not None
+        )
+        one = one.__cause__ or one.__context__
+    if not said:
+        with contextlib.suppress(OSError):
+            said = shutil.disk_usage(path).free < NO_ROOM
+    if not said:
+        return None
+    return PipelineError(
+        "There is not enough free space on this disk, so nothing was changed. Free some space and try again.",
+        "disk",
+    )
 
 
 def digest(value: Any, length: int = 12) -> str:

@@ -522,7 +522,7 @@ def refresh(
             try:
                 result = _run(store, name, info, who, anyway, large, everything, progress, line)
             except Exception as error:
-                if not isinstance(error, Stopped) and (full := no_room(store.path)):
+                if not isinstance(error, Stopped) and (full := no_room(store.path, error)):
                     raise full from error
                 raise
         except PipelineError as error:

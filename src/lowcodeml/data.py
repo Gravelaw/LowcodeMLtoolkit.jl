@@ -358,7 +358,7 @@ def add_table(
                     replace(view, kept)
                     write_json(kept.with_suffix(".json"), [])
         except (pl.exceptions.PolarsError, OSError) as error:
-            if full := no_room(store.path):
+            if full := no_room(store.path, error):
                 raise full from error
             if isinstance(error, OSError):
                 raise
