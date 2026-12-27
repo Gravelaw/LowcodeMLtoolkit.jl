@@ -1,6 +1,8 @@
 """Next month's file: everything that was made from the table is made again, or nothing is."""
 
 import datetime
+import inspect
+import time
 
 import numpy as np
 import polars as pl
@@ -552,3 +554,105 @@ def test_a_table_that_comes_without_new_test_rows_says_so(tmp_path):
     beside = p.store.manifest()["tables"]["beside"].get("locked")
     data_locks = data.locks(p.store.manifest())
     assert beside["from"]["t"]["split"] == data_locks["t"]
+
+
+def test_a_forecast_keeps_every_setting_of_its_test_rows(tmp_path):
+    """The run made again has the scores of one made by hand with the same settings."""
+    days = [datetime.date(2025, 1, 1) + datetime.timedelta(days=i) for i in range(260)]
+    rng, parts = np.random.default_rng(0), []
+    for shop, area in (("a", "west"), ("b", "west"), ("c", "east")):
+        sold = 50 + 10 * np.sin(np.arange(260) * 2 * np.pi / 7) + rng.normal(size=260)
+        parts.append(pl.DataFrame({"day": days, "shop": shop, "area": area, "sold": sold}))
+    whole = pl.concat(parts)
+    whole.filter(pl.col("day") < days[240]).write_csv(tmp_path / "a.csv")
+    whole.write_csv(tmp_path / "b.csv")
+    asked = {"horizon": 4, "folds": 3, "delay": 2, "step": 5, "level": 0.6, "season": 7}
+    asked |= {
+        "events": {"2025-08-30": "Fair", "2025-05-01": "May Day"},
+        "before_events": 1,
+        "after_events": 2,
+    }
+    asked |= {"every": "day", "gaps": "zero", "combine": "sum", "levels": ["area"], "seed": 3}
+
+    def ready(name, file):
+        p = lc.create(tmp_path / name, task="forecasting")
+        p.add(tmp_path / file, "t")
+        p.roles("t", day="time", sold="target", shop="group", area="fixed")
+        p.split("t", **asked)
+        return p, p.train("ridge")
+
+    p, _ = ready("again", "a.csv")
+    out = p.again("t", tmp_path / "b.csv", runs=True)
+    assert not out["runs_failed"]
+    new = training.get_run(p.store, out["runs"][0]["run"])
+    q, by_hand = ready("hand", "b.csv")
+    settings = [training.get_split(s.store, r["split"])["settings"] for s, r in ((p, new), (q, by_hand))]
+    assert settings[0] == settings[1] and settings[0]["delay"] == 2 and settings[0]["levels"]
+    assert new["summary"] == by_hand["summary"]
+
+
+def test_no_setting_of_test_rows_can_get_lost(tmp_path):
+    """A setting that `split_options` does not know stops it, and none that `make_split` takes is left out."""
+    how = {"strategy": "horizon", "horizon": 4, "season": 7, "second_season": 365, "level": 0.5, "last": 9}
+    how["events"] = {"days": [["2025-05-01", "May Day"]], "before": 1, "after": 2}
+    options = training.split_options({"settings": how, "classes": None})
+    assert options["season"] == [7, 365] and options["events"] == [["2025-05-01", "May Day"]]
+    assert (options["before_events"], options["after_events"], options["level"]) == (1, 2, 0.5)
+    with pytest.raises(PipelineError, match="lunar"):
+        training.split_options({"settings": how | {"lunar": True}, "classes": None})
+    taken = inspect.signature(training.make_split).parameters.keys()
+    assert not taken & training._FROM_THE_TABLE
+
+
+def test_a_table_beside_that_loses_rows_is_named(tmp_path, capsys):
+    p = lc.create(tmp_path / "p", task="regression")
+    people(rows=200).write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", cents="target")
+    people(rows=150, last=3).write_csv(tmp_path / "beside.csv")
+    p.add(tmp_path / "beside.csv", "beside")
+    p.split("t")
+    p.add_to_report("Cents by day", "summarize", table="beside", by=["day"], value="cents")
+    before = data.scoped_file(p.store, "beside")[2]["total"]
+    people(rows=200, last=3).write_csv(tmp_path / "next.csv")
+    time.sleep(1.1)  # moments are kept in whole seconds
+    assert main(["again", "t", str(tmp_path / "next.csv"), "-p", str(p.store.path)]) == 0
+    shown = capsys.readouterr().out
+    now_ = data.scoped_file(p.store, "beside")[2]["total"]
+    assert before == 150 and now_ < 150
+    assert f"beside: It shows {now_} rows now, before 150" in shown and "Cents by day" in shown
+    [result] = [f for f in report.findings(p.store) if f["title"] == "Cents by day"]
+    assert "locked as test rows later" in report.changed(p.store, result)
+    assert p.again("t")["beside"] == []
+
+
+def test_a_result_is_marked_when_other_rows_are_held_back(tmp_path):
+    """Also when nothing is held back any more, and when an earlier file brings back its test rows of then."""
+    p = lc.create(tmp_path / "p", task="regression")
+    whole = people(rows=1200)
+    for name, ids in {"t": (0, 700), "other": (900, 1200), "more": (0, 900)}.items():
+        whole.filter(pl.col("person").is_between(*ids, closed="left")).write_csv(tmp_path / f"{name}.csv")
+    p.add(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv", "beside")
+    p.roles("t", cents="target")
+    p.split("t")
+
+    def keep(title):
+        p.add_to_report(title, "summarize", table="beside", by=["day"], value="cents")
+        one = next(f for f in report.findings(p.store) if f["title"] == title)
+        assert report.changed(p.store, one) is None
+        return one
+
+    first = keep("First")
+    out = p.again("t", tmp_path / "other.csv")
+    assert "none now" in report.changed(p.store, first)
+    assert [(t["table"], t["results"]) for t in out["beside"]] == [("beside", ["First"])]
+    p.again("t", tmp_path / "more.csv")
+    second = keep("Second")
+    p.again("t", tmp_path / "t.csv")
+    assert "held back" in report.changed(p.store, second) and report.changed(p.store, first) is None
+    old = {
+        **first,
+        "made": {k: {a: b for a, b in v.items() if a != "held"} for k, v in first["made"].items()},
+    }
+    assert report.changed(p.store, old) is None  # kept before it was written down: by the time alone

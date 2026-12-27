@@ -505,13 +505,8 @@ def _move_filters(draft: Draft, olds: list[Store], table: str) -> tuple[list[dic
 def _set_aside_again(draft: Draft, table: str, split_id: str) -> dict:
     """New test rows with the settings of the old ones, so that the results of the new table do not show them either."""
     old = read_json(draft.path / "splits" / split_id / "split.json")
-    how = old["settings"]
-    names = ("folds", "test_size", "seed", "horizon", "every", "combine", "gaps", "season")
-    more: dict[str, Any] = {k: how[k] for k in names if how.get(k) is not None}
-    if old["classes"] and len(old["classes"]) == 2:
-        more["positive"] = old["classes"][1]
     try:
-        return training.make_split(draft, table, how["strategy"], **more)
+        return training.make_split(draft, table, **training.split_options(old))
     except PipelineError as error:
         raise PipelineError(
             f"Test rows of {table} were set aside, and that does not work with the new rows. {error} Nothing was changed.",
@@ -858,6 +853,54 @@ def _state(store: Store, table: str) -> dict:
     }
 
 
+def _holding_back(old: Store, new: Store, names: set[str]) -> dict[str, dict]:
+    """The other tables of the project that hold back other rows now than before, with the rows that they showed."""
+    out = {}
+    for name in old.manifest()["tables"].keys() - names:
+        if _held(old, name) != _held(new, name):
+            out[name] = {
+                "rows_before": data.scoped_file(old, name)[2]["total"],
+                "asks": sorted({*data.unsure(new, name)} - {*data.unsure(old, name)}),
+            }
+    return out
+
+
+def _held(store: Store, table: str) -> tuple:
+    lock = data.lock_of(store, table)
+    return lock and data.locked_name(store, table, lock), data.unsure(store, table)
+
+
+def _said_of(store: Store, name: str, was: dict, of: list[str]) -> dict:
+    """What a table that was not made again shows now, and which results of the report are older than that."""
+    rows, whose = data.scoped_file(store, name)[2]["total"], listed(of)
+    says = []
+    if rows != was["rows_before"]:
+        says.append(
+            f"It shows {num(rows)} rows now, before {num(was['rows_before'])}, because rows of it are test rows of "
+            f"{whose} {'now' if rows < was['rows_before'] else 'no longer'}."
+        )
+    else:
+        says.append(f"Other rows of it are held back now, because {whose} has new test rows.")
+    if was["asks"]:
+        says.append(
+            f"It can show test rows of {listed(was['asks'])}. Its overview asks whether that is fine."
+        )
+    older = [
+        f.get("title") or "Result"
+        for f in report.findings(store)
+        if name in (f.get("made") or {}) and not f.get("run") and report.changed(store, f)
+    ]
+    if older:
+        says.append(f"The report still has the numbers from before in {listed(older)}.")
+    return {
+        "table": name,
+        "rows": rows,
+        "rows_before": was["rows_before"],
+        "results": older,
+        "says": " ".join(says),
+    }
+
+
 def again(
     store: Store,
     table: str,
@@ -1001,6 +1044,7 @@ def _again(
             if active in changed and draft.now.get("active_split", {}).get("table") == active:
                 manifest["active_split"] = draft.now["active_split"]
 
+        beside = _holding_back(store, draft, names) if changed else {}
         progress("Putting the new tables in place", None)
         if changed:
             draft.place(store, changed, locks, again=table)
@@ -1050,6 +1094,10 @@ def _again(
         "report": where,
         "same_report": same_report,
         "test_rows": sorted(t for t in locked if t in changed),
+        "beside": [
+            _said_of(store, t, was, sorted(k for k in locked if k in changed))
+            for t, was in sorted(beside.items())
+        ],
         "runs": trained,
         "runs_failed": failed,
     }
@@ -1112,6 +1160,11 @@ def in_words(out: dict) -> str:
         where = f"the report “{out['report']['title']}”" if out["report"] else "the report"
         said.append(
             f"{plural(len(out['results']), 'result')} worked out again in {where}, {news} with other numbers."
+        )
+    if out["beside"]:
+        said.append(
+            f"{listed([t['table'] for t in out['beside']])} {'was' if len(out['beside']) == 1 else 'were'} not made "
+            "again, but other rows are held back there now."
         )
     if out["left"]:
         said.append(

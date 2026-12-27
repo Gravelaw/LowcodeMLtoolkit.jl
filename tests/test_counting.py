@@ -73,6 +73,9 @@ ELSEWHERE = {
     "it is kept for a person, and `weak._of_enough` leaves the small groups out for an assistant": {
         "weak.codes"
     },
+    "it stays in the kept overview, only to compare the next one with, and `overview._shown` takes it out": {
+        "overview.alike_within"
+    },
     "an assistant gets no chart of this kind": {
         *("amounts.matrix", "charts.density", "charts._hexagons", "shapes._largest"),
     },

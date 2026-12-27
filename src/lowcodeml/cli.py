@@ -281,7 +281,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow",
         nargs="*",
         metavar="TABLE",
-        help="tables that an assistant made with SQL and whose numbers it may receive. The list replaces the one before",
+        help="tables that do not show how many people are behind them, and whose numbers may be sent. The list replaces the one before",
     )
     p.add_argument(
         "--things",
@@ -3482,6 +3482,7 @@ def show_again(result: dict) -> str:
     lines += [f"note: {r['note']}" for r in result["runs"] if r["note"]]
     lines += [f"warning: {f}" for f in result["fixed"]]
     lines += [f"warning: {k['table']} stayed as it was. {k['why']}" for k in result["kept"]]
+    lines += [f"warning: {t['table']}: {t['says']}" for t in result["beside"]]
     lines += [f"warning: {r['title']} stayed as it was. {r['why']}" for r in result["left"]]
     lines += [
         f"warning: run {f['run']} could not be trained again. {f['why']}" for f in result["runs_failed"]

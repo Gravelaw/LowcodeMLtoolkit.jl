@@ -8,7 +8,6 @@ compares each number.
 from __future__ import annotations
 
 import contextlib
-import inspect
 import re
 import shutil
 import tempfile
@@ -249,11 +248,7 @@ def _splits(store: Store, manifest: dict, tables: list[dict], runs: list[dict]) 
 
 def _split(store: Store, key: str) -> dict:
     split = training.get_split(store, key)
-    known = inspect.signature(training.make_split).parameters
-    settings = {k: v for k, v in split["settings"].items() if k in known}
-    if len(split.get("classes") or []) == 2:
-        settings["positive"] = split["classes"][1]
-    return {"id": key, "table": split["table"], "settings": settings}
+    return {"id": key, "table": split["table"], "settings": training.split_options(split)}
 
 
 def _network(store: Store, name: str, work: Path) -> None:

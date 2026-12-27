@@ -37,12 +37,21 @@ class Place(NamedTuple):
 
     labels: tuple[tuple[str, str], ...] = ()  # keys such as `signup:month`, and the label of each
     column: str | None = None
+    unread: bool = False  # it has a label, and nobody can tell which group that is
 
 
 class Behind:
     """The people behind the numbers of one call."""
 
-    def __init__(self, judge: Any, table: str, asked: dict, more: Iterable[str] = ()):
+    def __init__(
+        self,
+        judge: Any,
+        table: str,
+        asked: dict,
+        more: Iterable[str] = (),
+        known: Callable[[str], bool] = lambda text: True,
+    ):
+        self.known = known  # whether every word of a text belongs to the program or is a name
         self.store, self.table, self.asked = judge.store, table, asked
         self.least, self.people = judge.smallest, judge.about(table)["people"]
         self.lf = _rows(judge.store, table, asked.get("where") if asked.get("table") == table else None)
@@ -58,6 +67,7 @@ class Behind:
         self.about = next((c for k in _ABOUT for c in _strings(asked.get(k)) if c in self.schema), None)
         self._groups: dict[tuple, dict[tuple[str, ...], int]] = {}
         self._values: dict[str, dict[str, list]] = {}
+        self._read: dict[str, bool] = {}
         names = sorted(self.thin, key=len, reverse=True)
         self._says_thin = (
             re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, names))})(?!\w)") if names else None
@@ -137,7 +147,7 @@ class Behind:
     # ---- what an answer says
 
     def _place(self, node: dict, outer: Place) -> Place:
-        labels, column = dict(outer.labels), outer.column
+        labels, column, unread = dict(outer.labels), outer.column, outer.unread
         for k in OF_COLUMN:
             if isinstance(said := node.get(k), str) and (found := self._column_in(said)):
                 column = found
@@ -151,6 +161,7 @@ class Behind:
             said = node.get(k)
             if not isinstance(said, str | bool | int):
                 continue
+            before = dict(labels)
             for word in _ways("", said):
                 key, _, label = word.rpartition(" = ")
                 if key and self._is_key(key) and label in self._known_as(key):
@@ -158,7 +169,41 @@ class Behind:
                 elif own := [c for c in self.keys if c not in labels and word in self._known_as(c)]:
                     labels[own[0]] = word
                     break
-        return Place(tuple(labels.items()), column)
+            if (
+                labels == before
+                and isinstance(said, str)
+                and said != column
+                and not self._is_read(said, labels)
+            ):
+                unread = True
+        return Place(tuple(labels.items()), column, unread)
+
+    def _is_read(self, said: str, labels: dict[str, str]) -> bool:
+        """Whether a text that is no label by itself is about enough people: it names groups that have enough, or it
+        is a name of the program, such as that of a test. "Rare ward" for `rare-ward` is neither."""
+        if said in self.schema or said in self.keys or said in labels.values():
+            return True
+        if said not in self._read:
+            self._read[said] = self._names_enough(said)
+        return self._read[said]
+
+    def _names_enough(self, said: str) -> bool:
+        text, named = said.lower(), []
+        for key in self.keys:
+            for word in self._known_as(key):
+                small = word.lower()
+                if small and small in text and re.search(rf"(?<![\w.]){re.escape(small)}(?![\w])", text):
+                    named.append((key, word))
+        if named:
+            sizes = [self.size((one,), None) for one in named]
+            return all(n is None or n == 0 or n >= self.least for n in sizes)
+        if re.search(r"\d", text) and any(self._is_amount(k) for k in self.keys):
+            return False
+        return self.known(said)
+
+    def _is_amount(self, key: str) -> bool:
+        kind = self.schema.get(key) or self.schema.get(key.rpartition(":")[0])
+        return kind is not None and (kind.is_numeric() or kind.is_temporal())
 
     def _column_in(self, said: str) -> str | None:
         if said in self.schema:
@@ -167,7 +212,7 @@ class Behind:
         return found[0] if found else None
 
     def is_fine(self, place: Place) -> bool:
-        if place.column in self.thin:
+        if place.unread or place.column in self.thin:
             return False
         if not place.labels:
             return True
@@ -190,9 +235,31 @@ class Behind:
             held += 1
             return gone
 
+        def beside(node: dict, path: tuple[str, ...], place: Place) -> dict:
+            """Labels in one list and their numbers in another."""
+            nonlocal held
+            for name, texts in node.items():
+                if not self.keys or not isinstance(texts, list) or len(texts) < 2:
+                    continue
+                own = next((c for c in self.keys if any(str(t) in self._known_as(c) for t in texts)), None)
+                others = [
+                    k
+                    for k, v in node.items()
+                    if k != name and isinstance(v, list) and len(v) == len(texts) and counts((*path, str(k)))
+                ]
+                if own is None or not others or not all(isinstance(t, str | bool | int) for t in texts):
+                    continue
+                fine = [self.is_fine(self._place({"label": t}, place)) for t in texts]
+                if not all(fine):
+                    held += fine.count(False)
+                    cut = {k: [v for v, ok in zip(node[k], fine, strict=True) if ok] for k in (name, *others)}
+                    return {**node, **cut}
+            return node
+
         def walk(node: Any, path: tuple[str, ...], place: Place) -> Any:
             nonlocal held
             if isinstance(node, dict):
+                node = beside(node, path, place)
                 before, place = held, self._place(node, place)
                 fine = self.is_fine(place)
                 kept = {}
