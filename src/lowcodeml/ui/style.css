@@ -51,7 +51,6 @@ h1 {
   font-size: var(--text-title);
   letter-spacing: -0.015em;
   line-height: 1.15;
-  overflow-wrap: anywhere;
 }
 h1:focus {
   outline: none;
@@ -85,6 +84,21 @@ ol {
 p,
 li {
   max-width: 72ch;
+}
+/* A name can have 64 letters without a space. It breaks where its line ends and never makes the page or a dialog wider. */
+h1,
+h2,
+h3,
+h4,
+p,
+li,
+a,
+small,
+label,
+legend,
+.stage,
+.toast {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 a {
@@ -1547,7 +1561,8 @@ section,
 .jumps ~ * {
   scroll-margin-top: 60px;
 }
-.jumps ~ * > * {
+.jumps ~ * > *,
+.jumps ~ * :is(a, button, input, select, textarea, summary) {
   scroll-margin-top: 60px;
 }
 [tabindex="-1"]:focus {
@@ -1807,7 +1822,7 @@ form > [role="alert"]:empty,
       top: 16px;
       max-height: calc(100vh - 32px);
       overflow: hidden auto;
-      scroll-padding-bottom: calc(var(--below, 0px) + 76px);
+      scroll-padding-bottom: var(--below, 0px);
       scrollbar-color: var(--control) transparent;
       scrollbar-width: thin;
     }
@@ -2155,11 +2170,6 @@ section > header {
   justify-content: space-between;
   align-items: center;
 }
-/* A long name of a column, without a space, breaks where the line ends. */
-section > header > h2 {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 /* A part of a panel is not a panel of its own. */
 section section,
 dialog section,
@@ -2315,8 +2325,17 @@ dialog section,
 .holds-savebar {
   display: contents; /* so that the bar sticks to the window, not to a box of its own height */
 }
+html {
+  scroll-padding-bottom: var(--bar, 0px); /* settings that stand below a list, at the lower edge (core.js) */
+}
+#top :is(a, button, input) {
+  scroll-margin-bottom: calc(-1 * var(--bar, 0px)); /* the menu is not behind them */
+}
 html:has(.savebar) {
   scroll-padding-bottom: 96px; /* what has the keyboard focus never lies behind the bar */
+}
+.panel :is(a, button, input, select, textarea, summary):not(.go *, .stay *) {
+  scroll-margin-bottom: calc(var(--bar, 0px) + var(--space-8)); /* the button of the settings */
 }
 .savebar kbd {
   margin-left: var(--space-8);
@@ -3307,6 +3326,11 @@ dialog.large {
   .split > .panel,
   .says > details {
     padding: var(--space-16);
+  }
+  .panel form > .go,
+  .panel > .stay {
+    margin-inline: calc(-1 * var(--space-16));
+    padding-inline: var(--space-16);
   }
   .next {
     width: 100%;

@@ -357,7 +357,13 @@ const tight = matchMedia("(width < 1100px)"); // the same as in theme.js and sty
 const lies = () => tight.matches && innerWidth >= 640 && document.documentElement.dataset.menu !== "folded";
 tight.addEventListener("change", () => {
   tight.matches || localStorage.getItem("menu") === "folded" ? (document.documentElement.dataset.menu = "folded") : delete document.documentElement.dataset.menu;
+  const typing = document.activeElement?.matches("#top .table-search input");
   if (app.info) bar();
+  if (!typing) return;
+  // The search for a table goes on where the list is now: in the window of the folded menu, or in the menu itself.
+  const list = document.getElementById("tables");
+  list?.showPopover();
+  (list ?? document.querySelector("#top .tables")).querySelector(".table-search input")?.focus();
 });
 // The keyboard went on to the page: what has the focus must not lie behind the menu.
 addEventListener("focusin", (e) => lies() && !e.target.closest("#top, [popover], dialog") && foldMenu());

@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
+from lowcodeml import report
 
 # In one go, because the menu is drawn again whenever something in the project changes.
 REACHED = """() => {
@@ -247,3 +248,105 @@ def test_what_a_difference_between_runs_means_is_in_sight(clinic, page, tmp_path
         resize(page, width)
         ends = [n.evaluate("(n) => n.getBoundingClientRect().right") for n in (words, runs)]
         assert ends[0] <= ends[1], width
+
+
+def longest(words):
+    """A name with 64 letters and no space, the longest that is allowed."""
+    return (words * 10)[:64]
+
+
+def test_the_longest_names_break_and_move_no_page(page, workbench, csv, tmp_path):  # noqa: F811
+    table, column, model = longest("tablewithalongname"), longest("columnwithalongname"), longest("leavers")
+    pl.read_csv(csv).rename({"city": column}).write_csv(tmp_path / "long.csv")
+    p = lc.create(tmp_path / "projects" / "long", task="classification")
+    p.add(tmp_path / "long.csv", name=table)
+    p.roles(table, left="target", id="id", branch="ignore", day="ignore")
+    p.split(table, folds=3)
+    p.save_network(longest("network")[:60], p.network("simple"))
+    for run in (p.train("logistic"), p.train("baseline")):
+        p.register(run["id"], model)
+    for version in (1, 2):
+        p.promote(model, version, by="Ada", reason="better", waive=True)
+    p.save_dashboard("Ward", [p.chart(table, column)])
+    fits = "document.scrollingElement.scrollWidth <= document.documentElement.clientWidth"
+    page.goto(workbench)
+    home = workbench.split("#")[0] + "#/long"
+    for view in (f"data?table={table}", f"data?table={table}&view=clean", "data?view=combine", f"explore?table={table}", f"explore?table={table}&q=groups", f"explore?table={table}&q=chart&across={column}", "explore?view=dashboards&board=Ward", "model?run=0001", "model?view=network", "deploy", "deploy?tab=versions", "report", "project"):  # fmt: skip
+        page.goto(f"{home}/{view}")
+        expect(page.locator("#main h1")).to_be_visible()
+        expect(page.locator("#main[aria-busy=true]")).to_have_count(0)
+        for width in (390, 640, 853):
+            resize(page, width)
+            assert page.evaluate(fits), (view, width)
+
+    # A line on what is going on, with the name of a table in it.
+    resize(page, 390)
+    page.locator("#main").evaluate(
+        "(n, name) => n.insertAdjacentHTML('beforeend', `<div class='stage'><span>Measure ${name}</span></div>`)",
+        table,
+    )
+    assert page.evaluate(fits)
+
+    page.goto(f"{home}/deploy?tab=versions")
+    page.get_by_role("button", name="Roll back…").click()
+    dialog = page.get_by_role("dialog")
+    for width in (390, 990):
+        resize(page, width)
+        assert dialog.evaluate("(n) => n.scrollWidth <= n.clientWidth"), width
+
+
+# Whether something of what has the focus can be seen, and is not behind something else.
+SEEN = """() => {
+    const e = document.activeElement, r = e.getBoundingClientRect();
+    if (!e.closest(".panel") || !r.width || e.matches(".edge")) return true;
+    return [0.1, 0.5, 0.9].some((x) => [0.2, 0.5, 0.8].some((y) => {
+        const top = document.elementFromPoint(r.left + x * r.width, r.top + y * r.height);
+        return top && (e.contains(top) || e.closest("label")?.contains(top));
+    }));
+}"""
+
+
+def test_the_focus_is_never_behind_the_button_of_the_settings(clinic, page):  # noqa: F811
+    for view in ("model", "explore?q=groups&a=income&b=left", "deploy?model=run:0001"):
+        for width in (1366, 990):
+            resize(page, width, 860)
+            page.goto(f"{clinic}/{view}")
+            page.reload()
+            button = page.locator(".panel form > .go .main")
+            expect(button).to_be_visible()
+            page.locator(".panel form :is(select, input):visible").first.focus()
+            for _ in range(40):
+                page.keyboard.press("Tab")
+                resize(page, width, 860)  # two frames, for the page to move
+                assert page.evaluate(SEEN), (view, width, page.evaluate("document.activeElement.outerHTML"))
+                if button.evaluate("(n) => n === document.activeElement"):
+                    break
+            else:
+                raise AssertionError(f"the button was not reached on {view}")
+
+
+def test_the_search_for_a_table_goes_on_when_the_window_changes(clinic, page):  # noqa: F811
+    resize(page, 1366)
+    page.goto(f"{clinic}/data?table=people")
+    page.locator("#top .tables").get_by_role("searchbox").fill("ward_1")
+    for width in (990, 1366):
+        resize(page, width)
+        search = page.get_by_role("searchbox", name="Search tables").filter(visible=True)
+        expect(search).to_be_focused()
+        expect(search).to_have_value("ward_1")
+
+
+def test_the_longest_names_break_in_a_saved_report(page, csv, tmp_path):  # noqa: F811
+    table = longest("tablewithalongname")
+    p = lc.create(tmp_path / "long", task="classification")
+    p.add(csv, name=table)
+    p.add_to_report("Income by city", "compare_groups", table=table, value="income", group="city")
+    picture = '<svg viewBox="0 0 9 9"><rect width="3" height="3"/></svg>'
+    key = report.findings(p.store)[0]["id"]
+    report.add_picture(p.store, key, picture)
+    report.caption_on(p.store, key, f"Income in {table}")
+    p.report(tmp_path / "report.html", single_rows="keep")
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto((tmp_path / "report.html").as_uri())
+    expect(page.locator("figcaption").first).to_be_visible()
+    assert page.evaluate("document.scrollingElement.scrollWidth <= document.documentElement.clientWidth")
