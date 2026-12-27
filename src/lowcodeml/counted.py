@@ -819,7 +819,7 @@ def size(people: Iterable[str], known: pl.Expr | None = None) -> pl.Expr:
     found = different(people, known).cast(pl.Int64)
     for p in people:
         there = pl.col(p).is_not_null() if known is None else pl.col(p).is_not_null() & known
-        most = pl.col(p).filter(there).value_counts().struct.field("count").max().fill_null(0)
+        most = pl.col(p).filter(there).value_counts(name="__n").struct.field("__n").max().fill_null(0)
         found = pl.when(most.cast(pl.Int64) * 2 > rows).then(1).otherwise(found)
     return found.cast(pl.Int64)
 

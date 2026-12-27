@@ -133,7 +133,8 @@ class Net:
         for values in self._values():
             there.update(asked.filter(asked.is_in(values.implode())))
         there = {w for w in there - self._of_nobody() if not {*re.findall(r"\w+", w.lower())} <= self.said}
-        return there - self.shared() if there else there
+        self.common = there & self.shared() if there else set()  # a ward too: see `_is_label`
+        return there
 
     def _parts(self, text: str) -> list[tuple[int, int]]:
         """The spans of a text that can be somebody. A number such as 1,031 only beside the name of their column,
@@ -154,7 +155,8 @@ class Net:
         folder = self.store.path / "runs"
         self.runs = {one.name for one in folder.iterdir()} if who and folder.is_dir() else set()
 
-        def walk(node: Any, key: str = "") -> Any:
+        def walk(node: Any, key: str = "", whose: bool = False) -> Any:
+            """`whose`: this stands under the name of a column of people."""
             if isinstance(node, dict):
                 about = any(isinstance(node.get(k), str) and node[k] in self.names for k in _COLUMN)
                 out = {}
@@ -169,26 +171,35 @@ class Net:
                     name = self._mask(k, who) if isinstance(k, str) and k not in self.runs else k
                     if name != k:
                         continue
-                    out[k] = walk(v, str(k))
+                    out[k] = walk(v, str(k), whose or str(k) in self.names or (about and k in _VALUES))
                 return out
             if isinstance(node, list | tuple):
-                return [walk(v, key) for v in node]
+                return [walk(v, key, whose) for v in node]
             if not isinstance(node, str) or key in _NAMED or (node in self.runs and key not in _VALUES):
                 return node
             if key == "contract":  # a file in which a mask would be no value
                 lines = [(one, self._mask(one, who)) for one in node.split("\n")]
                 return "\n".join(one for one, masked in lines if one == masked)
-            return self._mask(node, who)
+            return self._mask(node, who, whose)
 
         return walk(node)
 
-    def _mask(self, text: str, who: set[str]) -> str:
+    def _is_label(self, text: str, a: int, b: int, whose: bool) -> bool:
+        """Whether a name that a ward has too means the ward here, and not `nurse = Paris`."""
+        if whose and a == 0 and b == len(text):
+            return False
+        names = "|".join(map(re.escape, self.names))
+        return not re.search(rf"(?<!\w)(?:{names})(?: = | == | is |_|: )[\"'“‘]?$", text[:a])
+
+    def _mask(self, text: str, who: set[str], whose: bool = False) -> str:
         """The text without the names. The longest goes first, so that no family name stays behind."""
         if not who:
             return text
         out, end = [], 0
         for a, b in sorted(self._parts(text), key=lambda at: (at[0], -at[1])):
             if a < end or (one := _plain(text[a:b])) not in who:
+                continue
+            if one in self.common and self._is_label(text, a, b, whose):
                 continue
             if one.lower() in self.words() and (one.islower() or not _stands_apart(text, a, b)):
                 continue  # "yes", or "Will" at the start of a sentence

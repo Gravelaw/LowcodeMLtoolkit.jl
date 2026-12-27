@@ -375,7 +375,9 @@ _GROUPING = ("by", "split", "group", "segments", "series", "within", "colour")
 _SINGLE = {"examples", "examples_are", "preview", "top_rows", "first_row", "last_row"}
 # What an error says about single rows of a table or a file.
 _OF_ROWS = {"row", "rows", "value", "values", "cells", "line", "example", "examples"}
+_DRAWN_NOW = {"chart", "value_spread", "read_dashboard"}
 _BLANKS = {"missing", "blank", "blanks", "excluded"}  # how many rows have no value
+_HIGHEST = re.compile(r" ?The highest bar, [^:;]*? has [\d,]+ rows?\.")  # as a person sees it, with both ends
 _USED = re.compile(r"; ([\d,]+) rows used")
 # Tools that say in sentences what is special about a column.
 _ABOUT_COLUMNS = {
@@ -786,6 +788,8 @@ class Gate:
             result, shape = self._shape_only(result), _count
         result = self._lines(tool, asked, shape(self, asked, result) if shape else result)
         result = self._with_a_count(tool, asked, result)
+        if tool not in _DRAWN_NOW:
+            result = _without_highest(result)
         result = self._few_blanks(asked, self._looked_up(tool, asked, result))
         out = self._caught(self._said(result))
         if self.held and isinstance(out, dict):
@@ -800,11 +804,19 @@ class Gate:
     @functools.cached_property
     def _people(self) -> dict[str, set[str]]:
         """The columns of each table that name people: what a person said, and until then what it looks like."""
-        store = self.judge.store
-        return {
-            t: counted.names_people(store, t) if counted.is_waiting(store, t) else counted.who(store, t)
-            for t in self.judge.tables
-        }
+        store, out = self.judge.store, {}
+        for table, entry in self.judge.tables.items():
+            waits = counted.is_waiting(store, table)
+            found = {*(counted.names_people(store, table) if waits else counted.who(store, table))}
+            for step in entry["steps"]:  # `badge + 0` is a badge too, and `badge > 100` is not
+                formula = str(step.get("formula")) if step.get("op") == "derive" else ""
+                if any(re.search(rf"(?<!\w){re.escape(c)}(?!\w)", formula) for c in found):
+                    found.add(step["name"])
+            if made := found & {s.get("name") for s in entry["steps"] if s.get("op") == "derive"}:
+                schema = data.scoped_scan(store, table)[0].collect_schema()
+                found -= {c for c in made if schema.get(c) == pl.Boolean}
+            out[table] = found
+        return out
 
     def _few_blanks(self, asked: dict, node: Any) -> Any:
         """The answer without the number of blanks of a few people: if a file of one person lacks a column, that is
@@ -1419,6 +1431,15 @@ def _size(line: dict) -> int | None:
     if isinstance(line.get("rows_before"), int) and isinstance(line.get("rows_after"), int):
         return line["rows_before"] + line["rows_after"]
     return next((line[k] for k in COUNTS if isinstance(line.get(k), int)), None)
+
+
+def _without_highest(node: Any) -> Any:
+    """A result that a person kept says the lowest and the highest value as the ends of a bar."""
+    if isinstance(node, dict):
+        return {k: _without_highest(v) for k, v in node.items()}
+    if isinstance(node, list | tuple):
+        return [_without_highest(v) for v in node]
+    return _HIGHEST.sub("", node) if isinstance(node, str) else node
 
 
 def _cut(text: str) -> list[str]:

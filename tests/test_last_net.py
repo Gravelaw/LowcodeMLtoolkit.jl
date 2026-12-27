@@ -106,7 +106,8 @@ async def test_no_number_of_a_person_and_no_ward_of_one(home, answered):
 
 
 def caught(p, answer, said=()):
-    look = net.Net(p.store, {"staff": counted.who(p.store, "staff")}, set(said), gate.vocabulary, {})
+    judge = gate.Gate(p.store, set(said))
+    look = net.Net(p.store, judge._people, set(said), gate.vocabulary, {}, judge._shared_labels)
     return look.clean(answer), look.found
 
 
@@ -406,3 +407,105 @@ async def test_blanks_of_a_few_people_are_not_counted_out(tmp_path):
             columns = {c["name"]: c for c in json.loads(text)["columns"]}
             assert columns["hours"]["missing"] == "fewer than 5 people" and "mean" in columns["hours"]
             assert columns["bonus"]["missing"] > 700, "the blanks of many are counted"
+
+
+@pytest.mark.parametrize("shape", ["close", "whole", "wide"])
+async def test_the_ends_of_a_bar_are_the_values_of_two_people(tmp_path, shape):
+    """One person earns by far the most and one the least. Where classes are described, neither is told."""
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    who = [i % 80 for i in range(1600)]
+    others = {
+        "close": lambda i, w: 45_000 + i * 7919 % 900,
+        "whole": lambda i, w: 2 + w % 3,
+        "wide": lambda i, w: 30_000 + w * 6151 % 40_000,
+    }[shape]
+    frame = pl.DataFrame(
+        {
+            "emp_no": [4001 + w for w in who],
+            "ward": [("North", "South", "East")[w % 3] for w in who],
+            "pay": [{79: 412_345, 78: -87_654}.get(w) or others(i, w) for i, w in enumerate(who)],
+            "kids": [{79: 11, 78: -7}.get(w, w % 3) for w in who],
+            "left": ["yes" if (w * 31 + i) % 3 else "no" for i, w in enumerate(who)],
+        }
+    )
+    frame.write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(tmp_path / "s.csv", "staff")
+    p.roles("staff", left="target")
+    p.split("staff", test_size=0)
+    p.train("logistic")
+    calls = [
+        ("profile_table", S),
+        ("overview", S),
+        ("describe_groups", S),
+        ("compare_tables", {**S, "other": "staff"}),
+        ("find_weak_spots", {**P, "run": "0001", "smallest": 10}),
+    ]
+    for c in ("pay", "kids"):
+        calls += [
+            ("about_column", {**S, "column": c}),
+            ("chart", {**S, "across": c}),
+            ("chart", {**S, "across": c, "panels": "left"}),
+            ("value_spread", {**S, "column": c}),
+            ("value_spread", {**S, "column": c, "by": "left"}),
+            ("value_spread", {**S, "column": c, "by": "left", "kind": "boxes"}),
+            ("relate_columns", {**S, "first": c, "second": "ward"}),
+            ("add_to_dashboard", {**P, "table": "staff", "name": c, "settings": {"across": c}}),
+            ("read_dashboard", {**P, "name": c}),
+            ("column_effect", {**P, "run": "0001", "column": c}),
+            ("score_by_group", {**P, "run": "0001", "column": c}),
+        ]
+    ends = re.compile(r"(?<![\w.])(?:4[12]\d,?\d{3}|-\d{2},?\d{3}|-7|11)(?![\w,:]|\.\d)")
+    for (tool, _, text), (_, asked) in zip(await ask(server(tmp_path), calls), calls, strict=True):
+        assert not ends.search(text), (tool, asked, text[:2500])
+        assert "Error executing" not in text, (tool, text)
+        if tool == "value_spread" and asked == {**S, "column": "kids"}:
+            assert "The highest bar, " in text and " to 11" not in text
+
+
+async def test_a_person_called_like_a_ward_and_a_formula_of_a_code(tmp_path):
+    """`nurse = Paris` is a person also where a ward is called Paris, and `badge + 0` is a badge."""
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    nurses = ["Paris", *(f"Nurse{chr(97 + i)}" for i in range(19))]
+    pl.DataFrame(
+        {
+            "count": [4001 + i % 20 for i in range(1600)],
+            "nurse": [nurses[i % 20] for i in range(1600)],
+            "ward": [("Paris", "Rome")[i % 2] for i in range(1600)],
+            "hours": [4.5 + (i * 7919) % 97 / 10 for i in range(1600)],
+            "left": ["yes" if (i * 31) % 7 > 2 else "no" for i in range(1600)],
+        }
+    ).write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(tmp_path / "s.csv", "staff")
+    p.assistants(people=["staff.count", "staff.nurse"])
+    p.steps(
+        "staff",
+        [
+            {"op": "derive", "name": "again", "formula": "count + 0"},
+            {"op": "derive", "name": "third", "formula": "again * 1"},
+            {"op": "derive", "name": "late", "formula": "count > 4010"},
+        ],
+    )
+    assert caught(p, "nurse = Paris, ward = Paris")[0] == "nurse = (not sent), ward = Paris"
+    assert caught(p, {"feature": "nurse", "value": "Paris"})[0] == {"feature": "nurse", "value": "(not sent)"}
+    p.roles("staff", left="target")
+    p.split("staff", test_size=0)
+    p.train("logistic")
+    calls = [
+        ("chart", {**S, "across": "again"}),
+        ("averages", {**S, "value": "third", "by": "ward"}),
+        ("averages", {**S, "value": "hours", "by": "late"}),
+        ("get_run", {**P, "run": "0001"}),
+        ("prepared_table", {**P, "run": "0001"}),
+        ("summarize", {**S, "by": ["ward"]}),
+    ]
+    again, third, late, run, table, wards = await ask(server(tmp_path), calls)
+    assert (
+        again[1] and third[1] and "says who a row is about" in again[2] and "4,0" not in again[2] + third[2]
+    )
+    assert not late[1] and not wards[1] and "Paris" in wards[2], (late, wards)
+    for _, error, text in (run, table):
+        assert not error and "nurse = Paris" not in text and "Nursea" not in text, text
