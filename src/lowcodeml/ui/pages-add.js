@@ -1,9 +1,10 @@
 // Adding data: choose one or several files, name the tables, and import them one after another.
 import { ApiError, blame, button, checkbox, closer, dialog, field, fold, form, fitting, grouped, get, h, input, notice, num, plural, problem, select, size, start, table, tell, toast, upload, url } from "./core.js";
 import { icon } from "./icons.js";
+import { againDialog } from "./pages-again.js";
 
-const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
-const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
+export const KINDS = ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.json,.jsonl,.ndjson,.parquet,.sqlite,.sqlite3,.db,.duckdb,.ddb".split(",");
+export const usable = (label) => KINDS.some((kind) => label.toLowerCase().endsWith(kind));
 const ICONS = { xlsx: "table", xls: "table", xlsm: "table", xlsb: "table", ods: "table", parquet: "stack", sqlite: "data", sqlite3: "data", db: "data", duckdb: "data", ddb: "data" };
 const iconOf = (kind) => ICONS[kind] ?? "sheet";
 const joined = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
@@ -190,7 +191,7 @@ export function addData(app) {
     else if (wrong) throw files.length > 1 ? new ApiError({ title: `${count}. The reason is below each file that is missing. Fix it or remove the file, then import again.` }) : hushed();
     else if (added.length > 1) finished(added, replaced);
     else {
-      if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`);
+      if (old(added)) toast(`Replaced ${added[0].table}. ${old(added)}`, false, { words: "Update everything…", act: () => againDialog(app, added[0].table, true) });
       else if (added[0].compared?.says.length) toast(`Added ${added[0].table}. ${plural(added[0].compared.says.length, "difference")} from ${added[0].compared.with}, listed under File.`);
       leave("data", { table: added[0].table });
     }
@@ -264,9 +265,9 @@ let before = null;
 
 /**
  * Two ways to files, like in the file window of an operating system: the places at the left, what is in them at the right.
- * `own` is the part for files of this computer. `chosen` is the list of the dialog.
+ * `own` is the part for files of this computer. `chosen` is the list of the dialog; with `one`, a single file is wanted.
  */
-function places(app, own, chosen) {
+export function places(app, own, chosen) {
   const roots = Object.entries(app.info.roots), side = h("ul"), list = h("ul", { class: "entries" }), path = h("ol", { class: "crumbs" });
   const search = input("", { type: "search", placeholder: "Search in this folder", "aria-label": "Search in this folder", oninput: () => entries() });
   const foot = h("div", { class: "row" }), folder = h("div", { class: "folder-view", hidden: true }, h("nav", { "aria-label": "Path" }, path), search, list, foot);
@@ -309,7 +310,7 @@ function places(app, own, chosen) {
     if (focused) [...list.querySelectorAll("button, input")].find((n) => n.value === focused)?.focus();
     const open_ = files.map((e) => [inside(e.name), e]).filter(([at]) => !chosen.find(shown.root, at));
     foot.replaceChildren(...[
-      files.length > 1 && open_.length > 0 && button(open_.length < files.length ? `Choose the other ${plural(open_.length, "file")}` : `Choose all ${num(open_.length)} files${wanted ? " found" : " here"}`, () => chosen.add(shown.root, open_), "text"),
+      !chosen.one && files.length > 1 && open_.length > 0 && button(open_.length < files.length ? `Choose the other ${plural(open_.length, "file")}` : `Choose all ${num(open_.length)} files${wanted ? " found" : " here"}`, () => chosen.add(shown.root, open_), "text"),
       bare.length > 0 && button(`Show ${plural(bare.length, "folder")} without data files`, () => {
         all = true;
         entries();

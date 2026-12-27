@@ -880,6 +880,8 @@ def test_a_query_that_does_not_read_the_target_gives_all(noisy):
 CHOSEN = {
     "condition": 'SELECT who, "at", x AS noise FROM v WHERE y > 55',
     "limit": 'SELECT who, "at", x AS noise FROM v ORDER BY y DESC LIMIT 150',
+    "one per day": 'SELECT DISTINCT ON (who, date_trunc(\'day\', "at")) who, "at", x AS noise FROM v '
+    "ORDER BY who, date_trunc('day', \"at\"), y DESC",
     "a query on a query": 'SELECT who, "at", noise FROM first WHERE high IS NOT NULL',
     "fix": None,
     "copy": None,
@@ -889,7 +891,8 @@ CHOSEN = {
 
 @pytest.mark.parametrize("way", CHOSEN)
 def test_rows_chosen_by_the_target_do_not_tell_it(noisy, tmp_path, way):
-    """Noise that is only there where the target is high. Neither blanks, the age nor a number of rows may tell."""
+    """Noise that is only there where the target is high. No value comes from the same moment,
+    and neither an age nor a number of rows is there to tell."""
     p, v = noisy
     p.save_query('SELECT who, "at", CASE WHEN y > 55 THEN 1 END AS high, x AS noise FROM v', "first")
     if query := CHOSEN[way]:
@@ -911,6 +914,8 @@ def test_rows_chosen_by_the_target_do_not_tell_it(noisy, tmp_path, way):
     asked = {"on": "who", "known_by": "at", "dated": "at"}
     rows = v.select("who", "at").rows()
 
+    own = {"__row", *v.columns}
+
     def hours(a, b):
         return (a - b).total_seconds() / 3600
 
@@ -921,16 +926,29 @@ def test_rows_chosen_by_the_target_do_not_tell_it(noisy, tmp_path, way):
         for who, now in rows:
             there = [r for r in q if r[0] == who and (r[1] < now if how == "latest" else r[1] != now)]
             best = min(there, key=lambda r: (abs(hours(now, r[1])), r[1]), default=None)
-            wanted.append((None, None) if best is None else (best[2], hours(now, best[1])))
-        got = t.select(t.columns[-2:]).rows()
-        assert got == [pytest.approx(w) if w[0] is not None else w for w in wanted], how
-        assert 0 not in t["hours_since_q"].to_list()
-    p.combine("v", "q", **asked, repeats="summary", same_day=True, measures={column: ["average"]}, save="s")
-    numbers = [sum(r[0] == who and r[1] < now for r in q) for who, now in rows]
-    assert read(p, "s")["number_of_q"].to_list() == numbers
-    for more in ({"repeats": "latest"}, {"repeats": "summary", "same_day": True}):
-        said = p.combine("v", "q", **asked, **more)["warnings"]
-        assert any("Which rows q has depends on" in w for w in said), more
+            wanted.append(None if best is None else best[2])
+        assert [c for c in t.columns if c not in own] == t.columns[-1:]  # one new column, and it is no age
+        assert t[t.columns[-1]].to_list() == [w if w is None else pytest.approx(w) for w in wanted], how
+    summary = {"repeats": "summary", "measures": {column: ["average"]}}
+    p.combine("v", "q", **asked, **summary, same_day=True, save="s")
+    s = read(p, "s")
+    assert [c for c in s.columns if c not in own] == [f"average_{column}"]
+    for row, (who, now) in zip(s[f"average_{column}"], rows, strict=True):
+        before = [r[2] for r in q if r[0] == who and r[1] < now]
+        assert row == (pytest.approx(sum(before) / len(before)) if before else None)
+    beside = {"repeats": "summary", "measures": {column: ["rows_back"]}, "rows_back": 2, "age": True}
+    p.combine("v", "q", **asked, **beside, save="b")
+    assert [c for c in read(p, "b").columns if c not in own] == [f"{column}_back_1", f"{column}_back_2"]
+    p.combine("v", "q", on="who", **summary, save="n")  # without time
+    assert [c for c in read(p, "n").columns if c not in own] == [f"average_{column}"]
+    p.combine("v", "q", on="who", repeats="summary", measures={})  # nothing to add is no failure
+    for more in ({"repeats": "latest"}, {"repeats": "summary", "same_day": True}, {"repeats": "summary"}):
+        found = p.combine("v", "q", **asked, **more)
+        assert any("no age and no number of rows is added" in w for w in found["warnings"]), more
+        assert found["links"][0]["picked"]
+    p.roles("v", y=None)  # nothing to find out, so nothing to hide
+    p.combine("v", "q", **asked, repeats="latest", columns=[column], age=True, save="free")
+    assert "hours_since_q" in read(p, "free").columns
 
 
 def test_a_period_chosen_by_the_target_does_not_tell_it(noisy):

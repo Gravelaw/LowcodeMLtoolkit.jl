@@ -17,6 +17,8 @@ from lowcodeml.cli import main
 from lowcodeml.folds import MEMORY_LIMIT, usable_cores
 from lowcodeml.project import Store
 
+SAID = ("--meant-for", "planning", "--not-meant-for", "single people", "--contact", "Ada")  # for the card
+
 
 @pytest.fixture
 def cli(split, monkeypatch, capsys):
@@ -69,7 +71,7 @@ def test_usage_and_data_errors(cli, tmp_path):
 @pytest.mark.parametrize("how_many", [2000])
 def test_gate_integrity_and_busy(cli, split, monkeypatch):
     cli("train", "logistic")
-    cli("model", "register", "1", "m")
+    cli("model", "register", "1", "m", *SAID)
     assert cli("model", "check", "m@1")[0] == 4
     promote = ("model", "promote", "m@1", "--by", "dana", "--reason", "test")
     assert cli(*promote)[0] == 4
@@ -263,7 +265,7 @@ def test_python_scores_ask_first(cli, split, capsys):
 
 def test_a_stale_way_back_and_a_question_about_a_column(cli, capsys):
     cli("train", "logistic")
-    cli("model", "register", "1", "churn")
+    cli("model", "register", "1", "churn", *SAID)
     go = ("--by", "dana", "--reason", "test")
     main(["model", "promote", "churn@1", *go])
     assert "1 check failed" in (said := capsys.readouterr().err)

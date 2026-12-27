@@ -1,0 +1,382 @@
+"""Training a live model again, with the rows whose outcome has become known since.
+
+The record of use holds what happened to the rows that were asked about, but only a checksum of their ids and none of
+their values. So a table or a file with the same rows brings the values, and the ids tell which outcome belongs to
+which row. The new rows go under the ones that the live version learned from, in a table of their own. A new split and
+a run with the same settings follow, registered as the next version. Whether it goes live stays with a person.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+
+from . import data, portable_network, registry, store_files, training, watch
+from . import portable as core
+from .portable import ROW, PipelineError
+from .project import Store, check_name
+from .scoring import Scorer
+from .training import Progress, silent
+from .words import listed, plural
+
+ENDING = "_with_outcomes"
+UNEVEN = (
+    2  # outcomes that are known this many times as often for one answer as for another are worth a warning
+)
+FEWEST = 30  # answers of one kind before a share of them says anything
+
+
+def known_outcomes(store: Store, model: str) -> pl.DataFrame:
+    """What happened to the rows that any version of a model answered: `k`, the checksum of an id, and `what`, the
+    outcome in the words of the model. The one that was told last counts."""
+    parts = []
+    for path in _versions(store, model):
+        folder = watch.live_folder(path)
+        if not folder.is_dir():
+            continue
+        scorer, lines = Scorer(path, f"{model}@{path.name}"), watch.with_silence(store, model, path)
+        lines = lines.filter(pl.col("real").is_not_null())
+        if lines.height:
+            what = _in_words(lines["real"].cast(pl.Float64), scorer.spec)
+            when = pl.coalesce("told", pl.lit(0.0))
+            parts.append(lines.select("k", when.alias("told")).with_columns(what.alias("what")))
+    if not parts:
+        return pl.DataFrame(schema={"k": pl.String, "told": pl.Float64, "what": pl.String})
+    return pl.concat(parts).sort("told", maintain_order=True).unique("k", keep="last", maintain_order=True)
+
+
+def _versions(store: Store, model: str) -> list[Path]:
+    model = model.partition("@")[0]
+    home = store.path / "models" / model
+    return sorted(p.parent for p in home.glob("*/manifest.json"))
+
+
+def _in_words(numbers: pl.Series, spec: dict) -> pl.Series:
+    if spec["task"] != "classification":
+        return numbers.cast(pl.String)
+    names = {float(i): c for i, c in enumerate(spec.get("labels") or spec["classes"])}
+    return numbers.replace_strict(names, default=None, return_dtype=pl.String)
+
+
+def one_sided(store: Store, model: str) -> str | None:
+    """Outcomes that are known mostly for one kind of answer, such as customers who were called because the model said
+    yes. A model that learns from them sees a picked sample."""
+    path = registry.resolve(store, model)
+    spec = Scorer(path, model).spec
+    if not watch.live_folder(path).is_dir():
+        return None
+    lines = watch.with_silence(store, model.partition("@")[0], path)
+    heard = lines["real"].drop_nulls()
+    if spec["task"] == "classification" and FEWEST <= len(heard) < lines.height and heard.n_unique() == 1:
+        return (
+            f"Every known outcome is {_in_words(heard.cast(pl.Float64), spec)[0]}, and for {lines.height - len(heard):,} "
+            "answered rows nothing is known. The new model takes it for more common than it is. First say under Watch what "
+            "it means when nothing was heard."
+        )
+    if spec["task"] == "classification" and not core.is_multiclass(spec):
+        yes = lines["a"].cast(pl.Float64) >= spec["threshold"]
+        no, sure = spec.get("labels") or spec["classes"]
+        kind = yes.replace_strict({True: sure, False: no}, return_dtype=pl.String)
+    elif spec["task"] == "classification":
+        kind = lines["a"]
+    else:
+        said = lines["a"].cast(pl.Float64)
+        high = said > said.median()
+        kind = high.replace_strict({True: "a high value", False: "a low value"}, return_dtype=pl.String)
+    shares = (
+        lines.with_columns(kind.alias("kind"))
+        .group_by("kind")
+        .agg(pl.len().alias("n"), pl.col("real").is_not_null().mean().alias("known"))
+        .filter(pl.col("n") >= FEWEST)
+        .sort("known", "kind")
+    )
+    if shares.height < 2 or not shares["known"][-1]:
+        return None
+    low, high = shares.row(0, named=True), shares.row(-1, named=True)
+    if high["known"] < UNEVEN * low["known"]:
+        return None
+    return (
+        f"The outcome is known for {high['known']:.0%} of the rows where the model said {high['kind']}, and for "
+        f"{low['known']:.0%} where it said {low['kind']}. The new model learns mostly from rows that the old one "
+        "picked, so its scores may not hold for all rows. Outcomes of some rows picked at random would help."
+    )
+
+
+def train_again(
+    store: Store,
+    model: str,
+    source: str,
+    key: str | None = None,
+    actual: str | None = None,
+    options: dict | None = None,
+    save: str | None = None,
+    by: str = "",
+    progress: Progress = silent,
+) -> dict:
+    """Train a registered model again, with the rows of `source` whose outcome is known.
+
+    `source` is a table or a file with the inputs and the id of each row. The outcome comes from the record of use, and
+    for rows that are not in it from the column `actual` of the source, if it has one. Rows that the model has learned
+    from are not added twice. `save` names the table with all rows. The result is a new version, not in production."""
+    path, name = registry.resolve(store, model), model.partition("@")[0]
+    scorer = Scorer(path, model)
+    run, split = _origin(store, scorer, name)
+    progress("Looking for the known outcomes", None)
+    known = known_outcomes(store, name)
+    base = _learned_rows(store, split)
+    with registry.rows_for(store, scorer, source, options) as lf:
+        fresh, counts = _new_rows(store, scorer, split, base, lf, known, key, actual)
+    if not fresh.height:
+        raise PipelineError(_none(counts, known.height, source, name), "empty")
+    table = _free_name(store, save, split["table"])
+    progress(f"Adding {plural(fresh.height, 'row')} to those of {split['table']}", None)
+    _keep_table(store, table, split, base, fresh, name, source)
+    how = split["settings"]
+    more: dict[str, Any] = {k: how[k] for k in ("folds", "test_size", "seed")}
+    if split["classes"] and len(split["classes"]) == 2:
+        more["positive"] = split["classes"][1]
+    made = training.make_split(store, table, how["strategy"], **more)
+    from .renewal import training_again
+
+    new = training_again(store, run, progress, training.get_split(store, made["id"]))
+    progress("Registering the new version", None)
+    version = registry.register(store, new, name)
+    notes = [n for n in (one_sided(store, model),) if n]
+    out = {
+        "model": f"{name}@{version['version']}",
+        "version": version["version"],
+        "like": f"{name}@{scorer.version}",
+        "run": new,
+        "table": table,
+        "added": fresh.height,
+        "rows": made["rows"]["dev"] + made["rows"]["test"],
+        "left_out": counts,
+        "notes": notes,
+    }
+    out["words"] = _words(out)
+    store.audit(
+        "live model trained again",
+        model=name,
+        version=out["version"],
+        like=scorer.version,
+        added=fresh.height,
+        source=Path(source).name,
+        **({"by": by} if by else {}),
+    )
+    return out
+
+
+def _origin(store: Store, scorer: Scorer, name: str) -> tuple[dict, dict]:
+    """The run and the split behind a version, or why it cannot be trained again here."""
+    task = scorer.spec["task"]
+    if task in core.PATTERN_TASKS:
+        raise PipelineError(
+            "Groups and unusual rows have no outcome to learn from. Look for them again.", "usage"
+        )
+    if task in ("survival", "forecasting"):
+        raise PipelineError(
+            "This kind of model learns from the whole history. Add the newer file in place of its table, then train "
+            "again on the Model page.",
+            "usage",
+        )
+    if scorer.spec.get("id") is None:
+        raise PipelineError(
+            f"{name} has no column that names each row, so outcomes cannot find their rows. Use a column as identifier "
+            "on the Data page and train once by hand.",
+            "no_id",
+        )
+    try:
+        run = training.get_model_run(store, scorer.run)
+        split = training.get_split(store, scorer.manifest["lineage"]["split"])
+    except PipelineError as error:
+        raise PipelineError(
+            f"{scorer.name} was not made in this project, so its settings and rows are not here.", "not_found"
+        ) from error
+    if split["table"] not in store.manifest()["tables"]:
+        raise PipelineError(f"The table {split['table']} is no longer in the project.", "not_found")
+    if run["model"] == "custom_network" and (missing := portable_network.installed()):
+        raise PipelineError(missing, "no_torch")
+    return run, split
+
+
+def _learned_rows(store: Store, split: dict) -> pl.LazyFrame:
+    """All rows of the table behind a version as they were imported, in the types they had then."""
+    meta = data.snapshot_meta(store, split["snapshot"])
+    lf = store_files.scan_source(data.source_file(store, split["snapshot"]), meta["dialect"])
+    schema, types = lf.collect_schema(), split["types"]
+    return lf.select(ROW, *(_as_kept(c, k, schema[c]) for c, k in types.items()))
+
+
+def _as_kept(column: str, kind: str, dtype: pl.DataType) -> pl.Expr:
+    """A value in its type. Yes and no stay as they were written, because the model gives its answers in those words."""
+    return core.clean_text(column).alias(column) if kind == "boolean" else core.cast_expr(column, kind, dtype)
+
+
+def _in_file(split: dict, column: str | None) -> str | None:
+    return core.names_before(split["steps"], split["types"]).get(column, column) if column else None
+
+
+def _new_rows(
+    store: Store,
+    scorer: Scorer,
+    split: dict,
+    base: pl.LazyFrame,
+    lf: pl.LazyFrame,
+    known: pl.DataFrame,
+    key: str | None,
+    actual: str | None,
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """The rows with a known outcome that the version has not seen, in the columns and types of its table, and how many
+    were left out for which reason."""
+    spec, types = scorer.spec, split["types"]
+    schema = lf.collect_schema()
+    lf = lf if ROW in schema else lf.with_row_index(ROW)
+    ids, target = _in_file(split, spec["id"]), _in_file(split, split["target"])
+    if target not in types or (
+        spec["task"] == "regression"
+        and any(
+            s["op"] != "rename" and split["target"] in (s.get("name"), s.get("column"))
+            for s in split["steps"]
+        )
+    ):
+        raise PipelineError(
+            f"{split['target']} is worked out by a step of the table, so an outcome cannot be put in its place. Add the "
+            "new rows to the file and import it again.",
+            "usage",
+        )
+    key = next((k for k in (key, ids, spec["id"]) if k and k in schema), key or ids)
+    needed = [split["settings"].get(k) for k in ("group", "time")]
+    needed = [_in_file(split, c) for n in needed for c in core.as_names(n)] + [
+        _in_file(split, spec.get("weight")) if not spec.get("once") else None
+    ]
+    wanted = {*core.read_inputs(spec), *filter(None, needed)} - {target}
+    if missing := sorted(c for c in {key, *wanted} if c not in schema):
+        raise PipelineError(
+            f"The rows have no column {listed(missing)}. They need the id and all columns that the model reads.",
+            "column_missing",
+        )
+    named = lf.select(ROW, core.cast_expr(key, types[ids], schema[key]).cast(pl.String).alias("id")).collect()
+    counts = {"without an id": named["id"].null_count()}
+    named = named.filter(pl.col("id").is_not_null())
+    named = named.with_columns(k=pl.Series(watch._digests(named["id"]), dtype=pl.String))
+    told = named.join(known.select("k", "what"), on="k", how="left", maintain_order="left")
+    of_file = next((c for c in (actual, target, split["target"]) if c and c in schema), None)
+    if actual and of_file != actual:
+        raise PipelineError(f"The rows have no column {actual}.", "column_missing")
+    if of_file:
+        strange: dict[str, int] = {}
+        own = watch.outcome_rows(scorer, lf, key, of_file, strange)
+        own = own.select(ROW, _in_words(own["a"], spec).alias("own"))
+        told = told.join(own, on=ROW, how="left", maintain_order="left")
+        told = told.with_columns(what=pl.coalesce("what", "own")).drop("own")
+        counts["with an outcome the model does not know"] = sum(strange.values())
+    counts["without a known outcome"] = told["what"].null_count()
+    told = told.filter(pl.col("what").is_not_null())
+    once = told.unique("id", keep="last", maintain_order=True)
+    counts["with an id that comes again later"] = told.height - once.height
+    seen = base.select(pl.col(ids).cast(pl.String).alias("id"), there=pl.col(target).is_not_null())
+    seen = seen.filter("there").select("id").unique().collect()
+    new = once.join(seen, on="id", how="anti", maintain_order="left")
+    counts["that the model has learned from or was tested on"] = once.height - new.height
+
+    there = {c: types[c] for c in types if c in schema and c not in (target, ids)}
+    picked = lf.join(new.lazy().select(ROW), on=ROW, how="semi", maintain_order="left")
+    lost = core.cast_failures(picked, {c: t for c, t in there.items() if c in wanted})
+    columns = [_as_kept(c, t, schema[c]) for c, t in there.items()]
+    rows = picked.select(ROW, core.cast_expr(key, types[ids], schema[key]).alias(ids), *columns).collect()
+    rows = rows.join(new.select(ROW, "what"), on=ROW, how="left", maintain_order="left")
+    if lost:  # a value that is there but cannot be read is not the same as a blank
+        had = picked.select(
+            ROW, *(core.clean_text(c).is_not_null().alias(c) for c in lost if schema[c] == pl.String)
+        ).collect()
+        bad = [rows[c].is_null() & had[c] for c in had.columns if c != ROW]
+        keep = (
+            ~pl.DataFrame({str(i): b for i, b in enumerate(bad)})
+            .select(pl.any_horizontal(pl.all()))
+            .to_series()
+        )
+        counts["with a value that does not fit its column"] = int((~keep).sum())
+        rows = rows.filter(keep)
+    kind = "text" if types[target] == "boolean" else types[target]
+    answer = (
+        pl.col("what").cast(pl.Float64)
+        if kind in core.NUMERIC_TYPES
+        else core.cast_expr("what", kind, pl.String)
+    )
+    rows = rows.with_columns(answer.alias(target))
+    if rows[target].null_count():
+        raise PipelineError(f"The outcomes cannot be written in the form of {target}.", "type_mismatch")
+    return rows.drop(ROW, "what"), {k: n for k, n in counts.items() if n}
+
+
+def _keep_table(
+    store: Store, table: str, split: dict, base: pl.LazyFrame, fresh: pl.DataFrame, model: str, source: str
+) -> None:
+    """The rows of the table behind the version, with the new ones under them, under a name of their own."""
+    ids, target = _in_file(split, _role(store, split, "id")), _in_file(split, split["target"])
+
+    def fetch(work: Path) -> tuple[Path, dict]:
+        schema = base.collect_schema()
+        again = fresh.lazy().select(ids).unique()  # rows that waited for their outcome come once
+        waiting = base.filter(pl.col(target).is_null()).join(again, on=ids, how="semi").select(ROW)
+        new = fresh.lazy().select(
+            pl.col(c).cast(t) if c in fresh.columns else pl.lit(None, dtype=t).alias(c)
+            for c, t in schema.items()
+            if c != ROW
+        )
+        old = base.join(waiting, on=ROW, how="anti", maintain_order="left").drop(ROW)
+        file = store_files.write(store, pl.concat([old, new]), work / "source")
+        label = f"{split['table']} with outcomes of {model}"
+        meta = data.new_meta(label, store_files.rows_sha256(file), file.stat().st_size, {}, [])
+        meta["source"]["origins"] = data.origins(data.snapshot_meta(store, split["snapshot"]))
+        meta["source"]["collected"] = {
+            "table": split["table"],
+            "model": model,
+            "rows": fresh.height,
+            "from": source,
+        }
+        return file, meta
+
+    data.add_table(store, table, fetch, like=split["table"], options={})
+    entry = store.table_entry(table)
+    if (
+        entry["steps"] != split["steps"]
+    ):  # the table was cleaned further since, and the model knows it as it was
+        data.set_steps(store, table, split["steps"])
+
+
+def _role(store: Store, split: dict, role: str) -> str:
+    return next(c for c, r in store.table_entry(split["table"])["roles"].items() if r == role)
+
+
+def _free_name(store: Store, asked: str | None, table: str) -> str:
+    known = store.manifest()["tables"]
+    if asked:
+        if check_name(asked, "table name") in known:
+            raise PipelineError(f"There is already a table named '{asked}'. Choose another name.", "exists")
+        return asked
+    first = table.partition(ENDING)[0] + ENDING
+    names = (first if n == 1 else f"{first}_{n}" for n in range(1, len(known) + 2))
+    return next(n for n in names if n not in known)
+
+
+def _none(counts: dict[str, int], known: int, source: str, name: str) -> str:
+    said = "; ".join(f"{n:,} {why}" for why, n in counts.items())
+    text = f"No row of {Path(source).name} can be added" + (f": {said}." if said else ".")
+    if not known:
+        text += (
+            f" The record of {name} holds no outcomes yet. Add what really happened first, or give rows that have a "
+            "column with it."
+        )
+    return text
+
+
+def _words(out: dict) -> str:
+    left = "".join(f" {n:,} left out {why}." for why, n in out["left_out"].items())
+    return (
+        f"{out['model']} learned from {plural(out['added'], 'new row')} with a known outcome beside the rows of "
+        f"{out['like']}, {out['rows']:,} in all.{left} It is not in production. Compare it with the live version on "
+        "rows that neither has learned from."
+    )

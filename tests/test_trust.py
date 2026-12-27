@@ -15,6 +15,8 @@ from lowcodeml import store_files, training
 from lowcodeml.portable import PipelineError
 from lowcodeml.scoring import Scorer
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
 BOOSTED = ["lightgbm", *(["xgboost"] if importlib.util.find_spec("xgboost") else [])]
 WHO = {"by": "Ada", "reason": "test"}
 
@@ -247,7 +249,7 @@ def numbers(rows, slope=1.0, seed=0):
 def test_a_sound_model_is_clearly_better(tmp_path):
     p = project(tmp_path, numbers(1000), "regression", test_size=0.2)
     run = p.train("ridge")
-    p.register(run, "m")
+    p.register(run, "m", **SAID)
     found = p.final_evaluation(run)
     r = found["range"]
     assert r["low"] < r["score"] < r["high"] and r["score"] == found["scores"][run["metric"]]
@@ -264,7 +266,7 @@ def test_a_sound_model_is_clearly_better(tmp_path):
 def test_an_unclear_lead_stops_the_promotion(tmp_path):
     p = project(tmp_path, numbers(700, slope=0.0, seed=4), "regression", test_size=0.2)
     run = p.train("ridge", features=["z"])
-    p.register(run, "m")
+    p.register(run, "m", **SAID)
     r = p.final_evaluation(run)["range"]
     assert r["verdict"] in ("unclear", "failed")
     gate = next(g for g in reg.gates(p.store, "m", 1) if g["gate"].endswith("on the test rows"))
@@ -308,7 +310,7 @@ def test_validation_far_from_the_test_is_named(tmp_path):
 def test_a_run_tested_before_ranges_reads_not_known(tmp_path):
     p = project(tmp_path, numbers(1000), "regression", test_size=0.2)
     run = p.train("ridge")
-    p.register(run, "m")
+    p.register(run, "m", **SAID)
     p.final_evaluation(run)
     path = p.store.path / "evaluations.json"
     kept = [{k: v for k, v in e.items() if k != "range"} for e in json.loads(path.read_text())]

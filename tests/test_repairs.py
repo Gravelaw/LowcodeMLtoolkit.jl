@@ -42,6 +42,8 @@ from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
 WHO = {"by": "dana", "reason": "test"}
 
 
@@ -74,7 +76,7 @@ def turned(tmp_path):
 
 def test_a_model_that_loses_to_the_average_on_the_test_rows_is_stopped(turned):
     run = turned.train("ridge")
-    turned.register(run, "m")
+    turned.register(run, "m", **SAID)
     found = turned.final_evaluation(run)
     assert found["simple"][run["metric"]] < found["scores"][run["metric"]]
     gates = {g["gate"]: g["passed"] for g in reg.gates(turned.store, "m", 1)}
@@ -88,7 +90,7 @@ def test_a_model_that_loses_to_the_average_on_the_test_rows_is_stopped(turned):
 
 def test_the_guess_is_worked_out_for_scores_from_before(turned):
     run = turned.train("ridge")
-    turned.register(run, "m")
+    turned.register(run, "m", **SAID)
     turned.final_evaluation(run)
     path = turned.store.path / "evaluations.json"
     seen = json.loads(path.read_text())

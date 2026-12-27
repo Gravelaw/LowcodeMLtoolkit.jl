@@ -17,7 +17,7 @@ from . import data, editions, registry, training, watch
 from . import portable as core
 from .jobs import busy_elsewhere
 from .portable import PipelineError
-from .project import Store, file_lock, read_json, replace
+from .project import Store, file_lock, held, read_json, replace
 from .words import plural
 
 ABANDONED = 24 * 3600  # seconds after which an unfinished file in .tmp belongs to nobody
@@ -40,6 +40,15 @@ def disk_space(store: Store) -> dict:
 
 def free_space(store: Store, items: list[str], accept_losses: bool = False) -> dict:
     """Delete items of `disk_space` for good. Items that runs still need are refused unless `accept_losses`."""
+    # New versions of tables that are made ready look unused until they are in place.
+    with held(
+        store.path / ".pipeline.lock",
+        "Tables of this project are being updated. Try again when that is done.",
+    ):
+        return _free_space(store, items, accept_losses)
+
+
+def _free_space(store: Store, items: list[str], accept_losses: bool) -> dict:
     if not items:
         raise PipelineError("Choose what to delete.", "usage")
     if job := busy_elsewhere(store):

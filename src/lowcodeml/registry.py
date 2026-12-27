@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import shutil
@@ -15,8 +16,9 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import data as tables
 from . import (
+    against,
+    card,
     forecasting,
     insight,
     originals,
@@ -29,6 +31,7 @@ from . import (
     scores,
     store_files,
 )
+from . import data as tables
 from . import portable as core
 from .described import shared_labels
 from .notes import in_words
@@ -60,14 +63,24 @@ ROLLED_BACK = "model rolled back"
 # ---- making a bundle
 
 
-def register(store: Store, run_id: str | int, name: str) -> dict:
-    """Package a run as the next version of a model. A version never changes afterwards."""
+def register(
+    store: Store,
+    run_id: str | int,
+    name: str,
+    meant_for: str | None = None,
+    not_meant_for: str | None = None,
+    contact: str | None = None,
+) -> dict:
+    """Package a run as the next version of a model. A version never changes afterwards. What it is meant for and not
+    meant for, and whom to ask, go into its card. Left out, they are those of the version before."""
     name = check_name(name, "model name")
     run = get_run(store, run_id)
     source = store.path / "runs" / run["id"]
     pattern = run["task"] in core.PATTERN_TASKS
     split = None if pattern else get_split(store, run["split"])
     _same_kind(store, name, run)
+    given = {"meant_for": meant_for, "not_meant_for": not_meant_for, "contact": contact}
+    uses = card.asked(given, card.newest(store.path / "models" / name))
     if (source / "steps.py").is_file() and any(s["op"] == "python" for s in run["spec"].get("steps", [])):
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
@@ -148,6 +161,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             },
             "environment": run["environment"],
             "seed": scorer.spec["seed"],
+            "uses": uses,
             "runs_project_code": scorer.needs_code,
             "notes": [*([] if pattern or not (w := suspect_words(store, run)) else [w]), *run["notes"]],
         }
@@ -314,7 +328,8 @@ def _card(
         ]
         top = ", ".join(r["feature"] for r in run["explanation"]["permutation"][:5])
         linked = "; ".join(" + ".join(g["features"]) for g in run["explanation"].get("groups") or [])
-        facts = [f"- Split: {split['settings']}"]
+        how = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in split["settings"].items() if v is not None)
+        facts = [f"- Split: {how}"]
         if weights := manifest.get("weights"):
             facts.append(
                 f"- {_counts(weights)}: {weights['rows']:,} rows, about as precise as "
@@ -381,6 +396,7 @@ def _card(
             f"- Needs these columns: {', '.join(manifest['inputs'])}",
             *(f"  - {c}: {text}" for c, text in manifest["made_by"].items()),
             "",
+            *card.lines(manifest["uses"]),
             *(["## Notes", "", *(f"- {line}" for line in written), ""] if written else []),
             "## Known limits",
             "",
@@ -454,15 +470,35 @@ def _read_manifest(folder: Path) -> dict:
     return manifest
 
 
-def package(folder: Path, out: str | Path) -> Path:
-    """Write a bundle as one .lcml file (a zip) that can be moved to another machine."""
+def package(folder: Path, out: str | Path, store: Store | None = None) -> Path:
+    """Write a bundle as one .lcml file (a zip) that can be moved to another machine. Its card has the answers and the
+    test of today; the version in the project stays as it was registered."""
     verify(folder)
-    out = Path(out)
+    out, manifest = Path(out), _read_manifest(folder)
+    text = _card_now(store, folder, manifest).encode()
+    changed: dict[str, bytes] = {}
+    if text != (folder / "CARD.md").read_bytes():
+        files = {**manifest["files"], "CARD.md": hashlib.sha256(text).hexdigest()}
+        new = {**manifest, "files": files}
+        if (uses := card.uses_of(folder, manifest)) is not None:
+            new["uses"] = uses
+        changed = {"CARD.md": text, "manifest.json": json.dumps(new, ensure_ascii=False, indent=1).encode()}
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in sorted([*_read_manifest(folder)["files"], "manifest.json"]):
-            archive.write(folder / name, name)
+        for name in sorted([*manifest["files"], "manifest.json"]):
+            if name in changed:
+                archive.writestr(name, changed[name])
+            else:
+                archive.write(folder / name, name)
     return out
+
+
+def _card_now(store: Store | None, folder: Path, manifest: dict) -> str:
+    """The card of a version with what was answered and tested since."""
+    text = (folder / "CARD.md").read_bytes().decode("utf-8")
+    if store and manifest["test"] is None and manifest["lineage"]["split"]:
+        text = card.with_test(text, _later_look(store, manifest))
+    return card.with_uses(text, card.uses_of(folder, manifest))
 
 
 class OpenBundle:
@@ -565,6 +601,8 @@ def list_models(store: Store) -> list[dict]:
             manifest = read_json(folder / "manifest.json")
             if manifest["test"] is None and manifest["lineage"]["split"]:
                 manifest["test"] = _later_test(store, manifest)
+            live = pointer["production"]
+            beside = against.latest(store, home.name, int(folder.name), live) if live else None
             versions.append(
                 {
                     "version": int(folder.name),
@@ -573,6 +611,7 @@ def list_models(store: Store) -> list[dict]:
                         k: manifest[k]
                         for k in ("run", "label", "task", "created", "metric", "validation", "test", "inputs")
                     },
+                    "beside_live": beside,
                     "forecast": manifest.get("forecast"),
                     "runs_project_code": manifest.get("runs_project_code", False),
                 }
@@ -603,11 +642,15 @@ def _live_since(history: list[dict]) -> dict | None:
 
 def _later_test(store: Store, manifest: dict) -> dict | None:
     """The score on the test rows when the run got it after it was registered. The version itself never changes."""
+    return (_later_look(store, manifest) or {}).get("scores")
+
+
+def _later_look(store: Store, manifest: dict) -> dict | None:
     try:
         looks = get_split(store, manifest["lineage"]["split"])["evaluations"]
     except PipelineError:
         return None  # the split was made elsewhere or is gone
-    return next((e["scores"] for e in looks if e["run"] == manifest["run"] and "scores" in e), None)
+    return next((e for e in looks if e["run"] == manifest["run"] and "scores" in e), None)
 
 
 def gates(store: Store, name: str, version: int) -> list[dict]:
@@ -626,6 +669,8 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
         if error.code == "code":  # nothing is wrong with the model: its own Python has to be allowed first
             raise
         check("intact", False, str(error), False)
+    if (uses := card.uses_of(folder, manifest)) is not None:  # versions from before this was asked have none
+        check(card.GATE, *card.gate(uses))
     if manifest["task"] in core.PATTERN_TASKS:
         _same_rows(store, folder, version, manifest, check)
         _pattern_gates(store, name, version, manifest, check)
@@ -653,7 +698,7 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     named = score_words(metric, run["spec"])
     named = named[0].upper() + named[1:]
     better = _beats(run["summary"], run["baseline"], metric, run["spec"])
-    simple = simplest(run)
+    simple = simplest(run, run.get("simple_guess", {}).get(metric))
     detail = f"{named} {manifest['validation'][metric]:.4g}"
     if run["task"] == "forecasting" and (said := forecasting.verdict_words(run)):
         detail += f". {said}"
@@ -664,38 +709,51 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     if found := rare.all_the_same(run):
         check("the answers are not nearly all the same", not found[0], found[1])
     if mine is not None:
-        _beats_on_test(store, run, mine, named, simple, check)
+        # A run from before may have been tested later, against a harder guess than in its validation.
+        way = mine.get("simple_guess", {}).get(metric)
+        _beats_on_test(store, run, mine, named, simplest(run, way) if "simple" in mine else simple, check)
     current = _pointer(folder.parent)["production"]
     if current and current != version:
-        live = _read_manifest(version_folder(store, name, current))
-        # The checksum covers row numbers and folds. Only the split itself also stands for the data in them.
-        if live["lineage"]["split"] != manifest["lineage"]["split"]:
-            check(
-                "not worse than production",
-                False,
-                "Validated on different rows, so the scores are not comparable.",
-            )
-        else:
-            old, new = live["validation"].get(metric), manifest["validation"][metric]
-            before = get_run(store, live["run"])
-            if not scores.same_meaning(metric, run, before):
-                old = (
-                    None  # a score of the user's own with this name, but with other costs or another formula
-                )
-            size = {
-                k: r["summary"].get(metric, {}).get("size", v)
-                for k, r, v in (("new", run, new), ("old", before, old))
-            }
-            passed = old is not None and core.loss(metric, size["new"], run["spec"]) <= core.loss(
-                metric, size["old"], run["spec"]
-            )
-            check(
-                "not worse than production",
-                passed,
-                f"{named}: version {current} {'has none' if old is None else f'{old:.4g}'}, "
-                f"version {version} {new:.4g}",
-            )
+        check("not worse than production", *_beside_live(store, name, version, current, manifest))
     return checks
+
+
+def _beside_live(store: Store, name: str, version: int, current: int, manifest: dict) -> tuple[bool, str]:
+    """Only a clear difference on the same rows says that a version is worse than the one in production."""
+    found = against.latest(store, name, version, current)
+    live = version_folder(store, name, current)
+    if found is None and _read_manifest(live)["lineage"]["split"] == manifest["lineage"]["split"]:
+        new, old = (
+            Scorer(version_folder(store, name, version), f"{name}@{version}"),
+            Scorer(live, f"{name}@{current}"),
+        )
+        if manifest["task"] in ("regression", "classification"):
+            found = against.on_validation(store, new, old)
+        else:
+            return _by_validation(store, version, current, manifest, _read_manifest(live))
+    if found is None:
+        if manifest["task"] in ("survival", "forecasting"):
+            return False, "Validated on different rows, so the scores are not comparable."
+        return (
+            False,
+            "Not known: they were validated on different rows. Compare this version with the live one first.",
+        )
+    return found["verdict"] in ("better", "same"), found["words"]
+
+
+def _by_validation(store: Store, version: int, current: int, manifest: dict, live: dict) -> tuple[bool, str]:
+    """Forecasts and survival models: the average over the same folds, without a range."""
+    metric, run, before = manifest["metric"], get_run(store, manifest["run"]), get_run(store, live["run"])
+    named = score_words(metric, run["spec"])
+    old, new = live["validation"].get(metric), manifest["validation"][metric]
+    if not scores.same_meaning(metric, run, before):
+        old = None  # a score of the user's own with this name, but with other costs or another formula
+    sizes = [r["summary"].get(metric, {}).get("size", v) for r, v in ((run, new), (before, old))]
+    passed = old is not None and core.loss(metric, sizes[0], run["spec"]) <= core.loss(
+        metric, sizes[1], run["spec"]
+    )
+    said = "has none" if old is None else f"{old:.4g}"
+    return passed, f"{named[0].upper()}{named[1:]}: version {current} {said}, version {version} {new:.4g}"
 
 
 def _beats_on_test(store: Store, run: dict, mine: dict, named: str, simple: str, check) -> None:
@@ -1116,9 +1174,44 @@ def drift(
     }
 
 
+def model_card(store: Store, model: str, **answers: str | None) -> dict:
+    """The card of a version, such as "churn@2". With answers (`meant_for`, `not_meant_for`, `contact`) it is completed
+    first. The version itself stays as it is."""
+    folder = resolve(store, model)
+    manifest = _read_manifest(folder)
+    if unknown := set(answers) - set(card.USES):
+        raise PipelineError(f"A card has {', '.join(card.USES)}. Not '{min(unknown)}'.", "usage")
+    if any(v is not None for v in answers.values()):
+        card.complete(store, folder, manifest, answers)
+    uses = card.uses_of(folder, manifest)
+    return {
+        "model": manifest["name"],
+        "version": int(folder.name),
+        "run": manifest["run"],
+        "uses": uses or dict.fromkeys(card.USES, ""),
+        "text": _card_now(store, folder, manifest),
+    }
+
+
+def prediction_files(store: Store) -> list[dict]:
+    """The prediction files in the project's folder for exports, the newest first."""
+    found = []
+    for sidecar in (store.path / "exports").glob("*.manifest.json"):
+        out = sidecar.with_name(sidecar.name.removesuffix(".manifest.json"))
+        record = read_json(sidecar)
+        if out.is_file() and "model_sha256" in record:
+            found.append({"file": out.name, "created": record["created"], "rows": record["rows"]})
+    return sorted(found, key=lambda f: f["created"], reverse=True)
+
+
 def lineage(store: Store, prediction_file: str | Path) -> dict:
-    """From a prediction file back to the model, run, split and training data."""
+    """From a prediction file back to the model, run, split and training data. A name alone means a file in the
+    project's folder for exports, unless there is one here."""
     path = Path(prediction_file)
+    if path.name == str(prediction_file) and not path.is_file():
+        path = store.path / "exports" / path.name
+    if not path.is_file():
+        raise PipelineError(f"There is no file {prediction_file}.", "not_found")
     sidecar = path.with_name(path.name + ".manifest.json")
     if not sidecar.is_file():
         raise PipelineError(f"{sidecar.name} is missing, so the origin of this file is unknown.", "not_found")
@@ -1148,14 +1241,35 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
         and e.get("version")
         and any(e["model"] == v["model"] and e["version"] == v["version"] for v in versions)
     ]
+    source = tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"]
+    of = next(
+        (
+            f"{v['model']}@{v['version']}"
+            for v in versions
+            if (v["model"], v["version"])
+            == (record.get("model_name") or v["model"], record.get("model_version"))
+        ),
+        None,
+    )
+    same = (
+        t
+        for t in store.manifest()["tables"]
+        if tables.table_meta(store, t)["source"]["sha256"] == record["input_sha256"]
+    )
+    rows = next(same, Path(str(record["input"])).name)
+    by = f"run {run['id']}, {run['label']}" + (f" ({of})" if of else "")
     return {
+        "file": path.name,
+        "rows_from": rows,
+        "sentence": f"{path.name} holds {record['rows']:,} predictions for {rows}, made by {by}, "
+        f"which learned from {source['name']}.",
         "predictions": {
             k: record[k]
             for k in ("created", "input", "input_sha256", "sources", "rows", "output_sha256")
             if k in record
         },
         "run": {k: run[k] for k in ("id", "created", "label", "metric", "summary", "environment")},
-        "training_data": tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"],
+        "training_data": source,
         "steps": (split or run)["steps"],
         "split": split and {"id": split["id"], "checksum": split["checksum"], **split["settings"]},
         "test_evaluations": split["evaluations"] if split else [],
@@ -1163,4 +1277,49 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
         "registered": versions,
         "approvals": approvals,
         "audit_log_intact": store.audit_intact(),
+    }
+
+
+def _moment(time: str) -> str:
+    """A time as people read it. All records are in UTC."""
+    return f"{time[:16].replace('T', ' ')} UTC"
+
+
+def origin(store: Store, file: str) -> dict:
+    """The origin of a prediction file in the form the report keeps."""
+    found = lineage(store, file)
+    made, data_, split, tests = (
+        found[k] for k in ("predictions", "training_data", "split", "test_evaluations")
+    )
+    lines = [
+        ("Made on", _moment(made["created"])),
+        ("Rows it answered for", f"{made['rows']:,} from {found['rows_from']}"),
+        ("Checksum of these rows", made["input_sha256"]),
+        ("Run", f"{found['run']['id']}, {found['run']['label']}, trained {_moment(found['run']['created'])}"),
+        (
+            "Registered as",
+            ", ".join(f"{v['model']}@{v['version']}" for v in found["registered"]) or "not registered",
+        ),
+        ("Learned from", data_["name"]),
+        ("Checksum of that file", data_["sha256"]),
+        ("Steps on the table", str(len(found["steps"]))),
+        ("Test rows", f"set aside by {split['strategy']}, seed {split['seed']}" if split else "none"),
+        ("Test rows opened", str(len(tests))),
+        (
+            "What happened to the version",
+            "; ".join(f"{e['event']}, {_moment(e['time'])}" for e in found["approvals"]) or "nothing",
+        ),
+        ("Audit log", "complete" if found["audit_log_intact"] else "was changed by hand"),
+    ]
+    return {
+        "title": f"Origin of {found['file']}",
+        "table": get_run(store, found["run"]["id"])["table"],
+        "run": found["run"]["id"],
+        "text": found["sentence"],
+        "scope": "The file is as it was written: its checksum matches.",
+        "columns": [
+            {"key": "what", "label": "What", "num": False},
+            {"key": "value", "label": "Value", "num": False},
+        ],
+        "rows": [{"what": a, "value": b} for a, b in lines],
     }

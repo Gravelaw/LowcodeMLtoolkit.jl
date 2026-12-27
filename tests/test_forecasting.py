@@ -21,6 +21,8 @@ from lowcodeml.portable import PipelineError
 from lowcodeml.serve import create_app
 from lowcodeml.training import get_split
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
 
 def shops(months: int = 72, seed: int = 0) -> pl.DataFrame:
     """Monthly sales of three shops of very different size, with a trend and a yearly season."""
@@ -342,7 +344,7 @@ def test_filters_and_derived_targets_also_apply_to_new_history(tmp_path):
 def test_a_registered_forecaster_in_production(sales, tmp_path, capsys):
     run = sales.train("lightgbm", params={"n_estimators": 30})
     sales.final_evaluation(run)
-    made = sales.register(run, "demand")
+    made = sales.register(run, "demand", **SAID)
     assert made["forecast"] == {"horizon": 4, "every": "month", "time": "month", "group": "shop"}
     sales.promote("demand", 1, by="Sam", reason="first")
     folder = str(sales.store.path)

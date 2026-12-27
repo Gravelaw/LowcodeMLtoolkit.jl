@@ -19,6 +19,8 @@ from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
 ROWS = 600
 
 
@@ -256,10 +258,11 @@ def test_kept_as_a_table(shop, groups, unusual):
 
 
 def test_versions_gates_and_drift(shop, groups, unusual, tmp_path):
-    shop.register(groups, "kinds")
+    shop.register(groups, "kinds", **SAID)
     gates = {g["gate"]: g["passed"] for g in registry.gates(shop.store, "kinds", 1)}
     assert gates == {
         "intact": True,
+        "says what it is for": True,
         "stable": True,
         "clearer than in shuffled data": True,
         "clearer than one cloud": True,
@@ -865,7 +868,7 @@ def test_weighted_groups_downstream(tmp_path):
     table.drop("stands_for").write_csv(tmp_path / "new.csv")
     p.predict(run, tmp_path / "new.csv", tmp_path / "said.csv")
     assert pl.read_csv(tmp_path / "said.csv")["group"].to_list() == answers(p, run)["answer"].to_list()
-    p.register(run, "kinds")
+    p.register(run, "kinds", meant_for="planning", not_meant_for="prices", contact="Ada")
     p.promote("kinds", 1, by="sam", reason="first")
     assert "of the weight" in (registry.resolve(p.store, "kinds@1") / "CARD.md").read_text("utf-8")
     assert p.drift("kinds", tmp_path / "people.csv", min_rows=100)["prediction"]["psi"] == pytest.approx(0)

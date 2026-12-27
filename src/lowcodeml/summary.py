@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import data, forecasting, scores, training
+from . import data, forecasting, scores, training, weak
 from .portable import (
     PATTERN_TASKS,
     PipelineError,
@@ -22,6 +22,7 @@ from .portable import (
 )
 from .project import Store
 from .report import groups_words
+from .side_by_side import beside_words
 from .words import listed, num, pct, plural
 
 LEVELS = {"stop": "Do not use yet", "care": "Read with care", "know": "Good to know"}
@@ -31,6 +32,7 @@ PARTS = {
     "scores": "Scores beside the simple guess",
     "runs": "Other runs on the same rows",
     "columns": "What it relies on",
+    "weak": "Where it is weakest",
     "needs": "Columns that new rows need",
 }
 _ON_ITS_OWN = re.compile(r"^By .+?, this model is not better than .+?\.(\s+|$)")
@@ -52,11 +54,18 @@ _KNOW = re.compile(
 # ---- one sentence
 
 
-def simplest(run: dict) -> str:
-    """The simplest answer, which every model has to beat."""
+def simplest(run: dict, metric: str | None = None) -> str:
+    """The simplest answer, which every model has to beat by this score."""
     if run["task"] == "forecasting":
         return forecasting.guess_of(run)["label"]
-    return "giving every row the same curve" if run["task"] == "survival" else "always predicting the average"
+    if run["task"] == "survival":
+        return "giving every row the same curve"
+    return f"always predicting {training.simplest(run, _way(run, metric))}"
+
+
+def _way(run: dict, metric: str | None = None) -> str | None:
+    """What the single number is for a score, see `training.GUESSES`."""
+    return run.get("simple_guess", {}).get(metric or run["metric"])
 
 
 def beats_simple(run: dict) -> bool:
@@ -101,7 +110,7 @@ def in_plain_words(run: dict) -> str:
         )
         if run["model"] == "baseline":
             return text
-        return f"{text} Always guessing the average is {num(base['mae']['mean'], 3)} off."
+        return f"{text} Always guessing {training.simplest(run, _way(run, 'mae'))} is {num(base['mae']['mean'], 3)} off."
     if curves.get("classes"):
         return (
             f"The answer is right for {pct(summary['accuracy']['mean'], 0)} of the rows. Always the most common one "
@@ -253,6 +262,7 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
         "scores": _scores(run, tested),
         "runs": _other_runs(store, run) if "runs" in wanted else None,
         "columns": _relied_on(run),
+        "weak": weak.part(found) if (found := weak.kept(store, run["id"])) else None,
         "needs": {"text": _needs(run)},
     }
     more = [{"key": p, "title": PARTS[p], **made[p]} for p in wanted if made[p]]
@@ -352,6 +362,8 @@ def _scores(run: dict, tested: dict | None) -> dict:
         note = f"Bias: {about}."
     if run["task"] not in PATTERN_TASKS:
         note += f" The simple guess is {simplest(run)}."
+        if run.get("simple_guess") and not _way(run):
+            note += " Scores that count the plain distance are compared with the middle value or the best single number."
     return {"text": _range_words(tested.get("range")), "note": note, "columns": columns, "rows": rows}
 
 
@@ -390,17 +402,7 @@ def _other_runs(store: Store, run: dict, most: int = 5) -> dict | None:
     for row in found["runs"]:
         said = "this run"
         if row["run"] != run["id"]:
-            difference = row.get("difference")
-            better = "better" if difference and (difference > 0) == up else "worse"
-            said = (
-                "the same"
-                if not difference
-                else f"clearly {better}"
-                if row.get("clear")
-                else f"{better}, but it won a search here, so it may be luck"
-                if row.get("chosen_here")
-                else f"{better}, could be chance"
-            )
+            said = beside_words(row, up)
         rows.append(
             {
                 "id": row["run"],

@@ -24,6 +24,9 @@ from lowcodeml.project import Store
 pytestmark = pytest.mark.anyio
 
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
@@ -171,7 +174,7 @@ async def test_from_a_file_to_a_live_model_over_stdio(home):
         await call("final_evaluation", project="demo", run=first["id"])  # only shows the stored scores
         assert asked == []
 
-        await call("register_model", project="demo", run=first["id"], name="churn")
+        await call("register_model", project="demo", run=first["id"], name="churn", **SAID)
         assert all(g["passed"] for g in await call("check_model", project="demo", name="churn", version=1))
         await call("promote_model", project="demo", name="churn", version=1, reason="better than guessing")
         assert "version 1 of the model 'churn'" in asked.pop()
@@ -224,7 +227,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
     p.split("people")
     run = p.train("logistic")["id"]
     p.final_evaluation(run)
-    p.register(run, "churn")
+    p.register(run, "churn", **SAID)
     p.promote("churn", 1, by="Ada", reason="first")
     p.register(run, "churn")
     p.promote("churn", 2, by="Ada", reason="second")
@@ -282,7 +285,10 @@ async def test_a_refusal_names_the_command_and_failed_gates_come_first(home):
     client, asked = connect(server(home).mcp, YES)
     async with client:
         call = Assistant(client, asked)
-        assert (await call("promote_model", **go, waive=True))["waived"] == ["final evaluation"]
+        assert (await call("promote_model", **go, waive=True))["waived"] == [
+            "says what it is for",
+            "final evaluation",
+        ]
         assert "WARNING" in asked[0]
 
 
@@ -313,6 +319,29 @@ async def test_tables_are_moved_to_the_other_form_after_a_yes(home):
         assert ("can never open the project again" in asked[0]) == (other == "duckdb")
         assert (await call("storage", project="demo"))["other_form"] == 0
     assert p.frame("people").equals(rows)
+
+
+async def test_the_user_reads_what_they_accept_with_a_new_file(home):
+    at = {"project": "demo", "table": "people"}
+    client, asked = connect(server(home).mcp, NO)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        await call.refused("do_again", **at)
+        assert "repeat rows" not in asked[-1] and "visit_4" not in asked[-1]
+        await call.refused("do_again", **at, accept_repeats=True, new_columns="fold")
+        assert (
+            "let combinations repeat rows, so that totals can count the same row more than once" in asked[-1]
+        )
+        assert "make rows of new numbered columns" in asked[-1]
+        await call.refused("do_again", **at, new_columns="leave")
+        assert "leave new numbered columns" in asked[-1] and "repeat rows" not in asked[-1]
+    client, asked = connect(server(home).mcp)  # an app that cannot ask names the whole command
+    async with client:
+        said = await Assistant(client, asked).refused(
+            "do_again", **at, accept_repeats=True, new_columns="fold"
+        )
+        assert "again people --accept-repeats --new-columns fold -p" in said
 
 
 async def test_the_model_cannot_answer_for_the_user(home):
