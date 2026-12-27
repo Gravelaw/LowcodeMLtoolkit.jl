@@ -71,7 +71,7 @@ function receives(app, found, home) {
       await put(home, { send: send.value, never: never.chosen, keep_days: Number(days.value), ...(allow && { allow: allow.chosen }), ...said() });
       toast("Saved. It holds from the next question on.");
       app.reload();
-    }, send.node, h("p", null, found.goes_to), h("p", null, found.connected), open.length > 0 && notice("warn", `Which columns name people in ${open.map((t) => t.table).join(", ")}? Look at the ticks below, change what is wrong, and save. Until then an assistant gets no numbers from there. Columns that name shops, machines or products need no tick.`), open.map((t) => t.node), allow,
+    }, send.node, h("p", null, found.goes_to), h("p", null, found.connected), open.length > 0 && notice("warn", `Which columns name people in ${open.map((t) => t.table).join(", ")}? Look at the ticks below, change what is wrong, and save. Until then an assistant gets no numbers from there. Columns that name shops, machines or products need no tick. If a column of people has none, an assistant can get numbers of a single person.`), open.map((t) => t.node), allow,
     before.length > 0 && fold("Columns that name people, as you said before", before.map((t) => t.node)),
     fold(found.never.length ? `More choices: ${plural(found.never.length, "column")} never sent` : "More choices", never, field("Keep what assistants did for this many days", days, "From 30 to 3,650.")),
     h("small", null, `Smallest group: ${num(found.smallest)}, as in the report. ${found.cannot}`)));
