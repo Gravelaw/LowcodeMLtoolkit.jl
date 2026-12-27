@@ -3922,8 +3922,9 @@ def short_number(value: float) -> str:
 
 
 def environment() -> dict:
+    from . import __version__
+
     names = [
-        "lowcodeml",
         "polars",
         "numpy",
         "scikit-learn",
@@ -3934,7 +3935,7 @@ def environment() -> dict:
         "scipy",
         "threadpoolctl",
     ]
-    versions = {}
+    versions = {"lowcodeml": __version__}  # the name that older runs have
     for name in names:
         try:
             versions[name] = metadata.version(name)

@@ -219,7 +219,7 @@ def test_a_stream_may_not_write_into_its_input(cli, tmp_path):
 
 
 def test_the_names_from_before_the_app_was_renamed_still_work(monkeypatch, tmp_path):
-    commands = {c.name: c.value for c in metadata.distribution("lowcodeml").entry_points}
+    commands = {c.name: c.value for c in metadata.distribution("ithax-ml").entry_points}
     assert commands["ithax-ml"] == commands["lowcodeml"]
     keys, model = [], tmp_path / "m.lcml"
     model.write_bytes(b"")
