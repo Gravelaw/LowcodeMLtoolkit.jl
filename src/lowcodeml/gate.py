@@ -23,7 +23,19 @@ from typing import Any
 
 import polars as pl
 
-from . import codes, corrections, counted, data, doors, holds, registry, testlog, training
+from . import (
+    codes,
+    corrections,
+    counted,
+    data,
+    doors,
+    holds,
+    library,
+    registry,
+    reuse,
+    testlog,
+    training,
+)
 from .assistants import settings
 from .explore import _key, filtered, period_name, with_parts
 from .portable import ROW, ROW_REMOVING, PipelineError
@@ -70,7 +82,7 @@ def _words(text: str) -> list[str]:
 _MOMENT = re.compile(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?([+-]\d\d:\d\d|Z)?")
 _POWER = re.compile(r"\b\d+(\.\d+)?e[+-]?\d+\b", re.I)
 _HEX = re.compile(r"[0-9a-f]{12,64}")
-_OF_PROGRAM = {"made_from", "split", "id", "job", "sha256"}  # keys whose value may be a checksum
+_OF_PROGRAM = {"made_from", "split", "id", "job", "sha256", "checksum"}  # keys whose value may be a checksum
 # Under these keys stands a name of the program, also if a label in some column is spelled the same.
 _FIXED = {
     *("type", "types", "kind", "state", "model", "task", "strategy", "metric", "roles", "column", "method"),
@@ -239,6 +251,8 @@ class Judge:
             for file in (store.path / folder).rglob("*.json") if (store.path / folder).is_dir() else ():
                 names.add(file.parent.name if folder == "networks" else file.stem)
                 names.update(_named(file, ("name",)))
+        for one in library.saved():  # kept for all projects
+            names.update((one["name"], *one.get("columns", ())))
         return {n for n in names if n} - self.closed
 
 
@@ -336,6 +350,10 @@ class Gate:
         """Refuse what cannot be answered without rows. The words of a refusal name no value."""
         tool, asked = self._meant(tool, asked)
         self._closed(asked)
+        if tool == "save_for_all_projects" and asked.get("table") in self.judge.tables:
+            self._to_keep(asked)
+        if tool == "use_saved_fixes":
+            self._no_closed(self._saved_fixes(asked))
         if tool in OF_VALUES:
             for table in self._named_tables(asked):
                 data.wait_for_yes(self.judge.store, table)
@@ -347,6 +365,12 @@ class Gate:
             self._marks(asked.get("table"), asked.get("steps"))
         if tool == "preview_table_step" and asked.get("table") in self.judge.tables:
             self._marks(asked["table"], [*self.judge.tables[asked["table"]]["steps"], asked.get("step")])
+        if tool == "use_saved_fixes" and asked.get("table") in self.judge.tables:
+            self._saved_steps(asked)
+        for table in (asked.get("original_tables") or {}).values() if tool in OF_VALUES else ():
+            about_people = table in self.judge.tables and self.judge.about(table)["people"]
+            if about_people and (few := self.judge.few(table)):
+                raise PipelineError(f"No numbers about {few} are sent in this project. {ALLOW}", "not_sent")
         if tool == "time_from_dates" and not asked.get("until"):
             raise PipelineError(
                 "Ask the user until when they know about the rows where it has not happened yet, and give that day, or "
@@ -355,6 +379,8 @@ class Gate:
             )
         if tool in OF_SERIES:
             self._series(asked)
+        if tool == "prepared_table" and asked.get("rows"):
+            raise refusal("The first rows are values of single rows. Leave `rows` out to read the columns.")
         if tool in ROWS_OF or (
             tool == "try_row" and (asked.get("id") is not None or asked.get("row") is not None)
         ):
@@ -434,6 +460,38 @@ class Gate:
                     "in the workbench.",
                     "not_sent",
                 )
+
+    def _saved_steps(self, asked: dict) -> None:
+        """Saved fixes follow the same rules as steps that the assistant writes itself."""
+        table, new = asked["table"], self._saved_fixes(asked)
+        old = self.judge.tables[table]["steps"]
+        if asked.get("instead"):
+            name = reuse.found_name(str(asked.get("name")))
+            old = [s for s in old if s.get("saved", {}).get("name") != name]
+        self._steps({"table": table, "steps": [*old, *new]})
+        self._marks(table, [*old, *new])
+
+    def _saved_fixes(self, asked: dict) -> list[dict]:
+        """The steps that saved fixes would be here. The tool itself says when there are none of that name."""
+        try:
+            found = library.get("fixes", str(asked.get("name")))
+            return reuse.renamed(found["steps"], asked.get("columns") or {})
+        except (PipelineError, TypeError):
+            return []
+
+    def _to_keep(self, asked: dict) -> None:
+        """What is saved for all projects can be read from the others, so nothing about a closed column goes there."""
+        entry, which = self.judge.tables[asked["table"]], asked.get("which") or []
+        steps = [s for n, s in enumerate(entry["steps"], 1) if not which or n in which]
+        self._no_closed(steps if asked.get("kind") == "fixes" else entry.get("prep"))
+
+    def _no_closed(self, content: Any) -> None:
+        texts = list(_strings(content))
+        if any(re.search(rf"(?<!\w){re.escape(c)}(?!\w)", t) for c in self.judge.closed for t in texts):
+            raise PipelineError(
+                "It uses a column that is closed to assistants. A person can do this in the workbench.",
+                "closed",
+            )
 
     def _marks(self, table: str | None, steps: Any) -> None:
         """Refuse new steps that single out a few people: a column that marks them, or a fill that copies one value to
@@ -1047,6 +1105,34 @@ def _tried(gate: Gate, asked: dict, result: dict) -> dict:
         if _whole(one.get("rows")) and one["rows"] < least:
             one["rows"] = f"fewer than {least}"
     return result
+
+
+def _fixes(gate: Gate, asked: dict, result: dict) -> dict:
+    """What saved fixes would do, without the rows that show it, or the steps of the table with them."""
+    if "rows" in result:
+        gate.held += 1
+        result = {k: v for k, v in result.items() if k != "rows"}
+        result["looked_at"] = _about(result["looked_at"])  # the fixes before may have taken a few away
+    if _whole(gone := result.get("removed")) and gone < gate.judge.smallest:
+        gate.held += 1
+        result = {**result, "removed": f"fewer than {gate.judge.smallest}"}  # none or a few: not told apart
+    if isinstance(result.get("steps"), list):
+        result = {**result, "steps": _step_counts(gate, result["steps"])[0]}
+    return result
+
+
+def _to_save(gate: Gate, asked: dict, result: dict) -> dict:
+    """Values that were typed into fixes stay here, so the person has to look at them in the workbench."""
+    if not result.get("values"):
+        return result
+    gate.held += 1
+    out = {k: v for k, v in result.items() if k != "values"} | {"values_in_it": len(result["values"])}
+    if "next" in out:
+        out["next"] = (
+            "It holds values that are not sent here. Ask the user to look at them in the workbench, and call again with "
+            "values_seen if they may go to other projects."
+        )
+    return out
 
 
 def _few_classes(gate: Gate, asked: dict, result: Any) -> Any:
@@ -1740,6 +1826,10 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "save_result": _count,
     "describe_project": _described,
     "set_table_steps": _steps_log,
+    "use_saved_fixes": _fixes,
+    "saved_things": _to_save,
+    "save_for_all_projects": _to_save,
+    "add_saved_file": _to_save,
     "split_data": _few_classes,
     "check_file": _checked,
     "try_combine": _count,

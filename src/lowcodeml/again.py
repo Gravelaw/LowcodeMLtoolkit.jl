@@ -227,6 +227,8 @@ def one_trial(store: Store, which: Any, label: str = "") -> dict:
     }
     model = trial.get("model", run["model"])
     prep = dict(trial.get("prep") or {})
+    if "prep" in prep:  # a grid of whole preparations
+        out["prep"] = _whole(asked["grid"]["prep"], prep.pop("prep"))
     if "target.scale" in prep:
         scale, before = prep.pop("target.scale"), asked.get("target_scale")
         answer = before.get("answer") if isinstance(before, dict) else None
@@ -234,7 +236,10 @@ def one_trial(store: Store, which: Any, label: str = "") -> dict:
             {"scale": scale, "answer": answer} if answer else None if scale == "none" else scale
         )
     if prep or "prep" in out:
-        out["prep"] = {**(out.get("prep") or {}), **prep}
+        before = out.get("prep") or {}
+        out["prep"] = {**before, **prep}
+        if "saved" in before and any(before.get(k) != v for k, v in prep.items()):
+            out["prep"]["saved"] = {**before["saved"], "changed": True}
     seeds = asked.get("seeds") or 1
     if seeds > 1 and model in core.AVERAGED:
         out["seeds"] = seeds
@@ -249,6 +254,17 @@ def one_trial(store: Store, which: Any, label: str = "") -> dict:
         "label": label or f"{words}, trial {number} of {name}",
         "link": Picked(run["id"], trial, len(trials), run.get("drawings"), seeds),
     }
+
+
+def _whole(tried: list, words: str) -> dict:
+    """The preparation of a grid that a trial names."""
+    for number, one in enumerate(tried, 1):
+        if one == "auto":
+            if words == "auto":
+                return dict(core.AUTO_PREP)
+        elif words == ("{name}@{version}".format(**one["saved"]) if "saved" in one else f"settings {number}"):
+            return dict(one)
+    raise PipelineError(f"The preparation {words} is not among those that this run tried.", "integrity")
 
 
 def go_on(

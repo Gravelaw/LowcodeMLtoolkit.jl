@@ -671,6 +671,7 @@ def score_file(
     ahead: float | None = None,
     rejects: str | Path | None = None,
     rename: dict[str, str] | Callable[[list[str]], dict[str, str]] | None = None,
+    originals: Callable[[Path], tuple[pl.LazyFrame, dict]] | None = None,
 ) -> dict:
     """Score a file and write predictions in one step: either the complete file appears or nothing does.
 
@@ -684,6 +685,7 @@ def score_file(
     One value that does not fit refuses the file; with `rejects`, a .csv file, such rows go there with their number and
     the reason, and the others are scored. `rename` says which columns the model knows under another name: {name in the
     file: name of the model}, or a function that gets the columns.
+    `originals` puts the rows together from the original tables, see `originals.open_originals`; `source` only names them.
     """
     scorer.ask(since, ahead)
     source, out = Path(source), Path(out)
@@ -705,13 +707,17 @@ def score_file(
         refuse_same_file(rejects, out, source, *([contract] if contract else []))
     manifest_path = out.with_name(out.name + ".manifest.json")
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
-        lf, origin = open_source(source, Path(folder), options or {})
+        lf, origin = (
+            originals(Path(folder)) if originals else open_source(source, Path(folder), options or {})
+        )
         request = {"input_sha256": origin["sha256"], "model_sha256": scorer.sha256, "output": output}
         request["contract_sha256"] = core.sha256_file(contract) if contract else None
         if callable(rename):
             rename = rename(lf.collect_schema().names())
         if rename:
             request["read_as"] = rename
+        if "sources" in origin:
+            request["sources"] = origin["sources"]
         if scorer.names_sha256:  # other names are another answer
             request["names_sha256"] = scorer.names_sha256
         if plan:
@@ -764,6 +770,7 @@ def score_file(
             result = _named(lf, result, scorer.spec["target"])
         if known_rows:
             notes = [*known_rows(origin["sha256"]), *notes]
+        notes = [*origin.get("notes", []), *notes]
     id_column = scorer.spec.get("id")
     if id_column:
         _check_ids(result[id_column])
@@ -876,7 +883,14 @@ def open_source(source: Path, folder: Path, options: dict) -> tuple[pl.LazyFrame
             "sha256": core.sha256_file(source),
         }
     if source.suffix.lower() == ".parquet" and source.is_file() and not options.get("sql"):
-        return core.scan(source), {"name": source.name, "sha256": core.sha256_file(source)}
+        lf = core.scan(source)
+        try:
+            lf.collect_schema()
+        except (pl.exceptions.PolarsError, OSError) as error:
+            raise PipelineError(
+                f"{source.name} is not a Parquet file, or it is damaged.", "unreadable"
+            ) from error
+        return lf, {"name": source.name, "sha256": core.sha256_file(source)}
     defaults = {"sheet": None, "header_row": 1, "separator": None, "encoding": None, "sql": None}
     options = {k: v for k, v in options.items() if v is not None}
     copy, meta = tables._copy_in(source, folder, {**defaults, **options})

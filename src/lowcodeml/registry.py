@@ -16,14 +16,25 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import forecasting, insight, own_code, patterns, pretrained, rare, related, renames, scores
+from . import (
+    forecasting,
+    insight,
+    originals,
+    own_code,
+    patterns,
+    pretrained,
+    rare,
+    related,
+    renames,
+    scores,
+)
 from . import portable as core
 from .described import shared_labels
 from .notes import in_words
 from .portable import ROW, PipelineError
 from .project import Store, check_name, file_lock, now, read_json, write_json
 from .scoring import Scorer, open_source
-from .summary import LEVELS, cautions, verdict
+from .summary import LEVELS, cautions, relies, verdict
 from .target import words as target_words
 from .training import (
     GROUP_NAMES,
@@ -61,7 +72,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
         engines = ("portable.py", "portable_forecast.py", "portable_network.py", "portable_chronos.py")
-        for file in ("model.json", *engines, "steps.py", GROUP_NAMES):
+        for file in ("model.json", *engines, "steps.py", GROUP_NAMES, originals.FILE):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
         pretrained.pack(read_json(work / "model.json")["model"], work)  # so that a version works anywhere
@@ -629,7 +640,9 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     metric, run = manifest["metric"], get_run(store, manifest["run"])
     if "suspects" in run:  # forecasts and runs from before the search for them have none
         doubt = suspect_words(store, run)
-        check("does not know the answer beforehand", not doubt, doubt or "No input is in doubt.")
+        asked = relies(store, run)
+        fine = f"Not answered: {', '.join(asked)}." if asked else "No input is in doubt."
+        check("does not know the answer beforehand", not doubt, doubt or fine)
     if manifest["task"] != "forecasting":
         apart = related.still_open(store, get_split(store, manifest["lineage"]["split"]))
         unknown = "Not known: the test rows were set aside before this was looked at."
@@ -1043,13 +1056,16 @@ def drift(
     warn: float = 0.1,
     alert: float = 0.25,
     min_rows: int = MIN_DRIFT_ROWS,
+    unusual: dict[str, str] | None = None,
 ) -> dict:
     """Compare new rows with the training data. Small samples are refused, because PSI is noisy there.
 
+    `unusual` holds what putting the original tables together found: a sentence per column or table.
     A forecaster is checked on its accuracy instead: dates always move on, so their shift means nothing.
     """
     if scorer.forecasts:
         return forecasting.accuracy_check(scorer, baseline, lf)
+    unusual = unusual or {}
     raw = core.cast_table(lf, core.read_inputs(scorer.spec)).collect()
     if raw.height < min_rows:
         return {
@@ -1066,13 +1082,13 @@ def drift(
         for c, shape in baseline["columns"].items()
         if c != ids
     ]
-    for column, said in core.sign_words(lf, scorer.spec).items():
+    for column, said in {**unusual, **core.sign_words(lf, scorer.spec)}.items():
         row = next((c for c in columns if c["column"] == column), None)
-        if row is None:  # only the steps read it, so its shape is not known
+        if row is None:  # only the steps or the original tables have it, so its shape is not known
             row = {
                 "column": column,
                 "missing_before": None,
-                "missing_now": raw[column].null_count() / raw.height,
+                "missing_now": raw[column].null_count() / raw.height if column in raw.columns else None,
             }
             columns.append(row | {"psi": None, "status": "alert", "note": said})
         else:
@@ -1132,7 +1148,11 @@ def lineage(store: Store, prediction_file: str | Path) -> dict:
         and any(e["model"] == v["model"] and e["version"] == v["version"] for v in versions)
     ]
     return {
-        "predictions": {k: record[k] for k in ("created", "input", "input_sha256", "rows", "output_sha256")},
+        "predictions": {
+            k: record[k]
+            for k in ("created", "input", "input_sha256", "sources", "rows", "output_sha256")
+            if k in record
+        },
         "run": {k: run[k] for k in ("id", "created", "label", "metric", "summary", "environment")},
         "training_data": tables.read_json(store.path / "data" / run["snapshot"] / "meta.json")["source"],
         "steps": (split or run)["steps"],

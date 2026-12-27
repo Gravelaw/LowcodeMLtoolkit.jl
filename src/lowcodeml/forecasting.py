@@ -20,7 +20,18 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import again, kept, networks, own_code, portable_network, pretrained, renames, scores, tuning
+from . import (
+    again,
+    kept,
+    networks,
+    originals,
+    own_code,
+    portable_network,
+    pretrained,
+    renames,
+    scores,
+    tuning,
+)
 from . import data as tables
 from . import portable as core
 from . import portable_forecast as pf
@@ -998,11 +1009,13 @@ def train(
         write_json(work / "model.json", fitted)
         oof = _window_table(panel, spec, tested)
         oof.write_parquet(work / "oof.parquet")
+        behind = originals.remember(store, split["snapshot"], fitted["spec"], work)
         if fitted.get("totals"):
             sums.write_parquet(work / "totals.parquet")
         write_json(
             work / "run.json",
             {
+                **behind,
                 "created": started,
                 "label": label or (_usual_label(model, spec) if graphs else pf.named(spec)),
                 "task": "forecasting",

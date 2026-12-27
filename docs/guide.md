@@ -134,7 +134,7 @@ On a touch screen, tap to read a value, tap it again to keep it, and use two fin
 
 **Adjust** opens the settings: the range and name of each axis, logarithmic axes, colours, names in the legend, the order and number of bars, the size of dots and text, a line at a value of your own, and a title for images. "Use these colours and text for all charts" keeps your look in this browser.
 
-**Download** saves an image (PNG), a drawing (SVG) or the numbers (CSV). **Copy** copies the picture, or the numbers while the table is shown.
+**Download** saves an image (PNG), a drawing (SVG) or the numbers (Excel or CSV). **Copy** copies the picture, or the numbers while the table is shown.
 
 A chart of a large table draws 2,000 of its points. Zoom in, and the workbench loads the rows of that area. Charts in the saved report also show their values and zoom.
 
@@ -422,9 +422,9 @@ u["result"]["rebuilt"]  # how well each column comes back
 **From flagged rows to a model with a target.** Let somebody check the flagged rows, and learn from the verdicts.
 
 ```python
-made = p.make_list(u)  # a file with all flagged rows, at most 500, and one random row for every five of them
+made = p.make_list(u, kind="xlsx")  # an Excel file with all flagged rows, at most 500, and one random row for every five of them
 # Write yes or no in the column "verdict", in Excel for example, and save the file.
-back = p.read_list(made["list"], "checked.csv")
+back = p.read_list(made["list"], "checked.xlsx")
 # "38 of 200 flagged rows were real, and 0 of 40 random ones. Up to 9% of the other rows may still be real."
 back["words"]
 back["table"]  # a new table with the verdict as target
@@ -432,10 +432,11 @@ back["table"]  # a new table with the verdict as target
 
 - **The random rows show what the search missed.** They come from all rows that are not on the list for their score. The order is mixed and the file does not say which rows were flagged, so nobody is swayed. A known answer in the table, such as the target, is left out of the file.
 - Leave the verdict blank when nobody knows. Such rows are left out and never count as no; the checked rows then stand for them.
-- With a column of the role id, verdicts find their rows by it. An id that repeats is refused, and so is one that is not on the list: Excel drops zeros in front of a number and digits after the 15th. The other columns are compared too, so a list is refused when one column was sorted or moved without the others. Without such a column the list has row numbers and a checksum of the table.
+- **An Excel file or a CSV file.** In the Excel file each cell of the verdict offers yes and no, ids stay as they are, and sorting by a heading keeps the rows together. Its last sheet says how to fill it in. Without `kind` you get a CSV file, for any program.
+- With a column of the role id, verdicts find their rows by it. An id that repeats is refused, and so is one that is not on the list: Excel drops zeros in front of a number and digits after the 15th when it opens a CSV file. The other columns are compared too, so a list is refused when one column was sorted or moved without the others. Without such a column the list has row numbers and a checksum of the table.
 - The new table has a weight, `stands_for`: 1 for a flagged row, and for a random one the number of rows it stands for. **Scores count by it, learning does not**, because one random row can stand for a thousand others. `p.train("lightgbm", learn_weight=True)`, or `--with-weight`, learns with it too. Both are scored the same way, so compare them.
 - `p.lists()` shows the lists with what was found on each, also who checked them if you say so with `judge="..."`.
-- On the command line: `ithax-ml make-list 3`, `ithax-ml read-list 1 checked.xlsx`, `ithax-ml lists`. In the browser: "Make a list to check…" beside the flagged rows.
+- On the command line: `ithax-ml make-list 3 --kind xlsx`, `ithax-ml read-list 1 checked.xlsx`, `ithax-ml lists`. In the browser: "Make a list to check…" beside the flagged rows.
 
 **Ask in SQL.** Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes.
 
@@ -522,10 +523,12 @@ p.steps(
 
 ```python
 p.save_copy("passengers", "passengers cleaned")  # restore=True also undoes the steps on the first table
-p.save_file("passengers", "cleaned.csv")  # into the exports folder; .parquet works too
+p.save_file("passengers", "cleaned.xlsx")  # into the exports folder; .csv and .parquet work too
 ```
 
-On the command line: `ithax-ml save passengers --as "passengers cleaned"` or `--file cleaned.csv`. To predict new files, train on the first table: its models repeat the steps on every new file, and models of a copy do not.
+On the command line: `ithax-ml save passengers --as "passengers cleaned"` or `--file cleaned.xlsx`. To predict new files, train on the first table: its models repeat the steps on every new file, and models of a copy do not.
+
+**Excel files.** They hold the values as they are: text stays text, also `007` and `=1+1`, dates are dates, and blanks stay blank. The last sheet, "About", says which file and fixes the table comes from. Excel holds 1,048,575 rows and 15 digits per number: a longer table is refused, and columns with longer numbers are written as text, with a note. The numbers behind a chart, a test between groups and the list of runs can be saved as Excel files too.
 
 **Blanks.** The part "Blanks" of the same page draws which rows are blank in which columns, and sorts the columns into mostly, partly and hardly blank. Columns that are blank in the same rows are one line, and so are numbered columns such as `visit_1` to `visit_40`. "What to do…" offers, per line, to leave the blanks, to choose how models fill them, to add one yes/no column that marks them, not to use the columns, to remove the rows, or as a last resort to type a value. It says how many rows would go before you choose.
 
@@ -766,13 +769,30 @@ Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the ot
 
 Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
 
+**The table the model gets.** On a run, open "How the columns were prepared" and choose "The table the model gets" under "Show". You see the first 100 learning rows as the model got them, and for each column which input it was made from and what was done. "Save as CSV" and "Save as Parquet" write all learning rows with their row number, fold and target, to the last digit. Test rows are never in it. The preparation was learned from all of these rows together, so own folds made from the file give scores that are too good. Also `ithax-ml prepared 3 --out table.csv`, or `p.prepared(run)` in Python.
+
 **Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, single values that always go with one outcome (every row that says "Withdrawn" is a non-responder), numbers that alone tell a yes from a no, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
-**Is it known before the outcome?** Only you can say. The workbench asks where you choose the inputs and again on a run, with "Yes, I know it before" and "No, leave it out", and does not suggest opening the test rows until you have answered. On the command line a run prints the question. Answer with `ithax-ml roles trial --known-before CLOSED_REASON` or `ithax-ml roles trial CLOSED_REASON=ignore`. The answer is remembered and written in the log. "Change" beside it, or `--not-known-before CLOSED_REASON`, takes it back, and so does leaving the column out.
+**Is it known before the outcome?** Only you can say. The workbench asks where you choose the inputs and again on a run, with "Yes, I know it before" and "No, leave it out", and does not suggest opening the test rows until you have answered. On the command line a run prints the question. Answer with `ithax-ml roles trial --known-before CLOSED_REASON` or `ithax-ml roles trial CLOSED_REASON=ignore`. The answer is remembered and written in the log. "Change" beside it, or `--not-known-before CLOSED_REASON`, takes it back, and so does leaving the column out. After training, the run names up to three inputs that its predictions rely on most and that you have not answered for, and asks about each once.
 
 **Left out unless you say so.** Columns that name the rows, such as `customer_id`, and columns that were summarised from the same rows as the target are no inputs by default. Tick them, or give them the role `feature`, to use them.
 
-**Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same: `p.combine(..., like="the training table")` does it for new tables, and a query has to be run on them.
+**Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same: `p.combine(..., like="the training table")` does it for new tables, or give the model the original tables.
+
+**Predict from the original tables.** A model that learned from tables that were put together can do that part itself. On Deploy, choose "I have the original tables" under "Rows", and one table for each. Every row of the first table gets an answer. A table that rarely changes can stay the one in the project. Each table gets the types and fixes it had, except that no row of the first one is removed.
+
+```python
+p.predict(run, {"patients": "patients_may.csv", "visits": "visits_may.csv"}, "may.csv")
+```
+
+```sh
+ithax-ml score --model ill@production --table patients=patients_may.csv --table visits=visits_may.csv --out may.csv
+ithax-ml score --model ill@production --inbox arrivals --out results
+```
+
+With `--inbox` it waits for subfolders of `arrivals` that hold a file for each table, such as `may/patients.csv` and `may/visits.csv`, and scores each once. The files must have stayed the same for 10 seconds, so that none is read while it is being copied (`--settle` changes that). If a file changes, that folder is scored again. `--once` stops when nothing is left. `ithax-ml drift` takes `--table` too.
+
+At training, 200 rows of the first table are put together once as a whole and once in two halves. If a row then gets other values, as with a rank or an average over all rows, this way of predicting is refused and the run says why. It is also refused when one of the tables was itself made from others, or changed after they were put together. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 
@@ -968,6 +988,47 @@ print(p.network_code("churn"))  # the same network as PyTorch code
 A network is plain JSON with `nodes` and `edges`, in the folder `networks` of the project. On the command line, `ithax-ml network start careful churn` begins, `show` and `save` let you change it in an editor, and `check` looks at it. Then: `ithax-ml train custom_network --param network=churn`. An AI assistant can draw, check and train networks as well.
 
 Networks read tables and predict a number, a class or [the next periods](#forecasting). They can also read the last readings of a log, see above. Images and texts are not possible yet. A network cannot be part of a stack.
+
+## Keep work for your other projects
+
+What you set up once can be used in every project on this computer. Four kinds of things can be kept, each behind a button "Saved…":
+
+| What | Where the button is | What is kept |
+| --- | --- | --- |
+| Fixes and new columns | On the Clean page, beside "Choose a fix" | The steps, and which kind of column each one needs |
+| A preparation | Under Preparation, beside Automatic and Basic | All settings, also those for single columns |
+| Values to try | Under "Where to look", when you search for good settings | The model, the values, the limits, and the settings that stay |
+| Blocks of a network | On the page of the networks | The blocks and their settings |
+
+**Save one.** Press "Saved…", then "Save…", and give it a name. Rows and learned numbers are never saved. Values that you typed into a fix do go along, such as a label you replaced, so they are shown first. Fixes with Python of your own cannot be saved.
+
+**Use fixes in another table.** When a column has another name there, the most similar one of the right kind is suggested, and you choose. Five finished rows show what comes out before anything is saved.
+
+**Versions.** Saving under a name that is there makes the next version. A version never changes, and its number is never used again. A project keeps its own copy of what it uses, so it works the same after you delete a saved thing. When a newer version is there, the page says so and changes nothing by itself.
+
+**Compare preparations.** Under "Try other preparations too", tick saved ones. Each is tried whole, on the same folds. This works beside fixed settings, not in a search.
+
+**On another computer.** "Save as a file" writes one version to a small file, and "Add from a file…" reads it there.
+
+```
+ithax-ml saved fixes bills orders --only 1,3      # fixes 1 and 3 of the table orders
+ithax-ml saved use bills invoices --column "amount=Amount due" --try
+ithax-ml saved preparation customers orders
+ithax-ml train lightgbm --prep-from customers@3   # version 3; without @3 the newest
+ithax-ml saved search wide 0004                   # the values that run 0004 tried
+ithax-ml train lightgbm --search-from wide
+ithax-ml saved list
+ithax-ml saved file fixes bills bills.json        # and there: ithax-ml saved add bills.json
+```
+
+```python
+p.save_for_all("fixes", "bills", table="orders")
+q.use_fixes("invoices", "bills", {"amount": "Amount due"})
+q.train("lightgbm", prep="customers@3", search="wide")
+q.train("lightgbm", grid={"prep": ["auto", "customers", "careful"]})
+```
+
+They are in the folder `.ithax-ml` of your home folder, or in the one that `ITHAX_ML_HOME` names. An AI assistant can save and use them too, and asks you before it deletes one.
 
 ## Scores: which one to choose, and your own
 
@@ -1600,9 +1661,9 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | About | Tools |
 | --- | --- |
 | Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
-| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`*, `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`*, `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `remove_table`* (asks), `month_filters` |
+| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`*, `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`*, `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
 | Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
-| Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `backtest`, `final_evaluation`* (asks) |
+| Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `backtest`, `final_evaluation`* (asks) |
 | Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `check_model`, `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `draft_contract` |
 | Report | `add_to_report`*, `read_report`, `write_report`*, `update_report`*, `save_report`* (asks) |
 

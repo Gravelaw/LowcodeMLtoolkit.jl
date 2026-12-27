@@ -11,7 +11,7 @@ from test_mcp import NO, YES, connect, server
 from test_swap import TREE
 
 import lowcodeml as lc
-from lowcodeml import advice, assistants, corrections, counted, doors, networks
+from lowcodeml import advice, assistants, corrections, counted, doors, library, networks, reuse
 from lowcodeml.cli import main
 from lowcodeml.gate import ALLOW
 from lowcodeml.portable import PipelineError
@@ -45,7 +45,9 @@ allowed = ["Oslo"]
 column = "age"
 max = 30
 """
-LIST = ("make_check_list", {**P, "run": "1", "rows": 30, "others": 0.5})
+LIST = ("make_check_list", {**P, "run": "1", "rows": 30, "others": 0.5, "kind": "csv"})
+KEEP = ("save_for_all_projects", {**T, "kind": "fixes", "name": "tidy"})
+SENT = {"folder": "shared", "file": "sent.json"}
 RIGHT = [
     ("list_projects", {}),
     ("describe_project", P),
@@ -72,7 +74,17 @@ RIGHT = [
     ("check_file", {**P, "folder": "shared", "file": "staff.csv", "contract": CONTRACT}),
     ("preview_table_step", {**T, "step": {"op": "filter", "formula": "age > 30"}}),
     ("preview_table_step", {**T, "step": {"op": "replace", "column": "city", "values": {"Rome": "Roma"}}}),
+    KEEP,
+    ("save_for_all_projects", {**KEEP[1], "values_seen": True}),
+    ("saved_things", T),
+    ("saved_things", {**T, "kind": "fixes", "name": "tidy"}),
+    ("use_saved_fixes", {**T, "name": "tidy", "instead": True, "save": False}),
+    ("use_saved_fixes", {**T, "name": "tidy", "instead": True}),
+    ("write_saved_file", {**P, "kind": "fixes", "name": "tidy"}),
+    ("add_saved_file", {**P, **SENT, "name": "sent"}),
+    ("delete_saved_thing", {**P, "kind": "fixes", "name": "sent"}),
     ("set_table_steps", {**T, "steps": []}),
+    ("write_table", {**T, "file": "all.xlsx"}),
     ("query", {**P, "sql": "SELECT * FROM staff"}),
     ("query", {**P, "sql": "SELECT note, email FROM staff WHERE patient = 'pt7k'"}),
     ("save_query", {**P, "sql": "SELECT * FROM staff WHERE id < 300", "table": "most"}),
@@ -152,6 +164,8 @@ RIGHT = [
     ("network_options", P),
     ("train_model", {**P, "model": "logistic"}),
     ("get_run", {**P, "run": "3"}),
+    ("prepared_table", {**P, "run": "3"}),
+    ("prepared_table", {**P, "run": "3", "file": "learned.csv"}),
     ("note_run", {**P, "run": "3", "note": "fine"}),
     ("compare_runs", {**P, "runs": ["3", "3"]}),
     ("score_by_group", {**P, "run": "3", "column": "city"}),
@@ -187,6 +201,11 @@ RIGHT = [
     ("save_report", P),
     ("remove_table", {**P, "table": "most"}),
     ("free_disk_space", {**P, "items": ["data:nothing"]}),
+]
+# Typed by a person: a rare label, one address, one income.
+FIXES = [
+    {"op": "replace", "column": "city", "values": {"Zanzibarville": "Zanzibar"}},
+    {"op": "filter", "formula": "email != 'qx3@planted.example' and income != 9345677.25"},
 ]
 WRONG = [
     ("describe_project", {"project": "dmeo"}),
@@ -241,6 +260,11 @@ WRONG = [
     ("wait_for_job", {**P, "job": "abc"}),
     ("finish_job", {**P, "job": "abc"}),
     ("cancel_job", {**P, "job": "abc"}),
+    ("prepared_table", {**P, "run": "3", "rows": 5}),
+    ("prepared_table", {**P, "run": "99"}),
+    ("saved_things", {**T, "kind": "fixes", "name": "tdy"}),
+    ("use_saved_fixes", {**T, "name": "tdy"}),
+    ("write_table", {**T, "file": "all.doc"}),
     ("backtest", {**P, "run": "3"}),
     ("forecast", {**P, "model": "churn", "table": "staff"}),
     ("keep_forecast", {**P, "run": "3", "table": "staff"}),
@@ -309,9 +333,19 @@ async def ask(app, calls, reply=YES) -> list[tuple[str, bool, str]]:
 
 @pytest.fixture(scope="module")
 async def answers(tmp_path_factory):
-    """Every tool with right and wrong inputs, in a project where nobody chose anything."""
+    """Every tool with right and wrong inputs, in a project where nobody chose anything but a few fixes."""
     home = tmp_path_factory.mktemp("gate")
     p = new_home(home)
+    p.steps("staff", FIXES)
+    with pytest.MonkeyPatch.context() as patch:  # what is saved for all projects lies in the home folder
+        patch.setenv("ITHAX_ML_HOME", str(tmp_path_factory.mktemp("user")))
+        made = library.save("fixes", "sent", reuse.fixes_of(p.store, "staff"))
+        (home / "shared" / "sent.json").write_text(library.as_file("fixes", made["name"])["text"], "utf-8")
+        library.delete("fixes", "sent")
+        yield await _answers(p, home)
+
+
+async def _answers(p, home):
     right = await ask(server(home), RIGHT)
     return p, right, await ask(server(home), WRONG)
 
@@ -350,6 +384,44 @@ async def test_no_answer_holds_a_planted_text(answers):
     assert "not_sent" in summary
     [rule, *_] = json.loads(next(x for t, _, x in right if t == "check_rules"))["rules"]
     assert "broken" not in rule and rule["rows"] == "fewer than 5"
+
+
+async def test_saved_fixes_keep_their_typed_values_here(answers):
+    """The assistant hears that there are values to look at, but not which."""
+    _, right, wrong = answers
+    first, second = (json.loads(x) for t, _, x in right if t == "save_for_all_projects")
+    assert first["saved"] is False and first["values_in_it"] and "workbench" in first["next"]
+    assert second["version"] == 1 and "values" not in second
+    tried, used = (json.loads(x) for t, _, x in right if t == "use_saved_fixes")
+    assert "rows" not in tried and tried["removed"] == "fewer than 5" and used["added"] == 2
+    columns, _ = (json.loads(x) for t, _, x in right if t == "prepared_table")
+    assert columns["columns"] and "first" not in columns
+    assert "single rows" in next(x for t, _, x in wrong if t == "prepared_table")
+    one = [json.loads(x) for t, _, x in right if t == "saved_things"][1]
+    assert one["values_in_it"] == 2 and "values" not in one
+
+
+async def test_saved_fixes_are_no_way_around(p, tmp_path):
+    """Fixes that an assistant may not write itself, it cannot bring in from the saved ones either."""
+    p.steps("staff", [{"op": "derive", "name": "one", "formula": "income if id == 40 else None"}])
+    p.save_for_all("fixes", "marks", table="staff")
+    p.steps("staff", [{"op": "derive", "name": "copy", "formula": "income * 1"}])
+    p.save_for_all("fixes", "copies", table="staff")
+    p.steps("staff", [])
+    app = server(tmp_path)
+    [marked, copied] = await ask(app, [("use_saved_fixes", {**T, "name": n}) for n in ("marks", "copies")])
+    assert marked[1] and "fewer than 5" in marked[2] and not copied[1], (marked, copied)
+    p.assistants(never=["income"])
+    p.steps("staff", [])
+    use = ("use_saved_fixes", {**T, "name": "copies"})
+    [again] = await ask(app, [use])
+    assert again[1] and "income" not in again[2] and "closed" in again[2], again
+    p.assistants(send="rows")
+    [again] = await ask(app, [use])
+    assert again[1], again
+    p.steps("staff", [{"op": "derive", "name": "copy", "formula": "income * 1"}])
+    [kept] = await ask(app, [KEEP])
+    assert kept[1] and "income" not in kept[2], kept
 
 
 async def test_errors_say_what_would_be_right(answers):
