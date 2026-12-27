@@ -4989,6 +4989,15 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     press("button", "Clear")
     expect(rows).to_have_text("900 of 900 rows")
 
+    # Over the full width a chart spans both columns, and its words keep their size.
+    size = "(e) => [e.offsetWidth, getComputedStyle(e.querySelector('h2')).fontSize]"
+    half, words = parts.nth(0).evaluate(size)
+    for name, times in (("Full width", 2), ("Half width", 1)):
+        parts.nth(0).locator(".tile-menu > button").press("Enter")
+        press("button", name, page.locator(".menu:popover-open"))
+        wide, now = parts.nth(0).evaluate(size)
+        assert round(wide / half) == times and now == words
+
     # The order, taking a chart away and bringing it back.
     first = parts.nth(0).locator("h2")
     was = first.inner_text()
