@@ -1614,10 +1614,10 @@ def _projects_and_data(app: Server) -> None:
     def may_make(project: str, table: str, ctx: Context) -> Elicit[Approval]:
         try:
             plan = pipelines.proposal(app.store(project), table)
+            if plan["stops"]:
+                raise PipelineError(" ".join(plan["stops"]), "pipeline")
         except PipelineError as error:
             raise ToolError(_words(error)) from error
-        if plan["stops"]:
-            raise ToolError(" ".join(plan["stops"]))
         steps = "\n".join(f"{i}. {one_line(s, 300)}" for i, s in enumerate(plan["steps"], 1))
         question = f"Make a pipeline in the project '{project}' that keeps '{table}' up to date? Each run would:\n{steps}"
         return ask(ctx, question, "make it in the workbench (ithax-ml ui), under Data, Pipelines.")
