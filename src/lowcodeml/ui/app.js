@@ -6,6 +6,7 @@ import { showWork, tableLinks, tableList } from "./menu-tables.js";
 import { assistantSections } from "./assistants.js";
 import { addData } from "./pages-add.js";
 import { dataPage, removeTable, unsaved } from "./pages-data.js";
+import { askDates } from "./pages-watched.js";
 import { toBoard } from "./pages-boards.js";
 import { explorePage } from "./pages-explore.js";
 import { modelPage } from "./pages-model.js";
@@ -41,6 +42,14 @@ app.go = (page, query, words = "") => {
   location.hash = next;
 };
 app.reload = () => show(false);
+/** Take in changed tables without drawing the page again. False when another project is open by now. */
+app.refresh = async () => {
+  const id = app.id, { tables, revision } = await get(app.home());
+  if (app.id !== id) return false;
+  Object.assign(app.view, { tables, revision });
+  bar();
+  return true;
+};
 /** How many models have an alert, in words for the menu and the tab. It is looked up after the page, because a long record takes a while. */
 const alertWords = () => (app.alerts.length ? ` (${plural(app.alerts.length, "alert")})` : "");
 app.alertCount = () => h("span", { "data-alerts": "" }, alertWords());
@@ -76,11 +85,13 @@ app.act = async (action, params) => {
     return await act(action, params);
   } catch (error) {
     if (error.code === "open_times" && error.details[0] && (await askUntil(error))) return act(action, params);
+    if (error.code === "watched_again" && error.details[0] && (await askDates(app, error.details[0].table, error.details[0]))) return act(action, params);
+    if (error.code === "unsure" && (await mayExplore(error))) return act(action, params);
     throw error;
   }
 };
 const act = async (action, params) => {
-  const other = ["steps", "types"].includes(action);
+  const other = ["steps", "types"].includes(action) || (action === "use_fixes" && params.save !== false);
   if (!other) return asks(await post(`${app.home()}/actions/${action}`, params), action, params);
   saving++;
   try {
@@ -112,7 +123,7 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
   } catch (error) {
     if (always || mine === turn) {
       const fits = error.code === "misfits" && (await askToFit(error, params.name ?? params.table));
-      if (fits) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
+      if (fits || (error.code === "unsure" && (await mayExplore(error)))) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
       throw error;
     }
     toast(`Failed: ${title}. ${error.message}`, true);
@@ -134,25 +145,39 @@ function askToFit(error, name) {
 }
 /** Rows where it has not happened yet have no time. Resolves with true once they count until a day that the person confirmed. */
 function askUntil(error) {
-  const { table: name, column, until, before, after } = error.details[0], id = app.id, day = input(until, { type: "date", required: true });
+  const { table: name, column, until, before, after } = error.details[0], day = input(until, { type: "date", required: true });
   return new Promise((done) => {
     let yes = false;
     const { box, close } = dialog("Until when do the others count?", form("Count them until this day", async () => {
       const steps = app.view.tables[name].steps.map((s) => (s.op === "derive" && s.name === column ? { ...s, formula: `${before}${day.value}${after}` } : s));
       await act("steps", { table: name, steps, revision: app.view.revision });
-      const { tables, revision } = await get(app.home());
-      if ((yes = app.id === id)) { // the page asked for this change, so it goes on from the new table
-        Object.assign(app.view, { tables, revision });
-        bar();
-      }
+      yes = await app.refresh(); // the page asked for this change, so it goes on from the new table
       close();
     }, h("p", null, `Rows where it has not happened yet have no "${column}". Without them, it seems to happen much sooner than it does.`),
     field("Count them until", day, "The latest date in the table. If the data was taken later, choose that day."), h("small", null, `This changes the cleaning step that works out "${column}". You can change it back on the Data page.`)), [closer("Cancel")]);
     box.addEventListener("close", () => done(yes));
   });
 }
-// Several parts of a page can need the same file at once: they share one question. A "not now" holds until the next page.
+// Several parts of a page can need the same file or table at once: they share one question. A "not now" holds until the next page.
 const asked = new Map();
+// Here a "not now" holds as long as the app is open in this tab. The overview keeps the question.
+const explored = new Map();
+/** A table can show locked test rows and nobody can tell which. Resolves with true once the person says that it may be explored. */
+const mayExplore = (error) => {
+  const { table, of } = error.details[0], whose = of.join(" and "), key = `${app.id}/${table}/${whose}`;
+  if (!explored.has(key)) explored.set(key, new Promise((done) => {
+    let yes = false;
+    const { box, close } = dialog(`May ${table} be explored with test rows of ${whose}?`, form("Yes, explore it", async () => {
+      await act("may_explore", { table });
+      yes = true;
+      explored.delete(key); // when other rows are locked later, it asks again
+      close();
+    }, h("p", null, `${table} was made before test rows of ${whose} were set aside, and nobody can tell which of its rows they are. What you see here would spoil the last check of a model.`),
+    h("p", null, `Best make ${table} again: then it comes without them.`)), [closer("Not now")]);
+    box.addEventListener("close", () => done(yes));
+  }));
+  return explored.get(key);
+};
 window.addEventListener("hashchange", () => asked.clear());
 /** Show a Python file of the project and ask whether it may run on this computer. */
 permission.ask = (project, { file, sha256 }) => {
@@ -258,7 +283,7 @@ async function show(moveFocus = true) {
     const shown = await draw(app);
     if (mine !== turn) return;
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
-    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about)), shown.actions && h("div", { class: "acts" }, shown.actions));
+    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about), app.id && app.view?.practice && h("small", { class: "tag" }, "Made-up data for practice")), shown.actions && h("div", { class: "acts" }, shown.actions));
     const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
@@ -330,6 +355,7 @@ document.getElementById("top").after(edge("Width of the menu", "menu", { pane: (
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
+  const typing = document.activeElement?.matches(".tables .table-search input") ? document.activeElement.selectionStart : null;
   const dark = document.documentElement.dataset.theme === "dark", { id, view } = app, shut = document.documentElement.dataset.menu === "folded";
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
@@ -364,6 +390,11 @@ function bar() {
   ].filter(Boolean));
   const list = top.querySelector(".tables ul");
   if (list) list.scrollTop = scrolled;
+  if (typing !== null) {
+    const search = top.querySelector(".tables .table-search input");
+    search?.focus();
+    search?.setSelectionRange(typing, typing);
+  }
   working(); // first, because its line takes room from the list
   showTable();
 }
@@ -409,8 +440,8 @@ function recentJobs() {
 }
 const JOBS = {
   import: "Import a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", profile: "Measure columns",
-  suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
-  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
+  suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", blank_patterns: "Look at the blanks", compare_tables: "Compare two tables", about: "Look at a column", stands_out: "See what stands out", keep_differences: "Save rows as a table", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
+  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", prepared: "Show the table a model gets", save_prepared: "Write the table a model gets", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows", weak_spots: "Look for weak spots", compare_versions: "Compare two versions", train_again: "Train a live model again", look_again: "Look at a new file", again: "Do it again with a new file",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
 /** Where the form of the Model page opens with the best settings that a tuning found before it was stopped. */
@@ -446,7 +477,7 @@ async function resume(id) {
 /** Words people look for, and where the answer is. The last one names the purpose a project needs for it. */
 const FEATURES = [
   ["Clean a table (blanks, wrong values, spellings)", "data", { view: "clean" }], ["Charts and clustermaps", "explore", { q: "chart" }], ["Trend and season", "explore", { q: "pattern" }], ["Groups of similar rows (clustering)", "explore", { q: "alike" }],
-  ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }], ["Survival curves (Kaplan-Meier, log-rank test)", "explore", { q: "howlong" }], ["Hazard ratios (Cox)", "explore", { q: "sooner" }],
+  ["Unusual rows (anomalies, outliers)", "explore", { q: "unusual" }], ["Compare groups (t-test, ANOVA)", "explore", { q: "groups" }], ["Correlation", "explore", { q: "relate" }], ["Regression", "explore", { q: "regression" }], ["Survival curves (Kaplan-Meier, log-rank test)", "explore", { q: "howlong" }], ["Lifetime curves (Weibull, log-normal)", "explore", { q: "howlong" }], ["Survival table for a paper", "explore", { q: "paper" }], ["Hazard ratios (Cox)", "explore", { q: "sooner" }],
   ["Feature importance and SHAP", "model", {}, "model"], ["Train a model (forest, SVM, network, stack)", "model", {}, "model"], ["Find the best model and settings (tuning, AutoML)", "model", {}, "model"], ["Your own score (costs of mistakes, formula, Python)", "model", {}, "model"], ["Forecast", "model", {}, "forecasting"], ["Survival model (Cox, boosted trees)", "model", {}, "survival"], ["Drift", "deploy", { tab: "watch" }], ["Accuracy of a model in use, alerts, outcomes", "deploy", { tab: "watch" }], ["Promote or roll back a model", "deploy", { tab: "versions" }],
 ];
 function jump() {
@@ -486,7 +517,7 @@ function projectsPage() {
     title: "Projects",
     about: `Each project is a folder in ${app.info.workspace}. Nothing leaves this computer.`,
     actions: rows.length > 0 && begin,
-    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file."), begin)
+    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file. Without a file at hand, practice data shows how it works: made-up customers of a shop, some of whom leave, and their orders."), h("div", { class: "row" }, begin, button("Try it with practice data", async () => (location.hash = `#/${url((await post("practice", {})).project)}/data`))))
       : h("ul", { class: "cards" }, rows.map((p) => h("li", null,
         h("h2", null, icon("folder", 20), p.error ? p.id : h("a", { href: `#/${url(p.id)}/data` }, p.id)),
         h("p", { class: p.error ? "bad" : "" }, p.error ?? TASK_WORDS[p.task]),

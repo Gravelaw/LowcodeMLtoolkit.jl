@@ -6,7 +6,7 @@ Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
-- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table the rows cannot be told apart, so there the result says that locked rows can be among them.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are not recognised." If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. If a query from before the split gave the target another name or calculated with it, and the rows cannot be found, Explore waits: the overview, charts, tests, groups and what stands out ask you once, "May it be explored with test rows?" (`--even-so` on the command line, `p.may_explore(table)` in Python). AI assistants are refused until then. Your answer counts for all of Explore, and a note stays beside every result. You can still save the table as a file, which says the same. Best make the table again. When you set test rows aside in two tables that share rows, each leaves out those of the other on Explore too. Totals and averages that were made before the split can still include test rows, and the result says so.
 
 | Page | What you do there |
 | --- | --- |
@@ -16,15 +16,26 @@ Three ideas apply everywhere:
 | Deploy | Predict, check drift, watch a model in use, promote, roll back, copy commands |
 | Report | Collect findings and save them as one HTML file |
 
+**No file at hand?** On the page of an empty workspace, press "Try it with practice data". It opens a project with 3,000 made-up customers of a shop and their 9,000 orders, the same on every computer. Nothing is downloaded. About one in seven customers has left, and the question is who will be next. Two columns help with that, others do not, some ages are blank, and `closing_fee` is only known once a customer has left: the app asks you about it when you choose what to predict. `ithax-ml practice` and `lc.practice()` make the same project, or open it if it is there. To remove it, delete its folder `practice`.
+
+```
+ithax-ml practice
+cd practice
+ithax-ml overview customers                       # what stands out
+ithax-ml roles customers left=target closing_fee=ignore
+ithax-ml split customers
+ithax-ml train lightgbm
+```
+
 **Before a model can learn**, press "Choose what to predict…" on the Data page, in step 3. Three short steps follow: the column to predict, the columns to learn from, and the test rows. The second step names columns that may give the answer away or hold nothing, and asks which whole numbers are codes, such as 1 = north, 2 = east. You can come back and change each step.
 
 The strip on top shows the rows to learn from and the locked test rows. Its "Next" link names the next step.
 
 Add `--json` to any command to get the full result for a script.
 
-**Which table is which.** The menu lists the tables of the project. The table that the page is about is highlighted, on Data, Explore and Model. Below a name stands what uses the table: "Explore" opens it, "model" and "test rows" mean that new models learn from it, and "live model" that a model in use has learned from it. Press these words for the details and links. A table made from another one stands below it, and "from" names the source where the place in the list does not show it. While a job works on a table, a word such as "Training" takes the place of its number of rows.
+**Which table is which.** The menu lists the tables of the project. The table that the page is about is highlighted, on Data, Explore and Model. Below a name stands what uses the table: "Explore" opens it, "model" and "test rows" mean that new models learn from it, and "live model" that a model in use has learned from it. Press these words for the details and links. A table made from another one stands below it, and "from" names the source where the place in the list does not show it. While a job works on a table, a word such as "Training" takes the place of its number of rows. With 15 tables or more, a field above the list searches their names.
 
-**Room for what you look at.** Drag the edge of the menu, of the settings, or of the side panes of the network builder to make them wider or narrower. Large tables, diagrams, charts and the query have a short bar at their lower edge: drag it to make them higher or lower. With the Tab key on an edge, the arrow keys do the same. A double click, or Enter, brings back the usual size, and this browser remembers yours. "Full screen" gives the whole screen to one table, diagram, chart or network, and Escape leads back.
+**Room for what you look at.** Drag the edge of the menu, of the settings, or of the side panes of the network builder to make them wider or narrower. Large tables, diagrams, charts and the query have a short bar at their lower edge: drag it to make them higher or lower. With the Tab key on an edge, the arrow keys do the same. A double click, or Enter, brings back the usual size, and this browser remembers yours. "Full screen" gives the whole screen to one table, diagram, chart or network, with the sentence about a chart, and Escape leads back.
 
 **What stays and what is saved.** Changes in the list of columns are saved with "Save" or Ctrl+S. Until then they stay while you visit other pages, and Data has a dot in the menu. A form for a new model, a chart, a query or a combination of tables also stays as you left it until you reload the page. The browser asks before you close or reload the tab if changes, a query you have not run, a combination you have begun or a comment you are typing would be lost. Every query you run is listed under "Saved and recent". Escape closes a dialog, and going back leaves its page; if you filled something in, do it twice.
 
@@ -51,6 +62,42 @@ ithax-ml report --out march.html --single-rows hide --small-groups hide
 The file is refused as long as a result has no choice, so a report that is made every night never gives away something new unseen. In Python: `p.report("march.html", single_rows="hide", small_groups="hide", smallest=5, steps="keep", sql="keep")`. An assistant is told what a file holds, and only you can choose.
 
 **Figures, tables and numbers.** Every picture and table of a report has a number and a caption. "Change" beside a caption puts your own sentence there, and "Use the program's caption" takes it back. For people who cannot see a picture, its description names the kind, the columns, the number of rows and the sentence about it. "Numbers in the file" is "Plain" or "As in a paper". A paper gets "12 of 48 (25%)", "mean (SD)", ranges in one column, and p-values with two digits, from "P < 0.001". Below 20 rows, both show the count beside a percentage. The command is `ithax-ml report --style paper`, and in Python `p.report(style="paper")`.
+
+**Your own words.** "Add…" between two results adds a heading or a text. A text knows `**bold**`, lists and links; anything else stays as you typed it. "Insert number" takes in a number of a result, such as an average or a p-value. It then follows its result, so it cannot become wrong unseen. If you remove the result, the text says "number removed". A text without inserted numbers, a comment and the summary get the line "Written before the last update" when results changed after them. "Still right" takes it away.
+
+**New numbers.** A result whose table has changed offers "Update". It is worked out again, and the new one appears beside the old: "Average income west: 41,200, was 38,900. Same within chance." Then press "Take the new one" or "Keep the old one". Nothing changes before that. "Same within chance" compares the two ranges, and is left out where a result has none. A run is trained again on the present rows, once test rows are set aside for them. A forecast is trained again too, once its last periods are set aside. A picture that its own page made has no update; the result says why. Each repeated test counts in the list of tests. "Show the numbers from before an update" puts the old ones into the file.
+
+```
+ithax-ml report text "People who leave earn {1: estimate} less." --after 1
+ithax-ml report numbers            # the names that a text can take in
+ithax-ml report update             # work out again what has changed
+ithax-ml report take               # or: keep
+```
+
+```python
+r = p.report()
+r.heading("Who leaves")
+r.text("People who leave earn {1: estimate} less.")
+r.update()
+r.take()
+```
+
+**How this was done** stands at the end of the report: where the data came from, what was changed, blanks, rows set aside, tests, models and versions. Every sentence comes from a record of the project. What nobody recorded, such as how the rows were collected, stands there as a gap until you fill it in. "Change" sets the length, short or for a paper, and leaves parts out. Cautions and the number of tests always stay. In Python: `p.report().methods("paper", answers={"collected": "By phone"})`.
+
+**For Word.** "More", "Copy for Word" on a result copies its sentence, picture and tables together. The tables have horizontal lines only.
+
+**Saved files.** Each file that you save stays in the project, as it was, also when its tables are gone. "More", "Saved files" at the top of the page lists them. If an earlier file showed a group that the next one would hide, you are told.
+
+**Several reports.** "More", "Copy this report" makes another one with the same results, for other readers. An update then shows in both; texts, order and choices are its own. "New empty report" begins one without results. A choice at the top changes between them.
+
+**A folder to repeat it.** "More", "Folder to repeat it" makes a folder for a colleague: the report, the code of every result, the versions of all packages and the checksums of your files, without the data. Whoever has the same files gets every number again, and a different file is refused by its name:
+
+```
+ithax-ml report pack for-anna
+ithax-ml repeat for-anna --files folder-with-the-files
+```
+
+Code of your own in the folder only runs after you have allowed it.
 
 **The whole result of a run.** Under the sentence that says what a run is worth, "Add to report…" takes everything along: that sentence, the cautions, how it was tested, its scores beside the simple guess, the other runs, the columns it relies on and those that new rows need. Untick what you leave out; the cautions always stay. A run that is no better than a simple guess says so first. The test rows are not opened for it.
 
@@ -87,7 +134,7 @@ On a touch screen, tap to read a value, tap it again to keep it, and use two fin
 
 **Adjust** opens the settings: the range and name of each axis, logarithmic axes, colours, names in the legend, the order and number of bars, the size of dots and text, a line at a value of your own, and a title for images. "Use these colours and text for all charts" keeps your look in this browser.
 
-**Download** saves an image (PNG), a drawing (SVG) or the numbers (CSV). **Copy** copies the picture, or the numbers while the table is shown.
+**Download** saves an image (PNG), a drawing (SVG) or the numbers (Excel or CSV). **Copy** copies the picture, or the numbers while the table is shown.
 
 A chart of a large table draws 2,000 of its points. Zoom in, and the workbench loads the rows of that area. Charts in the saved report also show their values and zoom.
 
@@ -208,6 +255,35 @@ p.overview("customers", understand="churned")
 
 On the command line it is `ithax-ml overview customers --understand churned`, with `--all` for more than five findings.
 
+- **Only some rows.** Write a formula beside "Only rows where", such as `region == "West"`. Every finding then says which rows it is about. In Python it is `where=`, on the command line `--where`.
+- **Is it the same in every group?** Some links turn round or nearly vanish once rows are compared only with others of their own group or time. Big hospitals treat the worst cases, so a good treatment can look bad. Such a link says so: "Turns round inside each region". The app cannot know which of the two figures is the right one for your question.
+- **What could you predict?** A table without a target lists up to five columns that a model could learn, each with the reason.
+
+**Where are the blanks, and why?** Columns that are blank in the same rows are one line in "Where are the blanks?". Below the picture stands what goes with them: "income is blank for 31 of 100 rows with age over 60, for 6 of 100 under 30". Filling such blanks with the average makes the older people look like the others. Values that were taken only at some visits are named too, because they are blank by plan. In Python it is `p.blanks("customers")`, on the command line `ithax-ml blanks customers`.
+
+**This month beside last month.** Choose the older table under "Compare with". Every column is new, gone, changed or the same. "Changed" means more than chance would do with so many rows. When a column names the rows, such as `order_id`, you also get the rows that are new, gone or changed, and which columns changed in them. "Keep these rows as a table" saves one of the three lists. Locked test rows stay out.
+
+```python
+p.compare_tables("orders_may", "orders_april", by=["order_id"])
+p.keep_differences("orders_may", "orders_april", "changed", "corrected_orders")
+```
+
+```
+ithax-ml compare-tables orders_may orders_april --by order_id --keep changed corrected_orders
+```
+
+**One column, or two.** Every column name opens "How is a column spread?". Below the chart are its blanks, its odd values, the five columns that go with it most and how it changed over time. With a second column you read how strongly the two go together and whether that may be chance. In Python: `p.about("customers", "age", "income")`, on the command line `ithax-ml about customers age income`.
+
+**What stands out for this number?** Choose a number, or the number of rows, and how many full months to look at. You get how it changed against the months before or the same months of last year, the group of rows that moved it most, and its largest groups. A month that is not complete is left out, because half a month always looks like a fall. With several rows per customer, an average is judged by how many customers it rests on, not by its rows.
+
+```python
+p.stands_out("sales", "amount", months=3, against="year")
+```
+
+```
+ithax-ml stands-out sales amount --months 3 --against year
+```
+
 **Make a chart.** Under "Ask a question", choose "Make a chart". Choose what goes across, and if you like what goes up, a summary and a colour. The chart that fits is drawn at once, and "Kind of chart" lists the others that the same columns can be.
 
 | Chosen | You get | Also |
@@ -218,16 +294,35 @@ On the command line it is `ithax-ml overview customers --understand churned`, wi
 | A number | A histogram. Zoom in for finer bars | Density curve; cumulative curve; box plot; single rows. With a colour, the two curves compare up to three groups |
 | A label | Bars | Dots on a line from zero, for many labels; treemap |
 | A label and a number | A box plot. With a summary: bars | Box with many steps; violins; ridgelines; single rows; averages with their range; two dots with their distance |
-| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; hexagons; contour lines; bubbles, with a third number as their size |
+| Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; distance from the straight line; hexagons; contour lines; bubbles, with a third number as their size |
 | Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100%; treemap in two levels; answers around a middle; two dots with their distance |
 
 A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together", "Groups compared on many columns" and "Every pair of numbers" (three to five) take a list of columns instead, under Options.
 
-**One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points.
+**Names for codes.** A table often holds 1, 2 and 3 where people say "Phase I", "Phase II" and "Phase III". Below a chart whose labels are only numbers, press "Name them" and write a name beside each code, or paste a list. Data has the same under the name of a column, and "Names from a file" names many columns at once: from a table with the columns `column`, `code` and `name`, or from a data dictionary of REDCap. What does not fit is listed before anything is saved. From then on charts, dashboards, the overview, tests and models say the name. No number changes, and filters, formulas and SQL still use the code: `phase == 3`. Say whether the codes are steps on a scale, labels without an order, or amounts that stay numbers. The names go along when tables are joined, copied or replaced by a newer file. If two tables under each other name a code differently, the new table gets no names for that column and says why.
+
+```
+ithax-ml names trial phase 1="Phase I" 2="Phase II" 3="Phase III" --title "Study phase"
+ithax-ml names trial --from codes.csv
+project.names("trial", phase={2: "Phase II", 3: "Phase III"})
+```
+
+**Several measures in one column.** Laboratories often send one row per test: `value` is glucose in one row and sodium in the next. The overview notices this and asks, for example, "Is value something else for each test?". After Yes, every test has its own smallest, median and largest value, results that were entered twice with different numbers are listed by name, and the mixed column is compared with nothing. After No, the question does not come again. A model that uses the mixed column says so in its notes. The app looks for another test of the same person at the same visit or date. Without a visit or date it cannot tell a repeat from a second visit, so it lists none.
+
+Results such as `<12` are below the limit of measurement. On Clean you can leave them as text, make them blank, or use the limit as the number. The last way makes two new columns: the number, and one that marks the rows at the limit.
+
+```
+ithax-ml measures lab value=test    # value=no for one measure
+project.measures("lab", value="test")
+```
+
+A model keeps the names it was trained with. `/v1/schema` lists them, and `/v1/predict` adds a `label` beside the code only when a request asks for it with `"labels": true`, so programs that read the answers today go on as before.
+
+**One chart for each group.** Under "A chart for each", choose a label. The same chart is then drawn for its largest values, up to 12, side by side and with the same axes, so a longer bar is a larger number everywhere. Zooming in one panel zooms all. "Its own in every panel" under Axes shows the shape of small groups better, but lengths can no longer be compared. Page up and Page down go to the same place in another panel. This works for lines, bars, histograms, box plots, averages, curves and points. All panels together draw at most 2,700 single rows, chosen at random.
 
 If you know a chart by the name another program gives it, open "Find a kind of chart" and type it: boxenplot, px.violin and mark_rect all work. For a kind that is not drawn here it says what to use instead, and why.
 
-Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. Contour lines hold 50%, 80% and 95% of the rows.
+Density curves, violins and ridgelines are smoothed. Under Options, less smoothing shows peaks that lie close together, and more hides accidents. They end at the lowest and the highest value, because no row lies beyond. A group with fewer than 20 rows shows its rows instead of a shape. Pointing at a curve says which share of the rows lies below that value; its height alone means nothing. Single rows come in two forms: a strip shakes them a little, a swarm sets them side by side and becomes a strip when there is no room. Both draw at most 200 rows per group, and fewer when there are many groups. A straight line has a band, the 95% range of the line and not of the points. A smooth line has none. "Distance from the line" puts the straight line at zero and shows how far each row lies above or below it. A line through these points that bends away from zero says that a straight line does not fit. Contour lines hold 50%, 80% and 95% of the rows.
 
 Areas and treemaps show parts of a whole, so they take the number of rows or a total and refuse averages. "Answers around a middle" is for scales such as unhappy to happy, with up to seven answers. It knows the usual words and puts the middle answer on both sides of zero; with other words, name it under "Answer in the middle". A slope leaves out a first or last month that is not complete. On a calendar a day without rows is empty, which is not the same as zero. Bubbles are single rows, at most 200.
 
@@ -247,6 +342,7 @@ p.open_chart("Fares by class")["result"]["sentence"]
 
 - Filters stand above the charts and act on all of them: ticks for labels, from and to for numbers and dates. A chart whose table does not have the column says "Not filtered by city". Click a bar or a box to keep its value, and the button "Show only Rome" below it sets the filter.
 - "Add a number" makes a tile such as "Rows in May 2024: 1,204, 6% fewer than in Apr 2024". It takes the last complete month, week or other period.
+- Drag the lower edge of a chart, or press the arrow keys on it, to make its row higher or lower. Two charts side by side share one height. A double click or Enter brings back the usual one. Heights stay in this browser.
 - "More" on a chart has Edit, Up, Down, its width, Copy and Remove, "Add to report", and a test that fits it. "Full screen" shows the other tools of the chart, such as zoom, Table and Download.
 - A dashboard keeps choices, never numbers, in `dashboards/` in the project. It always shows the tables as they are now, so a cleaning step changes its charts the next time it is opened. A chart that takes longer than 5 seconds is not drawn again by itself: it says what changed and has a button "Update". If a column is gone, its chart says which one.
 - "Save as a page" makes one HTML file with the pictures and the numbers behind them. Filters do not work in it.
@@ -261,7 +357,7 @@ p.dashboard("Fares", [{"column": "Sex", "values": ["female"]}])
 
 Each kind can also be called by itself: `p.histogram`, `p.boxes`, `p.averages`, `p.grouped_bars`, `p.density` and `p.summarize`.
 
-A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up.
+A sentence above each chart says what it shows, and the note below it which rows are left out. The width of the bars follows the rule of Freedman and Diaconis, rounded to a width that people count in. You can also set the number of bars. Three groups get a colour, and a dash, a shape or a line in the bar that says the same without colour. The others are named in the note, or make one grey part in stacked bars. Averages cannot be stacked, because they do not add up.
 
 **Explain why a number changed.** Give two filters. The change is split into *mix* (more rows in a group that differs from the average) and *rate* (the group itself changed). The parts add up to the total.
 
@@ -312,10 +408,27 @@ p.explain_row(
 - The standard method measures the distance from the average row and knows which columns move together, so it also finds a normal weight with an impossible height. Many extreme rows can hide each other: remove the obvious ones and look again.
 - `method="isolation_forest"` makes no assumption about the shape of the data, but misses more when there are many yes/no and label columns. Rows that lie between two groups are missed by the distance, and found by the forest about one time in three.
 - `method="neighbours"` (LOF) asks whether a row is odd for its surroundings, so it also finds rows between groups when the table has 20,000 rows or more. It needs 2,000. The model keeps averages of at least 10 rows and no single row. In the published card fraud table it found 398 of 492 cases in the top 1%, the distance 302.
+- `method="autoencoder"` lets a small network learn what usual rows have in common, also in curves, and marks the rows that it cannot rebuild. It needs PyTorch and takes longer, see below.
 - No method is best for all tables. `p.compare_unusual(1, 2)` puts two or three results side by side: the rows that all flag, and the place of each row in every one. On the command line: `ithax-ml unusual-side-by-side 1 2`; in the browser, tick them under "Results for this table".
 - Unusual is not the same as wrong.
 - The number becomes a fixed limit on the score, so a row gets the same answer alone or in a file. A later file can therefore have more or fewer flagged rows than planned, and scoring says so.
 - `share=0.02` says the same as a share.
+
+**Let a network rebuild each row.** An autoencoder squeezes a row through a few numbers and gives it back. What most rows follow gets through; a row that does not follow it comes back wrong.
+
+```python
+u = p.find_unusual(
+    "parts", method="autoencoder", params={"middle": 8, "layers": "64, 32"}, known="broken=yes"
+)
+u["result"]["beside"]  # what the distance and the isolation forest flag among the same rows
+u["result"]["rebuilt"]  # how well each column comes back
+```
+
+- `middle` is how many numbers a row has to pass through, at most half of its columns. `layers` are the sizes before it. `noise` hides a share of the values while it learns, 20% unless you change it, taken from another row (`noise_kind="swap"`) or left at the average (`"blank"`). `network` takes a network that you drew instead of the two sizes.
+- The result always shows the distance and the isolation forest beside it, and a note tells you to prefer one of them when it finds as many of your known cases. That happens: in the published card fraud table the network found 247 of 492 cases in the top 1%, the forest 285 and the distance 302. On made-up parts whose measures hang together in curves, it found more than both.
+- Each column counts by how well it usually comes back, so a small slip in a column that hangs closely on others weighs more than a large one in a column that hangs on none.
+- With the last rows of a log side by side (see "The last rows side by side"), it reads them in order with a memory, and so finds histories that run another way, such as a machine before it fails. For other numbered columns, say so with `over_time="yes"`.
+- On the command line: `ithax-ml unusual parts --method autoencoder --param middle=4 --param noise=0.1`.
 
 **Check the result with known cases.** `p.find_unusual("payments", handle="20/1000", known="fraud=1")` leaves the column `fraud` out, ranks the rows, and only then counts how many known cases were flagged: "14 of your 20 known cases are among the 570 flagged rows (70%, between 48% and 85%)".
 
@@ -325,6 +438,25 @@ p.explain_row(
 - A note names inputs that almost give the known cases away, such as a column that is filled in only afterwards.
 - On the command line: `ithax-ml unusual payments --handle 20/1000 --known fraud=1`.
 - A saved group or score that was worked out from the column you want to predict is never used as an input: it would give the answer away.
+
+**From flagged rows to a model with a target.** Let somebody check the flagged rows, and learn from the verdicts.
+
+```python
+made = p.make_list(u, kind="xlsx")  # an Excel file with all flagged rows, at most 500, and one random row for every five of them
+# Write yes or no in the column "verdict", in Excel for example, and save the file.
+back = p.read_list(made["list"], "checked.xlsx")
+# "38 of 200 flagged rows were real, and 0 of 40 random ones. Up to 9% of the other rows may still be real."
+back["words"]
+back["table"]  # a new table with the verdict as target
+```
+
+- **The random rows show what the search missed.** They come from all rows that are not on the list for their score. The order is mixed and the file does not say which rows were flagged, so nobody is swayed. A known answer in the table, such as the target, is left out of the file.
+- Leave the verdict blank when nobody knows. Such rows are left out and never count as no; the checked rows then stand for them.
+- **An Excel file or a CSV file.** In the Excel file each cell of the verdict offers yes and no, ids stay as they are, and sorting by a heading keeps the rows together. Its last sheet says how to fill it in. Without `kind` you get a CSV file, for any program.
+- With a column of the role id, verdicts find their rows by it. An id that repeats is refused, and so is one that is not on the list: Excel drops zeros in front of a number and digits after the 15th when it opens a CSV file. The other columns are compared too, so a list is refused when one column was sorted or moved without the others. Without such a column the list has row numbers and a checksum of the table.
+- The new table has a weight, `stands_for`: 1 for a flagged row, and for a random one the number of rows it stands for. **Scores count by it, learning does not**, because one random row can stand for a thousand others. `p.train("lightgbm", learn_weight=True)`, or `--with-weight`, learns with it too. Both are scored the same way, so compare them.
+- `p.lists()` shows the lists with what was found on each, also who checked them if you say so with `judge="..."`.
+- On the command line: `ithax-ml make-list 3 --kind xlsx`, `ithax-ml read-list 1 checked.xlsx`, `ithax-ml lists`. In the browser: "Make a list to check…" beside the flagged rows.
 
 **Ask in SQL.** Every table of the project can be queried by its name, with [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction). Put names with spaces in double quotes.
 
@@ -411,10 +543,12 @@ p.steps(
 
 ```python
 p.save_copy("passengers", "passengers cleaned")  # restore=True also undoes the steps on the first table
-p.save_file("passengers", "cleaned.csv")  # into the exports folder; .parquet works too
+p.save_file("passengers", "cleaned.xlsx")  # into the exports folder; .csv and .parquet work too
 ```
 
-On the command line: `ithax-ml save passengers --as "passengers cleaned"` or `--file cleaned.csv`. To predict new files, train on the first table: its models repeat the steps on every new file, and models of a copy do not.
+On the command line: `ithax-ml save passengers --as "passengers cleaned"` or `--file cleaned.xlsx`. To predict new files, train on the first table: its models repeat the steps on every new file, and models of a copy do not.
+
+**Excel files.** They hold the values as they are: text stays text, also `007` and `=1+1`, dates are dates, and blanks stay blank. The last sheet, "About", says which file and fixes the table comes from. Excel holds 1,048,575 rows and 15 digits per number: a longer table is refused, and columns with longer numbers are written as text, with a note. The numbers behind a chart, a test between groups and the list of runs can be saved as Excel files too.
 
 **Blanks.** The part "Blanks" of the same page draws which rows are blank in which columns, and sorts the columns into mostly, partly and hardly blank. Columns that are blank in the same rows are one line, and so are numbered columns such as `visit_1` to `visit_40`. "What to do…" offers, per line, to leave the blanks, to choose how models fill them, to add one yes/no column that marks them, not to use the columns, to remove the rows, or as a last resort to type a value. It says how many rows would go before you choose.
 
@@ -454,6 +588,7 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | Do two numbers move together? | `p.relate("passengers", "Age", "Fare", method="spearman")` | Pearson, Spearman or Kendall |
 | Effect of one factor, others held equal? | `p.regression("passengers", "Survived", ["Age", "Sex", "Pclass"])` | linear with HC3 errors, or logistic. A label is compared with placebo, control, none or no if it has one of these, else with its most common value. Choose another with `references={"Sex": "male"}` |
 | How long until something happens? | `p.survival_curves("patients", "days", "died", group="arm")` | Kaplan-Meier curves, log-rank test, hazard ratio for two groups |
+| The same as a table for a paper | `p.survival_table("patients", "days", "died", "arm")` | one row per group, with hazard ratios from Cox models |
 | What makes it happen sooner, others held equal? | `p.survival_factors("patients", "days", "died", ["age", "arm"])` | Cox regression with Efron's ties. Add `within="hospital"` to compare only inside each hospital |
 | Rows come in clusters? | add `cluster="ward"`, or several columns, to `regression` | cluster-robust errors |
 
@@ -484,7 +619,18 @@ On the command line: `ithax-ml test visits trial pressure --patient patient --ar
 - **Repeated ids are refused**, because the rows are not independent. When a column such as `video_id` has several rows per value, the checks say so, because the p-value can then be far too small. Test a table with one row per value, or use `cluster` in a regression.
 - **Ranks answer in chances.** "A value from trt2 is larger than one from trt1 84% of the time." The range and the p-value come from the same calculation, so they cannot disagree. For the same people measured twice you get the typical difference and its range.
 - **Several rows of one person.** Give the column that names the person the use Group. The comparison by rank then shows no p-value until you say which row stands for each person: `one_row="first"`, `"last"` or `"average"`.
-- **Every test is logged.** `p.test_log()` shows all of them with Holm-adjusted p-values. Use `family="fares"` to group the tests that belong together.
+- **Every test is logged** with all its settings, the statistic, the size of the effect, the versions and a fingerprint of the table. `p.test_log()` and the list of tests under the answer on Explore show them with p-values that allow for how many tests there were (Holm).
+- **Tests that belong together.** Give them the same name under "Belongs to question", or `family="fares"` in Python. Their p-values are then adjusted among themselves. Once you have done all tests of a question, close its list. A closed list takes no more tests, and only then you can choose the false discovery rate instead: it finds more, and about one in twenty of its findings is chance. Holm keeps the chance of even one false finding at 5% or less. The log shows when a list was closed, opened again and adjusted in another way. "Do again" also works after a column got a new name.
+- **Do it again.** "Do again" beside a test opens its form with the same settings. The answer says whether the numbers are the same, and whether the table has changed since. On changed data it counts as a new test.
+
+```
+ithax-ml test groups passengers Fare Pclass --rank --question fares
+ithax-ml test columns passengers Age Fare --method spearman
+ithax-ml test regression passengers Survived Age Sex Pclass
+ithax-ml test log fares
+ithax-ml test again 3
+ithax-ml test question fares --close --adjust fdr
+```
 
 ## Data scientist
 
@@ -583,6 +729,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `groups` | 0, or 2 to 50 | puts similar rows together and tells the model which group a row is in |
 | `unusual` | yes or no | tells the model how unusual the whole row is compared with the training rows |
 | `pca` | a share or a number | mixes the numbers into fewer components |
+| `squeeze` | 0 to 100 | adds this many columns that sum up the whole row: the narrow middle of a network that learns to rebuild each row (autoencoder), so relations in curves count too. Needs PyTorch for training. On made-up curved data it lowered the error of a straight-line model by 13% and hardly helped trees. `squeeze_layers`, `squeeze_noise` and `squeeze_rounds` change the network. Try `pca` first |
 | `numeric_missing` | `median`, `mean`, `common`, `zero`, `estimate`, `auto`, `keep` | fills blank numbers. `estimate` works out a likely value from up to 10 other columns. `auto` decides per column, see below. `keep` leaves them, for tree models only |
 | `label_missing` | `own`, `common` | a blank label counts as an answer of its own, or as the most common label |
 | `missing_flag`, `max_categories`, `max_words` | | marking blanks, and how many labels and words to keep |
@@ -633,13 +780,30 @@ Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the ot
 
 Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
 
+**The table the model gets.** On a run, open "How the columns were prepared" and choose "The table the model gets" under "Show". You see the first 100 learning rows as the model got them, and for each column which input it was made from and what was done. "Save as CSV" and "Save as Parquet" write all learning rows with their row number, fold and target, to the last digit. Test rows are never in it. The preparation was learned from all of these rows together, so own folds made from the file give scores that are too good. Also `ithax-ml prepared 3 --out table.csv`, or `p.prepared(run)` in Python.
+
 **Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, single values that always go with one outcome (every row that says "Withdrawn" is a non-responder), numbers that alone tell a yes from a no, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
-**Is it known before the outcome?** Only you can say. The workbench asks where you choose the inputs and again on a run, with "Yes, I know it before" and "No, leave it out", and does not suggest opening the test rows until you have answered. On the command line a run prints the question. Answer with `ithax-ml roles trial --known-before CLOSED_REASON` or `ithax-ml roles trial CLOSED_REASON=ignore`. The answer is remembered and written in the log. "Change" beside it, or `--not-known-before CLOSED_REASON`, takes it back, and so does leaving the column out.
+**Is it known before the outcome?** Only you can say. The workbench asks where you choose the inputs and again on a run, with "Yes, I know it before" and "No, leave it out", and does not suggest opening the test rows until you have answered. On the command line a run prints the question. Answer with `ithax-ml roles trial --known-before CLOSED_REASON` or `ithax-ml roles trial CLOSED_REASON=ignore`. The answer is remembered and written in the log. "Change" beside it, or `--not-known-before CLOSED_REASON`, takes it back, and so does leaving the column out. After training, the run names up to three inputs that its predictions rely on most and that you have not answered for, and asks about each once.
 
 **Left out unless you say so.** Columns that name the rows, such as `customer_id`, and columns that were summarised from the same rows as the target are no inputs by default. Tick them, or give them the role `feature`, to use them.
 
-**Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same: `p.combine(..., like="the training table")` does it for new tables, and a query has to be run on them.
+**Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same: `p.combine(..., like="the training table")` does it for new tables, or give the model the original tables.
+
+**Predict from the original tables.** A model that learned from tables that were put together can do that part itself. On Deploy, choose "I have the original tables" under "Rows", and one table for each. Every row of the first table gets an answer. A table that rarely changes can stay the one in the project. Each table gets the types and fixes it had, except that no row of the first one is removed.
+
+```python
+p.predict(run, {"patients": "patients_may.csv", "visits": "visits_may.csv"}, "may.csv")
+```
+
+```sh
+ithax-ml score --model ill@production --table patients=patients_may.csv --table visits=visits_may.csv --out may.csv
+ithax-ml score --model ill@production --inbox arrivals --out results
+```
+
+With `--inbox` it waits for subfolders of `arrivals` that hold a file for each table, such as `may/patients.csv` and `may/visits.csv`, and scores each once. The files must have stayed the same for 10 seconds, so that none is read while it is being copied (`--settle` changes that). If a file changes, that folder is scored again. `--once` stops when nothing is left. `ithax-ml drift` takes `--table` too.
+
+At training, 200 rows of the first table are put together once as a whole and once in two halves. If a row then gets other values, as with a rank or an average over all rows, this way of predicting is refused and the run says why. It is also refused when one of the tables was itself made from others, or changed after they were put together. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 
@@ -782,9 +946,21 @@ Everything works without a mouse too: the list "Keys" at the right names the key
 
 The score that compares runs is another choice. You make it with "Choose by" on the Model page, and it can be any score, whatever the loss is. For numbers, "What to aim for" on that page can also put another loss above the one in the drawing, for this run alone. In Python that is `params={"output.loss": "focal"}` for a setting of the drawing, or `"objective": "absolute"` for the run.
 
+**Learn the rows first.** With few rows, a network can first learn to give the rows back, with some of their values hidden, and only then look at the target. Its layers then begin with what the columns have in common. Set "Rounds of learning the rows first" on the Model page to 50, or `params={"rebuild_first": 50}`; it is off unless you do. `noise` and `noise_kind` say how much is hidden and how. In four trials with 150 and 600 made-up rows the error fell by 2% to 15%. It takes up to four times as long.
+
 **Let several networks answer together.** "Members" in the block "Answer" trains several small networks in one drawing, and the answer is their average, which is usually steadier than a single one. The members share almost all weights: each has only its own factors behind the first block and its own last step, so 8 members are hardly larger than one network. They do take longer, up to 8 times for 8. On six real tables, 8 members had a lower error than one network on every one: between 8% and 14% lower on four (cancer, planets, video views, card fraud), and hardly lower on two (diabetes, chess). A boosted tree was still better on planets and video views, and far quicker. 8 is a good start on a processor and 32 on a graphics card. In Python that is `params={"output.members": 8}`. The PyTorch code has a function `together` that takes the average.
 
-**Put a network in the place of another model.** Choose the network under "Model" and leave the rest: the inputs, the preparation, the logarithm of the target, the split, the score, the threshold and what the model aims for stay. So do all steps after the training, from comparing and explaining to versions, scoring and live use. Two things differ. A tree can read blanks and a network cannot, so with "Leave missing" it gets the middle value and a column that marks the blanks. And a network of your own cannot be part of a stack or predict survival or future periods.
+**Read the last readings of a log in order.** An average hides whether something climbed, or what came before what. A network can read the readings one after the other:
+
+1. On "Combine tables", choose "A summary of the time before" and tick "the last ones" for the columns of the log. Up to 100 readings then stand side by side, such as `speed_back_1` for the latest, with how long ago each one was. None is from after the time of the row. See "The last rows side by side".
+2. Begin with the ready-made network "Readings over time". Its block "Readings" finds these columns by their names and puts them in order. You can also choose them, and how many to read.
+3. "Memory" goes through them from the oldest to the latest and keeps what matters, as a GRU or an LSTM. "Sliding window" looks at a few neighbours at a time and is quicker. "Attention" compares every reading with every other one, and knows their order when you set "Order of the lines" to waves or learned.
+
+A row with few readings, or none, is no problem: what is not there is skipped. All other steps stay as they are, because the readings are ordinary columns, and a boosted tree can use them too.
+
+Train that tree first, and give it averages as well. On made-up machines with 20 readings of two sensors, a tree was nearly as good as a network when the level or a trend decided (ROC AUC 0.82 and 0.79 against 0.84 and 0.81). When it mattered which sensor jumped first, Memory reached 0.96 and the tree 0.89, and averages alone told nothing. More readings take longer: 100 of two sensors for 1,500 rows took about a minute, and the tree 10 seconds. With many readings, what the model relies on is measured on fewer rows, and the run says on how many.
+
+**Put a network in the place of another model.** Choose the network under "Model" and leave the rest: the inputs, the preparation, the logarithm of the target, the split, the score, the threshold and what the model aims for stay. So do all steps after the training, from comparing and explaining to versions, scoring and live use. Two things differ. A tree can read blanks and a network cannot, so with "Leave missing" it gets the middle value and a column that marks the blanks. And a network of your own cannot be part of a stack or an average, or predict survival.
 
 **Make a block of your own.** Choose several blocks with Shift, then "Make one block…". It takes their place, can be repeated up to 20 times, and stands in the list of blocks in every project on this computer. A network holds a copy, so a later change to the block changes no network until you say so there.
 
@@ -821,7 +997,48 @@ print(p.network_code("churn"))  # the same network as PyTorch code
 
 A network is plain JSON with `nodes` and `edges`, in the folder `networks` of the project. On the command line, `ithax-ml network start careful churn` begins, `show` and `save` let you change it in an editor, and `check` looks at it. Then: `ithax-ml train custom_network --param network=churn`. An AI assistant can draw, check and train networks as well.
 
-Networks read tables and predict a number or a class. Images, texts and forecasts are not possible yet. A network cannot be part of a stack.
+Networks read tables and predict a number, a class or [the next periods](#forecasting). They can also read the last readings of a log, see above. Images and texts are not possible yet. A network cannot be part of a stack.
+
+## Keep work for your other projects
+
+What you set up once can be used in every project on this computer. Four kinds of things can be kept, each behind a button "Saved…":
+
+| What | Where the button is | What is kept |
+| --- | --- | --- |
+| Fixes and new columns | On the Clean page, beside "Choose a fix" | The steps, and which kind of column each one needs |
+| A preparation | Under Preparation, beside Automatic and Basic | All settings, also those for single columns |
+| Values to try | Under "Where to look", when you search for good settings | The model, the values, the limits, and the settings that stay |
+| Blocks of a network | On the page of the networks | The blocks and their settings |
+
+**Save one.** Press "Saved…", then "Save…", and give it a name. Rows and learned numbers are never saved. Values that you typed into a fix do go along, such as a label you replaced, so they are shown first. Fixes with Python of your own cannot be saved.
+
+**Use fixes in another table.** When a column has another name there, the most similar one of the right kind is suggested, and you choose. Five finished rows show what comes out before anything is saved.
+
+**Versions.** Saving under a name that is there makes the next version. A version never changes, and its number is never used again. A project keeps its own copy of what it uses, so it works the same after you delete a saved thing. When a newer version is there, the page says so and changes nothing by itself.
+
+**Compare preparations.** Under "Try other preparations too", tick saved ones. Each is tried whole, on the same folds. This works beside fixed settings, not in a search.
+
+**On another computer.** "Save as a file" writes one version to a small file, and "Add from a file…" reads it there.
+
+```
+ithax-ml saved fixes bills orders --only 1,3      # fixes 1 and 3 of the table orders
+ithax-ml saved use bills invoices --column "amount=Amount due" --try
+ithax-ml saved preparation customers orders
+ithax-ml train lightgbm --prep-from customers@3   # version 3; without @3 the newest
+ithax-ml saved search wide 0004                   # the values that run 0004 tried
+ithax-ml train lightgbm --search-from wide
+ithax-ml saved list
+ithax-ml saved file fixes bills bills.json        # and there: ithax-ml saved add bills.json
+```
+
+```python
+p.save_for_all("fixes", "bills", table="orders")
+q.use_fixes("invoices", "bills", {"amount": "Amount due"})
+q.train("lightgbm", prep="customers@3", search="wide")
+q.train("lightgbm", grid={"prep": ["auto", "customers", "careful"]})
+```
+
+They are in the folder `.ithax-ml` of your home folder, or in the one that `ITHAX_ML_HOME` names. An AI assistant can save and use them too, and asks you before it deletes one.
 
 ## Scores: which one to choose, and your own
 
@@ -904,7 +1121,7 @@ run = p.train("logistic")
 p.train("logistic", learn_weight=False)  # learn without, to compare: the scores still use the weights
 ```
 
-The model then answers for the population and not for the sample, and the run says what the weights change: "Log loss 0.12 with the weights in 'survey_weight'; 1.08 if every row counts the same. 2,009 rows, about as precise as 1,259 equal ones." Only proportions matter, so 1 and 20 are the same as 0.1 and 2. New rows need no weight; if a file has the column, drift and live use count by it. Weights are for how many cases a row stands for, not for how important it is. Trees and above all random forests hold on to uneven weights less well than a logistic regression, so compare the average chance with what you know. An own score in Python gets the weights as an argument `weight`; without one it cannot decide. Weights do not say how a survey chose its areas: give rows of one household or area the role `group`. Forecasts and time until something happens refuse weights, and tests on Explore ignore them and say so. On the command line: `ithax-ml roles people survey_weight=weight` and `ithax-ml train logistic --no-weight`.
+The model then answers for the population and not for the sample, and the run says what the weights change: "Log loss 0.12 with the weights in 'survey_weight'; 1.08 if every row counts the same. 2,009 rows, about as precise as 1,259 equal ones." Only proportions matter, so 1 and 20 are the same as 0.1 and 2. New rows need no weight; if a file has the column, drift and live use count by it. Weights are for how many cases a row stands for, not for how important it is. Trees and above all random forests hold on to uneven weights less well than a logistic regression, so compare the average chance with what you know. An own score in Python gets the weights as an argument `weight`; without one it cannot decide. Weights do not say how a survey chose its areas: give rows of one household or area the role `group`. Groups with k-means count rows by the weight too: shares and averages are then those of the population. A Gaussian mixture and the methods for unusual rows cannot, and say so; `learn_weight=False`, or `--no-weight`, goes on without. Forecasts and time until something happens refuse weights, and tests on Explore ignore them and say so. On the command line: `ithax-ml roles people survey_weight=weight` and `ithax-ml train logistic --no-weight`.
 
 **Each ID counts once.** One patient with 500 rows would count as much as 100 patients with 5. When the table has a column with the use Group, a ready choice stands beside the weight columns: each ID counts once, so a row weighs 1 divided by the rows of its ID. The app offers it when a few IDs have most of the rows. The model and its scores then tell about patients, and not about rows. The share set aside for the test is then a share of the patients too. A row without an ID counts as one of its own.
 
@@ -967,26 +1184,93 @@ p.final_evaluation(a)
 p.forecast(a, "sales")  # the 8 weeks after the last date in the table
 ```
 
-**Dates and gaps.** The length of a period is found from the dates, or set it with `every`: 15 or 30 minutes, hour, day, weekday, week, month, quarter, year, or plain numbers. When several rows share a period, say how to combine them: `combine="sum"` for amounts, `"mean"` or `"last"` for prices and levels. Periods without rows count as unknown. Use `gaps="zero"` when no row means nothing was sold.
+**Dates and gaps.** The length of a period is found from the dates, or set it with `every`: 1 or 10 seconds, 1, 5, 10, 15 or 30 minutes, hour, day, weekday, week, month, quarter, year, or plain numbers. When several rows share a period, say how to combine them: `combine="sum"` for amounts, `"mean"` or `"last"` for prices and levels. Periods without rows count as unknown. Use `gaps="zero"` when no row means nothing was sold.
 
-**The split** has no random part. The last `horizon` periods are the locked test. The windows before them are used for validation, and a model only learns from what lies before each window.
+**The split** has no random part. The last `horizon` periods are the locked test. Before them, the forecast is tried from several starts, and each time it only knows what lay before that start.
+
+- `folds` is the number of starts. Left out, it is as many as fit, up to 10. The first one has three seasons before it, or two in a short history.
+- `step` is the distance between two starts. Left out, it is a little more than the forecast is long, such as 25 for 24 hours. So the starts move through the day, and not all of them are at midnight.
+- `delay` says how many periods late your data arrives. With `delay=2`, the two periods just before a forecast count as not yet known, and a new forecast skips the two periods after the last value.
+- `level` is the share of values that the range should hold, 0.8 unless you say otherwise. A high share needs many starts or series: 20 together for 0.95.
 
 | Model | What it does |
 | --- | --- |
-| `baseline` | repeats the last season; always scored next to the others |
+| `baseline` | repeats the last season |
 | `last_value` | repeats the last value |
+| `season_average` | the average of the last `seasons` (4), such as this hour and weekday over four weeks; `periods` gives another season than that of the split, such as 168 for a week of hours |
 | `ets` | exponential smoothing; level, trend and season are chosen per series |
-| `ridge`, `lightgbm`, `xgboost` | one model for all series, from past values, rolling averages, the same season before and the calendar |
+| `arima` | past values and past errors, with a season and with columns known in advance; orders are chosen per series |
+| `related` | 2 to 10 series together, each from the past of all of them (VAR) |
+| `ridge`, `lightgbm`, `xgboost` | one model for all series, from past values, rolling averages, the same season before, the calendar and other columns |
+| `neural_network` | the same table, read by a neural network; for many series or a long history |
+| `past_network` | a neural network that reads the past of each series in order and gives all periods at once; for hundreds of series or long ones; needs PyTorch to train |
+| `pretrained` | a model that learned from made-up series before it saw yours; good for short histories; nothing is trained; needs one download of 50 MB |
+| `custom_network` | a [network that you draw](#draw-a-neural-network), over the same table or over the whole past; needs PyTorch to train |
+| `average` | two or three of the others, each with the same share |
 
-**Read the scores.** `mase` below 1 means the forecast is off by less than the usual change from one season to the next. `wape` is the total error as a share of the total. The shaded range is made to hold the real value 8 times in 10; its width comes from the errors in the validation windows.
+**Columns you know in advance.** Say for each other column when its value is known, by the use you give it: `p.roles("sales", promo="ahead", visitors="until_now", size="fixed")`.
+
+- `ahead`: you know it for the periods to forecast, such as a promotion, a price you set or opening hours. `ridge`, the boosted trees, the networks and `arima` use it.
+- `until_now`: you only know it afterwards, such as visitors or the weather. The model sees the last known value and how old it is. Only `ridge`, the boosted trees, the networks and, for a single series, `related` use it.
+- `fixed`: it never changes for a series, such as the size of a shop. Again only `ridge`, the boosted trees and the networks use it.
+
+To forecast, add rows for the coming periods with these columns filled in and the target left blank. When one is missing, the app names the series and the dates and makes no forecast. `p.forecast(run, "sales", {"promo": 1})` asks what would come with another plan, as `--plan promo=1` does on the command line and "Try another plan" on the Deploy page. A difference between two plans does not prove that the plan is the cause.
+
+Give a column with the measured weather the use `ahead` only if you will have a forecast of it. The scores then look better than they will be in use, because they were made with the weather that really came. The run says so.
+
+**Holidays and events** need no column: `p.split("sales", horizon=14, events={"2024-12-25": "Christmas", "2025-12-25": "Christmas"}, before_events=2)`, or `--events days.txt` with a date and a name in each line. Give a day the same name every year, and list those to come too. `before_events` and `after_events` count the days around them apart.
+
+**ARIMA** finds its orders by itself, or you give them: `params={"orders": "1,1,1,0,1,1"}`, which are past values, differences and past errors, then the same for the season. It learns from the last 5,000 periods of each series, and the run says so when there were more.
+
+- It says what a column does: "Each day with promo raises sales by 110 (99.7 to 121)." The brackets hold the true value in 95 of 100 cases if the model is right. With `log_target=True` it is a percentage.
+- A season of more than 24 periods, or two seasons at once, is drawn with waves. A season needs three repeats in the history.
+- On newer data the orders stay and the weights are learned again. A history that is shorter than in training uses the saved weights, and a new series gets orders of its own. Both are noted.
+- It needs ten known periods for each column, and at most 10% of the periods may be unknown. A series for which that does not hold repeats its last season and is named. With too few periods for every holiday, all listed days share one weight.
+- It learns each series alone, which takes about a quarter of a second for each series and start.
+
+**Totals that add up.** Say which columns lie above the series, such as the region of each shop: "Also show totals by" when you set the last periods aside, `p.split("sales", horizon=14, levels=["region"])` or `ithax-ml split sales --levels region`. Each shop is forecast and added up, so the shops of a region always give its total, and the total of all comes along. The range is made for each total from the errors of that total: adding up the ends of the ranges of the shops would make it far too wide, because not all are wrong in the same direction. In a forecast, the column `sales_level` says whether a row is a shop, a region or `all`, so do not add up the whole file. Choose a total under "Series" to see its chart. This works with every model, and only for amounts: averages, prices and rates do not add up. A shop that changed its region is refused.
+
+**Related series.** `p.train("related")` forecasts 2 to 10 series together, such as income, spending and unemployment: each follows from the last values of all. With a single series, up to nine columns of numbers with the use `until_now` take the place of the others. They are forecast along, but not scored. `lags` is the number of past values, 1 to 6, chosen by itself. When most levels drift, it learns from the changes between periods. It needs every value up to the same period, and five known periods for each weight, and it knows no season. That one series helps to forecast another does not prove that it is the cause.
+
+**A neural network** in the place of the trees needs no other step: blanks become 0 with a column that marks them, and columns are scaled, both learned anew at each start. It learns until the error on the latest eighth of the starts no longer falls, so it never stops by what comes later. Its answer is the middle unless you choose another goal. On 100 public hourly series its error was 12% lower than that of LightGBM, and on 200 monthly ones 2% lower; on a single short series, smoothing or ARIMA is the better start. The range comes from the errors at the starts, as for every model. In the network builder, the columns of the forecast stand beside your drawing.
+
+**A network over the whole past.** `p.train("past_network")` does not read a table of past values and averages. It reads the last two or three seasons of a series in order, up to 512 values, together with what is known in advance about each period to forecast, and says all periods at once. On 100 public hourly series its `mase` was 0.73, and on 200 monthly ones 0.92. Learning takes one to three minutes for each start on long data, so the page says how long to expect. It needs at least 200 stretches of the past to learn from; with fewer, use smoothing. `lags` sets how many past values it reads, and `seeds` averages up to 5 networks. Known as TiDE.
+
+**A pretrained model.** `p.train("pretrained")` uses Chronos-3 Synth (tiny), made by Amazon, licence Apache 2.0. It learned from made-up series only, and learns nothing from your data: it reads the past of each series, the columns you know in advance and those you know only afterwards, and answers. In our trials it was clearly better than LightGBM on 3 of 4 sets of series and never clearly worse. The app has its own code for it, which has not been compared with the official package on the real weights yet. Its weights are not part of the app. The Model page asks before it downloads them, once for all projects: about 50 MB from huggingface.co. Your data stays on your computer, and afterwards it works without the internet. Elsewhere: `ithax-ml models get`, or `from lowcodeml import pretrained; pretrained.get(yes=True)`. If this computer has no internet, get `model.safetensors` on another one and use "I have the file" or `ithax-ml models add model.safetensors`. The app checks the file against a checksum it holds and refuses any other. An assistant can use the model, but never downloads it. Registered versions and exports take a copy of the weights and the licence along. It gives the middle or a level (`objective="quantile"`), not the average, and at most 1,024 periods. There is nothing to tune, and no importance to show. 100 series take about 3 seconds per start. `lags` sets how many past values it reads: 2,048 unless you say otherwise. `ithax-ml models remove` deletes the download.
+
+To change it, open the network builder and begin with "Whole past", "Straight lines" or "Trend and rest". The block "Readings over time" gives the past or the periods ahead, "A line per period ahead" gives each period numbers of its own, "Cut into lines" makes pieces such as weeks, and "Average of neighbours" finds the trend. A drawing that reads the whole past only works in a forecasting project.
+
+**An average** is often steadier than one model: `p.train("average", params={"models": ["ets", "arima"]})`. Settings of a member have its name in front, such as `arima.orders`. A member that is worse than the simple guess is left out and named. The range and the verdict come from the errors of the average itself. `p.tune(stack=True)` also tries the average of the best kinds.
+
+**A day and a week.** With hours, both seasons count when the history before the first start holds two weeks: `season="24, 168"`, found by itself. Minutes follow the hour and the day (`"60, 1440"`), seconds the minute and the hour. A season can hold up to 10,080 periods, a week of minutes. `time_pattern` then shows the usual day and the usual week. `ets` keeps only the first season and says so.
+
+**Things that rarely sell.** When more than half of the values are 0, a forecast of 0 wins by `mae`, `wape`, `mase` and `smape`. The split and the run say so. Choose by `rmse`, or give your costs. Each run also compares the sum of its forecasts with what really came, and a promotion checks that the first is neither under half nor over twice the second.
+
+**The simple guess.** Every model is compared with the best of a few guesses that need no model: the last value, the last season, and the average of the last four seasons. With hours, both the day and the week count as a season. The same guess is used on the test rows and before a promotion.
+
+**Better, or chance?** The result says for example: "Tried from 10 starts between 2024-05-03 and 2024-08-20. By MAE: better, but this can be chance." Starts that lie within one forecast length count as one, because they saw nearly the same values. With fewer than five separate starts there is no verdict, and the split says so before you train. When one start makes up more than a quarter of the whole error, the result names its day.
+
+**Read the scores.** `mase` below 1 means the forecast is off by less than the usual change from one season to the next. `wape` is the total error as a share of the total. The shaded range is made to hold the real value 8 times in 10; its width comes from the errors in the validation windows. It is called wrong only when chance does not explain the difference.
 
 - `time_pattern` calls something a season only when it repeats more than chance alone would. Averages per month of three years of noise also differ.
 - `time_pattern` averages the rows of one period, which suits prices, levels and positions. Use `combine="sum"` for amounts.
 - Data can come in bursts, such as games on some days. When fewer than half of the periods have rows, `time_pattern` takes a longer period and says so. If you set `every` yourself, it shows the values but no trend or season, because those would only describe the gaps.
 - A short history, or one series that stops before the others, gives a note with the forecast.
 - When swings grow with the level, train with `log_target=True`.
-- The models know only past values and the calendar. A price or a promotion is not used.
+- A column with no use, or with the use `feature`, is left out, and the run names it.
 - Table steps also apply to a new history, so a formula may use the target here.
+
+**Corrections by hand.** You may know what the model cannot: a trade fair, a strike, a large order. On Deploy, make the forecast and choose "Correct by hand" below it. The forecast is kept as it is, and your numbers stand beside it, each with a reason and a name. Once the periods are over, "Compare with what happened" reads the new table and says, for example: "Your 14 corrections lowered the error from 12% to 9%. 10 came closer to what happened, and 4 ended further away." It also says when this can still be chance: that is a sign test, how often a coin would be as uneven. With several people or reasons, it shows each of them. The error is the total error as a share of the total (`wape`) over the corrected periods. Models never learn from corrections, and locked test rows stay out until the final evaluation.
+
+```python
+kept = p.keep_forecast(run, "sales")
+p.correct_forecast(kept, [{"time": "2024-05-01", "series": "Oslo", "value": 120, "reason": "a fair"}], by="Ann")
+p.write_forecast(kept, "plan.csv")  # or fill in your_number and reason with Excel,
+p.correct_forecast(kept, "plan.csv", by="Ann")  # and take it over
+p.compare_forecast(kept, "sales_until_june")["result"]["words"]
+```
+
+On the command line: `ithax-ml corrections keep sales --run 3`, then `set`, `write`, `read`, `compare` and `list`.
 
 **In use.** Give the model a history and it forecasts what follows: `ithax-ml score --model demand@production --in sales.csv --out next.csv`. Over HTTP, the rows you send are that history. `ithax-ml drift` works differently for a forecaster: it forecasts the last periods of the new rows from the rows before them, and compares the error with validation. Streams, reasons per row and output contracts do not apply.
 
@@ -996,7 +1280,32 @@ On the command line: `ithax-ml pattern sales units day --group shop`, `ithax-ml 
 
 Use this when the question is "how long until?": until a customer leaves, a machine fails or a disease gets worse. For some rows it has not happened yet. They still count, until the end of the time they were watched. Two columns say this: the **time** each row was watched, and the **event**, whether it had happened by then.
 
-**Two dates instead of a time.** Make the column as a cleaning step: `days_between(start, if_missing(end, date("2025-01-01")))`, with the day on which the data was taken, and save the result as a new table. When the day is missing from the step, Explore offers a button that puts in the latest date of the table, and you can choose another. Without `if_missing`, everybody who is still there has no time, and the curve would only show those who left. The app stops and says so.
+**Dates instead of a time.** Give the day it started and the day it happened, which is blank where it has not happened yet. Also say until when you know about the others: one day for all, such as the day the data was taken, or a column with the day each was last seen. The app then makes both columns:
+
+```python
+p.watched("customers", "joined", "left", "2025-01-01")             # days_watched and has_left
+p.watched("visits", "first", "relapse", "last_visit", unit="months")
+```
+
+Without the last answer it only tells you what it would make, and proposes the latest date in the table. The two columns are cleaning steps, so you can undo them, and the days themselves are then no inputs, because they give the answer away. When you add a newer file, the app asks for the new day first. In the app, choose "My table has dates instead" in "Choose what to predict".
+
+**Rows that are older than your records.** Your records begin in 2020, but some machines were built in 2005. Those that failed before 2020 are in no file, so the old ones that you see are the strong ones, and a plain curve looks too good. Say when the records begin, with `entry="2020-01-01"` in `watched`. Each row then counts only from the age it had on that day. With a column of your own, use `survival_curves(..., entry="age_at_start")`. When very few rows are watched at the beginning, the app says so, and `after=2` begins the curves later. If every row was watched from its start, say `from_start=True`. Until you answer, the question stands under each curve, at the test rows and in each run. This works for curves and for the factors, not yet for training a model.
+
+**Something else can end it.** After a death there is no relapse any more, and after a transfer no discharge. When the event column has three or more values, the app asks what each one means: it happened, something else ended it, or still going. Then there is one line per outcome and one for "nothing yet", which add up to 100%. Counting such rows as "not yet" would make the outcome look more common than it is.
+
+```python
+p.survival_curves("patients", "days", "end", happened="relapse", ended_by="died")  # remembered for the table
+```
+
+A hazard ratio then says how fast it happens among those still going, not how many get it in the end. When other outcomes end more than 5% of the rows, most models say who comes first but give no chances. Trees that let effects change (`step_trees`) learn every outcome, so they give both. Rows that came into view later cannot be combined with this yet.
+
+**How much longer, on average?** With groups, the answer also says how much longer it takes in one group, up to a moment that all groups reach (choose another with `upto=24`). When the effect changes over time, this comes first, because one hazard ratio does not describe it. With three to ten groups, every pair is compared, and p is adjusted for the number of pairs.
+
+**A smooth curve.** `p.survival_curves("pumps", "hours", "failed", smooth="best")` lays a smooth curve over the steps: Weibull or log-normal, whichever fits better. It says when 10% have failed, and with Weibull if failures become more frequent with age (a shape above 1) or are early faults that die out (below 1). Two pictures show if it fits: the curve over the steps, and points that should lie on a straight line. Where it leaves the range of the steps, the answer warns you not to read figures from it. With a smooth curve, `at` may lie beyond the time watched, up to ten times as far. There the line is dashed and is a guess: the answer says what the other of the two curves gives, and they can lie far apart. Each group gets a curve of its own. On the page: "With a smooth curve" under Options. On the command line: `--smooth`.
+
+**A table for a paper.** `p.survival_table("patients", "days", "worse", "arm", moments=[365, 730], adjust=["age", "stage"])` makes one row per group: rows, events, how long they were watched, the time by which half had it, the share by up to three moments, and hazard ratios against the first group, alone and with the columns of `adjust` held equal. All have 95% ranges, and each figure is the one that the other two questions give. On Explore it is "How long, as a table for a paper?", and "Add to report" keeps it. `ithax-ml survival patients days worse --by arm --table --moments 365,730 --factors age,stage` prints it to paste.
+
+**Who left before the end?** A curve is only right when those who were lost are like those who stayed. The app compares the groups and tells you when one lost more rows than the others. It cannot see whether the ones at high risk leave. If rows are only seen at visits, say how many days lie between two of them, such as `visits=90`. A row then counts as lost only when a whole visit is missing.
 
 ```python
 import lowcodeml as lc
@@ -1024,18 +1333,29 @@ In the app, choose "Predict how long until something happens" as the purpose, th
 | `baseline` | gives every row the same curve; always scored next to the others |
 | `cox` | says how much each column speeds it up. A good first model |
 | `lightgbm`, `xgboost` | trees that learn from the same likelihood, for curved patterns |
+| `step_trees` | trees whose effects may change over time, for parts that fail early beside parts that wear out. Slower |
 | `stack` | combines them |
+
+**When effects change over time.** The other models give every row the same curve, moved up or down, so no row can start safer than another and end worse. `p.train("step_trees", at=365)` cuts the time into 12 steps (`steps`, 5 to 40) and learns the chance of each step. Its chances are corrected on training rows that it had not seen. On made-up data with 2,000 rows, its Brier score was about 0.013 better than that of Cox regression where effects turned around, and 0.003 worse where they stayed the same. So compare it by the Brier score, and with fewer than 100 events use Cox regression. It has no hazard ratios, because there is no single one. Its risk, and the reasons for a row, are about what gathers until `at`.
 
 **Read the scores.** The concordance is the share of pairs of rows where the model names the one where it happens first: 0.5 is guessing, 1 is perfect. It says nothing about the chances. For those, see the Brier score, which must be below that of one curve for all, and the charts of what was said beside what happened.
 
 **Predictions** are a risk (2 is twice as often as for the average row), the chance that it has happened by `at`, and the time by which it is more likely than not. That time is blank when the chance stays below one half.
 
-- A column that is only known later, such as the number of visits, gives the answer away. The app asks about columns that go with the outcome too well.
-- When something else can make the event impossible, such as death before a relapse, the chances come out too high.
-- A hazard ratio is an average over time. When the check says that an effect changes, look at the curves.
-- Not here: several kinds of events, columns that change over time, random survival forests and parametric models.
+**Rows that are already under way.** For machines that have been running for some years, ask for the chance from now on. Name the column with how long each one has been there, and how far to look ahead:
 
-On the command line: `ithax-ml survival patients days worse --by arm`, `ithax-ml survival patients days worse --factors age,arm`, `ithax-ml split patients --positive yes` and `ithax-ml train cox --at 365 --within study`.
+```python
+p.predict(a, "machines_now.csv", "next.csv", since="age", ahead=2)  # the chance to fail within the next 2 years
+```
+
+The answer is in the unit of the time column. Give the other columns as they were at the start of each row, not as they are today. The answer is blank for a row where that goes beyond the longest time in the training rows. In the app, answer "Have the new rows already been running for a while?" on the Deploy page. An exported model, the HTTP service and a stream take `--since age --ahead 2`.
+
+- A column that is only known later, such as the number of visits, gives the answer away. The app asks about columns that go with the outcome too well.
+- When something else can make the event impossible, such as death before a relapse, say so (`ended_by`). Otherwise the chances come out too high.
+- A hazard ratio is an average over time. When the check says that an effect changes, look at the curves.
+- Not here: columns that change over time, and random survival forests.
+
+On the command line: `ithax-ml survival patients days worse --by arm`, `ithax-ml survival patients days end --happened relapse --ended-by died`, `ithax-ml survival patients days worse --by arm --upto 24`, `ithax-ml survival patients days worse --factors age,arm`, `ithax-ml watched customers --start joined --end left --until 2025-01-01`, `ithax-ml score --run 1 --in now.csv --out next.csv --since age --ahead 2`, `ithax-ml split patients --positive yes` and `ithax-ml train cox --at 365 --within study`.
 
 ## MLOps engineer
 
@@ -1095,6 +1415,7 @@ ithax-ml live --model survival@production --outcomes what_happened.csv
 - *Accuracy.* Add what really happened when you know it: a table with the id of each row and the outcome, on Deploy, with `--outcomes`, or over HTTP as `{"outcomes": [{"id": 1, "actual": 1}]}` to `/v1/outcomes`. From 30 outcomes in a period you see the score with the range that chance allows, next to validation. One period clearly worse is a warning, two in a row are an alert.
 - *Outcomes that arrive late.* The first outcomes are often not like the rest: a customer who leaves is known at once, one who stays only later. So there is no verdict until 95% of the outcomes of a period are known, unless the missing ones cannot change it. Until then the page says how many are known, and the chart draws a ring. Under "How do outcomes arrive?" you can say that only rows picked at random are checked (then 30 are enough), or only some rows (then there is a score but no verdict). On the command line: `ithax-ml live --model survival --arrive random`.
 - *Silence.* Often nobody reports that nothing happened. When some outcomes came and nothing more for 30 days, the page asks once whether it did not happen for the others or whether you do not know. `--silence no --after 30` says it on the command line.
+- *Time until something happens.* A model of the time until something happens is not scored row by row, because the rows where it happened first are known first. Instead, the page sets what the model said beside what happened, for all rows and in three groups by risk: "Said 37%, happened 37% (36% to 38%) by 365 days." Add a table with the id, how long it took and what happened; rows where nothing happened yet can be left out. Then say until which day this table is complete, with "Complete until" or `ithax-ml live --model leavers --outcomes gone.csv --complete-until 2025-01-31`. Rows without news count as still going until that day. Set it too late, when events of the last weeks have not been reported yet, and a good model looks wrong. A verdict needs that day and 50 rows where it happened. With outcomes for only some rows there is none. Over HTTP, send the time as `after`: `{"id": 1, "actual": "yes", "after": 12.5}`. For rows that were already under way, the time counts from their start, as in training. A model that only ranks rows gives no chances, so this is not possible for it.
 - *Alerts.* The menu shows "Deploy (1 alert)", and so does the list of projects. For a message, run `ithax-ml live --model survival@production --on-alert "python tell.py"` every night. It starts your command with the verdict as JSON on its standard input, once per alert. An alert is told again only after it was over. A command that fails is started again the next time. With `--quiet-days 2` you also hear when nobody has asked the model for two days. The app itself sends nothing.
 - *No id column?* Each answer of the service and the stream comes with a prediction id. Send it back with the outcome, and name the columns with `--key` and `--actual`. A scored file needs an id column.
 - *Forecasts.* Add the history again once it holds the new periods. Each forecast is compared with what happened. There is no drift.
@@ -1243,13 +1564,14 @@ A machine logs its speed every second, and the laboratory measures one sample of
 | two records of the same moment whose clocks differ a little, or visits planned for a certain day | The nearest in time | yes |
 | the other table has a start and an end: batches, shifts, treatments | The period around the row | if the values were only known at the end |
 The app suggests one of the first two if both tables have dates and several rows for an ID. If each product has one result that came in the middle of its log, the app suggests the first, so the time before it stays blank. If you keep the result on all rows, the app says how many got it too early. It does not matter if the records are seconds, weeks or uneven times apart.
-- **Values never come from another ID.** A product without a sample stays blank, and so does the time before its first result. The page counts both, and draws them.
+- **Values never come from another ID.** A product without a sample stays blank, and so does the time before its first result. The page counts both, and draws them. It also says how many rows of the other table are not used because they came too late, and the saved table keeps that sentence.
 - **When.** Choose the date on which the result was there, not the one on which the sample was taken. If only the time of the sample is known, type how much later the result came under "More about the time". For days without a time, the same day is the same moment: they count from the next day, unless you tick "The same day counts too".
 - **How old a value may be.** Without a limit, a result from last year still counts. The page says how far apart results usually are and suggests a limit. Columns that change at different speeds can have limits of their own. "Add a column with its age" shows a model, and you, how old each value is.
 - **Only the time in common.** Tick "They only share the time" if the other table has no ID, such as the weather or one sensor for the whole hall.
 p.combine("log", "lab", repeats="latest", back="8 hours", save="log_with_lab")
 p.combine("log", "lab", dated="sampled_at", delay="2 hours", back_of={"ph": "1 hour"})
 p.combine("lab", "log", repeats="summary", known_by="sampled_at", back="1 hour")
+p.combine("lab", "log", known_by="sampled_at", rows_back=20)
 p.combine("log", "weather", on=[], repeats="latest")
 On the command line: `ithax-ml combine log lab --in-time latest --back "8 hours"`. The other choices are `nearest`, `period --until ended_at` and `before`, and `--time-only` leaves the ID out.
 **Summaries of the time before.** Each row gets a figure over the rows of the other table that came before it, not at the same moment: number of rows, average, total, lowest, highest, median, spread, how many different, most common, and `last`, the most recent value. A row with a date and nothing before it gets the number 0 and a blank average. A row without a date gets blanks, because nobody can say what was known then. The page says how many rows of the other table count for no row at all.
@@ -1261,14 +1583,18 @@ p.combine("patients", "visits", repeats="summary", known_by="admitted", dated="v
 
 All of these take seconds for a million rows and a million visits, except the most common value. That one compares pairs of rows, and is refused above 100 million of them.
 
+**The last rows side by side.** An average hides the order: a temperature that climbs and one that falls can have the same one. Under "A summary of the time before", tick "The last ones" for a column and say how many. Each row then gets `speed_back_1` for the last one before it, `speed_back_2` for the one before that, and so on, up to 100, with columns that say how long ago each one was. A row with fewer of them gets blanks. Rows from later never count. Every model can use these columns, and a drawn network can read them in order with the block "Readings over time". In Python: `rows_back=20`, on the command line `--in-time before --rows-back 20`. The measure is called `rows_back`, while `last` gives only the most recent value.
+
 **Fill blanks from the other table.** If both tables have the column, tick it under "Fill their blanks, and add no second column". Only blanks get a value, from the same ID. A value that is there is never changed, and the page says how many differ. In Python: `fill=["sex", "birth_year"]`. If the value is in another row of the same table, fill it there with the cleaning step "Fill blanks from other rows". An average over all patients or products is a guess about somebody else, so use it last.
 **If a model learns from the result:**
 - **To predict from laboratory values**, start from the log and take the last result known by then. At the moment of a prediction, the model has the same.
+- **The answer itself never comes from the same moment.** A value of the same moment may be used, because a measurement is often entered together with the row. But if the other table also holds the target of your first table, or a column made from it, only another moment counts for that column. Where dates have no time of day, a day is one moment. The page says so. That also holds for what a typed query computes from the target, such as `round(y / 10)`. A column from another file that is almost the target (a likeness of 0.95 or more) is named, and you decide whether to keep it. If a query, a fix or a copy chose its rows by the target, such as `WHERE y > 55`, no row of the same moment counts at all, not even for the age or the number of rows. A match without time only warns about such columns and tables, because nobody can say there what was known by then.
 - **To predict the laboratory value itself**, start from the laboratory table, one row per result, and add a summary of the log before the *sample* was taken. If you start from the log, one result stands on thousands of rows. The app warns you, because the model then finds its answers again among the test rows.
 - **Give the ID the use "Group"** when you set test rows aside, so all rows of one product or patient are on one side. If tables only share the time, use "Time". The app says so if you forget it. An ID with many rows still counts more in the training and in the scores than one with few.
 - **New rows** have to be combined in the same way: `p.combine("log_may", "lab_may", like="log_with_lab", save="may")`, or `--like log_with_lab`. A saved model names the rule for each such column in its card, in its manifest and under `/v1/schema`. A single row that is sent over HTTP or a stream must already hold the last known value.
 - **Statistics** count rows. Ten thousand rows with one result are still one result, so compare results in the laboratory table.
-- **Forecasts** learn from the series and the calendar only. They do not use laboratory values, because nobody knows the future ones.
+- **Forecasts** can use laboratory values with the use "known only afterwards" (`until_now`): the model sees the last known one and its age.
+
 **What is left out, and why.** Straight lines between two results use a later one, so a model would know the future. Gaussian processes and state-space models give a value with a range for every moment. They need many results for each ID and assumptions about how the value moves, and they too lean on later rows unless they are fitted again for each moment. If you need them, make the column elsewhere and import it. For a picture, "Fill from the row before or after" draws a straight line between two values.
 Further reading: [tables as of a moment](https://docs.databricks.com/aws/en/machine-learning/feature-store/time-series), [`merge_asof` in pandas](https://pandas.pydata.org/docs/reference/api/pandas.merge_asof.html), [pitfalls with laboratory and process data](https://arxiv.org/pdf/2211.06440), [visit windows in clinical studies](https://onbiostatistics.blogspot.com/2018/12/visit-window-for-longitudinal-studies.html?m=1), [Gaussian processes and simpler ways compared](https://pmc.ncbi.nlm.nih.gov/articles/PMC6561479).
 
@@ -1369,11 +1695,11 @@ ithax-ml mcp my-projects --root path/to/data --setup
 
 | About | Tools |
 | --- | --- |
-| Projects | `list_projects`, `create_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
-| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`*, `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `remove_table`* (asks), `month_filters` |
-| Explore | `overview`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `survival_curves`*, `survival_factors`*, `test_log`, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `save_result`* (asks) |
-| Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
-| Use a model | `forecast`, `score_table`*, `export_run`*, `register_model`*, `model_card`, `check_model`, `compare_versions`* (asks), `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `train_again`*, `origin_of_predictions`, `draft_contract` |
+| Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
+| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`*, `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`*, `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
+| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
+| Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `backtest`, `final_evaluation`* (asks) |
+| Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `check_model`, `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `draft_contract` |
 | Report | `add_to_report`*, `read_report`, `write_report`*, `update_report`*, `save_report`* (asks) |
 
 **What it has to ask you.** These need your yes, in a form that the assistant cannot fill in:
@@ -1384,9 +1710,14 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | Make a version live, or roll back | It changes what others use |
 | Remove or replace a table | Later work would use other rows |
 | Replace a title or summary that you wrote for the report | They are your words |
-| Split again, change the task, or import the split file once more | The locked test rows could be seen |
+| Split again, change the task or the target, or import the split file once more | The locked test rows could be seen |
+| Take the use Group or ID away from a column, or count people by one more | It no longer knows who a number is about |
+| Turn free text into labels | Values that several rows share would be sent |
+| Take the names of columns from a row you name | A row of data would be sent as names |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
+
+**This setting is still being tested. Don't connect an assistant to a project with personal data.** Ordinary answers can still hold an exact value of one person, for example in a report or a chart with panels. This note goes once that is repaired.
 
 **What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it.
 
@@ -1400,21 +1731,37 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
-- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one.
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. Say it yourself to be sure.
+- If a column with the use ID or Group names things, such as shops or machines, tick it under "Columns that stand for things, not people". Its values are then sent like any label, and an assistant may forecast each shop. Only you can say so.
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - An answer that left something out says so under `not_sent`.
+- A table that an assistant makes with its own SQL sends only its columns and its number of rows, because nobody can tell how many people are behind it. You can allow its numbers under **Project settings and log**. A new version of the table asks again. Tables from "Combine tables" and from cleaning steps keep their people and need no choice.
 - Some columns can be closed fully. For an assistant they do not exist, not even their names.
-- This cannot stop an assistant that may open files or run commands on your computer. And two totals that differ by one person can be subtracted.
+- When an assistant imports a file that another project knows, closed columns stay closed, and the uses ID and Group come along.
+- Numbers of rows below 5 are not told apart from none. A step that would mark fewer than 5 people, or copy one person's value to others, is refused.
+- **This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that must not leave, close the columns or use no assistant.** For example, two totals that differ by one person can be subtracted, and a query that fails or not answers yes or no.
+- Nor can it stop an assistant that may open files or run commands on your computer.
 
 ```
 ithax-ml assistants                      # what is sent, and who was here last
 ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns; --never alone opens them again
+ithax-ml assistants --things shop        # each shop is a thing, not a person
+ithax-ml assistants --allow visits_2025  # send the numbers of a table it made with SQL
 ```
 
-In Python: `p.assistants(send="results", never=["salary"])`.
+In Python: `p.assistants(send="results", never=["salary"], allow=["visits_2025"])`.
 
 **What it did.** Each call is written into `assistant.jsonl` in the project: when, which app, which tool, the tables, columns and runs it named, how many rows it got from SQL, and whether it was refused. No values, formulas or SQL are kept. You see the list under **Project settings and log**, with `ithax-ml log --assistant`, or with `p.log(by="assistant")`. After 90 days a line is deleted; `--keep-days` changes that. If the line cannot be written, nothing is changed. In the audit log and the list of tests, whatever an assistant did is marked.
+
+**Fewer tools.** Under **Project settings and log**, "Give it fewer tools" changes the text that you copy: an assistant that may only read, or one that gets only some kinds of tools. What is left out does not exist for it, and its instructions get shorter. One that may only read changes no table, model or report and trains nothing. Ithax-ML still keeps what it worked out, to be faster next time, and the list of what the assistant did; both count toward disk space. In the terminal:
+
+```
+ithax-ml mcp my-projects --read-only
+ithax-ml mcp my-projects --tools data,explore
+```
+
+**In the report**, an assistant can add headings and texts, marked as its own. It may not type a number, only take one in from a result. It can prepare an update; you take it.
 
 **Long work.** Training runs in its own process. After 45 seconds the assistant gets a job number and checks again. Closing the app stops the work that it started.
 

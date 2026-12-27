@@ -165,7 +165,10 @@ def ask(store: Store, old: dict, progress: Progress = silent) -> dict:
     if compared := (old.get("answer") or {}).get("references"):
         # "The most common" label can be another one by now, and then no line could be compared with the old ones.
         params["references"] = {**compared, **(params.get("references") or {})}
-    answer = run_action(store, action, params, progress=progress)
+    if action == "relate_columns":  # which test it takes follows from the types of the two columns
+        answer = report.relate(store, **params)
+    else:
+        answer = run_action(store, action, params, progress=progress)
     known = tool in report.REPORTED
     new = report.finding_from(tool, params, answer) if known else _of_answer(answer, params)
     if "columns" not in new:
@@ -175,7 +178,8 @@ def ask(store: Store, old: dict, progress: Progress = silent) -> dict:
         if name in old:
             new.setdefault(name, old[name])
     new["title"] = old.get("title")
-    if old.get("image") or old.get("more") or ("rows" in old and "rows" not in new):
+    pictures = old.get("image") and not ("draw" in new and "draw" in old)  # those are bars of its rows
+    if pictures or old.get("more") or ("rows" in old and "rows" not in new):
         new["drawing"] = answer  # the page makes the pictures, and the tables that only it can write
     return new
 
@@ -250,6 +254,10 @@ def _again_there(store: Store, run: dict, split: dict) -> str | None:
 
     if run["split"] == split["id"]:
         return run["id"]
+    if run["task"] == "forecasting":
+        return next(
+            (r["id"] for r in reversed(training.list_runs(store)) if _same_forecast(r, run, split)), None
+        )
     spec, how = run["spec"], _how(run)
     how |= {
         k: spec.get(k) for k in ("prep", "features", "log_target", "seed", "calibrate", "smote", "directions")
@@ -261,6 +269,14 @@ def _again_there(store: Store, run: dict, split: dict) -> str | None:
             if one["task"] == run["task"] and others._same(one, split, run["model"], spec["params"], how):
                 return one["id"]
     return None
+
+
+def _same_forecast(one: dict, run: dict, split: dict) -> bool:
+    """Whether `one` is this forecast on the other `split`. Its settings and its score say it all."""
+    if one["task"] != "forecasting" or one["split"] != split["id"] or len(one["trials"]) > 1:
+        return False
+    alike = all(one["spec"][k] == run["spec"][k] for k in ("model", "params", "log_target", "seed"))
+    return alike and one["metric"] == run["metric"]
 
 
 def training_again(store: Store, run: dict, progress: Progress = silent, split: dict | None = None) -> str:
@@ -278,6 +294,16 @@ def training_again(store: Store, run: dict, progress: Progress = silent, split: 
     if run["task"] == "forecasting":
         return _forecast_again(store, run, split, progress)
     before = {r["id"] for r in training.list_runs(store)}
+    if run["task"] == "forecasting":  # it has its own models, and no inputs or preparation
+        spec = run["spec"]
+        own = {k: spec[k] for k in ("params", "log_target", "seed")}
+        made = {
+            "run": training.train(
+                store, run["model"], **own, metric=run["metric"], split_id=split["id"], progress=progress
+            )["id"]
+        }
+        store.audit("run trained again", run=made["run"], like=run["id"])
+        return made["run"]
     [made] = others.train(store, run["model"], [run["id"]], split, {}, _how(run), progress)
     if made["run"] not in before:
         store.audit("run trained again", run=made["run"], like=run["id"])
@@ -317,8 +343,13 @@ def _patterns_again(store: Store, run: dict, progress: Progress) -> str:
 # ---- the new one beside the old
 
 
-def beside(finding: dict) -> dict:
-    """The new result with what differs from the old one, in words."""
+def beside(finding: dict, least: int | None = None) -> dict:
+    """The new result with what differs from the old one, in words. With `least`, without single rows and groups
+    smaller than that."""
+    if least is not None:
+        hide = {"rows": "hide", "groups": "hide"}
+        new = holds.without(finding["next"], hide, least)
+        finding = {**holds.without(finding, hide, least), "next": new}
     new = finding["next"]
     old_numbers, new_numbers = figures.of_result(finding), figures.of_result(new)
     changes = figures.differences(old_numbers, new_numbers)
@@ -369,7 +400,7 @@ def take(store: Store, key: str) -> dict:
 def in_place(finding: dict) -> tuple[dict, dict]:
     """The new result as it stands in the place of the old one, with what stays of that, and the differences."""
     found = beside(finding)
-    new = {**finding["next"], "id": finding["id"], "updated": now()}
+    new = {**finding["next"], "id": finding["id"], "updated": report._moment()}
     new.pop("locked_since", None)
     new |= {
         k: finding[k] for k in KEPT_FROM_BEFORE if k in finding and k not in finding["next"].get("own", ())

@@ -11,8 +11,8 @@ const HIGHER = new Set(["roc_auc", "pr_auc", "accuracy", "precision", "recall", 
 const SHARES = new Set(["mape", "smape", "wape"]);
 export const GOAL = { drawn: "As drawn, in the Answer block", squared: "The average", huber: "The average, extreme values count less", absolute: "The middle (absolute errors)", percentage: "Small errors in percent", quantile: "A low or high level", poisson: "Counts", tweedie: "Amounts with many zeros", none: "As they come", balanced: "Every outcome counts the same", costs: "By what mistakes cost" };
 
-/** The simplest answer that every model has to beat. */
-export const simplest = (task, way) => ({ forecasting: "repeating the last season", survival: "giving every row the same curve" })[task] ?? `always predicting ${guessed(way)}`;
+/** The simplest answer that a run has to beat. For a forecast it is the best of several guesses. */
+export const simplest = (run, metric = run.metric) => run.guess?.label ?? ({ forecasting: "repeating the last season", survival: "giving every row the same curve" })[run.task] ?? `always predicting ${guessed(run.simple_guess?.[metric])}`;
 /** The single number that is the simple guess. `way`: what a run holds in `simple_guess` for a score, nothing for the average. */
 export const guessed = (way) => ({ middle: "the middle value", best: "the best single number", answer: "the best single answer" })[way] ?? "the average";
 export const metricName = (m) => METRIC[m]?.[0] ?? m;

@@ -836,7 +836,7 @@ export function precision(values, name) {
   let largest = 0;
   for (const v of numbers) largest = Math.max(largest, Math.abs(v));
   const digits = Math.min(6, Math.max(0, 3 - Math.floor(Math.log10(largest || 1))));
-  return (v) => (typeof v !== "number" || (v !== 0 && Math.abs(v) < 0.5 * 10 ** -digits) || largest >= 1e9 ? num(v)
+  return (v) => (typeof v !== "number" || (v !== 0 && Math.abs(v) < 0.5 * 10 ** -digits) || largest >= 1e9 ? num(Math.abs(v) >= 1e9 && Math.abs(v) < 1e15 ? Math.round(v) : v) // not 2.06e+9 beside 2,140,549,626
     : v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 }
 const cell = (v) => (v == null ? h("i", null, "blank") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
@@ -950,7 +950,7 @@ export function save(content, name) {
 // ---- background jobs
 
 /** Jobs that a page starts by itself. */
-export const QUIET = new Set(["profile", "suggest_cleaning", "related_rows", "overview"]);
+export const QUIET = new Set(["profile", "suggest_cleaning", "related_rows", "overview", "about"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 /** Whether a job tries several settings, so that it can end early with the best so far. */
 const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.model === "auto");

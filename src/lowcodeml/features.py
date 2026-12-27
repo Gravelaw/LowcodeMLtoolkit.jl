@@ -53,7 +53,7 @@ def preview(
         "classes": split["classes"],
         "labels": split["labels"],
         "log_target": log_target,
-        "prep": core.check_prep(training.prep_settings(prep), chosen),
+        "prep": core.check_prep(training.prep_settings(prep, chosen), chosen),
     }
     df = pl.read_parquet(
         tables.split_file(store, split["id"], "dev"),
@@ -109,6 +109,7 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
         "components": [],
         "groups": None,
         "unusual": None,
+        "squeezed": None,
         "matrix_columns": len(core.prep_names(state)),
     }
     chosen = any("gain" in s for s in state) or any(s["kind"] == "dropped" for s in state)
@@ -134,6 +135,17 @@ def describe(df: pl.DataFrame, fitted: dict, folds: list[list[dict]] | None = No
             continue
         if kind == "unusual":
             out["unusual"] = _unusual_rows(df, s, truth)
+            continue
+        if kind == "squeezed":
+            back = [float(np.mean([s["told"][j] for j in at])) for at in core.matrix_columns(s["inner"])]
+            told = zip(s["of"], back, s["parts"], strict=True)
+            out["squeezed"] = {
+                "columns": s["columns"],
+                "inputs": sorted(
+                    ({"column": c, "back": min(1.0, max(0.0, b)), "share": p} for c, b, p in told),
+                    key=lambda one: -one["back"],
+                ),
+            }
             continue
         row = {"column": name, "kept": kind not in ("dropped", "empty"), "did": _words_for(s, spec)}
         if chosen:

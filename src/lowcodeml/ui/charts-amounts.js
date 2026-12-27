@@ -1,13 +1,17 @@
 // What the charts of amounts.py look like: areas, slopes, dots with their distance, answers around a middle, bubbles,
 // a calendar, a treemap and every pair of a few numbers. Each works as those in charts.js do.
 import { num, pct, s } from "./core.js";
-import { clip, frame, inside, LETTER, longest, ORDERS, references, seen } from "./charts.js";
+import { frame, inside, ORDERS, references, seen } from "./charts.js";
+import { LETTER, THIN, bubble, clip, laneName, lanePlaces, nameBelow, namesAre, numbersBelow, plate, plateWide, shade, stacked, steps, stripe } from "./chart-parts.js";
 import { axis, color, ink, padded, plot, short, ticks } from "./chart-plot.js";
 
 const signed = (v) => `${v > 0 ? "+" : ""}${num(v)}`;
 const ring = (cx, cy, r, tone) => s("circle", { cx, cy, r, style: { fill: "var(--bg)", stroke: ink(tone) }, "stroke-width": 2.5 });
 const brief = (v) => short(+v.toPrecision(4));
 const wordsWide = (text, t) => String(text).length * LETTER * t;
+
+/** A path through the places, with a gap where there is none. A place by itself becomes a short line of this width. */
+const along = (places, wide) => places.map((p, i) => p && `${places[i - 1] ? "L" : "M"}${p[0]},${p[1]}`).filter(Boolean).join("") + (wide && places[0] ? `h${wide}` : "");
 
 /**
  * Parts on top of each other over time. given: {places, series: [{name, values, tone}], share}. The part that changes
@@ -26,8 +30,9 @@ export const areas = (title, { places, series, share }, labels) => plot("Area", 
     const over = new Map(every.map((i) => [i, under.get(i) + part(one, i)]));
     for (const i of every) dots.get(i).push({ y: at(over.get(i)), tone: one.tone });
     const edge = (ends, back) => (back ? every.toReversed() : every).map((i) => `${x(i) + (back ? wide : 0)},${at(ends.get(i))}`).join("L"), d = `M${edge(over)}L${wide ? `${x(0) + wide},${at(over.get(0))}L` : ""}${edge(under, true)}z`;
+    const low = under, middle = (i) => at((low.get(i) + over.get(i)) / 2), thick = (i) => at(low.get(i)) - at(over.get(i));
     under = over;
-    return s("path", { d, style: { ...color(one.tone), stroke: "var(--bg)" }, "stroke-width": 1.5, "stroke-linejoin": "round" });
+    return [s("path", { d, style: { ...color(one.tone), stroke: "var(--bg)" }, "stroke-width": 1.5, "stroke-linejoin": "round" }), stripe(one.tone, along(every.map((i) => thick(i) >= THIN && [x(i), middle(i)]), wide), Infinity)];
   });
   const said = (one, i) => `${one.name ? `${one.name}: ` : ""}${num(one.values[i])}${kept.length > 1 && totals[i] ? ` (${pct(one.values[i] / totals[i], 0)})` : ""}`, order = kept.toReversed();
   return {
@@ -81,22 +86,22 @@ export const slopes = (title, lines, ends, { by, measure }) => plot("Slope", tit
 export const dots = (title, groups, ends, { by, measure }) => plot(groups[0]?.values?.length > 1 ? "Two dots with their distance" : "Dots on a line from zero", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, two = ends.length === 2, tones = two ? ["--c-rest", "--c1"] : ["--c1"], show = tones.map((tone) => seen(view, tone));
   const change = (g) => (g.values.every((v) => v != null) ? g.values.at(-1) - (two ? g.values[0] : 0) : null), list = ORDERS[view.order] ? groups.map((g) => ({ ...g, label: g.name, value: two ? change(g) : g.values[0] })).sort(ORDERS[view.order]) : groups;
-  const known = groups.flatMap((g) => g.values).filter((v) => v != null), head = 20 * t, foot = 42 * t, line = 25 * t, step = Math.max(line, view.tall ? (view.tall - head - foot) / list.length : 0), bottom = head + list.length * step, height = bottom + foot;
-  const left = Math.min(220, 16 + longest([by, ...groups.map((g) => g.name)], 26) * LETTER) * t, right = wide - 62 * t, whole = two ? padded(known, 0.06) : [Math.min(0, ...known), Math.max(0, ...known) || 1], room = two || whole[0] < 0 ? 58 * t : 0;
+  const known = groups.flatMap((g) => g.values).filter((v) => v != null), head = 20 * t, { step, bottom, height, left, least } = lanePlaces(view, list.length, [by, ...groups.map((g) => g.name)], { line: 25 * t, head, foot: 42 * t });
+  const right = wide - 62 * t, whole = two ? padded(known, 0.06) : [Math.min(0, ...known), Math.max(0, ...known) || 1], room = two || whole[0] < 0 ? 58 * t : 0;
   const x = Object.assign(axis(...(view.x ?? whole), left + room, right), { whole, kind: "number", words: view.xLabel ?? measure }), box = [left + room, head, right, bottom], targets = [], r = 6 * (view.size ?? 1);
   const marks = list.map((g, i) => {
     const y = head + (i + 0.5) * step, [a, b] = g.values, there = g.values.map((v, k) => v != null && show[k] && v >= x.low && v <= x.high), moved = change(g);
     targets.push({ box: [0, y - step / 2, wide, step], at: [x(g.values.findLast((v) => v != null) ?? x.low), y], row: i, col: 0, id: g.name, tone: "--c1", pick: g.pick, tip: [`${by} = ${g.name}`, ...ends.map((end, k) => `${end}: ${g.values[k] == null ? "no value" : `${num(g.values[k])} (${num(g.n[k])} rows)`}`), two && moved != null && `difference ${signed(moved)}`].filter(Boolean).join("\n") });
     const start = two ? a : 0, end = two ? b : a, held = (v) => Math.max(box[0], Math.min(right, x(v))), up = end >= start, words = two ? moved != null && show.every(Boolean) && signed(+moved.toPrecision(3)) : short(a ?? 0);
-    return [s("text", { x: left - 10, y: y + 4 * t, "text-anchor": "end" }, clip(g.name, 26)),
+    return [laneName(g.name, left - 10, y + 4 * t),
       (two ? show.every(Boolean) && moved != null : a != null) && s("path", { d: `M${held(start)},${y}H${held(end)}`, style: { stroke: ink(two ? "--c-rest" : "--c1") }, "stroke-width": two ? 3 : 2, "stroke-opacity": 0.6 }),
       two && there[0] && ring(x(a), y, r - 1, tones[0]), there.at(-1) && s("circle", { cx: x(two ? b : a), cy: y, r, style: color("--c1") }),
       view.values !== false && words && there.at(-1) && s("text", { class: "value", x: x(end) + (up ? r + 5 : -r - 5), y: y + 4 * t, "text-anchor": up ? "start" : "end" }, words)];
   });
   return {
-    height, box, targets, axes: { x }, tones: [["Dots", "--c1"]], can: { values: true, order: groups.length > 1, size: true, tall: true, least: Math.round(head + list.length * line + foot) },
-    marks: [ticks(x, 5).map((v) => [view.grid !== false && s("path", { class: "grid", d: `M${x(v)},${head}V${bottom}` }), s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, short(v))]), !two && x.low <= 0 && x.high >= 0 && s("path", { class: "axis", d: `M${x(0)},${head}V${bottom}` }),
-      s("text", { class: "name", x: 4, y: 12 * t }, clip(by, 26)), marks, references(view, { x }, box), s("text", { class: "name", x: (box[0] + right) / 2, y: height - 6, "text-anchor": "middle" }, x.words)],
+    height, box, targets, axes: { x }, tones: [["Dots", "--c1"]], can: { values: true, order: groups.length > 1, size: true, tall: true, least },
+    marks: [numbersBelow(view, x, head, bottom), !two && x.low <= 0 && x.high >= 0 && s("path", { class: "axis", d: `M${x(0)},${head}V${bottom}` }),
+      namesAre(view, by), marks, references(view, { x }, box), nameBelow(x.words, box[0], right, height - 6)],
   };
 });
 
@@ -117,26 +122,25 @@ export const leaning = (title, { answers, middle, groups }, { by, of }) => plot(
     return [s("rect", { x: at, y: ky - 9 * t, width: 11 * t, height: 11 * t, rx: 2, style: color(look[i].tone), "fill-opacity": look[i].strength }), s("text", { x: at + 16 * t, y: ky }, clip(name, 30))];
   });
   const value = (g) => g.right - g.left, list = ORDERS[view.order] ? groups.map((g) => ({ ...g, label: g.name, value: value(g) })).sort(ORDERS[view.order]) : groups;
-  const head = ky + 28 * t, foot = 42 * t, line = 32 * t, step = Math.max(line, view.tall ? (view.tall - head - foot) / list.length : 0), bottom = head + list.length * step, height = bottom + foot, tall = Math.min(step - 10 * t, 34 * t);
-  const left = Math.min(220, 16 + longest([by, ...groups.map((g) => g.name)], 26) * LETTER) * t + 40 * t, right = wide - 44 * t, split = (g) => (centre < 0 ? 0 : g.shares[centre] / 2), most = Math.max(...groups.map((g) => Math.max(g.left, g.right) + split(g)), 0.05);
+  const head = ky + 28 * t, places = lanePlaces(view, list.length, [by, ...groups.map((g) => g.name)], { line: 32 * t, head, foot: 42 * t }), { step, bottom, height, least } = places, tall = Math.min(step - 10 * t, 34 * t);
+  const left = places.left + 40 * t, right = wide - 44 * t, split = (g) => (centre < 0 ? 0 : g.shares[centre] / 2), most = Math.max(...groups.map((g) => Math.max(g.left, g.right) + split(g)), 0.05);
   const x = axis(-most, most, left, right), targets = [], box = [left, head, right, bottom];
   const marks = list.map((g, row) => {
     const y = head + row * step + (step - tall) / 2;
-    let at = -g.left - split(g);
-    const from = at, parts = g.shares.map((share, i) => {
-      const a = x(at), b = x((at += share));
+    const ends = stacked(g.shares, -g.left - split(g)), from = ends[0][0], at = ends.at(-1)[1], parts = g.shares.map((share, i) => {
+      const [a, b] = ends[i].map(x);
       if (!(share > 0)) return null;
       targets.push({ box: [a, y, Math.max(1, b - a), tall], row, col: i, id: `${g.name} ${answers[i]}`, tone: look[i].tone, pick: g.pick, tip: `${by} = ${g.name}\n${of} = ${answers[i]}\n${pct(share)} of ${num(g.rows.reduce((p, q) => p + q, 0))} rows\n${num(g.rows[i])} rows` });
-      const text = pct(share, 0), plate = wordsWide(text, t) + 8 * t;
+      const text = pct(share, 0);
       return [s("rect", { x: a, y, width: Math.max(0.75, b - a - 1.5), height: tall, rx: 2, style: color(look[i].tone), "fill-opacity": look[i].strength }),
-        view.values !== false && b - a > plate + 6 && [s("rect", { x: (a + b - plate) / 2, y: y + tall / 2 - 8 * t, width: plate, height: 16 * t, rx: 4, style: { fill: "var(--bg)" } }), s("text", { class: "value", x: (a + b) / 2, y: y + tall / 2 + 4 * t, "text-anchor": "middle" }, text)]];
+        view.values !== false && b - a > plateWide(text, t) + 6 && plate(text, (a + b) / 2, y + tall / 2, t)];
     });
-    return [s("text", { x: left - 46 * t, y: y + tall / 2 + 4 * t, "text-anchor": "end" }, clip(g.name, 26)), parts, s("text", { class: "value", x: x(from) - 5, y: y + tall / 2 + 4 * t, "text-anchor": "end" }, pct(g.left, 0)), s("text", { class: "value", x: x(at) + 5, y: y + tall / 2 + 4 * t }, pct(g.right, 0))];
+    return [laneName(g.name, left - 46 * t, y + tall / 2 + 4 * t), parts, s("text", { class: "value", x: x(from) - 5, y: y + tall / 2 + 4 * t, "text-anchor": "end" }, pct(g.left, 0)), s("text", { class: "value", x: x(at) + 5, y: y + tall / 2 + 4 * t }, pct(g.right, 0))];
   });
   return {
-    height, box, targets, axes: {}, tones: [["Right of the middle", "--c1"], ["Left of the middle", "--c2"], ...(centre < 0 ? [] : [["The middle", "--c-rest"]])], can: { values: true, order: groups.length > 1, tall: true, least: Math.round(head + list.length * line + foot) },
-    marks: [key, ticks(x, 5).map((v) => [view.grid !== false && s("path", { class: "grid", d: `M${x(v)},${head}V${bottom}` }), s("text", { x: x(v), y: bottom + 16 * t, "text-anchor": "middle" }, pct(Math.abs(v), 0))]),
-      marks, s("path", { class: "axis", d: `M${x(0)},${head - 4}V${bottom}` }), s("text", { class: "name", x: (left + right) / 2, y: height - 6, "text-anchor": "middle" }, `Share of the answers of each ${by}`)],
+    height, box, targets, axes: {}, tones: [["Right of the middle", "--c1"], ["Left of the middle", "--c2"], ...(centre < 0 ? [] : [["The middle", "--c-rest"]])], can: { values: true, order: groups.length > 1, tall: true, least },
+    marks: [key, numbersBelow(view, x, head, bottom, (v) => pct(Math.abs(v), 0)),
+      marks, s("path", { class: "axis", d: `M${x(0)},${head - 4}V${bottom}` }), nameBelow(`Share of the answers of each ${by}`, left, right, height - 6)],
   };
 });
 
@@ -155,7 +159,7 @@ export const bubbleChart = (title, points, labels) => plot("Bubbles", title, (vi
         names.push(s("text", { class: "halo", x: left, y: cy + 4 * t }, words));
       }
     }
-    return s("circle", { cx, cy, r, style: { ...color(p.tone), stroke: ink(p.tone) }, "fill-opacity": 0.35, "stroke-width": 1.5 });
+    return bubble(cx, cy, r, p.tone);
   });
   return { height, box, axes: { x, y }, targets: targets.sort((a, b) => a.x - b.x).map((one, col) => ({ ...one, col })), tones: [["Bubbles", "--c1"]], can: { size: true, tall: true }, marks: [parts, inside(box, circles), names, most] };
 });
@@ -165,7 +169,7 @@ const DAY = 864e5, MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "A
 export const calendar = (title, days, { measure, sunday, zero }) => plot("Calendar", title, (view) => {
   const t = view.text ?? 1, wide = view.wide ?? 640, found = new Map(days.map(([day, v, n]) => [day, [v, n]])), known = days.map((d) => d[1]).filter((v) => v != null), most = Math.max(...known, 0), least = Math.min(...known), under = least < 0, low = under || zero ? 0 : least, limit = under ? Math.max(most, -least) : most;
   const from = +days[0][0].slice(0, 4), to = +days.at(-1)[0].slice(0, 4), ends = [Date.parse(days[0][0]), Date.parse(days.at(-1)[0])], left = 38 * t, cell = Math.min(20, (wide - left - 4) / 54), head = 34 * t, block = head + 7 * cell + 12, height = (to - from + 1) * block + 34 * t, targets = [], empty = [];
-  const strength = (v) => (0.14 + 0.86 * Math.min(1, limit === low ? 1 : (Math.abs(v) - low) / (limit - low))).toFixed(3), field = (v, more) => s("rect", { ...more, rx: Math.min(2, cell / 5), style: { ...color(v < 0 ? "--c2" : "--c1"), "fill-opacity": `calc(${strength(v)} * var(--heat))` } });
+  const shadeOf = (v) => shade(0.14 + 0.86 * Math.min(1, limit === low ? 1 : (Math.abs(v) - low) / (limit - low)), v < 0 ? "--c2" : "--c1"), field = (v, more) => s("rect", { ...more, rx: Math.min(2, cell / 5), style: shadeOf(v) });
   const years = Array.from({ length: to - from + 1 }, (_, k) => {
     const year = from + k, top = k * block + head, begins = Date.UTC(year, 0, 1), length = (Date.UTC(year + 1, 0, 1) - begins) / DAY, skip = (new Date(begins).getUTCDay() + (sunday ? 0 : 6)) % 7;
     const fields = Array.from({ length }, (_, i) => {
@@ -181,7 +185,7 @@ export const calendar = (title, days, { measure, sunday, zero }) => plot("Calend
   const base = height - 26 * t, low_ = under ? -limit : low, scale = Array.from({ length: 9 }, (_, k) => low_ + (k * (limit - low_)) / 8);
   return {
     height, box: [left, 0, left + 54 * cell, height - 34 * t], targets, axes: {}, tones: under ? [["Above zero", "--c1"], ["Below zero", "--c2"]] : [["Days", "--c1"]],
-    marks: [years, s("path", { class: "empty", d: empty.join("") }), scale.map((v, k) => field(v, { x: left + k * 16, y: base, width: 15, height: 10 })), s("text", { x: left, y: height - 3 }, short(low_)), s("text", { x: left + 9 * 16, y: height - 3, "text-anchor": "end" }, short(limit)), s("text", { x: left + 9 * 16 + 12, y: base + 9 }, measure)],
+    marks: [years, s("path", { class: "empty", d: empty.join("") }), steps(scale.map(shadeOf), { x: left, y: base, gap: 1 }), s("text", { x: left, y: height - 3 }, short(low_)), s("text", { x: left + 9 * 16, y: height - 3, "text-anchor": "end" }, short(limit)), s("text", { x: left + 9 * 16 + 12, y: base + 9 }, measure)],
   };
 });
 
@@ -241,7 +245,7 @@ export const matrix = (title, { columns, points, spread, pairs }) => plot("Every
     const pair = pairs.find((p) => [p.first, p.second].includes(name) && [p.first, p.second].includes(other));
     if (c > r) {
       targets.push({ box: [x, y, side, side], row: r, col: c, id: `${name} ${other}`, tone: "--c1", tip: `${name} and ${other}\nrank correlation ${pair.value == null ? "not defined" : num(pair.value, 2)}\n${num(pair.rows)} rows` });
-      return [field, pair.value != null && s("rect", { x, y, width: side, height: side, style: { ...color(pair.value < 0 ? "--c2" : "--c1"), "fill-opacity": `calc(${Math.abs(pair.value).toFixed(3)} * var(--heat))` } }), s("text", { class: "value on-cell", x: middle[0], y: middle[1] + 4 * t, "text-anchor": "middle" }, pair.value == null ? "–" : pair.value.toFixed(2))];
+      return [field, pair.value != null && s("rect", { x, y, width: side, height: side, style: shade(Math.abs(pair.value), pair.value < 0 ? "--c2" : "--c1") }), s("text", { class: "value on-cell", x: middle[0], y: middle[1] + 4 * t, "text-anchor": "middle" }, pair.value == null ? "–" : pair.value.toFixed(2))];
     }
     points.forEach((p, i) => targets.push({ x: xs[c](p[c]), y: ys[r](p[r]), dots: dotsOf(p), row: r, col: c + i / points.length, id: `${r} ${c} ${i}`, tone: "--c1", tip: `one row, in every field\n${other} ${num(p[c])}\n${name} ${num(p[r])}` }));
     return [field, points.map((p) => s("circle", { cx: xs[c](p[c]), cy: ys[r](p[r]), r: 2 * (view.size ?? 1), style: color("--c1"), "fill-opacity": 0.5 }))];

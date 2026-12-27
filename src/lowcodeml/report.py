@@ -18,6 +18,7 @@ import re
 import uuid
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
+from datetime import UTC, datetime
 from typing import Any
 
 from . import blocks, captions, data, figures, holds, scores, sql, training, weak
@@ -41,6 +42,8 @@ _CLIP = re.compile(r"clip-\w+-\d+")  # a drawing gets new names for its parts ev
 def step_words(step: dict) -> str:
     """A table step in words, with its values. Like `describeStep` in ui/pages-clean.js."""
     listed, op = ", ".join(step.get("columns", [])), step["op"]
+    if op == "derive" and (said := step.get("watched", {})).get("start"):
+        return f"new column {step['name']}: {said['unit']} from {said['start']} to {said['end']}, or until {said['until']}"
     if op == "derive":
         return f"new column {step['name']} = {step['formula']}"
     if op == "filter":
@@ -83,6 +86,12 @@ def step_words(step: dict) -> str:
     return f"run {step.get('function')}() from steps.py"
 
 
+def step_said(step: dict) -> str:
+    """A step of a table in words, with the saved fixes it was copied from."""
+    mark = step.get("saved")
+    return step_words(step) + (f" (from {mark['name']}, version {mark['version']})" if mark else "")
+
+
 def made_from(store: Store, finding: dict) -> dict | None:
     """The tables behind a result as they are now: a fingerprint, the steps in words and the number of rows."""
     if finding.get("run"):
@@ -97,7 +106,7 @@ def made_from(store: Store, finding: dict) -> dict | None:
     for name in names:
         log = data.step_log(store, name)
         rows = data.table_meta(store, name)["rows"] if log == [] else log[-1]["after"] if log else None
-        steps = [step_words(s) for s in store.table_entry(name)["steps"]]
+        steps = [step_said(s) for s in store.table_entry(name)["steps"]]
         out[name] = {"print": data.fingerprint(store, name), "steps": steps, "rows": rows}
         out[name] |= file_of(data.table_meta(store, name))
         if blank := made_blank(store, name):
@@ -143,7 +152,7 @@ def _of_run(store: Store, run_id: str) -> dict:
         source = read_json(store.path / "splits" / run["split"] / "split.json")
         rows = source["rows"]["dev"] + source["rows"]["test"]
     print_ = digest([source["snapshot"], source["types"], source["steps"]])
-    out = {"print": print_, "steps": [step_words(s) for s in source["steps"]], "rows": rows}
+    out = {"print": print_, "steps": [step_said(s) for s in source["steps"]], "rows": rows}
     with contextlib.suppress(
         OSError, KeyError, PipelineError
     ):  # the import may have been deleted to free space
@@ -292,6 +301,17 @@ def shown(store: Store) -> list[dict]:
     return out
 
 
+def _moment() -> str:
+    """Finer than `now`, because a text can be written in the same second as an update is taken."""
+    return datetime.now(UTC).isoformat()
+
+
+def summary_outdated(store: Store) -> bool:
+    """Whether results changed after the summary was written."""
+    said, taken = words(store), [f["updated"] for f in findings(store) if f.get("updated")]
+    return bool(said.get("summary") and taken) and _older(said.get("summary_at"), max(taken))
+
+
 def _older(written: str | None, updated: str | None) -> bool:
     return bool(updated) and (written or "") < (updated or "")
 
@@ -423,7 +443,7 @@ def write_block(
         )
         if assistant:
             blocks.check_assistant(said)
-        made.update(id=key or uuid.uuid4().hex, block=kind, text=said, written=now())
+        made.update(id=key or uuid.uuid4().hex, block=kind, text=said, written=_moment())
         made.update({"level": level} if kind == "heading" else {"numbers": numbers})
         if assistant or (old and old.get("by_assistant") and old["text"] == said):
             made["by_assistant"] = True
@@ -536,7 +556,7 @@ def comment_on(store: Store, key: str, comment: str, before: str | None = None) 
 
     def write(finding: dict) -> None:
         _check_unchanged("The comment", finding.get("comment") or "", before)
-        finding |= {"comment": comment, "comment_at": now()}
+        finding |= {"comment": comment, "comment_at": _moment()}
 
     return change_one(store, key, write)
 
@@ -607,7 +627,7 @@ def save_words(
         if marked:
             stored["by_assistant"] = sorted(marked)
         if summary is not None:
-            stored["summary_at"] = now()
+            stored["summary_at"] = _moment()
         write_words(store, stored)
     return stored
 
@@ -627,6 +647,7 @@ REPORTED = {
     "regression": "regression",
     "survival_curves": "survival_curves",
     "survival_factors": "survival_factors",
+    "survival_table": "survival_table",
     "compare_runs": "compare",
     "importance": "importance",
     "find_groups": "show_run",
@@ -760,6 +781,8 @@ def title_of(tool: str, asked: dict, found: dict) -> str:
     if tool == "survival_curves":
         by = f" by {asked['group']}" if asked.get("group") else ""
         return f"Time until {asked['event']}{by}{of}"
+    if tool == "survival_table":
+        return f"Time until {asked['event']} by {asked['group']}{of}"
     if tool == "survival_factors":
         return f"Time until {asked['event']}, explained by {listed(asked['factors'])}{of}"
     if tool == "compare_runs":
@@ -928,6 +951,7 @@ def _groups(store: Store, run_id: str | int) -> dict:
         raise PipelineError(f"Run {run['id']} did not look for groups.")
     groups = run["result"]["groups"]
     told = any("comes_back" in g for g in groups)  # older runs do not know it
+    weighed = run["spec"].get("weight")
     return {
         "table": run["table"],
         "run": run["id"],
@@ -938,7 +962,7 @@ def _groups(store: Store, run_id: str | int) -> dict:
         "columns": [
             {"key": "group", "label": "Group", "num": False},
             {"key": "rows", "label": "Rows", "num": True},
-            {"key": "share", "label": "Share of rows (%)", "num": True},
+            {"key": "share", "label": f"Share {'by weight' if weighed else 'of rows'} (%)", "num": True},
             *([{"key": "back", "label": "Comes back", "num": False}] if told else []),
             {"key": "traits", "label": "What stands out", "num": False},
         ],

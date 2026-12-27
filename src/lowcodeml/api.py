@@ -13,6 +13,7 @@ import os
 import secrets
 import shutil
 import socket
+import tempfile
 import threading
 import time
 import uuid
@@ -26,7 +27,7 @@ from typing import Any
 import psutil
 import scipy.stats  # noqa: F401  (jobs load it when they need it, but here nobody should wait for it)
 from fastapi import Body, FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -38,15 +39,19 @@ from . import (
     data,
     doors,
     editions,
+    forecasting,
     formulas,
     holds,
+    made_up,
     methods,
     patterns,
+    pretrained,
     registry,
     renewal,
     report,
     report_page,
     reshape,
+    reuse,
     scores,
     several,
     summary,
@@ -71,7 +76,7 @@ from .portable import (
     UNITS,
     PipelineError,
 )
-from .portable_forecast import COMBINE, EVERY, FORECASTERS
+from .portable_forecast import COMBINE, EVERY, FORECASTERS, READS
 from .portable_network import BLOCKS
 from .project import (
     ROLES,
@@ -108,6 +113,7 @@ STATUS = {
 # Settings that name a place on disk. Only the command line and Python may set them.
 NOT_FROM_BROWSER = {
     "import": {"path"},
+    "read_list": {"path", "options"},
     "look_again": {"path"},
     "again": {"path"},
     "export": {"out", "contract"},
@@ -304,7 +310,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 }
                 for name, m in MODELS.items()
             },
-            "forecasters": FORECASTERS,
+            "forecasters": {k: {**v, "reads": READS.get(k, ())} for k, v in FORECASTERS.items()},
             "search": {
                 "spaces": {t: tuning.spaces_shown(t) for t in tuning.AUTO},
                 "auto": tuning.AUTO,
@@ -321,7 +327,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "combine": COMBINE,
             "prep": {"standard": {**DEFAULT_PREP, **MORE_PREP}, "automatic": AUTO_PREP},
             "patterns": {
-                name: {k: m[k] for k in ("label", "task", "params")} for name, m in PATTERNS.items()
+                name: {k: m.get(k, {}) for k in ("label", "task", "params", "choices")}
+                for name, m in PATTERNS.items()
             },
         }
 
@@ -333,11 +340,47 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         reason, networks = probe_cuda(), probe_card()
         return {"usable": reason is None, "reason": reason, "networks": networks}
 
+    # ---- the pretrained forecaster, one copy for all projects
+
+    @app.get("/api/pretrained")
+    def pretrained_models() -> list[dict]:
+        return pretrained.state()
+
+    @app.get("/api/pretrained/licence")
+    def pretrained_licence() -> dict:
+        return {"text": pretrained.licence()}
+
+    @app.post("/api/pretrained/{name}")
+    def get_pretrained(name: str, yes: bool = Body(False, embed=True)) -> dict:
+        return pretrained.get(name, yes)
+
+    @app.put("/api/pretrained/{name}/file")
+    async def add_pretrained(name: str, request: Request) -> dict:
+        most = pretrained.check_name(name)["bytes"]
+        with tempfile.TemporaryFile() as handle:
+            async for chunk in request.stream():
+                if handle.tell() + len(chunk) > most:
+                    raise PipelineError(
+                        "This file is larger than the model, so it is another one.", "changed"
+                    )
+                await run_in_threadpool(handle.write, chunk)
+            handle.seek(0)
+            return await run_in_threadpool(pretrained.take, name, handle)
+
+    @app.delete("/api/pretrained/{name}")
+    def remove_pretrained(name: str) -> dict:
+        return pretrained.remove(name)
+
     @app.post("/api/projects", status_code=201)
     def create_project(name: str = Body(), task: str = Body("analysis")) -> dict:
         name = check_name(name, "project name")
         Store.create(workspace.folder / name, task)
         return {"project": name}
+
+    @app.post("/api/practice")
+    def practice() -> dict:
+        store, _ = made_up.start(workspace.folder / made_up.NAME)
+        return {"project": store.path.name}
 
     @app.get("/api/files")
     def files(root: str, path: str = "") -> dict:
@@ -355,11 +398,15 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         return {
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
+            "practice": bool(manifest.get("practice")),
             "tables": {name: _table(store, name) for name in manifest["tables"]},
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
+            "codes": {n: t["codes"] for n, t in manifest["tables"].items() if "codes" in t},
+            "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
+            "checked": [n for n in manifest["tables"] if data.was_checked(store, n)],
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
@@ -414,6 +461,13 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "suspects": training.open_suspects(store, run),
                     "inputs": list(core.read_inputs(run["spec"])) if "inputs" in run["spec"] else [],
                 }
+                | {"originals": run.get("originals")}
+                | ({"guess": forecasting.guess_of(run)} if run["task"] == "forecasting" else {})
+                | (
+                    {"target": run["spec"]["target"], "risk_only": core.no_chances(run["spec"])}
+                    if run["task"] == "survival"
+                    else {}
+                )
                 | {"calmer": training.calmer(run["spec"], run.get("trees"))}
                 | {"own": {n: {**m, "id": digest(m)} for n, m in (run["spec"].get("metrics") or {}).items()}}
             )
@@ -432,6 +486,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "calmer": training.calmer(found["spec"], found.get("trees")),
             "verdict": summary.verdict(found),
             "cautions": summary.cautions(store, found),
+            "relies": summary.relies(store, found),
             "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
             if found["table"] in store.manifest()["tables"]
             else [],
@@ -482,8 +537,10 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         send: str | None = Body(None),
         never: list[str] | None = Body(None),
         keep_days: int | None = Body(None),
+        allow: list[str] | None = Body(None),
+        things: list[str] | None = Body(None),
     ) -> dict:
-        return assistants.choose(workspace.store(project), send, never, keep_days)
+        return assistants.choose(workspace.store(project), send, never, keep_days, allow, things)
 
     # ---- changing a project
 
@@ -528,7 +585,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
         if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
             raise PipelineError("Choose a table of this project.")
-        if kind == "import" or (
+        if kind in ("import", "read_list") or (
             kind in ("look_again", "again") and params.keys() & {"upload", "root", "file"}
         ):
             params = _import_source(workspace, store, dict(params))
@@ -549,6 +606,17 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.post("/api/projects/{project}/jobs/{job}/cancel")
     def cancel(project: str, job: str) -> dict:
         return runner.cancel(workspace.store(project), job)
+
+    @app.post("/api/numbers.xlsx")
+    def numbers_file(
+        title: str = Body(),
+        columns: list[dict] = Body(),
+        rows: list[dict] = Body(),
+        about: list[list[str]] = Body(default=[]),
+    ) -> Response:
+        """The numbers behind a chart, a test or a list, as an Excel file."""
+        made = data.numbers_excel(title, columns, rows, about)
+        return Response(made, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
     @app.get("/api/projects/{project}/exports/{name}")
     def download(project: str, name: str) -> FileResponse:
@@ -594,7 +662,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
 
     @app.get("/api/projects/{project}/report")
     def report_words(project: str) -> dict:
-        return report.words(workspace.store(project))
+        store = workspace.store(project)
+        return {**report.words(store), "summary_outdated": report.summary_outdated(store)}
 
     @app.put("/api/projects/{project}/report")
     def save_report_words(
@@ -753,6 +822,7 @@ def _card(name: str, path: Path) -> dict:
 
 def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
+    hidden, _ = data.hidden_columns(store, name)
     return {
         **{k: meta[k] for k in ("id", "source", "imported", "notes")},
         "options": meta["options"]
@@ -764,15 +834,18 @@ def _table(store: Store, name: str) -> dict:
         "log": log or [],
         # What fixes call otherwise than the file does: {name in the file: name now}.
         "renamed": {c: n for c, n in data.names_now(store, name).items() if c != n},
-        "original": {"rows": meta["rows"], "types": meta["types"]},
-        "types": data.table_types(store, name),
+        "original": {"rows": meta["rows"], "types": meta["types"], "imported": meta.get("imported")},
+        "types": {c: t for c, t in data.table_types(store, name).items() if c not in hidden},
+        "hidden": hidden,
         "roles": entry["roles"],
         "steps": entry["steps"],
         "rules": entry.get("rules", []),
         "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
-        "derived": data.derived_columns(store, name),
+        "prep_from": entry.get("prep_from"),
+        "newer": reuse.newer(store, name),
+        "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
     }

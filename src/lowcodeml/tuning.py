@@ -54,6 +54,11 @@ SPACES: dict[str, dict[str, Any]] = {
         "alpha": (1e-6, 0.1, "log"),
         "learning_rate": (0.0001, 0.01, "log"),
     },
+    "past_network": {
+        "units": (32, 512, "log"),
+        "dropout": (0.0, 0.5, "even"),
+        "learning_rate": (0.0001, 0.01, "log"),
+    },
     "cox": {"alpha": (0.01, 10_000.0, "log")},
     # The ranges for its blocks follow from the drawing, see `networks.ranges`.
     "custom_network": {"learning_rate": (0.0001, 0.01, "log"), "weight_decay": (1e-6, 0.3, "log")},
@@ -63,6 +68,13 @@ SPACES: dict[str, dict[str, Any]] = {
         "min_child_samples": (2, 100, "log"),
         "reg_lambda": (0.001, 10.0, "log"),
     },
+    "step_trees": {
+        **_BOOSTED,
+        "steps": (6, 24, "even"),
+        "num_leaves": (3, 32, "log"),
+        "min_child_samples": (5, 200, "log"),
+        "reg_lambda": (0.001, 10.0, "log"),
+    },
     "xgboost": {**_BOOSTED, "max_depth": (2, 10, "even"), "reg_lambda": (0.01, 100.0, "log")},
 }
 # Boosted trees stop by themselves, see `portable._trees`. Where they do not, their number is tried too.
@@ -70,19 +82,21 @@ _NUMBER_OF_TREES = {"n_estimators": (50, 1000, "log")}
 AUTO = {
     "regression": ["ridge", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
     "classification": ["logistic", "random_forest", "lightgbm", "xgboost", "svm", "neural_network"],
-    "survival": ["cox", "lightgbm", "xgboost"],
-    "forecasting": ["last_value", "ets", "ridge", "lightgbm", "xgboost"],
+    "survival": ["cox", "lightgbm", "xgboost", "step_trees"],
+    "forecasting": ["last_value", "ets", "arima", "ridge", "lightgbm", "xgboost", "neural_network"],
 }
 AUTO_ROWS = {
     "svm": 5_000,
     "neural_network": 100_000,
+    "arima": 5_000,
+    "step_trees": 50_000,
 }  # with more rows these take too long to be tried unasked
 
 
 def usual_space(model: str, task: str, params: dict | None = None) -> dict[str, Any]:
     """Where the settings of a model are looked for. For a stack, those of its members with their names in front."""
     if model != "stack":
-        counted = model in ("lightgbm", "xgboost") and task in ("survival", "forecasting")
+        counted = model in ("lightgbm", "xgboost", "step_trees") and task in ("survival", "forecasting")
         return {**(_NUMBER_OF_TREES if counted else {}), **SPACES.get(model, {})}
     names = (params or {}).get("models") or []
     return {f"{n}.{k}": v for n in names for k, v in usual_space(n, task).items()}
@@ -120,6 +134,7 @@ class Plan:
     fixed: dict  # settings of the model that stay
     stack: bool
     auto: bool
+    saved: dict | None = None  # the saved values to try that this came from: name, version, checksum
 
     @property
     def prep(self) -> list[str]:
@@ -127,22 +142,14 @@ class Plan:
         return [k.removeprefix("prep.") for k in self.space[self.models[0]] if k.startswith("prep.")]
 
 
-def plan(
-    model: str, task: str, params: dict | None, search: Any, rows: int, usual: dict[str, Any] | None = None
-) -> Plan:
-    """Check a request such as {"trials": 40, "minutes": 10, "space": {"num_leaves": {"from": 8, "to": 128}}}.
-    `usual` replaces the usual ranges, for a network whose settings follow from its drawing."""
-    search = {} if search in (None, True) else search
-    if not isinstance(search, dict):
-        raise PipelineError(
-            'search must be settings by name, such as {"trials": 40, "minutes": 10}.', "usage"
-        )
+def check_limits(search: dict, task: str, auto: bool) -> tuple[int, float | None, float | None]:
+    """How long a search may go on: trials, minutes, and seconds for one trial. Refuses settings it does not know."""
     known = {"trials", "minutes", "trial_seconds", "space", "models", "stack"}
     if unknown := set(search) - known:
         raise PipelineError(
             f"A search has no setting {', '.join(sorted(unknown))}. Use: {', '.join(sorted(known))}.", "usage"
         )
-    auto, params, minutes = model == "auto", dict(params or {}), search.get("minutes")
+    minutes = search.get("minutes")
     if minutes is not None and (not _number(minutes) or not 0 < minutes <= 7 * 24 * 60):
         raise PipelineError("minutes must be a number above 0, at most one week.", "usage")
     each = search.get("trial_seconds")
@@ -159,6 +166,21 @@ def plan(
         trials = MAX_TRIALS if minutes else USUAL_TRIALS_AUTO if auto else USUAL_TRIALS
     if not _number(trials) or trials != int(trials) or not 2 <= trials <= MAX_TRIALS:
         raise PipelineError(f"trials must be a whole number from 2 to {MAX_TRIALS}.", "usage")
+    return int(trials), minutes, each
+
+
+def plan(
+    model: str, task: str, params: dict | None, search: Any, rows: int, usual: dict[str, Any] | None = None
+) -> Plan:
+    """Check a request such as {"trials": 40, "minutes": 10, "space": {"num_leaves": {"from": 8, "to": 128}}}.
+    `usual` replaces the usual ranges, for a network whose settings follow from its drawing."""
+    search = {} if search in (None, True) else search
+    if not isinstance(search, dict):
+        raise PipelineError(
+            'search must be settings by name, such as {"trials": 40, "minutes": 10}.', "usage"
+        )
+    auto, params = model == "auto", dict(params or {})
+    trials, minutes, each = check_limits(search, task, auto)
     wanted = dict(search.get("space") or {})
     # The scale of the target is tried like a setting of the preparation: every model learns from it.
     wanted = {f"prep.{k}" if k == "target.scale" else k: v for k, v in wanted.items()}
@@ -180,15 +202,17 @@ def plan(
         # Naming the settings to try means only those. Otherwise all usual ones that were not given a value.
         chosen = own if "space" in search else {k: v for k, v in usual.items() if k not in params}
         space = {k: _place(model, k, v, usual.get(k)) for k, v in chosen.items()}
-        if not space and not ways:
+        if model == "pretrained" or (not space and not ways):
             raise PipelineError(
-                f"There is nothing to search for {model}: it has no settings to try, or all have a value.",
+                "There is nothing to search for the pretrained model: it learned nothing from your data."
+                if model == "pretrained"
+                else f"There is nothing to search for {model}: it has no settings to try, or all have a value.",
                 "usage",
             )
         for name, place in space.items():  # every choice and both ends of every range must be allowed
             for value in place if isinstance(place, list) else place[:2]:
                 _checked(model, task, params | {name: value})
-        return Plan([model], int(trials), minutes, each, {model: space | ways}, params, False, False)
+        return Plan([model], trials, minutes, each, {model: space | ways}, params, False, False)
 
     if params or own:
         raise PipelineError(
@@ -199,23 +223,19 @@ def plan(
     allowed = pf.FORECASTERS if task == "forecasting" else core.MODELS
     names = list(dict.fromkeys(names)) if isinstance(names, list) else [names]
     for name in names:
-        if name in core.ALONE or name not in allowed:
-            fitting = [m for m in allowed if m not in core.ALONE]
+        alone = pf.ALONE if task == "forecasting" else core.ALONE
+        if name in alone or name not in allowed:
+            fitting = [m for m in allowed if m not in alone]
             raise PipelineError(f"Cannot try '{name}'. Choose from: {', '.join(fitting)}.", "usage")
         _checked(name, task, {})
-    if search.get("stack") and (task == "forecasting" or len(names) < 2):
-        raise PipelineError(
-            "Forecasts cannot be stacked."
-            if task == "forecasting"
-            else "A stack needs at least two kinds of models.",
-            "usage",
-        )
+    if search.get("stack") and len(names) < 2:
+        raise PipelineError("Putting models together needs at least two kinds of them.", "usage")
     if trials < len(names):
         raise PipelineError(
             f"Trying {len(names)} kinds of models takes at least {len(names)} trials.", "usage"
         )
     space = {m: usual_space(m, task) | ways for m in names}
-    return Plan(names, int(trials), minutes, each, space, {}, bool(search.get("stack")), True)
+    return Plan(names, trials, minutes, each, space, {}, bool(search.get("stack")), True)
 
 
 def _number(value: Any) -> bool:
@@ -418,13 +438,14 @@ class Search:
         return json.dumps({k: _alike(values.get(k, usual.get(k))) for k in kind.space}, sort_keys=True)
 
     def _drop(self) -> None:
-        """Leave the weaker kinds behind when a stage is over."""
+        """Leave the weaker kinds behind when a stage is over. One without settings to try takes no place: when it leads,
+        the search goes on with the others."""
         stage = min(self.stages - 1, int(self.share * self.stages))
         if stage <= self.stage:
             return
         self.stage = stage
         stay = math.ceil(len(self.kinds) / 2**stage)
-        for kind in self.ranked()[stay:]:
+        for kind in [k for k in self.ranked() if not k.empty][stay:]:
             if kind.left_after is None:
                 kind.left_after = len(kind.trials)
 
@@ -447,16 +468,18 @@ class Search:
         """The best trial of each of the best kinds, which can be put together."""
         return [k.best for k in self.ranked() if k.best][:STACK_OF]
 
-    def stack(self, params: Callable[[Trial], dict]) -> Trial | None:
-        """The leading trials put together. `params` gives all settings of a trial."""
+    def stack(
+        self, params: Callable[[Trial], dict], name: str = "stack", settings: dict[str, dict] | None = None
+    ) -> Trial | None:
+        """The leading trials put together. `params` gives all settings of a trial, `settings` those a member can have."""
         leading = self.leading()
         if not self.plan.stack or self.ended == "stopped" or len(leading) < 2:
             return None
         both: dict[str, Any] = {"models": [t.model for t in leading]}
         for t in leading:  # what a model aims for is not a setting of a member
-            own = core.MODELS[t.model]["params"]
+            own = settings[t.model] if settings else core.MODELS[t.model]["params"]
             both |= {f"{t.model}.{k}": v for k, v in params(t).items() if k in own}
-        return Trial(self.count, "stack", both, leading[0].prep)
+        return Trial(self.count, name, both, leading[0].prep)
 
     # ---- learning
 
@@ -540,12 +563,14 @@ class Search:
         ]
         return {
             "auto": self.plan.auto,
+            **({"saved": self.plan.saved} if self.plan.saved else {}),
             "asked": {
                 "trials": self.plan.trials,
                 "minutes": self.plan.minutes,
                 "trial_seconds": self.plan.trial_seconds,
                 "stack": self.plan.stack,
             },
+            "stays": {k: v for k, v in self.plan.fixed.items() if k != "network"},
             "ended": self.ended,
             "unfinished": self.unfinished,
             "space": {m: {k: shown(v) for k, v in s.items()} for m, s in self.plan.space.items()},

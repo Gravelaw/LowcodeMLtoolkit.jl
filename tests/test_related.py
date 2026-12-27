@@ -1,214 +1,134 @@
-"""Rows that belong together are asked about before test rows are set aside, one question at a time."""
+"""Series that are forecast together, each from the past of all."""
 
-import json
-import re
+import datetime as dt
 
 import numpy as np
 import polars as pl
 import pytest
-from playwright.sync_api import expect
-from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import registry, training
-from lowcodeml.cli import main
+from lowcodeml import portable_forecast as pf
+from lowcodeml.portable import PipelineError
 
 
-def project(folder, columns, task="classification", **roles):
-    pl.DataFrame({k: list(v) for k, v in columns.items()}).write_csv(folder / "t.csv")
-    p = lc.create(folder / "projects" / "shop", task=task)
+def pair(periods: int = 300, drifts: bool = False, seed: int = 0) -> np.ndarray:
+    """The first series follows the second by one period."""
+    rng = np.random.default_rng(seed)
+    out = np.zeros((2, periods))
+    for t in range(1, periods):
+        out[1, t] = 0.7 * out[1, t - 1] + rng.normal()
+        out[0, t] = 0.2 * out[0, t - 1] + 0.9 * out[1, t - 1] + rng.normal(0, 0.3)
+    return np.cumsum(out, axis=1) if drifts else out
+
+
+def ask(y: np.ndarray, horizon: int = 4, **params):
+    spec = {
+        "model": "related",
+        "params": pf.check_forecaster("related", params),
+        "split": {"every": "number", "season": 1, "horizon": horizon, "group": "name"},
+        "target": "v",
+        "log_target": False,
+    }
+    panel = {"names": [f"s{i}" for i in range(len(y))], "first": 0, "y": y}
+    fitted = pf.fit_forecaster(panel, spec)
+    return fitted, panel, pf.forecast(fitted, panel)[0]
+
+
+@pytest.mark.parametrize("drifts", [False, True])
+@pytest.mark.parametrize("lags", [1, 3])
+def test_it_equals_statsmodels(drifts, lags):
+    from statsmodels.tsa.api import VAR
+
+    y = pair(drifts=drifts)
+    fitted, _, said = ask(y, lags=lags)
+    assert fitted["model"]["changes"] == drifts
+    work = np.diff(y).T if drifts else y.T
+    wanted = VAR(work).fit(lags).forecast(work[-lags:], 4)
+    wanted = np.cumsum(wanted, axis=0) + y[:, -1] if drifts else wanted
+    assert np.abs(said - wanted.T).max() < 1e-6
+
+
+def test_economic_quarters_reach_the_error_of_the_trial():
+    """GDP, spending, investment, unemployment and interest in the USA: 28 starts, four quarters ahead."""
+    from statsmodels.datasets import macrodata
+
+    m = macrodata.load_pandas().data
+    y = np.stack([*(100 * np.log(m[c]) for c in ("realgdp", "realcons", "realinv")), m.unemp, m.tbilrate])
+    errors = []
+    for end in range(y.shape[1] - 4 * 28, y.shape[1] - 3, 4):
+        _, _, said = ask(y[:, :end])
+        errors.append(np.abs(said - y[:, end : end + 4]).mean(axis=1) / pf.usual_change(y[:, :end], 4))
+    assert np.mean(errors) < 0.46
+
+
+def test_newer_values_teach_it_again_and_a_short_history_uses_what_it_knew():
+    y = pair()
+    fitted, panel, _ = ask(y[:, :250])
+    newer = pf.forecast(fitted, {**panel, "y": y})[0]
+    assert np.abs(newer - ask(y, lags=fitted["model"]["lags"])[2]).max() < 1e-9
+    short = pf.forecast(fitted, {**panel, "y": y[:, :20]})[0]
+    weights, last = np.array(fitted["model"]["weights"]), y[:, 19::-1][:, : fitted["model"]["lags"]]
+    assert short[:, 0] == pytest.approx(weights[0] + last.T.ravel() @ weights[1:])
+
+
+def test_what_does_not_fit_is_said():
+    y = pair()
+    for broken, words in (
+        (np.where(np.arange(300) == 100, np.nan, y), "1 of 300 periods have a value missing"),
+        (np.vstack([y[0], np.where(np.arange(300) > 290, np.nan, y[1])]), "s1 has no value for the last"),
+        (np.tile(y, (6, 1)), "Here are 12"),
+        (y[:1], "one series without such a column"),
+        (y[:, :14], "too short for 2 related series"),
+    ):
+        with pytest.raises(PipelineError, match=words):
+            ask(broken)
+    with pytest.raises(PipelineError, match="with 6 past values"):
+        ask(y[:, :60], lags=6)
+    with pytest.raises(PipelineError, match="to 6"):
+        pf.check_forecaster("related", {"lags": 7})
+    fitted, panel, _ = ask(y)
+    with pytest.raises(PipelineError, match="s9 new; s1 missing"):
+        pf.forecast(fitted, {**panel, "names": ["s0", "s9"]})
+
+
+def table(folder, y: np.ndarray, wide: bool):
+    days = [dt.date(2023, 1, 1) + dt.timedelta(days=d) for d in range(y.shape[1])]
+    if wide:
+        df = pl.DataFrame({"day": days, "sold": 50 + y[0], "visits": 80 + y[1]})
+    else:
+        parts = [
+            pl.DataFrame({"day": days, "shop": name, "sold": 50 + v}) for name, v in zip("ab", y, strict=True)
+        ]
+        df = pl.concat(parts)
+    df.write_csv(folder / "t.csv")
+    p = lc.create(folder / "p", task="forecasting")
     p.add(folder / "t.csv")
-    if roles:
-        p.roles("t", **roles)
+    p.roles("t", sold="target", day="time", **({"visits": "until_now"} if wide else {"shop": "group"}))
+    p.split("t", horizon=3, folds=5, season=1)
     return p
 
 
-def customers(seed=1, many=300, each=6):
-    """Every customer has an age, an income and an answer. A model that saw one of the rows knows the others."""
-    rng = np.random.default_rng(seed)
-    who = np.repeat(np.arange(many), each)
-    order = rng.permutation(len(who))
-    age, income, left = rng.normal(50, 9, many), rng.normal(size=many), rng.integers(0, 2, many)
-    columns = {
-        "customer_id": [f"c{i}" for i in who],
-        "age": age[who].round(3),
-        "income": income[who].round(3),
-        "calls": rng.normal(size=len(who)).round(3),
-        "left": np.array(["no", "yes"])[left[who]],
-    }
-    return {k: np.array(v)[order] for k, v in columns.items()}
+@pytest.mark.parametrize("wide", [True, False])
+def test_a_project_with_series_in_rows_or_in_columns(tmp_path, wide):
+    p = table(tmp_path, pair(), wide)
+    run, alone = p.train("related"), p.train("arima")
+    if wide:  # the first follows the second, so knowing both must help
+        assert run["summary"]["rmse"]["mean"] < 0.95 * alone["summary"]["rmse"]["mean"]
+    assert run["explanation"]["related"]["names"] == (["sold", "visits"] if wide else ["a", "b"])
+    assert not any("does not use" in note for note in run["notes"])
+    said = p.forecast(run, tmp_path / "t.csv")
+    assert said.height == (3 if wide else 6)
+    p.register(run, "sold")
+    p.export(run, tmp_path / "ex", score_table="t")
+    together = p.train("average", params={"models": ["ridge", "related"]})
+    assert together["label"].endswith("ridge regression and related series")
 
 
-def asked(p):
-    return [(q["column"], q["use"]) for q in p.related_rows("t")["questions"]]
-
-
-def test_customers_are_kept_together_after_one_yes(tmp_path):
-    p = project(tmp_path, customers(2), left="target")
-    (question,) = p.related_rows("t")["questions"]
-    assert question["question"] == "Keep the rows of each customer_id together?"
-    assert "6 rows each" in question["text"] and set(question["steady"]) == {"age", "income"}
-    p.split("t")
-    assert p.train("random_forest")["summary"]["roc_auc"]["mean"] > 0.85  # what the question is about
-    p.roles("t", customer_id="group")
-    assert not asked(p)
-    split = p.split("t")
-    assert split["settings"]["strategy"] == "group" and not split["related"]["questions"]
-    assert 0.4 < p.train("random_forest")["summary"]["roc_auc"]["mean"] < 0.6
-
-
-def test_a_no_is_remembered_and_can_be_taken_back(tmp_path):
-    p = project(tmp_path, customers(), left="target")
-    assert p.independent("t", ["customer_id"]) == ["customer_id"]
-    assert not asked(p) and p.related_rows("t")["independent"] == ["customer_id"]
-    p.add(tmp_path / "t.csv", "next", like="t")
-    assert not p.related_rows("next")["questions"]
-    assert p.independent("t", ["customer_id"], independent=False) == []
-    assert asked(p) == [("customer_id", "group")]
-    words = [e["event"] for e in p.store.audit_log()]
-    assert "rows called independent" in words and "no longer called independent" in words
-    with pytest.raises(lc.PipelineError, match="nobody"):
-        p.independent("t", ["nobody"])
-
-
-@pytest.mark.parametrize(
-    ("name", "values", "expected"),
-    [
-        ("kepid", lambda n: [i if i % 7 else i - 1 for i in range(1, n + 1)], True),  # 1.16 rows per star
-        ("video_id", lambda n: [f"v{i // 5}" for i in range(n)], True),
-        ("Player", lambda n: [f"p{i % 90}" for i in range(n)], True),
-        ("category_id", lambda n: [i % 18 for i in range(n)], False),
-        ("kepid", lambda n: [i % 25 for i in range(n)], True),  # few stars with many rows each
-        ("order_id", lambda n: list(range(n)), False),
-        ("city", lambda n: [f"city {i % 40}" for i in range(n)], False),  # nothing else follows it
-    ],
-)
-def test_names_that_repeat_are_asked_about(tmp_path, name, values, expected):
-    rng = np.random.default_rng(3)
-    n = 1200
-    columns = {name: values(n), "x": rng.normal(size=n), "y": rng.integers(0, 2, n)}
-    p = project(tmp_path, columns, y="target")
-    assert asked(p) == ([(name, "group")] if expected else [])
-
-
-def test_a_column_that_others_follow_is_asked_about_whatever_its_name(tmp_path):
-    columns = customers()
-    columns["account"] = columns.pop("customer_id")
-    p = project(tmp_path, columns, left="target")
-    assert asked(p) == [("account", "group")]
-
-
-@pytest.mark.parametrize("kind", ["seconds", "day"])
-def test_time_is_asked_about(tmp_path, kind):
-    rng = np.random.default_rng(4)
-    n = 500
-    when = {
-        "seconds": np.sort(rng.integers(0, 90_000, n)),
-        "day": [
-            f"2024-{m:02d}-{d:02d}"
-            for m, d in zip(rng.integers(1, 13, n), rng.integers(1, 28, n), strict=True)
-        ],
-    }[kind]
-    born = [f"19{y}-01-05" for y in rng.integers(40, 99, n)]
-    p = project(
-        tmp_path,
-        {"birth_date": born, "x": rng.normal(size=n), kind: when, "y": rng.integers(0, 2, n)},
-        y="target",
-    )
-    assert asked(p) == [(kind, "time")]
-    p.roles("t", **{kind: "time"})
-    assert not asked(p) and p.split("t")["settings"]["strategy"] == "time"
-
-
-def test_random_tables_get_no_question(tmp_path):
-    wrong = 0
-    for seed in range(100):
-        rng = np.random.default_rng(seed)
-        n = 200
-        columns = {
-            "town": [f"t{i}" for i in rng.integers(0, 30, n)],
-            "code": [f"c{i}" for i in rng.integers(0, 90, n)],
-            "a": rng.normal(size=n),
-            "b": rng.integers(0, 50, n),
-            "c": rng.choice(["x", "y", "z"], n),
-            "y": rng.integers(0, 2, n),
-        }
-        folder = tmp_path / f"{seed}"
-        folder.mkdir()
-        wrong += bool(asked(project(folder, columns, y="target")))
-    assert wrong <= 1
-
-
-def test_copies_are_counted(tmp_path):
-    columns = {k: [*v[:200], *v[:30]] for k, v in customers(each=1).items()}
-    assert project(tmp_path, columns, left="target").related_rows("t")["copies"] == 30
-
-
-def test_an_open_question_stops_a_promotion_until_it_is_answered(tmp_path):
-    p = project(tmp_path, customers(), left="target")
-
-    def gate():
-        run = p.train("logistic")
-        version = registry.register(p.store, run["id"], "m")["version"]
-        return version, lambda: next(
-            g for g in registry.gates(p.store, "m", version) if g["gate"] == "rows that belong together"
-        )
-
-    p.split("t")
-    _, first = gate()
-    assert not first()["passed"] and first()["waivable"] and "customer_id" in first()["detail"]
-    p.roles("t", customer_id="group")
-    assert "was checked without it" in first()["detail"]
-    p.split("t")
-    _, second = gate()
-    assert second()["passed"] and not first()["passed"]
-    p.roles("t", customer_id=None)
-    p.independent("t", ["customer_id"])
-    assert first()["passed"]
-
-    split = training.get_split(p.store)
-    path = p.store.path / "splits" / split["id"] / "split.json"
-    del split["related"]
-    del split["outcome_rows"]
-    path.write_text(json.dumps(split))
-    assert second()["passed"] and "Not known" in second()["detail"]
-    p.roles("t", customer_id="group")
-    assert p.split("t")["id"] == split["id"]  # the same rows, and now it is known
-    assert second()["detail"] == "Nothing is open." and p.split("t")["outcome_rows"]["test"]
-
-
-def test_on_the_command_line(tmp_path, monkeypatch, capsys):
-    p = project(tmp_path, customers(), left="target")
-    monkeypatch.chdir(p.store.path)
-    assert main(["split", "t"]) == 0
-    out = capsys.readouterr().out
-    assert (
-        "question: Keep the rows of each customer_id together?" in out and "'no' in the test rows" in out
-    ) or "'yes'" in out
-    assert '--independent "customer_id"' in out
-    assert main(["roles", "t", "--independent", "customer_id"]) == 0
-    capsys.readouterr()
-    assert main(["split", "t"]) == 0
-    assert "question" not in capsys.readouterr().out
-
-
-def test_the_dialog_asks_and_keeps_the_answer(page, workbench, tmp_path):  # noqa: F811
-    problems = []
-    page.on("pageerror", lambda e: problems.append(str(e)))
-    p = project(tmp_path, customers(), left="target")
-    page.goto(workbench)
-    page.get_by_role("link", name="shop").first.click()
-    page.get_by_role("button", name=re.compile("Target and test rows")).click()
-    page.get_by_role("button", name="Change target or columns…").or_(
-        page.get_by_role("button", name="Set test rows aside…")
-    ).first.click()
-    dialog = page.get_by_role("dialog")
-    dialog.get_by_role("button", name="Columns to learn from").click()
-    dialog.get_by_role("button", name="No, these rows are independent").click()
-    expect(dialog).to_contain_text("You said that the rows do not belong together by customer_id.")
-    assert p.store.table_entry("t")["independent"] == ["customer_id"]
-    dialog.get_by_role("button", name="Change the answer about customer_id").click()
-    dialog.get_by_role("button", name="Yes, keep them together").click()
-    expect(dialog).to_contain_text("customer_id (keeps rows together)")
-    assert p.store.table_entry("t")["roles"]["customer_id"] == "group"
-    assert not problems
+def test_two_series_leave_further_columns_out_and_say_so(tmp_path):
+    p = table(tmp_path, pair(), False)
+    df = pl.read_csv(tmp_path / "t.csv").with_columns(visits=pl.col("sold") * 2)
+    df.write_csv(tmp_path / "u.csv")
+    p.add(tmp_path / "u.csv")
+    p.roles("u", sold="target", day="time", shop="group", visits="until_now")
+    p.split("u", horizon=3, folds=3, season=1)
+    assert any("does not use visits" in note for note in p.train("related")["notes"])

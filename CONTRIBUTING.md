@@ -18,7 +18,7 @@ CI runs the same two commands. A pull request is tested on Linux with Python 3.1
 
 ## Rules that protect the results
 
-- **`portable.py`, `portable_forecast.py` and `portable_network.py` import nothing else from lowcodeml.** They are copied into the runs and exports that need them. A change there must keep old exports meaningful, because each run keeps its own copy.
+- **`portable.py`, `portable_forecast.py`, `portable_network.py` and `portable_sources.py` import nothing else from lowcodeml.** They are copied into the runs and exports that need them. A change there must keep old exports meaningful, because each run keeps its own copy.
 - **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
 - **Preparation learns from training rows only.** Table steps learn nothing from the data. `fill` with an average is the one exception, and only a project without models may use it.
 - **SQL only reads.** Every query goes through `sql._check`. Add to its lists only what cannot write a file, open one or run hidden SQL.
@@ -48,8 +48,14 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `portable.py` | types, formulas, splits, preparation, models, metrics |
 | `portable_forecast.py` | regular periods, windows, forecasting models, ranges |
 | `portable_network.py` | drawn networks: the blocks, their sizes, training with PyTorch, answers without it |
+| `portable_sources.py` | new files of the original tables: read with their fixes and put together by the query |
+| `originals.py` | whether a model can take its original tables, the recipe beside it, and opening them for scoring |
 | `networks.py` | saved networks and their versions, ready-made ones, blocks of one's own, checks against a table, PyTorch code |
+| `library.py` | what a person keeps for all projects: kinds, versions, checksums, files for another computer |
+| `reuse.py` | saved fixes, preparations and values to try in a project: what fits, other column names, newer versions |
+| `prepared.py` | the table a model gets: the learning rows after the preparation, to look at and to save |
 | `project.py` | the project folder, its manifest and the audit log |
+| `store_files.py` | the stored rows of a project, in Parquet or DuckDB files: reading, writing, what makes two tables the same |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
@@ -60,6 +66,12 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `in_time.py` | rows that belong together in time: the last one known by then, the nearest, a period, a summary of the time before |
 | `profile.py`, `explore.py`, `stats.py` | profile, summaries, change analysis, tests |
 | `overview.py` | what stands out in a table: findings, their next steps, one open question, and the quick first look |
+| `inside.py` | whether a link is the same inside each group and over time |
+| `blanks.py` | which columns are blank together, and what goes with their blanks |
+| `about.py` | what stands below the chart of one or two columns |
+| `standout.py` | what stands out for one number: its change, the group that moved it, its largest groups |
+| `versus.py` | two tables beside each other: columns, and rows that are new, gone or changed |
+| `testlog.py` | the record of all tests, their questions, the adjusted p-values and doing a test again. A new test gets `@logged` |
 | `links.py` | how strongly two columns go together, on one scale for numbers and labels |
 | `samples.py` | rows picked at random from a large table, without test rows, and more rows of a rare outcome |
 | `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
@@ -107,7 +119,12 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
+| `ui/chart-parts.js` | what several kinds of chart share: lanes, stacks, coloured fields, and the signs that tell groups apart without colour |
+| `ui/pages-about.js`, `ui/pages-standout.js`, `ui/pages-versus.js`, `ui/test-log.js` | the pages of `about.py`, `standout.py`, `versus.py` and `testlog.py` |
 | `ui/pages-charts.js` | one function per kind of chart, from its numbers to the page |
+| `ui/pages-codes.js` | the dialogs that give codes a name; `codes.py` has the one function that puts names into rows, and all calculations keep the code |
+| `measures.py` | several measures in one column: when to ask, the facts of each measure and results entered twice; the page is in `ui/pages-overview.js` |
+| `locked.py` | finds test rows of a split in other tables by their values; `data.scoped_file` is the one place that leaves them out, or hides the target when they cannot be found |
 | `ui/pages-maker.js` | the chart builder on Explore: its form and the saved charts |
 | `ui/pages-boards.js` | dashboards on Explore: filters, the charts and their menus |
 | `ui/pages-survival.js` | time until something happens, on Explore and on Model |

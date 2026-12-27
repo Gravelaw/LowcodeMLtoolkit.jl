@@ -4,6 +4,7 @@ import { brief } from "./columns.js";
 import { chart, intervals } from "./charts.js";
 import { scoreText } from "./scores.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
+import { correctionsSection } from "./pages-corrections.js";
 import { liveSection } from "./pages-live.js";
 import { cardDialog } from "./model-card.js";
 import { tryParts } from "./pages-try.js";
@@ -27,8 +28,8 @@ function usePart(app, versions) {
   const first = firstChoice(app, versions);
   if (!options.length) return empty("No model to use yet", h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), ", or find groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ", first. Then it can answer for new rows here, on a schedule, as a service or in a stream."));
   const model = options.some(([k]) => k === app.query.model) ? app.query.model : first?.key ?? options[0][0], ahead = taskOf(app, model) === "forecasting";
-  const result = h("div", { class: "says" }, h("p", null, "The answers come here, with what to know before you use them."));
-  return split(useForm(app, options, model, result, ahead, !app.query.model && first?.why), [result, elsewhere(app, model, ahead), originPart(app)]);
+  const result = h("div", { class: "says" }, h("p", null, "The answers come here, with what to know before you use them.")), byHand = ahead && correctionsSection(app, model.startsWith("run:") ? { run: model.slice(4) } : { model });
+  return split(useForm(app, options, model, result, ahead, byHand, !app.query.model && first?.why), [result, byHand && byHand.node, elsewhere(app, model, ahead), originPart(app)]);
 }
 
 /** What the page starts with when nobody has chosen, and why: production, or the newest version, or the best run. */
@@ -53,21 +54,46 @@ const versionsPart = (app) => (app.view.models.length ? h("div", { class: "says"
 
 // ---- left: predict or check
 
-const BY_HAND = "by/hand"; // no table can have this name
+const BY_HAND = "by/hand", ORIGINALS = "original/tables"; // no table can have these names
 
-function useForm(app, options, model, result, ahead, why) {
+/** New rows of the tables that were put together for the model: one choice for each. `read` gives {name then: table}. */
+function originalTables(app, run) {
+  const { tables } = app.view, names = Object.keys(tables), { first, tables: parts } = run.originals;
+  const lacks = (part, n) => ((has) => part.columns.filter((c) => !has.has(c)))(new Set(Object.keys(tables[n].original.types)));
+  const picked = parts.map((part) => {
+    const fits = names.filter((n) => !lacks(part, n).length), newer = part.name in tables && tables[part.name].original.imported !== part.imported, stays = part.name !== first && fits.includes(part.name);
+    // New rows come in a table like the original one: never the table it learned from, and rather one with few other columns.
+    const others = (n) => Object.keys(tables[n].original.types).filter((c) => !part.columns.includes(c)).length;
+    const fresh = fits.filter((n) => (n !== part.name || newer) && n !== run.table).sort((a, b) => others(b) - others(a)), start = part.name === first ? fresh.at(-1) ?? "" : stays ? part.name : fresh.at(-1) ?? "";
+    const label = (n) => (n === run.table ? `${n} (it learned from this one)` : n !== part.name ? n : n === first && !newer ? `${n} (it learned from this one)` : `${n}, as it is in the project, imported ${when(tables[n].original.imported ?? part.imported)}`);
+    const pick = select([...(start ? [] : [["", fits.length ? "Choose a table" : "No table has its columns"]]), ...fits.map((n) => [n, label(n)])], start);
+    pick.required = true;
+    return { part, pick, node: field(part.name === first ? `New rows of ${part.name}` : `Rows of ${part.name}`, pick, `Like ${part.file}, with ${brief(part.columns)}.`) };
+  });
+  return {
+    node: h("div", { class: "form" }, h("p", null, h("small", null, `Every row of ${first} gets an answer. The tables are cleaned and put together as they were for training.`)), picked.map((p) => p.node)),
+    read: () => Object.fromEntries(picked.map((p) => [p.part.name, p.pick.value])),
+    first,
+  };
+}
+
+function useForm(app, options, model, result, ahead, kept, why) {
   const { tables } = app.view, names = Object.keys(tables), isRun = model.startsWith("run:"), { run, inputs } = sourceOf(app, model), learned = run?.table ?? app.view.split?.table;
   // A model keeps the names it learned. Those of the file count, and all that the table gave its columns since.
   const named = (n) => new Set([...Object.keys(tables[n].original.types), ...Object.keys(tables[n].types), ...tables[n].steps.flatMap((s) => (s.op === "rename" ? Object.values(s.names) : []))]);
   const lacks = (n) => ((has) => inputs.filter((c) => !has.has(c)))(named(n)), fits = names.filter((n) => !lacks(n).length);
   // Rows that the model has not learned from come first. A table that lacks its columns can be chosen, to see which.
   const first = (ahead && fits.includes(learned) ? learned : null) ?? fits.findLast((n) => n !== learned) ?? "", about = (n) => (lacks(n).length ? `${n} (misses ${plural(lacks(n).length, "column")})` : n === learned && !ahead ? `${n} (it learned from this one)` : n);
-  const rows = select([...(first ? [] : [["", fits.length || !names.length ? "Choose a table" : "No table has its columns"]]), ...names.map((n) => [n, about(n)]), ...(ahead ? [] : [[BY_HAND, "Type a row by hand"]])], first);
+  const rows = select([...(first ? [] : [["", fits.length || !names.length ? "Choose a table" : "No table has its columns"]]), ...names.map((n) => [n, about(n)]), ...(run?.originals?.ready ? [[ORIGINALS, "I have the original tables"]] : []), ...(ahead ? [] : [[BY_HAND, "Type a row by hand"]])], first);
   rows.required = true;
   const misses = h("div", { role: "status" });
   /** Name the columns that the chosen table lacks, with those that may be the same ones. Nothing can be worked out until then. */
   const fit = async () => {
-    if (rows.value === BY_HAND) return misses.replaceChildren();
+    if (rows.value === BY_HAND || rows.value === ORIGINALS) {
+      const main = holder.querySelector(".go > .main");
+      if (main) main.disabled = false;
+      return misses.replaceChildren();
+    }
     const chosen = rows.value, gone = chosen && !rows.same ? lacks(chosen) : [], off = holder.querySelector(".go > .main");
     if (off) off.disabled = gone.length > 0;
     if (rows.same) return;
@@ -88,18 +114,20 @@ function useForm(app, options, model, result, ahead, why) {
   const jobs = { predict: predictForm, drift: driftForm };
   const holder = h("div"), typing = h("div");
   const show = (job) => {
-    holder.replaceChildren(jobs[job](app, model, rows, result, ahead));
+    holder.replaceChildren(jobs[job](app, model, rows, result, ahead, kept));
     fit();
   };
   // A row that is typed has no file, so what is asked for a table goes out of sight.
-  let tried = null;
+  let tried = null, parts = null;
   const byHand = () => {
     const on = rows.value === BY_HAND;
     if (on && !tried) {
-      const parts = tryParts(app, model.replace(/^run:/, ""));
-      tried = { fields: parts.fields, answer: section("What the model says", null, parts.answer) };
+      const hand = tryParts(app, model.replace(/^run:/, ""));
+      tried = { fields: hand.fields, answer: section("What the model says", null, hand.answer) };
     }
-    typing.replaceChildren(...(on ? [tried.fields] : []));
+    rows.originals = null;
+    if (rows.value === ORIGINALS) rows.originals = parts ??= originalTables(app, run);
+    typing.replaceChildren(...(on ? [tried.fields] : rows.originals ? [parts.node] : []));
     holder.hidden = work.hidden = on;
     if (on) result.replaceChildren(tried.answer);
     else if (tried?.answer.isConnected) result.replaceChildren();
@@ -112,8 +140,9 @@ function useForm(app, options, model, result, ahead, why) {
   const job = (key, text, off) => tick(text, h("input", { type: "radio", name: "job", checked: key === "predict", disabled: off, onchange: () => show(key) }));
   const work = h("fieldset", { "aria-label": "What to do" }, job("predict", ahead ? "Forecast" : "Predict"), job("drift", `${ahead ? "Check the accuracy on newer rows" : "Compare with the training rows"}${isRun ? " (register the run first)" : ahead ? "" : " (drift)"}`, isRun));
   show("predict");
+  const cannot = run?.originals?.why && h("small", null, `New files of the original tables cannot be used: ${run.originals.why}`);
   return [h("h2", null, "Use a model"), field("Model", select(options, model, (m) => app.go("deploy", { model: m })), why), field(ahead ? "History" : "Rows", rows, ahead ? "The forecast starts after the last date in this table." : !first && ["Add the file with new rows on the ", h("a", { href: app.address("data") }, "Data page"), "."]), misses,
-    work, typing, holder];
+    cannot, work, typing, holder];
 }
 
 /** An answer that was given stays in sight, with the way back. */
@@ -158,47 +187,55 @@ function versionOf(app, model) {
   return versions.find((v) => v.version === Number(version ?? production));
 }
 
-function predictForm(app, model, rows, result, ahead) {
+function predictForm(app, model, rows, result, ahead, kept) {
   const names = Object.keys(app.view.tables), contract = select([["", "Standard columns"], ...names.map((n) => [n, `Same as "${n}"`])], ""), file = input("", { required: true });
   // The name says what is in the file, so that the next one does not take its place. It follows the choice of rows until somebody types one.
   let typed = false;
   const [title, version] = model.split("@"), about = model.startsWith("run:") ? `run-${model.slice(4)}` : `${title}-${version ?? app.view.models.find((m) => m.name === title).production}`;
-  const suggest = () => { if (!typed) file.value = `${rows.value || "rows"}-${about}.csv`.replace(/[^\p{L}\p{N}._-]+/gu, "_").replace(/^\.+/, ""); };
+  const suggest = () => { if (!typed) file.value = `${rows.value === ORIGINALS ? "tables" : rows.value || "rows"}-${about}.csv`.replace(/[^\p{L}\p{N}._-]+/gu, "_").replace(/^\.+/, ""); };
   file.addEventListener("input", () => (typed = file.value !== ""));
   rows.onchange = suggest;
   suggest();
   const task = taskOf(app, model), found = { clustering: "How well it fits", anomaly: "The score" }[task], choice = found ?? ({ classification: "The chance", survival: "The chances over time" })[task];
   const output = select([["label", task === "survival" ? "The risk" : "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), live = !model.startsWith("run:") && checkbox(false), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
+  const survival = task === "survival", unit = survival && sourceOf(app, model).run?.target, bare = survival && sourceOf(app, model).run?.risk_only, since = select([["", "No, they start now"]], ""), within = input("", { type: "number", min: 0, step: "any", placeholder: "The time of the model" });
+  const written = choice && !bare && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ." || survival && "A risk of 2 is twice the usual one. The chances say how likely it has happened by each time.");
+  since.addEventListener("change", () => (written.hidden = since.value !== "")); // the answer is then this chance
+  const suggested = () => since.replaceChildren(...[["", "No, they start now"], ...Object.entries(app.view.tables[rows.value === ORIGINALS ? sourceOf(app, model).run?.table : rows.value]?.types ?? {}).filter(([, kind]) => ["integer", "number"].includes(kind)).map(([c]) => [c, `Yes, for its ${c}`])].map(([value, words]) => h("option", { value }, words)));
+  suggested();
+  rows.onchange = () => { suggest(); suggested(); };
+  const under = survival && !bare && h("div", { class: "form" }, field("Have the new rows already been running for a while?", since, "Choose the column with how long each one has been there."), field(`How far ahead${unit ? ` (${unit})` : ""}`, within, "The answer is then the chance that it happens within this time from now, for a row that got this far. The other columns must say how the row was at its start."));
   const others = !ahead && checkbox(false);
   return form(ahead ? "Forecast" : "Predict", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
-    const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
-    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}), ...(rows.same ? { rename: rows.same } : {}), ...(others ? { skip_bad: others.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
+    const source = model.startsWith("run:") ? { run: model.slice(4) } : { model }, from = rows.originals ? Object.values(rows.originals.read()).join(", ") : rows.value;
+    const r = await app.run("score", { ...source, ...(rows.originals ? { original_tables: rows.originals.read() } : { source: rows.value }), name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}), ...(survival && since.value ? { since: since.value, ahead: Number(within.value) || null } : {}), ...(rows.same ? { rename: rows.same } : {}), ...(others ? { skip_bad: others.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${from}`, { say });
     if (!r) return;
     if (live && live.checked) app.lookForAlerts();
     const last = (path) => path.split(/[\\/]/).at(-1), fetched = (path) => async () => save(await blob(`${app.home()}/exports/${url(last(path))}`), last(path));
-    const chart = ahead ? await futureChart(app, source, rows.value) : null;
-    result.replaceChildren(section(ahead ? `${num(r.rows)} forecast values from ${rows.value}` : `${num(r.rows)} predictions for ${rows.value}`, [r.rejected > 0 && button("Download the rows left out", fetched(r.rejects)), button("Download", fetched(r.path), "main")],
+    const chart = ahead && !rows.originals ? await futureChart(app, source, rows.value) : null;
+    result.replaceChildren(section(ahead ? `${num(r.rows)} forecast values from ${from}` : `${num(r.rows)} predictions for ${from}`, [r.rejected > 0 && button("Download the rows left out", fetched(r.rejects)), button("Download", fetched(r.path), "main")],
       !chart && r.notes.length > 0 && notice("warn", "Read before you use them:", list(r.notes)),
-      h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name.", live && live.checked && [" They count as use of the model, see ", h("a", { href: app.address("deploy", { tab: "watch", model }) }, "Watch"), "."]), chart,
-      !chart && r.first && r.rows > r.first.length && h("p", null, `The first ${r.first.length} of ${num(r.rows)} rows. All of them are in the file.`),
+      h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name.", live && live.checked && [" They count as use of the model, see ", h("a", { href: app.address("deploy", { tab: "watch", model }) }, "Watch"), "."]), chart, kept && h("p", null, button("Correct by hand", () => kept.keep(rows.value)), " ", h("small", null, "Put your own numbers beside it, and see later which were closer.")),
+      !chart && r.first && r.rows > r.first.length && h("p", null, `The ${r.under_way ? "highest" : "first"} ${r.first.length} of ${num(r.rows)} rows. All of them are in the file${r.under_way ? ", in the original order" : ""}.`),
       !chart && r.first && table(r.columns.map((key) => ({ key, num: typeof r.first[0]?.[key] === "number", sort: r.rows === r.first.length, ...(r.first.every((x) => Number.isInteger(x[key])) ? { render: (x) => String(x[key]) } : {}) })), r.first, { label: r.rows > r.first.length ? `The first ${r.first.length} of ${num(r.rows)} rows` : "All rows" })));
-  }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ." || task === "survival" && "A risk of 2 is twice the usual one. The chances say how likely it has happened by each time."), task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file), others && tick("Leave out rows with a value that does not fit, and answer the others", others)));
+  }, under, written, task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file), others && tick("Leave out rows with a value that does not fit, and answer the others", others)));
 }
 
 function driftForm(app, model, rows, result, ahead) {
   const minimum = input(1000, { type: "number", min: 50 });
   return form(ahead ? "Check" : "Compare", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
-    const r = await app.run("drift", { model, source: rows.value, min_rows: Number(minimum.value), ...(rows.same ? { rename: rows.same } : {}) }, "Compare with the training rows", { say });
+    const from = rows.originals ? Object.values(rows.originals.read()).join(", ") : rows.value;
+    const r = await app.run("drift", { model, source: rows.originals ? rows.originals.read() : rows.value, min_rows: Number(minimum.value), ...(rows.same ? { rename: rows.same } : {}) }, "Compare with the training rows", { say });
     if (!r) return;
     if (r.status === "too few rows") return result.replaceChildren(notice("warn", r.message));
-    if (r.kind === "forecast") return result.replaceChildren(accuracyResult(app, r, model, rows.value));
-    const title = `${rows.value} compared with the training rows of ${model}`, all = [r.prediction, ...r.columns], said = { ok: "No clear change.", warning: "Some columns changed.", alert: "Clear change. Check before you trust the predictions." }[r.status];
+    if (r.kind === "forecast") return result.replaceChildren(accuracyResult(app, r, model, from));
+    const title = `${from} compared with the training rows of ${model}`, all = [r.prediction, ...r.columns], said = { ok: "No clear change.", warning: "Some columns changed.", alert: "Clear change. Check before you trust the predictions." }[r.status];
     const tone = { warning: "warn", alert: "bad" };
     const columns = [{ key: "column", label: "Column" }, { key: "status", label: "Result", render: (c) => h("span", { class: tone[c.status] }, c.status) }, { key: "psi", label: "Shift", num: true, sort: true, render: (c) => (c.psi == null ? "–" : c.psi.toFixed(3)) }, { key: "missing_before", label: "Missing then", num: true, render: (c) => pct(c.missing_before) }, { key: "missing_now", label: "Missing now", num: true, sort: true, render: (c) => pct(c.missing_now) }, { key: "news", label: "New values", wrap: true, render: (c) => c.news }];
     const lines = all.map((c) => ({ ...c, news: c.new_values?.join(", ") ?? c.note ?? "" })), scope = `${plural(r.rows, "row")} compared with ${num(r.training_rows)} training rows`;
-    result.replaceChildren(section(title, button("Add to report", () => app.keep({ from: r, title, table: rows.value, text: said, scope, columns, rows: lines })), h("p", { class: "lead" }, said),
+    result.replaceChildren(section(title, button("Add to report", () => app.keep({ from: r, title, table: rows.originals ? rows.originals.read()[rows.originals.first] : rows.value, text: said, scope, columns, rows: lines })), h("p", { class: "lead" }, said),
       h("p", null, `${scope}. Drift is not accuracy: when outcomes are known, score them too.`), table(columns, lines),
       h("p", null, h("small", null, `Shift is the population stability index: a warning from ${r.limits.warning}, an alert from ${r.limits.alert}.`))));
     return undefined;

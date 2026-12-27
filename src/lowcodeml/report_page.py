@@ -62,7 +62,7 @@ nav .in-2{padding-left:14px}
 nav .in-3{padding-left:28px}
 nav a{display:block;padding:5px 0;color:var(--soft);text-decoration:none;overflow-wrap:anywhere}
 a:hover{color:var(--accent);text-decoration:underline}
-a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+a:focus-visible,summary:focus-visible,.wide:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 section>*+*,.part>*+*{margin-top:16px}
 .part{margin-top:28px}
 .changed,.care{color:#704700}
@@ -231,7 +231,9 @@ def _grid(columns: list[dict], rows: list[dict], caption: str = "") -> str:
     head = line("th", ((c["key"], str(c.get("label") or c["key"])) for c in columns))
     body = [line("td", ((k, _shown(r.get(k), words[k])) for k in looks)) for r in rows]
     table = _tag("table", caption, _tag("thead", head), _tag("tbody", *body))
-    return _tag("div", table, class_="wide many" if len(columns) > 8 else "wide")
+    # On a narrow screen a table scrolls by itself, and without a mouse only what has the focus scrolls.
+    more = {"tabindex": "0", "role": "group", "aria-label": "Table, moves sideways if it is wide"}
+    return _tag("div", table, class_="wide many" if len(columns) > 8 else "wide", **more)
 
 
 def _caption(name: str | None, text: str, tag: str = "caption") -> str:
@@ -459,7 +461,7 @@ def _how(store: Store, findings: list[dict], chosen: dict, paper: bool, deep: in
 
 
 def _about_the_data(store: Store, findings: list[dict], chosen: dict, paper: bool, deep: int = 2) -> str:
-    from .stats import test_log
+    from .testlog import test_log
 
     say = captions.p_paper if paper else p_text
     tables, earlier = [], _earlier_files(store, findings)
@@ -471,7 +473,7 @@ def _about_the_data(store: Store, findings: list[dict], chosen: dict, paper: boo
                 "file": report.file_words(report.file_of(meta)),
                 "before": meta["rows"],
                 "rows": log[-1]["after"] if log else meta["rows"] if log == [] else None,
-                "steps": "; ".join(report.step_words(s) for s in entry["steps"]) or "none",
+                "steps": "; ".join(report.step_said(s) for s in entry["steps"]) or "none",
                 "sha256": meta["source"]["sha256"][:16],
                 "used": "now",
             }
@@ -486,7 +488,9 @@ def _about_the_data(store: Store, findings: list[dict], chosen: dict, paper: boo
             **{k: t[k] for k in ("number", "table", "method")},
             "asked": ", ".join(f"{k}: {v}" for k, v in t["variables"].items() if v is not None),
             "p": say(t["p"]),
-            "p_holm": say(t["p_holm"]),
+            "p_adjusted": say(t["p_adjusted"]),
+            "question": t["family"],
+            "how": t["adjusted_by"],
         }
         for t in test_log(store)
         if t["repeat_of"] is None
@@ -498,13 +502,19 @@ def _about_the_data(store: Store, findings: list[dict], chosen: dict, paper: boo
             "including any not shown above. About 1 in 20 tests looks unusual by chance alone. The adjusted p allows "
             "for how many were run (Holm)."
         )
+    if named := [t for t in asked if t["question"]]:
+        said += (
+            " A test that belongs to a question is adjusted together with the other tests of that question."
+        )
+        if milder := {t["question"]: None for t in named if t["how"] != "Holm"}:
+            said += f" By the false discovery rate instead of Holm: {', '.join(milder)}."
     heads = {"name": "Table", "file": "Made from", "before": "Rows at first", "rows": "Rows after steps"}
     heads |= {"steps": "Steps", "sha256": "SHA-256 starts with"} | (
         {"used": "In the project"} if earlier else {}
     )
     tests = {"number": "Test", "table": "Table", "method": "Method", "asked": "Columns", "p": "p"}
-    tests |= {"p_holm": "p, adjusted"}
-    numbers = ("before", "rows", "number", "p", "p_holm")
+    tests |= {"p_adjusted": "p, adjusted"} | ({"question": "Question"} if named else {})
+    numbers = ("before", "rows", "number", "p", "p_adjusted")
 
     def columns(names: dict) -> list[dict]:
         return [{"key": k, "label": v, "num": k in numbers} for k, v in names.items()]
@@ -623,6 +633,7 @@ def write_page(
     main = _tag(
         "main",
         _text("p", summary, class_="lead"),
+        _text("p", OUTDATED if not of and summary and report.summary_outdated(store) else "", class_="s"),
         *body_of,
         _about_the_data(store, findings, chosen, paper),
     )

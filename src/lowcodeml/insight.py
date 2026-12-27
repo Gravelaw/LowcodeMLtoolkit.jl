@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import cluster, patterns, renames
+from . import cluster, codes, patterns, renames
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -65,6 +65,9 @@ def explain_row(
 
     why = _explain(scorer, found, _center(store, run, scorer))
     story = _story(scorer, found, why, 0, outcome)
+    for part in story["contributions"]:
+        if (names := run.get("codes", {}).get(part["feature"])) and part["value"] is not None:
+            part["label"] = codes.name_of(names, part["value"])
     return {
         "run": run["id"],
         "table": table or run["table"],
@@ -354,13 +357,20 @@ def largest_errors(store: Store, run_id: str | int, limit: int = 10) -> list[dic
     folder = store.path / "runs" / run["id"]
     oof = pl.scan_parquet(folder / "oof.parquet", glob=False)
     many = core.is_multiclass(spec)
-    if core.is_survival(
-        spec
-    ):  # the chance by the chosen time; rows that were lost before it cannot be judged
-        at, by = spec["times"][0], 1 - pl.col("chance_0")
+    if core.is_survival(spec):
+        # The chance by the chosen time. Rows that were lost before it cannot be judged; where something else ended it
+        # by then, it is known that it did not happen.
+        at = spec["times"][0]
         early = (pl.col("actual") <= at) & (pl.col("happened") == 1)
-        oof = oof.filter(early | (pl.col("actual") > at)).with_columns(predicted=by)
-        gap = pl.when(early).then(1 - by).otherwise(by)
+        known = early | (pl.col("actual") > at)
+        if spec["event"].get("ended_by"):
+            known |= pl.col("ended") > 1
+        if core.no_chances(spec):  # then its place among the risks stands for the chance
+            by, shown = pl.col("predicted").rank() / pl.len(), pl.col("predicted").clip(upper_bound=700).exp()
+        else:
+            by = shown = 1 - pl.col("chance_0")
+        oof = oof.filter(known).with_columns(by.alias("__by"), predicted=shown)
+        gap = pl.when(early).then(1 - pl.col("__by")).otherwise(pl.col("__by"))
     elif many:  # the further the chance of the real class is from 1, the larger the error
         columns = zip(spec["classes"], core.probability_columns(spec), strict=True)
         chance = pl.coalesce(pl.when(pl.col("actual") == c).then(pl.col(name)) for c, name in columns)
@@ -427,7 +437,7 @@ def partial_dependence(
     def predict(frame: pl.DataFrame) -> np.ndarray:
         answers = core.predict_pipeline(fitted, frame)[0]
         if core.is_survival(spec):
-            return 1 - answers[:, 1]
+            return _risk(answers) if core.no_chances(spec) else 1 - answers[:, 1]
         return answers[:, at] if many else answers
 
     sample = _sample(store, run, rows)
@@ -453,12 +463,15 @@ def partial_dependence(
         for i, (s, v) in enumerate(zip(shown, chosen, strict=True))
     ]
     usual = predict(sample)
+    names = run.get("codes", {}).get(column)
+    if names and names["kind"] != "amounts" and set(chosen.to_list()) >= set(present.unique().to_list()):
+        line = [{**p, "label": codes.name_of(names, p["value"])} for p in line]
     return {
         "run": run["id"],
         "column": column,
         "kind": kind,
         "outcome": _outcome(spec, outcome),
-        "by": spec["times"][0] if core.is_survival(spec) else None,
+        "by": spec["times"][0] if core.is_survival(spec) and not core.no_chances(spec) else None,
         "points": line,
         "missing": average(None) if sample[column].null_count() else None,
         "average": float(np.average(usual, weights=much)),
@@ -676,7 +689,7 @@ def _estimated(fitted: dict) -> bool:
     kind = fitted["model"]["kind"]
     if kind == "random_forest" and "slope" in (fitted["model"].get("chances") or {}):
         return True  # its parts add up to the chance before the correction, not to the one after
-    return kind in ("kernel", "network", "graph", "stack") or (
+    return kind in ("kernel", "network", "graph", "stack", "steps") or (
         kind == "random_forest" and core.is_multiclass(fitted["spec"])
     )
 
@@ -757,8 +770,15 @@ def _estimate(fitted: dict, frame: pl.DataFrame, center: dict) -> Explained:
         for j in range(d):
             own = np.take_along_axis(change, ranks[None, None, :, j, None], axis=1)[:, 0]
             pushes[rows, :, j] = own.mean(axis=1)
-    note = f"Estimated from {m} typical rows in {orders} orders. The parts add up; small ones can be noise."
-    return Explained(pushes, begins.mean(axis=0), predicted, [*_unseen_notes(fitted, unseen, frame), note])
+    notes = [
+        f"Estimated from {m} typical rows in {orders} orders. The parts add up; small ones can be noise."
+    ]
+    if fitted["model"]["kind"] == "steps":
+        at = fitted["spec"]["times"][0]
+        notes.append(
+            f"Effects can change over time in this model. These are about what gathers until {at:g}."
+        )
+    return Explained(pushes, begins.mean(axis=0), predicted, [*_unseen_notes(fitted, unseen, frame), *notes])
 
 
 def _by_feature(fitted: dict, values: np.ndarray) -> np.ndarray:
@@ -876,7 +896,7 @@ def _story(scorer: Scorer, frame: pl.DataFrame, why: Explained, i: int, outcome:
     ]
     parts.sort(key=lambda p: -abs(p["contribution"]))
     curve = {}
-    if core.is_survival(spec):
+    if core.is_survival(spec) and not core.no_chances(spec):
         times, share = spec["times"], why.predicted[i, 1:].tolist()
         curve = {"curve": {"at": times[0], "chance": 1 - share[0], "times": times[1:], "share": share[1:]}}
     return {

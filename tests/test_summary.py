@@ -45,7 +45,7 @@ KINDS = {
     "two": r'^Not yet scored .*When this model says "yes", it is right in \d+% of the cases\. It finds \d+% of the rows',
     "three": r"^Not yet scored .*The answer is right for \d+% of the rows\. Always the most common one would be right",
     "survival": r"^Not yet scored .*names the one where it happens first in \d+% .* of those least at risk\.$",
-    "forecasting": r"^Not yet scored .*On average the forecast of sales is [\d.,]+ off\. Repeating the last season",
+    "forecasting": r"^Not yet scored .*On average the forecast of sales is [\d.,]+ off\. Repeating the last year is",
     "groups": r"^3 groups in 288 rows\. Silhouette",
     "unusual": r"^\d+ rows flagged of 288 \(4",
 }
@@ -77,7 +77,7 @@ def test_the_whole_result_is_what_was_stored(kind, tmp_path, capsys):
     assert {k: v for k, v in said.items() if k != "added"} == json.loads(json.dumps(found))
     assert report.findings(p.store)[0]["text"] == found["text"]
     assert p.summary(run, add=True)["added"] == {"count": 1, "again": True}
-    page = report_page.write_page(p.store).split('<section id="how"')[0]
+    page = report_page.write_page(p.store).split('id="how"')[0]  # what follows is how it was done
     assert page.count('class="part"') == len(found["more"])
     assert main(["summary", run["id"], "-p", str(p.store.path)]) == 0
     assert found["text"] in capsys.readouterr().out
@@ -147,6 +147,9 @@ def test_what_is_wrong_comes_first(tmp_path):
 
 def test_twelve_notes_show_three(split):
     run = split.train("logistic")
+    data.set_known_before(
+        split.store, "people", run["relies"]
+    )  # that question is answered, so only notes are left
     path = split.store.path / "runs" / run["id"] / "run.json"
     stored = read_json(path)
     stored["notes"] = [f"'c{i}' was left out: it only names the rows." for i in range(9)]
@@ -161,7 +164,7 @@ def test_twelve_notes_show_three(split):
     assert levels[:3] == ["stop", "care", "care"] and levels.count("know") == 9
     said = report.shown(split.store)[0]["said"]
     assert len(said["shown"]) == 3 and len(said["folded"]) == len(levels) - 3
-    page = report_page.write_page(split.store).split('<section id="how"')[0]
+    page = report_page.write_page(split.store).split('id="how"')[0]
     assert page.count('class="care"') == 3 and f"{len(levels) - 3} more notes" in page
     # A chart of the run that was kept follows the same rule.
     report.keep_finding(split.store, "chart", {"title": "A", "run": run["id"], "notes": stored["notes"]})
@@ -202,3 +205,38 @@ def test_a_run_whose_rows_were_deleted_still_has_its_result(split):
         file.unlink()
     shutil.rmtree(split.store.path / "runs" / run["id"] / "nothing", ignore_errors=True)
     assert split.summary(run) == before
+
+
+def test_the_inputs_it_relies_on_are_asked_about_once(tmp_path):
+    """Likes come with the views. No limit on strength finds that, so the run asks (DP-10)."""
+    rng = np.random.default_rng(1)
+    fame = rng.normal(size=400)
+    frame = {
+        "views": np.exp(fame + rng.normal(0, 0.4, 400)).round(3),
+        "likes": (fame + rng.normal(0, 0.5, 400)).round(3),
+        "comments": (fame + rng.normal(0, 0.7, 400)).round(3),
+        "length": rng.normal(size=400).round(3),
+    }
+    pl.DataFrame(frame).write_csv(tmp_path / "videos.csv")
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "videos.csv")
+    p.roles("videos", views="target")
+    p.split("videos")
+    run = p.train("ridge")
+    assert run["relies"][:2] == ["likes", "comments"]
+    assert any("It relies most on likes" in c["text"] for c in p.summary(run)["cautions"])
+    p.final_evaluation(run)
+    p.register(run, "views")
+
+    def answer():
+        checks = {c["gate"]: c for c in registry.gates(p.store, "views", 1)}
+        return checks["does not know the answer beforehand"]
+
+    assert answer()["passed"] and answer()["detail"].startswith("Not answered: likes, comments")
+    data.set_known_before(p.store, "videos", [c for c in run["relies"] if c != "likes"])
+    assert summary.relies(p.store, training.get_run(p.store, run["id"])) == ["likes"]
+    p.roles("videos", likes="ignore")
+    p.split("videos")
+    again = p.train("ridge")
+    assert "comments" not in again.get("relies", []) and "likes" not in again.get("relies", [])
+    assert "relies" not in p.train("baseline")

@@ -7,8 +7,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
-from . import data
-from .assistants import settings
+from . import counted, data
 from .portable import PipelineError
 from .project import ACTOR, Store
 from .words import listed
@@ -39,7 +38,7 @@ def columns(store: Store, table: str | None = None) -> list[str]:
     found = dict.fromkeys(
         c for t in names for c in [*data.table_types(store, t), *data.derived_columns(store, t)]
     )
-    closed = settings(store)["never"] if ACTOR.get() else []
+    closed = counted.closed(store) if ACTOR.get() else []
     return [c for c in found if c not in closed]
 
 

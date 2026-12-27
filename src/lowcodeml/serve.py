@@ -19,12 +19,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from . import codes
 from .described import with_columns
 from .follow import Follower
 from .insight import explain_records
-from .portable import ROW, PipelineError
+from .portable import ROW, PipelineError, read_inputs
 from .scoring import FAR, NO_ANSWER, NOT_KNOWN, OUTSIDE
-from .watch import NO_OUTCOMES, Answered, outcomes_of, strange_words, write_outcomes
+from .watch import Answered, no_outcomes, outcomes_of, strange_words, write_outcomes
 
 MAX_ROWS = 10_000
 MAX_EXPLAINED = 1000  # an explanation is much larger than a prediction
@@ -53,6 +54,9 @@ class PredictRequest(BaseModel):
         description="Fill blanks from the other rows of this request, where the model's table did so. Only for rows "
         "that are a history in order: the answers then depend on which rows are sent together.",
     )
+    labels: bool = Field(
+        False, description='Add the name of an answer that is a code, such as "Phase III" for 3, as `label`.'
+    )
 
 
 class ExplainRequest(BaseModel):
@@ -71,6 +75,11 @@ class Outcome(BaseModel):
         description="The id of the row, or its prediction id if the model has no id column."
     )
     actual: str | int | float | bool = Field(description="What really happened.")
+    after: float | None = Field(
+        None,
+        ge=0,
+        description="For a model of the time until something happens: how long it took, in the unit of its time.",
+    )
 
 
 class OutcomesRequest(BaseModel):
@@ -84,10 +93,13 @@ def create_app(
     allow_code: bool = False,
     watch: str | Path | bool = False,
     follow: bool = False,
+    since: str | None = None,
+    ahead: float | None = None,
 ) -> FastAPI:
     """`watch` keeps a record of live use: True in the project of the model, or a folder. With `follow` the service
-    changes to another version by itself when that one goes to production."""
-    follower = Follower(path, follow=follow, allow_code=allow_code, watch=watch)
+    changes to another version by itself when that one goes to production. `since` and `ahead` are for a model of the
+    time until something happens, asked about rows already under way."""
+    follower = Follower(path, follow=follow, allow_code=allow_code, watch=watch, since=since, ahead=ahead)
     name, first, lock = follower.now.names["name"], follower.now.scorer, threading.Lock()
     counts: Counter = Counter()
     answered, reading = Answered(), threading.Lock()
@@ -187,6 +199,8 @@ def create_app(
                     call = uuid.uuid4().hex
                     ids["prediction_ids"] = [f"{call}-{i}" for i in range(len(rows))]
                 live.recorder.add(*asked, ids.get("prediction_ids"))
+            plan = asked and live.scorer.plan_sha256(live.scorer.frame(asked[0].lazy(), body.fill_from_rows))
+            ids |= {"plan_sha256": plan} if plan else {}
         with lock:
             counts["rows_total"] += len(rows)
             counts["rows_skipped_total"] += skipped
@@ -197,6 +211,12 @@ def create_app(
                 answer = key in (f"{live.scorer.spec['target']}, {k}" for k in (NO_ANSWER, FAR))
                 counts["answers_out_of_reach_total" if answer else "unknown_values_total"] += count
                 counts["unknown_value_warnings_total"] += not answer
+        target = live.manifest["target"]
+        if body.labels and (names := (live.manifest.get("codes") or {}).get(target)):
+            rows = [
+                {**r, "label": codes.name_of(names, r[target])} if r.get(target) is not None else r
+                for r in rows
+            ]
         return {"model": live.names, "predictions": rows, "warnings": notes, **ids}
 
     @app.post("/v1/outcomes")
@@ -208,11 +228,11 @@ def create_app(
             raise PipelineError(
                 "This service keeps no record of its answers. Start it with --watch.", "usage"
             )
-        if first.forecasts or first.spec["task"] in NO_OUTCOMES:  # the same for every version of a model
+        if first.forecasts or no_outcomes(first.spec):  # the same for every version of a model
             raise PipelineError(
                 "Outcomes of a forecast are the later rows of its history. Add them as a table or file."
                 if first.forecasts
-                else NO_OUTCOMES[first.spec["task"]],
+                else no_outcomes(first.spec),
                 "usage",
             )
         sent = pl.DataFrame(
@@ -220,10 +240,11 @@ def create_app(
                 ROW: pl.Series(range(len(body.outcomes)), dtype=pl.Int64),
                 "id": pl.Series([str(o.id) for o in body.outcomes], dtype=pl.String),
                 "actual": pl.Series([str(o.actual) for o in body.outcomes], dtype=pl.String),
+                "after": pl.Series([o.after for o in body.outcomes], dtype=pl.Float64),
             }
         )
         with follower.use() as live:
-            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {})
+            lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {}, "after")
             write_outcomes(live.recorder.folder, lines)
             live.recorder.flush()  # an outcome can follow its answer at once
             keys = set(lines["k"])
@@ -231,7 +252,7 @@ def create_app(
                 found = answered.among(live.recorder.folder, keys)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
-                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {})
+                earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {}, "after")
                 write_outcomes(folder, earlier)
                 with reading:
                     found |= answered.among(folder, earlier["k"])
@@ -239,7 +260,7 @@ def create_app(
             "received": len(keys),
             "matched": len(found),
             "unknown": len(keys - found),
-            **({"warnings": [strange_words(strange)]} if strange else {}),
+            **({"warnings": [strange_words(strange, first.spec)]} if strange else {}),
         }
 
     @app.post("/v1/explain")
@@ -259,12 +280,14 @@ def create_app(
         keys += (
             ("forecast",) if live.manifest.get("forecast") else ()
         )  # its rows are a history, not questions
-        keys += tuple(k for k in ("event", "made_by") if live.manifest.get(k))
+        keys += tuple(k for k in ("event", "made_by", "codes") if live.manifest.get(k))
         # What is checked for every row, and which rules of the table one row alone cannot be checked with.
         rules = {k: live.scorer.spec[k] for k in ("rules", "rules_not_checked") if live.scorer.spec.get(k)}
         about = {"model": live.names, **{k: live.manifest[k] for k in keys}, **rules}
         if not live.scorer.forecasts:
             about["learned_from"] = live.scorer.learned or "not known"  # lowest and highest number by column
+        if asked := live.scorer.under_way:
+            about |= {"inputs": read_inputs(live.scorer.spec), "under_way": asked}
         return about
 
     @app.get("/health")
@@ -321,6 +344,8 @@ def serve(
     allow_code=False,
     watch: str | Path | bool = False,
     follow: bool = False,
+    since: str | None = None,
+    ahead: float | None = None,
 ) -> None:
     import uvicorn
 
@@ -328,5 +353,6 @@ def serve(
         raise PipelineError(
             "Other computers can reach this address, so an API key is required (ITHAX_ML_API_KEY).", "usage"
         )
-    app = create_app(path, api_key=api_key, allow_code=allow_code, watch=watch, follow=follow)
+    options = {"allow_code": allow_code, "watch": watch, "follow": follow, "since": since, "ahead": ahead}
+    app = create_app(path, api_key=api_key, **options)
     uvicorn.run(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=STOP_SECONDS)

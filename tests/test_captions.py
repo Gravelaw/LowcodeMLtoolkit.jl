@@ -15,7 +15,7 @@ from test_ui import page, workbench  # noqa: F401
 import lowcodeml as lc
 from lowcodeml import captions, report
 from lowcodeml.cli import main
-from lowcodeml.words import num
+from lowcodeml.words import num, precision
 
 AXE = (Path(__file__).parent / "assets" / "axe.min.js").read_text("utf-8")
 PICTURE = '<svg viewBox="0 0 9 9"><rect width="3" height="3"/></svg>'
@@ -153,6 +153,22 @@ def test_a_thousand_numbers_are_written_alike_in_the_page_and_in_python(page, wo
         json.dumps(values),
     )
     assert [(v, num(v)) for v in values] == [(v, w) for v, w in zip(values, written, strict=True)]
+    column = [2140549626, 2.0565e9 + 0.25, -3.5e9, 12.5, None]
+    said = page.evaluate(
+        "async (v) => { const c = await import('/core.js'); return v.map(c.precision(v, 'views')); }", column
+    )
+    assert said == [precision(column, "views")(v) for v in column]
+    assert said[:4] == ["2,140,549,626", "2,056,500,000", "-3,500,000,000", "12.5"]
+
+
+def test_a_wide_table_of_a_file_moves_without_a_mouse(page, kept, tmp_path):
+    many = ", ".join(f"avg(income) AS an_average_with_a_long_name_{i}" for i in range(12))
+    kept.add_to_report("Wide", "query", sql=f"SELECT city, count(*) AS n, {many} FROM people GROUP BY city")
+    kept.report(tmp_path / "r.html")
+    page.set_viewport_size({"width": 360, "height": 740})
+    page.goto((tmp_path / "r.html").as_uri())
+    assert page.locator(".wide").last.evaluate("(b) => b.scrollWidth > b.clientWidth")
+    assert faults(page) == []
 
 
 def test_every_drawing_says_more_than_its_title(page, strict, show):

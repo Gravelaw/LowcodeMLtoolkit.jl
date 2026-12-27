@@ -87,7 +87,7 @@ export async function reportPage(app) {
     body: split(form("Save as HTML", async () => {
       await settled();
       await whatItHolds(app, `${title.value.replace(/[^\w -]+/g, "").trim() || "report"}.html`);
-    }, field("Title", title, theirs("title")), field("Summary", summary, theirs("summary") ?? "For people who read nothing else."), field("Numbers in the file", style, "As in a paper: 12 of 48 (25%), mean (SD), P = 0.03."), findings.some((f) => f.former) && tick("Show the numbers from before an update", former), h("small", null, "All are saved when you leave the box. The file opens in any browser, works offline and prints to PDF.")),
+    }, field("Title", title, theirs("title")), field("Summary", summary, theirs("summary") ?? "For people who read nothing else."), words.summary_outdated && outdated(app, () => put(`${home}/report`, { summary: words.summary })), field("Numbers in the file", style, "As in a paper: 12 of 48 (25%), mean (SD), P = 0.03."), findings.some((f) => f.former) && tick("Show the numbers from before an update", former), h("small", null, "All are saved when you leave the box. The file opens in any browser, works offline and prints to PDF.")),
     [updatesPart(app, findings), addHere(app, 0), findings.map((f, place) => {
       const name = nameOf(f), by = (step, words) => findings[place + step] && button(words, () => move(app, findings, place, step), "text", { "aria-label": `Move ${name} ${words.toLowerCase()}` });
       const tools = [by(-1, "Up"), by(1, "Down"), button("Remove", () => remove(app, f, place), "text", { "aria-label": `Remove ${name}` })].filter(Boolean);

@@ -461,7 +461,7 @@ def test_filters_move_when_the_rows_came_first(files, monkeypatch):
         raise KeyboardInterrupt
 
     with monkeypatch.context() as m:
-        m.setattr(again.stats, "log_waiting", stop)
+        m.setattr(again.testlog, "log_waiting", stop)
         with pytest.raises(KeyboardInterrupt):
             p.again("sales", files / "march.csv", same_report=True)
     assert rows(p, "kept")["day"].min() == datetime.date(2026, 3, 1)

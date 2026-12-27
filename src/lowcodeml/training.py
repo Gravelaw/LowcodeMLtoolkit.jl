@@ -22,12 +22,16 @@ import polars as pl
 
 from . import (
     cluster,
+    codes,
     each_row,
     folds,
     forecasting,
     kept,
+    locked,
+    measures,
     networks,
     notes,
+    originals,
     outcomes,
     own_code,
     portable_network,
@@ -46,13 +50,22 @@ from .features import describe as features_used
 from .folds import PeakMemory
 from .portable import FOLD, ROW, TEST, PipelineError
 from .profile import suspects
-from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
+from .project import KNOWN_WHEN, Progress, Store, digest, file_lock, now, read_json, silent, write_json
 from .scores import DEFAULT_METRIC
-from .survival import check_times, event_of
+from .survival import (
+    check_times,
+    entry_of,
+    event_said,
+    meaning_of,
+    still_true,
+    usual_watch,
+    without_chances,
+)
 from .target import TRIED, asked_scales, on_scale, scale_of
 from .target import advice as target_advice
 from .target import words as target_words
 from .tuning import MAX_TRIALS
+from .watched import FEW_WATCHED, input_checks, older_note
 
 RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
 SMALL_TABLE = 10_000  # rows
@@ -70,18 +83,32 @@ def make_split(
     test_size: float = 0.2,
     seed: int = 42,
     positive: str | None = None,
+    ended_by: str | list[str] | None = None,
     horizon: int | None = None,
     every: str | None = None,
     combine: str | None = None,
     gaps: str = "missing",
-    season: int | None = None,
+    season: int | str | list[int] | None = None,
+    step: int | None = None,
+    delay: int = 0,
+    level: float | None = None,
+    events: str | dict | list | None = None,
+    before_events: int = 0,
+    after_events: int = 0,
+    levels: str | list[str] | None = None,
     move_fills: bool = False,
 ) -> dict:
     """Set test rows aside and assign the others to folds. The two parts are written to separate files.
 
-    Horizon, every, combine, gaps and season are for forecasting projects. There the test is the last `horizon` periods, unless
-    `test_size` is 0, and each fold is a window of the same length before it. `every` is the length of a
-    period and is found from the dates. `combine` (sum, mean or last) joins several rows of one period.
+    Horizon, every, combine, gaps, season, step, delay and level are for forecasting projects. There the test is the last
+    `horizon` periods, unless `test_size` is 0, and each fold is a window of the same length before it, `step` periods
+    after the one before. `every` is the length of a period and is found from the dates. `combine` (sum, mean or last)
+    joins several rows of one period. `season` counts its periods, or those of two seasons: [24, 168]. `delay` is how many periods late the data arrives, and `level` the share of values
+    that the range around a forecast should hold. `events` are holidays and other special days, each with a date and a
+    name, and `before_events` and `after_events` count days around them. `levels` are columns
+    such as a region and a shop: totals are shown by each, and of all series.
+    `ended_by` is for the time until something happens: the values of the event column after which it cannot happen any
+    more. They are remembered for the table.
     A table can come with blanks filled from all rows, when the project only explored before. `move_fills` undoes those
     steps and gives the same way of filling to the preparation, which learns from training rows only.
     """
@@ -105,6 +132,9 @@ def make_split(
             "no_event",
         )
     ahead = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps, "season": season}
+    ahead |= {"step": step, "delay": delay or None, "level": level, "events": events or None}
+    ahead |= {"before_events": before_events or None, "after_events": after_events or None}
+    ahead |= {"levels": levels or None}
     if task == "forecasting":
         if strategy not in (None, "horizon"):
             raise PipelineError(
@@ -182,14 +212,21 @@ def make_split(
         *filter(None, [event, weight]),
         *(by_role[r] for r in ("group", "time") if r in by_role),
     }
-    df = pl.read_parquet(view, columns=[ROW, *deciding], glob=False)
+    known = {c: r for c, r in roles.items() if r in KNOWN_WHEN} if task == "forecasting" else {}
+    if task == "forecasting":
+        ahead["levels"] = forecasting.check_levels(
+            levels, list(pl.read_parquet_schema(view)), by_role, combine
+        )
+        deciding |= set(ahead["levels"])
+    df = pl.read_parquet(view, columns=[ROW, *deciding, *(c for c in known if c not in deciding)], glob=False)
     before = df.height
     names = outcomes.names_of(store, table)
     if names:
         whole = core.rename_outcomes(df[target], names)
         df = df.with_columns(whole)
     if event:
-        check_times(df, target, event, positive, store, table)
+        said = positive if positive is not None else meaning_of(store, table, event).get("happened")
+        check_times(df, target, event, said, store, table)
     used = df[target].is_not_null() & (df[event].is_not_null() if event else True)
     # A period with a blank value is not a period in which nothing happened, so these rows are kept until the periods
     # are known.
@@ -207,8 +244,17 @@ def make_split(
         positive = next(k for k, v in labels.items() if v == positive)
     classes = _classes(df[target], positive) if task == "classification" else None
     if event:
-        event, found = event_of(df, target, event, positive)
-        warnings += found
+        still_true(store, table, target)
+        if came := entry_of(store, table, target, None):
+            raise PipelineError(
+                f"Rows count only from '{came}', because some were there before the records begin. Models cannot learn "
+                "from such rows yet: they would take the long lives of old rows for the usual ones. Use the questions "
+                "on Explore, or keep only the rows that started after the records begin.",
+                "late_entry",
+            )
+        event, found = event_said(store, table, df, target, event, positive, ended_by)
+        event, ended = without_chances(df, event)
+        warnings += [*found, *ended]
         if chosen is None and strategy == "stratified":  # too few of one kind to spread them over the folds
             fewest = df[event["column"]].cast(pl.String).value_counts()["count"].min()
             strategy = "stratified" if fewest * (1 - test_size) >= settings["folds"] + 1 else "random"
@@ -224,7 +270,7 @@ def make_split(
         raise PipelineError(f"The time column '{by_role['time']}' must be a date or a number.")
 
     if strategy == "horizon":
-        wanted = {**ahead, "folds": folds, "test_size": test_size, "seed": seed}
+        wanted = {**ahead, "known": known, "folds": folds, "test_size": test_size, "seed": seed}
         settings, found = forecasting.split_settings(df, by_role, wanted)
         warnings += found
         folds_of_rows = forecasting.pf.assign_windows(df, settings)
@@ -250,6 +296,10 @@ def make_split(
         )
     ):
         warnings.append(said)
+    seen = None
+    if event:
+        seen = _how_watched(store, table, view, df.filter(pl.Series(folds_of_rows != TEST)), target, event)
+        warnings += seen.pop("notes")
     checksum = core.folds_checksum(df[ROW].to_numpy(), folds_of_rows)
     entry = store.table_entry(table)
     unused = {target, *(c for c, r in entry["roles"].items() if r in ("ignore", "id", "event", "weight"))}
@@ -287,6 +337,7 @@ def make_split(
         "event": event,
         **({"weight": weight} if weight else {"weight": f"1 / rows of {once}", "once": once} if once else {}),
         **({"outcomes": names} if names else {}),
+        **({"watched": seen} if seen else {}),
         "classes": classes,
         "labels": [labels[c] for c in classes] if classes and labels else None,
         "settings": settings,
@@ -326,7 +377,14 @@ def make_split(
         more = {"related": rows_apart, "outcome_rows": outcome_rows, "came_from": came_from}
         write_json(kept_as, {**old, **more})
 
+    held = locked.for_others(store, table, split_id)
+
     def lock(manifest: dict) -> None:
+        for name, found in held.items():
+            if name in manifest["tables"]:
+                manifest["tables"][name].pop("locked", None)
+                if found:
+                    manifest["tables"][name]["locked"] = found
         manifest["locks"] = {**tables.locks(manifest), table: split_id}  # other tables keep theirs
         manifest["active_split"] = {"id": split_id, "table": table}
 
@@ -335,6 +393,26 @@ def make_split(
         "split created", split=split_id, table=table, checksum=checksum, test_rows=record["rows"]["test"]
     )
     return get_split(store, split_id)
+
+
+def _how_watched(store: Store, table: str, view: Path, dev: pl.DataFrame, target: str, event: dict) -> dict:
+    """How long rows were watched, and whether the inputs go with who was lost early. Test rows stay unseen."""
+    roles, unusual = store.table_entry(table)["roles"], tables.left_out(store, table, target)
+    file = pl.scan_parquet(view, glob=False).join(dev.lazy().select(ROW), on=ROW, how="semi")
+    texts = {c for c, kind in tables.table_types(store, table).items() if kind == "text"}
+    inputs = [
+        c
+        for c in file.collect_schema()
+        if c != ROW
+        and (roles.get(c) == "feature" or (c not in roles and c not in unusual and c not in texts))
+    ]
+    usual = usual_watch(
+        dev[target].cast(pl.Float64).to_numpy(), core.happened(dev[event["column"]], event), None
+    )
+    found = {"usual": usual, **input_checks(store, table, target, event["column"], file, inputs)}
+    if older := older_note(store, table, target):
+        found |= {"notes": [older, *found["notes"]], "older": older}
+    return found
 
 
 def _few(columns: list[str]) -> str:
@@ -484,6 +562,11 @@ def _missing_classes(
     return notes
 
 
+def _known_when(split: dict) -> dict[str, str]:
+    """When the other columns of a forecast are known, as it was said before the split."""
+    return split["settings"].get("known", {})
+
+
 def _one_sided(absent: Callable, folds: np.ndarray, split: dict) -> list[str]:
     """With two outcomes, a part that has only one of them cannot be learned from, and gives no ROC AUC."""
     if gone := absent(folds != TEST):
@@ -550,6 +633,7 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
         and (split.get("outcomes", {}) == outcomes.names_of(store, split["table"]))
         and _counts_rows_as_before(store, split, entry)
         and (not split.get("event") or entry["roles"].get(split["event"]["column"]) == "event")
+        and {c: r for c, r in entry["roles"].items() if r in KNOWN_WHEN} == _known_when(split)
         and _code_sha(store, split["steps"]) == split["code_sha256"]
         and tables.file_types(store, split["table"]) == split["types"]
     )
@@ -704,6 +788,11 @@ def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:
     grid = grid or {}
     before = {k: k == TRIED or k.startswith("prep.") for k in grid}
     prep = {k.removeprefix("prep."): v for k, v in grid.items() if before[k]}
+    if WHOLE in prep:
+        raise PipelineError("Whole preparations are tried as prep, not as prep.prep.", "usage")
+    if WHOLE in grid:
+        prep[WHOLE] = grid[WHOLE]
+        before[WHOLE] = True
     if "columns" in prep:
         raise PipelineError("Settings for single columns cannot be tried in a grid.", "usage")
     return {k: v for k, v in grid.items() if not before[k]} or None, prep
@@ -711,15 +800,50 @@ def split_grid(grid: dict[str, list] | None) -> tuple[dict | None, dict]:
 
 def _tried(spec: dict) -> dict:
     """The preparation of a trial and the scale of its target, by the names that a grid has for them."""
-    return {**core.MORE_PREP, **spec["prep"], TRIED: scale_of(spec)}
+    return {**core.MORE_PREP, **spec["prep"], TRIED: scale_of(spec)} | (
+        {WHOLE: spec["prep_tried"]} if "prep_tried" in spec else {}
+    )
 
 
-def prep_settings(prep: dict | str | None) -> dict:
+def prep_settings(prep: dict | str | None, chosen: list[str] | None = None) -> dict:
+    """The settings of a preparation: "auto", settings by name, or a saved one. With `chosen`, a saved one goes without
+    its settings for columns that are not inputs here."""
     if prep == "auto":
         return dict(core.AUTO_PREP)
-    if isinstance(prep, str):
-        raise PipelineError('prep must be settings by name, or "auto".')
-    return prep or {}
+    from . import reuse
+
+    settings, mark = reuse.split_prep(prep)
+    if mark and chosen is not None:
+        settings, _ = reuse.fitting(settings, chosen)
+    return settings or {}
+
+
+WHOLE = "prep"  # in a grid: whole preparations to try, each as in `prep`
+
+
+def _whole_preps(
+    prep_grid: dict[str, list], prep: Any, chosen: list[str], table: str
+) -> tuple[list, list[str]]:
+    """The preparations that trials start from, as (settings, stamp, words), and notes about them."""
+    from . import reuse
+
+    out, notes = [], []
+    values = prep_grid.get(WHOLE, [prep])
+    if not isinstance(values, list) or not values:
+        raise PipelineError("Every grid setting needs a list of values.")
+    for number, one in enumerate(values, 1):
+        settings, mark = reuse.split_prep(one)
+        if settings == "auto":
+            settings = dict(core.AUTO_PREP)
+        words = "auto" if one == "auto" else f"settings {number}"
+        if mark:
+            settings, said = reuse.for_columns(settings, mark, chosen, table)
+            words = f"{mark['name']}@{mark['version']}"
+            notes += said
+        out.append((core.check_prep(settings or {}, chosen), mark, words))
+    if len({w for _, _, w in out}) < len(out):
+        raise PipelineError("The same preparation is in the grid twice.", "usage")
+    return out, notes
 
 
 def _group_column(split: dict) -> list[str]:
@@ -836,7 +960,7 @@ def train(
     threshold: float | str | None = None,
     handle: float | str | None = None,
     calibrate: str = "auto",
-    learn_weight: bool = True,
+    learn_weight: bool | None = None,
     smote: dict | bool | None = None,
     directions: dict[str, str] | None = None,
     seeds: int = 1,
@@ -888,7 +1012,8 @@ def train(
     takes the logarithm of 1 + the value and answers with the middle.
 
     When the split has a column with weights, scores count each row by its weight. `learn_weight` false makes the model
-    learn as if all rows counted the same; the scores stay weighted, so both can be compared.
+    learn as if all rows counted the same; the scores stay weighted, so both can be compared. Left out, models learn
+    with the weights, except from a list that was checked: there one random row can stand for a thousand.
 
     The next two are for survival projects. `at` is the time that chances are about: 365 for "has it happened within
     365 days?". Left out, it is the time by which half of the events had happened. `within` names a column, or several: the
@@ -900,7 +1025,7 @@ def train(
     first. `beside.show` tells how they compare.
     """
     from . import beside as others
-    from . import insight  # both read runs, so they import this module
+    from . import insight, reuse  # they read runs, so they import this module
 
     started, clock = now(), time.perf_counter()
     if handle is not None:
@@ -912,12 +1037,15 @@ def train(
     unsaid = threshold is None  # 50%, or where the weights of the outcomes put it
     threshold = 0.5 if unsaid else threshold
     split = get_split(store, split_id)
+    if learn_weight is None:
+        learn_weight = not tables.was_checked(store, split["table"])
     if split["stale"]:
         raise PipelineError(
             "The table changed after this split was made (data, types or steps). Create a new split.",
             "stale_split",
         )
     task = store.manifest()["task"]
+    params, search, searched = reuse.split_search(model, task, params, search)
     metric = metric or ("concordance_within" if within else DEFAULT_METRIC[task])
     if task != "survival" and (at is not None or within is not None):
         raise PipelineError("The settings `at` and `within` are for survival projects.", "usage")
@@ -932,27 +1060,28 @@ def train(
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
         raise PipelineError("seed must be a whole number from 0 to 4,294,967,295.")
     plan, graphs, usual = None, {}, None
-    if model == "custom_network" and task in core.MODELS[model]["tasks"]:
+    if model == "custom_network" and task in (*core.MODELS[model]["tasks"], "forecasting"):
         if why := portable_network.installed():
             raise PipelineError(why, "missing_package")
         search = {} if search is True else search
         space = search.get("space") if isinstance(search, dict) else None
         params, tried, graphs = networks.chosen(store, params or {}, grid or space)
+        reuse.check_drawing(searched, graphs)
         grid = tried if grid else grid
         if isinstance(search, dict) and not grid:
             search = {**search, **({"space": tried} if space else {})}
             if len(graphs) == 1:
-                seen = networks.look(store, features, prep, log_target, split["id"], target_scale)
-                usual = networks.ranges(
-                    *graphs.values(), seen["inputs"], seen["outputs"], params.get("optimizer", "adamw")
-                )
+                [graph] = graphs.values()
+                seen = networks.look(store, features, prep, log_target, split["id"], target_scale, graph)
+                aim = params.get("optimizer", "adamw")
+                usual = networks.ranges(graph, seen["inputs"], seen["outputs"], aim, seen.get("ahead", False))
     if search not in (None, False) or model == "auto":
         if grid:
             raise PipelineError(
                 "Use a grid or a search, not both. A search takes lists of values too.", "usage"
             )
         plan = tuning.plan(model, task, params, search, split["rows"]["dev"], usual)
-        params = plan.fixed
+        params, plan.saved = plan.fixed, searched and searched["mark"]
     kinds = plan.models if plan else [model]
     wanted_beside = others.check(beside, model)
     if wanted_beside and split["settings"]["strategy"] == "horizon":
@@ -986,7 +1115,10 @@ def train(
                 "Forecasts test every setting on every window. Stopping early does not apply."
             )
         options = {"metric": metric, "log_target": log_target, "seed": seed, "threads": threads}
-        options |= {"plan": plan, "label": label, "progress": progress}
+        options |= {"plan": plan, "label": label, "graphs": graphs}
+        options["progress"] = _Rounds(progress)
+        for one in _with_ends(plan, trials_params) if graphs else ():
+            networks.check_trial({k: v for k, v in one.items() if k != "lags"}, graphs, "regression")
         return forecasting.train(store, split, kinds[0], trials=trials_params, **options)
     for name in kinds:
         for one in trials_params:
@@ -1021,8 +1153,18 @@ def train(
         raise PipelineError(
             "A threshold only works with two classes. With more, the most likely class is the answer."
         )
+    if core.no_chances(split) and kinds == [core.STEP_TREES] and not (plan and plan.stack):
+        # This model learns every outcome, so its chances are right although something else ends many rows.
+        split = {**split, "event": {k: v for k, v in split["event"].items() if k != "risk_only"}}
     mine, left_out = scores.for_training(store, metric, task, split["classes"])
     scores.check_metric(metric, task, split["classes"], mine)
+    if core.no_chances(split) and (metric in scores.OF_CHANCES or at is not None):
+        raise PipelineError(
+            "Something else ends many rows before it can happen, so this model says who comes first but gives no "
+            "chances. Trees that let effects change (step_trees) give them. "
+            + ("Leave `at` out." if at is not None else f"Use concordance in place of {metric}."),
+            "usage",
+        )
     chosen, notes = feature_choice(store, split, features, prep)
     directions = core.check_directions(directions, chosen, model, task, len(split["classes"] or []))
     today = tables.types_after(split["steps"], split["types"])
@@ -1034,16 +1176,29 @@ def train(
     if features:
         with contextlib.suppress(PipelineError):  # a table can have only columns that must be chosen by hand
             unticked = [c for c in feature_choice(store, split)[0] if c not in chosen]
-    notes += left_out
-    if prep is None and model != "baseline" and (prep := saved_prep(store, split["table"], chosen)):
-        notes.append(f"Used the preparation saved for '{split['table']}'.")
-    prep = core.check_prep(prep_settings(prep), chosen)
+    notes += left_out + measures.warning(store, split["table"], [*chosen, split["target"]])
+    kept_mark = None
+    if (
+        WHOLE not in prep_grid
+        and prep is None
+        and model != "baseline"
+        and (prep := saved_prep(store, split["table"], chosen))
+    ):
+        kept_mark = store.table_entry(split["table"]).get("prep_from")
+        came = f", which came from {reuse.mark_words(kept_mark)}" if kept_mark else ""
+        notes.append(f"Used the preparation saved for '{split['table']}'{came}.")
+    bases, said = _whole_preps(prep_grid, prep, chosen, split["table"])
+    notes += said
+    prep, marks = bases[0][0], [(mark or kept_mark, words) for _, mark, words in bases]
+    parts_tried = {k: v for k, v in prep_grid.items() if k != WHOLE}
     if set(prep_grid) - {TRIED} and model == "baseline":
         raise PipelineError("The average uses no columns, so there is no preparation to try.")
     preps = [
         (core.check_prep({k: v for k, v in one.items() if k != TRIED}, chosen), one.get(TRIED))
-        for one in _combinations(prep, prep_grid)
+        for base, _, _ in bases
+        for one in _combinations(base, parts_tried)
     ]
+    marks = [m for m in marks for _ in range(len(preps) // len(marks))]  # one for each of them
     for name in (n for n in plan.prep if n != TRIED) if plan else ():
         for value in plan.space[kinds[0]][f"prep.{name}"]:
             core.check_prep({**prep, name: value}, chosen)
@@ -1091,6 +1246,7 @@ def train(
         "inputs": inputs,
         "steps": steps,
         "prep": prep,
+        **({"prep_from": marks[0][0]} if marks[0][0] else {}),
         "model": kinds[0],
         **({"networks": graphs} if graphs else {}),
         "log_target": log_target,
@@ -1118,7 +1274,9 @@ def train(
     rows = tables.split_file(store, split["id"], "dev")
     if event:
         spec |= {"event": event, "within": within}
-        spec["times"] = _moments(rows, spec, at)
+        spec["times"], spec["longest"], thin = _moments(rows, spec, at)
+        thin += filter(None, [split.get("watched", {}).get("older")])
+        notes = [*notes, *thin]
     rule = threshold if threshold in RULES else None
     if rule == "best" and not core.uses_threshold(metric, spec):
         raise PipelineError(
@@ -1156,11 +1314,17 @@ def train(
         trials, learned = [], defaultdict(dict)
         specs = [
             on_scale(
-                {**spec, "prep": p, "params": core.check_model(model, task, one)},
+                {
+                    **{k: v for k, v in spec.items() if k != "prep_from"},
+                    "prep": p,
+                    **({"prep_from": mark[0]} if mark[0] else {}),
+                    **({"prep_tried": mark[1]} if WHOLE in prep_grid else {}),
+                    "params": core.check_model(model, task, one),
+                },
                 next((s for s in scales if s["scale"] == scale), scales[0] if scales else None),
                 said_answer,
             )
-            for p, scale in (() if plan else preps)
+            for (p, scale), mark in (() if plan else zip(preps, marks, strict=True))
             for one in trials_params
         ]
         took: list[float] = []
@@ -1229,6 +1393,8 @@ def train(
         best = judge.best
         model, total = best["spec"]["model"], len(trials)
         spec, used = best["spec"], best["used"]
+        if spec.get("prep_from") and spec["prep"] not in [settings for settings, _, _ in bases]:
+            spec = best["spec"] = {**spec, "prep_from": {**spec["prep_from"], "changed": True}}
         if graphs:  # the run keeps the one drawing it learned with
             ref = spec["params"]["network"]
             spec = best["spec"] = {**spec, "networks": {ref: graphs[ref]}}
@@ -1308,7 +1474,7 @@ def train(
     with store.new_folder("runs") as work:
         engine = Path(core.__file__).read_bytes()
         (work / "portable.py").write_bytes(engine)
-        if graphs:
+        if core.needs_torch(fitted["spec"]):
             shutil.copyfile(portable_network.__file__, work / "portable_network.py")
         if code is not None:
             (work / "steps.py").write_bytes(code)
@@ -1317,9 +1483,11 @@ def train(
         write_json(work / "model.json", fitted)
         write_json(work / insight.CENTER, insight.background(store, split["id"], fitted))
         _oof_table(df, spec, best["actual"], best["oof"], used).write_parquet(work / "oof.parquet")
+        behind = originals.remember(store, split["snapshot"], fitted["spec"], work)
         write_json(
             work / "run.json",
             {
+                **behind,
                 "created": started,
                 "label": label or _usual_label(model, spec),
                 "task": task,
@@ -1332,6 +1500,7 @@ def train(
                 "snapshot": split["snapshot"],
                 "source_sha256": split["source_sha256"],
                 "spec": spec,
+                **codes.kept_for(store, split["table"], [*spec["inputs"], *core.answer_columns(spec)]),
                 "summary": summary,
                 **({"weights": _about_weights(spec, judge.weight, df.height, plain)} if plain else {}),
                 **({"made_up": made_up} if made_up else {}),
@@ -1359,7 +1528,7 @@ def train(
                 "training_advice": networks.training_advice(best["spec"], fitted["model"])
                 if graphs
                 else None,
-                "network": _network_of(fitted) if graphs else None,
+                "network": network_of(fitted) if graphs else None,
                 "preparation": preparation,
                 "suspects": []
                 if model == "baseline"
@@ -1583,8 +1752,9 @@ def never_answered(spec: dict, actual: np.ndarray, predicted: np.ndarray) -> str
     return f"On the validation rows the model never answers {said}, though it occurs there. {way}"
 
 
-def _moments(rows: Path, spec: dict, at: float | None) -> list[float]:
-    """The time that chances are about, then twenty moments spread over the time that was watched."""
+def _moments(rows: Path, spec: dict, at: float | None) -> tuple[list[float], float, list[str]]:
+    """The time that chances are about, then twenty moments spread over the time that was watched; the longest time; and
+    what to know."""
     columns = core.answer_columns(spec)
     if within := core.as_names(spec["within"]):
         schema = pl.read_parquet_schema(rows)
@@ -1612,14 +1782,19 @@ def _moments(rows: Path, spec: dict, at: float | None) -> list[float]:
             f"longest that any row was watched. Nothing is known about later times.",
             "usage",
         )
-    return [float(at), *np.linspace(first, last, 20).tolist()]
+    still = len(real) if core.no_chances(spec) else int((real[:, 0] >= at).sum())
+    note = f"Only {still} rows were still watched at {at:g}, so the chances by then are rough. Choose an earlier time."
+    longest = float(real[:, 0].max())
+    return [float(at), *np.linspace(first, last, 20).tolist()], longest, [note] if still < FEW_WATCHED else []
 
 
 def trained(store: Store, event: str) -> dict:
     """The run that was just finished, noted in the project's log."""
     run = get_run(store, store.last_folder)
     store.audit(event, run=run["id"], table=run["table"], model=run["model"])
-    return run
+    from .summary import relies  # it reads runs, so it imports this module
+
+    return {**run, **({"relies": asked} if (asked := relies(store, run)) else {})}
 
 
 class _Rounds:
@@ -1641,6 +1816,8 @@ class _Rounds:
             words = (
                 f"round {done} of {of}, now from all rows"
                 if what == "again"
+                else f"round {done} of {of}, giving the rows back"
+                if what == "rebuilding"
                 else f"round {done} of at most {of}"
             )
             self.progress(f"{stage}: {words}", share)
@@ -1674,7 +1851,7 @@ def kind_of(run: dict) -> str:
     return _usual_label(run["model"], run["spec"])
 
 
-def _network_of(fitted: dict) -> dict | None:
+def network_of(fitted: dict) -> dict | None:
     """What is worth showing of a trained network, without its weights."""
     model, params = fitted["model"], fitted["spec"]["params"]
     if model["kind"] != "graph":
@@ -1841,10 +2018,7 @@ class _Hunt:
         self.judge, self.plan, self.spec, self.threads_for, self.count = judge, plan, spec, threads_for, count
         self.standards = {m: core.check_model(m, spec["task"], plan.fixed) for m in plan.models}
         if graphs := spec.get("networks"):  # the search starts from the settings in the drawing
-            name = next(iter(graphs))
-            drawn = portable_network.tunable(graphs[name])
-            own = {k: drawn[k]["value"] for k in plan.space[plan.models[0]] if k in drawn}
-            self.standards[plan.models[0]] |= {"network": name, **own}
+            self.standards[plan.models[0]] |= networks.drawn_settings(graphs, plan.space[plan.models[0]])
         self.scales = {s["scale"]: s for s in scales}
         for (
             name,
@@ -2106,7 +2280,8 @@ def against(
     out = search.record(winner)
     if winner == "stack":
         single = search.ranked()[0].best
-        other, name = single.number + 1, core.MODELS[single.model]["label"].partition(" (")[0]
+        known = forecasting.pf.FORECASTERS if strategy == "horizon" else core.MODELS
+        other, name = single.number + 1, known[single.model]["label"].partition(" (")[0]
     else:
         usual = next(k for k in search.kinds if k.model == winner).trials[0]
         other, name = usual.number + 1, "the usual settings"
@@ -2244,7 +2419,8 @@ def _oof_table(df: pl.DataFrame, spec: dict, actual: np.ndarray, oof: np.ndarray
     if spec.get("weight"):  # `scores.held_out` reads it
         out = out.with_columns(weight=df[spec["weight"]].cast(pl.Float64).filter(keep))
     if core.is_survival(spec):  # `scores.from_oof` reads it
-        real = {n: actual[used, i] for i, n in enumerate(("actual", "happened", "within"))}
+        names = ("actual", "happened", "within", "ended")[: actual.shape[1]]
+        real = {n: actual[used, i] for i, n in enumerate(names)}
         chances = {f"chance_{i}": oof[used, i + 1] for i in range(len(spec["times"]))}
         return out.with_columns(**real, predicted=oof[used, 0], **chances)
     if not core.is_multiclass(spec):
@@ -2476,6 +2652,7 @@ _CALMS = {
     "random_forest": ["min_child_samples"],
     "lightgbm": ["n_estimators", "min_child_samples"],
     "xgboost": ["n_estimators"],
+    "step_trees": ["n_estimators", "min_child_samples"],
 }
 
 
@@ -2522,7 +2699,7 @@ def _no_better(metric: str, spec: dict, summary: dict, trees: int | None = None)
     same = (
         "giving every row the same curve"
         if core.is_survival(spec)
-        else f"always predicting {simplest(spec['task'], _guesses(spec, {metric}).get(metric))}"
+        else f"always predicting {simplest(spec, _guesses(spec, {metric}).get(metric))}"
     )
     text = f"By {score_words(metric, spec)}, this model is not better than {same}."
     order = summary.get("roc_auc")
@@ -2644,9 +2821,15 @@ def _level_curve(
     }
 
 
-def _steps(time: np.ndarray, event: np.ndarray, most: int = 200) -> dict:
-    """A survival curve to draw: the share for which it had not happened yet, from each moment on."""
-    moments, share = core.watched_share(time, event)
+def _steps(real: np.ndarray, most: int = 200) -> dict:
+    """A survival curve to draw: the share for which it had not happened yet, from each moment on. `real` holds the
+    time, whether it happened, and in a fourth column what ended it where that can be something else."""
+    time, event = real[:, 0], real[:, 1]
+    if real.shape[1] > 3 and (real[:, 3] > 1).any():
+        moments, shares = core.shares_of(time, real[:, 3])
+        share = 1 - shares[0]
+    else:
+        moments, share = core.watched_share(time, event)
     if len(moments) > most:
         keep = np.unique(np.linspace(0, len(moments) - 1, most).astype(int))
         moments, share = moments[keep], share[keep]
@@ -2674,16 +2857,16 @@ def _survival_curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> d
     groups = []
     for rows in np.array_split(order, count):
         said = predicted[rows][:, 2:].mean(axis=0)
-        groups.append({**_steps(time[rows], event[rows]), "said": said.tolist()})
+        groups.append({**_steps(actual[rows]), "said": None if np.isnan(said).any() else said.tolist()})
     by = 1 - predicted[:, 1]
-    parts = 1 if alike else int(np.clip(events // 15, 2, 10))
+    parts = 0 if np.isnan(by).any() else 1 if alike else int(np.clip(events // 15, 2, 10))
     checks = []
-    for rows in np.array_split(np.argsort(by, kind="stable"), parts):
+    for rows in np.array_split(np.argsort(by, kind="stable"), max(parts, 1)) if parts else ():
         if time[rows].max() < times[0]:  # nobody in this part was watched for that long
             continue
-        real = 1 - _share_at(_steps(time[rows], event[rows], 10**9), times[0])
+        real = 1 - _share_at(_steps(actual[rows], 10**9), times[0])
         checks.append((float(by[rows].mean()), real, len(rows)))
-    whole = _steps(time, event, 10**9)
+    whole = _steps(actual, 10**9)
     plain = np.array([_share_at(whole, t) for t in times])
     same = np.column_stack([np.zeros(len(time)), np.tile(plain, (len(time), 1))])
     simple = {s["time"]: s["brier"] for s in core.scores_over_time(actual, same, spec["times"])}
@@ -2698,7 +2881,7 @@ def _survival_curves(actual: np.ndarray, predicted: np.ndarray, spec: dict) -> d
         if checks
         else None,
         "over_time": [{**s, "simple": simple.get(s["time"])} for s in over],
-        "everyone": _steps(time, event),
+        "everyone": _steps(actual),
     }
 
 
@@ -2746,6 +2929,7 @@ def _curves(
     }
 
 
+READINGS_ASKED = 120_000_000  # one to four minutes on a small processor
 EXPLAIN_SHARE = 0.1  # of a time limit, kept for what the best model relies on
 EXPLAIN_LEAST = 1000  # rows
 
@@ -2779,6 +2963,9 @@ def explain(
         # Linked columns are shuffled once more together, at most half as many times as there are columns.
         needs = 1.5 * len(features) * took
         rows = min(rows, max(EXPLAIN_LEAST, int(EXPLAIN_LEAST * seconds / max(needs, 1e-6))))
+    if model["kind"] == "graph" and (lines := portable_network.lines_read(model["steps"])):
+        # Each column is one more pass over all readings of each row, so many columns are measured on fewer rows.
+        rows = min(rows, max(500, READINGS_ASKED // (lines * len(spec["features"]) * repeats)))
     if len(chosen) > rows:
         chosen = np.sort(rng.choice(chosen, rows, replace=False))
     sample, truth = df[chosen], actual[chosen]
@@ -3127,6 +3314,8 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
         found = forecasting.test_forecast(store, split, fitted, own)
         rows, result = split["rows"]["test"], found["scores"]
         entry["in_range"] = found["in_range"]
+        entry |= {"totals": found["totals"]} if found["totals"] else {}
+        entry |= {"levels": found["levels"]} if "levels" in found else {}
         predicted = None
     else:
         test = pl.read_parquet(tables.split_file(store, run["split"], "test"), glob=False)
@@ -3176,7 +3365,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
 
 
 def simple_on_test(store: Store, run: dict, split: dict, own: dict | None = None) -> dict[str, float]:
-    """What the simple guess scores on the same test rows: the average, one curve for all or the last season, learned
+    """What the simple guess scores on the same test rows: the average, one curve for all or an earlier season, learned
     from the rows to learn from. Only for a run that has already been scored on them, so it opens nothing new."""
     return _simple_answers(store, run, split, own)[0]
 
@@ -3186,7 +3375,9 @@ def _simple_answers(store: Store, run: dict, split: dict, own: dict | None) -> t
     own = scores.scorers(store, run["spec"], run["id"]) if own is None else own
     spec = _simple_spec(run["spec"])
     if spec["task"] == "forecasting":
-        return forecasting.test_simple(store, split, spec, own), None
+        return forecasting.test_simple(
+            store, split, {**spec, **forecasting.plain(forecasting.guess_of(run))}, own
+        ), None
     wanted = [FOLD, *core.answer_columns(spec), *_weight_column(spec)]
     dev = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=wanted, glob=False)
     test = pl.read_parquet(tables.split_file(store, split["id"], "test"), columns=wanted[1:], glob=False)
@@ -3210,15 +3401,18 @@ def _simple_answers(store: Store, run: dict, split: dict, own: dict | None) -> t
     return found, {"answers": said, "threshold": spec["threshold"]}
 
 
-def simplest(task: str, way: str | None = None) -> str:
-    """What the simple guess is, in the words of the task. `way`: see `GUESSES`."""
-    said = {"forecasting": "repeating the last season", "survival": "the same curve for every row"}
+def simplest(run: dict, way: str | None = None) -> str:
+    """What the simple guess is, in the words of the task. `run` can be a spec too. `way`: see `GUESSES`."""
+    if run["task"] == "forecasting":
+        return forecasting.guess_of(run)["label"]
+    if run["task"] == "survival":
+        return "the same curve for every row"
     ways = {
         "middle": "the middle value",
         "best": "the best single number",
         "answer": "the best single answer",
     }
-    return said.get(task) or ways.get(way or "", "the average")
+    return ways.get(way or "", "the average")
 
 
 def _one_window(run: dict, entry: dict) -> dict:
@@ -3367,7 +3561,7 @@ def _far(run: dict, whole: dict) -> bool:
 def range_words(run: dict, found: dict) -> str:
     """The result of the test in one or two sentences, the same on every page and in every command."""
     metric, spec = run["metric"], run["spec"]
-    named, simple = score_words(metric, spec), simplest(run["task"], found.get("guess"))
+    named, simple = score_words(metric, spec), simplest(run, found.get("guess"))
     named = named[0].upper() + named[1:]
     if found["score"] is None:
         return found["note"]

@@ -1,6 +1,7 @@
 // Preparation on the Model page: the settings, and pictures of what they did to each column.
-import { button, checkbox, checks, field, fold, h, input, notice, num, pct, plural, select, table, tick } from "./core.js";
+import { blob, button, checkbox, checks, field, fold, h, input, list, notice, num, pct, plural, problem, save, select, table, tick, toast, url } from "./core.js";
 import { bars, chart, heatmap, histogram } from "./charts.js";
+import { newerNote, savedDialog, stampOf, stampWords } from "./saved.js";
 
 const OUTLIERS = [["keep", "Keep as they are"], ["iqr", "Limit outliers"], ["far", "Limit far outliers only"], ["percentile", "Limit the outer 1% on each side"]];
 export const NUMBER_FILLS = [["auto", "What suits each column"], ["median", "Middle value (median)"], ["mean", "Average"], ["common", "Most common value"], ["estimate", "Estimate from the other columns"], ["zero", "Zero"], ["keep", "Leave missing (tree models only)"]];
@@ -17,13 +18,14 @@ const KEEP = [["all", "All"], ["auto", "Only columns that help"], ...[5, 10, 20,
 const PCA = [["0", "No"], ["0.8", "Keep 80% of the variation"], ["0.9", "Keep 90%"], ["0.95", "Keep 95%"], ["2", "2 components"], ["3", "3 components"], ["5", "5 components"]];
 const GROUPS = [["0", "No"], ...[2, 3, 4, 5, 6, 8, 10, 15].map((n) => [String(n), `${n} groups`])];
 /** What can be tried next to the chosen setting: [setting, value, words]. */
-const TRIES = [["outliers", "far", "Limit far outliers"], ["transform", "auto", "Pull in long tails"], ["scale", "robust", "Scale by middle and quartiles"], ["scale", "minmax", "Scale from lowest to highest"], ["bins", 5, "Numbers in 5 groups"], ["categories", "target", "Average target per label"], ["interactions", 5, "Up to 5 products of two numbers"], ["select", "auto", "Only columns that help"], ["pca", 0.9, "Mix numbers into fewer (PCA)"], ["groups", 4, "4 groups of similar rows"], ["groups", 8, "8 groups of similar rows"], ["unusual", true, "How unusual each row is"]];
+const TRIES = [["outliers", "far", "Limit far outliers"], ["transform", "auto", "Pull in long tails"], ["scale", "robust", "Scale by middle and quartiles"], ["scale", "minmax", "Scale from lowest to highest"], ["bins", 5, "Numbers in 5 groups"], ["categories", "target", "Average target per label"], ["interactions", 5, "Up to 5 products of two numbers"], ["select", "auto", "Only columns that help"], ["pca", 0.9, "Mix numbers into fewer (PCA)"], ["groups", 4, "4 groups of similar rows"], ["groups", 8, "8 groups of similar rows"], ["unusual", true, "How unusual each row is"], ["squeeze", 8, "8 columns that sum up the row (autoencoder)"]];
 const OWN = { numeric_missing: ["Fill missing numbers with", NUMBER_FILLS], label_missing: ["Missing labels", LABEL_FILLS], outliers: ["Extreme numbers", OUTLIERS], transform: ["Pull in long tails", TRANSFORM], scale: ["Scale numbers by", SCALE], bins: ["Put numbers in groups", BINS], categories: ["Labels", CATEGORIES], text: ["Text", TEXT], dates: ["Dates", DATES] };
 const known = (options, value) => (options.some(([k]) => k === String(value)) ? options : [...options, [String(value), String(value)]]);
 const plain = (value) => (value !== "" && !Number.isNaN(Number(value)) ? Number(value) : value);
 
-/** The settings. `read()` gives them as the engine wants them. `preview` is called with nothing and shows their effect; without it there is no button for that. */
-export function prepForm(info, old, columns, preview) {
+/** The settings. `read()` gives them as the engine wants them. `preview` is called with nothing and shows their effect; without it there is no button for that.
+ * `saved`: { app, table, from, newer } offers saved preparations; `from` says which one the settings came from. */
+export function prepForm(info, old, columns, preview, saved = null) {
   const all = { ...info.standard, ...old }, prep = { ...all, scale: scaleOf(all.scale) }, own = structuredClone(prep.columns ?? {});
   const choice = (options, key) => select(known(options, prep[key]), String(prep[key]));
   const boxes = {
@@ -31,15 +33,55 @@ export function prepForm(info, old, columns, preview) {
     outliers: choice(OUTLIERS, "outliers"), transform: choice(TRANSFORM, "transform"), bins: choice(BINS, "bins"), categories: choice(CATEGORIES, "categories"), text: choice(TEXT, "text"), max_words: input(prep.max_words, { type: "number", min: 1 }), dates: choice(DATES, "dates"),
     interactions: input(prep.interactions, { type: "number", min: 0, max: 50 }), select: choice(KEEP, "select"), pca: choice(PCA, "pca"), groups: choice(GROUPS, "groups"), unusual: checkbox(prep.unusual), copies: checkbox(prep.copies === "drop"),
     alike: input(prep.alike, { type: "number", min: 0.8, max: 1, step: 0.01 }),
+    squeeze: input(prep.squeeze, { type: "number", min: 0, max: 100 }), squeeze_layers: input(prep.squeeze_layers), squeeze_noise: input(prep.squeeze_noise, { type: "number", min: 0, max: 0.9, step: 0.05 }), squeeze_rounds: input(prep.squeeze_rounds, { type: "number", min: 1 }),
   };
-  const howAlike = field("Say the same from this share of rows on", boxes.alike, "0.98: at most 2 of 100 rows differ. For numbers it is the correlation."), more = () => (howAlike.hidden = !boxes.copies.checked);
+  const squeezing = h("div", { class: "form" }, field("Layers before the middle", boxes.squeeze_layers), field("Share of values hidden meanwhile, for these columns", boxes.squeeze_noise), field("Rounds to learn the rows, at most", boxes.squeeze_rounds));
+  const howAlike = field("Say the same from this share of rows on", boxes.alike, "0.98: at most 2 of 100 rows differ. For numbers it is the correlation."), more = () => {
+    howAlike.hidden = !boxes.copies.checked;
+    squeezing.hidden = !Number(boxes.squeeze.value);
+  };
+  boxes.squeeze.addEventListener("input", more);
   boxes.copies.addEventListener("change", more);
   more();
   const set = (values) => {
     for (const [key, value] of Object.entries(values)) if (boxes[key]) boxes[key].type === "checkbox" ? (boxes[key].checked = value === true || value === "drop") : (boxes[key].value = String(value));
     more();
   };
-  const read = () => ({ ...Object.fromEntries(Object.entries(boxes).map(([key, box]) => [key, key === "copies" ? (box.checked ? "drop" : "keep") : box.type === "checkbox" ? box.checked : plain(box.value)])), columns: own });
+  // Settings of a saved preparation for columns that are not here. They stay with it, and the engine leaves them out.
+  const absent = Object.fromEntries(Object.entries(own).filter(([c]) => saved && !columns.includes(c)));
+  for (const c of Object.keys(absent)) delete own[c];
+  const values = () => ({ ...Object.fromEntries(Object.entries(boxes).map(([key, box]) => [key, key === "copies" ? (box.checked ? "drop" : "keep") : box.type === "checkbox" ? box.checked : plain(box.value)])), columns: { ...own, ...absent } });
+  let from = saved?.from ? stampOf(saved.from) : null, started = "";
+  const came = h("div", { role: "status" }), edited = () => Boolean(saved?.from?.changed && from?.checksum === saved.from.checksum) || JSON.stringify(values()) !== started;
+  const read = () => ({ ...values(), ...(from ? { saved: { ...from, ...(edited() ? { changed: true } : {}) } } : {}) });
+  const said = () => {
+    const gone = Object.keys(absent), newer = from && from.version === saved.from?.version && saved.newer?.[from.name];
+    came.replaceChildren(...[from && h("p", null, h("small", null, `From ${stampWords({ ...from, changed: edited() })}.${gone.length ? ` Its settings for ${gone.join(", ")} are left out: there is no such input here.` : ""}`)),
+      newer && newerNote(from.name, newer, openSaved)].filter(Boolean));
+  };
+  function use(one) {
+    for (const c of [...Object.keys(own), ...Object.keys(absent)]) delete (c in own ? own : absent)[c];
+    for (const [c, settings] of Object.entries(structuredClone(one.prep.columns))) (columns.includes(c) ? own : absent)[c] = settings;
+    set({ ...info.standard, ...one.prep });
+    from = stampOf(one);
+    draw();
+    begin();
+    node.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  const openSaved = (then) => savedDialog(saved.app, "preparation", { name: saved.table, keep: { given: () => ({ table: saved.table, prep: values() }) }, use: (one) => {
+    use(one);
+    if (typeof then === "function") then();
+  } });
+  const fresh = (values) => { // no longer the saved one, not even with changes
+    set(values);
+    from = null;
+    for (const c of Object.keys(absent)) delete absent[c];
+    said();
+  };
+  const begin = () => {
+    started = JSON.stringify(values());
+    said();
+  };
   const rows = h("div", { class: "form" }), hint = h("div", { class: "form" });
   /** How the cells of one column are split. An empty field leaves it to the app. */
   const splitting = (settings) => (settings.text === "pieces" ? [["piece_columns", "Columns made of the pieces", "More tell more names apart, above all for linear models.", 30], ["piece_from", "Letters of the shortest piece", "", 3], ["piece_to", "Letters of the longest piece", "", 4], ["max_pieces", "Pieces known", "The most common ones.", 5000]]
@@ -69,7 +111,7 @@ export function prepForm(info, old, columns, preview) {
   });
   const single = fold("Other settings for one column", field("Which column", add), rows);
   const node = fold("Preparation",
-    h("div", { class: "row" }, button("Automatic", () => set({ ...info.standard, ...info.automatic }), "", { title: "Sets everything below so that the training rows decide per column" }), button("Basic", () => set(info.standard))),
+    h("div", { class: "row" }, button("Automatic", () => fresh({ ...info.standard, ...info.automatic }), "", { title: "Sets everything below so that the training rows decide per column" }), button("Basic", () => fresh(info.standard)), saved && button("Saved…", () => openSaved(), "", { title: "Preparations that you keep for all projects" })), came,
     h("small", null, "Automatic lets the training rows decide for each column. You can still change every setting."),
     field("Fill missing numbers with", boxes.numeric_missing, "What suits each column: hides known values, and takes the way that guesses them best. Tree models then get the blanks as they are."), field("Missing labels", boxes.label_missing), tick("Also mark where a value was missing", boxes.missing_flag),
     field("Extreme numbers", boxes.outliers), field("Pull in long tails", boxes.transform, "Helps linear models, SVMs and neural networks. Trees do not need it."), field("Scale numbers by", boxes.scale, "With robust, a few extreme values do not change the unit. To tame them, set limits above. Lowest to highest gives 0 to 1. Trees ignore this."), field("Put numbers in groups", boxes.bins),
@@ -77,6 +119,7 @@ export function prepForm(info, old, columns, preview) {
     field("Text", boxes.text), field("Dates", boxes.dates, "With only one long number, a model cannot tell morning from evening. The month is used when the rows cover a year."), field("Words kept per column", boxes.max_words),
     field("Products of two numbers to add", boxes.interactions, "Up to this many, and only ones that add something. 0 for none."), field("Columns to keep", boxes.select), tick("Of columns that say the same, keep one", boxes.copies), h("small", null, "Such as a country and its code. Together they share one effect, so each looks unimportant. The one with fewer blanks stays."), howAlike, field("Mix numbers into components (PCA)", boxes.pca),
     field("Tell the model which group of similar rows a row is in", boxes.groups, "The groups are learned from the training rows of each fold, without the target."), tick("Tell the model how unusual each row is", boxes.unusual),
+    field("Columns to add that sum up the row (autoencoder)", boxes.squeeze, "A network learns to rebuild each row from so few numbers, and these become columns. 0 for none. It needs PyTorch and takes longer. Try components (PCA) first."), squeezing,
     single,
     preview && [button("Show what this does", preview), h("small", null, "Learned from the training folds only.")]);
   /** Take over a few settings, as an advice names them. */
@@ -99,11 +142,16 @@ export function prepForm(info, old, columns, preview) {
       return line;
     }), ...(open.length > 3 ? [h("small", null, `${plural(open.length - 3, "more column")} like this.`)] : []));
   };
-  return { node, read, apply, hint, ask };
+  if (saved) {
+    node.addEventListener("change", said);
+    node.addEventListener("click", () => queueMicrotask(said));
+    begin();
+  }
+  return { node, read, apply, hint, ask, openSaved };
 }
 
 /** Preparations to try beside the chosen one. `grid(prep)` gives them as the engine wants them. */
-export function prepTries(standard, tried = {}) {
+export function prepTries(standard, tried = {}, saved = null) {
   const key = ([name, value]) => `${name}=${value}`, off = TRIES.filter(([name, value]) => (tried[name] ?? []).includes(value)).map(key);
   const box = checks("Also try", TRIES.map((t) => [key(t), t[2]]), off, "Each tick is tried with and without, together with the others and with the settings of the model.");
   const grid = (prep) => {
@@ -115,11 +163,44 @@ export function prepTries(standard, tried = {}) {
     }
     return Object.fromEntries(Object.entries(out).map(([k, values]) => [k, [...new Set(values)]]).filter(([, values]) => values.length > 1));
   };
-  return { node: fold("Try other preparations too", box), grid };
+  const whole = h("div");
+  let others = null;
+  saved?.act("saved", { kind: "preparation" }).then(({ saved: found }) => {
+    const usable = found.filter((one) => !one.damaged);
+    if (!usable.length) return;
+    others = checks("Compare with saved ones", usable.map((one) => [`${one.name}@${one.version}`, `${one.name}, version ${one.version}`]), [], "Each is tried whole, beside the one above and on the same folds. This needs fixed settings, not a search for them.");
+    whole.replaceChildren(others);
+  }, () => {}); // the form works without them
+  return { node: fold("Try other preparations too", box, whole), grid, saved: () => others?.chosen ?? [] };
 }
 
 /** Pictures of a fitted preparation, one at a time. `keep(title, text)` adds the shown one to the report. */
-export function prepResult(prep, target, keep) {
+/** The first rows as the model got them, with a file of all of them. `from`: {app, run, member}. */
+function received({ app, run, member }) {
+  const place = h("div", { class: "form" }, h("p", { role: "status" }, "Preparing the rows again…")), what = "The table the model gets";
+  const write = (kind) => async () => {
+    const file = `prepared-${run.id}${member ? `-${member}` : ""}-${Date.now().toString(36)}.${kind}`, made = await app.run("save_prepared", { run_id: run.id, name: file, member }, `Write ${file}`, { always: true });
+    if (!made) return;
+    save(await blob(`${app.home()}/exports/${url(made.file)}`), made.file);
+    toast(`Saved ${plural(made.rows, "row")} to your downloads, and as ${made.file} in the exports folder.`);
+  };
+  app.run("prepared", { run_id: run.id, member }, what, { always: true }).then((seen) => {
+    if (!seen) return place.replaceChildren(h("p", null, h("small", null, "Stopped.")));
+    const number = new Set([...seen.front.slice(0, 2), ...seen.columns.map((c) => c.name)]);
+    place.replaceChildren(...[
+      h("p", null, `${plural(seen.rows, "learning row")} and ${plural(seen.columns.length, "column")}. No test rows.`),
+      notice("warn", seen.notes[0]), seen.notes.length > 1 && list(seen.notes.slice(1)),
+      h("div", { class: "row" }, button("Save as CSV", write("csv")), button("Save as Parquet", write("parquet"))),
+      h("h4", null, `The first ${plural(seen.first.length, "row")}`),
+      table(seen.shown.map((key) => ({ key, label: key, num: number.has(key) })), seen.first, { label: what }),
+      seen.columns.length + seen.front.length > seen.shown.length && h("p", null, h("small", null, `${plural(seen.columns.length + seen.front.length - seen.shown.length, "more column")} in the file.`)),
+      fold("What each column is", table([{ key: "name", label: "Column", head: true }, { key: "input", label: "Made from", wrap: true }, { key: "did", label: "What was done", wrap: true }], seen.columns, { label: "What each column is" }))].filter(Boolean));
+  }).catch((error) => place.replaceChildren(problem(error)));
+  return place;
+}
+
+/** `from` names the run behind it: then the prepared rows themselves can be seen too. */
+export function prepResult(prep, target, keep, from) {
   const place = h("div", { class: "form", "aria-live": "polite" }), views = [];
   const typical = prep.outcome != null ? `share of "${prep.outcome}"` : `average ${target}`, value = (v) => (prep.outcome != null ? pct(v) : num(v));
   const steady = prep.columns.some((c) => c.folds), scored = prep.columns.some((c) => c.gain != null);
@@ -194,6 +275,11 @@ export function prepResult(prep, target, keep) {
     return [h("h3", null, title), chart({ title, keep: keep(title, "Distance from the average row."), svg: histogram(title, u.histogram, "distance from the average row"), data: { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }], rows: u.histogram.counts.map((rows, i) => ({ from: u.histogram.edges[i], to: u.histogram.edges[i + 1], rows })) }, note: "The distance takes into account how the columns usually go together." }),
       known && h("h3", null, along), known && chart({ title: along, keep: keep(along, "Ten parts with the same number of rows."), svg: bars(along, u.tenths.map((t, i) => ({ label: part(t, i), value: t.average, tip: `score ${num(t.from)} to ${num(t.to)}\n${typical} ${value(t.average)}` })), { format: value }), data: { columns: [{ key: "part", label: "Rows" }, { key: "from", num: true }, { key: "to", num: true }, { key: "average", label: typical, num: true }], rows: u.tenths.map((t, i) => ({ part: part(t, i), ...t })) }, note: "If the bars are about the same, the score tells the model little on its own." })];
   }]);
+  if (prep.squeezed) views.push(["Columns that sum up the row", () => {
+    const { columns, inputs } = prep.squeezed, title = "How well each column comes back", about = `A network gives each row back from ${plural(columns, "number")}. Near 0%, a column hangs on no other one and is not in them.`;
+    return [chart({ title, keep: keep(title, about), svg: bars(title, inputs.slice(0, 20).map((c) => ({ label: c.column, value: c.back, tip: `makes up ${pct(c.share)} of the new columns` })), { format: (v) => pct(v, 0) }), data: { columns: [{ key: "column", label: "Column" }, { key: "back", label: "Share that comes back", num: true }, { key: "share", label: "Part of the new columns", num: true }], rows: inputs }, note: about })];
+  }]);
+  if (from) views.push(["The table the model gets", () => received(from)]);
   const show = (at) => place.replaceChildren(...[views[Number(at)][1]()].flat().filter(Boolean));
   show(0);
   return h("div", { class: "form" }, prep.notes?.length > 0 && notice("warn", prep.notes.join(" ")), views.length > 1 && field("Show", select(views.map(([label], i) => [String(i), label]), "0", show, { "aria-label": "Show" })), place);

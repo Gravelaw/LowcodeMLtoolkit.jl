@@ -12,14 +12,25 @@ import json
 import numpy as np
 import polars as pl
 import pytest
+from fastapi.testclient import TestClient
+from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import networks, registry, training, watch
+from lowcodeml import actions, networks, pretrained, registry, training, watch
 from lowcodeml import portable as core
+from lowcodeml import portable_forecast as pf
 from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
+from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
 TREE = "xgboost" if importlib.util.find_spec("xgboost") else "lightgbm"
+
+
+def here(models) -> list[str]:
+    """Those that can be trained on this computer. XGBoost is an extra."""
+    return [m for m in models if "xgboost" not in m or importlib.util.find_spec("xgboost")]
+
+
 SWAPS = ["custom_network", "neural_network"]
 TARGETS = {
     "numbers": ("regression", "amount"),
@@ -30,6 +41,11 @@ RICH = {
     "outliers": "far", "categories": "target", "transform": "auto", "interactions": 3, "groups": 3, "unusual": True,
     "text": "words", "select": "auto", "columns": {"income": {"numeric_missing": "mean"}},
 }  # fmt: skip
+KEPT = {
+    "name": "kept",
+    "version": 2,
+    "checksum": "0123456789abcdef",
+}  # a saved thing that is no longer in the library
 COSTS = {"missed": 5, "false_alarm": 1}  # of the score "Cost 5:1"
 STEPS = [
     {"op": "tidy", "columns": ["city"], "case": "upper"},
@@ -81,6 +97,7 @@ SETUPS = {
         {"prep": {"columns": {"city": {"text": "pieces"}}}},
         "names",
     ),
+    "a few numbers that sum up the row": ("two", {"prep": {"squeeze": 3, "squeeze_layers": 16, "squeeze_noise": 0.1, "squeeze_rounds": 5}}, "random"),
     "columns that say the same": ("two", {"prep": {"copies": "drop"}}, "copies"),
     "each client counts once": ("numbers", {}, "once"),
     "weights of the rows": ("two", {"params": {"class_weight": "balanced"}}, "weight"),
@@ -134,6 +151,17 @@ SETUPS = {
         "random",
     ),
     "a search": ("numbers", {"search": {"trials": 2, "space": {"prep.bins": [0, 5]}}}, "random"),
+    "saved fixes and a saved preparation": (
+        "two",
+        {"steps": [{**s, "saved": KEPT} for s in STEPS], "prep": {"saved": KEPT, "bins": 4}},
+        "random",
+    ),
+    "whole preparations beside each other": ("two", {"grid": {"prep": ["auto", {"saved": KEPT, "bins": 3}]}}, "random"),
+    "saved values to try": (
+        "numbers",
+        {"search": {"saved": KEPT, "trials": 2, "space": {"prep.bins": [0, 5]}}},
+        "random",
+    ),
 }  # fmt: skip
 # Arguments of a training that do not change what the steps around it get.
 NO_SETUP = {
@@ -185,10 +213,22 @@ def orders(seed, rows=360):
     )  # fmt: skip
 
 
-def project(folder, kind, strategy, steps=None):
+def with_readings(rows, many=5):
+    """The same orders with the last readings of two sensors, 1 the latest. Some orders have only a few."""
+    rng = np.random.default_rng(3)
+    there = np.arange(many) < rng.integers(0, many + 1, len(rows))[:, None]
+    readings = {(name, k): rng.normal(size=len(rows)) for name in ("heat", "speed") for k in range(many)}
+    return rows.with_columns(
+        pl.Series(f"{name}_back_{k + 1}", np.where(there[:, k], values, np.nan)).fill_nan(None)
+        for (name, k), values in readings.items()
+    )
+
+
+def project(folder, kind, strategy, steps=None, network="simple"):
     task, target = TARGETS[kind]
     others = [t for _, t in TARGETS.values() if t != target]
-    known, fresh = orders(0), orders(1, 80)
+    more = with_readings if network == "over_time" else lambda rows: rows
+    known, fresh = more(orders(0)), more(orders(1, 80))
     if strategy == "copies":  # new rows come without them
         known = known.with_columns(place="p" + pl.col("city"), cents=pl.col("income") * 100)
     if strategy == "names":
@@ -227,7 +267,7 @@ def project(folder, kind, strategy, steps=None):
         folds=3,
     )
     if "custom_network" in SWAPS:
-        shop.save_network("own", networks.template("simple"))
+        shop.save_network("own", networks.template(network))
     if kind == "two":
         shop.add_metric("Cost 5:1", costs=COSTS)
     return shop
@@ -305,6 +345,7 @@ def walk(shop, run, folder, model, options):
     )
     seen["slices"] = [s["rows"] for s in slices]
     seen["worst rows"] = {frozenset(e["values"]) for e in shop.largest_errors(run)}
+    seen["report"] = report_of(shop, run)
     row = shop.explain_row(run, id=5, **about)
     seen["explained"] = {c["feature"] for c in row["contributions"]}
     number = (
@@ -318,6 +359,10 @@ def walk(shop, run, folder, model, options):
     shop.explain_rows(run, **about)
     shop.shap_values(run, **about)
     shop.importance(run)
+    assert (
+        shop.prepared(run).height
+        == pl.read_parquet(shop.store.path / "splits" / run["split"] / "dev.parquet").height
+    )
     for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)
     if "columns" in options.get("prep", {}) and not options["prep"].get("text"):
@@ -373,6 +418,21 @@ def walk(shop, run, folder, model, options):
     return seen
 
 
+def report_of(shop, run):
+    """The report with this run: its numbers in a text, how it was done, and trained again on the same rows."""
+    page = shop.report()
+    numbers = page.numbers()
+    place, name = next((place, name) for place in numbers for name in numbers[place])
+    page.text(f"The first number is {{{place}: {name}}}.")
+    said = page.methods()
+    assert any(run["id"] in str(part) for part in said["parts"])
+    again = page.update([1])
+    assert not again["stayed"] and [r["changed"] for r in again["updated"]] == [0], again
+    page.keep_old()
+    # Not the numbers themselves: a score for amounts has none where a model says less than 0.
+    return [part["title"] for part in said["parts"]]
+
+
 @pytest.mark.parametrize("setup", SETUPS)
 def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_path, setup):
     kind, options, strategy = SETUPS[setup]
@@ -403,7 +463,18 @@ def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_pa
                 name not in options or name == "prep" or run["spec"].get(name, run.get(name)) == options[name]
             )
         walked[model] = walk(shop, run, folder, model, options)
-    assert all(walked[model] == walked[TREE] for model in swaps)
+    for model in swaps:
+        assert walked[model] == walked[TREE]
+
+
+def test_a_network_that_reads_a_log_keeps_every_step_working(torch, tmp_path):
+    walked = {}
+    for model in (TREE, "custom_network"):
+        folder = tmp_path / model
+        folder.mkdir()
+        shop = project(folder, "two", "random", network="over_time")
+        walked[model] = walk(shop, shop.train(model, params=params_of(model)), folder, model, {})
+    assert walked[TREE] == walked["custom_network"]
 
 
 @pytest.mark.parametrize("goal", GOALS)
@@ -438,3 +509,314 @@ def test_what_a_drawn_network_cannot_do_is_said_in_words(torch, tmp_path):
             shop.train(model, params=params_of(model), seeds=5)
     with pytest.raises(core.PipelineError, match="custom_network"):
         shop.train("stack", params={"models": ["ridge", "custom_network"]})
+
+
+def sold(shops=2, days=140, plan=7):
+    """Made-up daily sales of shops with a promotion. The last days are a plan."""
+    rng, t = np.random.default_rng(0), np.arange(days + plan)
+    parts = []
+    for i in range(shops):
+        promo = (rng.random(len(t)) < 0.15).astype(int)
+        value = (
+            100 * (i + 1) * (1 + 0.2 * np.sin(2 * np.pi * t / 7) + 0.4 * promo) * rng.normal(1, 0.05, len(t))
+        )
+        day = [dt.date(2024, 1, 1) + dt.timedelta(days=int(d)) for d in t]
+        known = [round(v, 1) if d < days else None for d, v in enumerate(value.tolist())]
+        parts.append(
+            pl.DataFrame({"day": day, "shop": f"s{i}", "area": "Coast", "promo": promo, "sales": known})
+        )
+    return pl.concat(parts)  # fmt: skip
+
+
+def walk_forecast(shop, model, folder):
+    """Every step around a forecast. Gives what must not depend on the model."""
+    params = {"n_estimators": 20} if "n_estimators" in pf.FORECASTERS[model]["params"] else {}
+    if model == "custom_network":
+        shop.save_network("mine", shop.network("simple"))
+        params = {"network": "mine", "max_epochs": 5}
+    run = shop.train(model, params=params)
+    shop.note(run, "Tried in place of another.", favourite=True)
+    shop.compare(run, shop.train("last_value"))
+    seen = {"result": shop.summary(run, add=True)["text"] != ""}
+    seen["out of fold"] = shop.out_of_fold(run).columns
+    seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]
+    said = shop.forecast(run, folder / "sold.csv")
+    seen["answers"] = said.columns, said.height, said["sales"].null_count()
+    shop.register(run, "demand")
+    shop.predict(run, folder / "sold.csv", folder / "said.csv")
+    shop.drift("demand@1", folder / "sold.csv")
+    shop.export(run, folder / "exported", score_table="sold")
+    assert shop.report(folder / "report.html")["results"]
+    return seen
+
+
+def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch, made_up_weights):
+    """Season, holidays, a column known ahead, ranges and totals: set once, whatever model comes next."""
+    walked = {}
+    pretrained.add_file(made_up_weights)
+    for model in here(pf.FORECASTERS):
+        folder = tmp_path / model
+        folder.mkdir()
+        sold(days=200).write_csv(folder / "sold.csv")  # long enough for a network over the whole past
+        shop = lc.create(folder / "shop", task="forecasting")
+        shop.add(folder / "sold.csv")
+        shop.roles("sold", sales="target", day="time", shop="group", promo="ahead")
+        shop.split("sold", horizon=7, folds=3, events={"2024-03-31": "Easter"}, levels=["area"])
+        walked[model] = walk_forecast(shop, model, folder)
+    assert all(seen == walked["baseline"] for seen in walked.values())
+
+
+def test_every_model_of_time_keeps_the_steps_around_it_working(tmp_path):
+    """Dates become the time and the event once; the curve, the split and rows under way do not mind the model."""
+    rng, first = np.random.default_rng(0), dt.date(2015, 1, 1)
+    start, size = rng.integers(0, 3000, 500), rng.normal(size=500).round(2)
+    end = start + 1500 * rng.weibull(2, 500) * np.exp(-0.3 * size)
+    day = lambda d: str(first + dt.timedelta(days=int(d)))  # noqa: E731
+    rows = {
+        "built": [day(d) for d in start],
+        "failed": [day(d) if d < 3650 else None for d in end],
+        "size": size,
+    }
+    pl.DataFrame(rows, strict=False).write_csv(tmp_path / "parts.csv")
+    pl.DataFrame({"built": ["2020-01-01"] * 3, "size": [0.1] * 3, "age": [0.5, 3, 5]}).write_csv(
+        tmp_path / "now.csv"
+    )
+    shop = lc.create(tmp_path / "wear", task="survival")
+    shop.add(tmp_path / "parts.csv")
+    shop.watched("parts", "built", "failed", day(3650), unit="years")
+    shop.split("parts")
+    walked = {}
+    for model in here(core.SURVIVAL_MODELS):
+        folder = tmp_path / model
+        run = shop.train(model, at=2)
+        shop.compare(run, shop.train("cox", at=2))
+        seen = {
+            "result": shop.summary(run, add=True)["text"] != "",
+            "test rows": shop.final_evaluation(run)["rows"],
+        }
+        for name, options in (("start", {"output": "both"}), ("under way", {"since": "age", "ahead": 2})):
+            shop.predict(run, tmp_path / "now.csv", folder / "said.csv", **options)
+            seen[name] = pl.read_csv(folder / "said.csv").columns
+        shop.register(run, model)
+        shop.drift(f"{model}@1", tmp_path / "now.csv", min_rows=1)
+        shop.export(run, folder / "exported", score_table="parts")
+        with TestClient(
+            create_app(registry.resolve(shop.store, f"{model}@1"), watch=folder / "use")
+        ) as client:
+            rows = [{"built": "2020-01-01", "size": s} for s in (0.1, -1)]
+            said = client.post("/v1/predict", json={"rows": rows})
+            ids = said.json()["prediction_ids"]
+            told = [{"id": i, "actual": True, "after": 1.5} for i in ids]
+            seen["matched"] = client.post("/v1/outcomes", json={"outcomes": told}).json()["matched"]
+        shop.collect_live_use(f"{model}@1", folder / "use")
+        shop.outcomes_arrive(model, complete=str(dt.date.today() - dt.timedelta(days=1)))
+        live = shop.live_use(f"{model}@1")
+        seen["in use"] = [live["known"], live["chances"]["unit"], live["waiting"]["why"]]
+        walked[model] = seen
+    assert walked["cox"]["matched"] == 2 and walked["cox"]["in use"] == [2, "years", "still"]
+    assert shop.report(tmp_path / "report.html")["results"]
+    assert walked["cox"]["under way"] == ["has_failed_within_2"]
+    assert all(seen == walked["cox"] for seen in walked.values())
+
+
+@pytest.mark.parametrize("model", ["custom_network", "neural_network"])
+def test_where_there_is_no_network_yet_it_is_said_in_words(tmp_path, model):
+    shop, lasts = lc.create(tmp_path / "p", task="survival"), np.arange(1, 201)
+    pl.DataFrame({"days": lasts, "over": ["yes", "no"] * 100, "x": lasts % 7}).write_csv(tmp_path / "t.csv")
+    shop.add(tmp_path / "t.csv")
+    shop.roles("t", days="target", over="event")
+    shop.split("t")
+    with pytest.raises(core.PipelineError) as said:
+        shop.train(model)
+    assert "lightgbm" in str(said.value)
+
+
+# ---- without a target: another method for groups or unusual rows
+
+
+def visitors(seed=0, rows=2400):
+    """Three clear kinds of visitors, a few of them far too expensive, and what somebody found out about those."""
+    rng = np.random.default_rng(seed)
+    kind = rng.choice(3, rows, p=[0.5, 0.3, 0.2])
+    spend = np.array([20, 60, 120])[kind] + rng.normal(0, 6, rows)
+    spend[:12] = rng.uniform(700, 900, 12)
+    return pl.DataFrame(
+        {
+            "id": np.arange(rows) + 10_000 * seed,
+            "spend": spend,
+            "visits": np.array([2, 12, 5])[kind] + rng.normal(0, 1, rows),
+            "city": np.where(rng.random(rows) < 0.8, np.array(["Oslo", "Rome", "Lima"])[kind], "Paris"),
+            "fraud": np.where(np.arange(rows) < 12, "yes", "no"),
+        }
+    )
+
+
+@pytest.fixture
+def visits(tmp_path):
+    visitors().write_csv(tmp_path / "visitors.csv")
+    visitors(1, 300).drop("fraud").write_csv(tmp_path / "new.csv")
+    p = lc.create(tmp_path / "visits")
+    p.add(tmp_path / "visitors.csv")
+    p.roles("visitors", id="id")
+    return p
+
+
+def everywhere(p, run, folder, version):
+    """The answers in a file, after checking that HTTP, a stream and an export say the same."""
+    folder.mkdir()
+    p.predict(run, folder.parent / "new.csv", folder / "said.csv", output="both")
+    said = pl.read_csv(folder / "said.csv")
+    rows = pl.read_csv(folder.parent / "new.csv").head(20).to_dicts()
+    place = registry.resolve(p.store, version)
+    client = TestClient(create_app(place))
+    first = said.drop("id").head(20).to_dicts()
+    over_http = [client.post("/v1/predict", json={"rows": [r]}).json()["predictions"][0] for r in rows]
+    (folder / "in.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    run_stream(
+        registry.OpenBundle(place).scorer, FileSource(folder / "in.jsonl", folder / "at.json"),
+        JsonlSink(folder / "out.jsonl"), JsonlSink(folder / "bad.jsonl"), follow=False,
+    )  # fmt: skip
+    streamed = [json.loads(line) for line in (folder / "out.jsonl").read_text().splitlines()]
+    for given in (over_http, streamed):
+        assert [{k: row[k] for k in first[0]} for row in given] == first
+    p.export(run, folder / "exported", score_table="visitors", output="both")
+    done = execute(folder / "exported")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert pl.read_csv(folder / "exported" / "predictions.csv").columns == said.columns
+    return said
+
+
+def test_another_method_for_groups(visits, tmp_path):
+    kept = {"features": ["spend", "visits", "city"], "prep": {"numeric_missing": "mean"}}
+    old = visits.find_groups("visitors", 3, **kept)
+    visits.name_groups(old, {1: "one", 2: "two", 3: "three"})
+    new = visits.find_groups("visitors", 3, method="gaussian_mixture", **kept)
+    for setting in ("features", "prep"):
+        assert new["spec"][setting] == old["spec"][setting]
+    assert len(new["result"]["groups"]) == 3
+    # Numbers get a new meaning, so names are offered and never taken by themselves.
+    assert {g["offered"]["name"] for g in new["result"]["groups"]} == {"one", "two", "three"}
+    assert not any(g.get("name") for g in new["result"]["groups"])
+    visits.name_groups(new, offered=True)
+
+    visits.register(old, "kinds")
+    visits.promote("kinds", 1, by="Ada", reason="first")
+    visits.register(new, "kinds")
+    before = everywhere(visits, old, tmp_path / "old", "kinds@1")
+    after = everywhere(visits, new, tmp_path / "new", "kinds@2")
+    assert before.columns == ["id", "group", "group_name", "group_distance"]
+    assert after.columns == ["id", "group", "group_name", "group_probability"]
+    assert (before["group_name"] == after["group_name"]).mean() > 0.95
+    # Nothing given: the clearest number, by the measure that fits the method.
+    assert visits.find_groups("visitors", method="gaussian_mixture")["trials"][0]["bic"] is not None
+
+
+@pytest.mark.parametrize("method", ["isolation_forest", "neighbours", "autoencoder"])
+def test_another_method_for_unusual_rows(visits, tmp_path, method, request):
+    if method == "autoencoder":
+        request.getfixturevalue("torch")
+    kept = {"handle": "12/2400", "known": "fraud=yes", "features": ["spend", "visits", "city"]}
+    old = visits.find_unusual("visitors", **kept)
+    new = visits.find_unusual("visitors", method=method, **kept)
+    for setting in ("features", "prep"):
+        assert new["spec"][setting] == old["spec"][setting]
+    assert new["handle"] == old["handle"] and new["known"]["known"] == old["known"]["known"] == 12
+    # Another scale of the score, so the limit is learned again. The number of rows to check stays.
+    assert new["result"]["threshold"] != old["result"]["threshold"]
+    assert new["result"]["flagged"] == old["result"]["flagged"] == 12
+    assert visits.compare_unusual(old, new)["flagged_by_any"] >= 12
+
+    visits.register(old, "odd")
+    visits.promote("odd", 1, by="Ada", reason="first", waive=True)
+    visits.register(new, "odd")
+    before = everywhere(visits, old, tmp_path / "old", "odd@1")
+    assert before.columns == everywhere(visits, new, tmp_path / "new", "odd@2").columns
+
+
+def test_a_new_version_without_a_target(visits, tmp_path):
+    """Called in the same way, but nobody finds out by accident that the answers mean something else."""
+    old, new = (visits.find_groups("visitors", 3, seed=seed, features=["spend", "visits"]) for seed in (1, 2))
+    for run in (old, new):
+        visits.register(run, "kinds")
+    asked = [
+        TestClient(create_app(registry.resolve(visits.store, f"kinds@{v}"))).get("/v1/schema") for v in (1, 2)
+    ]
+    assert asked[0].json()["inputs"] == asked[1].json()["inputs"]
+    visits.promote("kinds", 1, by="Ada", reason="first")
+    with pytest.raises(core.PipelineError, match="same meaning as production"):
+        visits.promote("kinds", 2, by="Ada", reason="newer")
+    assert visits.promote("kinds", 2, by="Ada", reason="told everybody", waive=True)["waived"] == [
+        "same meaning as production"
+    ]
+    # The rows it learned from are its own beginning.
+    assert visits.drift("kinds@2", "visitors", min_rows=100)["prediction"]["psi"] == pytest.approx(0)
+
+
+def test_from_patterns_to_a_target(visits, tmp_path):
+    """Groups and unusualness become inputs that are learned in every fold, and the known cases the target."""
+    visits.find_groups("visitors", 3)
+    visits.find_unusual("visitors", known="fraud=yes", rest_checked=True)
+    actions.set_task(visits.store, "classification")
+    visits.roles("visitors", fraud="target")
+    visits.split("visitors", folds=3)
+    run = visits.train("logistic", prep={"groups": 3, "unusual": True})
+    assert "fraud" not in run["spec"]["features"] and run["summary"]
+    # From now on, the locked test rows stay out of a search for patterns too.
+    assert visits.find_unusual("visitors")["rows"] < 2400
+    visits.register(run, "fraud")
+    scorer = Scorer(registry.resolve(visits.store, "fraud@1"), "fraud@1")
+    score_file(scorer, tmp_path / "new.csv", tmp_path / "said.csv")
+    assert pl.read_csv(tmp_path / "said.csv").height == 300
+
+
+def test_weights_stop_a_method_that_cannot_count_by_them(visits):
+    visits.steps(
+        "visitors", [{"op": "derive", "name": "people", "formula": "visits * 0 + 1 + (spend > 100)"}]
+    )
+    visits.roles("visitors", people="weight")
+    assert visits.find_groups("visitors", 3)["spec"]["weight"] == "people"
+    with pytest.raises(core.PipelineError, match="Groups with k-means can"):
+        visits.find_groups("visitors", 3, method="gaussian_mixture")
+    for method in ("distance", "isolation_forest", "neighbours", "autoencoder"):
+        with pytest.raises(core.PipelineError, match="Groups with k-means can"):
+            visits.find_unusual("visitors", method=method)
+    assert "weight" not in visits.find_unusual("visitors", learn_weight=False)["spec"]
+
+
+def test_a_checked_list_trains_every_model(tmp_path):
+    """From flagged rows to a target: every model takes the same table, learns without the weights and is scored
+    with them, and its answers come out at every door."""
+    rng = np.random.default_rng(5)
+    real = rng.random(3000) < 0.06
+    table = pl.DataFrame(
+        {
+            "id": np.arange(3000),
+            "amount": rng.normal(0, 1, 3000) + 3 * real,
+            "speed": rng.normal(0, 1, 3000) - 2 * real,
+            "city": rng.choice(["Oslo", "Rome"], 3000),
+        }
+    )
+    table.write_csv(tmp_path / "visitors.csv")
+    table.head(200).write_csv(tmp_path / "new.csv")
+    p = lc.create(tmp_path / "project")
+    p.add(tmp_path / "visitors.csv")
+    p.roles("visitors", id="id")
+    made = p.make_list(p.find_unusual("visitors", handle="60/1000"))
+    sheet = pl.read_csv(made["path"])
+    sheet.with_columns(verdict=pl.Series(["yes" if real[i] else "no" for i in sheet["id"]])).write_csv(
+        tmp_path / "back.csv"
+    )
+    checked = p.read_list(1, tmp_path / "back.csv", "checked")
+    actions.set_task(p.store, "classification")
+    p.save_network("own", networks.template("simple"))
+    p.split(checked["table"], folds=3)
+    swaps = SWAPS if importlib.util.find_spec("torch") else SWAPS[1:]
+    for number, model in enumerate(["logistic", "lightgbm", *swaps], 1):
+        run = p.train(model, params=params_of(model))
+        assert run["spec"]["weight"] == "stands_for" and run["spec"]["learn_weight"] is False, model
+        assert run["spec"]["features"] == ["amount", "speed", "city"], model
+        p.register(run, f"real{number}")
+        scorer = Scorer(registry.resolve(p.store, f"real{number}@1"), f"real{number}@1")
+        score_file(scorer, tmp_path / "new.csv", tmp_path / f"said{number}.csv")
+        assert pl.read_csv(tmp_path / f"said{number}.csv").height == 200, model
+        assert p.drift(f"real{number}@1", tmp_path / "new.csv", min_rows=100)["columns"], model

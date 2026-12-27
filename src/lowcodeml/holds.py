@@ -33,7 +33,12 @@ GROUPS_LEFT = "“hidden” stands for groups with fewer than {} {}, and for oth
 _COUNTS = {
     **dict.fromkeys(("summarize", "line", "bars", "beside", "stacked", "share", "heatmap"), ("n", "rows")),
     **dict.fromkeys(("histogram", "box", "steps", "boxes", "averages", "density", "hexagons"), ("rows",)),
-    **{"groups": ("size",), "compare_groups": ("n",), "survival_curves": ("rows",)},
+    **{
+        "groups": ("size",),
+        "compare_groups": ("n",),
+        "survival_curves": ("rows",),
+        "survival_table": ("rows",),
+    },
     "explain_change": ("rows_before", "rows_after"),
     "gaps": ("n0", "n1"),
     "lollipop": ("n0",),
@@ -332,6 +337,15 @@ def _people(finding: dict) -> dict[tuple, int]:
     return {tuple(line[:-1]): line[-1] for line in (finding.get("facts") or {}).get("groups", [])}
 
 
+_FILTERED = re.compile(r"^([\d,]+) of ([\d,]+) rows")
+
+
+def _few_of(finding: dict, smallest: int) -> bool:
+    """Whether the filter of a result left only a few rows, which its line about the filter would tell."""
+    found = _FILTERED.match(finding.get("scope") or "")
+    return bool(found) and 0 < int(found[1].replace(",", "")) < smallest
+
+
 def _small_lines(finding: dict, part: dict, look: dict, smallest: int) -> list[tuple[int, tuple, int]]:
     """The lines with too few rows behind them: their place, their label and how many."""
     names, people, out = _labels(part, look), _people(finding), []
@@ -552,6 +566,7 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
         out.pop("more")
     gone, told = _Gone(), []
     looks = [_look(finding, p) for p in _parts(finding)]
+    few = False
     if choice.get("groups") != "keep":
         done = False
         for part, look in zip(_parts(out), looks, strict=True):
@@ -569,6 +584,8 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
             if 0 < n < smallest:
                 gone.words |= {w for w in label if w != "blank"}
                 done = True
+        if few := _few_of(finding, smallest):  # the filter left only a few rows
+            done = True
         if done:
             unit = (finding.get("facts") or {}).get("unit")
             told.append(GROUPS_LEFT.format(smallest, f"different {unit}" if unit else "rows"))
@@ -602,6 +619,8 @@ def without(finding: dict, choice: dict, smallest: int) -> dict:
         for key in ("text", "note", "scope", "method"):
             if part.get(key):
                 part[key] = _said(part[key], pattern)
+        if few and part.get("scope"):
+            part["scope"] = _FILTERED.sub(rf"fewer than {smallest} of \2 rows", part["scope"])
     if pattern and out.get("answer"):  # a text of the report could take such a number in
         out["answer"] = _numbers_left(out["answer"], pattern)
     for name in ("next", "drawing", "former"):  # they still have every line
@@ -666,7 +685,7 @@ def facts(store: Store, finding: dict) -> dict | None:
         return None
     small = (
         found.filter(pl.col("n") < MOST)
-        if person or action in ("compare_groups", "survival_curves")
+        if person or action in ("compare_groups", "survival_curves", "survival_table")
         else found.head(0)
     )
     groups = [[*(_words(v) for v in line[:-1]), line[-1]] for line in zip(*_columns(small), strict=True)]
@@ -700,6 +719,7 @@ def _grouped_by(action: str, params: dict, settings: dict) -> list[str]:
         "averages": "by",
         "compare_groups": "group",
         "survival_curves": "group",
+        "survival_table": "group",
         "describe_groups": "group",
     }
     return [params[one[action]]] if action in one and params.get(one[action]) else []
@@ -784,7 +804,7 @@ def group_names(finding: dict) -> list[str]:
 
 def holds(store: Store, findings: list[dict] | None = None) -> dict:
     """What the file of the report would hold beside totals and larger groups, and what was chosen about it."""
-    from . import report, stats
+    from . import report, testlog
 
     words = report.words(store)
     chosen = settings_of(words)
@@ -811,7 +831,7 @@ def holds(store: Store, findings: list[dict] | None = None) -> dict:
         "steps": chosen["steps"],
         "sql": chosen["sql"],
         "entries": entries,
-        "tests": sum(t["repeat_of"] is None for t in stats.test_log(store)),
+        "tests": sum(t["repeat_of"] is None for t in testlog.test_log(store)),
         "with_steps": steps,
         "with_sql": sum(bool(f.get("query") and f.get("code")) for f in used),
         "undecided": [e["id"] for e in entries if None in e["choice"].values()],

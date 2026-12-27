@@ -15,11 +15,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import blocks, editions, figures, holds, methods, renewal, report, several
+from . import blocks, counted, editions, figures, holds, methods, renewal, report, several
 from .report_page import usual_title
 
 if TYPE_CHECKING:
     from .project import Store
+
+
+# What is left of a result whose numbers may not be sent.
+_OUTSIDE = ("id", "title", "changed", "about", "why_not", "updated", "made", "created")
 
 
 def contents(store: Store, numbers: bool = False, careful: bool = False) -> dict:
@@ -29,7 +33,15 @@ def contents(store: Store, numbers: bool = False, careful: bool = False) -> dict
     if careful:
         least = holds.settings_of(words)["smallest"]
         hide = {"rows": "hide", "groups": "hide"}
-        results = [holds.without(f, hide, least) for f in blocks.results(shown)]
+        results = [
+            {
+                **{k: v for k, v in f.items() if k in _OUTSIDE},
+                "text": "Not sent: nobody counted the people behind it.",
+            }
+            if counted.of_finding(store, f)
+            else holds.without(f, hide, least)
+            for f in blocks.results(shown)
+        ]
         by_id = {f["id"]: f for f in results}
         shown = [by_id.get(e["id"]) or {**e, "plain": _reads(e, results)} for e in shown]
     results, all_of_them = [], []
@@ -158,6 +170,16 @@ class Report(dict):
     def copy(self, title: str, results: bool = True) -> dict:
         """A copy in this project, which is then the open one. Results are shared, so an update shows in both."""
         return self._again(several.copy(self.store, title, results=results))
+
+    def template(self) -> dict:
+        """This report as the pattern for another project: title, headings, texts and questions, without a number or a
+        row of this one. Give it to `from_template` there."""
+        return several.template(self.store)
+
+    def from_template(self, pattern: dict, tables: dict[str, str] | None = None) -> dict:
+        """A new report from the pattern of another project. Every question is asked of the tables of this one.
+        `tables` says which table takes the place of which, such as {"people": "customers"}."""
+        return self._again(several.from_template(self.store, pattern, tables))
 
     def open(self, name: str) -> list[dict]:
         """Work on another report of the project, by its title."""

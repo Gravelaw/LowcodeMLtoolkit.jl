@@ -14,7 +14,7 @@ export async function assistantSections(app) {
   return [connect(found, home), receives(app, found, home), did(app, found)];
 }
 
-function connect({ connect: whole, seen, groups }, home) {
+function connect({ connect: whole, seen, groups, tested }, home) {
   const steps = h("ol", null), reads = checkbox(false), some = groups.filter((g) => g.key !== "projects"); // every other tool needs those
   const kinds = checks("Tools it gets", some.map((g) => [g.key, `${g.title} (${plural(g.tools.all, "tool")})`]), some.map((g) => g.key));
   let how = whole, kind = APPS[0][0];
@@ -25,7 +25,7 @@ function connect({ connect: whole, seen, groups }, home) {
       ...rest.map((words, i) => h("li", null, words, i === rest.length - 1 && [" For example: ", h("q", null, how.try)])));
   };
   show();
-  const fewer = fold("Give it fewer tools", h("div", { class: "form" }, tick("It may only read: nothing in a project changes", reads), kinds, h("small", null, "The choice is part of the text above, so copy it again. What is left out does not exist for the assistant, and its instructions get shorter.")));
+  const fewer = fold("Give it fewer tools", h("div", { class: "form" }, tick("It may only read", reads), h("small", null, "No table, model or report changes, and nothing is trained. What was worked out is still kept, to be faster next time, and so is the list of what it did. Both count toward disk space."), kinds, h("small", null, "The choice is part of the text above, so copy it again. What is left out does not exist for the assistant, and its instructions get shorter.")));
   fewer.addEventListener("change", async () => {
     const chosen = kinds.chosen;
     if (!chosen.length) return toast("Leave at least one kind of tool.", true);
@@ -33,6 +33,7 @@ function connect({ connect: whole, seen, groups }, home) {
     show();
   });
   return section("Work with an assistant", null,
+    notice("warn", tested),
     h("p", null, "An AI assistant such as Claude can work in this project: import, compare, train and explain. It asks before it does something that cannot be undone, and you see here what it did."),
     h("p", null, h("b", null, "Last seen: "), seen ? `${seen.app}, ${when(seen.time)}` : "none yet"),
     how.install && notice("warn", how.install),
@@ -46,15 +47,17 @@ function connect({ connect: whole, seen, groups }, home) {
 function receives(app, found, home) {
   const send = picks("What may be sent", "send", SEND, found.send);
   const never = columnPicker("Columns that are never sent", [...new Set([...found.columns, ...found.never])], found.never, { hint: "For an assistant they do not exist, not even their names." });
+  const allow = found.unsure.length > 0 && checks("Tables whose numbers may be sent", found.unsure.map((t) => [t, t]), found.allowed, "An assistant made these with SQL. Nobody can tell how many people are behind their numbers, so it only gets the columns and the number of rows until you allow more. A new version of the table asks again.");
+  const things = found.about.length > 0 && checks("Columns that stand for things, not people", found.about.map((c) => [c, c]), found.things, "Each has the use ID or Group. Tick those that name shops, machines or products. Their values are then sent like any other label. Leave those that name people.");
   const days = input(String(found.keep_days), { type: "number", min: 30, max: 3650, required: true });
   return section("What an assistant may receive", null,
     // Said once, where nobody has chosen yet and an assistant already asked for more.
     !found.chosen && found.refused && notice("info", "New: assistants now receive results only. One asked for rows and was refused. To allow rows, choose \"Results and rows\" and save."),
     form("Save the choice", async () => {
-      await put(home, { send: send.value, never: never.chosen, keep_days: Number(days.value) });
+      await put(home, { send: send.value, never: never.chosen, keep_days: Number(days.value), ...(allow && { allow: allow.chosen }), ...(things && { things: things.chosen }) });
       toast("Saved. It holds from the next question on.");
       app.reload();
-    }, send.node, h("p", null, found.goes_to),
+    }, send.node, h("p", null, found.goes_to), allow, things,
     fold(found.never.length ? `More choices: ${plural(found.never.length, "column")} never sent` : "More choices", never, field("Keep what assistants did for this many days", days, "From 30 to 3,650.")),
     h("small", null, `Smallest group: ${num(found.smallest)}, as in the report. ${found.cannot}`)));
 }

@@ -15,6 +15,7 @@ import base64
 import contextlib
 import itertools
 import math
+import re
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
@@ -57,6 +58,7 @@ LOSSES = {
     "regression": ["squared", "huber", "absolute", "percentage", "quantile", "poisson", "tweedie"],
     "classification": ["cross_entropy", "focal"],
 }
+STEP_LOSSES = ("squared", "huber", "absolute", "quantile")  # those for values around 0
 _LOSS = {
     "loss": {
         "standard": "auto",
@@ -71,6 +73,9 @@ _LOSS = {
 # number that a start block gives ("apart"), and an answer of its own, and the answers are averaged. The method is the
 # small form of TabM (Gorishniy and others, 2025).
 _MEMBERS = {"standard": 1, "low": 1, "high": 64, "whole": True}
+# A column of a series: the same thing several times, such as speed_back_1, speed_back_2 or sales_1 to sales_12.
+_NUMBERED = re.compile(r"(.+?)[ _.-]?(\d{1,4})")
+FAR = -1e9  # what a line that is not there scores, so that nobody looks at it
 # takes: the fewest and the most arrows into a block. None: any number.
 BLOCKS: dict[str, dict] = {
     "input": {
@@ -116,6 +121,31 @@ BLOCKS: dict[str, dict] = {
             "speed": _FASTER,
         },
     },
+    "readings": {
+        "label": "Readings over time",
+        "group": "start",
+        "takes": (0, 0),
+        "about": "Columns that hold the same thing several times, such as speed_back_1 to speed_back_20, as one line per "
+        "moment, the oldest first. Blank moments are skipped by the blocks behind it. Combine tables makes such columns "
+        "from a log.",
+        "settings": {
+            "columns": _COLUMNS,
+            # In a forecast over whole series: what is known up to the start (the names end with back_1, back_2 and so on),
+            # or what is known for the periods to forecast (ahead_1, ahead_2 and so on).
+            "part": {"standard": "all", "choices": ["all", "past", "ahead"]},
+            "latest": {  # number 1, or the highest number
+                "standard": "first",
+                "choices": ["first", "last"],
+                "when": {"part": ["all"]},
+            },
+            "longest": {
+                "standard": 0,
+                "low": 0,
+                "high": 1000,
+                "whole": True,
+            },  # 0: all, else the oldest are cut
+        },
+    },
     "dense": {
         "label": "Dense",
         "group": "layer",
@@ -123,6 +153,39 @@ BLOCKS: dict[str, dict] = {
         "about": "Every unit looks at everything that comes in. The usual layer.",
         "settings": {
             "units": _SIZE,  # 0: as many as come in
+            "activation": {"standard": "relu", "choices": ACTIVATIONS},
+            "slope": {**_SLOPE, "when": {"activation": ["leaky_relu"]}},
+            "bias": _YES,
+            **_LEARNS,
+        },
+    },
+    "recurrent": {
+        "label": "Memory",
+        "group": "layer",
+        "takes": (1, 1),
+        "about": "Reads the lines one after the other and remembers what matters. For readings over time. Known as GRU "
+        "and LSTM.",
+        "settings": {
+            "memory": {"standard": "gru", "choices": ["gru", "lstm"]},
+            "units": {"standard": 64, "low": 1, "high": 1024, "whole": True},
+            "layers": {"standard": 1, "low": 1, "high": 4, "whole": True},
+            "direction": {"standard": "forward", "choices": ["forward", "both"]},
+            "gives": {"standard": "last", "choices": ["last", "every"]},
+            "dropout": {"standard": 0.0, "low": 0.0, "high": 0.9, "when": {"layers": [2, 3, 4]}},
+            **_LEARNS,
+        },
+    },
+    "window": {
+        "label": "Sliding window",
+        "group": "layer",
+        "takes": (1, 1),
+        "about": "Looks at a few neighbouring lines at a time and finds short patterns, wherever they are. For regular "
+        "readings over time. Known as a convolution.",
+        "settings": {
+            "units": {"standard": 32, "low": 1, "high": 4096, "whole": True},
+            "window": {"standard": 3, "low": 1, "high": 64, "whole": True},
+            "gaps": {"standard": 1, "low": 1, "high": 64, "whole": True},
+            "sees": {"standard": "earlier", "choices": ["earlier", "around"]},
             "activation": {"standard": "relu", "choices": ACTIVATIONS},
             "slope": {**_SLOPE, "when": {"activation": ["leaky_relu"]}},
             "bias": _YES,
@@ -137,7 +200,22 @@ BLOCKS: dict[str, dict] = {
         "from One line per column.",
         "settings": {
             "heads": {"standard": 4, "low": 1, "high": 32, "whole": True},
+            "order": {"standard": "none", "choices": ["none", "waves", "learned"]},
             "dropout": {"standard": 0.0, "low": 0.0, "high": 0.9},
+            "bias": _YES,
+            **_LEARNS,
+        },
+    },
+    "per_step": {
+        "label": "A line per period ahead",
+        "group": "layer",
+        "takes": (1, 1),
+        "about": "Gives each period to forecast a line of learned numbers, so that what is known in advance about it can "
+        "stand beside them. For forecasts over whole series.",
+        "settings": {
+            "size": {"standard": 8, "low": 1, "high": 256, "whole": True},
+            "activation": {"standard": "none", "choices": ACTIVATIONS},
+            "slope": {**_SLOPE, "when": {"activation": ["leaky_relu"]}},
             "bias": _YES,
             **_LEARNS,
         },
@@ -182,15 +260,32 @@ BLOCKS: dict[str, dict] = {
         "label": "Join",
         "group": "path",
         "takes": (2, None),
-        "about": "Brings several paths together: side by side, added up or multiplied.",
-        "settings": {"how": {"standard": "beside", "choices": ["beside", "add", "multiply"]}},
+        "about": "Brings several paths together: side by side, added up, multiplied, or the later ones taken away from the "
+        "first. One row can be taken away from every line.",
+        "settings": {"how": {"standard": "beside", "choices": ["beside", "add", "multiply", "take_away"]}},
     },
     "pool": {
         "label": "Lines to one",
         "group": "path",
         "takes": (1, 1),
-        "about": "Turns lines back into one row of numbers: their average, the largest, or all of them.",
-        "settings": {"how": {"standard": "average", "choices": ["average", "largest", "all"]}},
+        "about": "Turns lines back into one row of numbers: their average, the largest, the last one, or all of them.",
+        "settings": {"how": {"standard": "average", "choices": ["average", "largest", "last", "all"]}},
+    },
+    "cut": {
+        "label": "Cut into lines",
+        "group": "path",
+        "takes": (1, 1),
+        "about": "Cuts the numbers that come in into lines of equal length, such as a past of 168 hours into 7 days. "
+        "Attention can then compare the pieces.",
+        "settings": {"length": {"standard": 12, "low": 1, "high": 4096, "whole": True}},
+    },
+    "neighbours": {
+        "label": "Average of neighbours",
+        "group": "path",
+        "takes": (1, 1),
+        "about": "Each line becomes the average of the lines around it, which leaves the trend. Taken away from the lines "
+        "themselves, it leaves the rest. Nothing is learned here.",
+        "settings": {"window": {"standard": 25, "low": 2, "high": 1000, "whole": True}},
     },
     "output": {
         "label": "Answer",
@@ -228,6 +323,9 @@ BLOCKS: dict[str, dict] = {
         "settings": {},
     },
 }
+
+
+STARTS = ("input", "embedding", "tokens", "readings")
 
 
 # ---------------------------------------------------------------- the drawing
@@ -291,7 +389,7 @@ def _structure(graph: Any, inside: bool) -> tuple[dict[str, dict], dict[str, lis
             None, f"A network has at most {MAX_BLOCKS} blocks. Save parts of it as blocks of your own."
         )
     nodes: dict[str, dict] = {}
-    allowed = set(BLOCKS) - ({"input", "embedding", "tokens", "output"} if inside else {"entry", "exit"})
+    allowed = set(BLOCKS) - ({*STARTS, "output"} if inside else {"entry", "exit"})
     for node in graph["nodes"]:
         key, kind = (node.get("id"), node.get("kind")) if isinstance(node, dict) else (None, None)
         plain = isinstance(key, str) and key.replace("_", "").isalnum() and key.isascii() and len(key) <= 40
@@ -521,8 +619,11 @@ def matrix_inputs(state: list[dict]) -> list[dict]:
             )
             place += 1
             continue
-        for name in names:
-            out.append({"name": name, "of": entry.get("of") or [entry["name"]], "label": False, "at": place})
+        for i, name in enumerate(names):
+            one = {"name": name, "of": entry.get("of") or [entry["name"]], "label": False, "at": place}
+            if entry["kind"] == "number" and i == 0 and not entry.get("hidden"):  # the column itself
+                one |= {"plain": True, "blank": place + 1 if entry.get("flag") else None}
+            out.append(one)
             place += 1
     return out
 
@@ -553,16 +654,62 @@ def _chosen(step: dict, inputs: list[dict]) -> list[dict]:
     return found
 
 
+def series_in(names: list[str]) -> dict[str, dict[int, str]]:
+    """Columns that hold the same thing several times: {"speed_back": {1: "speed_back_1", 2: ...}}."""
+    out: dict[str, dict[int, str]] = {}
+    for name in names:
+        if found := _NUMBERED.fullmatch(name):
+            out.setdefault(found[1], {}).setdefault(int(found[2]), name)
+    return {stem: dict(sorted(places.items())) for stem, places in out.items() if len(places) > 1}
+
+
+def _lines(step: dict, inputs: list[dict]) -> dict:
+    """Where the readings stand in the matrix: for each moment, the oldest first, one place per series. `blanks` are the
+    places that say whether a value was missing."""
+    s, plain = step["settings"], {i["name"]: i for i in inputs if i.get("plain")}
+    names, part = list(plain), s["part"]
+    if isinstance(s["columns"], list):
+        _chosen(step, inputs)  # it says which columns are not there
+        names = [n for n in names if n in s["columns"]]
+    found = series_in(names)
+    if part != "all":
+        ending = {"past": "_back", "ahead": "_ahead"}[part]
+        found = {stem: places for stem, places in found.items() if stem.endswith(ending)}
+        if not found:
+            words = {"past": "past values", "ahead": "values that are known in advance"}[part]
+            raise _Bad(
+                step["node"],
+                f"There are no {words} in a series among the inputs. This block is for forecasts over whole series.",
+            )
+    if not found:
+        raise _Bad(
+            step["node"],
+            "This block reads columns that hold the same thing several times, such as speed_back_1 and speed_back_2. "
+            'There are none among the inputs. "The last ones" on the page Combine tables makes them from a log.',
+        )
+    moments = sorted(
+        {m for places in found.values() for m in places},
+        reverse=part == "past" or (part == "all" and s["latest"] == "first"),
+    )
+    moments = moments[-s["longest"] :] if s["longest"] else moments
+    cell = [[plain.get(places.get(m)) for places in found.values()] for m in moments]
+    return {
+        "series": list(found),
+        "lines": [[one and one["at"] for one in line] for line in cell],
+        "blanks": [[one and one["blank"] for one in line] for line in cell],
+    }
+
+
 def reads(spec: dict) -> dict:
     """What the first blocks cannot do without: columns by name, and whether they need any labels or numbers."""
-    first = [s for s in take_apart(graph_of(spec)) if s["kind"] in ("input", "embedding", "tokens")]
+    first = [s for s in take_apart(graph_of(spec)) if s["kind"] in STARTS]
     wanted = [(s["kind"], s["settings"]["columns"]) for s in first]
     return {
         "columns": {c for _, names in wanted if isinstance(names, list) for c in names},
         "labels": any(
             names == "labels" or (kind == "embedding" and names == "all") for kind, names in wanted
         ),
-        "numbers": any(names == "numbers" for _, names in wanted),
+        "numbers": any(names == "numbers" or kind == "readings" for kind, names in wanted),
     }
 
 
@@ -597,9 +744,11 @@ def measure(
     outputs: int,
     known: dict[str, tuple[int, ...]] | None = None,
     members: int | None = None,
+    ahead: bool = False,
 ) -> list[dict]:
     """Every step with the size of what comes in and goes out, and the sizes of its weights. `known` holds the
-    sizes of sources that are not among these steps."""
+    sizes of sources that are not among these steps. With `ahead` the outputs are the periods of a forecast, one after
+    the other."""
     members = members or members_of(steps)
     shapes: dict[str, tuple[int, ...]] = dict(known or {})
     out, total = [], 0
@@ -609,7 +758,15 @@ def measure(
         reads: dict = {}
         weights: dict[str, tuple[int, ...]] = {}
         first = got[0] if got else ()
-        if kind in ("input", "embedding", "tokens"):
+        if kind == "readings":
+            reads = _lines(step, inputs)
+            told = sum(
+                any(line) for line in zip(*reads["blanks"], strict=True)
+            )  # series that can be blank say so
+            shape = (len(reads["lines"]), len(reads["series"]) + told)
+            if members > 1:
+                weights["apart"] = (members, *shape)
+        elif kind in ("input", "embedding", "tokens"):
             found = _chosen(step, inputs)
             numbers = [i["at"] for i in found if not i["label"]]
             labels = [{k: i[k] for k in ("name", "at", "codes", "levels")} for i in found if i["label"]]
@@ -640,14 +797,81 @@ def measure(
                 weights["apart"] = (members, *shape)
         elif kind in ("dense", "output"):
             units = outputs if kind == "output" else s["units"] or first[-1]
-            if kind == "output" and len(first) == 2:
+            by_line = kind == "output" and ahead and len(first) == 2 and first[0] == outputs
+            units = 1 if by_line else units  # each line answers for its own period
+            if kind == "output" and len(first) == 2 and not by_line:
                 fix = {"do": "before", "node": node, "kind": "pool", "words": "Add Lines to one"}
                 raise _Bad(
                     node, f"The answer needs one row of numbers, but {shape_words(first)} come in.", fix
                 )
             each = (members,) if kind == "output" and members > 1 else ()
             weights = {"weights": (*each, first[-1], units), "shift": (*each, units)}
-            shape = (*first[:-1], units)
+            shape = (outputs,) if by_line else (*first[:-1], units)
+        elif kind == "per_step":
+            if not ahead:
+                raise _Bad(
+                    node,
+                    f"{BLOCKS[kind]['label']} is for forecasts over whole series. This model gives one answer per row, "
+                    "so use Dense instead.",
+                )
+            if len(first) == 2:
+                fix = {"do": "before", "node": node, "kind": "pool", "words": "Add Lines to one"}
+                raise _Bad(
+                    node, f"This block needs one row of numbers, but {shape_words(first)} come in.", fix
+                )
+            weights = {"weights": (first[0], outputs * s["size"]), "shift": (outputs * s["size"],)}
+            shape = (outputs, s["size"])
+        elif kind == "cut":
+            whole, length = math.prod(first), s["length"]
+            if whole % length:
+                near = max(n for n in range(1, length + 1) if whole % n == 0)
+                fix = {
+                    "do": "set", "node": node, "step": step["id"], "setting": "length", "value": near,
+                    "words": f"Use {near}",
+                }  # fmt: skip
+                raise _Bad(node, f"{whole:,} numbers cannot be cut into lines of {length}.", fix)
+            shape = (whole // length, length)
+        elif kind == "neighbours":
+            if len(first) != 2:
+                raise _Bad(
+                    node,
+                    f"{BLOCKS[kind]['label']} reads lines, but one row of {shape_words(first)} numbers comes in. Start "
+                    "with past values or readings over time.",
+                )
+            shape = first
+        elif (
+            kind == "join"
+            and s["how"] == "take_away"
+            and len(first) == 2
+            and {len(g) for g in got[1:]} == {1}
+        ):
+            if any(g != first[1:] for g in got[1:]):
+                raise _Bad(
+                    node,
+                    f"Only a row as long as the lines can be taken away from each. These have "
+                    f"{' and '.join(shape_words(g) for g in got)}.",
+                )
+            shape = first
+        elif kind in ("recurrent", "window") and len(first) != 2:
+            raise _Bad(
+                node,
+                f"{BLOCKS[kind]['label']} reads lines, but one row of {shape_words(first)} numbers comes in. Start with "
+                "Readings over time.",
+            )
+        elif kind == "recurrent":
+            size, both, wide = s["units"], 2 if s["direction"] == "both" else 1, first[1]
+            gates = 3 if s["memory"] == "gru" else 4
+            for i in range(s["layers"] * both):
+                weights |= {
+                    f"{i}_weights": (wide, gates * size),
+                    f"{i}_keep": (size, gates * size),
+                    f"{i}_shift": (gates * size,),
+                }
+                wide = both * size if (i + 1) % both == 0 else wide
+            shape = (first[0], both * size) if s["gives"] == "every" else (both * size,)
+        elif kind == "window":
+            weights = {"weights": (s["window"] * first[1], s["units"]), "shift": (s["units"],)}
+            shape = (first[0], s["units"])
         elif kind == "attention":
             if len(first) != 2:
                 raise _Bad(
@@ -667,6 +891,7 @@ def measure(
                 }
                 raise _Bad(node, f"The size of a line, {d}, must be a multiple of the heads, {heads}.", fix)
             weights = {"ask": (d, 3 * d), "ask_shift": (3 * d,), "weights": (d, d), "shift": (d,)}
+            weights |= {"order": first} if s["order"] == "learned" else {}
             shape = first
         elif kind == "normalize":
             weights = {"scale": (first[-1],), "shift": (first[-1],)}
@@ -691,7 +916,9 @@ def measure(
                         "value": "beside",
                         "words": "Put them side by side",
                     }
-                    word = "added up" if s["how"] == "add" else "multiplied"
+                    word = {"add": "added up", "multiply": "multiplied"}.get(
+                        s["how"], "taken away from each other"
+                    )
                     raise _Bad(
                         node,
                         f"Only paths of the same size can be {word}. These have {' and '.join(shape_words(g) for g in got)}.",
@@ -726,13 +953,18 @@ def measure(
 
 
 def inspect(
-    graph: dict, inputs: list[dict], outputs: int = 1, rows: int | None = None, task: str | None = None
+    graph: dict,
+    inputs: list[dict],
+    outputs: int = 1,
+    rows: int | None = None,
+    task: str | None = None,
+    ahead: bool = False,
 ) -> dict:
     """What there is to say about a drawing before it is trained: {steps, problems, weights}. An error among the
     problems means that it cannot be trained as it is."""
     try:
         steps = take_apart(graph)
-        measured = measure(steps, inputs, outputs)
+        measured = measure(steps, inputs, outputs, ahead=ahead)
         if task:
             _suits(steps[-1], task)
     except _Bad as bad:
@@ -914,6 +1146,9 @@ def loss_of(spec: dict) -> dict:
 
     It is in the Answer block. The goal of a run (`objective`) stands above it, unless that is "drawn"."""
     params, task = spec["params"], spec["task"]
+    task = "regression" if task in ("forecasting", "steps") else task
+    if task == "itself":
+        return {"loss": "squared"}
     if params.get("objective", "drawn") != "drawn":
         said = {
             "loss": params["objective"],
@@ -945,15 +1180,25 @@ def fit(
 
     It first learns with some training rows left out, which follow the split, and watches the error on those. The
     round with the lowest error counts. With few rows the network then learns again from all of them, for as many
-    rounds; with many it stays as it was in the best round. `own` and `odds` are as in `portable.fit_model`."""
+    rounds; with many it stays as it was in the best round. `own` and `odds` are as in `portable.fit_model`.
+
+    With the task "steps", `y` has one column for each period of a forecast. Values that are not known are NaN and do not
+    count."""
     if why := installed():
         raise PipelineError(why, "missing_package")
     import torch
 
     params, classify, on_round = spec["params"], spec["task"] == "classification", WATCHER.get()
+    ahead = spec["task"] == "steps"
+    outputs = y.shape[1] if ahead else max(1, classes) if classify else 1
     with plainly():
-        steps = measure(take_apart(graph_of(spec)), matrix_inputs(state), max(1, classes) if classify else 1)
+        steps = measure(take_apart(graph_of(spec)), matrix_inputs(state), outputs, ahead=ahead)
     aim = loss_of(spec)
+    if ahead and aim["loss"] not in STEP_LOSSES:
+        raise PipelineError(
+            f"The loss {aim['loss']} does not work for whole series, because their values are moved to an average of 0. "
+            f"Use one of: {', '.join(STEP_LOSSES)}."
+        )
     if not classify:
         core._check_goal(aim["loss"], y)
     total = sum(s["count"] for s in steps)
@@ -994,7 +1239,7 @@ def fit(
         step["weights"] = {name: _pack(value) for name, value in own.items()}
     return {
         "kind": "graph",
-        "link": _link(classes, classify, aim["loss"]),
+        "link": "steps" if ahead else _link(classes, classify, aim["loss"]),
         "loss": aim,
         "width": x.shape[1],
         "steps": kept,
@@ -1008,6 +1253,101 @@ def fit(
         },
         "notes": notes,
     }
+
+
+def squeezed(middle: int, layers: list[int], series: bool = False) -> dict:
+    """The ready-made network that rebuilds a row: smaller and smaller layers, the narrow middle, and back out again.
+    With `series`, a memory reads the readings over time beside the other columns."""
+    nodes: list[dict] = [{"id": "row", "kind": "input"}]
+    edges = []
+    if series:
+        nodes += [
+            {"id": "readings", "kind": "readings"},
+            {"id": "memory", "kind": "recurrent", "settings": {"units": layers[0]}},
+            {"id": "beside", "kind": "join", "settings": {"how": "beside"}},
+        ]
+        edges += [["readings", "memory"], ["memory", "beside"], ["row", "beside"]]
+    behind = nodes[-1]["id"]
+    sizes = [*(("in", n, "relu") for n in layers), ("middle", middle, "none")]
+    sizes += [("out", n, "relu") for n in reversed(layers)]
+    for i, (part, units, bend) in enumerate(sizes):
+        key = "middle" if part == "middle" else f"{part}_{i + 1}"
+        nodes.append({"id": key, "kind": "dense", "settings": {"units": units, "activation": bend}})
+        edges.append([behind, key])
+        behind = key
+    nodes.append({"id": "output", "kind": "output"})
+    return {"nodes": nodes, "edges": [*edges, [behind, "output"]]}
+
+
+def narrowest(graph: dict, state: list[dict]) -> int | None:
+    """How many numbers get through the narrowest place that every path to the answer passes."""
+    inputs = matrix_inputs(state)
+    with plainly():
+        steps = measure(take_apart(graph), inputs, len(inputs))
+    sizes = []
+    for step in steps[:-1]:
+        reached: set[str] = set()  # from a start block without going through this one
+        for other in steps:
+            if other["id"] != step["id"] and (not other["from"] or reached & set(other["from"])):
+                reached.add(other["id"])
+        if steps[-1]["id"] not in reached:
+            sizes.append(math.prod(step["out"]))
+    return min(sizes, default=None)
+
+
+def rebuild(spec: dict, x: np.ndarray, state: list[dict], graph: dict) -> dict:
+    """Train a network that gives each row back, from prepared rows. No target is involved.
+
+    One row in five is left out to say when to stop. Its answers have one number for each prepared column."""
+    if why := installed():
+        raise PipelineError(why, "missing_package")
+    import torch
+
+    params = {
+        "optimizer": "adamw",
+        "gradient_limit": 1.0,
+        "schedule": "careful",
+        "refit": "no",
+        **spec["params"],
+    }
+    own = {"task": "itself", "seed": spec["seed"], "params": params}
+    x = np.ascontiguousarray(x, dtype=np.float32)
+    left = np.random.default_rng(spec["seed"]).permutation(len(x)) % 5 == 0
+    with plainly():
+        steps = measure(take_apart(graph), matrix_inputs(state), x.shape[1])
+    batch = int(params["batch_size"]) or max(32, min(1024, len(x) // 50))
+    before = torch.get_num_threads()
+    torch.set_num_threads(max(1, int(spec["threads"] or 1)))
+    try:
+        weights, curve = _learn(
+            torch, own, steps, x, x, 1, lambda _: [(~left, left)], None, batch, "cpu", WATCHER.get()
+        )
+    finally:
+        torch.set_num_threads(before)
+    kept = [
+        {k: s[k] for k in ("id", "kind", "settings", "from", "node", "out", "reads") if k in s} for s in steps
+    ]
+    for step, values in zip(kept, weights, strict=True):
+        step["weights"] = {name: _pack(value) for name, value in values.items()}
+    return {
+        "kind": "graph",
+        "link": "itself",
+        "width": x.shape[1],
+        "steps": kept,
+        "count": sum(s["count"] for s in steps),
+        "learning": curve,
+    }
+
+
+def front(model: dict, last: str) -> list[dict]:
+    """The dense layers of a ready-made network up to the one called `last`, as plain numbers."""
+    out = []
+    for step, own in zip(model["steps"], _weights(model), strict=True):
+        if step["kind"] == "dense":
+            out.append({name: own[name].tolist() for name in ("weights", "shift")})
+        if step["id"] == last:
+            break
+    return out
 
 
 def _average_labels(step: dict, own: dict, x: np.ndarray) -> list[dict]:
@@ -1061,19 +1401,34 @@ def _start_weights(torch: Any, steps: list[dict], seed: int) -> list[dict]:
             if name in ("scale", "spread"):
                 value = torch.ones(shape)
             elif name == "apart":  # one draw for each line; signs keep plain columns on their scale
-                value = torch.randn(shape[:-1] if len(shape) == 3 else shape, generator=dice)
-                value = value[..., None].expand(shape).clone() if len(shape) == 3 else value
-                if step["kind"] == "input":
+                over = step["kind"] == "readings"  # one draw for each series, the same at every moment
+                each = (shape[0], 1, shape[2]) if over else shape[:-1] if len(shape) == 3 else shape
+                value = torch.randn(each, generator=dice)
+                value = value if over or len(shape) < 3 else value[..., None]
+                value = value.expand(shape).clone()
+                if step["kind"] in ("input", "readings"):
                     value = torch.where(value < 0, -1.0, 1.0)
-            elif name in still or (name.endswith("shift") and step["kind"] != "tokens"):
+            elif name in still or name == "order" or (name.endswith("shift") and step["kind"] != "tokens"):
                 value = torch.zeros(shape)
+                if name.endswith("_shift") and step["settings"].get("memory") == "lstm":
+                    size = step["settings"]["units"]
+                    value[size : 2 * size] = 1.0  # it begins by not forgetting
+            elif name.endswith("_keep") and start == "auto":  # so that what is remembered keeps its size
+                size = shape[0]
+                parts = [torch.empty(size, size) for _ in range(shape[1] // size)]
+                value = torch.cat([torch.nn.init.orthogonal_(p, generator=dice) for p in parts], dim=1)
             elif start != "auto":
                 spread = {"he": 2 / shape[-2], "glorot": 2 / sum(shape[-2:])}[start]
                 value = torch.randn(shape, generator=dice) * math.sqrt(spread)
             else:
-                gain = _GAINS.get(bends[step["id"]], 1.0) if step["kind"] == "dense" else 1.0
+                gain = (
+                    _GAINS.get(bends[step["id"]], 1.0)
+                    if step["kind"] in ("dense", "window", "per_step")
+                    else 1.0
+                )
                 small = 0.1 if step["kind"] == "output" else 1.0
-                wide = shape[-2] if step["kind"] in ("dense", "output", "attention") else shape[-1]
+                layer = BLOCKS[step["kind"]]["group"] == "layer" or step["kind"] == "output"
+                wide = shape[-2] if layer else shape[-1]
                 spread = small * math.sqrt(gain / wide)
                 if name == "waves":
                     spread = step["settings"]["frequency"]
@@ -1129,11 +1484,24 @@ def _forward(
 ) -> Any:
     """What the network says about these rows, before the link. With several members, the rows come once for each of
     them, one after the other: row 1 for all members, then row 2."""
-    f, made = torch.nn.functional, {}
+    f, made, there = torch.nn.functional, {}, {}  # there: which lines of a step hold something
     for step, w in zip(steps, weights, strict=True):
         kind, s, got = step["kind"], step["settings"], [made[i] for i in step["from"]]
         v = got[0] if got else None
-        if kind in ("input", "embedding", "tokens"):
+        full = _full(there, step)
+        if kind == "readings":
+            v, full = _moments(torch, step["reads"], x)
+            if "apart" in w:
+                v = (v.reshape(-1, *w["apart"].shape) * w["apart"]).flatten(0, 1)
+        elif kind == "recurrent":
+            v = _remember(torch, s, w, v, full, learning, dice)
+        elif kind == "window":
+            at, inside = _neighbours(s, v.shape[1])
+            v = v if full is None else v * full[:, :, None]
+            near = v[:, torch.as_tensor(at, device=v.device)]
+            near = near * torch.as_tensor(inside, dtype=v.dtype, device=v.device)[:, :, None]
+            v = _bend(torch, near.flatten(2) @ w["weights"] + w["shift"], s["activation"], s["slope"])
+        elif kind in ("input", "embedding", "tokens"):
             numbers, labels = x[:, step["reads"]["numbers"]], step["reads"]["labels"]
             codes = [x[:, one["at"]].long() for one in labels]
             if kind == "input":
@@ -1154,17 +1522,37 @@ def _forward(
                     elif "edges" in w:
                         low, wide = w["edges"][:, :-1], w["edges"].diff(dim=1)
                         real = wide > 0  # equal edges stand at the end, and hold no range
-                        full = (numbers[:, :, None] - low) / torch.where(real, wide, 1.0) * real
+                        part = (numbers[:, :, None] - low) / torch.where(real, wide, 1.0) * real
                         lowest, highest = _open_ends(real)
-                        full = torch.where(torch.as_tensor(lowest, device=x.device), full, full.clamp(min=0))
-                        full = torch.where(torch.as_tensor(highest, device=x.device), full, full.clamp(max=1))
-                        lines.append((full[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
+                        part = torch.where(torch.as_tensor(lowest, device=x.device), part, part.clamp(min=0))
+                        part = torch.where(torch.as_tensor(highest, device=x.device), part, part.clamp(max=1))
+                        lines.append((part[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
                     else:
                         lines.append(numbers[:, :, None] * w["weights"] + w["shift"])
                 lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]
                 v = torch.cat(lines, dim=1)
             if "apart" in w:
                 v = (v.reshape(-1, *w["apart"].shape) * w["apart"]).flatten(0, 1)
+        elif kind == "per_step":
+            v = _bend(torch, v @ w["weights"] + w["shift"], s["activation"], s["slope"])
+            v = v.reshape(len(v), -1, s["size"])
+        elif kind == "cut":
+            v = v if full is None else v * full[:, :, None]
+            v, full = v.reshape(len(v), -1, s["length"]), None
+        elif kind == "neighbours":
+            at = torch.as_tensor(_around(s, v.shape[1]), device=v.device)
+            if full is None:
+                v = v[:, at].mean(2)
+            else:
+                near = full[:, at, None]
+                v = (v[:, at] * near).sum(2) / near.sum(2).clamp(min=1)
+        elif kind == "output" and v.dim() == 3:  # a line for each period
+            if w["weights"].dim() == 3:
+                v = v.reshape(-1, len(w["weights"]), *v.shape[1:])
+                v = (v @ w["weights"] + w["shift"][:, None]).flatten(0, 1)
+            else:
+                v = v @ w["weights"] + w["shift"]
+            v = v[:, :, 0]
         elif kind == "output" and w["weights"].dim() == 3:
             v = v.reshape(-1, *w["weights"].shape[:2])
             v = (torch.einsum("nmd,mdo->nmo", v, w["weights"]) + w["shift"]).flatten(0, 1)
@@ -1193,28 +1581,155 @@ def _forward(
             v = (v - mean) / torch.sqrt(spread + s["epsilon"]) * w["scale"] + w.get("shift", 0.0)
         elif kind == "attention":
             n, t, d = v.shape
+            if s["order"] != "none":
+                v = v + (w["order"] if "order" in w else torch.as_tensor(_waves(t, d)).to(v))
+            hidden = None if full is None else (~full).to(v.dtype)[:, None, None, :] * FAR
             asked = (
                 (v @ w["ask"] + w["ask_shift"])
                 .reshape(n, t, 3, s["heads"], d // s["heads"])
                 .permute(2, 0, 3, 1, 4)
             )
             if learning and s["dropout"]:  # by hand, because PyTorch's own takes no dice
-                near = torch.softmax(asked[0] @ asked[1].transpose(-1, -2) / math.sqrt(d // s["heads"]), -1)
+                near = asked[0] @ asked[1].transpose(-1, -2) / math.sqrt(d // s["heads"])
+                near = torch.softmax(near if hidden is None else near + hidden, -1)
                 keep = torch.rand(near.shape, generator=dice, device=v.device) >= s["dropout"]
                 seen = (near * keep / (1 - s["dropout"])) @ asked[2]
             else:
-                seen = f.scaled_dot_product_attention(asked[0], asked[1], asked[2])
+                seen = f.scaled_dot_product_attention(asked[0], asked[1], asked[2], attn_mask=hidden)
             v = seen.transpose(1, 2).reshape(n, t, d) @ w["weights"] + w["shift"]
         elif kind == "join":
             if s["how"] == "beside":
                 v = torch.cat(got, dim=-1)
             else:
                 for other in got[1:]:
-                    v = v + other if s["how"] == "add" else v * other
+                    v = _combined(s["how"], v, other)
+        elif kind == "pool" and full is not None:
+            held, some = full[:, :, None], full.any(1, keepdim=True)
+            if s["how"] == "average":
+                v = (v * held).sum(1) / full.sum(1, keepdim=True).clamp(min=1)
+            elif s["how"] == "largest":
+                v = torch.where(held, v, FAR).amax(1) * some
+            elif s["how"] == "last":
+                v = v[torch.arange(len(v), device=v.device), _last(full)] * some
+            else:
+                v = (v * held).flatten(1)
         elif kind == "pool":
-            v = v.mean(1) if s["how"] == "average" else v.amax(1) if s["how"] == "largest" else v.flatten(1)
+            if s["how"] in ("average", "largest"):
+                v = v.mean(1) if s["how"] == "average" else v.amax(1)
+            else:
+                v = v[:, -1] if s["how"] == "last" else v.flatten(1)
         made[step["id"]] = v
+        if full is not None and v.dim() == 3:
+            there[step["id"]] = full
     return v
+
+
+def _combined(how: str, v: Any, other: Any) -> Any:
+    if how == "take_away":
+        return v - (other[:, None] if other.ndim < v.ndim else other)
+    return v + other if how == "add" else v * other
+
+
+def _around(s: dict, lines: int) -> np.ndarray:
+    """For each line, the places of the lines around it. Beyond an end, the last line there counts again."""
+    at = np.arange(lines)[:, None] + np.arange(s["window"]) - (s["window"] - 1) // 2
+    return np.clip(at, 0, lines - 1)
+
+
+def _full(there: dict, step: dict) -> Any:
+    """Which lines that come in hold something. None: all of them do."""
+    found = [there.get(f) for f in step["from"]]
+    if not found or any(one is None for one in found):
+        return None
+    out = found[0]
+    for other in found[1:]:
+        out = out | other
+    return out
+
+
+def _last(full: Any) -> Any:
+    """The place of the last line that holds something."""
+    count = full.shape[1]
+    return count - 1 - full.flip(1).long().argmax(1)
+
+
+def _spots(reads: dict, width: int) -> tuple[np.ndarray, np.ndarray]:
+    """Where each value and its blank stand, if a column of zeros and one of ones follow the matrix. A moment without a
+    column for a series is blank."""
+    places = [[width if at is None else at for at in line] for line in reads["lines"]]
+    blanks = [
+        [width + 1 if at is None else width if flag is None else flag for at, flag in zip(*both, strict=True)]
+        for both in zip(reads["lines"], reads["blanks"], strict=True)
+    ]
+    return np.array(places), np.array(blanks)
+
+
+def _moments(torch: Any, reads: dict, x: Any) -> tuple[Any, Any]:
+    """The readings as (rows, moments, series), and which moments hold any. A blank is 0, the usual value of a scaled
+    column, and series that can be blank say so in a number of their own."""
+    places, blanks = (torch.as_tensor(at, device=x.device) for at in _spots(reads, x.shape[1]))
+    wide = torch.cat([x, x.new_zeros(len(x), 1), x.new_ones(len(x), 1)], 1)
+    blank = wide[:, blanks]
+    return torch.cat([wide[:, places] * (1 - blank), blank[:, :, _told(reads)]], 2), blank.amin(2) < 0.5
+
+
+def _told(reads: dict) -> list[int]:
+    """The series that say when they are blank."""
+    return [i for i, flags in enumerate(zip(*reads["blanks"], strict=True)) if any(flags)]
+
+
+def _neighbours(s: dict, lines: int) -> tuple[np.ndarray, np.ndarray]:
+    """For each line, the places of the lines in its window, and which of those exist."""
+    back = (s["window"] - 1) * s["gaps"]
+    begin = -back if s["sees"] == "earlier" else -((s["window"] - 1) // 2) * s["gaps"]
+    at = np.arange(lines)[:, None] + begin + np.arange(s["window"]) * s["gaps"]
+    inside = (at >= 0) & (at < lines)
+    return np.where(inside, at, 0), inside
+
+
+def _waves(lines: int, size: int) -> np.ndarray:
+    """A pattern for each place, counted back from the last line, so that near lines have similar ones."""
+    back = np.arange(lines)[::-1, None]
+    turns = back / 10_000 ** (np.arange(0, size, 2) / size)
+    return np.stack([np.sin(turns), np.cos(turns)], 2).reshape(lines, -1)[:, :size]
+
+
+def _remember(torch: Any, s: dict, w: dict, v: Any, full: Any, learning: bool, dice: Any) -> Any:
+    """A GRU or LSTM. Lines that hold nothing are skipped: the others move together, so PyTorch reads them in one go,
+    and move back afterwards."""
+    n, lines, _ = v.shape
+    both, size = 2 if s["direction"] == "both" else 1, s["units"]
+    if full is None:
+        full = torch.ones((n, lines), dtype=torch.bool, device=v.device)
+    count = full.sum(1)
+    place = torch.arange(lines, device=v.device).expand(n, lines)
+    # Where the first, second, … line with something stands. The empty ones come after them.
+    order = torch.argsort(torch.where(full, place, place + lines), 1)
+    backwards = torch.where(place < count[:, None], count[:, None] - 1 - place, place)
+    held = (place < count[:, None])[:, :, None]
+    pick = lambda a, at: a.gather(1, at[:, :, None].expand(-1, -1, a.shape[2]))  # noqa: E731
+    v = pick(v, order)
+    for layer in range(s["layers"]):
+        if layer and learning and s["dropout"]:
+            keep = torch.rand(v.shape, generator=dice, device=v.device) >= s["dropout"]
+            v = v * keep / (1 - s["dropout"])
+        ways = []
+        for way in range(both):
+            i = layer * both + way
+            own = [w[f"{i}_weights"].T, w[f"{i}_keep"].T, w[f"{i}_shift"]]
+            own = [p.contiguous() for p in (*own, torch.zeros_like(own[2]))]
+            start = v.new_zeros(1, n, size)
+            come = pick(v, backwards) if way else v
+            if s["memory"] == "gru":
+                out = torch.gru(come, start, own, True, 1, 0.0, False, False, True)[0]
+            else:
+                out = torch.lstm(come, (start, start), own, True, 1, 0.0, False, False, True)[0]
+            ways.append(out)
+        ends = torch.cat([out[torch.arange(n, device=v.device), (count - 1).clamp(min=0)] for out in ways], 1)
+        v = torch.cat([ways[0], *(pick(out, backwards) for out in ways[1:])], 2) * held
+    if s["gives"] == "last":
+        return ends * (count > 0)[:, None]
+    return torch.zeros_like(v).scatter(1, order[:, :, None].expand(-1, -1, v.shape[2]), v)
 
 
 def _together(torch: Any, said: Any, members: int, link: str) -> Any:
@@ -1227,6 +1742,69 @@ def _together(torch: Any, said: Any, members: int, link: str) -> Any:
     if link == "logit":
         return torch.logsumexp(f.logsigmoid(each), 1) - torch.logsumexp(f.logsigmoid(-each), 1)
     return torch.logsumexp(each, 1) - math.log(members) if link == "log" else each.mean(1)
+
+
+def _noisy(torch: Any, rows: Any, at: Any, params: dict, dice: Any) -> Any:
+    """These rows with some values hidden, so that a network has to work them out from the others: taken from another
+    row, or left at the average."""
+    shown, share = rows[at], float(params["noise"])
+    if not share:
+        return shown
+    hide = (torch.rand(shown.shape, generator=dice) < share).to(shown.device)
+    if params["noise_kind"] == "blank":
+        return shown.masked_fill(hide, 0.0)
+    other = torch.randint(len(rows), shown.shape, generator=dice).to(shown.device)
+    return torch.where(hide, rows.gather(0, other), shown)
+
+
+def _rebuild_first(
+    torch: Any, spec: dict, steps: list[dict], weights: list[dict], parts: dict, rows: Any, batch: int, rounds: int,
+    on_round: Any,
+) -> None:  # fmt: skip
+    """Let everything before the answer learn to give the rows back, some of their values hidden. The target is not
+    looked at. The weights then begin the real training from there, and the last step from its usual start."""
+    params, seed, answer = spec["params"], spec["seed"], steps[-1]
+    learned = [p for own in parts.values() for p in own if all(p is not v for v in weights[-1].values())]
+    if not learned:
+        return
+    reads = [s["reads"] for s in steps if s.get("reads")]
+    labels = {one["at"]: one["levels"] for r in reads for one in r.get("labels", [])}
+    numbers = {at for r in reads for at in r.get("numbers", [])}
+    numbers |= {at for r in reads for line in r.get("lines", []) for at in line if at is not None}
+    truth = [rows[:, sorted(numbers)]]
+    truth += [torch.nn.functional.one_hot(rows[:, at].long(), n).float() for at, n in sorted(labels.items())]
+    wanted = torch.cat(truth, dim=1)
+    wanted = (wanted - wanted.mean(0)) / torch.where((spread := wanted.std(0)) > 0, spread, 1.0)
+    dice = torch.Generator().manual_seed((seed + 3) % 2**63)
+    drops = torch.Generator(device=rows.device).manual_seed((seed + 4) % 2**63)
+    size = math.prod(answer["in"][0])
+    head = {
+        "weights": (torch.randn(size, wanted.shape[1], generator=dice) * 0.1 / math.sqrt(size)).to(
+            rows.device
+        ),
+        "shift": torch.zeros(wanted.shape[1], device=rows.device),
+    }
+    learned += [v.requires_grad_(True) for v in head.values()]
+    rate = float(params["learning_rate"]) if params["optimizer"] == "adamw" else core.STEP_SIZES["adamw"]
+    mover = torch.optim.AdamW(learned, lr=rate, weight_decay=0.0)
+    for done in range(1, rounds + 1):
+        wrong = 0.0
+        for at in torch.randperm(len(rows), generator=dice).split(batch):
+            if len(at) < min(len(rows), max(2, batch // 4)):
+                continue
+            at = at.to(rows.device).repeat_interleave(members_of(steps))
+            shown = _noisy(torch, rows, at, {"noise": 0.2, "noise_kind": "swap", **params}, dice)
+            said = _forward(torch, steps, [*weights[:-1], head], shown, True, drops)
+            error = (said - wanted[at]).square().mean()
+            mover.zero_grad(set_to_none=True)
+            error.backward()
+            torch.nn.utils.clip_grad_norm_(learned, 1.0)
+            mover.step()
+            wrong = float(error.detach())
+        if on_round:
+            on_round("rebuilding", done, rounds, wrong)
+    for value in learned:
+        value.grad = None
 
 
 def _enough_rows(steps: list[dict], rows: int) -> None:
@@ -1270,7 +1848,12 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
     aim, f = loss_of(spec), torch.nn.functional
     goal = aim["loss"]
     logs = goal in core.LOG_OBJECTIVES
-    center, spread = (0.0, 1.0) if classify else _begins(goal, y)
+    itself = spec["task"] == "itself"  # the row is its own target
+    several = spec["task"] == "steps"  # one answer for each period, in units of the past of its series
+    center, spread = (0.0, 1.0) if classify or several else _begins(goal, y)
+    if itself:
+        center, spread = y.mean(axis=0, dtype=np.float64), y.std(axis=0, dtype=np.float64)
+        spread = np.where(spread > 0, spread, 1.0)
     if goal == "percentage":
         parts = 1 / np.abs(y)
         weight = parts / parts.mean() * (1.0 if weight is None else weight)
@@ -1281,6 +1864,8 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
         target = torch.as_tensor(
             (y / math.exp(center) if logs else (y - center) / spread).astype(np.float32), device=device
         )
+    held = target.isfinite() if several else None
+    target = target.nan_to_num(0.0) if several else target
     counts = None if weight is None else torch.as_tensor(weight.astype(np.float32), device=device)
     level, extreme, focus = (aim.get(k, 0.0) for k in ("level", "extreme_from", "focus"))
     power = core.TWEEDIE_POWER
@@ -1308,7 +1893,7 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
                 else ((2 - power) * log).exp() / (2 - power) - truth * ((1 - power) * log).exp() / (1 - power)
             )
         else:
-            gap = truth - said[:, 0]
+            gap = truth - (said if itself or several else said[:, 0])
             if goal == "quantile":
                 each = torch.maximum(level * gap, (level - 1) * gap)
             elif goal == "huber":  # squared up to `extreme`, and from there a straight line
@@ -1316,6 +1901,10 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
                 each = torch.where(size <= extreme, gap * gap, extreme * (2 * size - extreme))
             else:
                 each = gap.abs() if goal in ("absolute", "percentage") else gap * gap
+        if itself:
+            each = each.mean(1)
+        elif several:  # over the periods that are known
+            each = (each * held[at]).sum(1) / held[at].sum(1).clamp(min=1)
         if goal == "focal":  # the surer the network is of the right class, the less a row counts
             each = (1 - torch.exp(-each)).clamp(min=1e-6) ** focus * each
         return (each if much is None else each * much[at]).mean()
@@ -1340,6 +1929,8 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             {"params": own, "weight_decay": float(params["weight_decay"]) * penalty, "speed": speed}
             for (penalty, speed), own in sorted(parts.items(), key=lambda p: p[0], reverse=True)
         ]
+        if first := int(params.get("rebuild_first", 0)):
+            _rebuild_first(torch, spec, steps, weights, parts, rows[places], batch, first, on_round)
         rate = float(params["learning_rate"])
         if params["optimizer"] == "sgd":
             mover = torch.optim.SGD(
@@ -1365,7 +1956,8 @@ def _learn(torch, spec, steps, x, y, classes, inner, weight, batch, device, on_r
             ends.pop()  # a very small last part would pull the network around, and says nothing to Normalize
         for a, b in itertools.zip_longest(ends, ends[1:]):
             at = mixed[a:b].flatten()
-            wrong = loss(_forward(torch, steps, weights, rows[at], True, dice), at)
+            shown = _noisy(torch, rows, at, params, order) if itself else rows[at]
+            wrong = loss(_forward(torch, steps, weights, shown, True, dice), at)
             mover.zero_grad(set_to_none=True)
             wrong.backward()
             learned = [p for g in mover.param_groups for p in g["params"]]
@@ -1502,6 +2094,8 @@ def check(model: dict, width: int | None, outputs: int) -> None:
     if width is not None and model["width"] != width:
         raise ValueError("the network does not fit the prepared columns")
     known: dict[str, tuple] = {}
+    if ahead := model["link"] == "steps":  # a forecast says how many periods it needs
+        outputs = model["steps"][-1]["out"][0] if model["steps"] else 0
     members = members_of(model["steps"])
     if not isinstance(members, int) or not 1 <= members <= _MEMBERS["high"]:
         raise ValueError("the number of members is not a number from 1 to 64")
@@ -1512,16 +2106,23 @@ def check(model: dict, width: int | None, outputs: int) -> None:
             or any(f not in known for f in step["from"])
         ):
             raise ValueError(f"step {step['id']} is unknown or reads from a later one")
-        reads = step.get("reads") or {"numbers": [], "labels": []}
+        reads = {"numbers": [], "labels": [], "lines": [], "blanks": [], **step.get("reads", {})}
         places = [*reads["numbers"], *(one["at"] for one in reads["labels"])]
+        for part in ("lines", "blanks"):
+            places += [p for line in reads[part] for p in line if p is not None]
         if any(not isinstance(p, int) or not 0 <= p < model["width"] for p in places):
             raise ValueError(f"step {step['id']} reads a column that is not there")
         inputs = [{"name": "", "of": [""], "label": False, "at": p} for p in reads["numbers"]]
         inputs += [{**one, "of": [""], "label": True} for one in reads["labels"]]
+        for m, (line, blanks) in enumerate(zip(reads["lines"], reads["blanks"], strict=True)):
+            for c, (at, blank) in enumerate(zip(line, blanks, strict=True)):
+                if at is not None:
+                    inputs.append({"name": f"{c}_{m}", "of": [""], "plain": True, "at": at, "blank": blank})
         try:
             settings = settings_of({"id": "x", "kind": step["kind"], "settings": step["settings"]})
             settings |= {} if step["from"] else {"columns": "all"}
-            [again] = measure([{**step, "settings": settings}], inputs, outputs, known, members)
+            settings |= {"part": "all", "latest": "last", "longest": 0} if step["kind"] == "readings" else {}
+            [again] = measure([{**step, "settings": settings}], inputs, outputs, known, members, ahead)
         except _Bad as bad:
             raise ValueError(str(bad)) from None
         if {k: tuple(v.shape) for k, v in own.items()} != again["weights"] or list(again["out"]) != step[
@@ -1563,10 +2164,24 @@ def _times(x: np.ndarray, weights: np.ndarray, quick: bool) -> np.ndarray:
 def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> np.ndarray:
     """The same as `_forward`, step by step, for rows that nothing is learned from."""
     made: dict[str, np.ndarray] = {}
+    there: dict[str, np.ndarray] = {}
     for step, w in zip(steps, weights, strict=True):
         kind, s, got = step["kind"], step["settings"], [made[i] for i in step["from"]]
         v = got[0] if got else x
-        if kind in ("input", "embedding", "tokens"):
+        full = _full(there, step)
+        if kind == "readings":
+            v, full = _moments_of(step["reads"], x)
+            if "apart" in w:
+                v = (v[:, None] * w["apart"]).reshape(-1, *v.shape[1:])
+                full = full.repeat(len(w["apart"]), axis=0)
+        elif kind == "recurrent":
+            v = _remembered(s, w, v, full, quick)
+        elif kind == "window":
+            at, inside = _neighbours(s, v.shape[1])
+            v = v if full is None else v * full[:, :, None]
+            near = (v[:, at] * inside[:, :, None]).reshape(*v.shape[:2], -1)
+            v = _bent(near @ w["weights"] + w["shift"], s["activation"], s["slope"])
+        elif kind in ("input", "embedding", "tokens"):
             numbers, labels = x[:, step["reads"]["numbers"]], step["reads"]["labels"]
             codes = [x[:, one["at"]].astype(np.int64) for one in labels]
             if kind == "input":
@@ -1587,17 +2202,33 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
                     elif "edges" in w:
                         low, wide = w["edges"][:, :-1], np.diff(w["edges"], axis=1)
                         real = wide > 0
-                        full = (numbers[:, :, None] - low) / np.where(real, wide, 1.0) * real
+                        part = (numbers[:, :, None] - low) / np.where(real, wide, 1.0) * real
                         lowest, highest = _open_ends(real)
-                        full = np.where(lowest, full, np.maximum(full, 0))
-                        full = np.where(highest, full, np.minimum(full, 1))
-                        lines.append((full[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
+                        part = np.where(lowest, part, np.maximum(part, 0))
+                        part = np.where(highest, part, np.minimum(part, 1))
+                        lines.append((part[:, :, None, :] @ w["weights"])[:, :, 0] + w["shift"])
                     else:
                         lines.append(numbers[:, :, None] * w["weights"] + w["shift"])
                 lines += [w[f"table{i}"][code][:, None] for i, code in enumerate(codes)]
                 v = np.concatenate(lines, axis=1)
             if "apart" in w:
                 v = (v[:, None] * w["apart"]).reshape(-1, *v.shape[1:])
+        elif kind == "per_step":
+            v = _bent(_times(v, w["weights"], quick) + w["shift"], s["activation"], s["slope"])
+            v = v.reshape(len(v), -1, s["size"])
+        elif kind == "cut":
+            v = v if full is None else v * full[:, :, None]
+            v, full = v.reshape(len(v), -1, s["length"]), None
+        elif kind == "neighbours":
+            at = _around(s, v.shape[1])
+            near = np.ones((1, *at.shape, 1), dtype=bool) if full is None else full[:, at, None]
+            v = (v[:, at] * near).sum(axis=2) / np.maximum(near.sum(axis=2), 1)
+        elif kind == "output" and v.ndim == 3:
+            if w["weights"].ndim == 3:
+                v = v.reshape(-1, len(w["weights"]), *v.shape[1:])
+                v = (v @ w["weights"] + w["shift"][:, None])[:, :, :, 0]
+            else:
+                v = (v @ w["weights"] + w["shift"])[:, :, 0]
         elif kind == "output" and w["weights"].ndim == 3:
             each = v.reshape(-1, len(w["weights"]), 1, v.shape[1])
             v = (each @ w["weights"])[:, :, 0] + w["shift"]
@@ -1618,11 +2249,14 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
         elif kind == "attention":
             n, t, d = v.shape
             size = d // s["heads"]
+            if s["order"] != "none":
+                v = v + (w["order"] if "order" in w else _waves(t, d).astype(v.dtype))
             asked = (
                 (v @ w["ask"] + w["ask_shift"]).reshape(n, t, 3, s["heads"], size).transpose(2, 0, 3, 1, 4)
             )
             asked = np.ascontiguousarray(asked)
             near = asked[0] @ asked[1].swapaxes(-1, -2) / math.sqrt(size)
+            near = near if full is None else near + ~full[:, None, None, :] * FAR
             near = np.exp(near - near.max(axis=-1, keepdims=True))
             near /= near.sum(axis=-1, keepdims=True)
             v = (
@@ -1634,17 +2268,67 @@ def _say(steps: list[dict], weights: list[dict], x: np.ndarray, quick: bool) -> 
                 v = np.concatenate(got, axis=-1)
             else:
                 for other in got[1:]:
-                    v = v + other if s["how"] == "add" else v * other
+                    v = _combined(s["how"], v, other)
         elif kind == "pool":
-            v = (
-                v.mean(axis=1)
-                if s["how"] == "average"
-                else v.max(axis=1)
-                if s["how"] == "largest"
-                else v.reshape(len(v), -1)
-            )
+            full = np.ones(v.shape[:2], dtype=bool) if full is None else full
+            held, some = full[:, :, None], full.any(axis=1, keepdims=True)
+            if s["how"] == "average":
+                v = (v * held).sum(axis=1) / np.maximum(full.sum(axis=1, keepdims=True), 1)
+            elif s["how"] == "largest":
+                v = np.where(held, v, FAR).max(axis=1) * some
+            elif s["how"] == "last":
+                v = v[np.arange(len(v)), v.shape[1] - 1 - full[:, ::-1].argmax(axis=1)] * some
+            else:
+                v = (v * held).reshape(len(v), -1)
         made[step["id"]] = v
+        if full is not None and v.ndim == 3:
+            there[step["id"]] = full
     return v
+
+
+def _moments_of(reads: dict, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The same as `_moments`."""
+    places, blanks = _spots(reads, x.shape[1])
+    wide = np.concatenate([x, np.zeros((len(x), 1), x.dtype), np.ones((len(x), 1), x.dtype)], axis=1)
+    blank = wide[:, blanks]
+    held = blank.min(axis=2) < 0.5
+    return np.concatenate([wide[:, places] * (1 - blank), blank[:, :, _told(reads)]], axis=2), held
+
+
+def _remembered(s: dict, w: dict, v: np.ndarray, full: np.ndarray | None, quick: bool) -> np.ndarray:
+    """The same as `_remember`: at a line that holds nothing, what is remembered stays as it was."""
+    (n, lines, _), size, both = v.shape, s["units"], 2 if s["direction"] == "both" else 1
+    full = np.ones((n, lines), dtype=bool) if full is None else full
+    for layer in range(s["layers"]):
+        outs, ends = [], []
+        for way in range(both):
+            own = [w[f"{layer * both + way}_{name}"] for name in ("weights", "keep", "shift")]
+            come = v @ own[0] + own[2]
+            kept, cell = np.zeros((n, size), v.dtype), np.zeros((n, size), v.dtype)
+            out = (
+                np.zeros((n, lines, size), v.dtype)
+                if s["gives"] == "every" or layer + 1 < s["layers"]
+                else None
+            )
+            for t in range(lines)[:: -1 if way else 1]:
+                now, held = _times(kept, own[1], quick), full[:, t, None]
+                if s["memory"] == "gru":
+                    gates = _bent(come[:, t, : 2 * size] + now[:, : 2 * size], "sigmoid")
+                    reset, fresh = gates[:, :size], gates[:, size:]
+                    new = np.tanh(come[:, t, 2 * size :] + reset * now[:, 2 * size :])
+                    new = new + fresh * (kept - new)
+                else:
+                    into, stay, new, give = np.split(come[:, t] + now, 4, axis=1)
+                    into, stay, give = (_bent(gate, "sigmoid") for gate in (into, stay, give))
+                    cell = np.where(held, stay * cell + into * np.tanh(new), cell)
+                    new = give * np.tanh(cell)
+                kept = np.where(held, new, kept)
+                if out is not None:
+                    out[:, t] = kept * held
+            outs.append(out)
+            ends.append(kept)
+        v = v if outs[0] is None else np.concatenate(outs, axis=2)
+    return np.concatenate(ends, axis=1) if s["gives"] == "last" else v
 
 
 def _averaged(said: np.ndarray, link: str) -> np.ndarray:
@@ -1655,20 +2339,38 @@ def _averaged(said: np.ndarray, link: str) -> np.ndarray:
     return out.reshape(said.shape).mean(axis=1)
 
 
+def lines_read(steps: list[dict]) -> int:
+    """How many readings in order the network goes through for each row. 0 when it reads none."""
+    return max((s["out"][0] for s in steps if s["kind"] == "readings"), default=0)
+
+
 def predict(model: dict, x: np.ndarray, quick: bool = False) -> np.ndarray:
     """One number per row, or one chance per class. With `quick` the last digits can depend on the other rows."""
     from threadpoolctl import threadpool_limits
 
     steps, weights = _filled(model["steps"]), _weights(model)
-    x = np.ascontiguousarray(x, dtype=np.float64)
-    widest = max(math.prod(s["out"]) for s in steps) * members_of(steps)
+    lines = lines_read(steps)
+    exact = np.float32 if quick and lines else np.float64
+    x = np.ascontiguousarray(x, dtype=exact)
+    weights = (
+        [{k: v.astype(exact, copy=False) for k, v in w.items()} for w in weights]
+        if exact is np.float32
+        else weights
+    )
+    widest = max(math.prod(s["out"]) * s["settings"].get("window", 1) for s in steps)
+    # What a memory works out for all its lines at once. It is let through in larger pieces, which its steps need.
+    units = max([s["settings"]["units"] for s in steps if s["kind"] == "recurrent"], default=0)
+    # Attention looks from every line at every other one.
+    heads = max([s["settings"]["heads"] for s in steps if s["kind"] == "attention"], default=0)
+    widest = max(widest, lines * units * 2, lines * lines * heads)
+    widest *= members_of(steps)
     size = max(1, min(4096, 4_000_000 // widest))
     parts = [x[i : i + size] for i in range(0, max(len(x), 1), size)]
     with threadpool_limits(1):
-        if len(parts) > 4:
+        if len(parts) > (1 if lines else 4):
             with ThreadPoolExecutor(core.asking_threads()) as pool:
                 said = list(pool.map(lambda part: _say(steps, weights, part, quick), parts))
         else:
             said = [_say(steps, weights, part, quick) for part in parts]
     out = _averaged(np.concatenate(said), model["link"])
-    return out if model["link"] == "softmax" else out[:, 0]
+    return out if model["link"] in ("softmax", "itself", "steps") else out[:, 0]

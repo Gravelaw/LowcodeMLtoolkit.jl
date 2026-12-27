@@ -16,16 +16,21 @@ from typing import Any
 import polars as pl
 
 from . import (
+    about,
     again,
     against,
     beside,
+    blanks,
     chartmaker,
     charts,
     check,
+    checklist,
     clean,
     cluster,
+    codes,
     collected,
     combine,
+    corrections,
     dashboards,
     data,
     describe,
@@ -35,13 +40,17 @@ from . import (
     forecasting,
     formulas,
     insight,
+    library,
+    measures,
     networks,
     notes,
     origin,
+    originals,
     outcomes,
     overview,
     own_code,
     patterns,
+    prepared,
     queries,
     rare,
     registry,
@@ -49,20 +58,25 @@ from . import (
     renames,
     renewal,
     reshape,
+    reuse,
     samples,
     scores,
     side_by_side,
     similar,
     space,
     sql,
+    standout,
     stats,
     summary,
     survival,
     target,
+    testlog,
     training,
     tryrow,
+    versus,
     visits,
     watch,
+    watched,
     weak,
 )
 from . import rules as table_rules
@@ -121,6 +135,9 @@ def set_task(store: Store, task: str) -> dict:
                 released = {*manifest.get("released", []), *locked.values()}
                 manifest["released"] = sorted(released)
                 manifest.pop("locks", None)
+            if task == "analysis":
+                for entry in manifest["tables"].values():
+                    entry.pop("locked", None)
 
     store.update(change)
     if before != task:
@@ -168,7 +185,7 @@ def remove_table(store: Store, table: str) -> dict:
 
 def score(
     store: Store,
-    source: str,
+    source: str | None = None,
     model: str | None = None,
     run: str | None = None,
     output: str = "label",
@@ -176,12 +193,19 @@ def score(
     name: str = "predictions.csv",
     reasons: int = 0,
     live: bool = False,
+    plan: dict | None = None,
+    since: str | None = None,
+    ahead: float | None = None,
     skip_bad: bool = False,
     rename: dict[str, str] | None = None,
+    original_tables: dict[str, str | None] | None = None,
 ) -> dict:
-    """Score a table of the project into its exports folder. `live` counts its rows as use of the model. With `skip_bad`
-    rows with a value that does not fit go to a file beside it, instead of stopping the others. `rename` says which
-    columns the model knows under another name: {column of the table: input of the model}."""
+    """Score a table of the project into its exports folder. With `original_tables`, the rows come from the tables behind the
+    one that the model learned from: {name then: table with the new rows}. `live` counts its rows as use of the model, and
+    `plan` gives columns that a forecast knows in advance another value. `since` and `ahead` are for rows already under
+    way, see `scoring.score_file`. With `skip_bad` rows with a value that does not fit go to a file beside it, instead of
+    stopping the others. `rename` says which columns the model knows under another name: {column of the table: input of
+    the model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -204,6 +228,20 @@ def score(
         raise PipelineError("Choose a run or a registered model.")
     if live:
         recorder = watch.recorder_for(folder)
+    if original_tables is not None:
+        if strange := [t for t in original_tables.values() if t and t not in store.manifest()["tables"]]:
+            raise PipelineError(
+                f"There is no table {', '.join(strange)}. Import the file first.", "not_found"
+            )
+        options = {"output": output, "contract": example, "reasons": reasons, "with_ids": True}
+        options |= {"plan": plan, "since": since, "ahead": ahead}
+        options["rejects"] = out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None
+        with recorder or contextlib.nullcontext():
+            result = export.score_originals(store, scorer, original_tables, out, recorder=recorder, **options)
+        export.note_scoring(store, scorer, ", ".join(filter(None, original_tables.values())), result)
+        return result
+    if not source:
+        raise PipelineError("Choose the table with the rows first.", "usage")
     columns = data.table_meta(store, source)["columns"]
     try:
         result = export.score_table_file(
@@ -216,6 +254,9 @@ def score(
             reasons=reasons,
             recorder=recorder,
             with_ids=True,
+            plan=plan,
+            since=since,
+            ahead=ahead,
             rejects=out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None,
             rename=rename or (None if run else renames.remembered(store, renames.key_of(folder), columns)),
         )
@@ -290,6 +331,27 @@ def renew_block(store: Store, graph: dict, node: str) -> dict:
     return networks.renew_block(networks.plain(graph), node)
 
 
+def saved_one(store: Store, kind: str, name: str, table: str | None = None) -> dict:
+    """One saved thing, and which of its columns the table lacks."""
+    found = reuse.entry(kind, name)
+    return {**found, "missing": reuse.missing(store, table, found) if table and "columns" in found else []}
+
+
+def read_saved_file(
+    store: Store, text: str, name: str | None = None, only: str | None = None, keep: bool = False
+) -> dict:
+    """What a file of a saved thing holds, and with `keep`, that as the next version here."""
+    found = library.from_file(text, name, only, keep)
+    if keep:
+        return found
+    content = found.pop("content")
+    return {
+        **found,
+        **reuse.told(found["kind"], content),
+        "taken": found["name"] in library.names(found["kind"]),
+    }
+
+
 def delete_block(store: Store, name: str) -> dict:
     return networks.delete_block(name)
 
@@ -326,18 +388,31 @@ def network_code(store: Store, network: str | None = None, graph: dict | None = 
 def drift_check(
     store: Store,
     model: str,
-    source: str,
+    source: str | dict[str, str | None],
     warn: float = 0.1,
     alert: float = 0.25,
     min_rows: int = 1000,
     options: dict | None = None,
     rename: dict[str, str] | None = None,
 ) -> dict:
+    """Compare new rows with those a version learned from. `source` can also be the original tables, by name."""
     folder = registry.resolve(store, model)
     scorer, baseline = Scorer(folder, model), registry.read_json(folder / "baseline.json")
     limits = {"warn": warn, "alert": alert, "min_rows": min_rows}
-    with registry.rows_for(store, scorer, source, options, rename) as lf:
+    if isinstance(source, dict):
+        if rename:
+            raise PipelineError(originals.OWN_NAMES, "usage")
+        with originals.rows_of(store, folder, source, options) as (lf, said):
+            return registry.drift(scorer, baseline, lf, **limits, unusual=said["unusual"])
+    rows = registry.rows_for(store, scorer, source, options, rename)
+    with rows as lf:
         return registry.drift(scorer, baseline, lf, **limits)
+
+
+def _a_table(store: Store, source: str) -> str:
+    """A page or an assistant can only name a table of the project. Files are for the command line and Python."""
+    store.table_entry(source)
+    return source
 
 
 BACKGROUND: dict[str, Callable] = {
@@ -352,6 +427,11 @@ BACKGROUND: dict[str, Callable] = {
     "profile": profile,
     "suggest_cleaning": clean.suggest,
     "overview": overview.overview,
+    "about": about.about,
+    "stands_out": standout.stands_out,
+    "blank_patterns": blanks.patterns,
+    "compare_tables": versus.compare,
+    "keep_differences": versus.keep,
     "preview_step": clean.preview_step,
     "check_rules": table_rules.check_table,
     "similar": similar.similar,
@@ -372,8 +452,12 @@ BACKGROUND: dict[str, Callable] = {
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
+    "make_list": checklist.make_list,
+    "read_list": checklist.read_list,
     "save_copy": data.save_copy,
     "save_file": data.save_file,
+    "prepared": prepared.prepared,
+    "save_prepared": prepared.export_prepared,
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,
     "register": registry.register,
@@ -389,8 +473,13 @@ IMMEDIATE: dict[str, Callable] = {
     "types": set_types,
     "roles": set_roles,
     "name_groups": patterns.name_groups,
+    "lists": checklist.lists,
     "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
+    "codes": codes.to_name,
+    "name_codes": codes.set_names,
+    "names_from_file": codes.from_upload,
+    "measures": measures.set_measures,
     "independent": related.set_independent,
     "count_once": data.set_counts_once,
     "rows_per_id": data.rows_per_id,
@@ -408,6 +497,8 @@ IMMEDIATE: dict[str, Callable] = {
     "event_values": lambda store, table, column: {
         "values": (values := data.event_choices(store, table, column)),
         "likely": data.likely_event(values),
+        "open": data.open_values(values),
+        "said": survival.meaning_of(store, table, column),
     },
     "queries": queries.queries,
     "keep_query": queries.keep_query,
@@ -447,6 +538,7 @@ IMMEDIATE: dict[str, Callable] = {
     "kept_overview": overview.kept_overview,
     "first_look": overview.first_look,
     "set_aside": overview.set_aside,
+    "may_explore": data.set_fine,
     "explain_change": explore.explain_change,
     "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
@@ -454,9 +546,15 @@ IMMEDIATE: dict[str, Callable] = {
     "relate_categories": stats.relate_categories,
     "relate_numbers": stats.relate_numbers,
     "regression": stats.regression,
+    "watched": watched.watched,
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
-    "test_log": stats.test_log,
+    "survival_table": survival.survival_table,
+    "test_log": testlog.test_log,
+    "test_questions": testlog.test_questions,
+    "set_question": testlog.set_question,
+    "logged_test": testlog.logged_test,
+    "test_again": testlog.test_again,
     "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
     "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
     "missing_columns": missing_columns,
@@ -469,6 +567,15 @@ IMMEDIATE: dict[str, Callable] = {
     "allow_code": scores.allow_code,
     "show_file": own_code.show_file,
     "allow_file": own_code.allow_file,
+    "saved": lambda store, kind=None, table=None: {"saved": reuse.listed(kind, store, table)},
+    "saved_one": saved_one,
+    "look_to_save": reuse.look,
+    "save_for_all": reuse.save,
+    "delete_saved": lambda store, kind, name: library.delete(kind, name),
+    "saved_file": lambda store, kind, name: library.as_file(kind, name),
+    "read_saved_file": read_saved_file,
+    "match_fixes": reuse.matches,
+    "use_fixes": reuse.use_fixes,
     "networks": networks.options,
     "get_network": networks.get_network,
     "save_network": networks.save_network,
@@ -500,6 +607,18 @@ IMMEDIATE: dict[str, Callable] = {
     "time_pattern": forecasting.time_pattern,
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,
+    "keep_forecast": lambda store, source, **more: corrections.keep(store, _a_table(store, source), **more),
+    "kept_forecasts": corrections.kept,
+    "kept_forecast": corrections.view,
+    "correct_forecast": corrections.correct,
+    "write_forecast": lambda store, forecast: corrections.write(store, forecast),
+    "read_corrections": lambda store, forecast, source, by, reason="": corrections.read(
+        store, forecast, _a_table(store, source), by, reason
+    ),
+    "compare_forecast": lambda store, forecast, source: corrections.compare(
+        store, forecast, _a_table(store, source)
+    ),
+    "delete_forecast": corrections.delete,
     "live_use": watch.live_use,
     "outcomes_arrive": watch.set_arrival,
     "describe_model": describe_model,
@@ -525,6 +644,8 @@ _STATISTICS = {
     "regression",
     "survival_curves",
     "survival_factors",
+    "survival_table",
+    "test_again",
     "test_log",
     "time_pattern",
 }

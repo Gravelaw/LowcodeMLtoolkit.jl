@@ -6,6 +6,7 @@ import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
 import { againDialog } from "./pages-again.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
+import { mayName, namesOf, openNames, openNamesFile } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
 import { reshapePage } from "./pages-reshape.js";
 import { cleanPage, openClean } from "./pages-quality.js";
@@ -117,6 +118,7 @@ function made(app, name, info, things, inShort) {
   const steps = [
     { title: shape ? "Reshaped table" : said ? "Combined tables" : from.inputs ? "SQL query" : from.copied ? "Copy" : "File", now: info.outdated.length ? "out of date" : lost.length ? "some values are blank now" : differs.length ? `${plural(differs.length, "difference")} from ${info.compared.with}` : from.name, gold: info.outdated.length > 0 || lost.length > 0 || Boolean(from.without), body: [
       h("p", null, from.name, " ", h("small", null, `${plural(info.original.rows, "row")}, ${size(from.bytes)}`)),
+      info.options.in_time && h("p", null, info.options.in_time),
       differs.length > 0 && h("div", { class: "form", style: { flex: "1 0 100%" } }, h("h3", null, `Compared with ${info.compared.with}`), list(differs.slice(0, 3)), differs.length > 3 && fold(`${differs.length - 3} more`, list(differs.slice(3))),
         lost.length > 0 && h("small", null, `Changing the type of ${lost.length === 1 ? lost[0] : "these columns"} shows the values again.`)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
@@ -138,7 +140,7 @@ function made(app, name, info, things, inShort) {
       asked && notice("warn", info.roles[asked.column] === asked.use ? `${asked.column} is used now, but not yet for these test rows. Set them aside again.` : `${asked.question} ${asked.text}`, info.roles[asked.column] !== asked.use && button("Answer…", choose("inputs"))),
       target && button(app.view.task === "forecasting" ? "Change target…" : "Change target or columns…", choose("target"), "text"),
       target ? button(mine ? "Change split…" : "Set test rows aside…", choose("rows"), mine ? "text" : "") : button("Choose what to predict…", choose("target"))] },
-    ["classification", "regression", "survival"].includes(app.view.task) && { title: "Prepare for models", now: prepWords(app, info)[0].toLowerCase(), body: [
+    ["classification", "regression", "survival"].includes(app.view.task) && { title: "Prepare for models", now: info.prep_from ? prepWords(app, info)[0] : prepWords(app, info)[0].toLowerCase(), body: [
       h("p", null, prepWords(app, info)[1]), button("Scale, fill, encode…", () => prepDialog(app, name), "text")] },
   ].filter(Boolean);
   const heads = steps.map(({ title, now, gold }, i) => h("button", { type: "button", class: gold ? "gold" : null, "aria-expanded": "false", "aria-controls": `step-${i + 1}`, onclick: () => {
@@ -248,6 +250,8 @@ async function rowsView(app, name) {
       const wanted = find.value.trim().toLowerCase(), hits = page.columns.filter((c) => c.toLowerCase().includes(wanted)), few = all ? hits : hits.slice(0, WIDE);
       grid.replaceChildren(few.length ? table(few.map((key) => {
         const number = page.rows.some((r) => typeof r[key] === "number");
+        const names = namesOf(app, name, key);
+        if (names) return { key, render: (r) => (r[key] == null ? h("i", null, "blank") : names[asStored(r[key])] ? `${names[asStored(r[key])]} (${asStored(r[key])})` : asStored(r[key])) };
         return { key, num: number, render: number ? (r) => (r[key] == null ? h("i", null, "blank") : asStored(r[key])) : null };
       }), page.rows, { label: `Rows of ${name}`, order, sorting: (key) => void sorting(key).catch((error) => toast(error.message, true)) /* a promise would make the heading take no second click */ }) : h("p", null, "No column matches."),
         ...(few.length < hits.length ? [h("p", null, h("small", null, `The first ${WIDE} of ${plural(hits.length, "column")}. `), button("Show all", () => { all = true; draw(); }, "text"))] : []));
@@ -282,7 +286,7 @@ async function rowsView(app, name) {
 
 const ROLE_WORDS = { feature: "Input", target: "Target: predict this", id: "Identifier", ignore: "Not used", group: "Group: keep together", time: "Time: earlier predicts later", weight: "Weight of the row" };
 const EVENT_WORDS = { ...ROLE_WORDS, target: "Time: how long until it happened", event: "Event: did it happen?", time: "Date: earlier predicts later" };
-const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date" };
+const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date", feature: "Input: say when you know it", ahead: "Known in advance", until_now: "Known only afterwards", fixed: "Never changes in a series" };
 /** Without anything to predict, a role only says what to leave out when rows are compared. */
 const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used" };
 const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with the target", missing: "Not in the rows to score", "new values": "New values", empty: "Empty", constant: "Never changes", "repeated id": "Repeated identifier", identifier: "Almost all different" };
@@ -365,7 +369,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   const words = !model ? ROW_WORDS : ({ forecasting: SERIES_WORDS, survival: EVENT_WORDS })[app.view.task] ?? (Object.values(info.roles).includes("event") ? { ...ROLE_WORDS, event: "Event: only for time until something happens" } : ROLE_WORDS);
   const apart = (c) => info.left_out[c.column];
-  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? "Input (automatic)" : "Used (automatic)");
+  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
@@ -421,8 +425,8 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { for (const c of chosen) if (key === "role" || c.type) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
     if (document.activeElement !== find) top.replaceChildren(find); // keeps the cursor while typing
     while (top.children.length > 1) top.lastChild.remove();
-    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => ["feature", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
-      : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
+    top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => [app.view.task === "forecasting" ? "ahead" : "feature", "until_now", "fixed", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
+      : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), button("Names from a file", () => openNamesFile(app, name), "text", { title: "Say what codes such as 1, 2 and 3 stand for" }), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
   }
   function drawBar() {
     const count = waiting(app, name), before = told;
@@ -516,7 +520,7 @@ function detail(app, p, f, warnings = [], c, edit, draw, info) {
   const unused = info.roles[c.column] === "ignore";
   return h("div", { class: "form" },
     warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
-    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name]))),
+    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(namesOf(app, p.table, f.name) ? `Change the names of ${f.name}` : `Name the codes of ${f.name}`, () => openNames(app, p.table, f.name))),
     columnPicture(app, p, f), whereFrom(app, p.table, c.column));
 }
 

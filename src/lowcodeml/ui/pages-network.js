@@ -5,65 +5,79 @@ import { bars, chart } from "./charts.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { STEP_DOWN, lossName, after, arrange, before, bendName, brief, canvas, downstream, nameOf, picture, places } from "./network-canvas.js";
-import { searchForm } from "./tuning.js";
+import { fill as fillIn, searchForm } from "./tuning.js";
+import { savedDialog } from "./saved.js";
 
 // ---- words
 
 /** What the list at the left says about a block, in very few words. */
 const HINTS = {
-  input: "what the table holds", embedding: "for many labels", tokens: "what Attention reads", dense: "the usual layer", attention: "compares the columns", activation: "bends the numbers",
+  input: "what the table holds", embedding: "for many labels", tokens: "what Attention reads", dense: "the usual layer", attention: "compares lines", activation: "bends the numbers",
+  readings: "a log, in order", recurrent: "reads line by line", window: "short patterns", per_step: "for whole forecasts", cut: "pieces of a series", neighbours: "smooths a series",
   normalize: "keeps one scale", dropout: "less learning by heart", join: "brings paths together", pool: "after Attention", output: "the prediction",
 };
 const GROUPS = [["layer", "Layers"], ["shape", "Between layers"], ["path", "Paths"], ["own", "Several in one"], ["start", "Beginnings"], ["end", "End"]];
 const FIELDS = {
-  columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
+  part: "Part of the series", length: "Lines in each piece", columns: "Columns", units: "Units", activation: "Activation", heads: "Heads", kind: "Activation", over: "Normalize", rate: "Share to ignore", how: "Bring together", repeat: "Times in a row", size: "Numbers for each", numbers: "Numbers go in as",
   slope: "Slope below zero", dropout: "Share of looks to ignore", waves: "Waves for each column", ranges: "Ranges for each column", frequency: "Speed of the waves at the start", bias: "Add a constant", start: "Weights begin", penalty: "Penalty for large weights, times the usual", speed: "Speed of learning, times the usual",
   loss: "Loss, what it learns to get right", level: "Level, 0.9: 9 in 10 stay below", extreme_from: "Extreme from this distance, in usual spreads", focus: "Focus on the hard rows", members: "Members, networks that learn side by side",
+  latest: "The latest reading is", longest: "Longest series", memory: "Kind of memory", layers: "Layers", direction: "Reads", gives: "Gives on", window: "Lines at a time", gaps: "Distance between them", sees: "Looks at", order: "Order of the lines",
   momentum: "How quickly the averages follow", epsilon: "Smallest spread", learned: "Learn a scale and a shift", learns: "Learns",
 };
 const FIELD_HINTS = {
+  part: "In a forecast of whole series, the past is what is known up to the start. Ahead is what is known in advance about each period to forecast.", length: "The number of lines must divide by it. 7 makes a line for each week of daily values.",
   units: "How many numbers this layer gives on. 0: as many as come in.", heads: "How many comparisons are made side by side.", rate: "0.2 ignores one number in five while learning. Predictions use all of them.", repeat: "Each one learns weights of its own.",
   slope: "What Leaky ReLU lets through of numbers below zero. 0 is the plain ReLU.", dropout: "While learning, each line overlooks this share of the others.", waves: "More waves can follow finer patterns.", ranges: "Each column is cut so that about as many rows fall into each range. More can follow finer patterns, and need more rows.", frequency: "Larger finds quicker ups and downs, and learns noise more easily.",
   bias: "One learned number per unit that is added. A Normalize right behind makes it needless.", start: "The random values before learning. Known as initialization.",
   penalty: "Multiplies the penalty of the training for this block. 0: none. Known as weight decay.", speed: "Multiplies the size of a step for this block. Known as learning rate.", learns: "No keeps the weights as they begin.",
   loss: "The network makes this small while it learns. The score that compares runs is chosen with each run, and can be another one.", focus: "0.1 is almost cross-entropy. Larger lets the rows it already gets right count less. Known as gamma.",
   members: "The answer is the average of all. They share most weights, so the network hardly grows, but 8 can take 8 times as long. Try 8 on a processor and 32 on a graphics card. Known as an ensemble.",
+  latest: "speed_back_1 is the latest one. For sales_1 to sales_12 from January on, it is the highest number.", longest: "The oldest readings beyond it are left out. 0: all of them.", memory: "They mostly do equally well. LSTM has more weights and takes longer.", layers: "Each further layer reads what the one before it says.",
+  direction: "Both ways doubles the numbers that it gives on.", gives: "Every line lets Attention, a sliding window or another memory go on from here.", window: "How many neighbouring lines it sees at once.", gaps: "1: right beside each other. 2 leaves one out in between, and so sees further.", order: "Columns have no order. Readings over time do.",
   momentum: "The share that each step adds to the averages that predictions use.", epsilon: "Keeps columns that hardly vary from being blown up.", learned: "Lets the network undo the common scale where that helps.",
 };
 // What the settings are called in PyTorch, for people who look them up there.
 const IN_PYTORCH = {
   units: "out_features", size: "embedding_dim", slope: "negative_slope", heads: "num_heads", dropout: "dropout", rate: "p", over: "BatchNorm1d, LayerNorm, RMSNorm", momentum: "momentum", epsilon: "eps", learned: "affine", bias: "bias",
+  memory: "GRU, LSTM", layers: "num_layers", direction: "bidirectional", window: "kernel_size", gaps: "dilation",
   start: "kaiming_normal_, xavier_normal_", penalty: "weight_decay", speed: "lr", learns: "requires_grad",
 };
 const VALUES = {
   relu: "ReLU, the usual one", gelu: "GELU, a smoother ReLU", silu: "SiLU, a smoother ReLU", selu: "SELU", leaky_relu: "Leaky ReLU", tanh: "tanh, between -1 and 1", sigmoid: "Sigmoid, between 0 and 1", none: "None, a straight layer",
-  batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", average: "Their average", largest: "The largest", all: "All of them, side by side",
+  batch: "over the rows of a step (batch)", layer: "within each row (layer)", rms: "by the size of each row (RMS)", beside: "Side by side", add: "Add them up", multiply: "Multiply them", take_away: "Take the others from the first", average: "Their average", largest: "The largest", last: "The last one", all: "All of them, side by side",
   yes: "Yes", no: "No", auto: "To suit the activation", he: "He, for ReLU", glorot: "Glorot (Xavier), for tanh and sigmoid",
   squared: "Squared error, aims for the average", huber: "Huber, extreme values count less", absolute: "Absolute error, aims for the middle", percentage: "Error in percent", quantile: "A low or high level (quantile)", poisson: "Poisson, for counts", tweedie: "Tweedie, for amounts with many zeros",
   cross_entropy: "Cross-entropy, for chances", focal: "Focal, for rare outcomes",
   straight: "one weight each", waves: "waves, for patterns that repeat or jump", ranges: "ranges, for jumps and bends",
 };
+// Where the same value means something else in one setting.
+const VALUES_OF = {
+  part: { all: "All of it", past: "The past", ahead: "The periods ahead" }, latest: { first: "Number 1", last: "The highest number" }, memory: { gru: "GRU, the usual one", lstm: "LSTM" }, direction: { forward: "From the oldest to the latest", both: "Both ways" },
+  gives: { last: "What it knows at the end", every: "What it knows at every line" }, sees: { earlier: "Only earlier lines", around: "Lines on both sides" },
+  order: { none: "Does not matter", waves: "Counted back from the last (waves)", learned: "Learned for each place" },
+};
 /** The settings of the training, in the words of the Model page. */
 export const TRAINING = {
   learning_rate: "Size of a step", weight_decay: "Penalty for large weights", batch_size: "Rows per step, 0 for automatic", max_epochs: "Rounds, at most", patience: "Rounds without progress before it stops", optimizer: "Way of learning", schedule: "Step size over time", momentum: "Share of the last step to keep", gradient_limit: "Longest gradient allowed, 0 for any", refit: "Learn from the left-out rows at the end", device: "Runs on",
+  rebuild_first: "Rounds of learning the rows first, 0 for none", noise: "Share of values hidden meanwhile", noise_kind: "Hide a value by",
 };
-export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No" };
+export const TRAINING_CHOICE = { adamw: "AdamW, the usual one", sgd: "SGD with momentum", careful: "Smaller when it stops improving", steady: "Always the same", falling: "Falls to zero, over all rounds", yes: "Yes", no: "No", swap: "Taking it from another row", blank: "Leaving it at the average" };
 
 const said = (text) => `${text[0].toUpperCase()}${text.slice(1)}`;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const labelOf = (kind, key) => (kind === "activation" && key === "kind" ? "Activation" : FIELDS[key] ?? key);
 /** A value of a setting in words. */
-const wordOf = (rule, value) => (rule.choices ? rule.words?.[value] ?? VALUES[value] ?? value : num(value));
+const wordOf = (rule, value, key) => (rule.choices ? (rule.words ?? VALUES_OF[key])?.[value] ?? VALUES[value] ?? value : num(value));
 /** The kinds of blocks. The answer offers only a loss that suits the target of this project. */
 function partsOf(app) {
-  const { parts } = app.info.networks, { settings } = parts.output, may = settings.loss.for[app.view.task];
+  const { parts } = app.info.networks, { settings } = parts.output, may = settings.loss.for[app.view.task === "forecasting" ? "regression" : app.view.task];
   if (!may) return parts;
   const loss = { ...settings.loss, choices: may, usual: may[1], words: { auto: `${said(lossName(may[1]))}, the usual one` } };
   return { ...parts, output: { ...parts.output, settings: { ...settings, loss } } };
 }
 /** A choice of values. One that no longer suits is still shown, so that it can be changed. */
-const choiceOf = (rule, value, use) => select([...new Set([...rule.choices, value])].map((c) => [c, wordOf(rule, c)]), value, use);
+const choiceOf = (rule, value, use, key) => select([...new Set([...rule.choices, value])].map((c) => [c, wordOf(rule, c, key)]), value, use);
 /** Whether a setting has any effect, given the others of its block. */
 const counts = (rule, all) => Object.entries(rule.when ?? {}).every(([key, values]) => values.includes(all[key]));
 /** What a block gives on, short enough to stand beside its arrow. */
@@ -126,7 +140,7 @@ function startPage(app, { networks, templates, blocks, parts, pytorch }) {
       networks.length > 0 && section("Your networks", null, h("ul", { class: "cards" }, mine)),
       section(networks.length ? "Begin a new one" : "Begin with one of these", null, h("p", null, "Each can be trained as it is, and changed as you like."), h("ul", { class: "cards" }, templates.map((t) => card(t.label, t.about, app.address("model", { view: "network", from: t.name }), t.graph)),
         card("Empty sheet", "Only the columns and the answer. Everything between them is yours.", app.address("model", { view: "network", from: "empty" }), null))),
-      section("Blocks to use again", null, h("p", null, "Several blocks that you choose on the drawing can be saved as one. It then stands in the list of blocks, in every project on this computer."),
+      section("Blocks to use again", button("Saved…", () => savedDialog(app, "block", { changed: () => app.reload() }), "", { title: "Save blocks as files, or add one from a file" }), h("p", null, "Several blocks that you choose on the drawing can be saved as one. It then stands in the list of blocks, in every project on this computer."),
         h("ul", { class: "cards" }, blocks.map((b) => h("li", null, h("h2", null, b.name), picture(b, parts, { height: 170 }), h("p", null, b.about), h("div", { class: "row above" }, h("small", null, b.built_in ? "Comes with the app" : `Your own, version ${b.version}`), !b.built_in && button("Delete…", () => forget(b), "text", { "aria-label": `Delete the block ${b.name}` })))))),
     ].filter(Boolean),
   };
@@ -500,7 +514,7 @@ function builder(app, state) {
         take(usual);
         tell("The usual value is back.");
       };
-      const mark = (value) => back.replaceChildren(...(same(value, usual) || rule.columns ? [] : [h("small", null, `Changed. Usual: ${wordOf(rule, usual)}`), button("Use the usual value", reset, "text", { "aria-label": `Use the usual value of ${labelOf(kind, key)}` })]));
+      const mark = (value) => back.replaceChildren(...(same(value, usual) || rule.columns ? [] : [h("small", null, `Changed. Usual: ${wordOf(rule, usual, key)}`), button("Use the usual value", reset, "text", { "aria-label": `Use the usual value of ${labelOf(kind, key)}` })]));
       fill();
       return { rule, node: row, changed: () => !same(now[key], usual), mark: () => mark(now[key]) };
     });
@@ -515,14 +529,15 @@ function builder(app, state) {
   }
   /** What a setting does, and its name in PyTorch. */
   function hintOf(kind, key) {
-    const what = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : FIELD_HINTS[key];
-    return [what, IN_PYTORCH[key] && `In PyTorch: ${IN_PYTORCH[key]}.`].filter(Boolean).join(" ") || undefined;
+    const what = key === "size" ? (kind === "embedding" ? "0: from the number of labels." : kind === "per_step" ? "How many numbers each period gets." : "How long the line of each column is.") : key === "penalty" && kind === "embedding" ? "0: none, the usual. 1: as in other blocks. Known as weight decay." : key === "units" && ["recurrent", "window"].includes(kind) ? "How many numbers it gives on for each line." : FIELD_HINTS[key];
+    const theirs = key === "size" && kind === "per_step" ? null : key === "units" ? { recurrent: "hidden_size", window: "out_channels" }[kind] ?? IN_PYTORCH[key] : IN_PYTORCH[key];
+    return [what, theirs && `In PyTorch: ${theirs}.`].filter(Boolean).join(" ") || undefined;
   }
   /** One setting as a field. What is typed counts when the field is left, or at once for a choice. */
   function setting(key, rule, value, use, kind) {
     const label = labelOf(kind, key);
-    if (rule.columns) return columnsField(value, use);
-    if (rule.choices) return field(label, choiceOf(rule, value, use), hintOf(kind, key));
+    if (rule.columns) return columnsField(value, use, kind);
+    if (rule.choices) return field(label, choiceOf(rule, value, use, key), hintOf(kind, key));
     const box = input(value, { type: "number", min: rule.low, max: rule.high, step: rule.whole ? 1 : rule.high > 1 || rule.standard % 0.05 ? "any" : 0.05 }), wrong_ = h("small", { class: "bad", role: "alert" });
     const base = { penalty: 0.01, speed: 0.001 }[key], effect = h("small"), work = () => (effect.textContent = base === undefined ? "" : `With the usual training: ${num(Number(box.value))} × ${base} = ${Number((Number(box.value) * base).toPrecision(3))}.`);
     work();
@@ -535,7 +550,7 @@ function builder(app, state) {
     });
     return h("div", null, field(label, box, hintOf(kind, key)), base !== undefined && effect, wrong_);
   }
-  function columnsField(value, use) {
+  function columnsField(value, use, kind) {
     const all = (found?.columns ?? []).map((c) => c.name), names = [...new Set(all)], own = Array.isArray(value), spot = h("div");
     const pick = () => {
       const picker = columnPicker("Which columns", [...new Set([...names, ...(own ? value : [])])], own ? value : []);
@@ -543,7 +558,7 @@ function builder(app, state) {
       spot.replaceChildren(picker);
     };
     if (own) pick();
-    return h("div", { class: "form" }, field("Columns", select([["all", "All of them"], ["numbers", "Only numbers"], ["labels", "Only labels"], ["own", "Choose…"]], own ? "own" : value, (v) => {
+    return h("div", { class: "form" }, field("Columns", select([["all", kind === "readings" ? "All that belong to a series" : "All of them"], ...(kind === "readings" ? [] : [["numbers", "Only numbers"], ["labels", "Only labels"]]), ["own", "Choose…"]], own ? "own" : value, (v) => {
       spot.replaceChildren();
       v === "own" ? pick() : use(v);
     })), spot);
@@ -798,8 +813,9 @@ export function networkSetting(app, graph, key) {
 /**
  * The part of a new run for a network of one's own: which drawing, whether it is ready, its settings, and what to search.
  * `own` are the fields of the training settings, `now()` gives {features, prep, log_target} as the form has them.
+ * Forecasts are not compared while they are trained (`compares`).
  */
-export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve }) {
+export function networkPart(app, { own, tip, stops, old, wanted, task, now, changed, solve, compares = true }) {
   const spot = h("div", { class: "form" }, h("small", null, "Looking for your networks…")), params = old?.spec.model === "custom_network" ? old.spec.params : {};
   let read = () => { throw new Error("Draw a network first."); }, ask = () => {}, opened = false;
   // What a network is compared with. A run that was trained in the same way before is used again.
@@ -811,7 +827,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
     againWords.textContent = `Run ${id}, which these settings come from`;
   };
   from(old?.id);
-  const compared = () => [tree.checked && "tree", !latestRun.hidden && again.checked && again.value, !earlier.hidden && before.checked && before.value].filter(Boolean);
+  const compared = () => ({ beside: [tree.checked && "tree", !latestRun.hidden && again.checked && again.value, !earlier.hidden && before.checked && before.value].filter(Boolean) });
   const compareWith = h("fieldset", null, h("legend", null, "Compare with"), tick("A boosted tree with its usual settings", tree), latestRun, earlier,
     h("small", null, "On the same rows and folds. What has not been trained yet comes first, so the first time takes longer."));
   const link = (query, words) => h("a", { href: app.address("model", { view: "network", ...query }) }, words);
@@ -883,13 +899,13 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       const drawn = Object.fromEntries(Object.values(answer.settings).filter(above).map((rule) => [rule.setting, rule.value]));
       if (own.boxes.objective) own.boxes.objective.drawn = { objective: drawn.loss === "auto" ? "squared" : drawn.loss, quantile: drawn.level };
       const boxes = Object.entries(answer.settings).filter(([key, rule]) => key in begun || !above(rule)).filter(([key, rule]) => key in begun || !rule.when || counts(rule, beside(key))).map(([key, rule]) => {
-        const box = rule.choices ? choiceOf(rule.setting === "loss" ? { ...partsOf(app).output.settings.loss } : rule, begun[key] ?? rule.value) : input(begun[key] ?? rule.value, { "aria-label": word(key) });
+        const box = rule.choices ? choiceOf(rule.setting === "loss" ? { ...partsOf(app).output.settings.loss } : rule, begun[key] ?? rule.value, undefined, rule.setting) : input(begun[key] ?? rule.value, { "aria-label": word(key) });
         return { key, rule, box, node: field(word(key), box), standard: String(rule.value) };
       });
       const optimizer = own.boxes.optimizer, sizes = app.info.models.custom_network.usual.learning_rate.optimizer;
       const search = () => { // the check gives the ranges for the first optimizer; another one takes other steps
         const { from, to } = answer.ranges.learning_rate, by = sizes[optimizer.value] / sizes.adamw, right = (v) => Number((v * by).toPrecision(6));
-        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } } });
+        return searchForm(app, { task, model: "custom_network", boxes: { ...own.fields, ...Object.fromEntries(boxes.map((b) => [b.key, b.node])) }, names: Object.fromEntries(Object.keys(answer.ranges).map((k) => [k, word(k)])), space: { ...answer.ranges, learning_rate: { from: right(from), to: right(to) } }, saved: { params: () => plain().params, apply: (params) => fillIn({ ...own.boxes, ...Object.fromEntries(boxes.map((b) => [b.key, b.box])) }, params) } });
       };
       let usual = search();
       optimizer.onchange = () => {
@@ -927,10 +943,10 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       };
       read = () => {
         const asked = plain();
-        if (way.value === "own") return { ...asked, beside: compared() };
+        if (way.value === "own") return { ...asked, ...(compares && compared()) };
         const search = usual.read(), all = { ...asked.grid, ...search.space };
         for (const k of Object.keys(all)) delete asked.params[k];
-        return { params: asked.params, grid: null, search: { ...search, space: all }, beside: compared() };
+        return { params: asked.params, grid: null, search: { ...search, space: all }, ...(compares && compared()) };
       };
       for (const one of [...Object.values(own.fields), ...boxes.map((b) => b.node)]) one.hidden = false; // the search hid those it would try
       own.tidy();
@@ -942,7 +958,7 @@ export function networkPart(app, { own, tip, stops, old, wanted, task, now, chan
       if (others) others.open = rare.some((b) => b.box.value !== b.standard);
       const training = fold("Settings of the training", h("small", null, "The usual values are filled in. They are a good start."), own.nodes, tip);
       training.open = opened;
-      settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "", compareWith);
+      settings.replaceChildren(own.goals, field("Settings", way), searching, training, boxes.length ? inner : "", compares ? compareWith : "");
     }
     spot.replaceChildren(...[
       pytorch && notice("bad", pytorch),

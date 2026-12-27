@@ -33,7 +33,7 @@ from . import (
     reshape,
     several,
     sql,
-    stats,
+    testlog,
     training,
 )
 from . import portable as core
@@ -928,7 +928,7 @@ def _again(
     kept, moved, fixed = [], [], []
     if title is not None and not same_report:
         _free(store, title)
-    with _beside(store) as draft, stats.tests_waiting() as tests:
+    with _beside(store) as draft, testlog.tests_waiting() as tests:
         locked = data.locks(draft.start)
         active = draft.start.get("active_split", {}).get("table")
 
@@ -995,7 +995,7 @@ def _again(
         if changed:
             draft.place(store, changed, locks, again=table)
     # From here on the new tables are in place. What follows says so in the report, and trains.
-    stats.log_waiting(store, tests)
+    testlog.log_waiting(store, tests)
     _change_charts(store, charts)
     name = Path(file).stem if file is not None else datetime.date.today().isoformat()
     where = _write_results(store, found, same_report, title, name, bool(wanted) and bool(changed))

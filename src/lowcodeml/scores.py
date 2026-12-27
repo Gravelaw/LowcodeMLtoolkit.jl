@@ -166,6 +166,7 @@ _USUAL_NAME = re.compile(r"[^\W_][\w .:%()+-]{0,39}")
 _TAKEN = {"value", "rows", "rank", "id", "label", "seconds"}  # columns that stand beside scores in tables
 _CODE = "metrics.py"
 MOST = 30
+OF_CHANCES = ("auc_by_time", "brier_by_time", "brier_integrated")  # they need more than an order of the rows
 
 
 # ---- the user's own scores
@@ -642,6 +643,7 @@ def from_oof(oof: pl.DataFrame, spec: dict) -> tuple[np.ndarray, np.ndarray]:
     if core.is_survival(spec):
         chances = [f"chance_{i}" for i in range(len(spec["times"]))]
         real, said = ["actual", "happened", "within"], ["predicted", *chances]
+        real += ["ended"] if spec["event"].get("ended_by") else []
         return oof.select(real).to_numpy(), oof.select(said).to_numpy()
     if core.is_multiclass(spec):
         chances = oof.select(core.probability_columns(spec)).to_numpy()
@@ -720,13 +722,13 @@ def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: P
 
 
 def _simple_scores(store: Store, run: dict, spec: dict, own: dict) -> dict:
-    """The same scores for the simplest answer: the average, or the last season."""
+    """The same scores for the simplest answer: the average, or an earlier season."""
     from . import forecasting, training
 
     with contextlib.suppress(PipelineError, OSError):  # the rows can be deleted; then there is only the run
         split = training.get_split(store, run["split"])
         if spec["task"] == "forecasting":
-            plain = {**spec, "model": "baseline", "params": {}, "log_target": False}
+            plain = {**spec, **forecasting.plain(forecasting.guess_of(run))}
             return core.summarize(pf.backtest(forecasting._panel(store, split), plain, own=own)["scores"])
         path = tables.split_file(store, split["id"], "dev")
         wanted = [ROW, FOLD, *core.answer_columns(spec), *training._weight_column(spec)]

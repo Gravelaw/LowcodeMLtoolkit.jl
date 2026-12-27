@@ -2,7 +2,7 @@
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
 import { beneath, button, copyTable, field, fold, h, heightOf, highest, input, lowerEdge, num, plural, s, save, select, table, tick, toast } from "./core.js";
 import { centre, idOf, ink, short } from "./chart-plot.js";
-import { copyPicture, csv, picture, png } from "./chart-file.js";
+import { copyPicture, csv, excel, picture, png } from "./chart-file.js";
 
 // The sets of colours. Their values are tokens (tokens.css), other ones in light and in dark: --safe-1, --print-rest …
 const PALETTES = { "": "Standard", safe: "Easy to tell apart when colour blind", print: "Greys, for printing" };
@@ -20,6 +20,14 @@ export function dress(node, { colors = {}, palette, text = 1 }) {
     chosen ? node.style.setProperty(`--mine${tone.slice(1)}`, chosen) : node.style.removeProperty(`--mine${tone.slice(1)}`);
   }
   node.style.setProperty("--chart-text", text);
+}
+
+/** The words that stand around a chart on its page, up to the next heading or chart, for the full screen. */
+function around(box) {
+  const ends = (n) => !n || n.matches("header, h2, h3, h4, .chart-box"), above = [], below = [];
+  for (let n = box.previousElementSibling; !ends(n); n = n.previousElementSibling) if (n.matches("p, .notice")) above.unshift(n);
+  for (let n = box.nextElementSibling; !ends(n) && n.matches("p"); n = n.nextElementSibling) below.push(n);
+  return [...above, ...below].filter((n) => !n.hidden).map((n) => h("p", { class: n.matches(".lead") ? "lead" : null }, (n.matches(".notice") ? n.querySelector("p, div, span") ?? n : n).textContent));
 }
 
 /** How well a colour stands out from another one: 1 not at all, 21 the most. */
@@ -56,7 +64,8 @@ function describe(kind, { columns, rows, total = rows.length }) {
  * Wraps a drawing with its title, values on hover, table view and tools. `data` = {columns, rows}.
  * `detail` = async ({x, y}) => {points, note}: more points for the part that is shown, when only a sample was drawn.
  * `board()` puts the chart on a dashboard. `choose(pick)`: when the value of a mark that
- * stands for a group is kept, a button "Show only ..." gives {column: name} to it. `keep()` of the answer does what "Add to report" does.
+ * stands for a group is kept, a button "Show only ..." gives {column: name} to it. `choose.row` on a dashboard: {name(), charts,
+ * resize()}, the name under which the height of its row is kept, and what draws all of the row at that height. `keep()` of the answer does what "Add to report" does.
  */
 export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail, board, choose }) {
   const { plot } = svg, look = remembered(), view = plot.view;
@@ -75,13 +84,15 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything.${made.frames ? " Page down goes to the same place in the next panel." : ""} The same numbers are under Table.` }, svg);
   // On Explore a chart keeps its height when other columns are chosen.
   const name = () => ((q) => (location.hash.split("/")[2]?.startsWith("explore") ? `chart ${q.get("q") ?? ""}` : title))(new URLSearchParams(location.hash.split("?")[1]));
-  // The charts of a dashboard stand in rows and keep one height, so those have no edge.
-  const kept = () => (choose ? undefined : heightOf(name()));
+  // The charts in one row of a dashboard share one height.
+  const row = choose?.row, kept = () => heightOf(row ? row.name() : name());
   view.tall = kept();
-  const lower = lowerEdge(title, { name, now: () => Math.round(svg.getBoundingClientRect().height), least: () => made.can?.least ?? 160, most: () => Math.max(made.can?.least ?? 160, highest()), set: (size) => {
-    view.tall = size ?? undefined;
+  const resize = () => {
+    view.tall = kept();
     draw();
-  } });
+  };
+  const lower = lowerEdge(row ? `${title} and what stands beside it` : title, { name: row ? row.name : name, now: () => Math.round(svg.getBoundingClientRect().height), least: () => made.can?.least ?? 160, most: () => Math.max(made.can?.least ?? 160, highest()), set: () => (row ? row.resize() : resize()) });
+  row?.charts.add(resize);
   const viewBox = h("div", null, legend, stage, lower, tip);
   // Thousands of rows take a while to draw, so they wait until somebody asks for the table.
   const numbers = h("div", { class: "form" }), fillNumbers = () => numbers.firstChild || numbers.append(...[table(data.columns, data.rows.slice(0, ROWS), { label: `Numbers behind ${title}` }),
@@ -112,7 +123,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     drawn = { x: view.x, y: view.y };
     svg.append(over);
     over.replaceChildren();
-    lower.hidden = Boolean(choose) || !made.can?.tall;
+    lower.hidden = !made.can?.tall;
     if (lower.isConnected) lower.say();
     whole.disabled = !zoomed();
     closer.disabled = further.disabled = !made.axes.x && !made.axes.y;
@@ -429,7 +440,8 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const image = () => picture(svg, legend);
   const menu = h("div", { class: "menu of-actions", popover: "auto" },
     button("Image (PNG)", () => png(image(), `${file}.png`)), button("Drawing (SVG)", () => { save(new Blob([image()], { type: "image/svg+xml" }), `${file}.svg`); toast("Drawing saved to your downloads."); }),
-    button("Numbers (CSV)", () => { save(new Blob([csv(data)], { type: "text/csv" }), `${file}.csv`); toast("Numbers saved to your downloads."); }));
+    button("Numbers (CSV)", () => { save(new Blob([csv(data)], { type: "text/csv" }), `${file}.csv`); toast("Numbers saved to your downloads."); }),
+    button("Numbers (Excel)", () => excel(title, data, file, [["Note", note]]).catch((error) => toast(error.message, true))));
   menu.addEventListener("click", () => menu.hidePopover());
   const holds = h("small", { role: "status" });
   if (keep) menu.append(holds);
@@ -462,10 +474,13 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     button("Copy", () => (viewBox.hidden ? copyTable(data.columns, data.rows) : copyPicture(image(), data)), "text", { title: "Copy the picture, or the numbers when the table is shown" }),
     saving, menu, larger, keep && button("Add to report", () => keep(finding()), "text"), board && button("Add to dashboard", board, "text"),
     zooms && h("small", { class: "hint" }, "Drag to zoom, click to keep a value, Ctrl and wheel to zoom."));
-  const box = h("div", { class: "form chart-box" }, figure, choose && only, state, note && h("p", null, h("small", null, note)), tools, panel, said);
+  const words = h("div", { class: "form", hidden: true });
+  const box = h("div", { class: "form chart-box" }, words, figure, choose && only, state, note && h("p", null, h("small", null, note)), tools, panel, said);
   box.addEventListener("fullscreenchange", () => {
     const full = document.fullscreenElement === box;
     larger.textContent = full ? "Leave full screen" : "Full screen";
+    words.replaceChildren(...(full ? around(box) : []));
+    words.hidden = !words.firstChild;
     view.tall = full && made.can?.tall ? Math.max(260, innerHeight - (tools.getBoundingClientRect().bottom - box.getBoundingClientRect().top - svg.clientHeight) - 24) : kept();
     draw();
   });

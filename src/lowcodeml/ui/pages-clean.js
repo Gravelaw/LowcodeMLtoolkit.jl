@@ -6,6 +6,8 @@ import { formulaBox } from "./formula.js";
 import { brief, families, familyOf } from "./columns.js";
 import { ruleForm, ruleWords } from "./pages-rules.js";
 import { prepForm, prepResult } from "./prep.js";
+import { stampWords } from "./saved.js";
+import { datesLink } from "./pages-watched.js";
 
 export const refuse = (text) => { throw new ApiError({ title: text }); };
 
@@ -312,7 +314,7 @@ export const FIXES = {
       const dates = `(${formulaName(app, from.value)}, ${to.value ? formulaName(app, to.value) : `date(${typed("date", fixed.value, "the fixed date")})`})`;
       return { op: "derive", name: name.read(), formula: `${unit.value}_between${dates}` };
     };
-    return [read, field("From", from), field("To", to), day, field("In", unit, "From a birth date to a fixed date in years gives an age."), field("Name of the new column", name.box)];
+    return [read, field("From", from), field("To", to), day, field("In", unit, "From a birth date to a fixed date in years gives an age."), field("Name of the new column", name.box), datesLink(app, context.name, () => app.reload(), "How long until something happened, also where it has not yet…")];
   } },
   groups: { group: "New column", title: "Put numbers into groups", needs: ["number"], make(context, start) {
     const { app } = context, name = newName(context, ""), propose = () => name.propose(`${column.value} group`);
@@ -382,7 +384,7 @@ export const rowCost = (gone, rows) => (gone ? `${num(gone)} of ${plural(rows, "
 export const describeStep = (step, full = false) => {
   const listed = full ? (step.columns ?? []).join(", ") : brief(step.columns ?? []);
   return {
-    derive: () => `new column ${step.name} = ${full || step.formula.length <= 200 ? step.formula : `${step.formula.slice(0, 180)}…`}`,
+    derive: () => step.watched?.start && !full ? `new column ${step.name}: ${step.watched.unit} from ${step.watched.start} to ${step.watched.end}, or until ${step.watched.until}` : `new column ${step.name} = ${full || step.formula.length <= 200 ? step.formula : `${step.formula.slice(0, 180)}…`}`,
     rule: () => `rule: ${ruleWords(step.rule)}`,
     filter: () => `keep rows where ${step.formula}`,
     replace: () => {
@@ -438,7 +440,7 @@ export function foundIn(app, name) {
   }
   return each;
 }
-export const CARD_WORDS = { rule: "rows that break a rule", spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text", dates: "dates or times to put right", units: "numbers with units", currencies: "several currencies" };
+export const CARD_WORDS = { rule: "rows that break a rule", spelling: "different spellings", "perhaps the same": "different spellings", unknown: "codes for “not known”", "numbers as text": "numbers kept as text", "beyond the limit": "results beyond the limit of measurement", dates: "dates or times to put right", units: "numbers with units", currencies: "several currencies" };
 /** What was found in a few words, or nothing. Blanks and columns without content are told elsewhere on the page. */
 export const foundWords = (app, name) => (foundParts(app, name).length ? `Found: ${foundParts(app, name).join(", ")}.` : "");
 export function foundParts(app, name) {
@@ -515,6 +517,7 @@ export function effect(app, name, step, seen) {
 export function prepWords(app, info) {
   const { standard, automatic } = app.info.prep, now = { ...standard, ...info.prep };
   const same = (other) => Object.entries({ ...standard, ...other }).every(([k, v]) => JSON.stringify(now[k]) === JSON.stringify(v));
+  if (info.prep_from) return [stampWords(info.prep_from), "A saved preparation. Every new model starts from it."];
   return same({}) ? ["Basic", "Blanks filled, numbers scaled, labels turned into numbers."] : same(automatic) ? ["Automatic", "The training rows decide what each column needs."] : ["Your own settings", "Every new model starts from them."];
 }
 
@@ -523,15 +526,17 @@ export function prepDialog(app, name) {
   const target = Object.keys(info.roles).find((c) => info.roles[c] === "target");
   const usable = [...Object.keys(info.types), ...info.derived].filter((c) => c !== target);
   const result = h("div", { class: "form" });
-  const start = { Basic: "basic", Automatic: "auto" }[prepWords(app, info)[0]] ?? "own";
+  const start = info.prep_from ? "own" : { Basic: "basic", Automatic: "auto" }[prepWords(app, info)[0]] ?? "own";
   let mode = start;
-  const read = () => (mode === "basic" ? {} : mode === "auto" ? app.info.prep.automatic : prep.read());
-  const way = (key, title, text) => h("label", { class: "check" }, h("input", { type: "radio", name: "prep", checked: key === start, onchange: () => {
+  const stamp = info.prep_from, read = () => (mode === "basic" ? {} : mode === "auto" ? app.info.prep.automatic : prep.read());
+  const radios = {}, choose = (key) => {
     mode = key;
+    radios[key].checked = true;
     prep.node.hidden = key !== "own";
     result.replaceChildren();
-  } }), h("span", null, h("b", null, title), h("br"), text));
-  const prep = prepForm(app.info.prep, info.prep, usable, null);
+  };
+  const way = (key, title, text) => h("label", { class: "check" }, (radios[key] = h("input", { type: "radio", name: "prep", checked: key === start, onchange: () => choose(key) })), h("span", null, h("b", null, title), h("br"), text));
+  const prep = prepForm(app.info.prep, info.prep, usable, null, { app, table: name, from: stamp, newer: info.newer?.preparation });
   prep.node.addEventListener("change", () => result.replaceChildren());
   prep.node.hidden = start !== "own";
   async function show() {
@@ -558,6 +563,7 @@ export function prepDialog(app, name) {
     way("basic", "Basic", "Fills blanks with the middle value, puts all numbers on one scale (standardizing) and turns labels such as cities into numbers. A good start."),
     way("auto", "Automatic", "Basic, and the training rows decide per column what else helps: limit extreme numbers, pull in long tails, add products of columns, drop columns that do not help."),
     way("own", "My own settings", "Choose each part yourself, also for single columns: averages, groups, words from text and more.")),
+  h("p", null, button("Use a saved one…", () => prep.openSaved(() => choose("own")), "text")),
   prep.node, ready ? h("p", null, button("Show what this does", show)) : notice("warn", target ? "To see the effect on your columns, first set test rows aside. You can already save your choice." : 'To see the effect on your columns, first set the column to predict to "Target" and set test rows aside. You can already save your choice.'), result);
   const { box, close } = dialog(`Prepare ${name} for models`, body, [closer("Cancel")]);
   box.classList.add("large");

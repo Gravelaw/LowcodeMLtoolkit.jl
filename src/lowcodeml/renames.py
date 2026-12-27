@@ -71,6 +71,11 @@ def _changes(before: dict[tuple, str], after: dict[tuple, str]) -> dict[str, str
     return {n: after[key] for key, n in before.items() if after.get(key, n) != n}
 
 
+def changed(old: list[dict], new: list[dict], columns: Iterable[str]) -> dict[str, str]:
+    """The columns that the new steps call otherwise than the old ones: {old name: new name}."""
+    return _changes(_all_names(old, columns), _all_names(new, columns))
+
+
 def settled(old: list[dict], new: list[dict], columns: list[str]) -> list[dict]:
     """The new steps of a table. One that was there before means the same columns as before, also when a new name that
     came before it is gone, or came."""
@@ -82,8 +87,8 @@ def settled(old: list[dict], new: list[dict], columns: list[str]) -> list[dict]:
         if place is not None:
             at, _ = left.pop(place)
             was, now = _all_names(old[:at], columns), _all_names(out, columns)
-            if changed := _changes(was, now):
-                step = core.rename_step(step, changed)
+            if other := _changes(was, now):
+                step = core.rename_step(step, other)
                 if step["op"] == "rename" and not step["names"]:
                     continue
             if step["op"] == "derive" and step["name"] in now.values() and step["name"] not in was.values():
@@ -98,7 +103,7 @@ def settled(old: list[dict], new: list[dict], columns: list[str]) -> list[dict]:
 
 def follow(entry: dict, steps: list[dict], columns: list[str]) -> dict:
     """What is saved about the columns of a table, for those that these steps call otherwise than its steps do now."""
-    new = _changes(_all_names(entry["steps"], columns), _all_names(steps, columns))
+    new = changed(entry["steps"], steps, columns)
     if not new:
         return {}
 
@@ -118,6 +123,12 @@ def follow(entry: dict, steps: list[dict], columns: list[str]) -> dict:
         }
     if entry.get("independent"):
         out["independent"] = [name(c) for c in entry["independent"]]
+    if kept := entry.get("endings"):
+        out["endings"] = kept | {"column": name(kept["column"])}
+    if entry.get("codes"):
+        out["codes"] = {name(c): e for c, e in entry["codes"].items()}
+    if entry.get("measures"):
+        out["measures"] = {name(c): name(by) if by else by for c, by in entry["measures"].items()}
     if entry.get("rules"):
         out["rules"] = [core.rename_rule(r, new) for r in entry["rules"]]
     if kept := entry.get("outcomes"):
@@ -133,9 +144,14 @@ def charts_follow(store: Store, table: str, old: list[dict], new: list[dict], co
     """Saved charts and dashboards use the names that its columns have after the new steps."""
     from . import chartmaker, dashboards
 
-    if names := _changes(_all_names(old, columns), _all_names(new, columns)):
+    if names := changed(old, new, columns):
         chartmaker.follow_names(store, table, names)
         dashboards.follow_names(store, table, names)
+
+
+def there(steps: list[dict], columns: Iterable[str]) -> set[str]:
+    """What the columns are called after the steps, with those that formulas make."""
+    return set(_all_names(steps, columns).values())
 
 
 def older_names(store: Store, table: str) -> dict[str, str]:
@@ -184,6 +200,28 @@ def since(store: Store, table: str, kept: dict[str, list] | None) -> dict[str, s
     return {a: b for a, b in out.items() if a != b}
 
 
+def kept_by(recipe: dict) -> dict[str, dict] | None:
+    """What `names_kept` said about the tables of a saved recipe: {table: names}. None for one that was saved before
+    this was kept: then nobody knows if a name was given before or after it."""
+    named = recipe.get("named")
+    # For a short time a reshaped table kept the names of its only table alone.
+    flat = named is not None and "table" in recipe and not all(isinstance(v, dict) for v in named.values())
+    return {recipe["table"]: named} if flat or (named == {} and "table" in recipe) else named
+
+
+def unsure(store: Store, recipe: dict, made: dict[str, dict]) -> list[str]:
+    """Names that an older recipe uses, and that another column had before. They are taken as they are today."""
+    if kept_by(recipe) is not None:
+        return []
+    used = {(t, c) for entry in made.values() for t, c in entry["from"] if c is not None}
+    out = []
+    for table in sorted({t for t, _ in used} & store.manifest()["tables"].keys()):
+        followed = since(store, table, None)
+        other = {a for a, b in since(store, table, {}).items() if followed.get(a, a) != b}
+        out += [f"{c} of {table}" for c in sorted(other) if (table, c) in used]
+    return out
+
+
 def pass_on(
     store: Store, name: str, kind: str, made: dict[str, dict], options: dict
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -199,8 +237,8 @@ def pass_on(
     before, was = meta["source"].get("made"), meta["options"].get(kind)
     if not before or not was:
         return {}, {}
-    kept = was.get("named", {})
-    new = {t: since(store, t, kept.get(t, {})) for t in store.manifest()["tables"]}
+    kept = kept_by(was) or {}
+    new = {t: since(store, t, kept.get(t)) for t in store.manifest()["tables"]}
     old_name, new_name = was.get("names"), options[kind].get("names")  # "where visit is 1"
 
     def about(entry: dict, then: bool) -> str:
@@ -324,6 +362,10 @@ def _uses(store: Store, table: str, columns: set[str]) -> dict:
         follows.append(f"{count} {'rule uses' if count == 1 else 'rules use'} it")
     if set(entry.get("prep", {}).get("columns", {})) & columns:
         follows.append("its settings in the preparation")
+    if set(entry.get("codes", {})) & columns:
+        follows.append("the names of its codes")
+    if {n for pair in entry.get("measures", {}).items() for n in pair if n} & columns:
+        follows.append("what was said about its measures")
     marked = {c: f"{c} " for c in columns}
     charts = [
         c["name"]
