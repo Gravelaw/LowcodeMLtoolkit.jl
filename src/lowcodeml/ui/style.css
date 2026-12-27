@@ -3105,6 +3105,21 @@ dialog.large {
   }
 }
 /* The columns of a table stay in sight in a split window: narrower fields, and the share of blanks in figures only. */
+/* What a difference means stands below its picture, so that it is in sight beside the panel. */
+@container page (width < 1060px) {
+  td .apart {
+    display: grid;
+    gap: 0;
+    justify-items: start;
+    padding: var(--space-4) 0;
+  }
+  table:has(.apart) .num > i {
+    display: block;
+  }
+  table:has(.apart) :is(th, td) {
+    padding-right: var(--space-8);
+  }
+}
 @container page (width < 960px) {
   .wide :is(th, td) {
     padding-right: var(--space-8);

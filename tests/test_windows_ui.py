@@ -235,3 +235,15 @@ def test_a_query_typed_before_the_page_is_ready_is_kept(clinic, page):  # noqa: 
     held[0].continue_()
     expect(page.get_by_role("region", name="Result of the query")).to_be_visible()
     expect(query).to_have_value("SELECT age FROM people WHERE age > 40")
+
+
+def test_what_a_difference_between_runs_means_is_in_sight(clinic, page, tmp_path):  # noqa: F811
+    lc.open(tmp_path / "projects" / "clinic").train("baseline")
+    page.goto(f"{clinic}/model?run=0001")
+    runs = page.get_by_role("region", name="Runs", exact=True)
+    words = runs.get_by_text(re.compile("^(could be chance|clearly worse|clearly better)$"))
+    expect(words).to_have_count(1)
+    for width in (1440, 1366, 1280, 1180, 1110, 990, 700):
+        resize(page, width)
+        ends = [n.evaluate("(n) => n.getBoundingClientRect().right") for n in (words, runs)]
+        assert ends[0] <= ends[1], width
