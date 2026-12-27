@@ -221,7 +221,10 @@ def add_table(
         held = _held(store, name, meta, lf, progress)
         meta["notes"] += locked.words(name, held)
         stored = store_files.find(store.path / "data" / snapshot / "source")
-        if (
+        if given(meta):  # stays as it is, like a text file
+            if stored and _damaged(stored, meta):
+                replace(source, stored)  # the file that is imported again repairs it
+        elif (
             source.suffix in store_files.FORMS.values() and not stored
         ):  # everything above reads the given file
             progress("Storing the rows")
@@ -703,6 +706,13 @@ def _copy_in(path: Path, work: Path, options: dict, progress: Progress = silent)
 def new_meta(name: str, sha: str, size: int, dialect: dict, notes: list[str]) -> dict:
     source = {"name": name, "sha256": sha, "bytes": size}
     return {"source": source, "dialect": dialect, "notes": notes, "likely_header": None, "first_rows": []}
+
+
+def given(meta: dict) -> bool:
+    """Whether the stored rows of a snapshot are a Parquet file just as somebody imported it. Such a file is never
+    written again, also not in another form. What the app made, or put together from several files, says so."""
+    made = {"files", "inputs", "origins", "copied", "collected", "rows_sha256"}
+    return meta["source"]["name"].lower().endswith(".parquet") and not made & meta["source"].keys()
 
 
 def _copy(source: Path, target: Path, progress: Progress) -> tuple[str, int]:
@@ -2847,8 +2857,28 @@ def _typed_rows(store: Store, table: str, types: dict[str, str]) -> pl.LazyFrame
         if not (kept and place.with_suffix(".json").exists()):
             continue
         if any(known.get(c) == t for c, t in types.items()):
+            if any(known.get(c) != t for c, t in types.items()):
+                _as_given(store, meta)
             return _with_types(store_files.scan(kept), known, source, types)
+    _as_given(store, meta)
     return core.cast_table(source, types)
+
+
+def _damaged(file: Path, meta: dict) -> bool:
+    return (
+        given(meta) and file.suffix == ".parquet" and store_files.is_changed(file, meta["source"]["sha256"])
+    )
+
+
+def _as_given(store: Store, meta: dict) -> None:
+    """Refuse an imported Parquet file that somebody changed since, before typed rows are made from it."""
+    if _damaged(source_file(store, meta["id"]), meta):
+        name = meta["source"]["name"]
+        raise PipelineError(
+            f"The project's copy of {name} is damaged, or somebody changed it: its checksum is another one than at the "
+            f"import. Import {name} again in the same way, then everything goes on as before.",
+            "integrity",
+        )
 
 
 def _with_types(

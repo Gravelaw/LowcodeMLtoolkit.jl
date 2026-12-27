@@ -2,6 +2,7 @@
 
 import re
 
+import polars as pl
 import pytest
 
 pytest.importorskip("playwright")
@@ -47,3 +48,26 @@ def test_tables_can_be_moved_and_saved(page, workbench, tmp_path, monkeypatch): 
     expect(page.get_by_text("Saved 1 table")).to_be_visible()
     assert (p.store.path / "exports" / "tables" / "sales.parquet").is_file()
     assert not problems
+
+
+def test_imported_parquet_files_stay_and_the_page_says_so(page, workbench, tmp_path):  # noqa: F811
+    pl.DataFrame({"id": range(2000), "total": range(2000)}).write_parquet(tmp_path / "sales.parquet")
+    p = lc.create(tmp_path / "projects" / "demo")
+    p.add(tmp_path / "sales.parquet")
+    p.frame("sales")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("button", name="Project demo").click()
+    page.get_by_role("link", name="Project settings and log").click()
+    page.get_by_text("Stored tables").click()
+    expect(
+        page.get_by_text(re.compile(r"^1 file, .*\. Imported files stay as they were given\.$"))
+    ).to_be_visible()
+    page.get_by_role("button", name="Change how tables are stored").click()
+    expect(page.get_by_text("Imported files stay as they were given.", exact=False).last).to_be_visible()
+    page.get_by_role("radio", name=re.compile("Parquet files")).check()
+    page.get_by_role("dialog").get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_text(re.compile("1 file converted"))).to_be_visible()
+    page.get_by_role("link", name="Data", exact=True).first.click()
+    page.get_by_role("button", name="Where is sales saved?").click()
+    expect(page.get_by_text("with the copies that the app makes to read them faster")).to_be_visible()

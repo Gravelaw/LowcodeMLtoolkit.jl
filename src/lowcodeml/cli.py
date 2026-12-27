@@ -44,6 +44,7 @@ from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, S
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
 from .watched import UNITS
+from .words import plural
 
 EXIT = {
     "usage": 2,
@@ -3080,6 +3081,11 @@ def show_storage(result: dict) -> str:
             lines += [
                 f"{other} files still have the other form and work as before. Move them with --convert."
             ]
+    if result["given"]:
+        lines += [
+            f"Imported Parquet files stay as they were given: {plural(result['given'], 'file')}, "
+            f"{size_words(result['given_bytes'])}."
+        ]
     if not result["older_apps"]:
         lines += ["Versions of the app from before DuckDB files cannot open this project."]
     return "\n".join(lines)

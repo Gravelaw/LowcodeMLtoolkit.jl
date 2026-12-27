@@ -54,6 +54,7 @@ from . import (
     reuse,
     scores,
     several,
+    storage,
     summary,
     training,
     tuning,
@@ -515,7 +516,12 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def audit(project: str) -> dict:
         store = workspace.store(project)
         events = store.audit_log()
-        return {"intact": store.audit_intact(), "total": len(events), "events": events[-500:]}
+        return {
+            "intact": store.audit_intact(),
+            "total": len(events),
+            "events": events[-500:],
+            "sizes": storage.sizes(store),
+        }
 
     @app.get("/api/projects/{project}/assistants")
     def about_assistants(project: str) -> dict:

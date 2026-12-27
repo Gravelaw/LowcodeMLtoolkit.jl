@@ -58,6 +58,16 @@ def form(store: Store) -> str:
     return store.manifest().get("storage", "parquet")
 
 
+def is_changed(file: Path, sha256: str) -> bool:
+    """Whether a file is another one than its checksum says. Read once, and again only when it was written since."""
+    return _sum(*_state(file)) != sha256
+
+
+@functools.lru_cache(maxsize=256)
+def _sum(path: str, _changed: int, _size: int) -> str:
+    return core.sha256_file(path)
+
+
 def find(place: Path) -> Path | None:
     """The file with the rows of a place, in either form. Takes the place, or a file name with one of the endings.
 

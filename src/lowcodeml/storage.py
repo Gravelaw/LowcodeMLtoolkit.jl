@@ -15,7 +15,7 @@ from . import data
 from . import store_files as files
 from .jobs import busy_elsewhere
 from .portable import PipelineError
-from .project import FORMATS, Progress, Store, held, silent, size_words
+from .project import FORMATS, Progress, Store, held, read_json, silent, size_words
 
 NAMES = {"duckdb": "DuckDB files", "parquet": "Parquet files"}
 KINDS = ("parquet", "csv", "duckdb")
@@ -28,12 +28,15 @@ def storage(store: Store) -> dict:
     form = files.form(store)
     every = _stored(store)
     other = [f for f in every if f.suffix != files.FORMS[form]]
+    imported = [f for f in _stored(store, given=True) if f not in set(every)]
     return {
         "form": form,
         "files": len(every),
         "bytes": sum(map(_size, every)),
         "other_form": len(other),
         "other_bytes": sum(map(_size, other)),
+        "given": len(imported),  # imported Parquet files, which stay as they are
+        "given_bytes": sum(map(_size, imported)),
         "needs": max(map(_needs, every), default=0),  # free space that moving them takes, for a while
         "disk_free": shutil.disk_usage(store.path).free,
         "older_apps": store.manifest()["format_version"]
@@ -169,11 +172,26 @@ def save_tables(store: Store, kind: str = "parquet", progress: Progress = silent
     return {"folder": str(folder), "files": saved, "bytes": sum(_size(folder / f["file"]) for f in saved)}
 
 
-def _stored(store: Store) -> list[Path]:
-    """The stored files of the project. What a link leads to outside its folder belongs to somebody else."""
+def _stored(store: Store, given: bool = False) -> list[Path]:
+    """The stored files of the project, `given` with the imported Parquet files, which no conversion touches. What a
+    link leads to outside its folder belongs to somebody else."""
     endings, home = set(files.FORMS.values()), store.path.resolve()
     found = (f for name in FOLDERS for f in (store.path / name).rglob("*") if f.suffix in endings)
-    return sorted(f for f in found if f.is_file() and f.resolve().is_relative_to(home))
+    found = (f for f in found if f.is_file() and f.resolve().is_relative_to(home))
+    return sorted(f for f in found if given or not _as_given(f))
+
+
+def _as_given(file: Path) -> bool:
+    about = file.with_name("meta.json")
+    return file.name == "source.parquet" and about.is_file() and data.given(read_json(about))
+
+
+def sizes(store: Store) -> dict[str, int]:
+    """What each table takes on the disk: the rows as imported, and the copies with types that the app reads."""
+    tables = store.manifest()["tables"].items()
+    return {
+        name: sum(map(_size, (store.path / "data" / entry["snapshot"]).glob("*"))) for name, entry in tables
+    }
 
 
 def _needs(file: Path) -> int:

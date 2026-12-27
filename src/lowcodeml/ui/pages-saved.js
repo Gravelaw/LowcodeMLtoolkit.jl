@@ -126,7 +126,8 @@ export async function whereDialog(app, name, remove) {
   const { close } = dialog(`Where ${name} is saved`, [
     facts([
       [made ? "Made from" : "Your file", made ? source.name : `${source.name}. The app read it once and never changes it.`],
-      ["The rows as imported", place(`Kept in the project, ${size(source.bytes)}, and never changed.`, path("data", info.id))],
+      ["The rows as imported", place("Kept in the project and never changed.", path("data", info.id))],
+      ["Size", `${size(audit.sizes[name])}, with the copies that the app makes to read them faster`],
       ["Your changes", any ? place("Saved each time you press Save, as a list that is applied to those rows.", path("project.toml")) : "None yet. They would be saved as a list that is applied to those rows."],
       ["The whole project", place("Tables, models, charts you kept and this list. Copy the folder to keep a backup.", folder)],
     ]),
@@ -161,7 +162,8 @@ export function whatStays(app, name) {
 export function storedTables(app, stored) {
   const names = { duckdb: "DuckDB files", parquet: "Parquet files" }, other = stored.other_form;
   return fold("Stored tables", facts([["Stored as", names[stored.form]], ["Size", `${size(stored.bytes)} in ${plural(stored.files, "file")}`],
-    other > 0 && ["In the other form", `${plural(other, "file")}, ${size(stored.other_bytes)}. ${other === 1 ? "It works" : "They work"} as before.`]]),
+    other > 0 && ["In the other form", `${plural(other, "file")}, ${size(stored.other_bytes)}. ${other === 1 ? "It works" : "They work"} as before.`],
+    stored.given > 0 && ["Imported Parquet files", `${plural(stored.given, "file")}, ${size(stored.given_bytes)}. Imported files stay as they were given.`]]),
   h("div", { class: "row" }, button("Change how tables are stored…", () => storageDialog(app, stored, names)),
     Object.keys(app.view.tables).length > 0 && button("Save all tables as files…", () => saveAllDialog(app))));
 }
@@ -188,7 +190,7 @@ function storageDialog(app, stored, names) {
       done.still_open.length && `Another program has the old file open, so it goes next time: ${done.still_open.join(", ")}.`,
       done.failed.length && `Not converted, because its file cannot be read or written: ${done.failed.join(", ")}.`] : [])].filter(Boolean).join(" "), done?.failed.length > 0);
     app.reload();
-  }, h("p", null, "Rows, splits and models are the same in both forms."), chosen.node, line), [closer("Cancel")]);
+  }, h("p", null, "Rows, splits and models are the same in both forms. Imported files stay as they were given."), chosen.node, line), [closer("Cancel")]);
   show(stored.form);
 }
 

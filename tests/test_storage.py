@@ -16,8 +16,9 @@ from conftest import people
 from test_store_files import every_kind, leave_a_log
 
 import lowcodeml as lc
-from lowcodeml import project, storage
+from lowcodeml import data, project, storage
 from lowcodeml import store_files as files
+from lowcodeml.actions import run_action
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import Store, held
@@ -219,7 +220,7 @@ def test_a_stop_at_any_moment_leaves_every_table_readable(store):
     before = content(store)
     code = f"""
 import lowcodeml as lc
-from lowcodeml import project, storage
+from lowcodeml import data, project, storage
 from lowcodeml.project import Store
 print("on", flush=True)
 storage.convert_storage(Store({str(store.path)!r}))
@@ -287,3 +288,139 @@ def test_the_command_line(tmp_path, capsys):
     assert main(["save-all", "--kind", "csv", *place]) == 0
     assert (p.store.path / "exports" / "tables" / "a.csv").is_file()
     assert capsys.readouterr().out
+
+
+# ---- imported Parquet files
+
+
+@pytest.fixture
+def imported(tmp_path, monkeypatch):
+    """A project that keeps its rows as DuckDB files, with a Parquet file that somebody imported, and that file."""
+    monkeypatch.setattr(project, "STORAGE", "duckdb")
+    monkeypatch.setattr(storage, "GRACE", 0)
+    file = tmp_path / "people.parquet"
+    people(300).write_parquet(file)
+    p = lc.create(tmp_path / "project", task="classification")
+    p.add(file)
+    return p, file
+
+
+def original(p, table: str = "people") -> Path:
+    return data.source_file(p.store, p.store.table_entry(table)["snapshot"])
+
+
+def test_an_imported_parquet_file_stays_as_it_was_given(imported, tmp_path):
+    p, file = imported
+    kept = original(p)
+    assert (kept.name, kept.read_bytes()) == ("source.parquet", file.read_bytes())
+    p.roles("people", left="target")
+    p.split("people")
+    p.save_query("SELECT city, count(*) AS n FROM people GROUP BY city", "cities")
+    others = [f for f in p.store.path.rglob("*") if f.suffix in files.FORMS.values() and f != kept]
+    assert len(others) >= 4 and {f.suffix for f in others} == {
+        ".duckdb"
+    }  # typed rows, both parts, the result
+    # Several files put together are no file of the user, so they are kept like everything that the app makes.
+    folder = tmp_path / "parts"
+    folder.mkdir()
+    for n in range(2):
+        pl.DataFrame({"x": range(5)}).write_parquet(folder / f"{n}.parquet")
+    p.add(folder, "parts")
+    assert original(p, "parts").name == "source.duckdb"
+    # And it is read like before: other types, steps and all rows.
+    p.types("people", branch="category")
+    typed = files.read(data.view_path(p.store, "people"))
+    assert typed["income"].equals(people(300)["income"]) and typed["branch"].dtype == pl.String
+    assert file.read_bytes() == kept.read_bytes()
+
+
+def test_a_conversion_leaves_imported_files_out_and_says_so(imported, capsys):
+    p, file = imported
+    p.frame("people")
+    p.save_query("SELECT city FROM people", "cities")
+    kept, before = original(p), p.storage()
+    size = file.stat().st_size
+    assert (before["given"], before["given_bytes"], before["other_form"]) == (1, size, 0)
+    assert before["files"] == len(list(p.store.path.glob("data/*/*.duckdb")))
+    for form in ("parquet", "duckdb"):
+        told = p.storage(form, convert=True)
+        assert (told["converted"], told["other_form"], told["given"]) == (before["files"], 0, 1)
+        assert kept.read_bytes() == file.read_bytes() and not kept.with_suffix(".duckdb").exists()
+    assert main(["storage", "--project", str(p.store.path)]) == 0
+    assert "Imported Parquet files stay as they were given: 1 file, " in capsys.readouterr().out
+
+
+def test_a_changed_original_is_noticed_and_an_import_repairs_it(imported):
+    p, file = imported
+    rows, kept = p.frame("people"), original(p)
+    whole = kept.read_bytes()
+    people(300, seed=1).write_parquet(kept)
+    assert p.frame("people").equals(rows)  # the typed rows are there already
+    with pytest.raises(
+        PipelineError, match=r"copy of people\.parquet is damaged.*Import people\.parquet again"
+    ):
+        p.types("people", branch="category")
+        p.frame("people")
+    p.add(file, "people")
+    assert kept.read_bytes() == whole
+    p.types("people", branch="category")
+    assert p.frame("people").drop("branch").equals(rows.drop("branch"))
+
+
+def test_a_table_takes_the_room_of_both_files(imported):
+    p, file = imported
+    p.frame("people")
+    folder = original(p).parent
+    typed = [f for f in folder.glob("*.duckdb")]
+    both = file.stat().st_size + sum(f.stat().st_size for f in typed)
+    assert typed and both <= storage.sizes(p.store)["people"] <= both + 20_000  # and what describes them
+    run_action(p.store, "remove_table", {"table": "people"})
+    item = next(i for i in p.disk_space()["items"] if i["kind"] == "table")
+    assert item["bytes"] >= both
+    p.free_space([item["id"]])
+    assert not [f for f in folder.glob("*") if f.suffix in files.FORMS.values()]
+
+
+def test_a_project_with_an_original_can_be_handed_on(imported, tmp_path):
+    p, file = imported
+    p.roles("people", left="target")
+    p.split("people")
+    run = p.train("logistic")
+    shutil.copytree(p.store.path, tmp_path / "with somebody [else]")
+    shutil.rmtree(p.store.path)
+    other = lc.open(tmp_path / "with somebody [else]")
+    assert original(other).read_bytes() == file.read_bytes()
+    other.types("people", branch="category")  # typed rows are made from the original once more
+    assert files.count(data.view_path(other.store, "people")) == 300
+    assert other.storage("parquet", convert=True)["failed"] == []
+    other.export(run["id"], tmp_path / "script")
+    assert (tmp_path / "script" / "data" / "train.parquet").read_bytes() == file.read_bytes()
+
+
+def test_a_table_with_an_original_is_updated_from_a_new_file(imported, tmp_path):
+    p, file = imported
+    steps = [{"op": "drop_missing", "columns": ["age"]}]
+    data.set_steps(p.store, "people", steps)
+    first, before = original(p), p.frame("people")
+    (tmp_path / "new").mkdir()
+    newer = tmp_path / "new" / "people.parquet"
+    people(350, seed=2).write_parquet(newer)
+    p.add(newer)
+    assert original(p).read_bytes() == newer.read_bytes() and p.store.table_entry("people")["steps"] == steps
+    assert p.frame("people").height == people(350, seed=2)["age"].drop_nulls().len()
+    assert first.read_bytes() == file.read_bytes()  # for whoever goes back, until the disk space is freed
+    old = next(i for i in p.disk_space()["items"] if i["kind"] == "table")
+    assert old["title"] == "Earlier rows of people" and old["bytes"] > file.stat().st_size
+    p.add(file)
+    assert original(p) == first and p.frame("people").equals(before)
+
+
+def test_steps_on_an_original_can_be_undone(imported):
+    p, file = imported
+    before = p.frame("people")
+    data.set_steps(p.store, "people", [{"op": "drop_missing", "columns": ["age"]}])
+    p.types("people", branch="category")
+    assert p.frame("people").height < 300
+    data.set_steps(p.store, "people", [])
+    p.types("people", branch="integer")
+    assert p.frame("people").equals(before) and original(p).read_bytes() == file.read_bytes()
