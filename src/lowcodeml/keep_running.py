@@ -21,6 +21,7 @@ SYSTEMS = {
     "task": "Windows, as a scheduled task",
     "winsw": "Windows, as a service (WinSW)",
 }
+ON_WINDOWS = os.name == "nt"
 JOBS = ("service", "stream")
 WAIT = 10  # seconds before it is started again
 
@@ -37,7 +38,7 @@ def text_for(
     out: str | None = None,
 ) -> dict:
     """The file to save, where to put it, and the commands that install it, start it and take it away again."""
-    system = system or ("task" if os.name == "nt" else "systemd")
+    system = system or ("task" if ON_WINDOWS else "systemd")
     for word, value, known in (("system", system, SYSTEMS), ("job", job, JOBS)):
         if value not in known:
             raise PipelineError(f"{word} must be one of: {', '.join(known)}.", "usage")
@@ -65,7 +66,15 @@ def text_for(
     name = f"ithax-ml-{folder.parent.name}{'-stream' if job == 'stream' else ''}".replace(" ", "-")
     write = {"systemd": _systemd, "task": _task, "winsw": _winsw}[system]
     about = f"Ithax-ML {'scores a stream' if job == 'stream' else 'answers over HTTP'} with {model}"
-    return {"system": system, "name": name, **write(name, about, order, user, store.path, with_computer)}
+    found = write(name, about, order, user, store.path, with_computer)
+    here, there = ("Windows", "Linux") if ON_WINDOWS else ("Linux", "Windows")
+    if (system == "systemd") == ON_WINDOWS:  # paths and the user are those of this computer
+        inside = " In WSL, that is inside WSL, with Ithax-ML installed there." if there == "Linux" else ""
+        found["note"] = (
+            f"This text has the paths of {here}, so it does not work on {there}. Make it on the {there} computer that "
+            f"is to run the model.{inside} {found['note']}"
+        ).strip()
+    return {"system": system, "name": name, **found}
 
 
 def program() -> list[str]:

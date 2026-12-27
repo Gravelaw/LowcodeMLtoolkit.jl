@@ -78,3 +78,14 @@ def test_the_command_that_is_printed_can_be_read_and_wrong_settings_are_refused(
     for wrong in ({"system": "mac"}, {"job": "x"}, {"port": 0}, {"user": "a\nExecStart=evil"}):
         with pytest.raises(PipelineError):
             keep_running.text_for(store, "churn", **wrong)
+
+
+@pytest.mark.parametrize("on_windows", [True, False])
+def test_a_text_for_another_system_says_that_it_has_the_wrong_paths(store, monkeypatch, on_windows):
+    monkeypatch.setattr(keep_running, "ON_WINDOWS", on_windows)
+    notes = {
+        s: keep_running.text_for(store, "churn", system=s, user="dana")["note"] for s in keep_running.SYSTEMS
+    }
+    wrong = {s for s, note in notes.items() if "does not work on" in note}
+    assert wrong == ({"systemd"} if on_windows else {"task", "winsw"})
+    assert "inside WSL" in notes["systemd"] if on_windows else "administrator" in notes["task"]

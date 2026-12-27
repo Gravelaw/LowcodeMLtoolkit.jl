@@ -155,7 +155,7 @@ def test_a_damaged_or_harmful_package_is_refused_in_words_and_leaves_nothing(
     without = {k: v for k, v in about["files"].items() if k != "golden.json"}
     cases = {
         "outside its folder: ../known": naming("../known.txt"),
-        "outside its folder: /": naming(str(outside)),
+        "names a file outside its folder": naming(str(outside)),
         "outside its folder: C:": naming("C:known.txt"),
         "outside its folder: ..": naming(".."),
         "unexpected file: model.pkl": {**naming("model.pkl"), "model.pkl": b"known"},
