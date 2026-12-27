@@ -1,5 +1,6 @@
 """Choosing the type of a column, and how the file writes it, in a real browser."""
 
+import os
 import re
 
 import pytest
@@ -145,3 +146,20 @@ def test_refusing_new_labels_is_chosen_on_the_model_page(page, workbench, tmp_pa
     [run] = p.runs() if isinstance(p.runs(), list) else p.runs().to_dicts()
     assert "refuse" in (runs / str(run["id"]).zfill(4) / "run.json").read_text()
     assert not problems
+
+
+def test_a_condition_on_a_time_of_day(page, workbench, tmp_path):  # noqa: F811
+    (tmp_path / "calls.csv").write_text("n,clock\n1,08:15\n2,16:30\n3,17:45\n")
+    p = lc.create(tmp_path / "projects" / "calls")
+    p.add(tmp_path / "calls.csv")
+    p.types("calls", clock="time")
+    page.goto(workbench)
+    page.goto(f"{workbench.split('#')[0]}#/calls/data?view=sql&table=calls")
+    page.get_by_role("button", name="+ Add a condition").click()
+    page.get_by_label("Column to look at", exact=True).select_option(label="clock")
+    page.get_by_label("Condition", exact=True).select_option(label="is at or after")
+    page.get_by_label("Value", exact=True).fill("16:30")
+    expect(page.get_by_label("Query", exact=True)).to_have_value(re.compile("WHERE clock >= TIME '16:30:00'"))
+    expect(page.get_by_role("heading", name="2 rows", exact=True)).to_be_visible()
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.screenshot(path=f"{folder}/time-condition.png")
