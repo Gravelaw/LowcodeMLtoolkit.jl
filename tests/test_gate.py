@@ -1193,7 +1193,7 @@ async def test_values_that_a_person_typed_stay_here(p, tmp_path):
     typed = [
         {"op": "filter", "formula": "income != 9345677.25 and email != 'qx3@planted.example'"},
         {"op": "replace", "column": "city", "values": {"Zanzibarville": "Zanzibar"}},
-        {"op": "derive", "name": "older", "formula": "age > 41"},
+        {"op": "derive", "name": "older", "formula": "age > 41.0625"},
     ]
     p.steps("staff", typed)
     p.compare_groups("staff", "income", "left", where="income != 9345678")
@@ -1211,7 +1211,7 @@ async def test_values_that_a_person_typed_stay_here(p, tmp_path):
     calls += [("set_table_steps", {**T, "steps": steps}), ("describe_project", P)]
     calls += [("set_table_steps", {**T, "steps": [{"step": 9}]})]
     first, origin, done, second, wrong = await ask(server(tmp_path), calls)
-    assert not re.search(r"9345677|Zanzibar|41", first[2] + origin[2] + second[2])
+    assert not re.search(r"9345677|Zanzibar|41\.06", first[2] + origin[2] + second[2])
     seen = json.loads(second[2])["tables"]["staff"]["steps"]
     assert [s["op"] for s in seen] == ["filter", "replace", "derive", "filter"] and seen[3] == own
     assert seen[1] == {"step": 2, "op": "replace", "column": "city", "values_left_out": True}
