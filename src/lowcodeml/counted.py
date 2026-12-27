@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import json
 import re
+import shlex
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
@@ -19,7 +20,7 @@ from typing import Any
 import polars as pl
 
 from . import data
-from .portable import ROW, PipelineError, names_after
+from .portable import NUMERIC_TYPES, ROW, PipelineError, names_after
 from .project import ACTOR, Store
 from .words import listed
 
@@ -105,6 +106,7 @@ _ELSEWHERE = "|".join(
         # other scripts
         "患者|患者名|氏名|名前|姓名|客户|顾客|員工|员工|职工|学生|社員|従業員|顧客|会員|환자|이름|성명|고객|직원|학생|"
         "пациент|клиент|сотрудник|работник|фамилия|имя|фио|участник|студент|ученик|врач|πελατης|ασθενης|ονομα|"
+        "करमचर|मरज|गरहक|छतर|शकषक|नम|"
         "المريض|مريض|العميل|عميل|الموظف|موظف|الاسم|اسم|מטופל|לקוח|עובד|שם",
     )
 )
@@ -134,7 +136,7 @@ _THINGS = re.compile(
     r"hospital|clinic|company|supplier|vendor|manufacturer|language|colou?r|size|version|source|reason|method|material|"
     r"species|breed|variety|genre|title|song|movie|book|game|opening|event|campaign|page|url|file|batch|lot|order|"
     r"invoice|receipt|ticket|transaction|parcel|house|building|planet|star|gene|drug|test|treatment|arm|visit|"
-    r"diagnosis|disease|code|symptom|cabin)s?(?:$|[^\w])"
+    r"diagnosis|disease|symptom|cabin)s?$"
 )
 _FEW_NAMES, _FEW_NUMBERS = 5, 10  # fewer different ones in a column without "id" are kinds, not people
 
@@ -142,7 +144,7 @@ _FEW_NAMES, _FEW_NUMBERS = 5, 10  # fewer different ones in a column without "id
 def _plain(name: str) -> str:
     """The name of a column in small letters without accents, and in separate words: PatientenNr as `patienten nr`."""
     name = re.sub(r"(?<=[^\W\d_A-Z])(?=[A-Z])", " ", name).lower().translate(_LETTERS)
-    name = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    name = "".join(c for c in unicodedata.normalize("NFKD", name) if unicodedata.category(c)[0] != "M")
     return re.sub(r"[\W_]+", " ", unicodedata.normalize("NFC", name)).strip()
 
 
@@ -156,6 +158,11 @@ def _is_code(name: str) -> bool:
 
 def _is_amount(name: str) -> bool:
     return bool(_AMOUNTS.search(name) or _AMOUNTS_ELSEWHERE.search(_plain(name)))
+
+
+def _is_thing(name: str) -> bool:
+    """Whether a column is called after a kind of thing. The last word says it: a ticket_holder is no ticket."""
+    return bool(_THINGS.search(re.sub(rf"(?: (?:name|{_NUMBER_OF}))+$", "", _plain(name))))
 
 
 def _is_word(name: str) -> bool:
@@ -352,22 +359,130 @@ def _could_be_people(lf: pl.LazyFrame, settled: set[str]) -> list[str]:
     return sorted(c for c, n in found.items() if _MANY <= n["different"] < n["rows"] and n["called"] > 0.5)
 
 
-def unsaid(store: Store, table: str) -> list[str]:
-    """Columns with codes or names that come back, where nothing says whether they are people or things: neither a
-    person, nor a use, nor a name in any language that the program knows. Numbers about such a table wait until a person
-    says it, once."""
-    if stands_for(store, table) or who(store, table):
-        return []
+def is_imported(store: Store, table: str) -> bool:
+    """Whether a person has to say who a table is about. One that was made from others follows what they said there."""
+    tables = store.manifest()["tables"]
+    return not any(t in tables and t != table for t in behind(data.table_meta(store, table)))
+
+
+def _answered(store: Store, table: str) -> set[str] | None:
+    """The columns of the file that a person saw when they said which ones name people, or None: nobody said it yet."""
+    asked = store.manifest()["tables"][table].get(ASKED)
+    return None if asked is None else {*asked}
+
+
+def candidates(store: Store, table: str) -> dict[str, bool]:
+    """The columns of which a person says whether they name people, and whether the program thinks so: everything that
+    comes back in several rows and is no measured number, and codes and names that are there once."""
     state = json.dumps(
-        [str(store.path), table, store.manifest().get("active_split"), store.manifest()["tables"], "unsaid"],
+        [str(store.path), table, store.manifest().get("active_split"), store.manifest()["tables"], ASKED],
         sort_keys=True,
         default=str,
     )
-    if (kept := _kept.get(state)) is None:
-        found, others = _guess(store, table, frozenset(), True)
-        kept = [] if found else _open_names(data.scoped_scan(store, table)[0], others)
-        _kept[state] = kept
-    return kept
+    if (kept := _kept_candidates.get(state)) is not None:
+        return dict(kept)
+    lf, _ = data.scoped_scan(store, table)
+    schema, now = lf.collect_schema(), data.names_now(store, table)
+    columns = [
+        c
+        for c in dict.fromkeys(now.get(c, c) for c in data.table_meta(store, table)["types"])
+        if c in schema and (schema[c].is_numeric() or _is_text(schema[c]))
+    ]
+    about = {}
+    if columns:
+        asked = []
+        for c in columns:
+            one = pl.col(c).drop_nulls()
+            facts = [one.len().alias("rows"), one.n_unique().alias("different")]
+            if schema[c].is_numeric():
+                facts += [
+                    (one == one.round(0)).all().alias("whole"),
+                    (one < 0).any().alias("below"),
+                    (one == 0).any().alias("none"),
+                    one.filter(one > 0).min().cast(pl.Float64).alias("first"),
+                ]
+            else:
+                each = one.cast(pl.String).unique()
+                facts += [
+                    each.str.contains(_MEASURED).mean().alias("measured"),
+                    (each.str.contains(_FULL_NAME) | each.str.contains(_CODE)).mean().alias("called"),
+                ]
+            asked.append(pl.struct(facts).alias(c))
+        about = lf.select(asked).collect(engine="streaming").row(0, named=True)
+    said = who(store, table)
+    files = _files_of_people(store, table)  # called from_file, and yet each file can be one person
+    likely = {c for c in lone(store, table) if c in said or c in files or not _is_thing(c)} | {
+        c for c in columns if about[c]["different"] >= FEW and _is_short(c) and _names_rows(about[c], c)
+    }
+    # Where nothing is called after people, each column of codes or names could be the one.
+    likely = likely or {
+        c for c in (*_open_names(lf, set()), *people(store, table, unknown=True)) if not _is_thing(c)
+    }
+    likely = (likely | {*columns_of_people(store, table)}) - things(store, table)
+    settled = {*stands_for(store, table), *said}
+    found = {
+        c: c in likely
+        for c in columns
+        if c in likely or c in settled or (about[c]["different"] > 1 and _names_rows(about[c], c))
+    }
+    if len(_kept_candidates) > 200:
+        _kept_candidates.clear()
+    _kept_candidates[state] = found
+    return dict(found)
+
+
+_kept_candidates: dict[str, dict[str, bool]] = {}
+ASKED = "people_said"  # in the entry of a table: the columns of its file that a person saw when they said who it is about
+
+
+def _is_text(kind: pl.DataType) -> bool:
+    return kind == pl.String or isinstance(kind, pl.Categorical | pl.Enum)
+
+
+def _names_rows(about: dict, column: str) -> bool:
+    """Whether the values of a column could be names or codes of somebody, and are no measured number."""
+    repeats = about["different"] < about["rows"]
+    if "whole" not in about:
+        return (about["measured"] or 0) <= 0.5 and (repeats or (about["called"] or 0) > 0.5)
+    if not about["whole"] or about["below"]:
+        return False
+    if _is_code(column) or _is_short(column) or data.names_rows(column):
+        return True
+    if _is_amount(column) or _MEASURES.search(_plain(column)):
+        return False
+    # Nobody is number 0. But beside codes that begin at 1001, a 0 says that there is none.
+    return repeats and not (about["none"] and (about["first"] or 0) < _MANY)
+
+
+# Short words for a person or a number. They say too little to count by them unasked, but enough to be ticked.
+_SHORT_FORMS = re.compile(
+    r"(?:^|[^\w])(?:emp|empl|cust|pat|pers|ma|badge|login|account|acct|konto|rep|nr|no|num|nummer|number|numero|numer)"
+    r"(?: (?:id|nr|no|num|number|nummer|code|key))?$|[号號]$|^(?:nr|no|num|numero|numer) [^\W\d_]+$"
+)
+_MEASURES = re.compile(
+    r"(?:^|[^\w])(?:age|price|cost|fee|pay|income|salary|sales|revenue|amount|profit|tax|score|points|rating|weight|"
+    r"height|length|width|depth|distance|temperature|pressure|speed|duration|quantity|qty|pieces|calls|area|year|month|"
+    r"week|day|hour|minute|second|percent|rate|ratio)s?$"
+)
+
+
+def _is_short(name: str) -> bool:
+    return bool(_SHORT_FORMS.search(_plain(name))) and not _is_thing(re.sub(r"[\W_]*[^\W_]+$", "", name))
+
+
+def unsaid(store: Store, table: str) -> dict[str, bool] | None:
+    """The columns of a table of which a person still has to say whether they name people, with what the program thinks,
+    or None if they said it. An update of the table asks only about columns that are new."""
+    if not is_imported(store, table):
+        return None
+    if (said := _answered(store, table)) is None:
+        told = things(store, table)
+        return {c: likely for c, likely in candidates(store, table).items() if c not in told}
+    now = data.names_now(store, table)
+    new = {now.get(c, c) for c in data.table_meta(store, table)["types"] if c not in said}
+    if not new:
+        return None
+    return {c: likely for c, likely in candidates(store, table).items() if c in new} or None
 
 
 def _open_names(lf: pl.LazyFrame, others: set[str]) -> list[str]:
@@ -378,7 +493,7 @@ def _open_names(lf: pl.LazyFrame, others: set[str]) -> list[str]:
         for c, kind in schema.items()
         if (kind == pl.String or isinstance(kind, pl.Categorical | pl.Enum))
         and c not in others
-        and not _THINGS.search(_plain(c))
+        and not _is_thing(c)
         and not _OF_KINDS.search(c)
     ]
     if not texts:
@@ -404,40 +519,96 @@ def _open_names(lf: pl.LazyFrame, others: set[str]) -> list[str]:
         and (
             n["names"] > 0.5
             or (n["different"] >= FEW and n["codes"] > 0.5)
-            or (n["different"] >= _MANY and n["short"] > 0.5)
+            or (n["different"] >= FEW and n["short"] > 0.5)
         )
     )
 
 
-_FULL_NAME = r"^\p{Lu}[\p{L}.'’-]*,? (?:\p{Ll}{1,4} ){0,2}\p{Lu}[\p{L}.'’-]*(?: \p{Lu}\S*)?$|^[\p{Lo}·]{2,5}$"
+# In scripts without capitals every short word could be a name.
+_FULL_NAME = (
+    r"^\p{Lu}[\p{L}.'’-]*,? (?:\p{Ll}{1,4} ){0,2}\p{Lu}[\p{L}.'’-]*(?: \p{Lu}\S*)?$"
+    r"|^[\p{Lo}·][\p{Lo}\p{M}·]{1,14}(?: [\p{Lo}\p{M}·]{1,15}){0,3}$"
+)
+_ENDINGS = r"(?:\.[A-Za-z][A-Za-z0-9]{1,8}){1,2}$"  # of a file: .csv, .csv.gz, .sas7bdat
+_NAME_PART = r"[^\W\d_a-z][^\W\d_]*"
+_LIKE_A_NAME = re.compile(rf"^{_NAME_PART},? (?:[a-z]{{1,4}} ){{0,2}}{_NAME_PART}(?: {_NAME_PART})?$")
 _CODE = r"^\S*\d\S*$|^\S+@\S+$"
 _SHORT = r"^\S{1,30}(?: \S{1,30}){0,2}$"  # up to three words: a name of something, and no sentence
 
 
-def waits(store: Store, table: str, seen: frozenset[str] = frozenset()) -> dict[str, list[str]]:
-    """The tables, this one or those it was made from, of which a person has to say what a row is about."""
-    tables = store.manifest()["tables"]
-    if table in seen or table not in tables or data.table_meta(store, table)["id"] in allowed(store):
-        return {}
-    found = {table: own} if (own := unsaid(store, table)) else {}
-    for t in behind(data.table_meta(store, table)):
-        found |= waits(store, t, seen | {table})
-    return found
+def waits(store: Store, table: str) -> dict[str, dict[str, bool]]:
+    """The imported tables, this one or those it was made from, of which a person has to say who names people."""
+    return {t: open_ for t in _first(store, table) if (open_ := unsaid(store, t)) is not None}
 
 
-def question(store: Store, asks: dict[str, list[str]]) -> str:
-    """What a person has to answer about these tables, and where."""
-    shut = closed(store)
-    named_ = [f"{t}.{c}" for t, columns in asks.items() for c in columns if c not in shut]
-    if not named_:
-        return f"Nobody said yet who or what a row of {listed([*asks])} is about. {ALLOW}"
-    one = len(named_) == 1
-    return (
-        f"Nobody said yet who or what a row of {listed([*asks])} is about, so only its columns and its number of rows "
-        f"are sent. Ask the user whether {listed(named_)} {'names' if one else 'name'} people, or things such as shops "
-        "or machines. They answer once, under Project settings and log, or with: ithax-ml assistants --things "
-        f"{' '.join(named_)}. That names those that are things. Without a name behind it, all are people."
+def is_waiting(store: Store, table: str) -> bool:
+    """Whether a person has to say something about this table before its numbers are sent."""
+    first = _first(store, table)
+    return any(_answered(store, t) is None for t in first) or any(unsaid(store, t) is not None for t in first)
+
+
+def _first(store: Store, table: str) -> list[str]:
+    """The imported tables behind a table, or the table itself."""
+    tables, found, seen, look = store.manifest()["tables"], [], set(), [table]
+    while look:
+        if (name := look.pop()) in seen or name not in tables:
+            continue
+        seen.add(name)
+        if is_imported(store, name):
+            found.append(name)
+        else:
+            look += behind(data.table_meta(store, name))
+    return sorted(found)
+
+
+def question(store: Store, asks: dict[str, dict[str, bool]]) -> str:
+    """What a person has to say about these tables, and where."""
+    apart = {t: columns for t in asks if (columns := columns_of_people(store, t))}
+    shut = closed(store).union(*apart.values())
+    open_ = {t: {c: likely for c, likely in columns.items() if c not in shut} for t, columns in asks.items()}
+    likely = {t: [c for c, yes in columns.items() if yes] for t, columns in open_.items()}
+    command = [w for t, columns in likely.items() for w in ([f"{t}.{c}" for c in columns] or [t])]
+    guess = [f"{listed(columns)} in {t}" for t, columns in likely.items() if columns]
+    none = [t for t, columns in likely.items() if not columns]
+    guess += [f"none in {listed(none)}"] if none else []
+    others = [f"{t}.{c}" for t, columns in open_.items() for c, yes in columns.items() if not yes]
+    more = f" and {len(others) - _SAID} more" if len(others) > _SAID else ""
+    return " ".join(
+        [
+            f"Nobody said yet which columns of {listed([*asks])} name people, so only the columns and the number of "
+            f"rows are sent. Ask the user, only they can answer. It looks like: {'; '.join(guess)}.",
+            *([f"These come back in several rows too: {', '.join(others[:_SAID])}{more}."] if others else []),
+            *(
+                [f"{listed([*apart])} may have a column for each person. Their names are not sent."]
+                if apart
+                else []
+            ),
+            "They answer once for all tables, under Project settings and log, or with: ithax-ml assistants --people "
+            f"{shlex.join(command)}. A table without a column behind it has none that names people.",
+        ]
     )
+
+
+_SAID = 12  # so many columns are named in a question, the others are on the page
+
+
+def columns_of_people(store: Store, table: str) -> list[str]:
+    """Columns that are called like people, such as those of a class list with the marks of each pupil in a column of
+    its own. Every number about such a column is one about a single person."""
+    types, shut = (
+        data.table_types(store, table),
+        (store.manifest().get("assistants") or {}).get("never") or [],
+    )
+    if not is_imported(store, table) or _answered(store, table) is not None:
+        return []
+    return called_like_people(c for c, kind in types.items() if kind in NUMERIC_TYPES and c not in shut)
+
+
+def called_like_people(columns: Iterable[str]) -> list[str]:
+    """The names of columns that are those of people, if there are several and most of them can be nothing else."""
+    found = [c for c in columns if _LIKE_A_NAME.search(c)]
+    told = [c for c in found if not any(_is_thing(w) or _MEASURES.search(_plain(w)) for w in c.split())]
+    return found if len(found) >= 3 and len(told) > len(found) / 2 else []
 
 
 def lone(store: Store, table: str) -> set[str]:
@@ -446,17 +617,25 @@ def lone(store: Store, table: str) -> set[str]:
     lf, _ = data.scoped_scan(store, table)
     schema = lf.collect_schema()
     others = {*stands_for(store, table), *who(store, table), *named_}
-    texts = [
-        c
-        for c, kind in schema.items()
-        if kind == pl.String and c not in others and not _THINGS.search(_plain(c))
-    ]
+    texts = [c for c, kind in schema.items() if kind == pl.String and c not in others and not _is_thing(c)]
     if texts:
         full = lf.select(
             (pl.col(c).drop_nulls().str.contains(_FULL_NAME).mean() > 0.5).alias(c) for c in texts
         )
         named_ |= {c for c, yes in full.collect(engine="streaming").row(0, named=True).items() if yes}
-    return named_ | names_people(store, table)
+    return named_ | _files_of_people(store, table) | names_people(store, table)
+
+
+def _files_of_people(store: Store, table: str) -> set[str]:
+    """The column with the file or sheet of each row, if most are called after people, such as Anna Hansen.csv."""
+    column = data.table_meta(store, table)["source"].get("part_column")
+    column = data.names_now(store, table).get(column, column)
+    lf, _ = data.scoped_scan(store, table)
+    if column is None or lf.collect_schema().get(column) != pl.String:
+        return set()
+    parts = lf.select(pl.col(column).drop_nulls().unique()).collect(engine="streaming")[column]
+    parts = parts.str.replace(r"^.*\.[A-Za-z0-9]+, ", "").str.replace(_ENDINGS, "")
+    return {column} if (parts.str.contains(_FULL_NAME).mean() or 0) > 0.5 else set()
 
 
 def names_people(store: Store, table: str) -> set[str]:
@@ -464,40 +643,97 @@ def names_people(store: Store, table: str) -> set[str]:
     return who(store, table) | {*people(store, table, unknown=True)}
 
 
-def named(store: Store) -> list[tuple[str, str]]:
-    """The columns that say who or what a row is about, by table: what a person can answer for."""
-    out, tables = [], store.manifest()["tables"]
-    used = {t for name in tables for t in behind(data.table_meta(store, name)) if t != name}
-    for table in tables:
-        roles = store.table_entry(table)["roles"]
-        known = {c for c, r in roles.items() if r in WHO} | names_people(store, table)
-        known |= {*unsaid(store, table), *(lone(store, table) if table in used else ())}
-        out += [(table, c) for c in sorted(known | set(stands_for(store, table)))]
+def named(store: Store) -> dict[str, dict[str, bool]]:
+    """The columns of each table of which a person can say whether they name people, and what holds today: what they
+    said, or else what the program thinks."""
+    out = {}
+    for table in store.manifest()["tables"]:
+        if is_imported(store, table):
+            found = candidates(store, table)
+            if _answered(store, table) is not None:
+                counted_ = {*who(store, table), *people(store, table, unknown=True)}
+                new = unsaid(store, table) or {}
+                found = {c: new.get(c, c in counted_) for c in found}
+        else:
+            known, no = names_people(store, table), things(store, table)
+            found = {c: c not in no for c in sorted(known | set(stands_for(store, table)))}
+        if found or is_imported(store, table):
+            out[table] = found
     return out
 
 
-def answer(store: Store, wanted: Iterable[str]) -> None:
-    """Keep which columns stand for things, each written as `table.column`. The list replaces the one before. A column
-    that is no longer on it stands for people, also where the table that it came from says otherwise."""
+def answer(store: Store, people_: Iterable[str] = (), things_: Iterable[str] = ()) -> None:
+    """Keep what a person said about columns, each written as `table.column`: those of `people_` name people, those of
+    `things_` name shops, machines or other things. What was said before about other columns stays.
+
+    `people_` answers for its tables as a whole. A column there that is left out and looks as if it names people goes on
+    counting as one. The name of a table alone says that no column of it names people."""
     tables = store.manifest()["tables"]
-    wanted = {_of_table(store, name) for name in wanted}
-    before = {(t, c) for t in tables for c in things(store, t)}
-    if wrong := sorted(wanted - before - set(named(store))):
+    people_, things_ = [*people_], [*things_]
+    alone = {name for name in people_ if name in tables}
+    persons = {_of_table(store, name) for name in people_ if name not in tables}
+    no = {_of_table(store, name) for name in things_}
+    if both := sorted(persons & no):
+        raise PipelineError(f"Say either people or things about '{both[0][1]}', not both.", "usage")
+    if both := sorted(alone & {t for t, _ in persons}):
         raise PipelineError(
-            f"Nothing says that '{wrong[0][1]}' in '{wrong[0][0]}' names people, so its values are treated like any "
-            "label already.",
-            "usage",
+            f"'{both[0]}' alone says that no column of it names people. Leave it out.", "usage"
         )
 
-    # Whoever answers about a table sees all of its columns that are open, so the others name people.
-    open_ = {(t, c) for t in tables for c in unsaid(store, t)} - wanted
+    said: dict[str, dict[str, str]] = {}
+    for found, what in ((persons, PERSON), (no, THING)):
+        for table, column in found:
+            said.setdefault(table, {})[column] = what
+    apart, seen = [], {}
+    for table in {*alone, *(t for t, _ in persons), *(t for t, _ in no)}:
+        if not is_imported(store, table):
+            continue
+        mine, whole = said.setdefault(table, {}), table in alone or any(t == table for t, _ in persons)
+        singles = columns_of_people(store, table)
+        left = PERSON if whole and table not in alone else THING
+        apart += [c for c in singles if mine.get(c, left) == PERSON]
+        for c in singles:
+            mine.pop(c, None)
+        open_ = unsaid(store, table) or {}
+        if not whole and open_.keys() - mine.keys():
+            continue  # the others are still open
+        lf, _ = data.scoped_scan(store, table)
+        settle = {*lone(store, table), *_open_names(lf, set()), *_could_be_people(lf, set())}
+        for column, likely in open_.items():
+            if likely and column not in singles:
+                mine.setdefault(column, THING if table in alone else PERSON)
+            elif column in settle:
+                mine.setdefault(column, THING)
+        # A column in which each value is there once, and that holds no codes, is asked about when that changes.
+        now, asked = data.names_now(store, table), candidates(store, table)
+        once = [c for c in lf.collect_schema() if c not in asked and c in now.values()]
+        counts = [(pl.col(c).count() == pl.col(c).drop_nulls().n_unique()).alias(c) for c in once]
+        found = lf.select(counts).collect(engine="streaming").row(0, named=True) if once else {}
+        rows = {c for c, yes in found.items() if yes}
+        seen[table] = [c for c in data.table_meta(store, table)["types"] if now.get(c, c) not in rows]
 
     def change(manifest: dict) -> None:
-        for table, column in (wanted ^ before) | open_:
-            kept = manifest["tables"][table].setdefault("stands_for", {})
-            kept[column] = THING if (table, column) in wanted else PERSON
+        for table, answers in said.items():
+            if answers:
+                kept = manifest["tables"][table].setdefault("stands_for", {})
+                kept |= answers
+        for table, columns in seen.items():
+            entry = manifest["tables"][table]
+            entry[ASKED] = list(dict.fromkeys([*entry.get(ASKED, ()), *columns]))
+        if apart:
+            section = manifest.setdefault("assistants", {})
+            section["never"] = list(dict.fromkeys([*(section.get("never") or []), *apart]))
 
     store.update(change)
+
+
+def as_it_looks(store: Store) -> None:
+    """Answer for every table that waits what the program thinks. For data that the program made itself."""
+    open_ = {t: c for t in store.manifest()["tables"] for t, c in waits(store, t).items()}
+    if wanted := [
+        w for t, cs in open_.items() for w in ([f"{t}.{c}" for c, yes in cs.items() if yes] or [t])
+    ]:
+        answer(store, wanted)
 
 
 def _of_table(store: Store, name: str) -> tuple[str, str]:
@@ -514,6 +750,11 @@ def _of_table(store: Store, name: str) -> tuple[str, str]:
             f"Several tables have a column '{name}'. Say which one, such as {holding[0]}.{name}.", "usage"
         )
     raise PipelineError(f"No table has a column '{name}'. Write it as TABLE.COLUMN.", "column_missing")
+
+
+def persons(store: Store, table: str) -> set[str]:
+    """Columns of which a person said that they name people."""
+    return {c for c, a in stands_for(store, table).items() if a == PERSON}
 
 
 def things(store: Store, table: str) -> set[str]:
@@ -833,7 +1074,7 @@ def few(store: Store, table: str, fewest: int) -> str:
 def way_out(store: Store, table: str, column: str | None = None) -> str:
     """How a person can allow what was refused."""
     counted_by = [column] if column else people(store, table)
-    known = [c for t, c in named(store) if t == table and c in counted_by and c not in closed(store)]
+    known = [c for c in named(store).get(table, ()) if c in counted_by and c not in closed(store)]
     if not known:
         return ALLOW
     return (
@@ -936,7 +1177,7 @@ def is_unsure(store: Store, table: str) -> bool:
     """Whether nobody can tell how many people are behind this table, and no person allowed its numbers."""
     if data.table_meta(store, table)["id"] in allowed(store):
         return False
-    return _is_marked(store, table) or bool(waits(store, table))
+    return _is_marked(store, table) or is_waiting(store, table)
 
 
 def _is_lost(store: Store, table: str) -> bool:

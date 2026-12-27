@@ -14,6 +14,7 @@ dependencies = [
   "optuna>=5.0",
   "polars>=1.30",
   "psutil>=6.0",
+  "pyreadstat>=1.3.9",
   "scikit-learn>=1.7",
   "scipy>=1.14",
   "statsmodels>=0.14.4",
@@ -52,7 +53,7 @@ packages = ["src/lowcodeml"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-faulthandler_timeout = 180  # a test that hangs shows where
+faulthandler_timeout = 600  # a test that hangs shows where; the 225 calls of test_gate.py take minutes on Windows
 markers = ["slow: builds a separate environment; skip with -m 'not slow'"]
 filterwarnings = ["error::DeprecationWarning:lowcodeml"]
 

@@ -4,6 +4,7 @@ import json
 from itertools import combinations
 from math import factorial
 
+import lightgbm as lgb
 import numpy as np
 import polars as pl
 import pytest
@@ -101,6 +102,22 @@ def test_a_forest_is_as_good_as_the_one_in_scikit_learn():
     theirs = theirs.fit(df.select("a", "b").to_numpy(), df["n"]).predict(new.select("a", "b").to_numpy())
     error, reference = (np.sqrt(np.mean((new["n"].to_numpy() - p) ** 2)) for p in (ours, theirs))
     assert error < 1.1 * reference
+
+
+@pytest.mark.parametrize(("rows", "labels"), [(200, 5), (600, 30)])
+def test_a_forest_learns_from_labels_in_a_small_table(rows, labels):
+    """Labels in any order. The forest knows them nearly as well as if it got what each one stands for as a number."""
+    rng = np.random.default_rng(3)
+    means = rng.permutation(np.linspace(-4, 4, labels))
+    label, noise = rng.integers(0, labels, 3 * rows), rng.normal(size=3 * rows)
+    y = means[label] + 1.3 * rng.normal(size=3 * rows)
+    params, errors = core.check_model("random_forest", "regression", {}), []
+    for column, categorical in ((label.astype(float), [0]), (means[label], [])):
+        x = np.column_stack([column, noise])
+        model = core._fit_random_forest(params, False, x[:rows], y[:rows], categorical, 0, 1, 1)
+        trees = lgb.Booster(model_str=model["texts"][0])
+        errors.append(np.sqrt(np.mean((trees.predict(x[rows:]) + model["center"][0] - y[rows:]) ** 2)))
+    assert errors[0] < 1.25 * errors[1] and errors[0] < 0.75 * y.std()
 
 
 def test_a_forest_never_calls_anything_impossible():
