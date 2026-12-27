@@ -3998,6 +3998,10 @@ def packages(spec: dict) -> list[str]:
     needed = {
         {"random_forest": "lightgbm", STEP_TREES: "lightgbm"}.get(n, n) for n in names
     }  # a drawn network answers without PyTorch
+    if (spec.get("range") or {}).get(
+        "width"
+    ) == "row":  # the size of an error is learned by a small LightGBM model
+        needed.add("lightgbm")
     return sorted(needed & {"lightgbm", "xgboost"})
 
 
@@ -7054,10 +7058,153 @@ def fit_pipeline(
     return fitted
 
 
+# ---------------------------------------------------------------- a range around a predicted number
+
+RANGE_ROWS = 50_000  # validation rows that ranges are learned from, at most
+LEAST_RANGE_ROWS, LEAST_RANGE_GROUPS = 50, 20
+LEAST_SIZE = 0.2  # of the usual error: no row is so easy that its range has no width
+WIDTHS = ["row", "same"]
+OUTPUTS = ("label", "probability", "both", "range")
+_SIZE_PARAMS = {"n_estimators": 60, "learning_rate": 0.05, "num_leaves": 7, "min_child_samples": 20}
+
+
+def check_range(asked: Any = 0.8, width: str = "row") -> dict | None:
+    """How many of the real values a range should hold, and whether hard rows get a wider one. None: no range."""
+    if asked is None or asked is False or asked in ("off", "none", 0):
+        return None
+    if isinstance(asked, dict):
+        return check_range(**{"asked" if k == "share" else k: v for k, v in asked.items()})
+    try:
+        share = float(str(asked).strip().removesuffix("%"))
+    except ValueError:
+        share = math.nan
+    share = share / 100 if share > 1 else share
+    if isinstance(asked, bool) or not 0.5 <= share <= 0.99:
+        raise PipelineError(
+            "A range should hold 50 to 99 percent of the real values, such as 0.8 or 80. For none, use off.",
+            "usage",
+        )
+    if width not in WIDTHS:
+        raise PipelineError('The width of a range is "row" (wider for hard rows) or "same".', "usage")
+    return {"share": round(share, 4), "width": width}
+
+
+def _error_size(spec: dict) -> dict:
+    """The settings of a small model that learns how large the error of a row is."""
+    away = (
+        "weight",
+        "once",
+        "learn_weight",
+        "directions",
+        "networks",
+        "seeds",
+        "smote",
+        "target_scale",
+        "scaled",
+    )
+    return {
+        **{k: v for k, v in spec.items() if k not in away},
+        "model": "lightgbm",
+        "params": check_model("lightgbm", "regression", _SIZE_PARAMS),
+        "log_target": False,
+    }
+
+
+def _level_for(ratio: np.ndarray, share: float, weight: np.ndarray | None) -> float:
+    """The width that holds this share of new values: a little more than of the known ones, because they are few."""
+    if weight is None:
+        return float(np.sort(ratio)[min(math.ceil((len(ratio) + 1) * share), len(ratio)) - 1])
+    known = effective_rows(weight)
+    return weighted_level(ratio, weight, min(share * (known + 1) / known, 1.0))
+
+
+def learn_range(df: pl.DataFrame, spec: dict, gaps: np.ndarray) -> tuple[dict | None, str | None]:
+    """What a fitted model needs to give ranges, or why it cannot. `gaps`: how far each validation row was off, on the
+    scale that the model learned on. Rows that a model learned from would make every range too narrow."""
+    if not (wanted := spec.get("range")):
+        return None, None
+    if goal_of(spec)[0] == "quantile":
+        return (
+            None,
+            "This model answers with a level, which is one end of a range already, so there is no range around it.",
+        )
+    split, strategy = spec["split"], spec["split"]["strategy"]
+    fold = np.full(df.height, -1)
+    masks = [valid for _, valid in fold_masks(df[FOLD].to_numpy(), split)]
+    for number, valid in enumerate(masks):
+        if strategy != "time" or number >= len(masks) - 2:  # the latest errors say most about those to come
+            fold[valid] = number
+    known = np.flatnonzero((fold >= 0) & np.isfinite(gaps))
+    if (
+        strategy == "group"
+        and (count := alike(df[known], as_names(split["group"])).n_unique()) < LEAST_RANGE_GROUPS
+    ):
+        return (
+            None,
+            f"No range is given: it needs {LEAST_RANGE_GROUPS} groups in the validation rows, and there are {count}.",
+        )
+    if len(known) < LEAST_RANGE_ROWS:
+        return (
+            None,
+            f"No range is given: it needs {LEAST_RANGE_ROWS} validation rows, and there are {len(known)}.",
+        )
+    if len(known) > RANGE_ROWS:
+        known = np.sort(np.random.default_rng([spec["seed"], 25]).choice(known, RANGE_ROWS, replace=False))
+    far, fold, some = np.abs(gaps[known]), fold[known], df[known]
+    weight = row_weights(some, spec)
+    usual = _mean(far, weight)
+    out: dict[str, Any] = {**wanted, "rows": len(known), "least": LEAST_SIZE * usual if usual > 0 else 1.0}
+    size, numbers = np.ones(len(known)), np.unique(fold)
+    if spec["model"] == "baseline" or not usual or len(numbers) < 2:
+        out["width"] = "same"
+    if out["width"] == "row":
+        small, some = _error_size(spec), some.with_columns(pl.Series(spec["target"], far))
+        try:
+            for number in numbers:  # the size of an error is judged by a model that has not seen it, too
+                here = fold == number
+                said = _answer(_fit_part(some, small, ~here), small, some, here)[0]
+                size[here] = np.maximum(said, out["least"])
+            out["size"] = _fit_part(some, small, None)
+        except PipelineError as error:
+            if error.code != "too_few_rows":
+                raise
+            out["width"], size = "same", np.ones(len(known))
+    ratio, inside = far / size, np.zeros(len(known), dtype=bool)
+    out["level"] = _level_for(ratio, wanted["share"], weight)
+    if len(numbers) > 1:
+        for number in numbers:
+            here = fold == number
+            rest = None if weight is None else weight[~here]
+            inside[here] = ratio[here] <= _level_for(ratio[~here], wanted["share"], rest)
+        out["inside"] = _mean(inside.astype(np.float64), weight)
+    return out, None
+
+
+def range_ends(
+    fitted: dict, df: pl.DataFrame, said: np.ndarray, values: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Between which numbers the real value of each row probably lies. `said` is the answer on the scale that the model
+    learned on, `values` in the units of the target. Both ends are turned back without the correction of the average,
+    because half of the values stay half of the values on every scale, and an average does not."""
+    found, spec = fitted["around"], fitted["spec"]
+    size = np.ones(len(said))
+    if found["width"] == "row":
+        size = np.maximum(_answer(found["size"], _error_size(spec), df)[0], found["least"])
+    ends = [said - found["level"] * size, said + found["level"] * size]
+    target = fitted["model"].get("target")
+    low, high = (from_scale(e, target) if target else decode(e, spec) for e in ends)
+    return np.minimum(low, values), np.maximum(high, values)
+
+
+def range_columns(spec: dict) -> list[str]:
+    return [f"{spec['target']}_low", f"{spec['target']}_high"]
+
+
 def format_of(fitted: dict) -> int:
     """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
     parts = members_of(fitted) or [fitted]
     fresh = any(s["kind"] in ("answers", "date", "pieces") for p in parts for s in p.get("prep") or [])
+    fresh = fresh or "around" in fitted
     fresh = fresh or no_chances(fitted["spec"]) or any(p["model"].get("kind") == "steps" for p in parts)
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
 
@@ -7719,7 +7866,12 @@ def fit_fold(df: pl.DataFrame, spec: dict, number: int, state: list[dict] | None
         members.append((member["share"], decode(values, spec, fitted["model"])))
     if answers is None:
         answers = _answer(fitted, spec, df, valid)[0]
+    gaps = None
+    if spec.get("range"):  # on the scale that this fold learned on
+        scaled = {"scaled": target} if (target := fitted["model"].get("target")) else {}
+        gaps = real_values(df, {**spec, **scaled}, valid) - answers
     return {
+        **({} if gaps is None else {"gaps": gaps}),
         "fitted": fitted,
         "prep": fitted["prep"],
         "answers": decode(answers, spec, fitted["model"]),
@@ -7735,6 +7887,7 @@ def cross_validate(
     on_member=None,
     results=None,
     own: dict | None = None,
+    gaps: np.ndarray | None = None,
 ):
     """Fit and score every fold. Returns fold metrics, out-of-fold predictions and the last fold's fit.
 
@@ -7742,6 +7895,7 @@ def cross_validate(
     For a stack, `on_member(fold, number, rows, share, predictions)` also gets what each member said.
     `results` gives what `fit_fold` found for each fold, when the folds are computed elsewhere.
     `own` holds the user's own scores, see `own_scores`. Without it they are read from the settings.
+    `gaps`, a number per row, gets how far the answers were off, see `learn_range`.
     """
     learned = {} if learned is None else learned
     own = own_scores(spec) if own is None else own
@@ -7754,6 +7908,8 @@ def cross_validate(
         found = next(results) if results else fit_fold(df, spec, number, learned.get(number))
         learned[number] = found["prep"]
         oof[valid] = found["answers"]
+        if gaps is not None and "gaps" in found:
+            gaps[valid] = found["gaps"]
         much = None if weight is None else weight[valid]
         asked = {"own": own, "times": spec.get("times"), "weight": much}
         scores.append(score_metrics(actual[valid], oof[valid], spec["task"], spec["threshold"], **asked))
@@ -7778,9 +7934,20 @@ def probability_columns(spec: dict) -> list[str]:
 
 
 def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
-    """Prediction table for rows that already went through the table steps, in input order."""
-    spec = fitted["spec"]
-    values, unseen = predict_pipeline(fitted, df)
+    """Prediction table for rows that already went through the table steps, in input order.
+
+    For a predicted number, `range` and `both` add the two ends of its range. Without one, `range` is refused."""
+    spec, ends = fitted["spec"], ()
+    if output == "range" or (output == "both" and "around" in fitted):
+        if "around" not in fitted:
+            raise PipelineError(
+                "This model gives no range around its answers. Train it again with a range.", "usage"
+            )
+        said, unseen = _answer(fitted, spec, df)
+        values = decode(said, spec, fitted["model"])
+        ends = range_ends(fitted, df, said, values)
+    else:
+        values, unseen = predict_pipeline(fitted, df)
     target, columns = spec["target"], []
     if spec.get("id"):
         columns.append(df[spec["id"]])
@@ -7801,7 +7968,8 @@ def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
             columns.append(pl.Series(target if output == "probability" else f"{target}_probability", values))
     else:
         # A number without end is no answer. It stays blank, and whoever writes the table says so.
-        columns.append(pl.Series(target, np.where(np.isfinite(values), values, np.nan)).fill_nan(None))
+        for name, some in zip([target, *range_columns(spec)], (values, *ends), strict=False):
+            columns.append(pl.Series(name, np.where(np.isfinite(some), some, np.nan)).fill_nan(None))
     return pl.DataFrame(columns), unseen
 
 

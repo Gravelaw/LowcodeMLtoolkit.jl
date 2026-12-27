@@ -1,5 +1,5 @@
 // Deploy: use a model on new rows, watch for drift, and move versions in and out of production.
-import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
+import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, inTen, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
 import { brief } from "./columns.js";
 import { chart, intervals } from "./charts.js";
 import { scoreText } from "./scores.js";
@@ -197,9 +197,10 @@ function predictForm(app, model, rows, result, ahead, kept) {
   rows.onchange = suggest;
   suggest();
   const task = taskOf(app, model), found = { clustering: "How well it fits", anomaly: "The score" }[task], choice = found ?? ({ classification: "The chance", survival: "The chances over time" })[task];
-  const output = select([["label", task === "survival" ? "The risk" : "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), live = !model.startsWith("run:") && checkbox(false), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
+  const ranged = task === "regression" && sourceOf(app, model).run?.settings?.range;
+  const output = ranged ? select([["range", `The answer and its range (${inTen(ranged.share)})`], ["label", "The answer"]], "range") : select([["label", task === "survival" ? "The risk" : "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), live = !model.startsWith("run:") && checkbox(false), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
   const survival = task === "survival", unit = survival && sourceOf(app, model).run?.target, bare = survival && sourceOf(app, model).run?.risk_only, since = select([["", "No, they start now"]], ""), within = input("", { type: "number", min: 0, step: "any", placeholder: "The time of the model" });
-  const written = choice && !bare && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ." || survival && "A risk of 2 is twice the usual one. The chances say how likely it has happened by each time.");
+  const written = (choice || ranged) && !bare && field("Write", output, ranged ? "The range holds on average, over many rows like those learned from. It does not know of changes that come later." : task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ." || survival && "A risk of 2 is twice the usual one. The chances say how likely it has happened by each time.");
   since.addEventListener("change", () => (written.hidden = since.value !== "")); // the answer is then this chance
   const suggested = () => since.replaceChildren(...[["", "No, they start now"], ...Object.entries(app.view.tables[rows.value === ORIGINALS ? sourceOf(app, model).run?.table : rows.value]?.types ?? {}).filter(([, kind]) => ["integer", "number"].includes(kind)).map(([c]) => [c, `Yes, for its ${c}`])].map(([value, words]) => h("option", { value }, words)));
   suggested();
@@ -209,7 +210,7 @@ function predictForm(app, model, rows, result, ahead, kept) {
   return form(ahead ? "Forecast" : "Predict", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model }, from = rows.originals ? Object.values(rows.originals.read()).join(", ") : rows.value;
-    const r = await app.run("score", { ...source, ...(rows.originals ? { original_tables: rows.originals.read() } : { source: rows.value }), name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}), ...(survival && since.value ? { since: since.value, ahead: Number(within.value) || null } : {}), ...(rows.same ? { rename: rows.same } : {}), ...(others ? { skip_bad: others.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${from}`, { say });
+    const r = await app.run("score", { ...source, ...(rows.originals ? { original_tables: rows.originals.read() } : { source: rows.value }), name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice || ranged ? { output: contract.value && ranged ? "label" : output.value } : {}), ...(live ? { live: live.checked } : {}), ...(survival && since.value ? { since: since.value, ahead: Number(within.value) || null } : {}), ...(rows.same ? { rename: rows.same } : {}), ...(others ? { skip_bad: others.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${from}`, { say });
     if (!r) return;
     if (live && live.checked) app.lookForAlerts();
     const last = (path) => path.split(/[\\/]/).at(-1), fetched = (path) => async () => save(await blob(`${app.home()}/exports/${url(last(path))}`), last(path));

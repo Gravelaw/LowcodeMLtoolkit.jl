@@ -224,6 +224,8 @@ _RUN_PARTS = [
     "handle",
     "known",
     "tuning",
+    "honest",
+    "range",
     "suggested_threshold",
     "threshold_rule",
     "explanation",
@@ -273,11 +275,17 @@ def run_view(run: dict) -> dict:
     changed = {k: v for k, v in (spec.get("prep") or {}).items() if v != DEFAULT_PREP.get(k)}
     done = [f"{c['column']}: {c['did']}" for c in (run.get("preparation") or {}).get("columns", [])]
     out = {k: run[k] for k in _RUN_PARTS if run.get(k) not in (None, [], "")}
-    if len(trials := run.get("trials") or []) > 20 and run.get("tuning"):
+    if quick := tuning.quicker(run):
+        out["quicker_trial"] = quick
+    if len(
+        trials := [{k: v for k, v in t.items() if k != "folds"} for t in run.get("trials") or []]
+    ) > 20 and run.get("tuning"):
         good = sorted(
             (t for t in trials if t["mean"] is not None), key=lambda t: abs(t["mean"] - _best_mean(run))
         )
         out["trials"] = {"all": len(trials), "closest_to_the_best": good[:10]}
+    elif trials:
+        out["trials"] = trials
     out |= {"settings": settings | ({"prep": changed} if changed else {})}
     if own := spec.get("metrics"):
         out["own_scores"] = {k: {n: v for n, v in m.items() if n != "sha256"} for k, m in own.items()}
@@ -1006,6 +1014,8 @@ class Server:
                         }
                     )
                     error["message"] += f" {found['said']} Its settings: {best}"
+                    if found.get("goes_on"):
+                        error["message"] += f". To go on with it: train_model with continue_from {job}."
                 raise PipelineError(error["message"], error.get("code", "failed"), error.get("details", []))
             if passed >= WAIT:
                 share = now_.get("share")
@@ -3192,13 +3202,14 @@ def _models(app: Server) -> None:
     @app.tool("Train a model")
     async def train_model(
         project: Project,
-        model: Annotated[
-            str,
-            Field(
-                description="Name from model_options, such as logistic or lightgbm. auto: search over several kinds"
-            ),
-        ],
         ctx: Context,
+        model: Annotated[
+            str | None,
+            Field(
+                description="Name from model_options, such as logistic or lightgbm. auto: search over several kinds. "
+                "Leave it out with from_trial and continue_from"
+            ),
+        ] = None,
         params: Annotated[dict[str, Any] | None, Field(description="Settings from model_options")] = None,
         grid: Annotated[
             dict[str, list[Any]] | None,
@@ -3238,6 +3249,13 @@ def _models(app: Server) -> None:
                 'above 0 with a long tail, "both_sides" with zeros or values below 0, "share" between 0 and 1. '
                 '{"scale": "log", "answer": "average"} says what the answers stand for: average (sums are right) or '
                 'middle. Try both with the grid {"target.scale": ["none", "log"]}'
+            ),
+        ] = None,
+        range: Annotated[
+            float | Literal["off"] | None,
+            Field(
+                description="Predicted numbers: how many of the real values should lie in the range around each one, "
+                "0.5 to 0.99, or off. Left out, it is 0.8"
             ),
         ] = None,
         log_target: Annotated[
@@ -3314,6 +3332,20 @@ def _models(app: Server) -> None:
                 '"churn@1"'
             ),
         ] = None,
+        from_trial: Annotated[
+            str | None,
+            Field(
+                description='Train one trial of an earlier run as a model of its own, as run:trial, such as "0012:7". '
+                "Everything else stays as it was, so give nothing else than a label"
+            ),
+        ] = None,
+        continue_from: Annotated[
+            str | None,
+            Field(
+                description="Go on with the search of this run, or of a job that was stopped. Only search may be given "
+                "with it: trials and minutes on top (20 trials if left out), and space for other values to try"
+            ),
+        ] = None,
         seed: int | None = None,
         label: str | None = None,
     ) -> dict:
@@ -3323,6 +3355,7 @@ def _models(app: Server) -> None:
         more = {
             "log_target": log_target,
             "target_scale": target_scale,
+            "range": range,
             "threshold": threshold,
             "handle": handle,
             "calibrate": calibrate,
@@ -3334,6 +3367,7 @@ def _models(app: Server) -> None:
         }
         more["label"] = label
         more |= {"stop_weak": stop_weak, "search": search, "at": at, "within": within, "beside": beside}
+        more |= {"from_trial": from_trial, "continue_from": continue_from}
         return await app.job(ctx, project, "train", model=model, **options, **more)
 
     @app.tool("Show a run", reads=True)
@@ -3606,7 +3640,10 @@ def _operations(app: Server) -> None:
         model: Annotated[
             str | None, Field(description="Or a model such as churn@2 or churn@production")
         ] = None,
-        output: Literal["label", "probability", "both"] = "label",
+        output: Annotated[
+            Literal["label", "probability", "both", "range"],
+            Field(description="range adds the two ends of the range around a predicted number"),
+        ] = "label",
         reasons: Annotated[
             int, Field(ge=0, le=10, description="Add this many columns with the largest pushes")
         ] = 0,

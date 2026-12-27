@@ -397,3 +397,43 @@ def test_a_later_preparation_with_more_columns_counts_too():
     plain, wide = trial(text="labels"), trial(text="labels", bins=10, groups=8)
     assert folds._more_memory([plain, wide], 5, 1000, types) == 3 * 8 * 1000 * (9 + 8)
     assert folds._more_memory([wide, plain], 22, 1000, types) == 0
+
+
+def test_two_fits_never_share_the_graphics_card(split, monkeypatch):
+    """The card has one worker, and the others go on beside it. The card is simulated: its fits run on the processor."""
+    start = folds._Helper
+    going, most, on_card = [], [], []
+
+    class Watched(start):
+        def ask(self, what):
+            (spec, _), gpu = what, folds._on_gpu(what[0])
+            plain = {**spec, "params": {k: v for k, v in spec["params"].items() if k != "device"}}
+            if gpu:
+                on_card.append(self)
+                going.append(1)
+                most.append(len(going))
+            try:
+                found, seconds = super().ask((plain, what[1]))
+            finally:
+                if gpu:
+                    going.pop()
+            return {**found, "device": "cuda" if gpu else "cpu"}, seconds
+
+    fit = folds._fit
+
+    def here(df, spec, *more):
+        found = fit(df, {**spec, "params": {k: v for k, v in spec["params"].items() if k != "device"}}, *more)
+        found["fitted"]["model"]["device"] = {"actual": "cuda" if folds._on_gpu(spec) else "cpu"}
+        return found
+
+    wanted = {"trials": 14, "models": ["logistic", "xgboost"]}
+    pytest.importorskip("xgboost")
+    monkeypatch.setattr(folds, "_workers", lambda *_: 3)
+    alone = split.tune(**wanted)
+    monkeypatch.setattr(folds, "_Helper", Watched)
+    monkeypatch.setattr(folds, "_fit", here)
+    run = split.tune(**wanted, params={"xgboost.device": "auto"})
+    assert len(set(on_card)) == 1 and max(most) == 1
+    for one, other in zip(alone["trials"], run["trials"], strict=True):
+        assert one["folds"] == other["folds"]
+        assert other.get("device") == ("cuda" if other["model"] == "xgboost" else None)
