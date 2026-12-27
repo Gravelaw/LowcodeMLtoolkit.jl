@@ -68,7 +68,8 @@ jobs:
       group: test-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ matrix.machine.os }}-${{ matrix.machine.python }}-${{ matrix.part }}
       cancel-in-progress: true
     runs-on: ${{ matrix.machine.os }}
-    timeout-minutes: 30
+    # On Windows a part takes 17 to 30 minutes, depending on the computer that GitHub gives.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -139,6 +140,8 @@ jobs:
 
   # The result under one name for each system. It is green only if every part on every system is.
   test:
+    # Written out, because GitHub would put every value of a machine into the name, and main requires these names.
+    name: test (${{ matrix.os }}, ${{ matrix.python }})
     needs: [changes, part, databases]
     if: always() && needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
@@ -157,4 +160,29 @@ jobs:
           test "$DATABASES" = success
         env:
           RESULT: ${{ needs.part.result }}
+          DATABASES: ${{ needs.databases.result }}
+
+  # The one check that GitHub requires before a merge. It always runs, so it also reports when only documents changed,
+  # and it always has this name, whatever the systems and versions above are. A job that was skipped, stopped or failed
+  # against the plan makes it red.
+  all-checks:
+    name: all checks
+    needs: [changes, docs, part, databases]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "Look for changes: $CHANGES (code changed: ${CODE:-unknown}). Documents: $DOCS. Tests: $PARTS. Real databases: $DATABASES."
+          test "$CHANGES" = success
+          case "$CODE" in
+            true) test "$PARTS" = success && test "$DATABASES" = success ;;
+            false) test "$DOCS" = success ;;
+            *) exit 1 ;;
+          esac
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          DOCS: ${{ needs.docs.result }}
+          PARTS: ${{ needs.part.result }}
           DATABASES: ${{ needs.databases.result }}
