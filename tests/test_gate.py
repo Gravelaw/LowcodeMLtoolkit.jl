@@ -45,7 +45,7 @@ allowed = ["Oslo"]
 column = "age"
 max = 30
 """
-LIST = ("make_check_list", {**P, "run": "1", "rows": 30, "others": 0.5})
+LIST = ("make_check_list", {**P, "run": "1", "rows": 30, "others": 0.5, "kind": "csv"})
 KEEP = ("save_for_all_projects", {**T, "kind": "fixes", "name": "tidy"})
 SENT = {"folder": "shared", "file": "sent.json"}
 RIGHT = [
