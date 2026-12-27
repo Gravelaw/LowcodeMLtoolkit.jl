@@ -1438,7 +1438,7 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     calls += [("read_report", P), ("read_dashboard", {**P, "name": "d"}), ("chart", {**P, "saved": "c"})]
     found = await ask(server(tmp_path), calls)
     for tool, _, text in found:
-        assert not (m := re.search(r".{90}(8,?420,?27|Zanzibar|2019-03|Mar 2019).{30}", text)), (tool, m[0])
+        assert not (m := re.search(r".{0,90}(8,?420,?27|Zanzibar|2019-03|Mar 2019).{0,30}", text)), (tool, m[0])
     assert not [(t, text) for t, error, text in found if error]
     assert "fill blanks in income with …" in found[0][2] and "fill blanks in income with …" in found[5][2]
     chart, board = json.loads(found[-1][2]), json.loads(found[-2][2])["charts"][0]
@@ -1468,7 +1468,7 @@ async def test_a_column_per_person_comes_without_the_name(tmp_path, group):
         calls += [(tool, {**P, "table": table}) for tool in ("profile_table", "overview", "suggest_cleaning")]
         calls += [("query", {**P, "sql": f"SELECT * FROM {table}"}), ("remove_table", {**P, "table": table})]
     for tool, _, text in await ask(server(tmp_path), calls, NO):
-        assert not (m := re.search(r".{60}(Daan|Visser|Østby|de Wit)", text)), (tool, m[0])
+        assert not (m := re.search(r".{0,60}(Daan|Visser|Østby|de Wit)", text)), (tool, m[0])
 
 
 def test_a_column_of_which_nobody_knows_counts_as_people(tmp_path):
