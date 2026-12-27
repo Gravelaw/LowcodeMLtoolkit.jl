@@ -131,7 +131,17 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         and (spec.get("directions") or {}) == (how.get("directions") or {})
         and spec.get("seeds", 1) == how.get("seeds", 1)
         and _scale(spec, spec) == _scale(spec, how)
+        and (not core.is_survival(spec) or _same_times(run, how))
     )
+
+
+def _same_times(run: dict, how: dict) -> bool:
+    """Whether the chances of a survival model are about the time that is asked for, within the same groups."""
+    if core.as_names(run["spec"].get("within")) != core.as_names(how.get("within")):
+        return False
+    if how.get("at") is None:
+        return run.get("at") is None
+    return run["spec"]["times"][0] == how["at"]
 
 
 def _scale(spec: dict, how: dict) -> tuple[str, str]:

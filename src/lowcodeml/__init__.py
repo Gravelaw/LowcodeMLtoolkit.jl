@@ -249,6 +249,16 @@ class Project:
 
         return overview(self.store, table, understand, where)
 
+    def overview_since(
+        self, table: str, understand: str | None = None, where: str | None = None, against: str | None = None
+    ) -> dict | None:
+        """Which findings of the overview are new, gone, changed or the same within chance since the overview from
+        before the table changed, for example with next month's file. None when there is none from before. `choice` lists
+        the earlier ones, and `against` takes one by its `made_of`."""
+        from .overview_again import since
+
+        return since(self.store, table, understand, where, against)
+
     def about(self, table: str, column: str, second: str | None = None, where: str | None = None) -> dict:
         """One column: its blanks, odd values, the five columns that go with it most and its last months. With `second`:
         how strongly the two go together, and whether that may be chance."""
@@ -930,7 +940,31 @@ class Project:
 
         return compare(self.store, [_run_id(r) for r in runs], metric)
 
+    def side_by_side(
+        self, first: dict | str | int, second: dict | str | int | None = None, metric: str | None = None
+    ) -> dict:
+        """Two runs in detail: what was set otherwise, the scores in each fold, and on how many validation rows both,
+        one or none was right. Without a `second` run, the best other one on the same rows."""
+        from .side_by_side import side_by_side
+
+        return side_by_side(self.store, _run_id(first), None if second is None else _run_id(second), metric)
+
+    def weak_spots(
+        self,
+        run: dict | str | int,
+        smallest: int = 50,
+        columns: list[str] | None = None,
+        seed: int = 42,
+        again: bool = False,
+    ) -> dict:
+        """The groups of rows for which the answers of a run could be put right, at most five. Finding none does not
+        mean that there is none. The result is kept, and worked out anew only with other settings or `again`."""
+        from .weak import weak_spots
+
+        return weak_spots(self.store, _run_id(run), smallest, columns, seed, again)
+
     def slices(self, run: dict | str | int, column: str) -> dict:
+        """The scores for each value of a column, and a 95% range of the run's own score."""
         from .training import slices
 
         return slices(self.store, _run_id(run), column)
@@ -1054,7 +1088,7 @@ class Project:
         return limit(self.store, _run_id(run), handle, threshold)
 
     def largest_errors(self, run: dict | str | int, limit: int = 10) -> list[dict]:
-        """The validation rows the run got most wrong."""
+        """The validation rows the run got most wrong, with what the model read there."""
         from .insight import largest_errors
 
         return largest_errors(self.store, _run_id(run), limit)
@@ -1190,15 +1224,99 @@ class Project:
 
     # ---- operations
 
-    def register(self, run: dict | str | int, name: str) -> dict:
+    def register(
+        self,
+        run: dict | str | int,
+        name: str,
+        *,
+        meant_for: str | None = None,
+        not_meant_for: str | None = None,
+        contact: str | None = None,
+    ) -> dict:
+        """Package a run as the next version of a model. The three answers go into its card, and an empty one is a
+        failed check before production. Left out, they are those of the version before."""
         from .registry import register
 
-        return register(self.store, _run_id(run), name)
+        return register(self.store, _run_id(run), name, meant_for, not_meant_for, contact)
+
+    def model_card(self, model: str, **answers: str) -> dict:
+        """The card of a version such as "churn@2", as `text` and `uses`. Give `meant_for`, `not_meant_for` or `contact`
+        to complete it."""
+        from .registry import model_card
+
+        return model_card(self.store, model, **answers)
+
+    def lineage(self, file: str | Path) -> dict:
+        """Trace a prediction file back to its model, run, test rows and training data."""
+        from .registry import lineage
+
+        return lineage(self.store, file)
 
     def models(self) -> list[dict]:
         from .registry import list_models
 
         return list_models(self.store)
+
+    def renew(
+        self,
+        model: str,
+        source: str | Path,
+        *,
+        key: str | None = None,
+        actual: str | None = None,
+        options: dict | None = None,
+        save: str | None = None,
+        by: str = "",
+    ) -> dict:
+        """Train a registered model again with the rows whose outcome is known by now, and register the next version. It
+        does not go live. `source` is a table or a file with the ids and the inputs. The outcomes come from the record of
+        use, or from the column `actual` of the source."""
+        from .collected import train_again
+
+        return train_again(self.store, model, str(source), key, actual, options, save, by)
+
+    def again(self, table: str, file: str | Path | None = None, **asked: Any) -> dict:
+        """Put a new file in the place of the one of a table, and make everything again that was made from it: tables,
+        charts and results of the report, which go into a new report beside the old one. Without a file, only what is
+        out of date is made again.
+
+        Options: runs=True trains the models again too, or runs=[3, 5] only these; same_report=True replaces the old
+        results; title names the new report; results_too=False leaves the report alone; options says how to read the
+        file; accept_blanks and own_types are those of `add`. After a refusal, accept_repeats=True lets a combination
+        repeat rows, and new_columns="fold" or "leave" says what becomes of a new visit_4."""
+        from .again import again
+
+        return again(self.store, table, file, **asked)
+
+    def look_again(self, table: str, file: str | Path | None = None, **asked: Any) -> dict:
+        """What differs in a new file for a table, and what `again` would make again. Nothing is changed."""
+        from .again import look
+
+        return look(self.store, table, file, **asked)
+
+    def renewals(self, table: str | None = None) -> list[dict]:
+        """What was made again so far with which file, the latest first."""
+        from .again import renewals
+
+        return renewals(self.store, table)
+
+    def compare_versions(
+        self,
+        first: str,
+        second: str | None = None,
+        source: str | None = None,
+        *,
+        key: str | None = None,
+        actual: str | None = None,
+        options: dict | None = None,
+        by: str = "",
+    ) -> dict:
+        """Whether a version such as "churn@3" is better than another one, by default the one in production, on rows that
+        neither learned from. `source` is a table or a file with outcomes; without it the locked test rows of the first
+        version are opened for both, which is recorded."""
+        from .against import compare_versions
+
+        return compare_versions(self.store, first, second, source, key, actual, options, by)
 
     def promote(self, name: str, version: int, *, by: str, reason: str, **options: Any) -> dict:
         from .registry import promote

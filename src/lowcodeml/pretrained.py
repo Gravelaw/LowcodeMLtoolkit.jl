@@ -37,8 +37,7 @@ MODELS: dict[str, dict[str, Any]] = {
         },
     }
 }  # fmt: skip
-ASK = "This downloads about {size} MB from huggingface.co, once. Your data stays here. Made by {by}, licence {licence}. "
-ASK += "The calculation in this app has not been compared with the official package yet."
+ASK = "This downloads about {size} MB from huggingface.co, once. Your data stays here. Made by {by}, licence {licence}."
 _doing: dict[str, int] = {}
 _one = threading.Lock()
 

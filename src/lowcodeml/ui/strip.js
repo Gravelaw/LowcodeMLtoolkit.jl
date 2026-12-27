@@ -4,7 +4,7 @@ import { brief } from "./columns.js";
 import { icon } from "./icons.js";
 import { cleanFirst } from "./pages-clean.js";
 import { beatsSimple, bestOf, tooBold } from "./pages-model.js";
-import { scoreWords } from "./scores.js";
+import { guessed, scoreWords } from "./scores.js";
 
 /**
  * The first thing that still has to happen, as [text, address, more], or null. `shown` is the table on the page.
@@ -38,17 +38,25 @@ export function nextStep(app, shown) {
   if (!view.models.length && !sound.some(beatsSimple)) {
     // The best of them, not the latest: a worse one after it would lead away from the way out.
     const bolds = sound.filter((r) => tooBold(r) && Object.keys(r.calmer).length), bold = bolds.length && bestOf(bolds), same = sound.every((r) => r.metric === latest.metric);
-    const said = `No model beats ${{ forecasting: "the simple guess", survival: "one curve for all rows" }[view.task] ?? "the average"}${same ? ` by ${scoreWords(latest.metric)}` : ""} yet.`;
+    const said = `No model beats ${{ forecasting: "the simple guess", survival: "one curve for all rows" }[view.task] ?? (same ? guessed(latest.simple_guess?.[latest.metric]) : "a simple guess")}${same ? ` by ${scoreWords(latest.metric)}` : ""} yet.`;
     return bold ? step(`Correct the chances of run ${bold.id}`, "train", bold.id, said, true) : step("Try another model", "train", null, said);
   }
-  const best = bestOf(sound), test = view.split.rows.test > 0, opened = view.split.evaluations;
+  const { run: best, why } = bestRun(app), test = view.split.rows.test > 0, opened = view.split.evaluations;
   if (waiting && test) return step(`Score the test rows with run ${waiting.id} before you promote it`, "test", waiting.id);
   if (view.models.length) return ["Promote a version", app.address("deploy", { tab: "versions" }), { table }];
   if (runs.length === 1) return step("Train a second model to compare", "train");
   // Looks are counted per file, so they can come from runs on an earlier split.
-  if (test && !opened.length) return step("Score the test rows once", "test", best.id);
+  if (test && !opened.length) return step(`Score the test rows once with run ${best.id}`, "test", best.id, why);
   const scored = opened.findLast((e) => e.scores && sound.some((r) => r.id === e.run));
-  return step("Register the model", "register", scored?.run ?? best.id);
+  return step(`Register run ${scored?.run ?? best.id}`, "register", scored?.run ?? best.id, scored ? `Run ${scored.run} was scored on the test rows.` : why);
+}
+/** The run to go on with and why, in words. A run that may know the answer comes last, whatever its score. */
+export function bestRun(app) {
+  const { split, runs: all } = app.view, any = all.filter((r) => r.model !== "baseline" && r.summary?.[r.metric]), seen = any.filter((r) => !r.about?.hidden), here = seen.length ? seen : any, same = here.filter((r) => r.split === split?.id), of = same.length ? same : here;
+  const sound = of.filter((r) => !r.suspects?.length), among = sound.length ? sound : of;
+  if (!among.length) return null;
+  const run = bestOf(among), one = `Run ${run.id} is the ${among.length === 1 ? "only one" : "best"}`, by = among.length === 1 ? "" : ` of ${among.length} by ${scoreWords(among.at(-1).metric)}`;
+  return { run, why: `${one}${by}.` };
 }
 /** Whether scoring this run on the test rows is what should happen next. Only then is its button filled. */
 export const testRowsNext = (app, run) => nextStep(app)?.[2]?.does === "test" && !run.suspects?.length && beatsSimple(run);

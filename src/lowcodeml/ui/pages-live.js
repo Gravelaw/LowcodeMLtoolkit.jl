@@ -55,7 +55,7 @@ function liveResult(app, model, r, redraw) {
       { key: "column", label: "Column" }, { key: "status", label: "Result", render: (c) => h("span", { class: TONE[c.status] }, c.status) }, { key: "psi", label: "Shift", num: true, sort: true, render: (c) => (c.psi == null ? "–" : c.psi.toFixed(3)) },
       { key: "missing_before", label: "Missing then", num: true, render: (c) => pct(c.missing_before) }, { key: "missing_now", label: "Missing now", num: true, sort: true, render: (c) => pct(c.missing_now) }, { key: "new_rows", label: "Rows with a new value", num: true, render: (c) => num(c.new_rows ?? 0) },
     ], r.columns)),
-    r.outcome && outcomeForm(app, model, r, redraw), r.arrival && arrivalForm(app, model, r, redraw)];
+    r.outcome && outcomeForm(app, model, r, redraw), r.arrival && r.collected > 0 && r.outcome.key && againForm(app, model, r), r.arrival && arrivalForm(app, model, r, redraw)];
 }
 
 const titled = (title, drawing) => h("div", { class: "form" }, h("h3", null, title), chart(drawing));
@@ -142,6 +142,19 @@ function outcomeForm(app, model, r, redraw) {
     toast(`${num(done.added)} matched${done.not_answered ? `, ${num(done.not_answered)} ${done.not_answered === 1 ? "belongs" : "belong"} to no answer` : ""}.${done.note ? ` ${done.note}` : ""}`, Boolean(done.note));
     redraw();
   }, field(forecast ? "The history with the new periods" : "Table with the outcomes", rows, "Import the file on the Data page first. Sending a row again replaces its outcome."), holder));
+}
+
+/** The live model learns again with the rows whose outcome is known. The new version waits for a comparison. */
+function againForm(app, model, r) {
+  const tables = Object.keys(app.view.tables), key = r.outcome.key, fits = tables.filter((t) => key in app.view.tables[t].types && t !== app.view.split?.table);
+  const rows = select([...(fits.length ? [] : [["", `No other table has the column ${key}`]]), ...fits], fits.at(-1) ?? ""), result = h("div", { class: "form" });
+  rows.required = true;
+  return fold(`Train again with ${plural(r.collected, "collected outcome")}`, form("Train again", async (say) => {
+    const made = await app.run("train_again", { model, source: rows.value, by: localStorage.getItem("person") ?? "" }, `Train ${model.split("@")[0]} again`, { say });
+    if (!made) return;
+    result.replaceChildren(h("p", { class: "lead" }, made.words), ...made.notes.map((n) => notice("warn", n)), h("p", null, h("a", { href: app.address("deploy", { tab: "versions" }) }, "Compare it with the live version")));
+  }, field("Table with these rows", rows, `The record keeps no values, only what was answered and what happened. So choose the table with the rows that were asked about: the column ${key} tells which outcome belongs to which row.`),
+  h("p", null, "The new rows go under those that the live version learned from, in a table of their own. The settings stay the same, and other test rows are set aside. The new version is not in production.")), result);
 }
 
 // ---- how outcomes arrive

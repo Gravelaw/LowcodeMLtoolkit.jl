@@ -17,6 +17,8 @@ import polars as pl
 
 from . import (
     about,
+    again,
+    against,
     beside,
     blanks,
     chartmaker,
@@ -26,6 +28,7 @@ from . import (
     clean,
     cluster,
     codes,
+    collected,
     combine,
     corrections,
     dashboards,
@@ -45,6 +48,7 @@ from . import (
     originals,
     outcomes,
     overview,
+    overview_again,
     own_code,
     patterns,
     prepared,
@@ -58,6 +62,7 @@ from . import (
     reuse,
     samples,
     scores,
+    side_by_side,
     similar,
     space,
     sql,
@@ -73,6 +78,7 @@ from . import (
     visits,
     watch,
     watched,
+    weak,
 )
 from . import rules as table_rules
 from .portable import PipelineError
@@ -87,9 +93,26 @@ Progress = Callable[[str, float | None], None]
 def import_table(store: Store, path: str | Path, *args: Any, **options: Any) -> dict:
     """Import a file. An upload from the browser is removed once its rows are in the project."""
     result = data.import_table(store, path, *args, **options)
+    _forget_upload(store, path)
+    return result
+
+
+def _forget_upload(store: Store, path: str | Path) -> None:
     folder = Path(path).parent
     if folder.parent == store.path / ".tmp" and folder.name.startswith("upload-"):
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def look_again(store: Store, table: str, path: str | Path | None = None, **asked: Any) -> dict:
+    """See `again.look`. An upload stays, because it is needed again when the person goes on."""
+    return again.look(store, table, path, **asked)
+
+
+def do_again(store: Store, table: str, path: str | Path | None = None, **asked: Any) -> dict:
+    """See `again.again`. An upload from the browser is removed once its rows are in the project."""
+    result = again.again(store, table, path, **asked)
+    if path is not None:
+        _forget_upload(store, path)
     return result
 
 
@@ -341,6 +364,13 @@ def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
     return finding_of(store, "try_row", {"run": model, **asked})
 
 
+def as_finding(store: Store, tool: str, arguments: dict) -> dict:
+    """A result in the form that the report keeps, see `REPORTED` in report.py."""
+    from .report import finding_of
+
+    return finding_of(store, tool, arguments)
+
+
 def pack_report(store: Store, name: str = "report") -> dict:
     """The folder to repeat every number of the report, among the exports of the project."""
     from .pack import pack
@@ -415,6 +445,11 @@ BACKGROUND: dict[str, Callable] = {
     "train": training.train,
     "add_metric": scores.add_metric,
     "score_runs": scores.score_runs,
+    "weak_spots": weak.weak_spots,
+    "compare_versions": against.compare_versions,
+    "train_again": collected.train_again,
+    "look_again": look_again,
+    "again": do_again,
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
@@ -502,6 +537,7 @@ IMMEDIATE: dict[str, Callable] = {
     "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
     "kept_overview": overview.kept_overview,
+    "overview_since": overview_again.since,
     "first_look": overview.first_look,
     "set_aside": overview.set_aside,
     "may_explore": data.set_fine,
@@ -555,14 +591,18 @@ IMMEDIATE: dict[str, Callable] = {
     "look_at_target": target.look,
     "suggest_prep": features.suggest,
     "compare": training.compare,
+    "side_by_side": side_by_side.side_by_side,
+    "renewals": again.renewals,
     "beside": beside.show,
     "slices": training.slices,
+    "kept_weak_spots": weak.kept,
     "limit": rare.limit,
     "explain_row": insight.explain_row,
     "explain_rows": insight.explain_rows,
     "row_form": tryrow.row_form,
     "try_row": tryrow.try_row,
     "tried_row": lambda store, model, **asked: tried_row(store, model, **asked),
+    "as_finding": as_finding,
     "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,
@@ -585,6 +625,9 @@ IMMEDIATE: dict[str, Callable] = {
     "outcomes_arrive": watch.set_arrival,
     "describe_model": describe_model,
     "gates": registry.gates,
+    "model_card": registry.model_card,
+    "lineage": registry.lineage,
+    "prediction_files": registry.prediction_files,
     "promote": registry.promote,
     "rollback": registry.rollback,
     "contract": check.draft_contract,

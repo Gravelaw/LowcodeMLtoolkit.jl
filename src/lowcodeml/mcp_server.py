@@ -46,6 +46,7 @@ from pydantic import BaseModel, Field, ValidationError
 from . import (
     __version__,
     advice,
+    again,
     assistants,
     check,
     combine,
@@ -216,6 +217,7 @@ _RUN_PARTS = [
     "made_up",
     "summary",
     "baseline",
+    "simple_guess",
     "trials",
     "best_trial",
     "handle",
@@ -1554,12 +1556,22 @@ def _projects_and_data(app: Server) -> None:
             str | None, Field(description="Column of interest, whose links come first")
         ] = None,
         where: Annotated[str | None, Field(description='Only these rows, such as region == "West"')] = None,
+        since_last: Annotated[
+            bool,
+            Field(
+                description="Instead: what is new, gone or changed since the overview before the last file"
+            ),
+        ] = False,
     ) -> dict:
         """What stands out in a table: at most eight findings, each with its id, how sure it is and next steps with
         exact settings. `questions` hold what only the user knows: ask, do not guess. Links are what goes together,
         not causes. A test of a listed link on the same rows does
         not confirm it. Start here with a table nobody has looked at."""
-        return await app.job(ctx, project, "overview", table=table, understand=understand, where=where)
+        found = await app.job(ctx, project, "overview", table=table, understand=understand, where=where)
+        if not since_last or "findings" not in found:
+            return found
+        beside = app.act(project, "overview_since", table=table, understand=understand, where=where)
+        return beside or {"words": f"There is no overview of {table} from before its last change."}
 
     @app.tool("Look at one or two columns", reads=True)
     async def about_column(
@@ -3269,14 +3281,42 @@ def _models(app: Server) -> None:
         return notes.write(store, run, changes, assistant=True, replace=replace)
 
     @app.tool("Compare runs", reads=True)
-    def compare_runs(project: Project, runs: list[str], metric: str | None = None) -> dict:
+    def compare_runs(
+        project: Project,
+        runs: list[str],
+        metric: str | None = None,
+        detail: Annotated[
+            bool, Field(description="For two runs: which settings differ, and errors in common")
+        ] = False,
+    ) -> dict:
         """Compare runs fold by fold, with an interval on the difference and whether it is clear or noise."""
+        if detail:
+            if not 1 <= len(runs) <= 2:
+                raise ToolError("The detail is for two runs, or for one beside the best other one.")
+            found = app.act(
+                project, "side_by_side", first=runs[0], second=(runs[1:] or [None])[0], metric=metric
+            )
+            return {**found, "settings": [s for s in found["settings"] if not s["same"]]}
         return app.act(project, "compare", run_ids=runs, metric=metric)
 
     @app.tool("Score per group", reads=True)
     def score_by_group(project: Project, run: RunId, column: str) -> dict:
-        """Validation scores for each value of a column: where does the model do worse?"""
+        """Validation scores for each value of a column. `range` is the 95% range of the run's own score. A group that is
+        only harder to predict is no fault of the model: ask find_weak_spots for that."""
         return app.act(project, "slices", run_id=run, column=column)
+
+    @app.tool("Find weak spots", reads=False)
+    async def find_weak_spots(
+        ctx: Context,
+        project: Project,
+        run: RunId,
+        smallest: Annotated[int, Field(ge=10, description="Rows a group needs in each half")] = 50,
+        columns: Annotated[list[str] | None, Field(description="Only groups of these columns")] = None,
+    ) -> dict:
+        """Look for groups of rows, at most five, for which the answers of a run could be put right (`weak`), checked on
+        rows that did not pick them. `harder` groups prove neither a mistake nor unfairness, and finding none does not
+        mean that there is none."""
+        return await app.job(ctx, project, "weak_spots", run_id=run, smallest=smallest, columns=columns)
 
     @app.tool("See the table a model gets")
     async def prepared_table(
@@ -3363,7 +3403,8 @@ def _models(app: Server) -> None:
 
     @app.tool("Show the largest errors", reads=True)
     def largest_errors(project: Project, run: RunId, limit: Annotated[int, Field(ge=1, le=50)] = 10) -> list:
-        """The validation rows the model got most wrong. Explain them with explain_prediction."""
+        """The validation rows the model got most wrong, with all columns it read there, the most important first.
+        Such a row is often a mistake in the data. Explain one with explain_prediction."""
         return app.act(project, "largest_errors", run_id=run, limit=limit)
 
     @app.tool("Show past forecasts", reads=True)
@@ -3539,10 +3580,196 @@ def _operations(app: Server) -> None:
 
     @app.tool("Register a model version")
     async def register_model(
-        project: Project, run: RunId, name: Annotated[str, Field(description="Model name")], ctx: Context
+        project: Project,
+        run: RunId,
+        name: Annotated[str, Field(description="Model name")],
+        ctx: Context,
+        meant_for: Annotated[str | None, Field(description="What it is for, as the user said it")] = None,
+        not_meant_for: Annotated[str | None, Field(description="What it must not be used for")] = None,
+        contact: Annotated[str | None, Field(description="Whom to ask about it")] = None,
     ) -> dict:
-        """Package a run as the next version of a model. It does not go live; that is promote_model."""
-        return await app.job(ctx, project, "register", run_id=run, name=name)
+        """Package a run as the next version of a model. It does not go live; that is promote_model. Ask the user for the
+        three answers of its card and never invent them; left out, they are those of the version before."""
+        answers = {"meant_for": meant_for, "not_meant_for": not_meant_for, "contact": contact}
+        return await app.job(ctx, project, "register", run_id=run, name=name, **answers)
+
+    @app.tool("Show a model card", reads=True)
+    def model_card(
+        project: Project, model: Annotated[str, Field(description='Such as "churn@2" or "churn@production"')]
+    ) -> dict:
+        """The card of a version: what it is for, its scores, data and known limits. The user can complete it on the
+        Deploy page."""
+        return app.act(project, "model_card", model=model)
+
+    def may_compare(
+        project: str, first: str, ctx: Context, second: str | None = None, source: str | None = None
+    ) -> Approval | Elicit[Approval]:
+        store = app.store(project)
+        manifest = registry.read_json(registry.resolve(store, first) / "manifest.json")
+        looks = (
+            training.get_split(store, manifest["lineage"]["split"])["evaluations"] if source is None else []
+        )
+        if source is not None or any(e["run"] == manifest["run"] and "scores" in e for e in looks):
+            return ALREADY  # no locked rows are opened for it
+        question = (
+            f"Open the locked test rows of '{project}' to compare {first} with {second or 'the live version'}? This is "
+            "recorded and cannot be undone. The score is only honest the first time."
+        )
+        return ask(ctx, question, f'run: ithax-ml model compare {first} -p "{store.path}"')
+
+    @app.tool("Train a live model again")
+    async def train_again(
+        project: Project,
+        model: Annotated[str, Field(description="Registered model, such as churn@production")],
+        table: Annotated[str, Field(description="Table with the ids and the inputs of the new rows")],
+        ctx: Context,
+        key: Annotated[str | None, Field(description="Id column; the one of the model if left out")] = None,
+        actual: Annotated[
+            str | None,
+            Field(description="Column with the outcome, for rows that are not in the record of use"),
+        ] = None,
+    ) -> dict:
+        """Trains with the same settings on the old rows and those whose outcome is known by now, and registers the
+        next version. It does not go live. Then use compare_versions. Report `words` and `notes`."""
+        return await app.job(
+            ctx, project, "train_again", model=model, source=table, key=key, actual=actual, by="an assistant"
+        )
+
+    def may_renew(
+        project: str,
+        table: str,
+        file: str | None,
+        runs: bool,
+        same_report: bool,
+        accept_repeats: bool,
+        new_columns: str | None,
+        ctx: Context,
+    ) -> Approval | Elicit[Approval]:
+        """New rows in the place of the old ones, and all that hangs on them. A person says yes once for the whole."""
+        store = app.store(project)
+        hangs = again.hanging(store, table)
+        parts = [f"make {listed(t['table'] for t in hangs['tables'])} again"] if hangs["tables"] else []
+        if hangs["results"]:
+            where = "in the place of the old ones" if same_report else "into a new report"
+            parts.append(f"work the results of the report out again, {where}")
+        if hangs["test_rows"]:
+            parts.append("set new test rows aside")
+        if runs and hangs["runs"]:
+            parts.append(f"train {plural(len(hangs['runs']), 'model')} again")
+        if accept_repeats:
+            parts.append("let combinations repeat rows, so that totals can count the same row more than once")
+        if new_columns:
+            fold = "make rows of new numbered columns such as visit_4"
+            parts.append(
+                fold if new_columns == "fold" else "leave new numbered columns such as visit_4 as columns"
+            )
+        first = (
+            f"Put '{file}' in the place of the rows of '{table}'"
+            if file
+            else f"Bring what was made from '{table}' up to date"
+        )
+        question = f"{first} in the project '{project}'{', and ' + listed(parts) if parts else ''}? Earlier runs keep their results."
+        also = (" --accept-repeats" if accept_repeats else "") + (
+            f" --new-columns {new_columns}" if new_columns else ""
+        )
+        command = f'run: ithax-ml again {table}{" FILE" if file else ""}{also} -p "{store.path}"'
+        return ask(ctx, question, command)
+
+    @app.tool("Look at a new file for a table", reads=True)
+    async def look_at_new_file(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        folder: Annotated[str | None, Field(description="Name of a folder from list_projects")] = None,
+        file: Annotated[
+            str | None,
+            Field(description="The new file, relative to that folder. None: only what hangs on it"),
+        ] = None,
+    ) -> dict:
+        """What differs in the new file for a table, such as next month's, and which tables, charts, results and runs
+        were made from the table. Changes nothing. Tell the user both before do_again."""
+        path = str(app.file(project, folder or "", file)) if file else None
+        return await app.job(ctx, project, "look_again", table=table, path=path)
+
+    @app.tool("Do everything again with a new file", risky=True)
+    async def do_again(
+        project: Project,
+        table: Table,
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_renew)],
+        folder: Annotated[str | None, Field(description="Name of a folder from list_projects")] = None,
+        file: Annotated[
+            str | None,
+            Field(description="The new file, relative to that folder. None: bring up to date what is behind"),
+        ] = None,
+        runs: Annotated[bool, Field(description="Also train the models again, on new test rows")] = False,
+        same_report: Annotated[
+            bool, Field(description="Replace the old results; otherwise they go into a new report")
+        ] = False,
+        title: Annotated[str | None, Field(description="Title of the new report")] = None,
+        accept_blanks: Accept = None,
+        own_types: OwnTypes = None,
+        accept_repeats: Annotated[
+            bool,
+            Field(
+                description="After a refusal: a combination may repeat rows now. Totals can double, so ask the user"
+            ),
+        ] = False,
+        new_columns: Annotated[
+            Literal["fold", "leave"] | None,
+            Field(
+                description="After a refusal: make rows of a new column such as visit_4, or leave it. Ask the user"
+            ),
+        ] = None,
+    ) -> dict:
+        """Puts the new file in the place of the old one and makes all again that was made from the table: tables,
+        charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `says` of each table,
+        `fixed` and `left`."""
+        approved(answer)
+        path = str(app.file(project, folder or "", file)) if file else None
+        fits = {"accept_blanks": accept_blanks, "own_types": own_types}
+        asked = {
+            "runs": runs,
+            "same_report": same_report,
+            "title": title,
+            "accept_repeats": accept_repeats,
+            "new_columns": new_columns,
+            **{k: v for k, v in fits.items() if v},
+        }
+        return await app.job(ctx, project, "again", table=table, path=path, **asked)
+
+    @app.tool("Compare two versions", risky=True)
+    async def compare_versions(
+        project: Project,
+        first: Annotated[str, Field(description='The new version, such as "churn@3"')],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_compare)],
+        second: Annotated[str | None, Field(description="Default: the version in production")] = None,
+        source: Annotated[
+            str | None,
+            Field(description="Table with outcomes. Default: the locked test rows of the new version"),
+        ] = None,
+    ) -> dict:
+        """Is a version clearly better than the live one, on rows that neither learned from? Report `words`. The user is
+        asked before locked test rows are opened."""
+        by = approved(answer)
+        return await app.job(
+            ctx, project, "compare_versions", first=first, second=second, source=source, by=by
+        )
+
+    @app.tool("Trace a prediction file", reads=True)
+    def origin_of_predictions(
+        project: Project,
+        file: Annotated[str | None, Field(description="File in the exports folder; none lists them")] = None,
+    ) -> dict:
+        """Where a prediction file comes from: model, run, test rows and training data, if it was not changed since."""
+        if file is None:
+            return {"files": app.act(project, "prediction_files")}
+        if Path(file).name != file or not (app.store(project).path / "exports" / file).is_file():
+            raise ToolError(
+                "Give the name of a file in the exports folder. Without one, this tool lists them."
+            )
+        return app.act(project, "lineage", prediction_file=str(app.store(project).path / "exports" / file))
 
     @app.tool("Check a version before it goes live", reads=True)
     def check_model(project: Project, name: str, version: int) -> list:
