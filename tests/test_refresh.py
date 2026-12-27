@@ -1,5 +1,6 @@
 """Update a table from its file (IM-07)."""
 
+import json
 import os
 
 import polars as pl
@@ -171,10 +172,12 @@ def test_the_way_of_reading_stays(shop, tmp_path):
 def test_the_place_is_only_in_the_project_file(shop, tmp_path):
     path = str(tmp_path / "files" / "sales.csv")
     assert shop.store.table_entry("sales")["place"]["path"] == path
+    folder = str(tmp_path / "files")
+    written = {folder.encode(), json.dumps(folder).strip('"').encode()}  # Windows: C:\\files in project.toml
     found = [
         f.relative_to(shop.store.path).as_posix()
         for f in shop.store.path.rglob("*")
-        if f.is_file() and str(tmp_path / "files").encode() in f.read_bytes()
+        if f.is_file() and any(w in f.read_bytes() for w in written)
     ]
     assert found == ["project.toml"]
 
@@ -240,6 +243,9 @@ def test_update_on_the_page(page, workbench, shop, tmp_path):  # noqa: F811
     expect(page.locator("main")).to_contain_text("Compared with near")
     # A table from a folder that is not approved stays as it is.
     page.goto(f"{home}#/shop/data?table=sales")
+    expect(
+        page.get_by_role("heading", name="sales", level=1)
+    ).to_be_visible()  # not the page of near any more
     page.get_by_role("button", name="File").first.click()
     step = page.get_by_role("group", name="File")
     step.get_by_role("button", name="Update sales from its file").click()
