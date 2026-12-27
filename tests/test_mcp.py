@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from pathlib import Path
 
 import anyio
 import polars as pl
@@ -444,9 +445,10 @@ async def test_questions_and_the_report(home):
         assert odd["result"]["top"][0]["reasons"]
         assert await call("get_run", project="demo", run=odd["id"]) == odd
         made = await call("make_check_list", project="demo", run=odd["id"], rows=3)
-        sheet = pl.read_csv(made["path"], infer_schema=False)
-        sheet.with_columns(verdict=pl.Series(["yes", *["no"] * (sheet.height - 1)])).write_csv(made["path"])
-        where = {"folder": "work", "file": f"demo/exports/{made['file']}"}
+        assert made["file"].endswith(".xlsx")
+        sheet, back = pl.read_excel(made["path"]), Path(made["path"]).with_name("checked.csv")
+        sheet.with_columns(verdict=pl.Series(["yes", *["no"] * (sheet.height - 1)])).write_csv(back)
+        where = {"folder": "work", "file": "demo/exports/checked.csv"}
         back = await call("read_check_list", project="demo", number=made["list"], **where)
         assert back["words"].endswith("real.") and back["table"] == "people checked" and "judge" not in back
         assert (await call("check_lists", project="demo"))[0]["checked"][0]["words"] == back["words"]
@@ -841,6 +843,44 @@ async def test_rows_that_belong_together_are_answered_through_the_assistant(home
         assert not (await call("split_data", project="demo", table="people"))["related"]["questions"]
         await call("set_columns", project="demo", table="people", not_independent=["day"])
         assert p.store.table_entry("people")["independent"] == []
+
+
+async def test_an_assistant_reuses_work_from_another_project(home, user_folder):
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        steps = [
+            {"op": "filter", "formula": "age > 20"},
+            {"op": "derive", "name": "old", "formula": "age * 2"},
+        ]
+        await call("set_table_steps", project="demo", table="people", steps=steps)
+        what = {"project": "demo", "kind": "fixes", "name": "grown up", "table": "people"}
+        first = await call("save_for_all_projects", **what)
+        assert first["saved"] is False and first["values"][0]["values"] == [20]
+        made = await call("save_for_all_projects", **what, values_seen=True)
+        assert made["version"] == 1
+        await call("set_table_steps", project="demo", table="people", steps=[])
+        use = {"project": "demo", "table": "people", "name": "grown up"}
+        tried = await call("use_saved_fixes", **use, save=False)
+        assert tried["removed"] > 0 and tried["rows"]
+        assert (await call("use_saved_fixes", **use))["added"] == 2
+        seen = await call("saved_things", project="demo", table="people")
+        assert [s["name"] for s in seen["saved"]] == ["grown up"]
+        await call("write_saved_file", project="demo", kind="fixes", name="grown up")
+        (file,) = (home / "work" / "demo" / "exports").glob("*.fixes.json")
+        (home / "shared" / "sent.json").write_text(file.read_text())
+        added = await call("add_saved_file", project="demo", folder="shared", file="sent.json", name="sent")
+        assert (added["name"], added["version"]) == ("sent", 1)
+        assert asked == []
+        await call("delete_saved_thing", project="demo", kind="fixes", name="sent")
+        assert "Delete all versions of 'sent'" in asked[0]
+        await call("set_preparation", project="demo", table="people", prep={"bins": 4})
+        await call("save_for_all_projects", project="demo", kind="preparation", name="few", table="people")
+        await call("set_preparation", project="demo", table="people", prep=None)
+        await call("split_data", project="demo", table="people")
+        run = await call("train_model", project="demo", model="logistic", prep="few@1")
+        assert any("few, version 1" in n for n in run["notes"])
 
 
 async def test_an_assistant_changes_a_network_and_trains_it(torch, tmp_path):

@@ -54,7 +54,7 @@ def preview(
         "classes": split["classes"],
         "labels": split["labels"],
         "log_target": log_target,
-        "prep": core.check_prep(training.prep_settings(prep), chosen),
+        "prep": core.check_prep(training.prep_settings(prep, chosen), chosen),
     }
     df = store_files.read(
         tables.split_file(store, split["id"], "dev"), [ROW, FOLD, *core.answer_columns(spec), *chosen]

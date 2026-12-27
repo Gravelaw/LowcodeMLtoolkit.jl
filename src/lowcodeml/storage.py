@@ -157,7 +157,7 @@ def save_tables(store: Store, kind: str = "parquet", progress: Progress = silent
         for at, table in enumerate(tables):
             progress(f"Writing {table}", at / len(tables))
             out = folder / f"{table}.{kind}"
-            saved.append({"table": table, "file": out.name, "rows": data.write_file(store, table, out)})
+            saved.append({"table": table, "file": out.name, "rows": data.write_file(store, table, out)[0]})
     except Exception as error:  # some of the tables would pass for all of them
         shutil.rmtree(folder, ignore_errors=True)
         if files.is_full(error):

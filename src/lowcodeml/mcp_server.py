@@ -54,6 +54,7 @@ from . import (
     doors,
     formulas,
     holds,
+    library,
     made_up,
     notes,
     origin,
@@ -62,6 +63,7 @@ from . import (
     report,
     report_page,
     reshape,
+    reuse,
     scores,
     space,
     summary,
@@ -232,6 +234,8 @@ _RUN_PARTS = [
     "notes",
     "left_out",
     "suspects",
+    "relies",
+    "originals",
 ]
 _RUN_CUT = ("result.map", "result.scores", "explanation.rows")
 _CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level", "levels")
@@ -495,12 +499,13 @@ Rules = Annotated[
     ),
 ]
 Prep = Annotated[
-    dict[str, Any] | Literal["auto"] | None,
+    dict[str, Any] | str | None,
     Field(
-        description='Preparation settings, see model_options. "auto" decides per column. Left out: those kept '
-        "with the table"
+        description='Preparation settings, see model_options. "auto" decides per column. The name of a saved one, such '
+        'as "customers@3", or {"saved": "customers", "groups": 0} to change some. Left out: those kept with the table'
     ),
 ]
+SavedKind = Literal["fixes", "preparation", "search", "block"]
 
 
 class InTime(BaseModel):
@@ -953,7 +958,7 @@ class Server:
         chosen = {k: v for k, v in params.items() if v is not None}
         return view(action, run_action(self.store(project), action, chosen))
 
-    async def job(self, ctx: Context, project: str, kind: str, **params: Any) -> dict:
+    async def job(self, ctx: Context, project: str, kind: str, /, **params: Any) -> dict:
         """Start slow work in its own process and wait a while for it."""
         store = self.store(project)
         chosen = {k: v for k, v in params.items() if v is not None}
@@ -1381,7 +1386,7 @@ def _projects_and_data(app: Server) -> None:
         known_before: Annotated[
             list[str] | None,
             Field(
-                description="Columns under 'suspects' of a run that the user says are known before the outcome. "
+                description="Columns under 'suspects' or 'relies' of a run that the user says are known before the outcome. "
                 "Ask the user. For one that is not, set the role ignore"
             ),
         ] = None,
@@ -1628,7 +1633,7 @@ def _projects_and_data(app: Server) -> None:
     def set_preparation(project: Project, table: Table, prep: Prep) -> dict:
         """Keep scaling, filling, encoding and the like with a table. Every new run without its own `prep`
         uses it, here and in the workbench. null goes back to the standard settings."""
-        return app.act(project, "prep", table=table, prep=prep)
+        return app.act(project, "prep", table=table, prep=prep or {})
 
     @app.tool("Set table steps")
     def set_table_steps(
@@ -1666,6 +1671,137 @@ def _projects_and_data(app: Server) -> None:
         """Give columns new names. Uses, types, rules and later steps follow, models keep the names they learned, and
         the next file may have the old names. Tell the user what `by_hand` lists: it still uses the old names."""
         return app.act(project, "rename", table=table, names=names, tidy=tidy, save=save)
+
+    @app.tool("Write a table to a file")
+    async def write_table(
+        project: Project,
+        table: Table,
+        file: Annotated[str, Field(description="Name that ends in .xlsx, .csv, .parquet or .duckdb")],
+        ctx: Context,
+    ) -> dict:
+        """Write a table with its fixes and all rows to the exports folder of the project. You get the place, not the
+        rows. An Excel file has a last sheet that says where the table comes from."""
+        return await app.job(ctx, project, "save_file", table=table, name=file)
+
+    @app.tool("See what is saved for all projects", reads=True)
+    def saved_things(
+        project: Project,
+        kind: Annotated[SavedKind | None, Field(description="Only these; needed with name")] = None,
+        name: Annotated[str | None, Field(description="One in full, as name or name@version")] = None,
+        table: Annotated[str | None, Field(description="Also say which columns this table lacks")] = None,
+    ) -> dict:
+        """What the user keeps for all projects: fixes with new columns, preparations, values to try and blocks of
+        networks. Use fixes with use_saved_fixes, a preparation by its name as `prep`, values to try as `search`
+        {"saved": name}. A project keeps its own copy of what it uses."""
+        if name is None:
+            return app.act(project, "saved", kind=kind, table=table)
+        if kind is None:
+            raise PipelineError("Say which kind it is: fixes, preparation, search or block.", "usage")
+        return app.act(project, "saved_one", kind=kind, name=name, table=table)
+
+    @app.tool("Save for all projects")
+    def save_for_all_projects(
+        project: Project,
+        kind: Literal["fixes", "preparation", "search"],
+        name: Annotated[str, Field(description="A name that is there already gets a new version")],
+        table: Annotated[str | None, Field(description="For fixes and a preparation")] = None,
+        which: Annotated[
+            list[int] | None, Field(description="Only the fixes with these numbers, from 1")
+        ] = None,
+        run: Annotated[
+            str | None, Field(description="For values to try: a run that was trained with search")
+        ] = None,
+        note: str = "",
+        values_seen: Annotated[
+            bool, Field(description="true once the user has seen the values that go along and agrees")
+        ] = False,
+    ) -> dict:
+        """Keep fixes, the preparation of a table or the values a run tried, to use in other projects. No rows are
+        kept, but fixes can hold values that were typed into them. Those are named first, and nothing is saved."""
+        if kind == "search":
+            given = reuse.search_of_run(app.store(project), run or "")
+        elif table is None:
+            raise PipelineError("Say from which table.", "usage")
+        else:
+            given = {"table": table} | ({"which": which} if which and kind == "fixes" else {})
+        seen = app.act(project, "look_to_save", kind=kind, **given)
+        if seen["values"] and not values_seen:
+            return {
+                "saved": False,
+                "values": seen["values"],
+                "next": "Show the user these values. If they may go to other projects, call again with values_seen.",
+            }
+        made = app.act(project, "save_for_all", kind=kind, name=name, note=note, **given)
+        return {k: made[k] for k in ("name", "version", "unchanged") if k in made} | seen
+
+    @app.tool("Use saved fixes")
+    def use_saved_fixes(
+        project: Project,
+        table: Table,
+        name: Annotated[str, Field(description="name, or name@version")],
+        columns: Annotated[
+            dict[str, str] | None,
+            Field(
+                description='Names in this table for columns the fixes need or make: {"amount": "Amount due"}'
+            ),
+        ] = None,
+        instead: Annotated[
+            bool, Field(description="Replace the ones that came from it before, to take a newer version")
+        ] = False,
+        save: Annotated[
+            bool, Field(description="false: only what some rows become, and which columns could fit")
+        ] = True,
+    ) -> dict:
+        """Put a copy of saved fixes and new columns behind those of a table. Look with save false first, and let the
+        user agree when a column has another name here."""
+        if save:
+            return app.act(
+                project, "use_fixes", table=table, ref=name, names=columns, instead=instead, save=True
+            )
+        found = app.act(project, "match_fixes", table=table, ref=name, instead=instead)
+        names = {c: f["found"] for c, f in found["columns"].items() if f["found"]} | (columns or {})
+        if lacks := [c for c, f in found["columns"].items() if c not in names]:
+            return {"fits": False, "lacks": lacks, "columns": found["columns"]}
+        options = {"names": names, "instead": instead, "save": False}
+        return app.act(project, "use_fixes", table=table, ref=name, **options)
+
+    @app.tool("Add a file of a saved thing")
+    def add_saved_file(
+        project: Project,
+        folder: Annotated[str, Field(description="Name of a folder from list_files")],
+        file: Annotated[str, Field(description="Path of the .json file in that folder")],
+        name: Annotated[str | None, Field(description="Another name than the one in the file")] = None,
+        keep: Annotated[bool, Field(description="false: only say what is in it")] = True,
+    ) -> dict:
+        """Add fixes, a preparation, values to try or a block that somebody saved as a file on another computer."""
+        path = app.file(project, folder, file)
+        if path.stat().st_size > library.LARGEST:
+            raise PipelineError("Files above 2 MB are not read as saved things.", "too_large")
+        text = path.read_text(encoding="utf-8", errors="replace")
+        made = app.act(project, "read_saved_file", text=text, name=name, keep=keep)
+        return {k: v for k, v in made.items() if k in ("kind", "name", "version", "words", "needs", "values")}
+
+    @app.tool("Write a saved thing to a file")
+    def write_saved_file(project: Project, kind: SavedKind, name: str) -> dict:
+        """Write one version, as name or name@version, to the exports folder of the project, for another computer."""
+        made = app.act(project, "saved_file", kind=kind, name=name)
+        file = app.store(project).path / "exports" / made["name"]
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(made["text"], encoding="utf-8", newline="")
+        return {"file": str(file)}
+
+    def may_delete_saved(project: str, kind: str, name: str, ctx: Context) -> Elicit[Approval]:
+        library.get(kind, name)
+        question = f"Delete all versions of '{name}' ({kind}) for all projects? Projects that use it keep their copy."
+        return ask(ctx, question, f"run: ithax-ml saved delete {kind} {name}")
+
+    @app.tool("Delete a saved thing", risky=True)
+    def delete_saved_thing(
+        project: Project, kind: SavedKind, name: str, answer: Annotated[Answered, Resolve(may_delete_saved)]
+    ) -> dict:
+        """Delete all versions of something kept for all projects. The user is asked first."""
+        approved(answer)
+        return app.act(project, "delete_saved", kind=kind, name=name)
 
     @app.tool("Query with SQL", reads=True)
     async def query(
@@ -2511,11 +2647,14 @@ def _questions(app: Server) -> None:
         others: Annotated[
             float, Field(gt=0, le=1, description="Random rows among them, as a share of the flagged ones")
         ] = 0.2,
+        kind: Annotated[
+            Literal["xlsx", "csv"], Field(description="xlsx for Excel, or csv for any other program")
+        ] = "xlsx",
     ) -> dict:
-        """Write flagged rows and random others to a CSV file in the exports folder, for a person to write yes or no in the
+        """Write flagged rows and random others to a file in the exports folder, for a person to write yes or no in the
         column verdict. Never fill in verdicts yourself. Do not tell the user which rows were flagged before they are
         done: that would sway them. Read the file back with read_check_list."""
-        return await app.job(ctx, project, "make_list", run_id=run, rows=rows, others=others)
+        return await app.job(ctx, project, "make_list", run_id=run, rows=rows, others=others, kind=kind)
 
     @app.tool("Lists to check", reads=True)
     def check_lists(project: Project, run: RunId | None = None) -> list[dict]:
@@ -3008,7 +3147,8 @@ def _models(app: Server) -> None:
                 "ready after the minutes, except that the first trial and the last training are never cut short; a "
                 'trial that takes longer than trial_seconds is stopped. "space" tries only what it names: '
                 '{"num_leaves": {"from": 8, "to": 128}, "prep.outliers": ["keep", "far"]}. With the model auto also '
-                '"models" (a list) and "stack" (true: try the best ones together)'
+                '"models" (a list) and "stack" (true: try the best ones together). {"saved": "wide@2"} uses values '
+                "that are saved for all projects"
             ),
         ] = None,
         stop_weak: Annotated[
@@ -3165,6 +3305,26 @@ def _models(app: Server) -> None:
     def score_by_group(project: Project, run: RunId, column: str) -> dict:
         """Validation scores for each value of a column: where does the model do worse?"""
         return app.act(project, "slices", run_id=run, column=column)
+
+    @app.tool("See the table a model gets")
+    async def prepared_table(
+        project: Project,
+        run: Run,
+        ctx: Context,
+        member: Annotated[str | None, Field(description="For a stack: which of its models")] = None,
+        rows: Annotated[int, Field(description="First rows to see, up to 100. 0: only the columns")] = 0,
+        file: Annotated[
+            str | None, Field(description="Also write all learning rows to this .csv or .parquet in exports")
+        ] = None,
+    ) -> dict:
+        """What the preparation made of the inputs: each column with its input and what was done. Never test rows.
+        Give `rows` only when the user asks to see rows: they are then sent to you."""
+        out = await app.job(ctx, project, "prepared", run_id=run, member=member, rows=min(rows, 100))
+        if not rows:
+            out = {k: v for k, v in out.items() if k not in ("first", "shown")}
+        if file:
+            out["file"] = await app.job(ctx, project, "save_prepared", run_id=run, name=file, member=member)
+        return out
 
     @app.tool("Explain a model", reads=True)
     def explain_model(project: Project, run: Run, outcome: Outcome = None) -> dict:
@@ -3333,9 +3493,18 @@ def _operations(app: Server) -> None:
     @app.tool("Score a table")
     async def score_table(
         project: Project,
-        table: Annotated[str, Field(description="Table with the rows to predict; import the file first")],
         out: Annotated[str, Field(description="Name of a new .csv or .parquet file in the exports folder")],
         ctx: Context,
+        table: Annotated[
+            str | None, Field(description="Table with the rows to predict; import the file first")
+        ] = None,
+        original_tables: Annotated[
+            dict[str, str] | None,
+            Field(
+                description="Instead of table, for a model of a combined table (`originals` of the run): name of each "
+                "original table, and the imported table with its new rows. Others stay as they are in the project"
+            ),
+        ] = None,
         run: Annotated[str | None, Field(description="Run id")] = None,
         model: Annotated[
             str | None, Field(description="Or a model such as churn@2 or churn@production")
@@ -3370,12 +3539,14 @@ def _operations(app: Server) -> None:
         ] = None,
     ) -> dict:
         """Write predictions for every row of a table to a file in the project's exports folder."""
+        if (table is None) == (original_tables is None):
+            raise PipelineError("Give either table or original_tables.", "usage")
         if (app.store(project).path / "exports" / Path(out).name).exists():
             raise PipelineError(f"{out} already exists in the exports folder. Choose another name.", "exists")
         options = {"run": run, "model": model, "output": output, "reasons": reasons, "live": live}
         options |= {"since": since, "ahead": ahead}
         options["skip_bad"] = skip_bad
-        options["rename"] = rename
+        options |= {"rename": rename, "original_tables": original_tables}
         return await app.job(ctx, project, "score", source=table, name=out, **options)
 
     @app.tool("Export a run")
@@ -3491,8 +3662,12 @@ def _operations(app: Server) -> None:
     async def check_drift(
         project: Project,
         model: Annotated[str, Field(description="Registered model, such as churn@production")],
-        table: Annotated[str, Field(description="Table with newer rows")],
         ctx: Context,
+        table: Annotated[str | None, Field(description="Table with newer rows")] = None,
+        original_tables: Annotated[
+            dict[str, str] | None,
+            Field(description="Instead of table: the original tables with newer rows, as in score_table"),
+        ] = None,
         rename: Annotated[
             dict[str, str] | None,
             Field(description='Columns with another name in the model: {"Income": "income"}'),
@@ -3500,7 +3675,10 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """Do newer rows still look like the rows the model learned from? For a forecaster: is it still as
         accurate? Fewer than 1,000 rows give no verdict."""
-        return await app.job(ctx, project, "drift", model=model, source=table, rename=rename)
+        if (table is None) == (original_tables is None):
+            raise PipelineError("Give either table or original_tables.", "usage")
+        source = original_tables or table
+        return await app.job(ctx, project, "drift", model=model, source=source, rename=rename)
 
     @app.tool("See how a model does in use", reads=True)
     def model_in_use(

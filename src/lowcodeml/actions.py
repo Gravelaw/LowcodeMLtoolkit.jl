@@ -37,14 +37,17 @@ from . import (
     forecasting,
     formulas,
     insight,
+    library,
     measures,
     networks,
     notes,
     origin,
+    originals,
     outcomes,
     overview,
     own_code,
     patterns,
+    prepared,
     queries,
     rare,
     registry,
@@ -52,6 +55,7 @@ from . import (
     renames,
     renewal,
     reshape,
+    reuse,
     samples,
     scores,
     similar,
@@ -160,7 +164,7 @@ def remove_table(store: Store, table: str) -> dict:
 
 def score(
     store: Store,
-    source: str,
+    source: str | None = None,
     model: str | None = None,
     run: str | None = None,
     output: str = "label",
@@ -173,12 +177,14 @@ def score(
     ahead: float | None = None,
     skip_bad: bool = False,
     rename: dict[str, str] | None = None,
+    original_tables: dict[str, str | None] | None = None,
 ) -> dict:
-    """Score a table of the project into its exports folder. `live` counts its rows as use of the model, and `plan` gives
-    columns that a forecast knows in advance another value. `since` and `ahead` are for rows already under way, see
-    `scoring.score_file`. With `skip_bad` rows with a value that does not fit go to a file beside it, instead of stopping
-    the others. `rename` says which columns the model knows under another name: {column of the table: input of the
-    model}."""
+    """Score a table of the project into its exports folder. With `original_tables`, the rows come from the tables behind the
+    one that the model learned from: {name then: table with the new rows}. `live` counts its rows as use of the model, and
+    `plan` gives columns that a forecast knows in advance another value. `since` and `ahead` are for rows already under
+    way, see `scoring.score_file`. With `skip_bad` rows with a value that does not fit go to a file beside it, instead of
+    stopping the others. `rename` says which columns the model knows under another name: {column of the table: input of
+    the model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -201,6 +207,20 @@ def score(
         raise PipelineError("Choose a run or a registered model.")
     if live:
         recorder = watch.recorder_for(folder)
+    if original_tables is not None:
+        if strange := [t for t in original_tables.values() if t and t not in store.manifest()["tables"]]:
+            raise PipelineError(
+                f"There is no table {', '.join(strange)}. Import the file first.", "not_found"
+            )
+        options = {"output": output, "contract": example, "reasons": reasons, "with_ids": True}
+        options |= {"plan": plan, "since": since, "ahead": ahead}
+        options["rejects"] = out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None
+        with recorder or contextlib.nullcontext():
+            result = export.score_originals(store, scorer, original_tables, out, recorder=recorder, **options)
+        export.note_scoring(store, scorer, ", ".join(filter(None, original_tables.values())), result)
+        return result
+    if not source:
+        raise PipelineError("Choose the table with the rows first.", "usage")
     columns = data.table_meta(store, source)["columns"]
     try:
         result = export.score_table_file(
@@ -290,6 +310,27 @@ def renew_block(store: Store, graph: dict, node: str) -> dict:
     return networks.renew_block(networks.plain(graph), node)
 
 
+def saved_one(store: Store, kind: str, name: str, table: str | None = None) -> dict:
+    """One saved thing, and which of its columns the table lacks."""
+    found = reuse.entry(kind, name)
+    return {**found, "missing": reuse.missing(store, table, found) if table and "columns" in found else []}
+
+
+def read_saved_file(
+    store: Store, text: str, name: str | None = None, only: str | None = None, keep: bool = False
+) -> dict:
+    """What a file of a saved thing holds, and with `keep`, that as the next version here."""
+    found = library.from_file(text, name, only, keep)
+    if keep:
+        return found
+    content = found.pop("content")
+    return {
+        **found,
+        **reuse.told(found["kind"], content),
+        "taken": found["name"] in library.names(found["kind"]),
+    }
+
+
 def delete_block(store: Store, name: str) -> dict:
     return networks.delete_block(name)
 
@@ -319,17 +360,24 @@ def network_code(store: Store, network: str | None = None, graph: dict | None = 
 def drift_check(
     store: Store,
     model: str,
-    source: str,
+    source: str | dict[str, str | None],
     warn: float = 0.1,
     alert: float = 0.25,
     min_rows: int = 1000,
     options: dict | None = None,
     rename: dict[str, str] | None = None,
 ) -> dict:
+    """Compare new rows with those a version learned from. `source` can also be the original tables, by name."""
     folder = registry.resolve(store, model)
     scorer, baseline = Scorer(folder, model), registry.read_json(folder / "baseline.json")
     limits = {"warn": warn, "alert": alert, "min_rows": min_rows}
-    with registry.rows_for(store, scorer, source, options, rename) as lf:
+    if isinstance(source, dict):
+        if rename:
+            raise PipelineError(originals.OWN_NAMES, "usage")
+        with originals.rows_of(store, folder, source, options) as (lf, said):
+            return registry.drift(scorer, baseline, lf, **limits, unusual=said["unusual"])
+    rows = registry.rows_for(store, scorer, source, options, rename)
+    with rows as lf:
         return registry.drift(scorer, baseline, lf, **limits)
 
 
@@ -377,6 +425,8 @@ BACKGROUND: dict[str, Callable] = {
     "save_file": data.save_file,
     "save_tables": storage.save_tables,
     "convert_storage": storage.convert_storage,
+    "prepared": prepared.prepared,
+    "save_prepared": prepared.export_prepared,
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,
     "register": registry.register,
@@ -488,6 +538,15 @@ IMMEDIATE: dict[str, Callable] = {
     "allow_code": scores.allow_code,
     "show_file": own_code.show_file,
     "allow_file": own_code.allow_file,
+    "saved": lambda store, kind=None, table=None: {"saved": reuse.listed(kind, store, table)},
+    "saved_one": saved_one,
+    "look_to_save": reuse.look,
+    "save_for_all": reuse.save,
+    "delete_saved": lambda store, kind, name: library.delete(kind, name),
+    "saved_file": lambda store, kind, name: library.as_file(kind, name),
+    "read_saved_file": read_saved_file,
+    "match_fixes": reuse.matches,
+    "use_fixes": reuse.use_fixes,
     "networks": networks.options,
     "get_network": networks.get_network,
     "save_network": networks.save_network,

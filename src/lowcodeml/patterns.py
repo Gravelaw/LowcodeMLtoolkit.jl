@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import networks, own_code, portable_network, sql, store_files
+from . import networks, originals, own_code, portable_network, sql, store_files
 from . import portable as core
 from . import rules as table_rules
 from .folds import usable_cores
@@ -73,7 +73,7 @@ def find_groups(
     method: str = "kmeans",
     metric: str | None = None,
     features: list[str] | None = None,
-    prep: dict | None = None,
+    prep: dict | str | None = None,
     learn_weight: bool = True,
     seed: int = 42,
     threads: int | None = None,
@@ -111,7 +111,7 @@ def find_unusual(
     method: str = "distance",
     params: dict | None = None,
     features: list[str] | None = None,
-    prep: dict | None = None,
+    prep: dict | str | None = None,
     learn_weight: bool = True,
     seed: int = 42,
     threads: int | None = None,
@@ -303,14 +303,17 @@ def _find(
     asked: dict | None = None,
     metric: str | None = None,
     features: list[str] | None,
-    prep: dict | None,
+    prep: dict | str | None,
     learn_weight: bool,
     seed: int,
     threads: int | None,
     label: str,
     progress: Progress,
 ) -> dict:
-    from . import insight  # it explains unusual rows, so it imports this module
+    from . import (
+        insight,  # it explains unusual rows, so it imports this module
+        reuse,
+    )
 
     started, clock = now(), time.perf_counter()
     params, drawn = core.check_pattern(method, task, params), None
@@ -320,11 +323,8 @@ def _find(
         if params["network"]:
             drawn = networks.get_network(store, params["network"])
             params["network"] = f"{drawn['name']}@{drawn['version']}"
-    prep = _check_prep(prep, task)
-    if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
-        raise PipelineError(
-            "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
-        )
+    prep, mark = reuse.split_prep(prep)
+    prep = dict(core.AUTO_PREP) if prep == "auto" else prep
     source = _source(store, table)
     tables.wait_for_yes(store, table)
     lf, scope = tables.scoped_scan(store, table)
@@ -336,6 +336,16 @@ def _find(
     if case := asked.get("known"):
         chosen = _without_known(store, table, schema, source, case["column"], chosen, features, notes)
     notes += tables.outdated_note(store, table)
+    if mark:
+        prep, said = reuse.for_columns(prep, mark, chosen, table)
+        notes += said
+        # It names every setting. Those left as they are for models are left as they are here.
+        prep = {k: v for k, v in prep.items() if v != core.DEFAULT_PREP.get(k)}
+    prep = _check_prep(prep, task)
+    if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
+        raise PipelineError(
+            "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
+        )
     weight = _weighed(source, method, chosen, learn_weight, notes)
     once = source["once"] if weight else None
     core.check_prep(prep, chosen)
@@ -378,6 +388,7 @@ def _find(
         "inputs": inputs,
         "steps": steps,
         "prep": prep,
+        **({"prep_from": mark} if mark else {}),
         "model": method,
         "params": params,
         "share": share,
@@ -494,6 +505,7 @@ def _find(
             "portable_sha256": core.hashlib.sha256(engine).hexdigest(),
             "notes": notes,
         }
+        run |= originals.remember(store, source["snapshot"], fitted["spec"], work)
         write_json(work / "run.json", run)
     return trained(store, "groups found" if task == "clustering" else "unusual rows found")
 

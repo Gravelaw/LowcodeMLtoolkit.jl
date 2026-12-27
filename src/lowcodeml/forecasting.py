@@ -21,7 +21,18 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import kept, networks, own_code, portable_network, pretrained, renames, scores, store_files, tuning
+from . import (
+    kept,
+    networks,
+    originals,
+    own_code,
+    portable_network,
+    pretrained,
+    renames,
+    scores,
+    store_files,
+    tuning,
+)
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -942,11 +953,13 @@ def train(
         write_json(work / "model.json", fitted)
         oof = _window_table(panel, spec, tested)
         store_files.write(store, oof, work / "oof")
+        behind = originals.remember(store, split["snapshot"], fitted["spec"], work)
         if fitted.get("totals"):
             store_files.write(store, sums, work / "totals")
         write_json(
             work / "run.json",
             {
+                **behind,
                 "created": started,
                 "label": label or (_usual_label(model, spec) if graphs else pf.named(spec)),
                 "task": "forecasting",
