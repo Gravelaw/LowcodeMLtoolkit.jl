@@ -19,9 +19,11 @@ except ImportError:  # in an export both files stand on their own
 
 PipelineError = core.PipelineError
 EQUAL = (
-    "The query puts rows in an order in which some have the same place, such as two visits on one day, and {} "
-    "with their order in the file. Add a column to the ORDER BY that tells them apart, or keep one of them."
+    "The query puts rows in an order in which some have the same place, such as two visits on one day, but they differ "
+    "in {}. So their order in the file would decide. Add another column to the ORDER BY that tells them apart, or keep "
+    "one of them."
 )
+TIED = "<same place>"  # as in one_row.py
 KEPT_TYPES = {
     "boolean",
     "tinyint",
@@ -86,13 +88,12 @@ def read_table(name: str, lf: pl.LazyFrame, recipe: dict) -> pl.DataFrame:
     return core.apply_steps(df, table["steps"], scoring=name == recipe["first"])[0].drop(core.ROW)
 
 
-def combine(recipe: dict, files: dict[str, Path], out: Path, settings: tuple[str, ...] = ()) -> None:
-    """Run the query over these Parquet files, one per table. It can read them and write `out`, and nothing else. When
+def combine(recipe: dict, files: dict[str, Path], out: Path, only: list[str] | None = None) -> None:
+    """Run the query over these Parquet files, one per table, for all its columns or `only` some. It can read them and write `out`, and nothing else. When
     the query hands on the number of each row of the first table (`row`), the result is in that order, without it."""
     row = recipe.get("row")
     with duckdb.connect(":memory:") as connection:
         for setting in (
-            *settings,
             "python_enable_replacements = false",
             "autoinstall_known_extensions = false",
             "autoload_known_extensions = false",
@@ -117,7 +118,9 @@ def combine(recipe: dict, files: dict[str, Path], out: Path, settings: tuple[str
         try:
             result = connection.sql(recipe["query"])
             values = [v for v, c in zip(plain_types(result.types), result.columns, strict=True) if c != row]
-            values = zip(values, recipe["columns"], strict=True)
+            values = [
+                (v, c) for v, c in zip(values, recipe["columns"], strict=True) if only is None or c in only
+            ]
             if row:
                 result = result.order(f"{quoted(row)} NULLS LAST")
             result.project(", ".join(f"{v} AS {quoted(c)}" for v, c in values)).write_parquet(str(out))
@@ -148,25 +151,22 @@ def differ(one: pl.DataFrame, other: pl.DataFrame) -> str | None:
     return None
 
 
-def equal_places(recipe: dict, files: dict[str, Path], together: Path) -> str | None:
-    """What changes for the model (`read`: its columns) when the rows of the other tables lie in another order: two visits at the same
-    moment are both the last one, and nothing says which counts."""
-    folder, read = together.parent, recipe["read"]
-    now = pl.read_parquet(together, columns=read, glob=False, memory_map=False)
-    for turn in ("backwards", "mixed"):
-        moved = {}
-        for at, (name, path) in enumerate(files.items()):
-            moved[name] = path
-            if name != recipe["first"]:
-                df = pl.read_parquet(path, glob=False, memory_map=False)
-                df = df.reverse() if turn == "backwards" else df.sample(fraction=1, shuffle=True, seed=0)
-                moved[name] = folder / f"{turn}-{at}.parquet"
-                df.write_parquet(moved[name])
-        combine(recipe, moved, folder / f"{turn}.parquet", ("threads = 1",))
-        other = pl.read_parquet(folder / f"{turn}.parquet", columns=read, glob=False, memory_map=False)
-        if different := differ(now, other):
-            return different
-    return None
+def equal_places(recipe: dict, files: dict[str, Path], folder: Path) -> str | None:
+    """The column in which rows differ that have the same place in an order, so that the order of a file would decide
+    what the model reads (`read`): two visits at the same moment are both the last one, and nothing says which counts."""
+    found = None
+    for query in recipe.get("ties", []):  # see `one_row.guarded`; the second one names the column
+        try:
+            combine({**recipe, "query": query}, files, folder / "guarded.parquet", only=recipe["read"])
+        except PipelineError as error:
+            parts = str(error).split(TIED)
+            if len(parts) == 1:
+                raise
+            found = parts[1] if len(parts) > 2 else "a column that it reads"
+        (folder / "guarded.parquet").unlink(missing_ok=True)
+        if not found:
+            break
+    return found
 
 
 def one_row_each(recipe: dict, df: pl.DataFrame) -> None:
@@ -270,7 +270,7 @@ def put_together(
             "sources",
         )
     if said is not None:
-        if recipe.get("orders") and (column := equal_places(recipe, files, out)):
+        if column := equal_places(recipe, files, folder):
             raise PipelineError(EQUAL.format(column), "sources")
         said |= match_words(recipe, unmatched(recipe, files, out, rows), rows)
     return out

@@ -448,7 +448,7 @@ class _Before:
 
     def idle(self, rows: pl.LazyFrame, before: pl.LazyFrame) -> list[str]:
         """Fixes that changed something in the table before and find nothing in the new rows."""
-        from .report import step_words
+        from .report import step_told
 
         def changes(step: dict, lf: pl.LazyFrame, columns: list[str]) -> bool:
             df = lf.select(ROW, *columns).collect()
@@ -465,7 +465,7 @@ class _Before:
                 continue  # it reads what an earlier fix made
             with contextlib.suppress(PipelineError):
                 if not changes(step, rows, sorted(columns)) and changes(step, before, sorted(columns)):
-                    found.append(step_words(step))
+                    found.append(step_told({**step, "saved": None}, self.store))
         return found
 
 

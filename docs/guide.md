@@ -815,7 +815,7 @@ ithax-ml score --model ill@production --inbox arrivals --out results
 
 With `--inbox` it waits for subfolders of `arrivals` that hold a file for each table, such as `may/patients.csv` and `may/visits.csv`, and scores each once. The files must have stayed the same for 10 seconds, so that none is read while it is being copied (`--settle` changes that). If a file changes, that folder is scored again. `--once` stops when nothing is left. `ithax-ml drift` takes `--table` too.
 
-This is refused when a row of the first table depends on other rows of it, such as a rank, "earlier orders of this customer" or a blank filled from the row before, because a new file may not hold those rows. The app reads your SQL for this and lets through what it knows to be safe: formulas over one row, joins, and sums, counts, averages, the smallest and largest per id. `first`, `last` and `mode` need an ORDER BY inside them, and two rows of another table at the same place in an order, such as two visits on one day, are refused. The app also puts some rows together twice, as a whole and in two halves. The run says why. In such a case, add the new files to the project together with the earlier rows, and predict from the finished table. It is also refused when one of the tables was itself made from others, or changed after they were put together. Predictions stand in the order of the first file. Columns that nothing uses may be missing from new files. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
+This is refused when a row of the first table depends on other rows of it, such as a rank, "earlier orders of this customer" or a blank filled from the row before, because a new file may not hold those rows. The app reads your SQL for this and lets through what it knows to be safe: formulas over one row, joins, and sums, counts, averages, the smallest and largest per id. `first`, `last` and `mode` need an ORDER BY inside them, and rows of another table at the same place in an order, such as two visits on one day, are refused when they differ in a column that the query reads. Add another column to the ORDER BY, such as the time or the number of the visit. The app also puts some rows together twice, as a whole and in two halves. The run says why. In such a case, add the new files to the project together with the earlier rows, and predict from the finished table. It is also refused when one of the tables was itself made from others, or changed after they were put together. Predictions stand in the order of the first file. Columns that nothing uses may be missing from new files. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 
@@ -1711,6 +1711,10 @@ ithax-ml mcp my-projects --root path/to/data --setup
 
 `my-projects` is an existing folder that holds your projects. The assistant can import files from it and from each `--root`, and from nowhere else.
 
+**Check that the chat is connected before you start.** The chat has to list `ithax-ml` among its tools. In Claude Code, `/mcp` shows it. In any app you can ask "Which projects do I have in Ithax-ML?": a connected chat answers at once with `list_projects`. If it starts to look through folders or wants to run a command, it is not connected. A chat in another app, or one that reaches your computer from the web, may not have the connection that you set up in Claude Desktop.
+
+This matters, because "Results only", the questions below and the list of what an assistant did hold for the connection only. An assistant that may open files or run commands on your computer can go around all three: it can read the files of a project, or remove a table with the installed program, and nobody asks you. In such a chat, allow commands one by one, or don't use it for this data.
+
 **Ask for a result, not for a tool.**
 
 - "What is in the passengers table, and is anything wrong with it?"
@@ -1743,11 +1747,11 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | Turn free text into labels | Values that several rows share would be sent |
 | Take the names of columns from a row you name | A row of data would be sent as names |
 
-Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
+Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself. Without the connection there is no form and no refusal: see "Check that the chat is connected".
 
 **This setting is still being tested. Don't connect an assistant to a project with personal data.** Ordinary answers can still hold an exact value of one person, for example in a report or a chart with panels. This note goes once that is repaired.
 
-**What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it.
+**What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it. It holds only for a chat that is connected to Ithax-ML.
 
 | | Results only | Results and rows |
 | --- | --- | --- |
@@ -1759,7 +1763,8 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
-- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. For an assistant, a few names or numbers in a column called patient, client or name are taken for people too, if no other column says who the rows are about. Say it yourself to be sure.
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id, Kundennummer or matricule. Words for people are known in some twenty languages. For an assistant, a few names or numbers in a column called patient, client or name are taken for people too, if no other column says who the rows are about. Say it yourself to be sure.
+- If a table has codes or names that come back and nothing says what they are, an assistant gets no numbers from it until you say once what a row is about. The refusal names the columns. Under **Project settings and log**, tick those that name things, leave those that name people, and save. In the terminal: `ithax-ml assistants --things machines.unit`, or `--things` alone if they all name people. A code with fewer than 5 different values, single names with fewer than 20, and plain numbers under an unknown word are not asked about. If such a column names people, give it the use Group.
 - If a column with the use ID or Group names things, such as shops or machines, tick it under "Columns that stand for things, not people". Its values are then sent like any label, an assistant may forecast each shop, and a report counts rows instead of shops. The answer belongs to that column of that table. It stays when the column is renamed or copied, and another table with a column of the same name needs its own. Only you can say so, and a refusal tells you when it would help.
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - Small groups are left out before anything is worked out, drawn or written. So a sentence, a panel or a dashboard never rests on them. If a total would tell about the one that is gone, a second group is left out with it. To compare two larger groups, the assistant can name them.
@@ -1770,12 +1775,12 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 - From a report, the assistant gets a result only if the people behind it were counted when it was kept. If a result says "nobody counted the people", update it.
 - An answer that left something out says so under `not_sent`.
 - A table that lost the column of people sends only its columns and its number of rows, because nobody can tell how many people are behind it. An example is the average of each ward, made with "Combine tables", "Reshape" or SQL: a ward can have one patient. It does not matter who made the table, or if you set the use Group later. The same holds for every table that an assistant makes with its own SQL. You can allow the numbers under **Project settings and log**. A new version of the table asks again. A table that keeps the column of people needs no choice, and neither do cleaning steps.
-- The values that you typed into a fix or a filter stay here, since `income != 93101` names the income of somebody. The assistant sees `income != …`. It can keep such a fix by its number when it changes the others.
+- The values that you typed into a fix or a filter stay here, since `income != 93101` names the income of somebody. The assistant sees `income != …`, also in the sentences about where a column comes from, in saved fixes and in the filters of a dashboard. It can keep such a fix by its number when it changes the others.
+- If "Reshape" makes a column for each person, such as `points_Anna Smit`, the assistant sees that there is a column, but not its name.
 - Some columns can be closed fully. For an assistant they do not exist, not even their names.
 - When an assistant imports a file that another project knows, closed columns stay closed, and the uses ID and Group come along.
 - Numbers of rows below 5 are not told apart from none. A step that would mark fewer than 5 people, or copy one person's value to others, is refused.
 - **This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that must not leave, close the columns or use no assistant.** For example, two totals that differ by one person can be subtracted, and a query that fails or not answers yes or no.
-- Nor can it stop an assistant that may open files or run commands on your computer.
 
 ```
 ithax-ml assistants                      # what is sent, and who was here last

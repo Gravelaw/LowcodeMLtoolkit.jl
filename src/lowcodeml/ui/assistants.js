@@ -49,6 +49,7 @@ function receives(app, found, home) {
   const never = columnPicker("Columns that are never sent", [...new Set([...found.columns, ...found.never])], found.never, { hint: "For an assistant they do not exist, not even their names." });
   const allow = found.unsure.length > 0 && checks("Tables whose numbers may be sent", found.unsure.map((t) => [t, t]), found.allowed, "These were made with SQL, or without the column that says who a row is about. Nobody can tell how many people are behind their numbers, so it only gets the columns and the number of rows until you allow more. A new version of the table asks again.");
   const things = found.about.length > 0 && checks("Columns that stand for things, not people", found.about.map((c) => [c, c]), found.things, "The program counts people by these columns, written as table.column. Tick those that name shops, machines or products. Their values are then sent like any other label. Leave those that name people.");
+  const open = Object.entries(found.asks).flatMap(([t, columns]) => columns.map((c) => `${t}.${c}`));
   const days = input(String(found.keep_days), { type: "number", min: 30, max: 3650, required: true });
   return section("What an assistant may receive", null,
     // Said once, where nobody has chosen yet and an assistant already asked for more.
@@ -57,7 +58,7 @@ function receives(app, found, home) {
       await put(home, { send: send.value, never: never.chosen, keep_days: Number(days.value), ...(allow && { allow: allow.chosen }), ...(things && { things: things.chosen }) });
       toast("Saved. It holds from the next question on.");
       app.reload();
-    }, send.node, h("p", null, found.goes_to), allow, things,
+    }, send.node, h("p", null, found.goes_to), h("p", null, found.connected), open.length > 0 && notice("warn", `Who or what is a row about in ${Object.keys(found.asks).join(", ")}? ${open.join(", ")} ${open.length > 1 ? "hold" : "holds"} codes or names that come back. Tick below what names things, leave what names people, and save. Until then an assistant gets no numbers from there.`), allow, things,
     fold(found.never.length ? `More choices: ${plural(found.never.length, "column")} never sent` : "More choices", never, field("Keep what assistants did for this many days", days, "From 30 to 3,650.")),
     h("small", null, `Smallest group: ${num(found.smallest)}, as in the report. ${found.cannot}`)));
 }

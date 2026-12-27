@@ -423,7 +423,7 @@ def filter_values(store: Store, name: str, column: str, search: str) -> list[dic
     raise PipelineError(f"No chart here has the column {column}.", "column_missing")
 
 
-def _said(wanted: dict) -> str:
+def filter_said(wanted: dict) -> str:
     """A filter in words, for the line below a chart."""
     name, values, low, high = (wanted.get(k) for k in ("column", "values", "from", "to"))
     if values:
@@ -510,7 +510,7 @@ def _draw(
     for wanted in filters:
         if wanted["column"] in schema and _kind(schema[wanted["column"]]) == kinds[wanted["column"]]:
             parts.append(condition(lf, wanted, codes.codes_of(store, table)))
-            told += [_said(wanted)] if parts[-1] else []
+            told += [filter_said(wanted)] if parts[-1] else []
         elif len(wanted) > 1:
             out["not_filtered"].append(wanted["column"])
     parts = [p for p in parts if p]
@@ -552,28 +552,41 @@ def _draw(
     return out | answer
 
 
+def told(r: dict, rows: int = 20) -> dict:
+    """The result of a chart to read: its sentence, its notes and its first numbers."""
+    one: dict = {"sentence": r["sentence"]} if "sentence" in r else {}
+    one["notes"] = [r["scope"]["note"], *([r["doubt"]] if r.get("doubt") else []), *r["notes"]]
+    if isinstance(r.get("rows"), list) and r["rows"] and isinstance(r["rows"][0], dict):
+        one["numbers"] = r["rows"][:rows]
+    elif isinstance(r.get("groups"), list):
+        keys = ("name", "rows", "low", "q1", "median", "q3", "mean", "high")
+        one["numbers"] = [{k: g[k] for k in keys if k in g} for g in r["groups"][:rows]]
+    if r.get("panels"):
+        one["panels"] = [
+            {"name": p["name"], "rows": p["rows"]}
+            | ({"sentence": p["sentence"]} if p.get("sentence") else {})
+            for p in r["panels"]
+        ]
+    return one
+
+
 def in_words(shown: dict, rows: int = 20, how: bool = False) -> dict:
-    """A dashboard to read without pictures: the sentence of each chart and its first numbers. `how` adds the settings
-    and filters behind each, for a check of what may be shown."""
+    """A dashboard to read without pictures: the sentence of each chart and its first numbers. `how` adds the settings,
+    filters and the whole result behind each, for a check of what may be shown."""
     charts_ = []
     for c in shown["charts"]:
         one = {"table": c["table"], "sentence": c.get("problem") or c.get("gone"), "notes": []}
         if "drawn" in c:
             r = c["drawn"]["result"]
-            one |= {"kind": c["drawn"]["title"], "sentence": r["sentence"]}
+            one |= {"kind": c["drawn"]["title"]} | told(r, rows)
             if how:
                 used = [f for f in shown["filters"] if f["column"] not in c.get("not_filtered", [])]
                 one |= {
                     "draws": c["drawn"]["kind"],
                     "settings": c["drawn"].get("settings") or c["settings"],
                     "filtered": used,
+                    "result": r,
                 }
-            one["notes"] = [r["scope"]["note"], *([r["doubt"]] if r.get("doubt") else []), *r["notes"]]
-            if isinstance(r.get("rows"), list) and r["rows"] and isinstance(r["rows"][0], dict):
-                one["numbers"] = r["rows"][:rows]
-            elif isinstance(r.get("groups"), list):
-                keys = ("name", "rows", "low", "q1", "median", "q3", "mean", "high")
-                one["numbers"] = [{k: g[k] for k in keys if k in g} for g in r["groups"][:rows]]
         one["notes"] += [c["before"]] if c.get("before") else []
         one["notes"] += [f"Not filtered by {', '.join(c['not_filtered'])}."] if c.get("not_filtered") else []
         one["notes"] += ["Very few rows, so these figures say little."] if c.get("very_few") else []

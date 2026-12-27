@@ -275,7 +275,7 @@ class Behind:
                     elif name == "did" and isinstance(v, str):
                         kept[k] = self._without_quantiles(here, v)
                         held += kept[k] != v
-                    elif name in QUANTILES and counts((*path, name)):
+                    elif self._is_quantile(name) and counts((*path, name)):
                         if isinstance(v, dict):
                             kept[k] = {q: at for q, at in v.items() if self._quantile(here, at)}
                             held += len(kept[k]) < len(v)
@@ -307,6 +307,11 @@ class Behind:
             return found[0] if fine else f"{found[1]} a value that is not sent"
 
         return _FILLS.sub(fills, did)
+
+    def _is_quantile(self, name: str) -> bool:
+        if name in QUANTILES or name.startswith("median of "):
+            return True
+        return self.asked.get("summary") == "median" and name in ("overall", "value", "before", "change")
 
     def _quantile(self, place: Place, said: Any) -> bool:
         numbers = list(_numbers(said))
