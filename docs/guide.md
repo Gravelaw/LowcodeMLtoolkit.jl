@@ -981,7 +981,7 @@ Counts and amounts with many zeros do better with the goals `poisson` and `tweed
 
 On tables, boosted trees are often as good as a neural network or better, and quicker. Train one first, so you know what a network has to beat.
 
-**Install PyTorch.** Only training needs it: `uv tool install --torch-backend auto "ithax-ml[networks] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"`. Name your other extras again, such as `[gpu,mcp,networks]`. `--torch-backend auto` chooses the build that fits your graphics card; without it, Windows gets the build for the processor only. `ithax-ml gpu` then says if networks can use your card. A network learns on the processor unless you change "Runs on".
+**Install PyTorch.** Only training needs it: `uv tool install --torch-backend auto "ithax-ml[networks]"`. Name your other extras again, such as `[gpu,mcp,networks]`. `--torch-backend auto` chooses the build that fits your graphics card; without it, Windows gets the build for the processor only. `ithax-ml gpu` then says if networks can use your card. A network learns on the processor unless you change "Runs on".
 
 **Draw it.** On the Model page, choose "Build a neural network".
 
@@ -1794,7 +1794,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 
 `ithax-ml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
 
-**Connect it.** The page **Project settings and log** shows three steps for Claude Desktop and Claude Code, with the text to copy. Install the extra first with `uv tool install "ithax-ml[mcp] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"`. If you already use the GPU extra, write `[gpu,mcp]`. The same steps in the terminal:
+**Connect it.** The page **Project settings and log** shows three steps for Claude Desktop and Claude Code, with the text to copy. Install the extra first with `uv tool install "ithax-ml[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. The same steps in the terminal:
 
 ```
 ithax-ml mcp my-projects --root path/to/data --setup
