@@ -106,6 +106,10 @@ class StandIn:
             return self.send(h, 403, said.encode())
         if self.said:
             return self.send(h, 500, self.said.encode())
+        barred = {"1": ("readonly", "max_execution_time"), "2": ("readonly",)}.get(self.readonly, ())
+        if any(name in given for name in barred):
+            said = "Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode. (READONLY)"
+            return self.send(h, 500, said.encode())
         if sql.startswith("kill"):
             self.ended.set()
         if "`slow`" in sql and "format Parquet" in sql:
