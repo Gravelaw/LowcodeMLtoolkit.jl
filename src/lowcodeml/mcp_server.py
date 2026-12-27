@@ -4071,7 +4071,8 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """The way of a column from its file through fixes, combined tables and copies, the columns made from it, and
         the runs and models that use it. `reads_target` names the target that went into it: a model that gets such a
-        column can look better than it is. `unknown` says where the trail ends, such as at a typed query."""
+        column can look better than it is. `rows_chosen_by` names the target that chose the rows of the table behind it, so
+        also a blank tells the answer. `unknown` says where the trail ends, such as at a typed query."""
         if not column.strip():
             return {c: o["sentence"] for c, o in origin.origins(app.store(project), table).items()}
         return app.act(project, "origin", table=table, column=column)
