@@ -1,5 +1,6 @@
 """After a person has said which columns name people, none of their names and codes leaves (issue 188)."""
 
+import json
 import re
 
 import polars as pl
@@ -128,7 +129,10 @@ def test_the_net_takes_out_what_everybody_missed(tmp_path):
             out, found = caught(p, answer)
             assert name not in str(out) and "(not sent)" in str(out) and found == 1, (answer, out)
         assert caught(p, {f"pay_{name}": 1, "rows": 9})[0] == {"rows": 9}, "also as the name of a column"
-    assert caught(p, "nr is 4001 in 20 rows, others 4,002")[0] == "nr is (not sent) in 20 rows, others 4,002"
+    assert caught(p, "nr is 4001 in 4,002 rows, others 4,002")[0] == (
+        "nr is (not sent) in 4,002 rows, others (not sent)"
+    )
+    assert caught(p, "Others have 4,002 in all")[1] == 0, "most numbers of this form are counts"
     assert caught(p, [{"nr": 12, "pay": 3.5}, {"feature": "nr", "value": 4005, "contribution": 0.2}])[0] == [
         {"pay": 3.5},
         {"feature": "nr", "contribution": 0.2},
@@ -202,3 +206,125 @@ async def test_a_new_file_brings_a_ward_with_one_person(tmp_path):
     calls = [("look_at_new_file", new), ("do_again", new), ("describe_project", P), ("profile_table", S)]
     for tool, error, text in await ask(server(tmp_path), calls):
         assert not error and not SINGLE.search(text), (tool, text)
+
+
+CODES = ["2024-0417", "#4417", "+31612345678", "123456789012345", "Smit A.", "a1b2c3d4e5f6", "77-1031-9"]
+
+
+def test_the_net_knows_codes_with_signs_and_many_digits(tmp_path):
+    pl.DataFrame({"who": CODES * 9, "pay": range(len(CODES) * 9)}).write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "s.csv", "staff")
+    p.assistants(people=["staff.who"])
+    for code in CODES:
+        for answer in (code, f"It is {code} here", {"start": f"like {code}."}):
+            out, found = caught(p, answer)
+            assert found == 1 and code.strip("#+.") not in str(out), (answer, out)
+    fine = {"text": "On 2024-04-17 and in 2024-04, from 2024-04-17T10:31:00.123+00:00"}
+    assert caught(p, fine) == (fine, 0)
+
+
+async def test_an_error_shows_no_row_and_no_value(home):
+    """Numbers that do not fit are named to a person with their row and value. An assistant gets how many there are."""
+    folder = home[1]
+    cents = staff().with_columns(shift=pl.col("shift") + 0.25)
+    cents.write_csv(folder / "shared" / "cents.csv")
+    calls = [
+        ("set_columns", {**S, "types": {"salary": "integer", "ward": "number"}}),
+        ("look_at_new_file", {**S, "folder": "shared", "file": "cents.csv"}),
+        ("import_file", {**S, "folder": "shared", "file": "cents.csv", "replace": True}),
+        ("do_again", {**S, "folder": "shared", "file": "cents.csv"}),
+    ]
+    values = "|".join(f"{v:.0f}|{v:,.0f}" for v in staff()["salary"].unique())
+    for answered in (False, True):
+        for tool, _, text in await ask(server(folder), calls, answered=answered):
+            assert not re.search(rf"\b(?:row|value) \d|\b\d+\.25\b|{values}|value (?:North|South)", text), (
+                tool,
+                text,
+            )
+            if tool == "set_columns":
+                assert "column salary" in text and "count" in text, text
+
+
+async def test_a_column_of_people_can_only_be_counted(home):
+    calls = [
+        ("chart", {**S, "across": "ward", "up": "emp_no", "summary": "median"}),
+        ("chart", {**S, "across": "emp_no"}),
+        ("value_spread", {**S, "column": "emp_no"}),
+        ("averages", {**S, "value": "emp_no", "by": "ward"}),
+        ("summarize", {**S, "by": ["ward"], "value": "emp_no", "how": "median"}),
+        ("compare_groups", {**S, "value": "emp_no", "group": "left"}),
+    ]
+    for tool, error, text in await ask(server(home[1]), calls):
+        assert error and "says who a row is about" in text, (tool, text)
+    fine = [
+        ("chart", {**S, "across": "ward", "up": "emp_no", "summary": "unique"}),
+        ("summarize", {**S, "by": ["ward"], "value": "emp_no", "how": "unique"}),
+        ("describe_groups", S),
+        ("try_row", {**P, "run": "0001", "values": {}}),
+    ]
+    for tool, error, text in await ask(server(home[1]), fine):
+        assert not error, (tool, text)
+        if tool in ("describe_groups", "try_row"):
+            assert "emp_no" not in text and "salary" in text, (tool, text)
+
+
+async def test_the_net_leaves_what_belongs_to_nobody(tmp_path):
+    """A ward called like a nurse, the number of a run that is also a badge, and the rows of a file."""
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    badges = [f"{b:04}" for b in (1, 2, *range(1598, 1616))]
+    nurses = ["Florence", "Austin", "Paris", *(f"Nurse{chr(97 + i)}" for i in range(17))]
+    frame = pl.DataFrame(
+        {
+            "badge": [badges[i % 20] for i in range(1600)],
+            "nurse": [nurses[i % 20] for i in range(1600)],
+            "ward": [("Florence", "Austin", "Paris")[i % 3] for i in range(1600)],
+            "hours": [4.5 + (i * 7919) % 97 / 10 for i in range(1600)],
+            "left": ["yes" if (i * 31) % 7 > 2 else "no" for i in range(1600)],
+        }
+    )
+    frame.write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(tmp_path / "s.csv", "staff")
+    p.assistants(people=["staff.badge", "staff.nurse"])
+    p.roles("staff", left="target")
+    p.split("staff")
+    p.train("logistic")
+    p.train("baseline")
+    calls = [
+        ("summarize", {**S, "by": ["ward"]}),
+        ("compare_runs", {**P, "runs": ["0001", "0002"]}),
+        ("draft_contract", S),
+        ("compare_tables", {**S, "other": "again"}),
+    ]
+    frame.with_columns(hours=pl.col("hours") + 1).write_csv(tmp_path / "again.csv")
+    p.add(tmp_path / "again.csv", "again")
+    wards, runs, contract, tables = await ask(server(tmp_path), calls)
+    assert all(w in wards[2] for w in ("Florence", "Austin", "Paris")), wards
+    assert '"reference":"0001"' in runs[2] and "(not sent)" not in runs[2], runs
+    written = tmp_path / "contract.toml"
+    written.write_text(json.loads(contract[2])["contract"], "utf-8")
+    read = check._read_contract(written)
+    assert read["rows"]["expected"] == 1600 and read["columns"]["ward"]["labels"] == [
+        "Austin",
+        "Florence",
+        "Paris",
+    ]
+    assert "labels" not in read["columns"]["nurse"] and "Nurse" not in contract[2]
+    assert not tables[1] and "Error executing" not in tables[2], tables
+
+
+async def test_two_tables_whose_people_have_other_numbers(tmp_path):
+    """The sentence of the answer is about a column of people, so it stays here, and the rest comes."""
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    p = lc.create(tmp_path / "work" / "demo")
+    for name, found in (("staff", staff()), ("later", staff(start=6_001))):
+        found.write_csv(tmp_path / f"{name}.csv")
+        p.add(tmp_path / f"{name}.csv", name)
+    for more in ({}, {"by": ["emp_no", "shift"]}):
+        [(_, error, text)] = await ask(
+            server(tmp_path), [("compare_tables", {**S, "other": "later", **more})]
+        )
+        assert not error and "hours" in text and not SINGLE.search(text), text

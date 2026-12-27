@@ -950,7 +950,10 @@ class Server:
         else:
             if isinstance(cause, PipelineError) and call.gate:
                 cause = advice.helped(call.gate.judge.store, cause, call.asked)
-            text = _words(cause) if isinstance(cause, PipelineError) else str(error)
+            if isinstance(cause, PipelineError):
+                text = _words(cause, call.gate.details(cause) if call.gate else None)
+            else:
+                text = str(error)
             text = text.removeprefix(f"Error executing tool {call.tool}: ")
         if call.gate and getattr(cause, "code", "") not in ("not_sent", "closed"):
             text = call.gate.words(text)
@@ -1155,10 +1158,10 @@ def _new_names(store: Store, table: str, names: dict[str, str]) -> tuple[str, st
     )
 
 
-def _words(error: PipelineError) -> str:
+def _words(error: PipelineError, details: list | None = None) -> str:
     details = [
         ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items())
-        for d in error.details[:10]
+        for d in (error.details if details is None else details)[:10]
     ]
     return "\n".join([str(error), *(f"- {one_line(d)}" for d in details)])
 

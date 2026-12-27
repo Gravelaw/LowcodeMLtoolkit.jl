@@ -17,11 +17,13 @@ import functools
 import itertools
 import json
 import re
+import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 import polars as pl
+import tomli_w
 
 from . import (
     behind,
@@ -344,11 +346,25 @@ _FILTERED = re.compile(r"(?<= rows, where ).*?(?=; groups of fewer than |$)", re
 _READING_STEPS = {"filter", "dedupe", "drop_missing", "rename"}
 _GROUPING = ("by", "split", "group", "segments", "series", "within", "colour")
 _SINGLE = {"examples", "examples_are", "preview", "top_rows", "first_row", "last_row"}
+# What an error says about single rows of a table or a file.
+_OF_ROWS = {"row", "rows", "value", "values", "cells", "line", "example", "examples"}
 # Tools that say in sentences what is special about a column.
 _ABOUT_COLUMNS = {
     *("overview", "about_column", "relate_columns", "regression", "stands_out", "suggest_cleaning"),
     *("profile_table", "compare_tables", "look_at_new_file", "do_again", "describe_project"),
+    *("chart", "value_spread", "averages", "grouped_bars", "describe_groups", "compare_groups", "try_row"),
 }
+# Settings that hold a column of which figures are made. A column that names people can only be counted.
+_FIGURES_OF = {
+    **dict.fromkeys(("chart",), ("up", "across", "colour", "panels")),
+    **dict.fromkeys(("averages", "grouped_bars", "summarize", "compare_groups", "time_pattern"), ("value",)),
+    "explain_change": ("value",),
+    "value_spread": ("column",),
+    "compare_visits": ("outcome",),
+    "regression": ("outcome",),
+}
+# Answers with one entry for each column or input, and the key that names it.
+_BY_COLUMN = {"try_row": "feature", "describe_groups": "name"}
 # Values that belong to one row. Quantiles at 5% and 95% stand beside them and stay.
 _ENDS = {
     *_SINGLE,
@@ -406,6 +422,7 @@ class Gate:
         if not self.on:
             return
         self._sure(tool, asked)
+        self._no_figures(tool, asked)
         if tool == "set_table_steps":
             asked = {
                 **asked,
@@ -501,6 +518,23 @@ class Gate:
         for table in self._named_tables(asked) if tables is None else tables:
             out |= counted.waits(self.judge.store, table)
         return out
+
+    def _no_figures(self, tool: str, asked: dict) -> None:
+        """Refuse amounts of a column that names people: the lowest staff number is that of somebody."""
+        table = asked.get("table")
+        if tool not in _FIGURES_OF or table not in self.judge.tables:
+            return
+        counts = "unique" in (asked.get("summary"), asked.get("how"))
+        for key in _FIGURES_OF[tool]:
+            column = asked.get(key)
+            if (
+                isinstance(column, str)
+                and column in self._people[table]
+                and not (counts and key in ("up", "value"))
+            ):
+                raise refusal(
+                    f"'{column}' says who a row is about, so its values are not sent. Count them instead."
+                )
 
     def _steps(self, asked: dict) -> None:
         """The columns that people are counted by keep their values."""
@@ -743,9 +777,15 @@ class Gate:
             for t in self.judge.tables
         }
 
+    def _shared_labels(self) -> set[str]:
+        """Labels that enough people share. A ward can be called like a nurse."""
+        return set().union(*(self.judge.about(t)["shared"] for t in self.judge.tables))
+
     def _caught(self, node: Any) -> Any:
         """The last look: see `net`."""
-        look = net.Net(self.judge.store, self._people, self.said, vocabulary, self.judge._before)
+        look = net.Net(
+            self.judge.store, self._people, self.said, vocabulary, self.judge._before, self._shared_labels
+        )
         node = look.clean(node)
         self.masked += look.found
         self.held += look.found
@@ -768,6 +808,15 @@ class Gate:
                 and self._holds_number(about.sub(" ", text))
             )
 
+        by = _BY_COLUMN.get(tool)
+
+        def is_about(one: dict) -> bool:
+            """Whether this is the line of a column of people, such as "emp_no, median (quartiles)"."""
+            line = one.get(by) if by else None
+            return isinstance(line, str) and any(
+                line == n or line.startswith((f"{n}, ", f"{n} = ")) for n in names
+            )
+
         def walk(node: Any, key: str = "") -> Any:
             if isinstance(node, dict):
                 return {k: walk(v, str(k)) for k, v in node.items()}
@@ -775,7 +824,10 @@ class Gate:
                 kept = [
                     one
                     for one in node
-                    if not (isinstance(one, dict) and any(says(one.get(k)) for k in ("sentence", "text")))
+                    if not (
+                        isinstance(one, dict)
+                        and (is_about(one) or any(says(one.get(k)) for k in ("sentence", "text")))
+                    )
                 ]
                 self.held += len(node) - len(kept)
                 return [walk(one, key) for one in kept]
@@ -872,6 +924,17 @@ class Gate:
                 {k: c[k] for k in ("name", "type", "role") if k in c} if isinstance(c, dict) else c
                 for c in columns
             ]
+        return out
+
+    def details(self, error: PipelineError) -> list:
+        """What an error lists, without the rows and the values that it shows to a person."""
+        if not self.on:
+            return error.details
+        out = []
+        for one in error.details:
+            kept = {k: v for k, v in one.items() if k not in _OF_ROWS} if isinstance(one, dict) else one
+            if kept and kept not in out:
+                out.append(kept)
         return out
 
     def words(self, text: str) -> str:
@@ -1223,7 +1286,7 @@ class Gate:
         # A rare label made of ordinary words, such as "single", is told by where it stands.
         plain = sorted((r for r in rare - shared if _all_known(r, self.said)), key=len, reverse=True)
         named = "|".join(map(re.escape, plain[:MANY]))
-        placed = re.compile(rf"(?:= |[\"'“‘])(?:{named})(?!\w)") if plain else None
+        placed = re.compile(rf"(?:(?<!expected )= |[\"'“‘])(?:{named})(?!\w)") if plain else None
         return known, set(plain), placed
 
     def _known(self, text: str, whole: bool = False) -> bool:
@@ -1507,6 +1570,20 @@ def _handled(gate: Gate, asked: dict, result: dict) -> dict:
     if gate.held > held:
         out = {k: v for k, v in out.items() if k not in ("words", "share", "threshold")}
     return {"run": result.get("run"), **out}
+
+
+def _contract(gate: Gate, asked: dict, result: dict) -> dict:
+    """A contract without the values of people. A list that lacks a label would refuse a good file, so it goes whole."""
+    head, whole = result["contract"].split("[table]", 1)[0], tomllib.loads(result["contract"])
+    people, shared = gate._people[asked["table"]], gate.judge.about(asked["table"])["shared"]
+    now = data.names_now(gate.judge.store, asked["table"])
+    for column, given in whole["columns"].items():
+        keep = ("type", "max_missing_pct", "optional") if now.get(column, column) in people else tuple(given)
+        if not {*given.get("labels", ())} <= shared:
+            keep = tuple(k for k in keep if k != "labels")
+        gate.held += len(given) - len(keep)
+        whole["columns"][column] = {k: given[k] for k in keep if k in given}
+    return {**result, "contract": head + tomli_w.dumps(whole)}
 
 
 def _checked(gate: Gate, asked: dict, result: dict) -> dict:
@@ -1986,7 +2063,7 @@ def _two_tables(gate: Gate, asked: dict, result: dict) -> dict:
                     one.pop("text")
         columns.append(one)
     out["columns"] = columns
-    first, *more = _cut(result["text"])
+    first, *more = _cut(result.get("text") or "") or [""]  # a sentence about people is gone already
     if rows := result.get("rows"):
         gate.held += 1
         counts = {k: v for k, v in rows.items() if k != "examples"}
@@ -2328,6 +2405,7 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "add_saved_file": _to_save,
     "split_data": _few_classes,
     "check_file": _checked,
+    "draft_contract": _contract,
     "try_combine": _count,
     "save_reshape": _count,
     "rows_to_handle": _handled,
