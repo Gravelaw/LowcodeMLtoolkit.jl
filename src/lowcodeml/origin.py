@@ -149,14 +149,12 @@ class Origins:
             return out
 
         every = {c.lower() for trails in before.values() for c in trails}
-        read = sql.columns_read(query, columns, every) if query else {}
-        out = {}
-        for column in columns:
-            names = read.get(column)
-            if names is None:  # nobody can say. A column that has kept its name is taken for the same one
-                names = {column.lower()} if column.lower() in every else every
-            out[column] = behind(names)
-        return out
+        # A name counts as a target only if no other table of the query has it for something else.
+        targets = {(n, c.lower()) for n in before for c in self.target_of(n)}
+        others = {c.lower() for n, trails in before.items() for c in trails if (n, c.lower()) not in targets}
+        whole = {c for _, c in targets} - others
+        read = sql.columns_read(query, columns, every, whole) if query else dict.fromkeys(columns, every)
+        return {column: behind(names) for column, names in read.items()}
 
     def _answer(self, table: str, source: dict, column: str, features: list[str]) -> _Trail:
         """A group or a score that a run found."""

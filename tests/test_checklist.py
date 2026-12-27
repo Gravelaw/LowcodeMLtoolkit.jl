@@ -304,3 +304,58 @@ def test_on_the_command_line(checked, tmp_path, capsys):
     assert "of 100 flagged rows were real" in said and "Made table 'payments checked'" in said
     assert main(["lists", *at]) == 0
     assert "mine.csv" in capsys.readouterr().out
+
+
+def test_ids_that_moved_to_other_rows_are_refused(tmp_path):
+    table, real = payments()
+    table = table.with_columns(
+        day=pl.date(2026, 1, 1) + pl.duration(days=pl.int_range(pl.len()) % 90), pin=pl.lit("007")
+    )
+    p = project(tmp_path, table, id="id")
+    sheet = judged(p.make_list(p.find_unusual("payments", handle="40/1000")), real)
+
+    def read(changed):
+        changed.write_csv(tmp_path / "back.csv", separator=";")
+        return p.read_list(1, tmp_path / "back.csv")
+
+    swapped = pl.concat([sheet["id"][1:2], sheet["id"][:1], sheet["id"][2:]])
+    for ids, said in ((sheet["id"].shift(1, fill_value=sheet["id"][-1]), "144 rows"), (swapped, "2 rows")):
+        with pytest.raises(PipelineError, match=f"In {said} of this file .* another row of the list"):
+            read(sheet.with_columns(id=ids))
+    with pytest.raises(
+        PipelineError, match="another row of the list"
+    ):  # most rows cut away, and one id wrong
+        read(sheet.with_columns(id=pl.Series([sheet["id"][5], *sheet["id"][1:]])).head(3))
+    assert not p.lists()[0]["checked"]
+
+    # Another order, fewer digits, a decimal comma, dates of another country, lost zeros and a corrected cell are fine.
+    number = (
+        pl.col("amount", "speed")
+        .cast(pl.Float64)
+        .round(2)
+        .cast(pl.String)
+        .str.replace(".", ",", literal=True)
+    )
+    shown = sheet.sort("speed").with_columns(
+        number,
+        day=pl.col("day").str.to_date().dt.strftime("%d/%m/%Y"),
+        pin=pl.lit("7"),
+        city=pl.when(pl.int_range(pl.len()) == 3).then(pl.lit("Oslo")).otherwise("city"),
+    )
+    whole = sheet.with_columns(pl.col("amount", "speed").cast(pl.Float64).round(0))
+    plain = read(sheet)
+    for good in (shown, sheet.select("verdict", "id"), whole):
+        again = read(good)
+        assert (again["flagged"], again["others"]) == (plain["flagged"], plain["others"])
+
+
+def test_moved_row_numbers_are_refused(tmp_path):
+    table, real = payments()
+    p = project(tmp_path, table.drop("id"))
+    made = p.make_list(p.find_unusual("payments", handle="40/1000"))
+    sheet = judged(made, {str(int(k[1:]) + 1): v for k, v in real.items()}, "row")
+    sheet.with_columns(row=pl.col("row").shift(1, fill_value=sheet["row"][-1])).write_csv(
+        tmp_path / "back.csv"
+    )
+    with pytest.raises(PipelineError, match="another row of the list, by 'row'"):
+        p.read_list(1, tmp_path / "back.csv")

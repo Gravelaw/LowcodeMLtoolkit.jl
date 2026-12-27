@@ -101,7 +101,7 @@ export function saveAsDialog(app, name) {
     }
     const file = `${wanted}.${kind.value}`, made = await app.run("save_file", { table: name, name: file }, `Write ${file}`, { say, always: true });
     if (!made) return;
-    body.replaceChildren(h("p", { class: "lead" }, `Saved ${plural(made.rows, "row")} as ${made.file}`), facts([["On this computer", h("code", null, made.path)], ["Size", size(made.bytes)]]),
+    body.replaceChildren(h("p", { class: "lead" }, `Saved ${plural(made.rows, "row")} as ${made.file}`), ...(made.note ? [notice("warn", made.note)] : []), facts([["On this computer", h("code", null, made.path)], ["Size", size(made.bytes)]]),
       h("div", { class: "row" }, button("Download", async () => save(await blob(`${app.home()}/exports/${url(made.file)}`), made.file), "main"), button("Copy the path", () => copyText(made.path)), button("Close", () => close())));
   }, choice.node, field("Name", called), kindField, backLine, note);
   const { close } = dialog(`Save ${name} as…`, body, [closer("Cancel")]);
