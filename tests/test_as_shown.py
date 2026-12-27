@@ -151,6 +151,39 @@ def test_a_fix_on_a_column_that_the_model_makes(project, new, tmp_path):
     assert of_table(project, run, "new", tmp_path)[0] == same
 
 
+def test_a_fix_that_the_model_learned_with_and_does_not_need(project, new, tmp_path):
+    """The model keeps only the steps that its inputs need, but the new table may have all of them."""
+    load = {"op": "derive", "name": "load", "formula": "income / age"}
+    most = {"op": "derive", "name": "income", "formula": "min(income, 25)"}
+    project.roles("people", income="ignore")
+    run = model_with(project, [load, most])
+    assert [s["name"] for s in Scorer(project.store.path / "runs" / run["id"]).spec["steps"]] == ["load"]
+    project.add(new, "new")
+    plain, _ = of_table(project, run, "new", tmp_path)
+    for steps in ([load, most], [load], [most]):  # `most` came after `load` when the model learned
+        project.steps("new", steps)
+        got, said = of_table(project, run, "new", tmp_path)
+        assert got == plain and not any("fixes" in n for n in said["notes"]), steps
+    older = {"op": "derive", "name": "age", "formula": "age + 20"}
+    project.steps("new", [older, load, most])
+    got, _ = of_table(project, run, "new", tmp_path)
+    project.steps("new", [older, load])
+    assert got == of_table(project, run, "new", tmp_path)[0] != plain
+    project.steps("new", [most, load])  # another order gives another load
+    got, _ = of_table(project, run, "new", tmp_path)
+    assert got == as_file(project, run, project.frame("new"), tmp_path) != plain
+
+
+def test_a_fix_that_the_model_overwrites_and_the_table_ends_with(project, new, tmp_path):
+    load = {"op": "derive", "name": "load", "formula": "income / age"}
+    most = {"op": "derive", "name": "load", "formula": "min(load, 1)"}
+    run = model_with(project, [load, most, load])
+    project.add(new, "new")
+    project.steps("new", [load, load, most])
+    with pytest.raises(PipelineError, match="fixes that the model makes itself"):
+        of_table(project, run, "new", tmp_path)
+
+
 def test_own_code_that_writes_a_column_of_the_model(project, new, tmp_path):
     run = model_with(project, [{"op": "derive", "name": "load", "formula": "income / age"}])
     project.add(new, "new")
