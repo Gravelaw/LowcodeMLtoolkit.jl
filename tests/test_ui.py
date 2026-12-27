@@ -5174,6 +5174,44 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     assert not problems
 
 
+def test_the_tiles_in_one_row_share_a_height(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    pl.DataFrame(
+        {"arm": rng.choice(["a", "b", "c"], 300), "x": rng.normal(size=300), "y": rng.normal(size=300)}
+    ).write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "projects" / "boards")
+    p.add(tmp_path / "t.parquet")
+    for across, up in (("x", "y"), ("y", "x"), ("x", None)):
+        p.add_to_dashboard("Trial", p.chart("t", across, up))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/boards/explore?view=dashboards")
+    parts, plots = page.locator(".dashboard > .part"), page.locator(".dashboard .plot")
+    edges = page.locator(".dashboard").get_by_role("separator")
+    expect(edges).to_have_count(3)
+
+    def heights():
+        """Once every chart is drawn at the width of its tile."""
+        wide = "(all) => Math.max(...all.map((n) => Math.abs(n.viewBox.baseVal.width - n.clientWidth)))"
+        until(lambda: plots.evaluate_all(wide) < 16)
+        return plots.evaluate_all("(all) => all.map((n) => Math.round(n.getBoundingClientRect().height))")
+
+    usual = heights()
+    edges.nth(1).press("End")
+    high = heights()
+    assert high[0] == high[1] > usual[0] + 200 and high[2] == usual[2]
+    page.reload()
+    expect(edges).to_have_count(3)
+    assert heights() == high
+
+    # Over the full width a chart stands alone, and the two after it are a new row.
+    parts.nth(0).get_by_role("button", name="More for chart 1").click()
+    page.get_by_role("button", name="Full width").click()
+    wide = heights()
+    assert wide[0] == high[0] and wide[1:] == usual[1:]
+    edges.nth(0).press("Enter")
+    assert heights()[0] < high[0]
+
+
 def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbench, tmp_path):
     rng = np.random.default_rng(4)
     n = 900
@@ -5225,6 +5263,7 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     expect(only).to_be_visible()
     expect(rows).to_have_text("900 of 900 rows")
     chosen = only.inner_text().removeprefix("Show only ")
+    page.keyboard.press("Tab")  # the lower edge, which changes the height
     page.keyboard.press("Tab")
     expect(only).to_be_focused()
     page.keyboard.press("Enter")
