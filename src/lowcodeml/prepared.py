@@ -107,6 +107,8 @@ def _columns(state: list[dict], spec: dict) -> list[dict]:
             source, did = " and ".join(dict.fromkeys(s["of"])), "multiplied, then scaled"
         elif kind == "component":
             source, did = ", ".join(s["of"]), f"a mixture that holds {s['share']:.0%} of the variation"
+        elif kind == "squeezed":
+            source, did = ", ".join(s["of"]), "all numbers squeezed into a few, learned without the target"
         else:
             source, did = s["name"], _words_for(s, spec)
         out += [{"name": name, "input": source, "did": did} for name in core.prep_names([s])]
