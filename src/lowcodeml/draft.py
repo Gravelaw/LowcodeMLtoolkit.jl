@@ -21,6 +21,8 @@ class Draft(Store):
     """`start` is the manifest at the beginning, `now` the one with all changes so far. `made` holds the versions of
     tables that came up on the way: whoever throws a draft away can delete those that nothing else uses."""
 
+    sets_aside = True
+
     def __init__(self, store: Store):
         self.start = store.manifest()
         self.now = copy.deepcopy(self.start)
@@ -46,6 +48,9 @@ class Draft(Store):
     def audit(self, event: str, **detail: Any) -> dict:
         self.events.append((event, detail))
         return {}
+
+    def audit_log(self) -> list[dict]:
+        return [*super().audit_log(), *({"event": event, **detail} for event, detail in self.events)]
 
     def place(
         self, store: Store, names: Iterable[str], also: Callable[[dict], None] | None = None, **detail: Any

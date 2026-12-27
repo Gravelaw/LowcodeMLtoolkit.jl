@@ -185,6 +185,30 @@ def test_a_file_that_an_older_version_cut_is_read_again(tmp_path, monkeypatch):
     assert not any("older version" in n for n in p.add(tmp_path / "lab.xlsx")["notes"])
 
 
+def test_test_rows_stay_locked_when_an_older_version_cut_the_file(tmp_path, monkeypatch):
+    book = openpyxl.Workbook()
+    book.active.append(["nr", "x", "y"])
+    for i in range(100):
+        x = (i * 37 % 101 + 0.123456) * 1e-8  # the first 9 decimals leave one digit or two
+        book.active.append([i, x, i % 7 + x])
+    book.save(tmp_path / "lab.xlsx")
+    p = lc.create(tmp_path / "p", task="regression")
+    with monkeypatch.context() as older:
+        cut_digits(older)
+        p.add(tmp_path / "lab.xlsx")
+    p.roles("lab", y="target", nr="id")
+    p.split("lab")
+    seen = set(p.query("SELECT nr FROM lab")["nr"])
+    assert len(seen) == 80
+    for name in ("copy", "lab"):  # under another name, then in place of the table
+        p.add(tmp_path / "lab.xlsx", name)
+        rows = p.query(f"SELECT nr, x FROM {name}")
+        assert set(rows["nr"]) == seen
+        assert rows["x"].to_list() == pytest.approx(
+            [(i * 37 % 101 + 0.123456) * 1e-8 for i in rows["nr"]], rel=1e-12
+        )
+
+
 def test_a_file_without_long_numbers_stays_the_same_table(tmp_path, monkeypatch):
     book = openpyxl.Workbook()
     for row in (["n", "w"], [1, 0.5], [2, 1.25]):

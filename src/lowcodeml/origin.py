@@ -402,7 +402,8 @@ class Origins:
     # -- the target
 
     def target_of(self, table: str) -> list[str]:
-        return [c for c, r in self.tables[table]["roles"].items() if r in ANSWERS]
+        roles = self.tables[table]["roles"] if table in self.tables else {}  # somebody removed it
+        return [c for c, r in roles.items() if r in ANSWERS]
 
     def answers(self, table: str) -> set[tuple[str, str]]:
         """The target of this table, by all names it has had, and those of the other tables."""

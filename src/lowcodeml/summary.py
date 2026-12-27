@@ -339,6 +339,7 @@ def _how_tested(run: dict, split: dict | None, tested: dict | None) -> dict:
     if tested:
         by = f" by {tested['by']}" if tested.get("by") else ""
         text += f" This run was scored on them on {tested['time'][:10]}{by}."
+        text += f" {split['open']}" if split["open"] else ""
     return {"text": text, **({"note": tested["warning"]} if tested and tested.get("warning") else {})}
 
 
