@@ -129,8 +129,12 @@ class Scorer:
         """Predictions and notes. `unseen_total` adds up values that were never seen in training, by column, blanks
         where there were none, as "column, blank", and answers that are missing or far too large. `from_rows` tells
         how the frame was made. `plan` is for a forecast: another value for columns that are known in advance."""
-        if output not in ("label", "probability", "both"):
-            raise PipelineError("output must be label, probability or both.")
+        if output not in core.OUTPUTS:
+            raise PipelineError(f"output must be one of: {', '.join(core.OUTPUTS)}.")
+        if output == "range" and self.spec["task"] not in ("regression", "forecasting"):
+            raise PipelineError(
+                "Only a predicted number has a range. Ask for the probability instead.", "usage"
+            )
         if self.forecasts:
             result, _, notes = pf.forecast_rows(self.fitted, frame, plan)
             return result, notes
@@ -394,6 +398,8 @@ def check_fitted(fitted: dict) -> None:
                 _check_chances(chances, max(2, len(part["model"].get("seen", []))))
         if target := fitted["model"].get("target"):
             _check_target(target)
+        if "around" in fitted:
+            _check_range(fitted["around"], spec)
         if fitted.get("format") != core.format_of(fitted):
             raise ValueError("its steps do not fit its format")
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
@@ -413,6 +419,20 @@ def _check_target(target: dict) -> None:
             raise ValueError("the unit of the target is not above 0")
         if target["least"] is not None:
             _finite([target["least"]], (1,))
+
+
+def _check_range(found: dict, spec: dict) -> None:
+    """The range around a predicted number, see `portable.learn_range`."""
+    if spec["task"] != "regression" or found["width"] not in core.WIDTHS:
+        raise ValueError("the range does not fit the model")
+    share, level, least = _finite([found["share"], found["level"], found["least"]], (3,))
+    if not 0.5 <= share <= 0.99 or level < 0 or least <= 0:
+        raise ValueError("the range has a width that cannot be")
+    if found["width"] == "row":
+        part = found["size"]
+        if part["model"]["kind"] != "lightgbm":
+            raise ValueError("the range has an unknown kind of model")
+        _check_model(part["model"], len(core.prep_names(part["prep"])))
 
 
 def _check_curve(curve: dict) -> None:

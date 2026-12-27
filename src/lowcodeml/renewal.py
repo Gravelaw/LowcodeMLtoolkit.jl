@@ -263,7 +263,7 @@ def _again_there(store: Store, run: dict, split: dict) -> str | None:
         k: spec.get(k) for k in ("prep", "features", "log_target", "seed", "calibrate", "smote", "directions")
     }
     how |= {"learn_weight": spec.get("learn_weight", True), "seeds": spec.get("seeds", 1)}
-    how["target_scale"] = spec.get("target_scale")
+    how |= {"target_scale": spec.get("target_scale"), "range": others.range_of(run)}
     for one in reversed(training.list_runs(store)):
         with contextlib.suppress(KeyError):
             if one["task"] == run["task"] and others._same(one, split, run["model"], spec["params"], how):
