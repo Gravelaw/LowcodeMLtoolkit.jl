@@ -16,7 +16,7 @@
 }
 :root {
   --menu: min(var(--menu-width, 240px), 40vw);
-  --settings: min(var(--panel-width, 300px), 50%);
+  --settings: min(var(--panel-width, clamp(260px, 34cqw, 300px)), 50%); /* cqw: a hundredth of the room of the page */
 }
 [data-theme] {
   scrollbar-color: var(--control) transparent; /* every part that scrolls takes it over */
@@ -1102,7 +1102,7 @@ details[open] > summary::before {
   margin-top: auto;
 }
 /* On a low screen the last three are icons on one line, which leaves the room to the tables. */
-@media (width >= 1000px) and (height < 800px) {
+@media (width >= 640px) and (height < 800px) {
   #top {
     gap: var(--space-12);
   }
@@ -1123,7 +1123,7 @@ details[open] > summary::before {
     clip-path: inset(50%);
   }
 }
-@media (width >= 1000px) and (height < 660px) {
+@media (width >= 640px) and (height < 660px) {
   #top {
     gap: var(--space-8);
     padding-block: var(--space-12) var(--space-10);
@@ -1167,6 +1167,7 @@ details[open] > summary::before {
 }
 #recent {
   inset: auto auto 16px calc(var(--menu) + 10px);
+  max-width: calc(100vw - var(--menu) - 26px);
   padding: var(--space-14);
 }
 .menu > a,
@@ -1295,20 +1296,20 @@ details[open] > summary::before {
   margin-top: auto;
 }
 /* A part of a page on the full screen. */
-:is(section, [data-whole]) > header > .tools:has(+ .whole) {
+:is(section, [data-whole]) > header > .tools:has(> .whole) {
   margin-left: auto;
 }
 button.whole {
   display: none;
 }
-#main section:not(section section, .panel section):has(.scroll.large:not(.chart-box .scroll)) > header > .whole,
-#main [data-whole] > section:has(.scroll.large) > header > .whole,
-:fullscreen > header > .whole,
-:fullscreen > section > header > .whole,
+#main section:not(section section, .panel section):has(.scroll.large:not(.chart-box .scroll)) > header .whole,
+#main [data-whole] > section:has(.scroll.large) > header .whole,
+:fullscreen > header .whole,
+:fullscreen > section > header .whole,
 .net-tools .whole {
   display: inline-flex;
 }
-#main section:has(> header > .folder:not([aria-expanded="true"])) > header > .whole {
+#main section:has(> header > .folder:not([aria-expanded="true"])) > header .whole {
   display: none;
 }
 #main :is(section, [data-whole]:not(.net-builder)):fullscreen {
@@ -1420,7 +1421,8 @@ section,
 .strip-bar > .test {
   border-radius: var(--radius-6);
 }
-.fold {
+.strip-bar > .fold {
+  padding-left: var(--space-6);
   background: var(--tint);
 }
 .strip-bar > .test {
@@ -1486,8 +1488,9 @@ section,
   gap: var(--space-20);
   align-content: start;
   width: 100%;
-  max-width: 1760px;
+  max-width: 2320px;
   padding: var(--space-24) var(--space-32) 64px;
+  container: page / inline-size; /* what stands beside what depends on the room of the page, not on the window */
   outline: none;
 }
 .head {
@@ -1703,6 +1706,7 @@ section,
   position: sticky;
   bottom: 0;
   z-index: 2;
+  max-width: none; /* its line goes from edge to edge */
   margin-inline: calc(-1 * var(--space-20));
   padding: var(--space-12) var(--space-20);
   background: var(--bg);
@@ -1712,27 +1716,29 @@ form > [role="alert"]:empty,
 .go > [role="status"]:empty {
   position: absolute; /* there is no gap for a message that is not there */
 }
-@media (width >= 1000px) and (height >= 480px) {
-  .split > .panel {
-    position: sticky;
-    top: 16px;
-    max-height: calc(100vh - 32px);
-    overflow: hidden auto;
-    scroll-padding-bottom: calc(var(--below, 0px) + 76px);
-    scrollbar-color: var(--control) transparent;
-    scrollbar-width: thin;
-  }
-  .panel form > .go {
-    bottom: calc(var(--below, 0px) - var(--space-20)); /* over the padding of the panel */
-  }
-  .panel > .stay {
-    bottom: calc(var(--below, 0px) - var(--space-20));
-    padding-bottom: var(--space-14);
-  }
-  /* No line of the settings shows between the button and the edge of the screen. */
-  .panel form > .go,
-  .panel > .stay {
-    box-shadow: 0 var(--space-20) 0 var(--bg);
+@media (height >= 480px) {
+  @container page (width >= 700px) {
+    .split > .panel {
+      position: sticky;
+      top: 16px;
+      max-height: calc(100vh - 32px);
+      overflow: hidden auto;
+      scroll-padding-bottom: calc(var(--below, 0px) + 76px);
+      scrollbar-color: var(--control) transparent;
+      scrollbar-width: thin;
+    }
+    .panel form > .go {
+      bottom: calc(var(--below, 0px) - var(--space-20)); /* over the padding of the panel */
+    }
+    .panel > .stay {
+      bottom: calc(var(--below, 0px) - var(--space-20));
+      padding-bottom: var(--space-14);
+    }
+    /* No line of the settings shows between the button and the edge of the screen. */
+    .panel form > .go,
+    .panel > .stay {
+      box-shadow: 0 var(--space-20) 0 var(--bg);
+    }
   }
 }
 .panel > .part {
@@ -1817,6 +1823,8 @@ form > [role="alert"]:empty,
   justify-content: space-between;
 }
 .step > h2 {
+  flex: 1 1 0; /* the arrow behind it stays on its line */
+  min-width: 0;
   display: flex;
   gap: var(--space-8);
   align-items: center;
@@ -1900,7 +1908,7 @@ form > [role="alert"]:empty,
 .understand {
   justify-self: start;
 }
-@media (width < 1000px) {
+@container page (width < 800px) {
   .overview {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2749,7 +2757,7 @@ dialog.large {
 .to-answer {
   display: none;
 }
-@media (width < 1000px) {
+@container page (width < 700px) {
   .to-answer {
     display: block;
   }
@@ -2820,13 +2828,16 @@ dialog.large {
   gap: var(--space-4);
 }
 
-/* The folded menu: icons only. Their words stay for screen readers and as a note at the pointer. */
-@media (width >= 1000px) {
+/* The folded menu: icons with a small word below the ones that lead somewhere. The other words stay for screen readers
+   and as a note at the pointer. */
+@media (width >= 640px) {
   [data-menu="folded"] {
     --menu: 64px;
   }
   [data-menu="folded"] #top {
-    padding: var(--space-20) var(--space-10) var(--space-14);
+    padding: var(--space-20) var(--space-4) var(--space-14);
+    overflow: hidden auto; /* a low window does not show all of it */
+    scrollbar-width: none;
   }
   [data-menu="folded"] .first {
     flex-direction: column;
@@ -2839,8 +2850,16 @@ dialog.large {
     justify-content: center;
     padding: 0;
   }
+  [data-menu="folded"] :is(nav, .rail) > .side {
+    flex-direction: column;
+    gap: var(--space-2);
+    justify-content: center;
+    min-height: 48px;
+    font-size: var(--text-tiny);
+    line-height: 1.2;
+  }
   [data-menu="folded"] #top .brand > :last-child,
-  [data-menu="folded"] #top .side > span,
+  [data-menu="folded"] #top :is(.project, .tail) .side > span,
   [data-menu="folded"] #top kbd {
     position: absolute;
     width: 1px;
@@ -2866,8 +2885,8 @@ dialog.large {
     left: 72px;
   }
   [data-menu="folded"] #tables {
-    top: 200px;
-    max-height: calc(100vh - 220px);
+    top: min(200px, 30vh);
+    max-height: calc(100vh - min(200px, 30vh) - 20px);
   }
   [data-menu="folded"] #jobs:has(.going) {
     padding: var(--space-6) var(--space-2);
@@ -2889,29 +2908,15 @@ dialog.large {
   padding: var(--space-4) var(--space-10);
 }
 /* The menu becomes a bar at the top. Its tables show on the Data page only, as one line that moves sideways. */
-@media (width < 1000px) {
-  /* The list comes first, and what can be done with it waits at the lower edge. */
-  .split.list-first > .panel {
-    position: sticky;
-    bottom: 0;
-    z-index: 2;
-    max-height: 70vh;
-    overflow: auto;
-  }
-  .dashboard {
-    grid-template-columns: minmax(0, 1fr);
-  }
+@media (width < 640px) {
   .jumps {
     position: static;
-  }
-  .jumps ~ *,
-  .jumps ~ * > * {
-    scroll-margin-top: 160px; /* the bar at the top */
   }
   body {
     display: block;
   }
   #top {
+    position: static;
     flex-flow: row wrap;
     gap: var(--space-8) var(--space-12);
     align-items: center;
@@ -3019,13 +3024,104 @@ dialog.large {
   }
   #recent {
     inset: 54px 16px auto auto;
+    max-width: calc(100vw - 32px);
   }
   #main {
     padding: var(--space-20) var(--space-16) var(--space-32);
   }
   .rail,
   #fold-menu,
-  .edge:not(.lower-edge),
+  .menu-edge {
+    display: none;
+  }
+}
+/* On a low window the words below the icons go, where a pointer can show them. */
+@media (width >= 640px) and (height < 660px) {
+  #top {
+    gap: var(--space-8);
+    overflow: hidden auto; /* and the menu scrolls where it does not fit */
+    scrollbar-width: thin;
+  }
+  [data-menu="folded"] #top {
+    padding-block: var(--space-10);
+  }
+  [data-menu="folded"] .first {
+    gap: var(--space-4);
+  }
+  [data-menu="folded"] #top :is(nav, .rail) > .side {
+    min-height: 46px;
+  }
+}
+@media (width >= 640px) and (height < 600px) {
+  #top .tables:has(li:nth-child(3)) {
+    min-height: 150px;
+  }
+}
+@media (width >= 640px) and (height < 600px) and (hover: hover) {
+  [data-menu="folded"] #top :is(nav, .rail) > .side {
+    min-height: 34px;
+  }
+  [data-menu="folded"] #top :is(nav, .rail) > .side > span:not(.waits) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+/* Between a phone and a wide window the menu is folded. Opened, it lies over the page, which keeps its place. */
+@media (640px <= width < 1100px) {
+  body {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+  #main {
+    padding-inline: var(--space-24);
+  }
+  :root:not([data-menu="folded"]) #top {
+    --side-width: min(var(--menu-width, 240px), 70vw);
+    width: var(--side-width);
+    box-shadow: var(--shadow-dialog);
+  }
+  .menu-edge {
+    display: none;
+  }
+}
+/* Parts of a page stand below each other where the page has no room for both. The menu can be wide, too, so this asks
+   for the room of the page and not for the window. `room` in core.js asks for the same. */
+@container page (width < 860px) {
+  .step-row {
+    flex-wrap: wrap;
+  }
+  .step-row > button {
+    flex-basis: 40%;
+  }
+  .step-row :is(b, small) {
+    white-space: normal;
+  }
+}
+/* The columns of a table stay in sight in a split window: narrower fields, and the share of blanks in figures only. */
+@container page (width < 960px) {
+  .wide :is(th, td) {
+    padding-right: var(--space-8);
+  }
+  .wide td select {
+    max-width: 152px;
+    padding-right: var(--space-24);
+    background-position: right 7px center;
+  }
+  .wide .blank > span {
+    display: none;
+  }
+  .wide {
+    --type-width: 112px;
+    --shape-width: 80px;
+  }
+}
+@container page (width < 700px) {
+  .dashboard {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .panel-edge,
   .pane-head,
   .split.shut > .pane-open {
     display: none;
@@ -3041,11 +3137,22 @@ dialog.large {
   .panel form > .go > .main {
     max-width: none;
   }
-  .step-row {
-    flex-wrap: wrap;
+  /* The list comes first, and what can be done with it waits at the lower edge. */
+  .split.list-first > .panel {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    max-height: 70vh;
+    overflow: auto;
   }
-  .step-row > button {
-    flex-basis: 40%;
+}
+/* On a large monitor there are more things beside each other, not wider ones. */
+@container page (width >= 1700px) {
+  .dashboard {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .findings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (width < 640px) {
@@ -3061,9 +3168,6 @@ dialog.large {
   .places > nav li:has(> small),
   .entry > small:not(:last-child) {
     display: none;
-  }
-  #top {
-    position: static;
   }
   #top nav[aria-label="Pages"] {
     justify-content: space-between;
@@ -3107,20 +3211,11 @@ dialog.large {
   }
 }
 /* On a low window, such as a laptop at 200%, everything that sticks would cover what has the focus. */
-@media (width >= 640px) and (width < 1000px) and (height >= 480px) {
-  html {
-    scroll-padding: 160px 0 150px;
-  }
-}
 @media (height < 480px) {
   .panel > .stay,
   .panel form > .go,
+  .split.list-first > .panel,
   .savebar {
-    position: static;
-  }
-}
-@media (width < 1000px) and (height < 480px) {
-  #top {
     position: static;
   }
 }

@@ -412,7 +412,7 @@
 .cards .above a::after {
   content: none;
 }
-@media (width < 1240px) {
+@container page (width < 930px) {
   .net-builder {
     grid-template-columns: min(var(--blocks-width, 180px), 40%) minmax(0, 1fr);
   }
@@ -427,7 +427,7 @@
     max-height: none;
   }
 }
-@media (width < 700px) {
+@container page (width < 600px) {
   .net-builder {
     --usual: 420px;
     grid-template-columns: minmax(0, 1fr);
