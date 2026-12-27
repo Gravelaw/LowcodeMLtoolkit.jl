@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, data
+from lowcodeml import PipelineError, data, origin
 from lowcodeml.cli import main
 
 START = dt.datetime(2026, 3, 1, 6)
@@ -1102,3 +1102,100 @@ def test_a_value_from_before_the_row_is_not_named(noisy):
     p.roles("t", y="target", who="ignore", at="ignore")
     assert not any("'band'" in w for w in p.split("t")["warnings"])
     assert not p.train("linear")["suspects"]
+
+
+BEST = 'SELECT DISTINCT ON (who) who, "at" AS seen, x AS noise FROM {} ORDER BY who, {} DESC'
+ASKED = {"on": "who", "known_by": "at", "dated": "seen", "repeats": "latest"}
+
+
+def warned(p, table, target):
+    """What the split, the run and the origin say about the noise, after the target is chosen."""
+    p.roles(table, **{target: "target", "who": "ignore", "at": "ignore"})
+    split = any("'noise'" in w and "the target" in w for w in p.split(table)["warnings"])
+    run = {s["column"] for s in p.train("linear")["suspects"]}
+    return split, run, bool(p.origin(table, "noise")["rows_chosen_by"])
+
+
+def test_a_query_on_a_combined_table_keeps_the_mark(noisy):
+    p, _ = noisy
+    p.save_query(BEST.format("v", "y"), "best")
+    p.combine("v", "best", **ASKED, save="t")
+    p.save_query("SELECT * FROM t WHERE x < 8", "again")
+    p.save_query("SELECT * FROM v WHERE x < 8", "plain")
+    assert warned(p, "again", "y") == (True, {"noise"}, True)
+    assert not p.origin("again", "x")["rows_chosen_by"]
+
+
+@pytest.mark.parametrize("way", ["query", "formula", "two columns"])
+def test_rows_chosen_by_what_the_target_was_worked_out_from(noisy, way):
+    p, _ = noisy
+    p.roles("v", y="ignore")
+    goal = "y - x" if way == "two columns" else "y * 2"
+    if way == "query":
+        p.save_query(f"SELECT *, {goal} AS goal FROM v", "g")
+    else:
+        p.steps("v", [{"op": "derive", "name": "goal", "formula": goal}])
+        p.save_copy("v", "g")
+    p.roles("g", goal="target", y="ignore")
+    p.save_query(BEST.format("v", "y"), "best")
+    p.save_query(
+        BEST.format("v", '"at"'), "last"
+    )  # the last row of each one has nothing to do with the target
+    found = p.combine("g", "best", **ASKED, save="t")
+    assert "hours_since_best" not in read(p, "t").columns, found
+    p.roles("t", y="ignore")
+    assert warned(p, "t", "goal") == (True, {"noise"}, True)
+    p.combine("g", "last", **ASKED, save="u")
+    assert "hours_since_last" in read(p, "u").columns
+    p.roles("u", y="ignore")
+    assert warned(p, "u", "goal") == (False, set(), False)
+
+
+@pytest.mark.parametrize("order", ["same", "other"])
+def test_the_same_file_with_another_name_for_the_target(noisy, tmp_path, order):
+    p, v = noisy
+    other = v.rename({"y": "outcome"}).with_columns(rank=pl.int_range(1, v.height + 1))
+    (other if order == "same" else other.sample(fraction=1, shuffle=True, seed=1)).write_parquet(
+        tmp_path / "other.parquet"
+    )
+    p.add(tmp_path / "other.parquet")
+    p.save_query(BEST.format("other", "outcome"), "best")
+    p.save_query(BEST.format("other", "x"), "most")
+    p.save_query("SELECT who, arg_max(x, outcome) AS noise FROM other GROUP BY who", "figure")
+    p.combine("v", "best", **ASKED, save="t")
+    assert "hours_since_best" not in read(p, "t").columns
+    assert warned(p, "t", "y") == (True, {"noise"}, True)
+    p.combine("v", "most", **ASKED, save="u")
+    assert "hours_since_most" in read(p, "u").columns
+    assert warned(p, "u", "y") == (False, set(), False)
+    p.combine("v", "figure", on="who", repeats="each", save="f")
+    assert warned(p, "f", "y") == (True, {"noise"}, False)
+
+
+def test_equal_columns_of_small_tables_or_counts_are_chance():
+    a, whole = pl.Series([0.5, 1.5] * 100), pl.Series(range(200))
+    assert origin._equal(a, a) and not origin._equal(a, a.reverse())  # two values can be equal by chance
+    assert origin._equal(whole, whole) and not origin._equal(whole, whole.reverse())  # row numbers
+    broken = whole / 7
+    assert origin._equal(broken, broken.shuffle(1)) and not origin._equal(broken, broken + 1)
+    assert not origin._equal(broken, broken.head(150))
+
+
+def test_a_forecast_names_what_the_target_chose(tmp_path):
+    chance = random.Random(5)
+    days = [START + dt.timedelta(days=i) for i in range(120)]
+    v = {
+        "day": days,
+        "month": [d.month for d in days],
+        "y": [chance.gauss(50, 9) for _ in days],
+        "x": [chance.random() for _ in days],
+    }
+    p = project(tmp_path, task="forecasting", v=v)
+    p.roles("v", y="target", day="time")
+    p.save_query("SELECT day, x AS noise FROM v WHERE y > 50", "best")
+    p.combine("v", "best", on="day", repeats="each", save="t")
+    p.roles("t", y="target", day="time", noise="ahead", x="ignore", month="ignore")
+    p.split("t", horizon=7)
+    assert any(
+        n.startswith("'noise': It comes from a table whose rows") for n in p.train("last_value")["notes"]
+    )

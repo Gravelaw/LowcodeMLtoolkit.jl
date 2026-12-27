@@ -687,6 +687,7 @@ def train(
 ) -> dict:
     """Test one setting, each in `trials` or those of a search on every window, then learn from all development
     periods."""
+    from . import origin
     from .training import (
         PeakMemory,
         _beats,
@@ -900,6 +901,11 @@ def train(
             _check_history(store, split, spec, panel, code)
         explanation |= _found(fitted, panel)
 
+    known = tables.known_before(store, split["table"], target)
+    read = [c for c in _columns(split) if c != target and c not in known]
+    notes += [
+        f"'{s['column']}': {s['evidence']}" for s in origin.with_chosen(store, split["table"], read, [])
+    ]
     baseline = core.summarize(base["scores"])
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
     windows, count, steps = tested["predicted"].shape
