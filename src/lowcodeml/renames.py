@@ -574,7 +574,7 @@ def proposals(
 
     now, lf = data.names_now(store, table), data.source_scan(store, table)
     names, schema = for_model(store, table, inputs, given), lf.collect_schema()
-    there = {names.get(c, c) for c in now}
+    there = {names.get(c, c) for c in now} | set(derived(store.table_entry(table)["steps"]))
     missing = [c for c in inputs if c not in there]
     spare = {n: c for c, n in now.items() if c not in inputs and c not in names}
     similar, found = [], []
@@ -627,12 +627,10 @@ def for_version(
     lf: pl.LazyFrame,
     inputs: dict[str, str],
     given: dict | None,
-    table: str | None = None,
 ) -> pl.LazyFrame:
     """`as_learned` for a registered version. What is `given` is remembered for rows with the same columns."""
     columns = lf.collect_schema().names()
     names = given or remembered(store, model, columns)
-    names = for_model(store, table, inputs, names) if table else names
     out = as_learned(lf, names, inputs)
     if given:
         remember(store, model, columns, names)

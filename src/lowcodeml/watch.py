@@ -517,7 +517,7 @@ def add_outcomes(
     wanted = [key or scorer.spec.get("id"), actual or scorer.spec["target"], *core.read_inputs(scorer.spec)]
     if core.is_survival(scorer.spec):
         wanted += [actual or scorer.spec["event"]["column"], time or scorer.spec["target"]]
-    with registry.open_rows(store, source, options, filter(None, wanted)) as lf:
+    with registry.open_rows(store, source, options, list(filter(None, wanted)), scorer) as lf:
         lines = outcomes_of(scorer, lf, key, actual, strange := {}, time)
     known = lines.join(answers.select("k").unique(), on="k", how="semi")
     if not known.height:

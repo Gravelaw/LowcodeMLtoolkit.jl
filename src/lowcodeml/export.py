@@ -7,8 +7,8 @@ import uuid
 from importlib import metadata
 from pathlib import Path
 
+from . import as_shown, originals, pretrained, store_files
 from . import data as tables
-from . import originals, pretrained, renames, store_files
 from . import portable as core
 from . import portable_network as pn
 from . import portable_sources as ps
@@ -377,8 +377,13 @@ def _build(
         _add_sources(source, out)
     if score_table:
         score_meta = tables.table_meta(store, score_table)
-        score_name = _copy_rows(tables.source_file(store, score_meta["id"]), out / "data" / "score")
         scorer = Scorer(source, f"run {run['id']}")
+        shown = as_shown.for_scorer(store, scorer, score_table, more=[since] if since else [])
+        if shown.fixes:  # the folder has the rows with the fixes of the table made
+            score_name = "score.parquet"
+            store_files.save_as(shown.lf.drop(core.ROW), out / "data" / score_name)
+        else:
+            score_name = _copy_rows(tables.source_file(store, score_meta["id"]), out / "data" / "score")
         result = score_table_file(
             store,
             scorer,
@@ -390,7 +395,7 @@ def _build(
             ahead=ahead,
         )
         (out / "predictions.csv.manifest.json").unlink()
-        dialect = score_meta["dialect"]
+        dialect = {} if shown.fixes else score_meta["dialect"]
         if names := result.get("read_as"):  # this folder knows the names of the model only
             rows = core.scan(out / "data" / score_name, dialect).drop(core.ROW).rename(names)
             store_files.save_as(rows, out / "data" / "renamed.parquet")
@@ -480,12 +485,10 @@ def score_table_file(
     rejects=None,
     rename=None,
 ) -> dict:
-    """Score a table that is already in the project, reading its copy with the settings used at import."""
+    """Score a table that is already in the project, as its page shows it: with its own fixes, see `as_shown`."""
     meta = tables.table_meta(store, table)
     source = tables.source_file(store, meta["id"])
-    options = {"dialect": meta["dialect"]}
-    if source.suffix in store_files.FORMS.values():
-        options["sha256"] = meta["source"]["sha256"]
+    shown = as_shown.for_scorer(store, scorer, table, rename, [since] if since else [])
     chosen = {
         "output": output,
         "contract": contract,
@@ -498,8 +501,19 @@ def score_table_file(
         "ahead": ahead,
         "rejects": rejects,
         "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
-        "rename": renames.for_model(store, table, core.read_inputs(scorer.spec), rename),
+        "rename": shown.names,
     }
+    if shown.fixes:
+        origin = {
+            "name": source.name,
+            "sha256": meta["source"]["sha256"],
+            "fixes": shown.fixes,
+            "notes": shown.notes,
+        }
+        return score_file(scorer, source, out, **chosen, originals=lambda _: (shown.lf, origin))
+    options = {"dialect": meta["dialect"]}
+    if source.suffix in store_files.FORMS.values():
+        options["sha256"] = meta["source"]["sha256"]
     return score_file(scorer, source, out, **chosen, options=options)
 
 
