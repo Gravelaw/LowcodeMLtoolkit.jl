@@ -5506,30 +5506,38 @@ def _place_at(curve: dict, times: Any) -> np.ndarray:
 
 def _in_steps(real: np.ndarray, moments: np.ndarray, place: np.ndarray) -> tuple[np.ndarray, ...]:
     """One line per row and step for as long as the row was watched: the number of the row, the step, what happened in
-    it, and the part of the step that was watched. A line in which something ended counts whole."""
+    it, and the part of the step that was watched. A line in which something ended counts whole. Then between which two
+    places in the step it ended, or twice how far it was watched where nothing did."""
     codes = (real[:, 3] if real.shape[1] > 3 else real[:, 1]).astype(int)
     far = np.append(0.0, place)[np.searchsorted(moments, real[:, 0], side="right")]
     # A moment that was left out of a long curve belongs to the next one that was kept.
-    after = place[np.minimum(np.searchsorted(moments, real[:, 0]), len(place) - 1)]
+    at = np.minimum(np.searchsorted(moments, real[:, 0]), len(place) - 1)
+    after, before = place[at], np.append(0.0, place)[at]
     count = np.ceil(np.where(codes > 0, after, far)).astype(int)
     who = np.repeat(np.arange(len(real)), count)
     step = np.arange(len(who)) - np.repeat(np.cumsum(count) - count, count)
     last = step == count[who] - 1
     what = np.where(last, codes[who], 0)
     part = np.where(last & (what == 0), far[who] - step, 1.0)
-    return who, step, what, part
+    low = np.where(what > 0, np.maximum(before[who] - step, 0.0), part)
+    high = np.where(what > 0, after[who] - step, part)
+    return who, step, what, part, low, high
 
 
 def _fit_step_curve(
-    logs: np.ndarray, codes: np.ndarray, step: np.ndarray, part: np.ndarray, steps: int
+    logs: np.ndarray, codes: np.ndarray, step: np.ndarray, low: np.ndarray, high: np.ndarray, steps: int
 ) -> tuple[float, np.ndarray]:
-    """One slope, and a shift for each step and outcome, with the lowest log loss on these lines. The shifts of single
-    steps are held together a little, because a step can have few events."""
+    """One slope, and a shift for each step and outcome, under which these lines are most likely. The shifts of single
+    steps are held together a little, because a step can have few events.
+
+    It counts where in the step something ended. The chance of the whole step alone would be too low where many rows
+    were lost to view within it, as in the last one."""
     from scipy.optimize import minimize
 
-    count, rows = logs.shape[1], np.arange(len(codes))
+    count = logs.shape[1]
     logs = logs - logs.mean(axis=1, keepdims=True)
-    total = part.sum()
+    ended, total = np.flatnonzero(codes > 0), high.sum()
+    mine, wide = codes[ended] - 1, (high - low)[ended]
 
     def error(flat: np.ndarray) -> tuple[float, np.ndarray]:
         own = flat[count:].reshape(steps, count - 1)
@@ -5538,10 +5546,21 @@ def _fit_step_curve(
         top = raw.max(axis=1, keepdims=True)
         chance = np.exp(raw - top)
         whole = chance.sum(axis=1, keepdims=True)
-        loss = float(part @ (top[:, 0] + np.log(whole[:, 0]) - raw[rows, codes])) + float((own**2).sum()) / 2
+        hazard = top[:, 0] + np.log(whole[:, 0]) - raw[:, 0]  # of the whole step, for anything at all
+        some = raw[ended, 1:]
+        some = some - some.max(axis=1, keepdims=True)
+        which = np.exp(some)
+        sums = which.sum(axis=1, keepdims=True)
+        gone = np.maximum(hazard[ended] * wide, 1e-300)
+        loss = float(low @ hazard) - float(np.log(-np.expm1(-gone)).sum()) + float((own**2).sum()) / 2
+        loss += float((np.log(sums[:, 0]) - some[np.arange(len(ended)), mine]).sum())
+        pace = low.copy()  # what one more of the hazard costs
+        pace[ended] -= wide / np.expm1(np.minimum(gone, 700))
         off = chance / whole
-        off[rows, codes] -= 1
-        off *= part[:, None]
+        off[:, 0] -= 1
+        off *= pace[:, None]
+        off[ended, 1:] += which / sums
+        off[ended, codes[ended]] -= 1
         slopes = np.column_stack([np.bincount(step, off[:, k], steps) for k in range(1, count)])
         pull = [[np.sum(off * logs)], slopes.sum(axis=0), (slopes + own).ravel()]
         return loss / total, np.concatenate(pull) / total
@@ -5572,7 +5591,7 @@ def _fit_steps(
     steps, most = wanted, min(MOST_STEPS_ROWS, MOST_STEPS_CELLS // (x.shape[1] + 1))
     while True:
         moments, place = _time_steps(real, steps)
-        who, step, what, part = _in_steps(real, moments, place)
+        who, step, what, part, low, high = _in_steps(real, moments, place)
         if len(who) <= most or steps <= 5:
             break
         steps = max(5, min(steps - 1, int(steps * most / len(who))))
@@ -5618,7 +5637,8 @@ def _fit_steps(
         known = ~np.isnan(held if held.ndim == 1 else held[:, 0])
         if known.any():
             logs = _log_chances({}, held[known])
-            slope, shifts = _fit_step_curve(logs, y[known].astype(int), step[known], part[known], steps)
+            lines = y[known].astype(int), step[known], low[known], high[known]
+            slope, shifts = _fit_step_curve(logs, *lines, steps)
     except PipelineError as error:
         if error.code != "too_few_rows":
             raise
@@ -5897,27 +5917,46 @@ def longest_watched(fitted: dict) -> float:
     return kept or max(p["model"]["curve"]["times"][-1] for p in members_of(fitted) or [fitted])
 
 
+def _whatever_ends_it(model: dict) -> dict | None:
+    """The same model, asked when anything at all happens. None where only the outcome itself can end a row."""
+    if model["kind"] == "stack":
+        members = [_whatever_ends_it(m["model"]) for m in model["members"]]
+        if not any(members):
+            return None
+        return {
+            **model,
+            "members": [
+                {**m, "model": other or m["model"]}
+                for m, other in zip(model["members"], members, strict=True)
+            ],
+        }
+    return {**model, "outcomes": 1} if model["kind"] == "steps" and model["outcomes"] > 1 else None
+
+
 def _chance_from_here(fitted: dict, df: pl.DataFrame) -> np.ndarray:
-    """The chance that it happens within the next while, for rows that have got this far without it. No number where the
-    time so far is unknown, or where nobody was watched that long."""
+    """The chance that it happens within the next while, for rows to which nothing has happened so far: neither the
+    outcome nor anything else that ends a row. No number where the time so far is unknown, or where nobody was watched
+    that long."""
     asked = fitted["spec"]["under_way"]
     since = df[asked["since"]].cast(pl.Float64).fill_null(np.nan).to_numpy()
     until, known = since + asked["ahead"], np.zeros(df.height, bool)
     np.logical_and(since >= 0, until <= longest_watched(fitted), out=known)
     parts = members_of(fitted) or [fitted]  # between these moments the curves are flat
     moments = np.unique(np.concatenate([p["model"]["curve"]["times"] for p in parts]))
-    out = np.full(df.height, np.nan)
+    anything, out = _whatever_ends_it(fitted["model"]), np.full(df.height, np.nan)
     for i in range(0, df.height, 5_000):
         rows = np.flatnonzero(known[i : i + 5_000])
         if not len(rows):
             continue
-        still = np.column_stack(
-            [np.ones(len(rows)), chances_at(fitted, df[i : i + 5_000][rows], moments.tolist())]
-        )
-        each = np.arange(len(rows))
-        now = still[each, np.searchsorted(moments, since[i + rows], side="right") * (since[i + rows] > 0)]
-        then = still[each, np.searchsorted(moments, until[i + rows], side="right")]
-        out[i + rows] = np.where(now > 0, 1 - then / np.where(now > 0, now, 1.0), np.nan)
+        some, each, first = df[i : i + 5_000][rows], np.arange(len(rows)), np.ones(len(rows))
+        still = np.column_stack([first, chances_at(fitted, some, moments.tolist())])
+        begun = np.searchsorted(moments, since[i + rows], side="right") * (since[i + rows] > 0)
+        now, then = still[each, begun], still[each, np.searchsorted(moments, until[i + rows], side="right")]
+        here = now  # the chance to have got this far
+        if anything:
+            left = chances_at({**fitted, "model": anything}, some, moments.tolist())
+            here = np.column_stack([first, left])[each, begun]
+        out[i + rows] = np.where(here > 0, (now - then) / np.where(here > 0, here, 1.0), np.nan)
     return out
 
 

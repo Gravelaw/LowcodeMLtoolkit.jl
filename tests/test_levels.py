@@ -114,6 +114,27 @@ def test_the_ranges_hold_what_they_promise():
     assert 0.7 <= np.mean(held["all"]) <= 0.9 and 0.75 <= np.mean(held["region"]) <= 0.88
 
 
+def test_rounding_in_a_steady_series_is_no_change(tmp_path):
+    """A fee of 0.1 + 0.2 + 0.3 a day is 0.6 or 0.6000000000000001, by the order in which it is added up."""
+    rng = np.random.default_rng(5)
+    fee = np.where(rng.random(200) < 0.5, 0.1 + 0.2 + 0.3, 0.3 + 0.2 + 0.1)[None]
+    assert len(np.unique(fee)) == 2
+    assert pf.usual_change(fee, 7)[0] == pytest.approx(0.6) and not pf._changes(fee).any()
+    small = 1e6 + np.arange(20.0)[None]  # a real change of one in a million counts
+    assert pf.usual_change(small, 7)[0] == 7 and pf._changes(small)[0, -1] == 19
+
+    sold = shops(3)
+    days = sold.filter(pl.col("shop") == "s00").with_columns(shop=pl.lit("fee"), sales=pl.Series(fee[0]))
+    p = project(tmp_path, pl.concat([sold, days]), folds=6)
+    for model in ("ridge", "ets", "arima"):
+        run = p.train(model)
+        out = p.forecast(run, tmp_path / "sold.csv").filter(pl.col("sales_level") == "shop")
+        steady = pl.col("shop") == "fee"
+        wide = out.filter(~steady).select(pl.col("sales_high") - pl.col("sales_low")).to_series()
+        assert wide.min() > 5 and wide.max() < 40 and run["summary"]["mase"]["mean"] < 3, model
+        assert out.filter(steady)["sales"].to_list() == pytest.approx([0.6] * 7, abs=1e-6), model
+
+
 def test_a_gap_in_a_part_does_not_look_like_a_fall(tmp_path):
     df = shops(4, 80, drift=0).with_columns(
         pl.when((pl.col("shop") == "s01") & (pl.col("day") == dt.date(2024, 2, 1)))

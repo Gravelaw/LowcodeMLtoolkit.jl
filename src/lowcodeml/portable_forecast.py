@@ -36,6 +36,7 @@ MOST_PARTS = 50_000  # series that can be added up to totals
 ALL = "all"  # the name of the total of every series
 MOST_LABELS = 20  # labels of a known column that count on their own; the others count as one
 MOST_PAST = 512  # past values that a network over the whole past reads
+LAST_DIGITS = 1e-9  # changes below this share of the level come from rounding
 CHANGES = 6  # a learned model needs starts by which the series has changed this often
 
 # name: (periods in a season, name of the season, seconds for periods shorter than a day)
@@ -651,12 +652,19 @@ def repeat_season(y: np.ndarray, season: int, horizon: int, seasons: int = 1) ->
     return np.where(np.isnan(out), _last_values(y)[:, None], out)
 
 
+def _noise(y: np.ndarray) -> np.ndarray:
+    """Up to where a change is no change: sums such as 0.1 + 0.2 + 0.3 differ in their last digits from time to time.
+    From the values up to and including each period, so later ones do not count."""
+    return LAST_DIGITS * np.maximum.accumulate(np.where(np.isnan(y), 0.0, np.abs(y)), axis=1)
+
+
 def usual_change(y: np.ndarray, season: int) -> np.ndarray:
     """How far each series usually is from its value one season earlier: the yardstick for its errors."""
     out = np.full(len(y), np.nan)
     for lag in dict.fromkeys((season, 1)):
         if y.shape[1] > lag:
             gap = np.abs(y[:, lag:] - y[:, :-lag])
+            gap[gap <= _noise(y)[:, lag:]] = 0.0
             found = (~np.isnan(gap)).sum(axis=1)
             mean = np.nansum(gap, axis=1) / np.maximum(found, 1)
             out = np.where(np.isnan(out) & (found > 0) & (mean > 0), mean, out)
@@ -823,9 +831,9 @@ def _spread_so_far(y: np.ndarray) -> np.ndarray:
 def _changes(y: np.ndarray) -> np.ndarray:
     """How often each series has got another value than the one known before, up to and including each period."""
     out = np.zeros(y.shape, int)
-    for line, values in zip(out, y, strict=True):
+    for line, values, noise in zip(out, y, _noise(y), strict=True):
         at = np.flatnonzero(~np.isnan(values))
-        line[at[1:]] = np.diff(values[at]) != 0
+        line[at[1:]] = np.abs(np.diff(values[at])) > noise[at[1:]]
     return np.cumsum(out, axis=1)
 
 

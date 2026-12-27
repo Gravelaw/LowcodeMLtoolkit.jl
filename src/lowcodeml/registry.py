@@ -416,7 +416,10 @@ def verify(folder: str | Path, *, allow_code: bool = False) -> dict:
     golden = read_json(folder / "golden.json")
     frame, _ = _records(scorer, golden["rows"])
     predicted = scorer.values(frame)
-    gap = float(np.max(np.abs(predicted - np.array(golden["predicted"])) / np.maximum(1, np.abs(predicted))))
+    known = np.array(golden["predicted"], dtype=np.float64)
+    gaps = np.abs(predicted - known) / np.maximum(1, np.abs(predicted))
+    gaps[np.isnan(predicted) & np.isnan(known)] = 0.0  # a model that only ranks has no chances, then as now
+    gap = float(np.max(gaps))
     if not gap <= 1e-9:  # also when it is not a number
         raise PipelineError(
             f"The known rows get different predictions here (largest gap {gap:.2g}).", "integrity"
