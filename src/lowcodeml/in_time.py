@@ -347,7 +347,7 @@ class InTime:
         return self.recipe["dated"] in self.link.answers
 
     def _alone(self) -> bool:
-        """Whether no row of the same moment may be found, not even to say how old it is."""
+        """Whether no row of the same moment may be found."""
         return self.how in ONE and self.chosen and not self._all_earlier()
 
     @property
@@ -459,9 +459,9 @@ class InTime:
             for name, than in wanted
         )
 
-    def apart(self) -> set[str | None]:
+    def apart(self) -> set[str]:
         """Columns that hold the answer of the first table. A value of the same moment would tell a model what it has to
-        find out, so theirs come from a row of another moment. None is the age of the row."""
+        find out, so theirs come from a row of another moment."""
         link = self.link
         if self.how not in ONE or self._all_earlier():
             return set()
@@ -469,7 +469,7 @@ class InTime:
         fills = {link.fills[c] for c in self.recipe["fill"] or [] if c not in link.targets}
         if self._alone():
             whole = {link.fills[c] for c in self.recipe["fill"] or []} - fills
-            return {None, *link.taken()} - whole
+            return set(link.taken()) - whole
         return link.answers & (fills | {c for _, c, _ in link.added})
 
     @staticmethod
@@ -948,10 +948,16 @@ class InTime:
                 f"A row of {other} counts from {dated}. If that is when a sample was taken and the result came later, say "
                 "how much later. Otherwise rows get a value that nobody knew yet."
             )
-        if self.chosen and (self._alone() or self.told):
+        waits, hidden = self.chosen and (self._alone() or self.told), self.link.picked
+        if waits or hidden:
+            so = [f"no row of the same {'day' if self.by_day else 'moment'} counts"] if waits else []
+            so += (
+                ["no age and no number of rows is added, because they can tell a model the answer"]
+                if hidden
+                else []
+            )
             out.append(
-                f"Which rows {other} has depends on what the project wants to find out. So no row of the same "
-                f"{'day' if self.by_day else 'moment'} counts, not even for the age or the number of rows."
+                f"Which rows {other} has depends on what the project wants to find out. So {', and '.join(so)}."
             )
         elif apart := [c for c in self.link.taken() if c in self.apart()]:
             one = len(apart) == 1

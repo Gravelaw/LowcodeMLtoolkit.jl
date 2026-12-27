@@ -1113,6 +1113,14 @@ class _Link:
         return self.other.answers if self.other.asked or self.recipe["repeats"] == "summary" else set()
 
     @property
+    def picked(self) -> bool:
+        """Whether what the project wants to find out decided which rows the other table has. Then the number of its rows
+        and the age of one can tell the answer, also from a row of another moment: with one row kept per day, the other
+        row of that day is only found where it won."""
+        columns = [self.recipe["dated"]] if self.time else [b for _, b in self.recipe["on"] or []]
+        return self.other.asked and any(c in self.other.answers for c in columns)
+
+    @property
     def targets(self) -> set[str]:
         """The target, and the event, of the table that gets the new columns."""
         return self.table.targets
@@ -1236,7 +1244,8 @@ class _Link:
             elif passed.get(column) or column in own:  # an average of averages is not the average of all rows
                 continue
             elif _is_id(column):
-                out[column] = ["different"]
+                if not self.picked:  # as good as the number of rows
+                    out[column] = ["different"]
             elif kind in ("number", "yes/no"):
                 out[column] = ["average"]
             elif column in passed and kind == "text":  # it was chosen, so it does not disappear on the way
@@ -1315,10 +1324,13 @@ class _Link:
             list(dict.fromkeys(c for _, c, _ in self.wanted() if c is not None)),
         )
         made, out = [c for c in columns if c in self.answers], []
-        if any(b in self.answers for _, b in self.recipe["on"]):
+        if self.picked:
+            summary = self.recipe["repeats"] == "summary"
             return [
-                f"Which rows {other} has depends on what the project wants to find out. So each of its columns, a blank and "
-                "the number of rows can tell a model the answer. Leave them out unless they are known by then."
+                f"Which rows {other} has depends on what the project wants to find out. So each of its columns, "
+                + ("also a blank," if summary else "a blank and the number of rows")
+                + " can tell a model the answer. Leave them out unless they are known by then."
+                + (" The number of rows is not added." if summary else "")
             ]
         same, almost = in_time.like_a_target(self, [c for c in columns if c not in made])
         if made := [c for c in columns if c in made or c in same]:
@@ -1573,6 +1585,7 @@ class _Link:
             else None,
             "fills": list(self.fills),
             "suggested": self.suggested,
+            "picked": self.picked,
             "linked": bool(self.facts),
         }
         return out | self.facts | ({"sentence": self.sentence()} if self.facts else {})
@@ -1801,8 +1814,9 @@ class _Link:
 
     def wanted(self) -> list[tuple[str, str | None, str | None]]:
         """New columns: their name, the column they come from and the summary. No column means the row count."""
+        age = self.recipe["age"] and not self.picked
         if self.recipe["repeats"] == "summary":
-            out = [(f"number_of_{self.other.ending}", None, None)]
+            out = [] if self.picked else [(f"number_of_{self.other.ending}", None, None)]
             places = range(1, (self.recipe["rows_back"] or 0) + 1)
             for column, measures in self.recipe["measures"].items():
                 for measure in measures:
@@ -1812,7 +1826,7 @@ class _Link:
                         out += [(f"{column}_back_{i}", column, f"{ROWS_BACK} {i}") for i in places]
                     else:
                         out.append((self._called(column, measure), column, measure))
-            if self.recipe["age"]:
+            if age:
                 out += [
                     (f"{self.time.age_name()}_back_{i}", self.recipe["dated"], f"age {i}") for i in places
                 ]
@@ -1825,7 +1839,7 @@ class _Link:
                 raise PipelineError(f"{self.other.label} has no column named '{column}'.", "column_missing")
         filled = {self.fills[c] for c in self.recipe["fill"] or [] if c in self.fills}
         out: list = [(column, column, None) for column in chosen if column not in filled]
-        return [*out, (self.time.age_name(), None, "age")] if self.time and self.recipe["age"] else out
+        return [*out, (self.time.age_name(), None, "age")] if self.time and age else out
 
     def _called(self, column: str, measure: str) -> str:
         """total_price, also for the total of the column total_price that another link made."""
