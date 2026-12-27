@@ -32,6 +32,8 @@ import os
 import sys
 from pathlib import Path
 
+for stream in (sys.stdout, sys.stderr):  # Windows writes to a file in letters that lack many signs
+    stream.reconfigure(encoding="utf-8")
 HERE = Path(__file__).resolve().parent
 plan = json.loads((HERE / "pipeline.json").read_text(encoding="utf-8"))
 for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):  # before numpy is loaded
@@ -153,6 +155,8 @@ import os
 import sys
 from pathlib import Path
 
+for stream in (sys.stdout, sys.stderr):  # Windows writes to a file in letters that lack many signs
+    stream.reconfigure(encoding="utf-8")
 HERE = Path(__file__).resolve().parent
 plan = json.loads((HERE / "pipeline.json").read_text(encoding="utf-8"))
 for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):  # before numpy is loaded
@@ -218,6 +222,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+for stream in (sys.stdout, sys.stderr):  # Windows writes to a file in letters that lack many signs
+    stream.reconfigure(encoding="utf-8")
 HERE = Path(__file__).resolve().parent
 fitted = json.loads((HERE / "model.json").read_text(encoding="utf-8"))
 recipe = json.loads((HERE / "sources.json").read_text(encoding="utf-8"))
