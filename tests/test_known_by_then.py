@@ -1293,6 +1293,9 @@ WRONG_DATE = {
     "first": 'SELECT who, min("at") AS seen, arg_max(x, y) AS noise FROM v GROUP BY who',
     "window": 'SELECT who, min("at") OVER (PARTITION BY who) AS seen, round(y + x) AS noise FROM v',
     "best of all": 'SELECT who, "at" AS seen, max(y) OVER (PARTITION BY who) + x AS noise FROM v',
+    "next row": """SELECT a.who, a."at" AS seen, b.y + b.x AS noise FROM v a JOIN v b
+                   ON a.who = b.who AND b."at" > a."at" AND b."at" < a."at" + INTERVAL 7 HOUR""",
+    "best of the others": 'SELECT a.who, a."at" AS seen, max(b.y) AS noise FROM v a JOIN v b USING (who) GROUP BY ALL',
     "month": """SELECT who, date_trunc('hour', "at") AS seen, avg(y) AS noise FROM v GROUP BY ALL""",
 }
 
@@ -1323,6 +1326,10 @@ def test_a_figure_made_with_the_target_is_named_whatever_its_date(noisy, way, ho
         'SELECT who, CAST("at" AS DATE) AS seen, avg(y) AS noise FROM v GROUP BY 1, 2',
         'SELECT who, "at" AS seen, sum(y) AS noise FROM v GROUP BY ALL',
         'SELECT who, "at" AS seen, y + x AS noise FROM v',
+        """SELECT who, date_trunc('day', "at") AS seen, avg(y) AS noise FROM v GROUP BY ALL""",
+        'SELECT a.who, a."at" AS seen, b.y + a.x AS noise FROM v a JOIN v b ON a.who = b.who AND a."at" = b."at"',
+        'SELECT a.who, b."at" AS seen, b.y + a.x AS noise FROM v a JOIN v b USING (who, "at")',
+        'SELECT a.who, b."at" AS seen, b.y AS noise FROM v a JOIN v b ON a.who = b.who AND b."at" > a."at"',
         'SELECT who, min("at") AS seen, avg(x) AS noise FROM v GROUP BY who',
     ],
 )
@@ -1335,3 +1342,35 @@ def test_a_figure_of_its_own_moment_is_not_named(noisy, query):
     assert not any("worked out with" in w for w in found["warnings"])
     p.roles("t", y="target", who="ignore", at="ignore")
     assert not any("'noise'" in w and "the target" in w for w in p.split("t")["warnings"])
+
+
+@pytest.mark.parametrize(
+    "first, second, named",
+    [
+        (
+            'SELECT who, "at", avg(y) AS noise FROM v GROUP BY ALL',
+            "SELECT s.who, s.at AS seen, s.noise FROM s",
+            False,
+        ),
+        (
+            'SELECT who, "at", avg(y) AS noise FROM v GROUP BY ALL',
+            "SELECT s.who, s.at AS seen, s.noise, v.x FROM s JOIN v ON s.who = v.who AND s.at = v.at",
+            False,
+        ),
+        (
+            "SELECT who, avg(y) AS noise FROM v GROUP BY who",
+            'SELECT v.who, v."at" AS seen, s.noise FROM v JOIN s USING (who)',
+            True,
+        ),
+        ('SELECT who, min("at") AS seen, avg(y) AS noise FROM v GROUP BY who', "SELECT * FROM s", True),
+    ],
+)
+def test_a_date_is_followed_through_two_queries(noisy, first, second, named):
+    p, _ = noisy
+    p.save_query(first, "s")
+    p.save_query(second, "q")
+    p.combine("v", "q", save="t", **ASKED)
+    found = p.combine("v", "q", **ASKED)
+    assert any("worked out with" in w for w in found["warnings"]) == named
+    p.roles("t", y="target", who="ignore", at="ignore")
+    assert any("'noise'" in w and "the target" in w for w in p.split("t")["warnings"]) == named

@@ -18,7 +18,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import networks, one_row, originals
+from lowcodeml import data, networks, one_row, originals
 from lowcodeml import portable_sources as ps
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
@@ -1149,3 +1149,26 @@ def test_several_rows_at_the_same_moment_are_said(tmp_path):
         p.store, folder, {"people": tmp_path / "people.csv", "lab": tmp_path / "lab.csv"}
     ) as (_, said):
         assert not any("at the same moment" in w for w in said["notes"])
+
+
+@pytest.mark.parametrize("way", ["capitals", "zeros"])
+def test_the_same_moment_is_counted_as_the_match_compares(tmp_path, way):
+    base, n = dt.datetime(2026, 1, 1), 60
+    mine = [f"p{i}" for i in range(n)] if way == "capitals" else list(range(n))
+    theirs = [f"P{i}" for i in range(n)] if way == "capitals" else [f"{i:05}" for i in range(n)]
+    again = [f"p{i} " for i in range(4)] if way == "capitals" else [str(i) for i in range(4)]
+    lc_people = pl.DataFrame({"who": mine, "at": [base + dt.timedelta(days=9)] * n})
+    lab = pl.DataFrame(
+        {"who": theirs + again, "seen": [base] * (n + 4), "x": [float(i) for i in range(n + 4)]}
+    )
+    p = lc.create(tmp_path / "p", task="regression")
+    for name, table in (("people", lc_people), ("lab", lab)):
+        table.write_parquet(tmp_path / f"{name}.parquet")
+        p.add(tmp_path / f"{name}.parquet")
+    way = {"on": "who", "known_by": "at", "dated": "seen", "repeats": "latest", "loose": way == "capitals"}
+    found = p.combine("people", "lab", **way)
+    p.combine("people", "lab", save="t", **way)
+    said = [w for w in found["warnings"] if "at the same moment" in w]
+    assert said and said[0].startswith("4 values of who")
+    recipe, _ = originals._recipe(p.store, data.table_meta(p.store, "t"))
+    assert ps.moment_words(recipe, {t: tmp_path / f"{t}.parquet" for t in ("people", "lab")}) == said
