@@ -1333,7 +1333,8 @@ async def test_a_person_says_once_what_a_row_is_about(tmp_path):
         ("कर्मचारी", ["अन्ना", "राम", "सीता", "मोहन कुमार", "गीता"], True),
         ("vetan", ["अन्ना", "राम", "सीता", "मोहन कुमार", "गीता"], True),
         ("vetan", ["أحمد علي", "سارة", "محمد حسن", "ليلى", "عمر"], True),
-        ("Filiale", [f"F{i}" for i in range(9)], True),
+        ("Filiale", [f"F{i}" for i in range(9)], False),
+        ("Bude", [f"F{i}" for i in range(9)], True),
         ("chi", ["anna", "piet", *(f"n{chr(97 + i)}" for i in range(24))], True),
     ],
 )

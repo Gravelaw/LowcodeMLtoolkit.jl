@@ -1,5 +1,6 @@
 """After a person has said which columns name people, none of their names and codes leaves (issue 188)."""
 
+import datetime as dt
 import json
 import re
 
@@ -510,3 +511,76 @@ async def test_a_person_called_like_a_ward_and_a_formula_of_a_code(tmp_path):
     assert not late[1] and not wards[1] and "Paris" in wards[2], (late, wards)
     for _, error, text in (run, table):
         assert not error and "nurse = Paris" not in text and "Nursea" not in text, text
+
+
+async def test_answers_stay_whole_beside_groups_ranges_and_years(tmp_path):
+    """Averages that were saved as a table are nobody's own values, a 95% range is no point of a column, and the first
+    year of an axis has a name, also if somebody came on its first day."""
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    rows = [
+        {
+            "nurse_id": f"N{who}",
+            "ward": ("North", "South", "East")[who % 3],
+            "pay": 30_011 + who * 6151 % 40_000 + i,
+            "hours": round(20 + (who * 6151 % 40_000) / 3_000 + i, 2),
+            "hired": dt.date(2015, 1, 1) if who == 0 else dt.date(2015 + who % 5, 1 + who % 12, 2 + i),
+        }
+        for who in range(200)
+        for i in range(6)
+    ]
+    pl.DataFrame(rows).write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="regression")
+    p.add(tmp_path / "staff.csv", "staff")
+    p.assistants(people=["staff.nurse_id"])
+    means = "SELECT ward, avg(pay) AS pay FROM staff GROUP BY ward"
+    calls = [
+        ("averages", {**S, "value": "pay", "by": "ward"}),
+        ("save_query", {**P, "sql": means, "table": "means"}),
+        ("averages", {**S, "value": "pay", "by": "ward"}),
+        ("about_column", {**S, "column": "pay"}),
+        ("chart", {**S, "across": "hired:year"}),
+    ]
+    found = await ask(server(tmp_path), calls, answered=False)
+    assert not any(error for _, error, _ in found)
+    before, _, after, about, years = (text for _, _, text in found)
+    assert before == after and net.MASK not in after
+    links = [one for one in json.loads(about)["with"] if "strength" in one]
+    assert links and all(one["low"] is not None and one["high"] is not None for one in links), about
+    assert '"2015-01-01"' in years and net.MASK not in years
+
+
+def test_the_first_day_alone_is_that_of_a_person():
+    days = ["2015-01-01", "2016-01-01", "2017-01-01"]
+    assert net._periods({"rows": [{"year": d} for d in days], "first": days[0]}) == {"year"}
+    assert net._periods({"day": [*days, "2017-05-03"]}) == set()
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["診療科", "部署", "カテゴリ", "科室", "部门名称", "부서", "القسم", "اسم القسم", "отдел", "Abteilung"],
+)
+def test_a_department_in_another_language_is_no_person(tmp_path, column):
+    names = ["内科", "外科", "小児科", "眼科", "皮膚科", "神経科"]
+    pl.DataFrame({column: names * 20, "x": range(120)}).write_csv(tmp_path / "a.csv")
+    p = lc.create(tmp_path / "demo", task="regression")
+    p.add(tmp_path / "a.csv", "a")
+    assert counted.unsaid(p.store, "a") == {column: False}
+
+
+@pytest.mark.parametrize("column", ["head of department", "رئيس القسم", "科室主任"])
+def test_the_head_of_a_department_is_a_person(tmp_path, column):
+    names = ["Ann Smith", "Bob Jones", "Cy Young", "Di Lee", "Ed Ross", "Flo Hill"]
+    pl.DataFrame({column: names * 20, "x": range(120)}).write_csv(tmp_path / "a.csv")
+    p = lc.create(tmp_path / "demo", task="regression")
+    p.add(tmp_path / "a.csv", "a")
+    assert counted.unsaid(p.store, "a") == {column: True}
+
+
+def test_names_that_are_there_once_are_answered_once(tmp_path):
+    names = [a + b for a in ("Ann", "Bob", "Cyd", "Dee", "Eve", "Fay") for b in ("a", "ina", "o", "is")]
+    pl.DataFrame({"nm": names, "ward": ["N", "S"] * 12, "x": range(24)}).write_csv(tmp_path / "a.csv")
+    p = lc.create(tmp_path / "demo", task="regression")
+    p.add(tmp_path / "a.csv", "a")
+    p.assistants(people=["a.nm"])
+    assert not counted.waits(p.store, "a")

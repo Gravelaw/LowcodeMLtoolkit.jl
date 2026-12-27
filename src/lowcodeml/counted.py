@@ -151,6 +151,35 @@ def _plain(name: str) -> str:
 _LETTERS = str.maketrans({"ß": "ss", "ø": "o", "ł": "l", "æ": "ae", "œ": "oe", "đ": "d", "ı": "i"})
 
 
+# The whole name of a column, because in many languages the first word says what it is.
+_THINGS_IN_WORDS = (
+    # German, Dutch
+    "Abteilung Station Stadt Ort Land Bundesland Region Klinik Krankenhaus Filiale Produkt Artikel Marke Kategorie "
+    "Art Typ Gruppe Geschlecht Farbe Größe Grund Diagnose Behandlung Maschine Gerät Standort Straße Branche "
+    "Afdeling Stad Plaats Provincie Regio Ziekenhuis Winkel Merk Categorie Soort Groep Geslacht Kleur Reden "
+    # French, Spanish, Portuguese, Italian
+    "service département ville pays région hôpital clinique magasin produit marque catégorie sexe couleur motif "
+    "departamento servicio ciudad país región provincia hospital clínica tienda producto marca categoría tipo grupo "
+    "sexo motivo diagnóstico serviço cidade região estado loja produto categoria reparto dipartimento città paese "
+    "regione ospedale clinica negozio prodotto gruppo sesso colore diagnosi "
+    # Danish, Norwegian, Swedish, Finnish, Polish, Czech, Turkish, Indonesian
+    "afdeling avdeling avdelning sygehus sykehus sjukhus butik butikk kategori produkt osasto kaupunki maa sairaala "
+    "oddział dział miasto kraj szpital sklep kategoria oddělení město země nemocnice bölüm şehir ülke hastane ürün "
+    "departemen kota negara "
+    # Chinese, Japanese, Korean
+    "部门 部門 科室 科別 病区 病房 医院 醫院 城市 省份 地区 地區 国家 國家 门店 商店 产品 產品 商品 品牌 类别 類別 类型 種類 性别 "
+    "性別 诊断 原因 部署 課 診療科 科 病棟 病院 都市 市区町村 都道府県 県 国 地域 店舗 支店 製品 カテゴリ カテゴリー 診断 色 "
+    "부서 진료과 과 병동 병원 도시 지역 국가 매장 지점 제품 상품 종류 성별 진단 "
+    # Russian, Arabic, Hebrew, Hindi
+    "отдел отделение город страна регион область больница клиника магазин продукт товар категория тип группа пол "
+    "диагноз причина القسم قسم الإدارة الجناح جناح المستشفى مستشفى المدينة مدينة البلد الدولة المنطقة المتجر المنتج "
+    "الفئة النوع الجنس التشخيص מחלקה עיר מדינה אזור חנות מוצר विभाग शहर देश राज्य अस्पताल"
+)
+_THINGS_ELSEWHERE = {_plain(word) for word in _THINGS_IN_WORDS.split()}
+# "Name of the department", in languages that write it in one word with the thing, or before it.
+_NAME_ELSEWHERE = re.compile(r"(?<=.)(?:名称|名稱|名|代码|代碼|コード|명)$|^(?:اسم|رمز) ")
+
+
 def _is_code(name: str) -> bool:
     """Whether a column called this holds codes of people."""
     return bool(_BY_CODE.search(name) or _BY_CODE_ELSEWHERE.search(_plain(name)))
@@ -161,8 +190,14 @@ def _is_amount(name: str) -> bool:
 
 
 def _is_thing(name: str) -> bool:
-    """Whether a column is called after a kind of thing. The last word says it: a ticket_holder is no ticket."""
-    return bool(_THINGS.search(re.sub(rf"(?: (?:name|{_NUMBER_OF}))+$", "", _plain(name))))
+    """Whether a column is called after a kind of thing. The last word says it: a ticket_holder is no ticket. With "of"
+    the first one does: a head of department is a person."""
+    name = _plain(name)
+    if re.sub(_NAME_ELSEWHERE, "", name) in _THINGS_ELSEWHERE:
+        return True
+    if " of " in name and not re.match(rf"(?:name|type|kind|{_NUMBER_OF}) of ", name):
+        return False
+    return bool(_THINGS.search(re.sub(rf"(?: (?:name|{_NUMBER_OF}))+$", "", name)))
 
 
 def _is_word(name: str) -> bool:
@@ -726,6 +761,7 @@ def answer(store: Store, people_: Iterable[str] = (), things_: Iterable[str] = (
         counts = [(pl.col(c).count() == pl.col(c).drop_nulls().n_unique()).alias(c) for c in once]
         found = lf.select(counts).collect(engine="streaming").row(0, named=True) if once else {}
         rows = {c for c, yes in found.items() if yes}
+        rows -= {c for t, c in persons | no if t == table}  # a person spoke about these already
         seen[table] = [c for c in data.table_meta(store, table)["types"] if now.get(c, c) not in rows]
 
     def change(manifest: dict) -> None:

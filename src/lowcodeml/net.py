@@ -250,6 +250,8 @@ _NUMBER = re.compile(r"(?<![\w.,])[-−]?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?(?![\w]
 _DAY = re.compile(
     r"(?<![\w-])\d{4}-\d\d-\d\d(?!\d|-)(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:[+-]\d\d:\d\d|Z)?)?"
 )
+# Beside one of these, "low" and "high" are how sure that number is, not values of the column.
+_RANGED = {"score", "strength", "estimate"}
 _LONG_DAY = "{0.day} {0:%B} {0.year}"
 
 
@@ -290,7 +292,11 @@ class _Ends:
         return self.kept[key]
 
     def clean(self, node: Any) -> Any:
-        tables = [self._of(t) for t in self.store.manifest()["tables"]]
+        # Without a column of people a table made from others holds groups or totals. Its numbers are only sent once a
+        # person allowed it, and the values of people are still those of the tables behind it.
+        lost = set(counted.unsure(self.store))
+        tables = [self._of(t) for t in self.store.manifest()["tables"] if t not in lost]
+        self.periods = _periods(node)
         self.numbers = set().union(*(n for n, _, _ in tables))
         self.days = {
             d for _, days, _ in tables for d in days if not {*re.findall(r"\w+", d.lower())} <= self.said
@@ -312,9 +318,11 @@ class _Ends:
             column = key if key in self.marks else column
             named = [node[k] for k in _COLUMN if isinstance(node.get(k), str) and node[k] in self.marks]
             column = named[0] if named else column
+            ranged = not _RANGED.isdisjoint(node)
             out = {}
             for k, v in node.items():
-                out[k] = self._walk(v, str(k), column)
+                about = None if ranged and k in ("low", "high") else column
+                out[k] = self._walk(v, str(k), about)
                 self.found += out[k] is None and v is not None
             return out
         if isinstance(node, list | tuple):
@@ -347,7 +355,9 @@ class _Ends:
 
         def day(found: re.Match) -> str:
             # The first of a month is where the month begins, in a filter for it or in its name.
-            if found[0][:10] not in self.days or (key in _OF_PERIODS and found[0][7:10] == "-01"):
+            if found[0][:10] not in self.days or (
+                found[0][7:10] == "-01" and (key in _OF_PERIODS or key in self.periods)
+            ):
                 return found[0]
             self.found += 1
             return MASK
@@ -358,6 +368,25 @@ class _Ends:
             text, times = self.long.subn(MASK, text)
             self.found += times
         return text
+
+
+def _periods(node: Any) -> set[str]:
+    """The keys under which every day is the first of a month, and more than two of them: the names of months, quarters
+    or years on an axis. The first one says when the data begins, but not the day."""
+    found: dict[str, set[str]] = {}
+
+    def look(node: Any, key: str = "") -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                look(v, str(k))
+        elif isinstance(node, list | tuple):
+            for v in node:
+                look(v, key)
+        elif isinstance(node, str):
+            found.setdefault(key, set()).update(m[0][:10] for m in _DAY.finditer(node))
+
+    look(node)
+    return {k for k, days in found.items() if len(days) > 2 and all(d.endswith("-01") for d in days)}
 
 
 def _is_telling(number: float) -> bool:
