@@ -301,7 +301,7 @@ def add_table(
         work = Path(folder) / "table"
         work.mkdir()
         source, meta = fetch(work)
-        _known_again(store, meta, was)
+        _known_again(store, name, meta)
         kept = {
             k: v for k, v in options.items() if v is not None and k != "catalog"
         }  # a place on this computer
@@ -371,9 +371,18 @@ def add_table(
         meta.pop("count", None)
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
         held = _held(store, name, meta, lf, progress)
-        if keep_test_rows:
-            _all_locked(store, name, meta["id"], held)
+        missing_test = _lost(store, name, meta["id"], held)
+        if keep_test_rows and missing_test:
+            raise _all_locked(name, missing_test[0])
         meta["notes"] += locked.words(name, held)
+        if not meta["source"].keys() & {
+            "inputs",
+            "copied",
+        }:  # what is made from a table comes without test rows
+            said = {n for n, f in (held or {}).get("from", {}).items() if f.get("unclear") or f["found"]}
+            said |= {name} if store.sets_aside and name in locks(store.manifest()) else set()
+            meta["notes"] += locked.not_found([m for m in missing_test if m["table"] not in said])
+        others = locked.without(store, name) if was and was["id"] != meta["id"] else {}
         stored = store_files.find(store.path / "data" / snapshot / "source")
         # A given file stays as it is, like a text file. Everything above reads it.
         if not given(meta) and source.suffix in store_files.FORMS.values() and not stored:
@@ -384,7 +393,7 @@ def add_table(
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
         store.update(
             lambda manifest: _name_table(
-                store, manifest, name, like, meta, work, defaults, own, chosen, unused, held, place
+                store, manifest, name, like, meta, work, defaults, own, chosen, unused, held, place, others
             )
         )
     replaced = was["rows"] if was else None
@@ -485,7 +494,7 @@ def _check_chosen(lf: pl.LazyFrame, chosen: dict[str, str], meta: dict, accepted
     ]
 
 
-def _known_again(store: Store, meta: dict, was: dict | None) -> None:
+def _known_again(store: Store, name: str, meta: dict) -> None:
     """Give a table its origin back when its file is one that the app wrote: what a model got in a run."""
     from . import counted
 
@@ -498,8 +507,8 @@ def _known_again(store: Store, meta: dict, was: dict | None) -> None:
                 f"This is the table that the model of run {run} got, made from {table}. Test rows of {table} stay "
                 "locked in it too."
             )
-        elif was and "prepared" in was["source"]:
-            meta["notes"].append(not_known_again(was, "are no longer"))
+        elif of := prepared_of(store, name):
+            meta["notes"].append(not_known_again(of, "are no longer"))
     elif locked.came_prepared(store, counted.behind(meta)):
         source["after_prepared"] = True
 
@@ -507,9 +516,16 @@ def _known_again(store: Store, meta: dict, was: dict | None) -> None:
 CHANGED = "This file isn't recognised as the table that the model of run"
 
 
-def not_known_again(was: dict, state: str) -> str:
+def prepared_of(store: Store, table: str) -> dict | None:
+    """The run and the table that a prepared table came from, also when changed files took its place since."""
+    if not (entry := store.manifest()["tables"].get(table)):
+        return None
+    source = snapshot_meta(store, entry["snapshot"])["source"]
+    return source["of_run"] if "prepared" in source else entry.get("changed_prepared")
+
+
+def not_known_again(of: dict, state: str) -> str:
     """What is lost when another file takes the place of a prepared table. `state` says since when."""
-    of = was["source"]["of_run"]
     return (
         f"{CHANGED} {of['run']} got, because it was changed. Test rows of {of['table']} in it {state} hidden. To hide "
         "them, save the table of the run again and add that file."
@@ -523,27 +539,32 @@ def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progr
     if before and before["snapshot"] == meta["id"]:
         return before.get("locked")
     own = locks(manifest).get(name)
-    if not (splits := locked.candidates(manifest, name, {name: own} if own else None)):
+    past = locked.ended(store, manifest)
+    if not (splits := locked.candidates(manifest, name, meta["id"], past, {name: own} if own else None)):
         return None
     progress("Looking for locked test rows")
     return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits)
 
 
-def _all_locked(store: Store, name: str, snapshot: str, held: dict | None) -> None:
-    """Refuse rows that replace those of a table when one of its test rows cannot be found among them."""
+def _lost(store: Store, name: str, snapshot: str, held: dict | None) -> list[dict]:
+    """Test rows that are not found among the rows that take the place of a table, see `locked.lost`."""
     manifest = store.manifest()
     of = {}
     if own := locks(manifest).get(name):
         of[own] = read_json(store.path / "splits" / own / "split.json")["rows"]["test"]
-    if lost := locked.lost(manifest, name, snapshot, held, of):
-        n = lost["missing"]
-        raise PipelineError(
-            f"{n:,} of the {lost['of']:,} test rows of {lost['table']} {'was' if n == 1 else 'were'} not found in the new "
-            "rows. They are gone, or a value in them changed, and then they would be shown and used for training. "
-            f"Nothing was changed. To go on, add the file by hand under the name {name}, then set test rows aside again.",
-            "test_rows",
-            [lost],
-        )
+    return locked.lost(manifest, name, snapshot, held, of)
+
+
+def _all_locked(name: str, lost: dict) -> PipelineError:
+    """Rows are not replaced by an update when one of the test rows cannot be found among the new ones."""
+    n = lost["missing"]
+    return PipelineError(
+        f"{n:,} of the {lost['of']:,} test rows of {lost['table']} {'was' if n == 1 else 'were'} not found in the new "
+        "rows. They are gone, or a value in them changed, and then they would be shown and used for training. "
+        f"Nothing was changed. To go on, add the file by hand under the name {name}, then set test rows aside again.",
+        "test_rows",
+        [lost],
+    )
 
 
 def types_like(store: Store, old: dict, found: dict[str, str]) -> dict[str, str]:
@@ -846,9 +867,10 @@ def _name_table(
     unused: list[str] | None = None,
     held: dict | None = None,
     place: dict | None = None,
+    others: dict[str, dict | None] | None = None,
 ) -> None:
     """Put the finished files in place and the table in the manifest."""
-    snapshot = meta["id"]
+    snapshot, of = meta["id"], prepared_of(store, name)
     (store.path / "data").mkdir(exist_ok=True)
     fill_folder(work, store.path / "data" / snapshot, "source")
     entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
@@ -899,6 +921,9 @@ def _name_table(
         entry |= {"earlier": earlier} if earlier else {}
     if before and before["snapshot"] != snapshot:
         unlock(manifest, name)  # a split belongs to the exact data it was made from
+        locked.lock(manifest, others or {})
+        if of and "of_run" not in meta["source"]:
+            entry["changed_prepared"] = of
 
 
 def _title_rows(message: str, meta: dict) -> PipelineError | None:
@@ -3845,17 +3870,19 @@ def rows_apart(store: Store, tables: list[str]) -> str:
     return " ".join(said)
 
 
-def learn_file(view: Path, split_id: str) -> Path:
-    """The place of the rows of a changed table without the test rows of a split made before the change."""
-    return view.with_name(f"{view.stem}-without-{split_id}")
+def learn_file(store: Store, table: str, view: Path, split: dict) -> tuple[Path, bool]:
+    """The place of the rows of a changed table without the test rows of a split made before the change, and whether
+    they are those of the split: then rows without a target are left out as before."""
+    own = not split["stale"] and split["table"] == table
+    without = locked_name(store, table, split["id"])
+    return view.with_name(f"{view.stem}-without-{without}{'-own' if own else ''}"), own
 
 
 def _changed_since(store: Store, table: str, split: dict) -> tuple[Path, list[str], dict]:
     """The table as it is now, for a split that was made before its types or steps changed. The rows of the
     split would show the table without that change. Its test rows stay out."""
     view = view_path(store, table)
-    place = learn_file(view, locked_name(store, table, split["id"]))
-    own = not split["stale"] and split["table"] == table  # then rows without a target are left out as before
+    place, own = learn_file(store, table, view, split)
     path = store_files.find(place)
     if not path:
         rows = split_file(store, split["id"], "dev") if own else view

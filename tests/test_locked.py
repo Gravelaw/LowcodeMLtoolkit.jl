@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import actions, blanks, data, overview, store_files
+from lowcodeml import actions, blanks, data, locked, overview, store_files
 from lowcodeml.portable import PipelineError
 
 
@@ -909,3 +909,176 @@ def test_that_a_changed_prepared_table_shows_test_rows_is_said_before_and_on_upd
     assert "Test rows of orders in it would not be hidden" in said
     done = project.refresh("got")
     assert "500 rows now" in done["said"] and "Test rows of orders in it are no longer hidden" in done["said"]
+
+
+def digits(first=0, last=300, cut=False):
+    """Rows with very small numbers. `cut` as versions before December 2026 read them from a workbook."""
+    rng = np.random.default_rng(4)
+    dose = rng.uniform(1e-7, 9e-7, 400)
+    frame = pl.DataFrame(
+        {
+            "number": np.arange(400),
+            "dose": np.round(dose, 9) if cut else dose,
+            "size": rng.normal(50, 9, 400).round(2),
+            "churn": rng.normal(20, 5, 400).round(2),
+        }
+    )
+    return frame[first:last]
+
+
+def test_a_workbook_read_by_an_older_version(tmp_path, monkeypatch):
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    digits().write_excel(tmp_path / "january.xlsx")
+    with monkeypatch.context() as patched:
+        patched.setattr(data, "_all_digits", lambda book, sheet, skip, cells: cells)
+        p.add(tmp_path / "january.xlsx", name="orders")
+    assert (
+        data.source_scan(p.store, "orders").collect()["dose"].cast(float).to_list()
+        == digits(cut=True)["dose"].to_list()
+    )
+    p.roles("orders", churn="target", number="id")
+    p.split("orders")
+    test = test_rows(p)
+    digits(last=301).write_excel(tmp_path / "february.xlsx")
+    made = p.add(tmp_path / "february.xlsx", name="orders")
+    assert any("60 of its 60 test rows were found" in n for n in made["notes"])
+    assert shown(p, "orders") == set(range(301)) - test
+
+
+def test_the_first_file_comes_back_after_another(project, tmp_path):
+    p = project
+    p.split("orders")
+    test = test_rows(p)
+    gone = min(test)
+    made = add(p, tmp_path, orders().filter(pl.col("number") != gone), "orders")
+    assert any("199 of its 200 test rows were found" in n for n in made["notes"])
+    assert shown(p, "orders") == set(range(1000)) - test
+    made = p.add(tmp_path / "orders.csv", name="orders")
+    assert any("200 rows of this table were test rows" in n for n in made["notes"])
+    assert shown(p, "orders") == set(range(1000)) - test
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_every_changed_file_of_a_prepared_table_is_named(project, tmp_path, again):
+    project.split("orders", seed=1)
+    prepared_again(project, tmp_path)
+    whole = pl.read_csv(tmp_path / "got.csv")
+    for rows in (500, 490, 480):
+        whole.head(rows).write_csv(tmp_path / "part.csv")
+        assert actions.look_at_file(project.store, str(tmp_path / "part.csv"), like="got")["warnings"]
+        if again and rows < 500:
+            said = project.again("got", tmp_path / "part.csv")
+            assert "Test rows of orders in it are no longer hidden" in str(said)
+        else:
+            made = project.add(tmp_path / "part.csv", name="got")
+            assert any("Test rows of orders in it are no longer hidden" in n for n in made["notes"])
+
+
+def test_a_second_copy_keeps_the_test_rows_of_a_table_that_goes(project, tmp_path):
+    """The same file, a copy and a changed file, when the table with the split gets other rows or is removed."""
+    p = project
+    p.add(tmp_path / "orders.csv", name="twin")
+    p.save_copy("orders", "copy")
+    p.split("orders")
+    test = test_rows(p)
+    add(p, tmp_path, orders(seed=8), "orders")
+    for name in ("twin", "copy"):
+        assert shown(p, name) == set(range(1000)) - test
+    actions.remove_table(p.store, "orders")
+    for name in ("twin", "copy"):
+        assert shown(p, name) == set(range(1000)) - test
+    made = add(p, tmp_path, orders(0, 1200), "later")
+    assert any("200 rows of this table were test rows of orders before" in n for n in made["notes"])
+    assert shown(p, "later") == set(range(1200)) - test
+    p.roles("later", churn="target", number="id")
+    p.split("later", seed=5)  # of another table: it opens nothing
+    assert not (shown(p, "later") | shown(p, "twin")) & test
+
+
+def test_a_part_of_the_rows(project, tmp_path):
+    p = project
+    p.split("orders")
+    test = test_rows(p)
+    made = add(p, tmp_path, orders(0, 300), "few")
+    found = len(test & set(range(300)))
+    assert any(f"{found} of its 200 test rows" in n for n in made["notes"])
+    assert shown(p, "few") == set(range(300)) - test
+    # One column with another name and a new one: three columns still tell the rows apart.
+    other = orders(0, 700).rename({"customer": "buyer"}).with_columns(shop=pl.lit("north"))
+    add(p, tmp_path, other, "wide")
+    assert shown(p, "wide") == set(range(700)) - test
+
+
+def test_missing_test_rows_are_named_when_a_file_is_added_by_hand(project, tmp_path):
+    p = project
+    p.split("orders")
+    changed = orders().with_columns(size=pl.col("size") + 1)
+    made = add(p, tmp_path, changed, "orders")
+    [said] = [n for n in made["notes"] if n.startswith(locked.NOT_FOUND)]
+    assert "200 of the 200 test rows of orders" in said
+
+
+def test_new_test_rows_of_a_newer_file_end_the_old_ones(project, tmp_path):
+    """Else each month would take another fifth of the rows away."""
+    p = project
+    p.split("orders")
+    for month, last in enumerate((1200, 1400, 1600)):
+        add(p, tmp_path, orders(0, last), "orders")
+        p.split("orders", seed=month)
+        assert shown(p, "orders") == set(range(last)) - test_rows(p)
+    p.save_query("SELECT * FROM orders", "kept")
+    assert shown(p, "kept") == shown(p, "orders")
+    # The very first rows have their own test rows all the same.
+    p.add(tmp_path / "orders.csv", name="first")
+    first = next(e for e in p.store.audit_log() if e["event"] == "split created")["split"]
+    assert not shown(p, "first") & (test_rows(p, first) | test_rows(p))
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_files_in_any_order(tmp_path, seed):
+    """Files are added, updated, renamed, removed and put back. No row that was a test row comes into sight without a
+    note."""
+    rng = np.random.default_rng(seed)
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    every, names, test, done = orders(0, 600), ["a", "b", "c"], set(), []
+    every.write_csv(tmp_path / "first.csv")
+    p.add(tmp_path / "first.csv", name="a")
+    p.roles("a", churn="target", number="id")
+    p.split("a", seed=seed)
+    test = test_rows(p, data.locks(p.store.manifest())["a"])
+    files, told = [tmp_path / "first.csv"], {}
+    for turn in range(14):
+        there, name = list(p.store.manifest()["tables"]), str(rng.choice(names))
+        do = str(rng.choice(["new", "back", "back", "update", "remove", "copy", "query", "rename"]))
+        if do in ("new", "update"):
+            first, last = sorted(rng.choice(np.arange(0, 1300, 50), 2, replace=False))
+            frame = orders(int(first), int(last))
+            frame = frame.filter(pl.Series(rng.random(len(frame)) > rng.choice([0, 0.02, 0.4])))
+            frame = frame.sample(fraction=1.0, shuffle=bool(rng.integers(2)), seed=turn)
+            frame = frame.rename({"customer": "buyer"} if rng.random() < 0.2 else {})
+            kind = str(rng.choice(["csv", "parquet", "xlsx"]))
+            files.append(tmp_path / f"file{turn}.{kind}")
+            {"csv": frame.write_csv, "parquet": frame.write_parquet, "xlsx": frame.write_excel}[kind](
+                files[-1]
+            )
+        try:
+            if do in ("new", "back"):
+                file = files[-1] if do == "new" else files[rng.integers(len(files))]
+                told[name] = p.add(file, name=name)["notes"]
+            elif do == "remove" and len(there) > 1:
+                actions.remove_table(p.store, str(rng.choice(there)))
+            elif do == "update" and name in there:
+                told[name] = p.add(files[-1], name=name, keep_test_rows=True)["notes"]
+            elif do == "rename" and name in there:
+                p.rename(name, {str(rng.choice(["size", "churn", "price"])): f"new{turn}"})
+            elif there and name not in there:
+                source = str(rng.choice(there))
+                told[name] = told.get(source, [])
+                p.save_copy(source, name) if do == "copy" else p.save_query(f"SELECT * FROM {source}", name)
+        except PipelineError as error:
+            assert error.code in ("empty", "column_missing", "test_rows"), error
+        done.append((do, name))
+        for table in p.store.manifest()["tables"]:
+            seen = shown(p, table) & test
+            assert not seen or any("test rows" in n for n in told.get(table, [])), (done, table, len(seen))
+            assert not seen, (done, table, len(seen), "with a note")

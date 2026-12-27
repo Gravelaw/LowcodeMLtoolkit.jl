@@ -135,9 +135,9 @@ def look_at_file(
         before = lambda found: data.types_like(store, entry, found)  # noqa: E731
     say = progress or training.silent
     seen = look.look(path, folder=store.path / ".tmp", before=before, progress=say, **options)
-    was = data.table_meta(store, like) if like else {"source": {}}
-    if "prepared" in was["source"] and not locked.known_file(store, sha256_file(path)):
-        seen["warnings"] = [data.not_known_again(was, "would not be")]
+    of = data.prepared_of(store, like) if like else None
+    if of and not locked.known_file(store, sha256_file(path)):
+        seen["warnings"] = [data.not_known_again(of, "would not be")]
     return seen
 
 
@@ -242,10 +242,12 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision: int | 
 def remove_table(store: Store, table: str) -> dict:
     """Take a table out of the project. Its files stay until `space.free_space`, because runs may need them."""
     store.table_entry(table)
+    held = locked.without(store, table)
 
     def change(manifest: dict) -> None:
         del manifest["tables"][table]
         data.unlock(manifest, table)
+        locked.lock(manifest, held)
         matches.forget(manifest, table)
 
     store.update(change)

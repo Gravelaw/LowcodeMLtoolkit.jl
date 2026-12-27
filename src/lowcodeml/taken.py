@@ -180,7 +180,8 @@ class _Search:
         if said["error"]:
             return True, 1, False
         names = {n.lower() for h in before.values() for n in h.columns}
-        ids = {c.lower() for c, r in self.known[self.split["table"]]["roles"].items() if r == "id"}
+        roles = self.known.get(self.split["table"], {}).get("roles", {})  # none when the table was removed
+        ids = {c.lower() for c, r in roles.items() if r == "id"}
         # Only in a table that no query made is the id surely that of the row.
         plain = {t.lower() for t in before if not _made(tables.table_meta(self.store, t)["source"])}
         files = {t: tables.origins(tables.table_meta(self.store, t)).keys() for t in before}
