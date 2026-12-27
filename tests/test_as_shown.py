@@ -134,6 +134,35 @@ def test_a_shared_fix_made_twice_or_in_another_order(project, new, tmp_path):
     of_table(project, run, "new", tmp_path)
 
 
+def test_a_fix_on_a_column_that_the_model_makes(project, new, tmp_path):
+    load = {"op": "derive", "name": "load", "formula": "income / age"}
+    run = model_with(project, [load])
+    project.add(new, "new")
+    project.steps("new", [load])
+    same, _ = of_table(project, run, "new", tmp_path)
+    for more in ("load * 2", "if_else(load > 1, 1, load)", "age"):
+        project.steps("new", [load, {"op": "derive", "name": "load", "formula": more}])
+        with pytest.raises(PipelineError, match="It also has others: new column load"):
+            of_table(project, run, "new", tmp_path)
+    project.steps("new", [{"op": "derive", "name": "load", "formula": "age"}])
+    with pytest.raises(PipelineError, match="gives load other values than the model"):
+        of_table(project, run, "new", tmp_path)
+    project.steps("new", [{"op": "derive", "name": "load", "formula": "age"}, load])  # the last one counts
+    assert of_table(project, run, "new", tmp_path)[0] == same
+
+
+def test_own_code_that_writes_a_column_of_the_model(project, new, tmp_path):
+    run = model_with(project, [{"op": "derive", "name": "load", "formula": "income / age"}])
+    project.add(new, "new")
+    (project.store.path / "steps.py").write_text(
+        "import polars as pl\n\ndef own(df):\n    return df.with_columns(load=pl.col('age') * 1.0)\n"
+    )
+    project.allow_code()
+    project.steps("new", [{"op": "python", "function": "own"}])
+    with pytest.raises(PipelineError, match="gives load other values than the model"):
+        of_table(project, run, "new", tmp_path)
+
+
 def test_a_copy_with_the_fixes_of_the_model_in_it(project, new, tmp_path):
     run = model_with(project, [TEN, CITY])
     project.add(new, "new")
