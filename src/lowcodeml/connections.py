@@ -254,6 +254,10 @@ def needed(store: Store, kind: str, params: dict) -> list[str]:
     """The connections whose passwords a background job of this kind needs."""
     if kind == "copy_table" and params.get("connection"):
         return [params["connection"]]
+    if kind in ("query", "save_query"):
+        from . import across
+
+        return across.connections_in(str(params.get("sql") or ""))
     if kind == "refresh_pipeline":
         from . import pipelines
 
@@ -444,6 +448,8 @@ _WORDS = {
     "extra_version": "The package for PostgreSQL does not fit the DuckDB that is installed. Install both again with: pip "
     'install --upgrade "lowcodeml[postgres]"',
     "helper": "The part that talks to {name} ended without a word. Try again.",
+    "large": "{name} sent more than 2 GB, so this was stopped. Nothing was kept. Choose fewer rows or columns, or read all of "
+    "it on purpose.",
     "nan": "{name} sent a number that can't be read.",
 }
 
@@ -457,6 +463,7 @@ def problem(name: str, code: str, text: str = "") -> PipelineError:
         "memory": "memory",
         "no_column": "column_missing",
         "stopped": "stopped",
+        "large": "large",
     }
     return PipelineError(words, codes.get(code, "source"), [{"connection": name, "reason": code}])
 

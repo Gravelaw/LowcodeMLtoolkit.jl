@@ -703,11 +703,13 @@ def finish(
     where: list[dict],
     key: list[str],
     named: dict[str, str],
+    sort: bool = True,
 ) -> dict:
     """The rows that arrived, as they go into the project: true types, all conditions checked, always in one order, and
     each column under the name that `named` gives it.
 
-    A server may send the same rows in another order each time. So they are sorted by the key, or by every column."""
+    A server may send the same rows in another order each time. So they are sorted by the key, or by every column.
+    Without `sort` they stay as they came, for rows that only a query reads."""
     source, notes = f"read_parquet({text(str(raw))}, binary_as_string = true)", []
     names = [*columns, *(c for c in dict.fromkeys(one["column"] for one in where) if c not in columns)]
     at = {c: f'"c{i}"' for i, c in enumerate(names)}
@@ -786,12 +788,12 @@ def finish(
             ]
             tests = local_conditions(rules, where, at)
             inner = ", ".join(f"{exprs[c]} as {at[c]}" for c in names)
-            order = _order(columns, key)
+            order = f"order by {', '.join(at[c] for c in _order(columns, key))}" if sort else ""
             new_rows.run(
                 db,
                 f"copy (select {', '.join(f'{at[c]} as {q(named[c])}' for c in columns)} from "
                 f"(select {inner} from {source}) "
-                f"{'where ' + ' and '.join(tests) if tests else ''} order by {', '.join(at[c] for c in order)}) "
+                f"{'where ' + ' and '.join(tests) if tests else ''} {order}) "
                 f"to {text(str(to))} (format parquet, compression zstd)",
             )
             rows = db.execute(f"select count(*) from read_parquet({text(str(to))})").fetchall()[0][0]
@@ -864,7 +866,8 @@ class Helper:
         found, facts = self.open().columns(table)
         return {
             "columns": [
-                {k: getattr(r, k) for k in ("name", "type", "target", "about", "note")} for r in found
+                {k: getattr(r, k) for k in ("name", "type", "target", "about", "note", "size", "sent")}
+                for r in found
             ],
             **facts,
         }
@@ -888,10 +891,11 @@ class Helper:
         ids: list[str] = (),
         clock: bool = False,
         named: dict[str, str] | None = None,
+        sort: bool = True,
     ) -> dict:
         """Copy the wanted rows into the file `to`, which only gets its name once it is complete. With `old`, the copy from
         before, it counts what is new, changed and gone. `ids` are names of here, and `named` says what each column is called
-        here. `clock` asks for the time on the server first."""
+        here. `clock` asks for the time on the server first. Rows for one query need no `sort`."""
         if self.stopping:
             raise Problem("stopped")
         now = self.open().clock() if clock else None
@@ -931,7 +935,7 @@ class Helper:
             if self.stopping:
                 raise Problem("stopped")
             self.say({"stage": "Checking the values"})
-            done = finish(raw, made, wanted, rules, where, table.get("key", []), named)
+            done = finish(raw, made, wanted, rules, where, table.get("key", []), named, sort)
             if old and (ids or key):
                 self.say({"stage": "Comparing with the copy from before"})
                 with self._working(target.parent) as db:

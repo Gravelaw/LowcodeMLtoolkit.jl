@@ -325,7 +325,8 @@ def _match_without_target(
     tell the test rows apart."""
     columns = [c for c in rows.collect_schema() if c != ROW]
     here, seen = [], []
-    for variant, target in _variants(store, split, True):
+    for whole, target in _variants(store, split, True):
+        variant = _only_test(store, split, whole)
         common = [c for c in columns if c in variant.collect_schema() and c != target]
         if len(common) < 2:
             continue

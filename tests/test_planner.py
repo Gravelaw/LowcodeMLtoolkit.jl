@@ -47,8 +47,8 @@ def q(name: str) -> str:
 
 
 class Questions:
-    def __init__(self, seed: int):
-        self.r = random.Random(seed)
+    def __init__(self, seed: int, places: dict[str, str] = PLACES):
+        self.r, self.places = random.Random(seed), places
 
     def value(self, target: str) -> str:
         texts = ["'N'", "'S'", "''", "'a''b'", "e'a\\n(id = 1)\\nb'", "'buy'", "'ä'", "'n'", "NULL"]
@@ -93,8 +93,8 @@ class Questions:
             return f"coalesce({x}::varchar, '') {op} 'N'"
         if k < 0.92:
             return f"{alias}.customer {op} {r.choice(among)[0]}.customer"
-        other = r.choice(list(PLACES))
-        inner = [("z", PLACES[other])]
+        other = r.choice(list(self.places))
+        inner = [("z", self.places[other])]
         if k < 0.97 and depth < 2:
             more = inner + ([] if r.random() < 0.7 else among)
             return (
@@ -105,14 +105,14 @@ class Questions:
 
     def select(self) -> str:
         r = self.r
-        place = r.choice(list(PLACES))
-        among = [("a", PLACES[place])]
+        place = r.choice(list(self.places))
+        among = [("a", self.places[place])]
         text = f"{place} a"
         if r.random() < 0.15:
-            text, among = place, [(place.split(".")[-1], PLACES[place])]
+            text, among = place, [(place.split(".")[-1], self.places[place])]
         first = among[0][0]
         for alias in ("b", "c")[: r.choice([0, 1, 1, 1, 2])]:
-            other = r.choice(list(PLACES))
+            other = r.choice(list(self.places))
             how = r.choice(["join", "left join", "right join", "full join", "cross join", "natural join", "semi join",
                             "anti join", "asof join", "positional join", ",", "join", "left join"])  # fmt: skip
             near = r.choice(among)[0]
@@ -120,7 +120,7 @@ class Questions:
             if how == "asof join":
                 text += f" on {near}.customer = {alias}.customer and {near}.id >= {alias}.id"
             elif how not in ("cross join", "natural join", "positional join", ","):
-                pair = [*among, (alias, PLACES[other])]
+                pair = [*among, (alias, self.places[other])]
                 more = (
                     f" and {self.condition(pair if r.random() < 0.5 else pair[-1:], 2)}"
                     if r.random() < 0.5
@@ -132,7 +132,7 @@ class Questions:
                     else f" on {near}.customer = {alias}.customer{more}"
                 )
             if how not in ("semi join", "anti join"):
-                among.append((alias, PLACES[other]))
+                among.append((alias, self.places[other]))
         where = " and ".join(self.condition(among) for _ in range(r.randint(0, 3)))
         last = among[-1][0]
         chosen = r.choice(
@@ -153,6 +153,10 @@ class Questions:
             + (" group by 1" if " k," in chosen else "")
         )
 
+    def first(self) -> str:
+        """A table of orders in a database."""
+        return next(p for p, table in self.places.items() if table == "orders" and "." in p)
+
     def one(self) -> str:
         k = self.r.random()
         if k < 0.75:
@@ -160,9 +164,9 @@ class Questions:
         if k < 0.85:
             return f"select count(*) from ({self.select()}) union all select count(*) from ({self.select()})"
         if k < 0.95:
-            return f"with t as ({self.select()}) select count(*), min(o.id) from t, shop.orders o where {self.condition([('o', 'orders')], 2)}"
+            return f"with t as ({self.select()}) select count(*), min(o.id) from t, {self.first()} o where {self.condition([('o', 'orders')], 2)}"
         return (
-            f"with orders as (select * from shop.orders where {self.condition([('orders', 'orders')], 2)}) "
+            f"with orders as (select * from {self.first()} where {self.condition([('orders', 'orders')], 2)}) "
             "select count(*) from orders"
         )
 
@@ -191,13 +195,13 @@ def over_parts(whole, sql: str) -> tuple[list, list[str], dict]:
     db = duckdb.connect()
     db.execute("set timezone = 'UTC'")
     for name in MADE:
-        rows = whole.execute(f"select * from memory.main.{name}").to_arrow_table()
+        rows = whole.sql(f"select * from memory.main.{name}").to_arrow_table()
         db.register("rows_", rows)
         db.execute(f"create table {name} as from rows_")
     for name, part in plan.parts.items():
         table = part.table.split(".")[-1]
         tests = local_conditions(rules(table), part.where, {c: q(c) for c in SHAPES[table]})
-        rows = whole.execute(
+        rows = whole.sql(
             f"select {', '.join(map(q, part.columns))} from memory.main.{table}"
             + (f" where {' and '.join(tests)}" if tests else "")
             + (f" limit {part.limit}" if part.limit else "")

@@ -3291,6 +3291,16 @@ def every_row() -> Iterator[None]:
         _every_row.reset(before)
 
 
+@contextlib.contextmanager
+def locked_as_usual() -> Iterator[None]:
+    """Inside of `every_row`, for rows that come straight from a database: test rows of a copy stay out of them always."""
+    before = _every_row.set(False)
+    try:
+        yield
+    finally:
+        _every_row.reset(before)
+
+
 def held_rows(store: Store, table: str) -> dict | None:
     """What `locked.find` kept about test rows of other tables in this one. None for a table with test rows of its own,
     or with the very same rows as another: there the row numbers of the split count."""
