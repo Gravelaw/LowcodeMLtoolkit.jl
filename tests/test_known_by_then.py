@@ -1303,6 +1303,10 @@ WRONG_DATE = {
              ON a.who = b.who AND b."at" > a."at" AND b."at" < a."at" + INTERVAL 7 HOUR""",
     "row after": """SELECT who, "at" AS seen, struct_extract(lead(v) OVER (PARTITION BY who ORDER BY "at"), 'y') AS noise
                     FROM v""",
+    "method of a row": """SELECT a.who, a."at" AS seen, length(b.to_json()::VARCHAR) AS noise FROM v a JOIN v b
+             ON a.who = b.who AND b."at" > a."at" AND b."at" < a."at" + INTERVAL 7 HOUR""",
+    "list": """SELECT a.who, a."at" AS seen, list_sum([z * 2 FOR z IN list(b.y)]) AS noise
+               FROM v a JOIN v b USING (who) GROUP BY ALL""",
     "best of the others": 'SELECT a.who, a."at" AS seen, max(b.y) AS noise FROM v a JOIN v b USING (who) GROUP BY ALL',
     "month": """SELECT who, date_trunc('hour', "at") AS seen, avg(y) AS noise FROM v GROUP BY ALL""",
 }
@@ -1401,3 +1405,44 @@ def test_the_last_value_skips_a_blank_of_the_same_moment(tmp_path, measure):
     recipe, _ = originals._recipe(p.store, data.table_meta(p.store, "t"))
     files = {t: tmp_path / f"{t}.parquet" for t in ("log", "lab")}
     assert bool(portable_sources.moment_words(recipe, files)) == said
+
+
+SELF = 'FROM v a JOIN v b ON a.who = b.who AND b."at" > a."at"'
+
+
+@pytest.mark.parametrize("how", ["latest", "nearest"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        'SELECT who, "at" AS seen, x * (SELECT beds FROM sites WHERE sites.site = v.who) AS noise FROM v',
+        """SELECT who, "at" AS seen, x * EXISTS (SELECT * FROM sites s WHERE s.site = v.who)::INT AS noise FROM v""",
+        'SELECT who, "at" AS seen, x * (who IN (SELECT site FROM sites))::INT AS noise FROM v',
+        f'SELECT a.who, a."at" AS seen, list_sum([z * 2 FOR z IN list(b.x)]) AS noise {SELF} GROUP BY ALL',
+        f'SELECT a.who, a."at" AS seen, list_sum(list_transform(list(b.x), lambda e, i: e * i)) AS noise {SELF} GROUP BY ALL',
+        f'SELECT a.who, a."at" AS seen, count(b) AS noise {SELF} GROUP BY ALL',
+        'SELECT who, "at" AS seen, x.round(1) AS noise FROM v',
+    ],
+)
+def test_a_query_that_does_not_read_the_target_is_not_accused(noisy, tmp_path, query, how):
+    p, _ = noisy
+    pl.DataFrame({"site": range(400), "beds": [i % 7 for i in range(400)]}).write_csv(tmp_path / "sites.csv")
+    p.add(tmp_path / "sites.csv")
+    p.save_query(query, "q")
+    found = p.combine("v", "q", **ASKED | {"repeats": how})
+    p.combine("v", "q", save="t", **ASKED | {"repeats": how})
+    assert not any("wants to find out" in w for w in found["warnings"])
+    p.roles("t", y="target", who="ignore", at="ignore")
+    assert not any("'noise'" in w and "the target" in w for w in p.split("t")["warnings"])
+    assert not p.train("linear")["suspects"]
+
+
+@pytest.mark.parametrize("what", ["max(b.y)", "max(struct_extract(b, 'y'))", "max(b.y) FILTER (b.x > 1)"])
+def test_a_subquery_that_reads_the_target_is_named(noisy, what):
+    p, _ = noisy
+    p.save_query(
+        f'SELECT who, "at" AS seen, (SELECT {what} FROM v b WHERE b.who = a.who) + x AS noise FROM v a', "q"
+    )
+    assert any("wants to find out" in w for w in p.combine("v", "q", **ASKED)["warnings"])
+    p.combine("v", "q", save="t", **ASKED)
+    p.roles("t", y="target", who="ignore", at="ignore")
+    assert any("'noise'" in w and "the target" in w for w in p.split("t")["warnings"])
