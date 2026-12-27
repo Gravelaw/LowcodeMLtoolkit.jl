@@ -157,8 +157,8 @@ p.profile("passengers")
 | Title rows above the header | `header_row=3` |
 | One sheet of a workbook | `sheet="March"` |
 | Prices such as `$1,200.50` | column type `amount` |
-| Prices such as `1.200,50` | column type `amount_comma` |
-| Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
+| Prices such as `1.200,50` | open the column on Data and choose "Written as" € 1.200,50; in Python the type `amount_comma` |
+| Dates such as 03/04/2024 | open the column on Data and choose "Written as" 31/12/2024 or 12/31/2024; in Python the type `date_dmy` or `date_mdy` |
 | Dates in another form, such as 17.14.11 | a table step with `read_date(day, "yy.dd.mm")` |
 | Times such as 12/31/2024 2:30 PM | `read_date(at, "mm/dd/yyyy hh:mi am")` |
 | Weights such as 52 kg and 10 lb | a table step with `in_unit(weight, "kg")` |
@@ -168,6 +168,8 @@ p.profile("passengers")
 | Several lists in one JSON file | `sheet="items"` |
 | Next month's file with the same layout | `like="passengers"` reuses types, roles and steps, and compares the file with that table |
 | Next month's file in the place of the old one | `p.again("sales", "march.xlsx")` also makes again what was made from the table, see below |
+
+**Types of columns.** Data lists for each column how it is kept, with the name in Polars: whole number (Int64), decimal number (Float64), true or false, date, date and time, label and text. How the file writes the values is a question of its own. When you choose "Date" or "Decimal number", the app tries every way of writing on all values and takes the one that fits, such as 31/12/2024 or € 1.200,50. If two ways fit and read the values differently, as with 01/02/2024, it says so and you choose. Open the column to see or change "Written as", and what it is called in Polars and in SQL. In Python and on the command line the names are `integer`, `number`, `amount`, `amount_comma`, `boolean`, `date`, `date_dmy`, `date_mdy`, `datetime`, `category` and `text`, as before.
 
 **Do it again with a new file.** The step "File" of a table has "Do it again with a new file…". First you see what differs in the file, and what was made from the table: tables, saved charts, dashboards, results of the report, test rows and models. Nothing is changed before you say so. Then the file takes the place of the old one, and everything is made again in the right order.
 

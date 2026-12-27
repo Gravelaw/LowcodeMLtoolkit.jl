@@ -295,6 +295,16 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "tasks": TASKS,
             "types": TYPES,
             "families": {name: t.family for name, t in REGISTER.items()},
+            "kinds": {
+                name: {
+                    "base": core.ways_of(name)[0],
+                    "called": REGISTER[core.ways_of(name)[0]].called,
+                    "example": t.example,
+                    "native": core.native(name),
+                    "sql": t.duckdb,
+                }
+                for name, t in REGISTER.items()
+            },
             "roles": ROLES,
             "functions": sorted(FUNCTIONS),
             "formula_help": {n: {"example": how, "gives": what} for n, (how, what) in formulas.HELP.items()},

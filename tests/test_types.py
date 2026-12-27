@@ -8,8 +8,8 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import data, store_files
 from lowcodeml import portable as core
-from lowcodeml import store_files
 
 OLD = Path(__file__).parent / "assets" / "old-project"
 SOURCE = Path(core.__file__).parent
@@ -109,3 +109,25 @@ def test_the_page_asks_for_families_too():
                     found.append(f"{file.name}:{number}")
     # When rows were first seen: amounts would lose their sign, so only plain numbers are offered.
     assert [f.split(":")[0] for f in found if not f.startswith("pages-boards")] == ["pages-deploy.js"]
+
+
+def test_the_way_of_writing_is_found_from_the_values(tmp_path):
+    p = lc.create(tmp_path / "p", task="analysis")
+    rows = ['31/12/2024,01/02/2024,"1.200,50","1,200",x', '05/01/2024,03/02/2024,"2,5","3,400",y']
+    (tmp_path / "t.csv").write_text("a,b,c,d,e\n" + "\n".join(rows) + "\n")
+    p.add(tmp_path / "t.csv", "t")
+    found = {c: data.ways_written(p.store, "t", c, "date") for c in "ab"}
+    assert found["a"]["best"] == "date_dmy" and not found["a"]["open"]
+    assert {w["type"]: w["fits"] for w in found["a"]["ways"]} == {"date": 0, "date_dmy": 2, "date_mdy": 1}
+    assert found["b"]["open"]  # 1 February or 2 January
+    amounts = {c: data.ways_written(p.store, "t", c, "number") for c in "cde"}
+    assert amounts["c"]["best"] == "amount_comma" and not amounts["c"]["open"]
+    assert amounts["d"]["open"] and data.ways_written(p.store, "t", "e", "text")["ways"] == []
+
+
+def test_every_type_a_person_chooses_has_a_name_and_every_way_an_example():
+    for name, kind in core.REGISTER.items():
+        ways = core.ways_of(name)
+        assert core.REGISTER[ways[0]].called and core.native(name) == type(kind.polars).__name__
+        assert (len(ways) == 1) or kind.example
+        assert bool(kind.called) == (name == ways[0]) and bool(kind.written) == (name != ways[0])

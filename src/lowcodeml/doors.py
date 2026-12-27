@@ -302,6 +302,7 @@ ACTIONS: dict[str, str] = {
     "try_query": DRAWS,
     "suggest_link": "try_combine",
     "column_values": DRAWS,
+    "ways_written": DRAWS,
     "event_values": DRAWS,
     "queries": KEPT,
     "keep_query": KEPT,

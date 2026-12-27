@@ -1545,14 +1545,17 @@ def infer_types(
         if "date" in fitting:  # year first also fits the other two
             fitting = [k for k in fitting if k not in ("date_dmy", "date_mdy")]
         if "date_dmy" in fitting and "date_mdy" in fitting:
-            notes.append(f"'{column}' could be day-first or month-first dates. Choose date_dmy or date_mdy.")
+            notes.append(
+                f"'{column}' could be day-first or month-first dates. Choose the type Date and how it is "
+                "written (date_dmy or date_mdy)."
+            )
             fitting = []
         if fitting:
             types[column] = fitting[0]
             if prefer_comma and fitting[0] == "number" and full[f"{i}|dots"]:
                 notes.append(
                     f"'{column}': the dot is read as the decimal mark, so 1.500 is one and a half. If it separates "
-                    "thousands, choose amount_comma."
+                    "thousands, choose how it is written (amount_comma)."
                 )
             if fitting[0] in ("date_dmy", "date_mdy") and full[f"{i}|short_years"]:
                 notes.append(
@@ -2133,6 +2136,38 @@ def rows_deleted(store: Store, run: dict) -> bool:
         return False
     except PipelineError:
         return True
+
+
+def ways_written(store: Store, table: str, column: str, kind: str) -> dict:
+    """How well the values of a column fit each way of writing a type, such as day first or month first. `best` leaves
+    out the fewest values. `open` says that another way fits as well and reads some values differently, as 01/02/2024."""
+    known, now = table_types(store, table), names_now(store, table)
+    _check_columns([column], known)
+    if kind not in core.TYPES:
+        raise PipelineError(f"Unknown type '{kind}'. Use one of: {', '.join(core.TYPES)}.")
+    lf, ways = source_scan(store, table), core.ways_of(kind)
+    if len(ways) == 1:
+        return {"best": ways[0], "ways": [], "open": False}
+    source = next(c for c, n in now.items() if n == column)
+    dtype = lf.collect_schema()[source]
+    read = lf.select(core.cast_expr(source, way, dtype).alias(way) for way in ways)
+    pairs = list(itertools.combinations(ways, 2))
+    counts = (
+        read.select(
+            *(pl.col(way).count() for way in ways),
+            *((pl.col(a) != pl.col(b)).sum().alias(f"{a}|{b}") for a, b in pairs),
+        )
+        .collect(engine="streaming")
+        .row(0, named=True)
+    )
+    most = max(counts[way] for way in ways)
+    alike = [way for way in ways if counts[way] == most]
+    best = next((way for way in (kind, known[column]) if way in alike), alike[0])
+    return {
+        "best": best,
+        "ways": [{"type": way, "fits": counts[way]} for way in ways],
+        "open": any(counts[f"{a}|{b}"] > 0 for a, b in pairs if a in alike and b in alike),
+    }
 
 
 def set_types(

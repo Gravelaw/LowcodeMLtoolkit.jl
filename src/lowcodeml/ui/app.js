@@ -272,7 +272,7 @@ async function show(moveFocus = true) {
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
     const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
     learnNames(info.score_names);
-    learnTypes(info.families);
+    learnTypes(info.families, info.kinds);
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     if (id !== app.alertsOf) Object.assign(app, { alerts: [], alertsOf: id });
     known = now;

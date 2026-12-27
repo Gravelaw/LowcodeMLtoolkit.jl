@@ -52,21 +52,31 @@ _NULL_SPELLINGS = sorted(
 
 class Type(NamedTuple):
     """What the app knows of a column type. Its family says what can be done with it, the rest what it is called in the
-    libraries and how a file writes it."""
+    libraries and how a file writes it. Types of one family are stored in the same way: the first one is `called` what
+    people choose, and the others only differ in how a file writes them, such as in the `example`."""
 
     words: str
     family: str
     polars: pl.DataType
     duckdb: str
     written: str = ""
+    called: str = ""
+    example: str = ""
 
 
 # The one list of types. Code that asks what a type can do asks the sets below it, so a new type needs one line here.
 REGISTER = {
-    "integer": Type("whole numbers", "whole", pl.Int64(), "BIGINT"),
-    "number": Type("decimal numbers", "decimal", pl.Float64(), "DOUBLE"),
+    "integer": Type("whole numbers", "whole", pl.Int64(), "BIGINT", called="Whole number"),
+    "number": Type(
+        "decimal numbers", "decimal", pl.Float64(), "DOUBLE", called="Decimal number", example="1200.50"
+    ),
     "amount": Type(
-        "numbers written with symbols, such as $1,200.50 or 12%", "decimal", pl.Float64(), "DOUBLE", "symbols"
+        "numbers written with symbols, such as $1,200.50 or 12%",
+        "decimal",
+        pl.Float64(),
+        "DOUBLE",
+        "symbols",
+        example="$1,200.50 or 12%",
     ),
     "amount_comma": Type(
         "numbers with a decimal comma, such as 1.200,50 or € 12,5",
@@ -74,22 +84,55 @@ REGISTER = {
         pl.Float64(),
         "DOUBLE",
         "decimal comma",
+        example="€ 1.200,50 or 12,5",
     ),
-    "boolean": Type("yes or no", "yes or no", pl.Boolean(), "BOOLEAN"),
-    "date": Type("dates written year first, or with month names", "date", pl.Date(), "DATE"),
-    "date_dmy": Type("dates written day first, 31/12/2024", "date", pl.Date(), "DATE", "day first"),
-    "date_mdy": Type("dates written month first, 12/31/2024", "date", pl.Date(), "DATE", "month first"),
+    "boolean": Type("yes or no", "yes or no", pl.Boolean(), "BOOLEAN", called="True or false"),
+    "date": Type(
+        "dates written year first, or with month names",
+        "date",
+        pl.Date(),
+        "DATE",
+        called="Date",
+        example="2024-12-31 or 31 Dec 2024",
+    ),
+    "date_dmy": Type(
+        "dates written day first, 31/12/2024", "date", pl.Date(), "DATE", "day first", example="31/12/2024"
+    ),
+    "date_mdy": Type(
+        "dates written month first, 12/31/2024",
+        "date",
+        pl.Date(),
+        "DATE",
+        "month first",
+        example="12/31/2024",
+    ),
     "datetime": Type(
-        "date and time; time zones are converted to UTC", "moment", pl.Datetime("us"), "TIMESTAMP"
+        "date and time; time zones are converted to UTC",
+        "moment",
+        pl.Datetime("us"),
+        "TIMESTAMP",
+        called="Date and time",
     ),
-    "category": Type("labels with a limited set of values", "label", pl.String(), "VARCHAR"),
-    "text": Type("free text or codes, kept exactly as written", "text", pl.String(), "VARCHAR"),
+    "category": Type("labels with a limited set of values", "label", pl.String(), "VARCHAR", called="Label"),
+    "text": Type(
+        "free text or codes, kept exactly as written", "text", pl.String(), "VARCHAR", called="Text"
+    ),
 }
 TYPES = {name: t.words for name, t in REGISTER.items()}
 
 
 def types_of(*families: str) -> frozenset[str]:
     return frozenset(name for name, t in REGISTER.items() if t.family in families)
+
+
+def ways_of(kind: str) -> list[str]:
+    """The types that are stored like this one. The first is what people choose, the others are ways to write it."""
+    return [name for name, t in REGISTER.items() if t.family == REGISTER[kind].family]
+
+
+def native(kind: str) -> str:
+    """The name of a type in Polars."""
+    return type(REGISTER[kind].polars).__name__
 
 
 WHOLE_TYPES = types_of("whole")

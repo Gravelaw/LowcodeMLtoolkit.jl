@@ -147,14 +147,26 @@ export const size = (bytes) =>
   bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 /** For a run whose rows were deleted under Disk space. */
 export const rowsGone = (run) => run.rows_deleted && notice("warn", "The rows behind this run were deleted to free up disk space. Its scores stay and it can still predict. Explanations from its own rows, the test score, registering and exporting may no longer work.");
-let families = {};
+let families = {}, kinds = {};
 /** The families of the column types, as the server lists them. */
-export const learnTypes = (known) => (families = known);
+export const learnTypes = (known, named) => ([families, kinds] = [known, named]);
 /** Whether a column type belongs to one of these families: whole, decimal, yes or no, date, moment, label, text. */
 export const isType = (type, ...wanted) => wanted.includes(families[type]);
-const SPELLED = { date_dmy: "date such as 25/07/2024", date_mdy: "date such as 07/25/2024", amount_comma: "amount such as 1.200,50" };
-/** The type of a column in words. */
-export const typeWords = (type) => SPELLED[type] ?? type.replaceAll("_", " ");
+/** The type of a column in words, with the way it is written when that is not the usual one. */
+export const typeWords = (type) => {
+  const kind = kinds[type];
+  return !kind ? type : `${kind.called.toLowerCase()}${kind.base === type ? "" : ` such as ${kind.example}`}`;
+};
+/** What a type is stored as: `base` without its way of writing, `native` in Polars and `sql` in DuckDB. */
+export const kindOfType = (type) => kinds[type];
+const GROUPS = [["Numbers", "whole", "decimal"], ["Yes or no", "yes or no"], ["Time", "date", "moment"], ["Words", "label", "text"]];
+/** The types that a person can choose, in groups, each with its name in Polars. */
+export const typeGroups = () => GROUPS.map(([group, ...wanted]) => ({ group, options: Object.keys(kinds).filter((k) => kinds[k].base === k && isType(k, ...wanted)).map((k) => [k, kinds[k].called === kinds[k].native ? kinds[k].called : `${kinds[k].called} (${kinds[k].native})`]) }));
+/** The ways to write a type, as choices, or none when there is only one. */
+export const writtenAs = (type) => {
+  const ways = Object.keys(kinds).filter((k) => kinds[k].base === kinds[type].base);
+  return ways.length > 1 ? ways.map((k) => [k, kinds[k].example]) : [];
+};
 export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
 
 // ---- keeping what somebody was doing
@@ -595,10 +607,12 @@ export const tick = (label, box) => h("label", { class: "check" }, box, h("span"
 export const checkbox = (checked = false, more = {}) => h("input", { type: "checkbox", checked, ...more });
 export function select(options, value, onchange, more = {}) {
   const node = h("select", { ...more, onchange: onchange && (() => onchange(node.value)) });
-  for (const o of options) {
+  const add = (to, o) => {
+    if (o.options) return to.append(o.options.reduce((part, one) => (add(part, one), part), h("optgroup", { label: o.group })));
     const [key, label] = Array.isArray(o) ? o : [o, o];
-    node.append(h("option", { value: key, selected: key === value }, label));
-  }
+    to.append(h("option", { value: key, selected: key === value }, label));
+  };
+  for (const o of options) add(node, o);
   if (options.length > MANY) searchable(node);
   return node;
 }
