@@ -628,12 +628,12 @@ def _check(sql: str, careful: bool = False) -> set[str]:
 
 def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set[str]]:
     """For the columns of a query, the names of the columns that they were computed from, in small letters. `known`
-    are those of the tables that it reads. A column that cannot be followed is left out, and so are all of them if the
-    query is more than one plain SELECT."""
+    are those of the tables that it reads. If the query is more than one plain SELECT, each column counts as computed
+    from everything that is named anywhere in it: under the name of one column can be the values of another."""
     with duckdb.connect(":memory:") as parser:
         parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
     if parsed["error"] or len(parsed["statements"]) != 1:
-        return {}
+        return dict.fromkeys(columns, known)
     query = parsed["statements"][0]["node"]
 
     def found(node) -> list[dict]:
@@ -642,19 +642,36 @@ def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set
         return own + [f for item in nodes for f in found(item)]
 
     parts = found(query)
+    counts = [n for n in parts if n.get("function_name") in ("count", "count_star")]
+    rows = {id(star) for n in counts for star in found(n["arguments"]) if star.get("class") == "STAR"}
+    # A join can also find its rows by the values of a column, so its conditions tell something about all columns.
+    joins = {str(c).lower() for n in parts for c in n.get("using_columns") or []} & known
+    new = {n["alias"].lower() for n in parts if n.get("class") and n.get("alias")}
+    anything = joins
+    for part in parts:
+        kind, called = part.get("class"), [n.lower() for n in part.get("column_names") or []]
+        if (
+            (kind in ("STAR", "POSITIONAL_REFERENCE") and id(part) not in rows)
+            or part.get("column_name_alias")
+            or part.get("ref_type") == "NATURAL"
+        ):
+            anything = known
+        elif kind == "COLUMN_REF":  # a name that nobody gave can be a whole row
+            anything = anything | ({*called} & known if {*called} & {*known, *new} else known)
+    everything = dict.fromkeys(columns, anything)
     hard = {"SUBQUERY", "TABLE_FUNCTION", "PIVOT", "EXPRESSION_LIST", "SHOW_REF"}
     if (
         query["type"] != "SELECT_NODE"
         or query["cte_map"]["map"]
-        or any(n["type"] in hard or n.get("column_name_alias") for n in parts)
+        or any(
+            n["type"] in hard or n.get("column_name_alias") or n.get("ref_type") == "NATURAL" for n in parts
+        )
     ):
-        return {}
+        return everything
 
     def names(node) -> set[str] | None:
         """None: something in it cannot be told."""
         out: set[str] = set()
-        counts = [n for n in found(node) if n.get("function_name") in ("count", "count_star")]
-        rows = [id(star) for n in counts for star in found(n["arguments"]) if star.get("class") == "STAR"]
         for part in found(node):
             kind = part.get("class")
             if kind in ("STAR", "POSITIONAL_REFERENCE", "LAMBDA") and id(part) not in rows:
@@ -671,11 +688,15 @@ def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set
     said: dict[str, set[str]] = {}  # new names, which a later column of the same query can use
     # Which rows are there can give away as much as a value, so a computed column also reads the conditions.
     beside = names({k: v for k, v in query.items() if k not in ("select_list", "modifiers", "from_table")})
+    matched = names(query["from_table"])
+    if matched is None:
+        return everything
+    matched = matched | joins
     every, plain = False, {}
     for item in query["select_list"]:
         if item["class"] == "STAR":
             if item.get("columns") or item.get("replace_list") or item.get("rename_list") or item.get("expr"):
-                return {}
+                return everything
             every = True
             continue
         name = (item["alias"] or (item["column_names"][-1] if item["class"] == "COLUMN_REF" else "")).lower()
@@ -691,9 +712,11 @@ def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set
     for column in columns:
         name = column.lower()
         if name in plain:
-            out[column] = plain[name] | ({name} if every and name in known else set())
+            out[column] = matched | plain[name] | ({name} if every and name in known else set())
         elif every and name in known:
-            out[column] = {name}
+            out[column] = matched | {name}
+        else:
+            out[column] = anything
     return out
 
 
