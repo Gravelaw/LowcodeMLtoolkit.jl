@@ -554,10 +554,10 @@ def test_the_last_rows_need_to_know_what_came_last(line):
 
 
 def fits(then, now, how, back):
-    """Whether a row at `now` can use what was known `then`."""
-    if then > now or back is None:
-        return then <= now
-    return now - then < back if how == "summary" else now - then <= back
+    """Whether a row at `now` can use what was known `then`. A summary does not count the same moment."""
+    if then > now or (how == "summary" and then == now) or back is None:
+        return then < now or (how == "latest" and then == now)
+    return now - then <= back
 
 
 def test_rows_that_no_row_can_use_are_counted(tmp_path):
@@ -694,3 +694,153 @@ def test_the_answer_under_another_name_is_found(tmp_path, how):
     assert t["state"][0] == (None if how == "latest" else w["state"][1])
     assert t["state"][1] == w["state"][0]
     assert p.combine("v", "w", **asked)["rules"]["state"].endswith("never from the same moment")
+
+
+FROM_THE_TARGET = {
+    "rounded": 'SELECT who, "at", round(y / 10) AS band FROM v',
+    "above": 'SELECT who, "at", y > 55 AS band FROM v',
+    "mixed": 'SELECT who, "at", y + x AS band FROM v',
+    "by its new name": 'SELECT who, "at", y / 10 AS part, floor(part) AS band FROM v',
+    "by which rows are there": 'SELECT who, "at", 1 AS band FROM v WHERE y > 55',
+    "in two steps": 'WITH s AS (SELECT *, y - 3 AS less FROM v) SELECT who, "at", round(less / 9) AS band FROM s',
+    "without a name": 'SELECT who, "at", round(y / 10) FROM v',
+}
+
+
+@pytest.fixture
+def noisy(tmp_path):
+    chance = random.Random(8)
+    rows = [(w, at(2 * i), chance.random() * 9, chance.gauss(50, 10)) for w in range(20) for i in range(20)]
+    v = pl.DataFrame(rows, schema=["who", "at", "x", "y"], orient="row")
+    p = project(tmp_path, task="regression", v=v)
+    p.roles("v", y="target")
+    return p, v
+
+
+@pytest.mark.parametrize("way", FROM_THE_TARGET)
+def test_what_a_query_computes_from_the_target_waits_too(noisy, way):
+    p, v = noisy
+    p.save_query(FROM_THE_TARGET[way], "q")
+    band = read(p, "q").columns[-1]
+    asked = {"on": "who", "known_by": "at", "dated": "at"}
+    p.combine("v", "q", **asked, repeats="latest", columns=[band], save="t")
+    p.combine("v", "q", **asked, repeats="summary", same_day=True, measures={band: ["last"]}, save="s")
+    q = read(p, "q").select("who", known="at", band=band).sort("known")
+    wanted = v.sort("at").join_asof(
+        q, left_on="at", right_on="known", by="who", allow_exact_matches=False, check_sortedness=False
+    ).sort("who", "at")["band"]  # fmt: skip
+    for table, column in (("t", band), ("s", None)):
+        found = read(p, table).sort("who", "at")
+        column = column if column in found.columns else found.columns[-1]
+        assert found[column].to_list() == wanted.to_list(), table
+
+
+def test_a_query_leaves_the_other_columns_as_they_are(noisy):
+    p, _ = noisy
+    p.save_query('SELECT who, "at", x, x * 2 AS twice, round(y / 10) AS band, 7 AS seven FROM v', "q")
+    asked = {"on": "who", "repeats": "latest", "known_by": "at", "dated": "at"}
+    rules = p.combine("v", "q", **asked, columns=["x", "twice", "band", "seven"])["rules"]
+    assert [c for c, rule in rules.items() if "never from the same" in rule] == ["band"]
+
+
+@pytest.mark.parametrize("how", ["latest", "summary"])
+def test_almost_the_target_is_named_and_kept(noisy, tmp_path, how):
+    p, v = noisy
+    chance = random.Random(4)
+    near = v.select(
+        "who", "at", level=pl.col("y").round(0), other=pl.col("x"),
+        half=pl.col("y") + pl.Series([chance.gauss(0, 10) for _ in range(v.height)]),
+    )  # fmt: skip
+    near.write_parquet(tmp_path / "near.parquet")
+    p.add(tmp_path / "near.parquet")
+    asked = {"on": "who", "repeats": how, "known_by": "at", "dated": "at"}
+    columns = ["level", "other", "half"]
+    asked |= (
+        {"columns": columns}
+        if how == "latest"
+        else {"measures": {c: ["last"] for c in columns}, "same_day": True}
+    )
+    said = [w for w in p.combine("v", "near", **asked)["warnings"] if "almost the same" in w]
+    assert len(said) == 1 and said[0].startswith("level of near says almost the same as y at the same moment")
+    assert "half" not in said[0] and "other" not in said[0]
+    p.combine("v", "near", **asked, save="t")
+    t = read(p, "t")
+    level = "level" if how == "latest" else "last_level"
+    assert t[level].to_list() == near["level"].to_list()  # a warning, and the choice stays with the user
+    assert any("almost the same" in n for n in data.table_meta(p.store, "t")["notes"])
+    if how == "summary":
+        assert not any(
+            "almost" in w for w in p.combine("v", "near", **asked | {"same_day": False})["warnings"]
+        )
+
+
+def test_almost_the_same_labels(tmp_path):
+    chance = random.Random(6)
+    v = pl.DataFrame({
+        "who": [i // 20 for i in range(600)], "at": [at(i % 20) for i in range(600)],
+        "y": ["yes" if chance.random() < 0.1 else "no" for _ in range(600)],
+    })  # fmt: skip
+    w = v.select(
+        "who", "at", state=pl.when(pl.int_range(600).is_in([5, 90]))
+        .then(pl.lit("ill")).when(y="yes").then(pl.lit("ill")).otherwise(pl.lit("well")),
+        always=pl.when(pl.int_range(600) % 50 == 0).then(pl.lit("b")).otherwise(pl.lit("a")),
+    )  # fmt: skip
+    p = project(tmp_path, task="classification", v=v, w=w)
+    p.roles("v", y="target")
+    found = p.combine(
+        "v", "w", on="who", repeats="latest", known_by="at", dated="at", columns=["state", "always"]
+    )
+    said = [w for w in found["warnings"] if "almost the same" in w]
+    assert len(said) == 1 and "state of w" in said[0] and "always" not in said[0]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("v", "l"),
+        ("r", "w"),
+        ("a", "l"),
+        ("l", "r"),
+        ("first", "found"),
+        ("b", "theirs"),
+        ("o", "other"),
+        ("n", "a_of"),
+    ],
+)
+def test_no_name_of_a_table_gets_in_the_way(tmp_path, names):
+    first, other = names
+    log = {"id": [1, 1, 2, 3], "at": [at(0), at(3), at(1), at(1)], "y": [1.0, 2.0, 3.0, 4.0]}
+    lab = {"id": [1, 2, 9], "when": [at(1), at(0), at(0)], "size": [5.0, 6.0, 7.0]}
+    p = project(tmp_path, task="regression", **{first: log, other: lab})
+    p.roles(first, y="target")
+    asked = {"on": [["id", "id"]], "known_by": "at", "dated": "when"}
+    for how, column, wanted in (
+        ("latest", "size", [None, 5, 6, None]),
+        ("summary", "last_size", [None, 5, 6, None]),
+        ("nearest", "size", [5, 5, 6, None]),
+    ):
+        more = {"measures": {"size": ["last"]}} if how == "summary" else {}
+        found = p.combine(first, other, repeats=how, **asked, **more)
+        assert found["left"]["matched"] == sum(x is not None for x in wanted), how
+        p.combine(first, other, repeats=how, **asked, **more, save=f"t_{how}")
+        assert read(p, f"t_{how}")[column].to_list() == wanted
+    assert p.combine(first, other)["ready"]
+
+
+@pytest.mark.parametrize("back", [None, "5 hours", "3 hours"])
+def test_the_sentence_counts_unused_rows_of_a_summary(tmp_path, back):
+    chance, hours = random.Random(2), "0 hours" if back is None else back
+    mine = [(chance.randint(1, 5), chance.randint(0, 40)) for _ in range(30)]
+    theirs = [(chance.randint(1, 6), chance.randint(0, 45)) for _ in range(80)]
+    p = project(
+        tmp_path,
+        l={"id": [i for i, _ in mine], "at": [at(h) for _, h in mine]},
+        r={"id": [i for i, _ in theirs], "at": [at(h) for _, h in theirs], "x": [1.0] * len(theirs)},
+    )
+    found = p.combine(
+        "l", "r", on="id", repeats="summary", known_by="at", dated="at", back=back, measures={"x": ["last"]}
+    )
+    most, there = int(hours.split()[0]) or 99, {i for i, _ in mine}
+    unused = sum(i in there and not any(i == j and 0 < h - g <= most for j, h in mine) for i, g in theirs)
+    assert unused and f"{unused} of the 80 rows of r are not used" in found["sentence"]
+    assert any(w.startswith(f"{unused} rows of r come") for w in found["warnings"])

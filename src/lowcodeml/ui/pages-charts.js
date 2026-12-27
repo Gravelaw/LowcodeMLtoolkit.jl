@@ -10,8 +10,8 @@ import { openClean } from "./pages-quality.js";
 export const HOW = { rows: "Number of rows", sum: "Total", mean: "Average", median: "Median", min: "Lowest", max: "Highest", unique: "Different values" };
 export const sentence = (text) => text[0].toUpperCase() + text.slice(1);
 export const doubt = (app, name, r) => r.doubt && notice("warn", r.doubt, button("Clean this table", () => openClean(app, name)));
-export const whereField = () => {
-  const box = input("", { class: "mono", placeholder: 'country == "NO" and age > 18' });
+export const whereField = (app) => {
+  const box = input(app?.query.where ?? "", { class: "mono", placeholder: 'country == "NO" and age > 18' });
   return [() => box.value.trim() || null, field("Only rows where", box)];
 };
 const TONES = ["--c1", "--c2", "--c3"];
@@ -44,9 +44,9 @@ function summary(app, name, r, s) {
   const tipOf = (row) => `${num(row[r.measure])}${plain ? "" : `\n${num(row.rows)} rows`}`;
   const rows = r.rows.map((row) => ({ label: r.by.map((b) => (b.includes(":") && row[b] ? periodWords(row[b], b.split(":").at(-1)) : `${r.by.length > 1 ? `${b} ` : ""}${word(row[b])}`)).join(", "), value: row[r.measure], tip: tipOf(row), pick: pick(...r.by.map((b) => [b, row[b]])) }));
   const data = { columns: r.columns.map((key) => ({ key, num: typeof r.rows[0]?.[key] === "number" })), rows: r.rows, total: r.groups };
-  const said = [], [by] = r.by, many = s.kind === "line" && r.places?.length > 1, time = r.by.find((b) => b.includes(":")), open = (i) => (i === 0 && r.unfinished.includes("first")) || (i === r.places.length - 1 && r.unfinished.includes("last"));
+  const said = [], [by] = r.by, many = s.kind === "line" && r.places?.length > 1, time = r.scale ?? r.by.find((b) => b.includes(":")), open = (i) => (i === 0 && r.unfinished.includes("first")) || (i === r.places.length - 1 && r.unfinished.includes("last"));
   const loose = r.places && r.rows.filter((row) => row[time] == null).reduce((n, row) => n + row.rows, 0);
-  if (loose) said.push(`${plural(loose, "row")} without a date ${loose === 1 ? "is" : "are"} not in the chart.`);
+  if (loose) said.push(`${plural(loose, "row")} without a ${r.scale ?? "date"} ${loose === 1 ? "is" : "are"} not in the chart.`);
   const zero = ["rows", "sum", "unique"].includes(how); // the height of a count or a total means something
   let svg, legend;
   if (many && r.lines) {
@@ -61,7 +61,7 @@ function summary(app, name, r, s) {
     const more = r.left_out_count - r.left_out.length;
     if (r.left_out_count) said.push(`The chart shows the ${lines.length} largest of ${num(lines.length + r.left_out_count)} values of ${byWords(other)}. Not drawn: ${r.left_out.map(word).join(", ")}${more > 0 ? ` and ${num(more)} more` : ""}. The table has them all.`);
   } else if (many) {
-    const known = new Map(r.rows.map((row) => [row[time], row]));
+    const known = new Map(r.rows.map((row) => [r.scale ? String(row[time]) : row[time], row]));
     svg = line(title, r.places.map((p, i) => (known.has(p) ? { label: p, value: known.get(p)[r.measure], tip: tipOf(known.get(p)), open: open(i) } : { label: p, value: null })), { x: time.split(":")[0], y: measure }, null, { zero });
   } else if (r.ordered_by_number && rows.length > 12 && s.kind === "bars" && !by.endsWith(":hour")) {
     const points = r.rows.filter((row) => row[by] != null && row[r.measure] != null).map((row) => ({ x: row[by], y: row[r.measure], tip: `${by} ${row[by]}\n${tipOf(row)}` })), ys = points.map((p) => p.y);
@@ -82,7 +82,7 @@ function scatter(app, name, r, s) {
   for (const p of r.points) if (r.color) counts.set(String(p[r.color]), (counts.get(String(p[r.color])) ?? 0) + 1);
   // The three largest groups get their own colour; the rest share grey, so colours stay easy to tell apart.
   const top = r.colours ?? [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([v]) => v).sort(), tones = ["--c1", "--c2", "--c3"];
-  const legend = r.color ? legendOf([...top.map((v, i) => [`${byWords(r.color)} = ${v === "null" ? "(blank)" : v}`, tones[i], i]), ...(counts.size > 3 ? [["All others", "--c-rest"]] : [])]) : null;
+  const legend = r.color ? legendOf([...top.map((v, i) => [`${byWords(r.color)} = ${v === "null" ? "(blank)" : v}`, tones[i], i]), ...(counts.size > 3 ? [["All others", "--c-rest", "ring"]] : [])]) : null;
   const pointsOf = (all) => all.map((p) => ({ x: p[r.x], y: p[r.y], tone: r.color ? tones[top.indexOf(String(p[r.color]))] ?? "--c-rest" : "--c1", shape: r.color ? Math.max(0, top.indexOf(String(p[r.color]))) : 0, tip: `${r.x}: ${num(p[r.x])}\n${r.y}: ${num(p[r.y])}${r.color ? `\n${r.color}: ${p[r.color] ?? "(blank)"}` : ""}` })), points = pointsOf(r.points);
   // Only a sample is drawn of a large table, so zooming in asks for the rows of that area.
   const detail = r.usable > r.points.length && (async (within) => {
@@ -107,7 +107,7 @@ function spread(app, name, r, s) {
   const each = (i) => (r.whole ? [r.edges[i] + 0.5, r.edges[i + 1] - 0.5] : [r.edges[i], r.edges[i + 1]]);
   const data = { columns: [{ key: "from", num: true }, { key: "to", num: true }, { key: "rows", num: true }, ...(groups ?? []).map((g, k) => ({ key: `g${k}`, label: g.name, num: true }))], rows: r.counts.map((rows, i) => ({ from: each(i)[0], to: each(i)[1], rows, ...Object.fromEntries((groups ?? []).map((g, k) => [`g${k}`, g.counts[i]])) })) };
   return shown(app, name, r, s, title, {
-    data, detail, legend: groups && legendOf(groups.map((g) => [g.name, g.tone])), more: [`Each bar is ${num(wide)} wide.`, groups && others(r, byWords(r.by ?? ""))],
+    data, detail, legend: groups && legendOf(groups.map((g, i) => [g.name, g.tone, DASHES[i]])), more: [`Each bar is ${num(wide)} wide.`, groups && others(r, byWords(r.by ?? ""))],
     svg: groups ? outlines(title, drawing(r), r.column, { counted }) : histogram(title, r, r.column),
   });
 }
@@ -132,13 +132,29 @@ function averages(app, name, r, s) {
   return shown(app, name, r, s, title, { data, action: test, more: [!r.timed && "The dashed line is the figure of all rows.", others(r, byWords(r.by ?? ""))], svg });
 }
 
+/** How far each row lies from the straight line of two numbers. */
+function missed(app, name, r, s) {
+  const title = `Distance of ${r.y} from the straight line over ${r.x}`, off = (p) => p[r.y] - (r.intercept + r.slope * p[r.x]);
+  const pointsOf = (all) => all.map((p) => ({ x: p[r.x], y: off(p), tone: "--c1", tip: `${r.x}: ${num(p[r.x])}\n${r.y}: ${num(p[r.y])}\n${num(Math.abs(off(p)), 3)} ${off(p) < 0 ? "below" : "above"} the line` }));
+  // The heights are distances, so an enlarged part asks for the rows of its width only.
+  const detail = r.usable > r.points.length && (async ({ x }) => {
+    const part = await app.act("scatter", { table: name, x: r.x, y: r.y, where: s.where ?? null, within: { x } });
+    return { points: pointsOf(part.points), note: `Along this part: ${part.note}.` };
+  });
+  return shown(app, name, r, s, title, {
+    detail, svg: scatterPlot(title, pointsOf(r.points), { x: r.x, y: `Distance of ${r.y}` }, { trend: r.trend, zero: true }),
+    data: { columns: [r.x, r.y, "distance"].map((key, i) => ({ key: i === 2 ? "off" : key, label: key, num: true, sort: true })), rows: r.points.slice(0, 500).map((p) => ({ [r.x]: p[r.x], [r.y]: p[r.y], off: off(p) })) },
+    more: [`${r.note}.`, r.points.length > 500 && "The table shows the first 500 points.", "The straight line is at zero. Where the line through the points leaves zero, a straight line does not fit."], action: testLink(app, name, "relate", r.x, r.y, "Test whether they go together"),
+  });
+}
+
 /** Smooth curves or the share at or below each value, for all rows or up to three groups. */
 function curves(app, name, r, s) {
   const adds = s.kind === "cumulative", title = adds ? `Share of rows up to each ${r.column}` : `Shape of ${r.column}`, full = `${title}${r.by ? ` by ${byWords(r.by)}` : ""}`;
   const series = r.groups.map((g, i) => ({ name: r.by ? `${byWords(r.by)} = ${g.name}` : g.name, tone: TONES[i], dash: DASHES[i], dashed: i > 0, fill: !adds && r.groups.length === 1, marks: g.marks,
     points: g.points.map(([x, y, low, high]) => (adds ? { x, y: 100 * y, low: 100 * low, high: 100 * high, said: `${pct(y)} (${pct(low, 0)} to ${pct(high, 0)})` } : { x, y, said: `${pct(low)} of its rows up to here` })) }));
   const heights = r.groups.map((g) => new Map(g.points.map(([x, y, share]) => [x, adds ? y : share]))), places = [...new Set(heights.flatMap((g) => [...g.keys()]))].sort((a, b) => a - b), data = { columns: [{ key: "x", label: r.column, num: true }, ...series.map((one, i) => ({ key: `g${i}`, label: `${one.name}, share up to here`, num: true, render: (row) => (row[`g${i}`] == null ? "" : pct(row[`g${i}`])) }))], rows: places.map((x) => ({ x, ...Object.fromEntries(heights.map((g, i) => [`g${i}`, g.get(x) ?? null])) })) };
-  return shown(app, name, r, s, full, { data, legend: r.by && legendOf(series.map((one) => [one.name, one.tone])), more: [r.by && others(r, byWords(r.by)), adds && "The band holds the whole curve 95% of the time.", !adds && r.groups.some((g) => g.marks.length) && "Each short stroke on the axis is a row."],
+  return shown(app, name, r, s, full, { data, legend: r.by && legendOf(series.map((one) => [one.name, one.tone, one.dash])), more: [r.by && others(r, byWords(r.by)), adds && "The band holds the whole curve 95% of the time.", !adds && r.groups.some((g) => g.marks.length) && "Each short stroke on the axis is a row."],
     svg: lines(full, series, { x: r.column, y: adds ? "Percent of the rows at or below" : "Density", head: (x) => `${adds ? "up to " : ""}${r.column} ${num(x)}` }, null, { zero: true, half: adds }) });
 }
 
@@ -166,7 +182,7 @@ function pairs(app, name, r, s) {
   const labels = { rows: figure, n: "rows", [r.measure]: figure }, data = { columns: r.columns.map((key) => ({ key, label: labels[key] ?? byWords(key), num: numeric(key), sort: true })), rows: r.rows, total: r.pairs };
   const measure = share ? (plain ? "rows" : `total of ${s.up}`) : figure;
   return shown(app, name, r, s, title, {
-    data, legend: legendOf(series.map((one) => [one.name, one.tone])), svg: grouped(title, r.groups.map((g) => ({ ...g, pick: pick([r.by, g.name]) })), series, { by: byWords(r.by), measure, form: r.form }),
+    data, legend: legendOf(series.map((one) => [one.name, one.tone, "fill"])), svg: grouped(title, r.groups.map((g) => ({ ...g, pick: pick([r.by, g.name]) })), series, { by: byWords(r.by), measure, form: r.form }),
     more: [share ? "Each bar is 100% of its group." : r.form === "stacked" && "Each bar is as long as the total of its group."],
   });
 }
@@ -217,7 +233,7 @@ const tableOf = (r, figure) => ({ columns: r.columns.map((key) => ({ key, label:
 function overTime(app, name, r, s) {
   const figure = figureOf(r, s), title = r.share ? `${byWords(r.split)} within each ${r.by.split(":")[1]}` : `${figure} by ${byTitle(r.by)}${r.split ? ` and ${byWords(r.split)}` : ""}`;
   const series = r.series.map((one, k) => ({ ...one, name: !r.split ? "" : r.rest && k === r.series.length - 1 ? one.name : `${byWords(r.split)} = ${one.name}`, tone: r.rest && k === r.series.length - 1 ? "--c-rest" : TONES[k] }));
-  return shown(app, name, r, s, title, { data: tableOf(r, figure), legend: r.split && legendOf(series.map((one) => [one.name, one.tone])), svg: areas(title, { places: r.places, series, share: r.share }, { x: r.by.split(":")[0], y: r.share ? "Percent" : figure }), more: [r.split && "The part that changes least is at the bottom."] });
+  return shown(app, name, r, s, title, { data: tableOf(r, figure), legend: r.split && legendOf(series.map((one) => [one.name, one.tone, "fill"])), svg: areas(title, { places: r.places, series, share: r.share }, { x: r.by.split(":")[0], y: r.share ? "Percent" : figure }), more: [r.split && "The part that changes least is at the bottom."] });
 }
 
 function change(app, name, r, s) {
@@ -231,7 +247,7 @@ function distances(app, name, r, s) {
   const by = byWords(r.by), alone = r.ends.length === 1, ends = r.ends.map((end) => (r.split ? end.replace(r.split, byWords(r.split)) : r.also ? `${HOW[r.how]} of ${end}`.toLowerCase().replace(end.toLowerCase(), end) : figureOf(r, s)));
   const title = alone ? `${ends[0]} by ${by}` : r.also ? `${HOW[r.how]} of ${s.up} and ${r.also} by ${by}` : `${figureOf(r, s)} by ${by} and ${byWords(r.split)}`;
   const data = { columns: [{ key: "name", label: by }, ...ends.flatMap((end, k) => [{ key: `v${k}`, label: end, num: true, sort: true }, ...(r.how === "rows" ? [] : [{ key: `n${k}`, label: "rows", num: true }])]), ...(alone ? [] : [{ key: "gap", label: "difference", num: true, sort: true }])], rows: r.rows.map((g) => ({ name: g.name, v0: g.values[0], v1: g.values[1], n0: g.n[0], n1: g.n[1], gap: g.values.some((v) => v == null) ? null : g.values[1] - g.values[0] })) };
-  return shown(app, name, r, s, title, { data, legend: !alone && legendOf([[ends[0], "--c-rest"], [ends[1], "--c1"]]), svg: dots(title, r.groups.map((g) => ({ ...g, pick: pick([r.by, g.name]) })), ends, { by, measure: r.also ? HOW[r.how] : figureOf(r, s) }), more: [!alone && "The ring is the first of the two values, and the number is the second minus the first."] });
+  return shown(app, name, r, s, title, { data, legend: !alone && legendOf([[ends[0], "--c-rest", "ring"], [ends[1], "--c1", 0]]), svg: dots(title, r.groups.map((g) => ({ ...g, pick: pick([r.by, g.name]) })), ends, { by, measure: r.also ? HOW[r.how] : figureOf(r, s) }), more: [!alone && "The ring is the first of the two values, and the number is the second minus the first."] });
 }
 
 function answers(app, name, r, s) {
@@ -245,7 +261,7 @@ function bubbles(app, name, r, s) {
   const top = [...sizes].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([v]) => v).sort(), toneOf = (p) => (split ? TONES[top.indexOf(word(p[r.colour]))] ?? "--c-rest" : "--c1");
   const points = r.points.map((p) => ({ x: p[r.x], y: p[r.y], size: p[r.size], tone: toneOf(p), name: r.named && word(p[r.colour]), tip: [r.colour && `${byWords(r.colour)} = ${word(p[r.colour])}`, ...[r.x, r.y, r.size].map((c) => `${c}: ${num(p[c])}`)].filter(Boolean).join("\n") }));
   return shown(app, name, r, s, title, { data: { columns: [r.colour, r.x, r.y, r.size].filter(Boolean).map((key) => ({ key, num: key !== r.colour, sort: true })), rows: r.points }, svg: bubbleChart(title, points, { x: r.x, y: r.y }), action: testLink(app, name, "relate", r.x, r.y, "Test whether they go together"),
-    legend: split && legendOf([...top.map((v, i) => [`${byWords(r.colour)} = ${v}`, TONES[i]]), ...(sizes.size > 3 ? [["All others", "--c-rest"]] : [])]), more: [`The area of a circle is its ${r.size}. The largest is ${num(r.points[0][r.size])}.`] });
+    legend: split && legendOf([...top.map((v, i) => [`${byWords(r.colour)} = ${v}`, TONES[i], "bubble"]), ...(sizes.size > 3 ? [["All others", "--c-rest", "ring"]] : [])]), more: [`The area of a circle is its ${r.size}. The largest is ${num(r.points[0][r.size])}.`] });
 }
 
 function days(app, name, r, s) {
@@ -265,7 +281,7 @@ function everyPair(app, name, r, s) {
   return shown(app, name, r, s, title, { action, data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: "rank correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs }, svg: matrix(title, r) });
 }
 
-const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, matrix: everyPair };
+const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, distance: missed, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, matrix: everyPair };
 
 /** A chart of any kind, or the same chart for each group. `drawn` = {kind, result, settings}. */
 export function drawChart(app, name, { kind, result: r, settings: s }) {

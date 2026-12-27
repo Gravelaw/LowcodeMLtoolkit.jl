@@ -218,3 +218,70 @@ def test_a_column_that_may_know_the_answer_is_a_question(tmp_path):
     actions.run_action(p.store, "known_before", {"table": "t", "columns": ["refund"], "known": False})
     actions.run_action(p.store, out["action"], {"table": "t", **out["params"]})
     assert p.overview("t")["questions"] == []
+
+
+def test_rows_with_a_date_each_and_no_use_time_get_a_hint(tmp_path):
+    rng = np.random.default_rng(3)
+    days = pl.date_range(pl.date(2023, 1, 1), pl.date(2024, 12, 31), eager=True)
+    walks = pl.DataFrame({"day": days, **{c: rng.normal(size=len(days)).cumsum() for c in "abc"}})
+    p = project(tmp_path, walks)
+    hint = "The rows may be in time order. Set the use Time for day"
+    assert any(n.startswith(hint) for n in made.overview(p.store, "t")["notes"])
+    p.roles("t", day="time")
+    assert not any(n.startswith(hint) for n in made.overview(p.store, "t")["notes"])
+
+
+def test_a_rare_yes_is_said_as_yes(tmp_path):
+    rng = np.random.default_rng(3)
+    frame = pl.DataFrame({"y": np.where(rng.random(900) < 0.04, "yes", "no"), "a": rng.normal(size=900)})
+    result = made.overview(project(tmp_path, frame).store, "t", "y")
+    rare = next(f for f in result["findings"] if f["kind"] == "rare")
+    assert rare["sentence"].endswith("have y = yes.")
+
+
+def test_only_some_rows(tmp_path):
+    rng = np.random.default_rng(5)
+    side = rng.choice(["West", "East"], 3000)
+    a = rng.normal(size=3000)
+    frame = pl.DataFrame(
+        {"side": side, "a": a, "b": np.where(side == "West", a, 0) + rng.normal(size=3000) / 2}
+    )
+    p = project(tmp_path, frame)
+    west = p.overview("t", where='side == "West"')
+    link = next(f for f in west["findings"] if f["kind"] == "link")
+    assert link["where"] == west["where"] == 'side == "West"' and set(link["columns"]) == {"a", "b"}
+    assert link["next"][0]["where"] == link["chart"]["where"] == west["where"]
+    assert west["scope"]["total"] == (side == "West").sum() and "where side ==" in west["scope"]["note"]
+    assert not [f for f in p.overview("t", where='side == "East"')["findings"] if f["kind"] == "link"]
+    # Every number is that of a table with these rows only.
+    alone = project(tmp_path / "two", frame.filter(pl.col("side") == "West"))
+    same = next(f for f in alone.overview("t")["findings"] if f["kind"] == "link")
+    assert (same["strength"], same["sentence"]) == (link["strength"], link["sentence"])
+    # A finding that is set aside there is still in the overview of all rows, and comes back with a new name of a column.
+    whole = next(f for f in p.overview("t")["findings"] if f["kind"] == "link")
+    p.set_aside("t", link["id"], where=west["where"])
+    assert link["id"] not in [f["id"] for f in p.overview("t", where=west["where"])["findings"]]
+    assert whole["id"] in [f["id"] for f in p.overview("t")["findings"]]
+    p.rename("t", {"side": "half"})
+    seen = p.overview("t", where='half == "West"')
+    assert not [f for f in seen["findings"] if f["kind"] == "link"] and seen["aside"] == 1
+    for wrong, code in (("half == 'North'", "empty"), ("nobody > 3", "invalid")):
+        with pytest.raises(PipelineError) as error:
+            p.overview("t", where=wrong)
+        assert error.value.code == code
+
+
+def test_what_could_be_predicted(tmp_path):
+    p = project(tmp_path, customers())
+    offered = {c["column"]: c for c in p.overview("t")["could_predict"]}
+    assert offered["churned"]["task"] == "classification" and "last column" in offered["churned"]["why"]
+    assert not {"customer_id", "same"} & offered.keys() and len(offered) <= 5
+    p.steps("t", [{"op": "derive", "name": "double_outcome", "formula": "fee * 2"}])
+    assert "double_outcome" not in [c["column"] for c in p.overview("t")["could_predict"]]
+    p.roles("t", churned="target")
+    assert not p.overview("t")["could_predict"]
+
+
+def test_ids_and_constants_cannot_be_predicted(tmp_path):
+    frame = pl.DataFrame({"order_id": range(500), "kind": ["x"] * 500, "label": ["a"] * 498 + ["b"] * 2})
+    assert project(tmp_path, frame).overview("t")["could_predict"] == []

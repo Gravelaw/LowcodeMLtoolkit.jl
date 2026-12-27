@@ -34,6 +34,7 @@ TOOLS: dict[str, tuple[str, str]] = {
     "set_columns": ("data", "Read or set types and uses of columns"),
     "name_outcomes": ("data", "Looked at or named outcomes"),
     "rename_columns": ("data", "Gave columns new names"),
+    "name_codes": ("data", "Read or set the names of codes"),
     "column_origin": ("data", "Read where a column comes from"),
     "similar_spellings": ("data", "Looked for similar spellings"),
     "check_formula": ("data", "Tried a formula"),
@@ -53,6 +54,9 @@ TOOLS: dict[str, tuple[str, str]] = {
     "remove_table": ("data", "Removed a table"),
     "month_filters": ("data", "Read the months of a date"),
     "overview": ("explore", "Read an overview of the table"),
+    "about_column": ("explore", "Looked at one or two columns"),
+    "stands_out": ("explore", "Looked for the group that moved a number"),
+    "compare_tables": ("explore", "Compared two tables"),
     "summarize": ("explore", "Read a summary"),
     "chart": ("explore", "Read a chart"),
     "saved_charts": ("explore", "Listed the saved charts"),
@@ -72,6 +76,8 @@ TOOLS: dict[str, tuple[str, str]] = {
     "survival_curves": ("explore", "Compared how long until something happens"),
     "survival_factors": ("explore", "Looked for what makes it happen sooner"),
     "test_log": ("explore", "Listed the tests done"),
+    "test_again": ("explore", "Did a test again"),
+    "set_question": ("explore", "Set how the tests of a question are adjusted"),
     "clustermap": ("explore", "Read a map of related columns"),
     "time_pattern": ("explore", "Read the trend and the season"),
     "find_groups": ("explore", "Looked for groups of similar rows"),
@@ -125,6 +131,9 @@ TOOLS: dict[str, tuple[str, str]] = {
 
 # The tools that write something into the project. A test compares them with the hints that the server gives.
 CHANGES = {
+    "name_codes",
+    "test_again",
+    "set_question",
     "name_outcomes",
     "rename_columns",
     "set_table_rules",
@@ -345,6 +354,20 @@ ACTIONS: dict[str, str] = {
     "similar": "similar_spellings",
     "update_report": "update_report",
     "pack_report": FILES,
+    "codes": "name_codes",
+    "name_codes": "name_codes",
+    "names_from_file": "name_codes",
+    "measures": "set_columns",
+    "may_explore": PERSON,
+    "about": "about_column",
+    "stands_out": "stands_out",
+    "blank_patterns": "overview",
+    "compare_tables": "compare_tables",
+    "keep_differences": PERSON,
+    "test_questions": "test_log",
+    "set_question": "set_question",
+    "logged_test": "test_log",
+    "test_again": "test_again",
 }
 
 # What a person can type: `ithax-ml …`.
@@ -417,6 +440,12 @@ COMMANDS: dict[str, str] = {
     "overview": "overview",
     "test": "compare_visits",
     "target": FILES,
+    "names": "name_codes",
+    "measures": "set_columns",
+    "blanks": "overview",
+    "compare-tables": "compare_tables",
+    "about": "about_column",
+    "stands-out": "stands_out",
 }
 
 

@@ -14,7 +14,7 @@ from . import __version__, data, overview, report, scores, summary, training
 from . import portable as core
 from .portable import PipelineError
 from .project import Store, file_lock
-from .stats import test_log
+from .testlog import test_log
 from .words import listed, num, plural
 
 PARTS = {
@@ -344,6 +344,10 @@ def _aside(
 # ---- tests
 
 
+def _different(tests: list[dict], key: str) -> list[str]:
+    return list(dict.fromkeys(t.get(key) or "" for t in tests))
+
+
 def _tests(store: Store, findings: list[dict], paper: bool) -> tuple[list[dict], list[str]]:
     log = [t for t in test_log(store) if t["repeat_of"] is None]
     if not log:
@@ -354,21 +358,27 @@ def _tests(store: Store, findings: list[dict], paper: bool) -> tuple[list[dict],
         "shown here."
     )
     lines = [_line(first, "test log")]
-    adjusted = sum(t.get("p_holm") is not None for t in log)
-    if adjusted > 1:
+    adjusted = [t for t in log if t.get("p_adjusted") is not None]
+    if len(adjusted) > 1:
+        ways = [
+            f"the {way}" if way[0].islower() else f"the method of {way}"
+            for way in _different(adjusted, "adjusted_by")
+        ]
+        named = _different(adjusted, "family")
+        each = " The tests of each named question are adjusted by themselves." if any(named) else ""
         lines.append(
             _line(
-                "The adjusted p-values allow for how many were run, by the method of Holm. A p-value in a result is not "
-                "adjusted unless it says so.",
+                f"The adjusted p-values allow for how many were run, by {' or '.join(ways)}.{each} A p-value in a "
+                "result is not adjusted unless it says so.",
                 "test log",
             )
         )
-    ways: dict[str, list[str]] = {}
+    kinds: dict[str, list[str]] = {}
     for t in log:
-        ways.setdefault(t["method"], []).append(str(t["number"]))
+        kinds.setdefault(t["method"], []).append(str(t["number"]))
     lines.append(
         _line(
-            "Methods: " + "; ".join(f"{way} (test {listed(at, 6)})" for way, at in ways.items()) + ".",
+            "Methods: " + "; ".join(f"{way} (test {listed(at, 6)})" for way, at in kinds.items()) + ".",
             "test log",
         )
     )
@@ -397,7 +407,7 @@ def _tests(store: Store, findings: list[dict], paper: bool) -> tuple[list[dict],
             if f.get("notes") and (f.get("answer") or {}).get("n")
         ]
         lines += [_line(f"Checked assumptions of result {c}", "tests") for c in checked]
-        lines.append(_line(_sides(list(ways)), "test log"))
+        lines.append(_line(_sides(list(kinds)), "test log"))
     return lines, ["planned", "level", "matters"]
 
 

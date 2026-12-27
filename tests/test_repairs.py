@@ -201,6 +201,30 @@ def test_forty_people_with_five_rows_each_are_named(tmp_path):
     assert "200 rows have only 40 different values of person_id" in said
 
 
+@pytest.mark.parametrize(
+    ("name", "values", "warns"),
+    [
+        ("customer", ["Type 1", "Type 2", "Type 3", "Type 4"], False),
+        ("customer", [1, 2, 3], False),
+        ("person", [1, 2, 3, 4, 5], False),
+        ("customer", ["C-101", "C-102", "C-103", "C-104"], True),
+        ("customer_id", [1, 2, 3], True),
+        ("patient", [1, 2, 3, 4, 5], True),
+    ],
+)
+def test_kinds_of_customers_are_no_people(tmp_path, name, values, warns):
+    rng = np.random.default_rng(0)
+    p = lc.create(tmp_path / "p")
+    who = rng.integers(0, len(values), 400)
+    columns = {
+        name: [values[i] for i in who],
+        "arm": rng.choice(["a", "b"], 400),
+        "score": rng.normal(size=400),
+    }
+    p.add(file(tmp_path, "t", columns))
+    assert ("repeated rows" in failed(p.compare_groups("t", "score", "arm")["checks"])) == warns
+
+
 @pytest.mark.parametrize("name", ["kepid", "patient", "Player"])
 def test_many_rows_of_a_few_things_are_named(tmp_path, name):
     """5,000 rows of 25 patients: far under one in a hundred, and still not independent."""
@@ -748,9 +772,9 @@ def test_test_rows_stay_locked_in_every_table_with_the_same_rows(locked):
         assert seen(p, table) == set(range(1000)) - test
     p.save_copy("rows", "later")
     assert not seen(p, "later") & test
-    # Rows of a joined table cannot be told apart, so Explore says what is in them.
-    assert "locked in rows" in data.scoped_file(p.store, "joined")[2]["note"]
-    assert "shares a source file with 'rows'" in sql.query(p.store, "FROM joined")["notes"][0]
+    # A table made with a query before the split shows none of them either: they are found by their values.
+    assert seen(p, "joined") == set(range(1000)) - test
+    assert not any("shares a source file" in n for n in sql.query(p.store, "FROM joined")["notes"])
     assert "locked" not in data.scoped_file(p.store, "others")[2]["note"]
 
 
