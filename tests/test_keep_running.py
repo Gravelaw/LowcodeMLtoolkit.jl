@@ -31,6 +31,11 @@ def test_systemd_understands_the_unit(store, job, tmp_path):
     assert (
         "enable" not in keep_running.text_for(store, "churn", job, "systemd", with_computer=False)["commands"]
     )
+    # Nothing stays behind: neither the file nor what systemd knows of it.
+    assert made["remove"].splitlines()[1:] == [
+        f"sudo rm /etc/systemd/system/{made['file']}",
+        "sudo systemctl daemon-reload",
+    ]
     if not shutil.which("systemd-analyze"):
         return
     file = tmp_path / made["file"]

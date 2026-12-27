@@ -113,7 +113,7 @@ WantedBy=multi-user.target
         "text": text,
         "commands": f"sudo cp {file} /etc/systemd/system/\nsudo systemctl daemon-reload\nsudo systemctl {start} {name}",
         "look": f"systemctl status {name}\njournalctl -u {name}",
-        "remove": f"sudo systemctl disable --now {name}\nsudo rm /etc/systemd/system/{file}",
+        "remove": f"sudo systemctl disable --now {name}\nsudo rm /etc/systemd/system/{file}\nsudo systemctl daemon-reload",
         "note": "",
     }
 
