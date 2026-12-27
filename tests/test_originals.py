@@ -251,9 +251,13 @@ def test_the_id_of_another_table_names_no_row(query):
     [
         ("first(v.cost)", "first() without an ORDER BY"),
         ("mode(v.cost)", "mode() without an ORDER BY"),
-        ("arg_max(v.cost, v.pain)", "arg_max()"),
+        ("product(v.cost)", "product()"),
         ("random()", "random()"),
         ("date_diff('day', DATE '2020-01-01', today())", "today()"),
+        ("date_diff('day', any_value(p.day), current_date)", "current_date"),
+        ("date_trunc('day', Current_Timestamp)", "current_timestamp"),
+        ("ago('1 day')", "ago()"),
+        ("max(age(p.day))", "counts up to today"),
         ("count(*) FILTER (WHERE v.pain > 1) + #1", "positional reference"),
         ("(SELECT cost FROM visits LIMIT 1)", "without an ORDER BY"),
         ("(SELECT count(*) FROM visits TABLESAMPLE 10%)", "a sample"),
@@ -276,6 +280,8 @@ def test_joins_that_are_not_known_to_be_safe_are_refused(join):
 
 
 LATEST = [
+    """SELECT p.*, v.cost FROM patients p
+    LEFT JOIN (SELECT id, arg_max(cost, day) AS cost FROM visits GROUP BY id) v ON v.id = p.id""",
     "SELECT p.*, v.cost FROM patients p ASOF LEFT JOIN visits v ON v.id = p.id AND v.day <= p.day",
     """SELECT p.*, v.cost FROM patients p LEFT JOIN visits v ON v.id = p.id
     QUALIFY row_number() OVER (PARTITION BY p.id ORDER BY v.day DESC) = 1""",
@@ -310,6 +316,19 @@ def test_equal_moments_in_another_table_are_refused(tmp_path, query):
     p.add(files["visits"], "visits")
     p.save_query(query, "all")
     assert "cost changes with their order" in ready(p).train("logistic")["originals"]["why"]
+
+
+@pytest.mark.parametrize("again", ["{}.0", "{} "])
+def test_one_number_written_in_two_ways_names_no_row(tmp_path, again):
+    people = patients(300)
+    code = [str(n + 1000) if n < 250 else again.format(n + 750) for n in range(300)]
+    people.with_columns(code=pl.Series(code)).write_csv(tmp_path / "patients.csv")
+    p = lc.create(tmp_path / "clinic", task="classification")
+    p.add(tmp_path / "patients.csv")
+    p.save_query("SELECT *, avg(age) OVER (PARTITION BY code) AS usual FROM patients", "all")
+    assert (
+        "usual is worked out from several" in ready(p, code="feature").train("logistic")["originals"]["why"]
+    )
 
 
 def test_a_repeated_id_in_a_new_file_is_refused(clinic, tmp_path):

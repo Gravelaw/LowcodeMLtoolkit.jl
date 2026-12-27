@@ -48,6 +48,16 @@ _TOTALS = {
 }
 _TOTALS |= {"stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop", "quantile_cont"}
 _ORDERED = {"first", "last", "any_value", "arbitrary", "mode", "list", "array_agg", "string_agg"}
+_BY_ORDER = {
+    "arg_max",
+    "arg_min",
+    "argmax",
+    "argmin",
+    "max_by",
+    "min_by",
+}  # one row, chosen by another column
+# Written without brackets, they look like columns.
+_CLOCK = {"current_date", "current_time", "current_timestamp", "localtime", "localtimestamp"}
 _PLACES = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead"}
 _PLACES |= {"first_value", "last_value", "nth_value", "first", "last"}
 
@@ -182,6 +192,8 @@ def _only_known(part, fine: set[int]) -> bool:
         orders = id(part) not in fine and _window(part)
     elif kind == "FUNCTION":
         orders = id(part) not in fine and _function(part)
+    elif kind == "COLUMN_REF" and _reads_clock(part):
+        raise _unknown(part["column_names"][0].lower())
     elif kind == "STAR":
         if part.get("columns") or part.get("expr"):
             raise _unknown("COLUMNS(...)")
@@ -218,6 +230,10 @@ def _window(part: dict) -> bool:
 
 def _function(part: dict) -> bool:
     name = str(part["function_name"]).lower()
+    if name in _BY_ORDER:
+        return True
+    if name == "age" and len(part["arguments"]) == 1:
+        raise _unknown("age() with one date, which counts up to today")
     if name in _TOTALS or _plain(name):
         return False
     if name in _ORDERED:
@@ -225,6 +241,11 @@ def _function(part: dict) -> bool:
             raise _unknown(f"{name}() without an ORDER BY inside it")
         return True
     raise _unknown(f"{name}()")
+
+
+def _reads_clock(part: dict) -> bool:
+    names = part.get("column_names") or []
+    return len(names) == 1 and names[0].lower() in _CLOCK
 
 
 @cache
@@ -239,7 +260,8 @@ def _plain(name: str) -> bool:
     if kinds == {"macro"}:
         written = [parsed(f"SELECT {text}") for _, _, text in found]
         inside = {str(p["function_name"]).lower() for t in written for p in _all(t) if p.get("function_name")}
-        return name not in inside and all(map(_plain, inside))
+        clock = any(_reads_clock(p) for t in written for p in _all(t))
+        return name not in inside and not clock and all(map(_plain, inside))
     return "scalar" in kinds and any(kind == "scalar" and how == "CONSISTENT" for kind, how, _ in found)
 
 

@@ -232,7 +232,12 @@ def _read(store: Store, recipe: dict, meta: dict, needed: list[str]) -> dict:
 
     def alone(columns: list[str]) -> bool:
         found = sorted({kept[c] for c in columns if c in kept})
-        if not found or not lf.select(pl.struct(found).n_unique() == pl.len()).collect().item():
+        if not found:
+            return False
+        read = core.cast_table(
+            lf, {c: part["types"][c] for c in found}
+        )  # "1300 " and "1300.0" can be one number
+        if not read.select(pl.struct(found).n_unique() == pl.len()).collect().item():
             return False
         if (key := [today[c] for c in found]) not in keys:
             keys.append(key)
