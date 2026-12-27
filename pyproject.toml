@@ -1,10 +1,25 @@
 [project]
-name = "lowcodeml"
-version = "0.1.0"
+name = "ithax-ml"
+version = "0.2.0b1"
 description = "Ithax-ML: a local low-code workbench for tabular data: explore, test, model, export and serve."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { file = "LICENSE" }
+license = "GPL-3.0-only"
+license-files = ["LICENSE", "src/lowcodeml/chronos-licence.txt", "src/lowcodeml/ui/fonts/OFL.txt"]
+authors = [{ name = "Gravelaw" }]
+keywords = ["machine learning", "low-code", "no-code", "statistics", "forecasting", "data analysis", "automl"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Scientific/Engineering :: Information Analysis",
+]
 dependencies = [
   "duckdb>=2.0",
   "fastapi>=0.115",
@@ -32,6 +47,12 @@ mcp = ["mcp>=2.4,<3"]
 ithax-ml = "lowcodeml.cli:main"
 lowcodeml = "lowcodeml.cli:main"  # the name before the app was renamed
 
+[project.urls]
+Homepage = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl"
+Documentation = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/guide.md"
+Changelog = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Gravelaw/LowcodeMLtoolkit.jl/issues"
+
 [dependency-groups]
 dev = [
     "httpx>=0.27",
@@ -48,7 +69,12 @@ requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/lowcodeml"]
+packages = ["src/lowcodeml", "src/ithax_ml"]
+core-metadata-version = "2.4"  # what PyPI and its tools read today; hatchling writes a newer one by itself
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "CHANGELOG.md", "LICENSE", "README.md"]
+core-metadata-version = "2.4"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
