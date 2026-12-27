@@ -379,7 +379,7 @@ def add_table(
             "inputs",
             "copied",
         }:  # what is made from a table comes without test rows
-            said = {n for n, f in (held or {}).get("from", {}).items() if f.get("unclear") or f["found"]}
+            said = {n for n, f in (held or {}).get("from", {}).items() if f["found"] and not f.get("nearly")}
             said |= {name} if store.sets_aside and name in locks(store.manifest()) else set()
             meta["notes"] += locked.not_found([m for m in missing_test if m["table"] not in said])
         others = locked.without(store, name) if was and was["id"] != meta["id"] else {}
@@ -543,7 +543,8 @@ def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progr
     if not (splits := locked.candidates(manifest, name, meta["id"], past, {name: own} if own else None)):
         return None
     progress("Looking for locked test rows")
-    return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits)
+    known = locked.sure((before or {}).get("locked")) | ({own} if own else set())
+    return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits, before=known)
 
 
 def _lost(store: Store, name: str, snapshot: str, held: dict | None) -> list[dict]:
@@ -3727,7 +3728,8 @@ def wait_for_yes(store: Store, table: str) -> None:
 def can_show(store: Store, table: str) -> str:
     """What stands beside every result of a table that can hold test rows of others, also after a person allowed it."""
     held = store.table_entry(table).get("locked") or {}
-    others = dict.fromkeys(held.get("maybe" if table in locks(store.manifest()) else "ask", []))
+    asked = [] if table in locks(store.manifest()) else held.get("ask", [])
+    others = dict.fromkeys([*asked, *held.get("maybe", [])])
     if not lock_of(store, table):
         others |= dict.fromkeys(shares_locked(store, table))
     return f". Test rows that are locked in {' and '.join(others)} can be among them" if others else ""

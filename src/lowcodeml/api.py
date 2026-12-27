@@ -515,11 +515,13 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def run_view(project: str, run: str) -> dict:
         store = workspace.store(project)
         found = training.get_run(store, run)
+        split = training.get_split(store, found["split"]) if found["split"] else None
         return {
             **found,
             "folder": str(store.path / "runs" / found["id"]),
             "quicker": tuning.quicker(found),
-            "split_info": training.get_split(store, found["split"]) if found["split"] else None,
+            "split_info": split,
+            "open": data.locked.open_words(split["open"], summary.score_of(found, split)) if split else None,
             "rows_deleted": data.rows_deleted(store, found),
             "suspects": training.open_suspects(store, found),
             "calmer": training.calmer(found["spec"], found.get("trees")),

@@ -269,7 +269,7 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
     run = training.get_run(store, run_id)
     # Groups and unusual rows only leave the test rows of a split alone. They have no test of their own.
     split = training.get_split(store, run["split"]) if run["task"] not in PATTERN_TASKS else None
-    tested = _tested(run, split)
+    tested = score_of(run, split)
     made: dict[str, Any] = {
         "tested": _how_tested(run, split, tested),
         "scores": _scores(run, tested),
@@ -302,7 +302,7 @@ def _needs(run: dict) -> str:
     return text
 
 
-def _tested(run: dict, split: dict | None) -> dict | None:
+def score_of(run: dict, split: dict | None) -> dict | None:
     """The final evaluation of a run, once it was done."""
     done = split["evaluations"] if split else []
     return next((e for e in done if e["run"] == run["id"] and "scores" in e), None)
@@ -315,7 +315,7 @@ def _opening(store: Store, run: dict, split: dict | None, tested: dict | None) -
     if not said["better"]:
         out.append(said["lead"])
     if split and split["rows"]["test"] and tested is None:
-        out.append("Not yet scored on the locked test rows.")
+        out.append(f"Not yet scored on the {'' if split['open'] else 'locked '}test rows.")
     if split and not split["rows"]["test"]:
         out.append("No rows were set aside for a final test.")
     out += [c["text"] for c in cautions(store, run) if c["about"] == "leak"]
@@ -337,12 +337,14 @@ def _how_tested(run: dict, split: dict | None, tested: dict | None) -> dict:
         )
     if not rows["test"]:
         return {"text": text}
-    times = "have not been opened" if not opened else f"opened {'once' if opened == 1 else f'{opened} times'}"
+    times = "not scored" if split["open"] else "have not been opened"
+    times = times if not opened else f"opened {'once' if opened == 1 else f'{opened} times'}"
     text += f" {num(rows['test'])} test rows were locked away and {times}."
     if tested:
         by = f" by {tested['by']}" if tested.get("by") else ""
         text += f" This run was scored on them on {tested['time'][:10]}{by}."
-        text += f" {split['open']}" if split["open"] else ""
+    if said := locked.open_words(split["open"], tested):
+        text += f" {said}"
     return {"text": text, **({"note": tested["warning"]} if tested and tested.get("warning") else {})}
 
 

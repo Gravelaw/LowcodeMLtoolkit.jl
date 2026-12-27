@@ -3,7 +3,9 @@ query. They are found by their values and stay out there as well. Row numbers of
 
 from __future__ import annotations
 
+import functools
 import math
+import operator
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
@@ -36,6 +38,7 @@ class Ended(NamedTuple):
     snapshot: str
     over: bool  # somebody set test rows aside anew in newer rows of the same table
     last: bool  # no later split is of the very same rows
+    when: str | None = None  # since then it is over
 
 
 def ended(store: Store, manifest: dict, made: dict | None = None) -> list[Ended]:
@@ -51,7 +54,7 @@ def ended(store: Store, manifest: dict, made: dict | None = None) -> list[Ended]
         found.pop(line["split"], None)
         for split, before in found.items():  # the log of older versions does not say what a split ends
             if split in line["ends"] if "ends" in line else before["table"] == line["table"]:
-                before["over"] = True
+                before |= {"over": True, "when": before.get("when") or line.get("time")}
         found[line["split"]] = {"table": line["table"], "over": False}
     of = {}
     for split in found:
@@ -59,7 +62,14 @@ def ended(store: Store, manifest: dict, made: dict | None = None) -> list[Ended]
             of[split] = snapshot
     last, in_use = {snapshot: split for split, snapshot in of.items()}, tables.locks(manifest).values()
     return [
-        Ended(split, found[split]["table"], snapshot, found[split]["over"], last[snapshot] == split)
+        Ended(
+            split,
+            found[split]["table"],
+            snapshot,
+            found[split]["over"],
+            last[snapshot] == split,
+            found[split].get("when"),
+        )
         for split, snapshot in of.items()
         if split not in in_use
     ]
@@ -97,18 +107,36 @@ def holds(store: Store) -> list[str]:
     return [*tables.locks(manifest).values(), *(e.split for e in ended(store, manifest) if not e.over)]
 
 
-def why_open(store: Store, split: dict) -> str | None:
-    """What stands beside a score when its test rows are no longer closed. The score stays as it was."""
-    manifest, said = store.manifest(), None
+def why_open(store: Store, split: dict) -> dict | None:
+    """Why the test rows of a split are no longer closed, and since when. None while they are."""
+    manifest = store.manifest()
     if split["id"] in tables.locks(manifest).values() or not split["rows"]["test"]:
         return None
     if not _snapshot(store, split["id"]):
-        said = "their files were deleted"
-    elif split["id"] in manifest.get("released", []):
-        said = "the purpose of the project was changed to answering questions about data"
-    elif any(e.split == split["id"] and e.over for e in ended(store, manifest)):
-        said = f"new ones were set aside for {split['table']} since"
-    return said and f"These test rows are no longer closed: {said}. The score is from before."
+        return {"why": "their files were deleted", "since": None}
+    if split["id"] in manifest.get("released", []):
+        why = "the purpose of the project was changed to answering questions about data"
+        when = [
+            e["time"]
+            for e in store.audit_log()
+            if e["event"] == "purpose changed" and e.get("after") == "analysis"
+        ]
+        return {"why": why, "since": min((t for t in when if t >= split["created"]), default=None)}
+    if past := next((e for e in ended(store, manifest) if e.split == split["id"] and e.over), None):
+        return {"why": f"new ones were set aside for {split['table']} since", "since": past.when}
+    return None
+
+
+def open_words(opened: dict | None, score: dict | None) -> str | None:
+    """What stands beside a run whose test rows are no longer closed. A score from before stays as it was."""
+    if not opened:
+        return None
+    said = f"These test rows are no longer closed: {opened['why']}."
+    if not score:
+        return f"{said} A score on them can look too good. For a fair one, train again on the present rows."
+    if opened["since"] and score["time"] > opened["since"]:
+        return f"{said} They were open already when this run was scored, so the score can look too good."
+    return f"{said} The score is from before."
 
 
 def keepable(store: Store, table: str) -> list[dict]:
@@ -213,6 +241,11 @@ def _held_splits(held: dict | None) -> dict[str, tuple[str, int]]:
     }
 
 
+def sure(held: dict | None) -> set[str]:
+    """The splits whose test rows were found in a table for certain."""
+    return {split for split, (_, rows) in _held_splits(held).items() if rows}
+
+
 def lost(manifest: dict, table: str, snapshot: str, held: dict | None, of: dict[str, int]) -> list[dict]:
     """The tables whose test rows were in this one and are not all found for certain in the rows that replace it, with
     how many are `missing` `of` all. A changed row looks like a new one, so each that is missing may be among those
@@ -238,11 +271,13 @@ def find(
     splits: dict[str, str],
     own: list[str] | None = None,
     locks: dict[str, str] | None = None,
+    before: Iterable[str] = (),
 ) -> dict | None:
     """Which rows of an imported table are test rows of these splits. `rows` are as imported, with row numbers.
 
     `own` are the splits of tables with the very same rows, for a table that has test rows itself: of another table it
-    leaves out what is found, and nothing is hidden or asked. `locks` are the splits in use, if others than now."""
+    leaves out what is found, and nothing is hidden or asked. `locks` are the splits in use, if others than now. `before` are the splits whose test
+    rows were locked in this table until now, or in the one that it replaces: then a newer file may hold them for sure."""
     in_use = set((tables.locks(store.manifest()) if locks is None else locks).values())
     parts, facts, hidden, unclear, ask, maybe = [], {}, set(), [], [], []
 
@@ -250,6 +285,13 @@ def find(
         """Its test rows can be here, and nobody can tell which they are."""
         if name not in (asks := ask if own is None else maybe):
             asks.append(name)
+
+    def nearly(name: str, split: dict) -> None:
+        """The rows may have come back with one column changed. Then it is said, and nothing is locked."""
+        if near := _nearly(store, rows, split):
+            facts[name] = {"split": split["id"], "unclear": True, "nearly": near[0]}
+            facts[name] |= {"found": near[1], "of": split["rows"]["test"]}
+            maybe.append(name)
 
     for name, split_id in splits.items():
         folder = store.path / "splits" / split_id
@@ -317,8 +359,10 @@ def find(
         if "after_prepared" in meta["source"] and uses.columns:
             doubt(name)  # other values stand in it than in the file, so rows that are not found prove nothing
         if found is None:
-            if not uses.columns:
-                continue  # nothing of the target is in it
+            if not uses.columns:  # nothing of the target is in it
+                if not related:
+                    nearly(name, split)
+                continue
             if (found := _match_without_target(store, rows, split)) is None:
                 doubt(name)
                 continue
@@ -350,10 +394,12 @@ def find(
         elif related:
             pass  # all of them are found, and nothing else looks like them
         elif not seen:
+            nearly(name, split)
             continue
+        elif split_id in before and (again := _all_still_there(store, rows, split)) is not None:
+            here, seen = again, of  # rows that say the same can stand for each other
         elif found.by_chance(meta["rows"]):
             if own is not None:
-                doubt(name)
                 continue
             unclear.append(name)
             facts[name] = {"split": split_id, "found": seen, "of": of, "unclear": True, "chance": True}
@@ -672,6 +718,67 @@ def _share_of(others: pl.LazyFrame, test: pl.LazyFrame, columns: list[str]) -> t
     return same / max(every.height, 1), max(every.height, 1)
 
 
+def _all_still_there(store: Store, rows: pl.LazyFrame, split: dict) -> pl.Series | None:
+    """Rows with the values of the test rows, as many of each kind as there were, when the file of a split is in this
+    table as a whole: every row as often as before. For tables whose rows cannot be told apart. None if it is not."""
+    columns = rows.collect_schema().names()
+    for variant in _variants(store, split, False):
+        by = variant.columns
+        if not {*by} <= {*columns}:
+            continue
+        new, old = _comparable(rows, variant.every().rename({ROW: KEY}), by)
+        test = _comparable(rows, variant.rows().rename({ROW: KEY}), by)[1]
+        now = new.group_by(by).agg(pl.len().alias("__now"))
+        then = old.group_by(by).agg(pl.len().alias("__then"))
+        fewer = then.join(now, on=by, how="left", nulls_equal=True).filter(
+            pl.col("__now").fill_null(0) < pl.col("__then")
+        )
+        if fewer.select(pl.len()).collect(engine="streaming").item():
+            continue
+        wanted = test.group_by(by).agg(pl.len().alias("__wanted"))
+        each = new.with_columns(pl.col(ROW).rank("ordinal").over(by).alias("__nr"))
+        each = each.join(wanted, on=by, nulls_equal=True).filter(pl.col("__nr") <= pl.col("__wanted"))
+        return _rows_of(each, ROW)
+    return None
+
+
+def _nearly(store: Store, rows: pl.LazyFrame, split: dict) -> tuple[str, int] | None:
+    """The one column in which rows of this table differ from test rows that they are otherwise equal to, and how many
+    test rows that are. It can have other values, or be gone or called otherwise. Another value of the target is no
+    such change: then the answer of the test row is not in this table."""
+    columns = [c for c in rows.collect_schema() if c != ROW]
+    for variant in _variants(store, split, False):
+        common = [c for c in columns if c in variant.columns]
+        gone = [c for c in variant.columns if c not in common]
+        if len(gone) > 1 or (gone and len(common) == len(columns)) or len(common) < (2 if gone else 3):
+            continue
+        new, test = _comparable(rows, variant.rows().rename({ROW: KEY}), common)
+        some = test.collect(engine="streaming")
+        some = some.sample(min(some.height, SOME), seed=0)
+        without = {}
+        for out in gone or [c for c in common if c != variant.target]:
+            each = [pl.col(c).hash(seed=0) for c in common if c != out]
+            without[out] = functools.reduce(operator.add, each)
+        kinds = some.select(e.alias(c) for c, e in without.items())
+        told = {c: e for c, e in without.items() if kinds[c].n_unique() >= APART * some.height}
+        if not told:
+            continue
+        found = new.select(e.filter(e.is_in(kinds[c].implode())).implode().alias(c) for c, e in told.items())
+        for out, there in found.collect(engine="streaming").to_dict(as_series=False).items():
+            count = len({*there[0]})
+            if count < ENOUGH * some.height:
+                continue
+            left = [c for c in common if c != out]
+            others, two = _comparable(variant.others(), variant.rows().rename({ROW: KEY}), left)
+            whole = [c for c in left if rows.collect_schema()[c].is_integer()]
+            here, _ = _in_both(new, two, left)
+            usual = _by_numbers(new.select(ROW, *left), two, others, left, whole)
+            match = _Found(here, count, None, True, True, *_share_of(others, two, left), usual)
+            if not match.by_chance(new.select(pl.len()).collect().item()):
+                return out, round(count / some.height * split["rows"]["test"])
+    return None
+
+
 def _by_numbers(
     new: pl.LazyFrame, test: pl.LazyFrame, others: pl.LazyFrame, columns: list[str], whole: list[str]
 ) -> float:
@@ -755,6 +862,7 @@ class _Variant(NamedTuple):
     rows: Callable[[], pl.LazyFrame]
     target: str
     others: Callable[[], pl.LazyFrame]  # some rows to learn from, in the same form
+    every: Callable[[], pl.LazyFrame]  # all rows of the file
 
 
 def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
@@ -772,14 +880,24 @@ def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
 
     def in_file(names: dict[str, str], target: str) -> _Variant:
         there = [names.get(c, c) for c in columns]
-        return _Variant(there, lambda: imported(names, test), target, lambda: imported(names, some))
+        return _Variant(
+            there,
+            lambda: imported(names, test),
+            target,
+            lambda: imported(names, some),
+            lambda: _imported(store, split).rename(names),
+        )
 
     def cleaned(names: dict[str, str], target: str) -> _Variant:
         there = [c for c in test.collect_schema() if c != ROW]
         names = {a: b for a, b in names.items() if a in there}
         others = dev.select(ROW, *there)
         return _Variant(
-            [names.get(c, c) for c in there], lambda: test.rename(names), target, lambda: others.rename(names)
+            [names.get(c, c) for c in there],
+            lambda: test.rename(names),
+            target,
+            lambda: others.rename(names),
+            lambda: pl.concat([others, test.select(ROW, *there)]).rename(names),
         )
 
     out = [in_file({}, {n: c for c, n in then.items()}.get(target, target))]
@@ -867,7 +985,13 @@ def words(name: str, found: dict | None) -> list[str]:
     said, chance = [], []
     for source, f in (found or {}).get("from", {}).items():
         whose = "the table that it replaces" if source == name else source
-        if f.get("chance"):
+        if f.get("nearly"):
+            if source != name:  # for the table that it replaces it is said that they were not found
+                said.append(
+                    f"{f['found']:,} of the {f['of']:,} test rows of {whose} may be in this table with a change in "
+                    f"{f['nearly']}. Nobody can tell whether they are the same rows, so none are locked here."
+                )
+        elif f.get("chance"):
             chance.append(whose)
         elif f.get("unclear"):
             said.append(
@@ -924,8 +1048,8 @@ def _all_held(store: Store, after: dict, past: list[Ended], names: Iterable[str]
                 and other in manifest["tables"]
                 and tables.rows_alike(store, name, other)
             ]
-        found = find(store, meta, rows, splits, own, after["locks"])
         was = manifest["tables"][name].get("locked") or {}
+        found = find(store, meta, rows, splits, own, after["locks"], sure(was))
         if found and was.get("fine") and {k: v for k, v in was.items() if k != "fine"} == found:
             asked = {s for s in found["ask"] if after["locks"].get(s) != tables.locks(manifest).get(s)}
             found |= {} if asked else {"fine": True}  # a yes holds until other rows are locked
