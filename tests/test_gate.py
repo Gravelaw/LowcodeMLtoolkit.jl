@@ -208,6 +208,8 @@ RIGHT = [
     ("do_again", {**T, "folder": "shared", "file": "staff.csv"}),
     ("remove_table", {**P, "table": "most"}),
     ("free_disk_space", {**P, "items": ["data:nothing"]}),
+    ("storage", P),
+    ("change_storage", {**P, "form": "duckdb"}),
 ]
 # Typed by a person: a rare label, one address, one income.
 FIXES = [

@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import data, registry, training
+from lowcodeml import data, registry, store_files, training
 from lowcodeml import portable as core
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import read_json
@@ -19,7 +19,7 @@ def split_folder(project):
 
 
 def test_everything_before_the_final_evaluation_works_without_the_test_rows(split):
-    (split_folder(split) / "test.parquet").unlink()
+    store_files.find(split_folder(split) / "test").unlink()
     first = split.train("logistic")
     second = split.tune("lightgbm", {"num_leaves": [4, 8]}, params={"n_estimators": 10})
     split.compare(first, second)
@@ -33,7 +33,7 @@ def test_everything_before_the_final_evaluation_works_without_the_test_rows(spli
 
 
 def test_exploring_leaves_the_test_rows_out(split):
-    test_ids = set(pl.read_parquet(split_folder(split) / "test.parquet")["id"])
+    test_ids = set(store_files.read(split_folder(split) / "test")["id"])
     assert not test_ids & set(split.frame("people")["id"])
     assert split.profile("people")["total"] == 320
     assert split.summarize("people", "city")["overall"] == 320
@@ -43,7 +43,7 @@ def test_exploring_leaves_the_test_rows_out(split):
 def test_validation_rows_cannot_change_what_a_fold_learns(split, model):
     run = split.train(model)
     spec = run["spec"]
-    df = pl.read_parquet(split_folder(split) / "dev.parquet")
+    df = store_files.read(split_folder(split) / "dev")
     train, valid = core.fold_masks(df[core.FOLD].to_numpy(), spec["split"])[0]
     outside = pl.Series(valid)
     ruined = df.with_columns(
@@ -61,7 +61,7 @@ def test_opening_the_test_rows_is_recorded_first(split, monkeypatch):
     def crash(*_, **__):
         raise RuntimeError("stopped while reading")
 
-    monkeypatch.setattr(training.pl, "read_parquet", crash)
+    monkeypatch.setattr(training.store_files, "read", crash)
     with pytest.raises(RuntimeError):
         split.final_evaluation(run, by="dana")
     last = split.store.audit_log()[-1]

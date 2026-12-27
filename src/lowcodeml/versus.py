@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 from scipy import stats
 
-from . import codes, locked, samples, sql
+from . import codes, locked, samples, sql, store_files
 from . import data as tables
 from . import portable as core
 from .links import _codes
@@ -379,7 +379,7 @@ def _left_out(store: Store, table: str, key: list[str]) -> pl.LazyFrame | None:
     """The names of the rows of a table that no comparison may show: its locked test rows."""
     if not tables.lock_of(store, table):
         return None
-    whole = pl.scan_parquet(tables.view_path(store, table), glob=False)
+    whole = store_files.scan(tables.view_path(store, table))
     return whole.join(tables.scoped_scan(store, table)[0].select(ROW), on=ROW, how="anti").select(key)
 
 
@@ -564,10 +564,9 @@ def keep(store: Store, table: str, other: str, which: str, name: str, by: list[s
         )
 
     def fetch(work: Path) -> tuple[Path, dict]:
-        file = work / "source.parquet"
-        kept.write_parquet(file)
+        file = store_files.write(store, kept, work / "source")
         title = f"rows of {source} that are {which} compared with {table if which == 'gone' else other}"
-        meta = tables.new_meta(title, core.sha256_file(file), file.stat().st_size, {}, [])
+        meta = tables.new_meta(title, store_files.rows_sha256(file), file.stat().st_size, {}, [])
         meta["source"]["origins"] = sql._origins(store, [table, other])
         if without := sql._without(store, [table, other]):
             meta["source"]["without"] = without

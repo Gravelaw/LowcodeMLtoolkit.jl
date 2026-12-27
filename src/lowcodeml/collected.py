@@ -12,7 +12,7 @@ from pathlib import Path
 
 import polars as pl
 
-from . import counted, data, portable_network, registry, training, watch
+from . import counted, data, portable_network, registry, store_files, training, watch
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name
@@ -201,7 +201,7 @@ def _origin(store: Store, scorer: Scorer, name: str) -> tuple[dict, dict]:
 def _learned_rows(store: Store, split: dict) -> pl.LazyFrame:
     """All rows of the table behind a version as they were imported, in the types they had then."""
     meta = data.snapshot_meta(store, split["snapshot"])
-    lf = core.scan(data.source_file(store, split["snapshot"]), meta["dialect"])
+    lf = store_files.scan_source(data.source_file(store, split["snapshot"]), meta["dialect"])
     schema, types = lf.collect_schema(), split["types"]
     return lf.select(ROW, *(_as_kept(c, k, schema[c]) for c, k in types.items()))
 
@@ -315,7 +315,7 @@ def _keep_table(
     ids, target = _in_file(split, _role(store, split, "id")), _in_file(split, split["target"])
 
     def fetch(work: Path) -> tuple[Path, dict]:
-        file, schema = work / "source.parquet", base.collect_schema()
+        schema = base.collect_schema()
         again = fresh.lazy().select(ids).unique()  # rows that waited for their outcome come once
         waiting = base.filter(pl.col(target).is_null()).join(again, on=ids, how="semi").select(ROW)
         new = fresh.lazy().select(
@@ -324,9 +324,9 @@ def _keep_table(
             if c != ROW
         )
         old = base.join(waiting, on=ROW, how="anti", maintain_order="left").drop(ROW)
-        pl.concat([old, new]).sink_parquet(file)
+        file = store_files.write(store, pl.concat([old, new]), work / "source")
         label = f"{split['table']} with outcomes of {model}"
-        meta = data.new_meta(label, core.sha256_file(file), file.stat().st_size, {}, [])
+        meta = data.new_meta(label, store_files.rows_sha256(file), file.stat().st_size, {}, [])
         meta["source"]["origins"] = data.origins(data.snapshot_meta(store, split["snapshot"]))
         meta["source"]["collected"] = {
             "table": split["table"],

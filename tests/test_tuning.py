@@ -13,7 +13,7 @@ from test_jobs import wait
 from test_leakage import split_folder
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, folds, jobs, training, tuning
+from lowcodeml import PipelineError, folds, jobs, store_files, training, tuning
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 
@@ -85,7 +85,7 @@ def test_the_best_kinds_are_tried_together_at_the_end(split):
 
 
 def test_a_search_works_without_the_test_rows(split):
-    (split_folder(split) / "test.parquet").unlink()
+    store_files.find(split_folder(split) / "test").unlink()
     run = split.tune(trials=6, models=["logistic", "lightgbm"], stack=True)
     assert run["tuning"]["said"]
 
@@ -307,7 +307,7 @@ def test_forecasts_have_no_limit_for_one_trial():
 def test_fewer_rows_are_explained_when_there_is_little_time(split):
     run = split.train("lightgbm", params={"n_estimators": 20})
     folder = split.store.path / "splits" / run["split"]
-    df = pl.read_parquet(folder / "dev.parquet")
+    df = store_files.read(folder / "dev")
     fitted = json.loads((split.store.path / "runs" / run["id"] / "model.json").read_text())
     df = pl.concat([df] * (1 + 40_000 // df.height))
     truth = core.real_values(df, fitted["spec"])

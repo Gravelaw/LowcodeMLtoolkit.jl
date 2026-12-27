@@ -6,7 +6,7 @@ import pytest
 
 import lowcodeml as lc
 from lowcodeml import portable as core
-from lowcodeml import registry, training
+from lowcodeml import registry, store_files, training
 
 SCORES = [
     "mae",
@@ -61,7 +61,7 @@ def sales(tmp_path):
 def test_a_model_that_only_finds_the_middle_is_not_better(sales):
     """Its input says nothing. Against the average it would look much better."""
     run = sales.train("lightgbm", metric="mae", params={"objective": "absolute", "n_estimators": 5})
-    df = pl.read_parquet(sales.store.path / "splits" / run["split"] / "dev.parquet")
+    df = store_files.read(sales.store.path / "splits" / run["split"] / "dev")
     y, folds = df["y"].to_numpy(), df["__fold"].to_numpy()
     by_hand = [np.abs(y[folds == f] - np.median(y[folds != f])).mean() for f in np.unique(folds)]
     average = [np.abs(y[folds == f] - y[folds != f].mean()).mean() for f in np.unique(folds)]
@@ -71,7 +71,7 @@ def test_a_model_that_only_finds_the_middle_is_not_better(sales):
     assert "the middle value" in sales.summary(run)["text"]
 
     test = sales.final_evaluation(run, by="Ada")
-    held = pl.read_parquet(sales.store.path / "splits" / run["split"] / "test.parquet")["y"].to_numpy()
+    held = store_files.read(sales.store.path / "splits" / run["split"] / "test")["y"].to_numpy()
     assert test["simple"]["mae"] == pytest.approx(np.abs(held - np.median(y)).mean())
     assert test["range"]["simple"] == test["simple"]["mae"] and "The middle value: " in test["range"]["words"]
     assert test["range"]["verdict"] != "passed"
@@ -95,7 +95,7 @@ def test_costs_are_compared_with_the_cheapest_single_answer(sales):
     sales.add_metric("late", costs={"too_low": 9, "too_high": 1})
     params = {"objective": "quantile", "quantile": 0.9, "n_estimators": 3}
     run = sales.train("lightgbm", metric="late", params=params)
-    df = pl.read_parquet(sales.store.path / "splits" / run["split"] / "dev.parquet")
+    df = store_files.read(sales.store.path / "splits" / run["split"] / "dev")
     y, folds = df["y"].to_numpy(), df["__fold"].to_numpy()
 
     def cost(real, said):
@@ -105,7 +105,7 @@ def test_costs_are_compared_with_the_cheapest_single_answer(sales):
     assert run["baseline"]["late"]["mean"] == pytest.approx(np.mean(by_hand))
     assert run["simple_guess"]["late"] == "best"
     test = sales.final_evaluation(run, by="Ada")
-    held = pl.read_parquet(sales.store.path / "splits" / run["split"] / "test.parquet")["y"].to_numpy()
+    held = store_files.read(sales.store.path / "splits" / run["split"] / "test")["y"].to_numpy()
     assert test["simple"]["late"] == pytest.approx(cost(held, np.quantile(y, 0.9)))
     assert test["range"]["verdict"] != "passed"
 
@@ -113,7 +113,7 @@ def test_costs_are_compared_with_the_cheapest_single_answer(sales):
 def test_a_formula_gets_its_best_single_answer_too(sales):
     sales.add_metric("far", formula="mean(abs(actual - predicted) > 20)")
     run = sales.train("ridge", metric="far")
-    df = pl.read_parquet(sales.store.path / "splits" / run["split"] / "dev.parquet")
+    df = store_files.read(sales.store.path / "splits" / run["split"] / "dev")
     y, folds = df["y"].to_numpy(), df["__fold"].to_numpy()
     average = np.mean([(np.abs(y[folds == f] - y[folds != f].mean()) > 20).mean() for f in np.unique(folds)])
     assert run["baseline"]["far"]["mean"] < average
