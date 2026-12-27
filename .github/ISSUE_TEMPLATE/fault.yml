@@ -1,0 +1,40 @@
+name: Something goes wrong
+description: A fault, a wrong number or a page that does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Everyone can read this. Please leave out your data, names of people, and pictures that show them.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be repeated?
+      description: It helps most if it also happens with the practice data.
+      placeholder: |
+        1. ithax-ml practice
+        2. On the page Model, choose …
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The answer of `ithax-ml --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Computer
+      options: [Windows, macOS, Linux, Linux on Windows (WSL)]
+    validations:
+      required: true
+  - type: textarea
+    id: message
+    attributes:
+      label: The message, if there was one
+      render: text
