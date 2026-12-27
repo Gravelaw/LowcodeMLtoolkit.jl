@@ -24,7 +24,7 @@ from typing import Any
 from . import blocks, captions, data, figures, holds, scores, sql, training, weak
 from . import portable as core
 from .portable import PipelineError
-from .project import Store, digest, file_lock, now, read_json, write_json
+from .project import ACTOR, Store, digest, file_lock, now, read_json, write_json
 from .words import listed, num, plural
 
 FILE = "findings.json"
@@ -84,6 +84,41 @@ def step_words(step: dict) -> str:
     if op == "dedupe":
         return "remove repeated rows" + (f" (same {listed})" if listed else "")
     return f"run {step.get('function')}() from steps.py"
+
+
+_TYPED = re.compile(
+    r"""(?P<name>col\(\s*(?:"[^"]*"|'[^']*')\s*\)|\[[^\]]*\])"""
+    r"""|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
+)
+
+
+def told(formula: str, store: Store | None = None) -> str:
+    """A formula for whoever asks. An assistant that gets results only sees a sign in place of each value that somebody
+    typed: `income != 9310190` names the income of one person."""
+    if not _is_careful(store):
+        return formula
+    return _TYPED.sub(lambda found: found[0] if found["name"] else "…", formula)
+
+
+def _is_careful(store: Store | None) -> bool:
+    from . import counted
+
+    return bool(ACTOR.get()) if store is None else counted.least(store) is not None
+
+
+def step_told(step: dict, store: Store | None = None) -> str:
+    """A step of a table in words for whoever asks: see `told`. Without a project, such as for what is saved for all of
+    them, no assistant gets the values."""
+    if not _is_careful(store):
+        return step_said(step)
+    out = {**step, **{k: "…" for k in ("value", "below", "above") if k in step}}
+    if "formula" in step:
+        out["formula"] = told(step["formula"], store)
+    if step.get("values"):
+        out["values"] = {"…": "…"} if isinstance(step["values"], dict) else ["…"]
+    if "until" in step.get("watched", {}):
+        out["watched"] = {**step["watched"], "until": "…"}
+    return step_said(out)
 
 
 def step_said(step: dict) -> str:

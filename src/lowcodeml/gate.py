@@ -28,6 +28,7 @@ from . import (
     codes,
     corrections,
     counted,
+    dashboards,
     data,
     describe,
     doors,
@@ -220,7 +221,14 @@ class Judge:
         before = set().union(*(self.columns(t) for t in inputs))
         written = json.dumps([meta.get("options"), entry["steps"]], ensure_ascii=False)
         found = {c for c in found if c in before or json.dumps(c, ensure_ascii=False)[1:-1] in written}
-        if not (meta.get("options") or {}).get("reshape"):
+        whose = {t: counted.people(self.store, t, unknown=True) for t in inputs}
+        shape = (meta.get("options") or {}).get("reshape") or {}
+        if shape.get("way") == "columns" and any(shape.get("names") in columns for columns in whose.values()):
+            return found & before  # a column per person, such as points_Anna Smit
+        if new := found - before:  # somebody can also write a name into SQL
+            said = {one for t, columns in whose.items() for one in self._texts(t, columns)}
+            found -= {c for c in new if any(_says(c.replace("_", " "), one) for one in said)}
+        if not shape:
             return found
         # A column per value has its label in the name, such as income_Oslo. Of a rare label it stays here.
         rare = {r for t in inputs for r in self.about(t)["rare"]}
@@ -229,6 +237,15 @@ class Judge:
             for c in found
             if c in before or not any(r and _says(c.replace("_", " "), r.replace("_", " ")) for r in rare)
         }
+
+    def _texts(self, table: str, columns: Iterable[str]) -> set[str]:
+        """The names and codes of people in these columns, as a name of a column could say them."""
+        lf, out = data.scoped_scan(self.store, table)[0], set()
+        for column in columns:
+            if lf.collect_schema().get(column) == pl.String:
+                found = lf.select(pl.col(column).drop_nulls().unique()).head(behind.MANY).collect()[column]
+                out |= {one.replace("_", " ") for one in found if len(one) > 2}
+        return out
 
     def names(self) -> set[str]:
         """Names that a person or the program gave: of tables, columns, files, runs, models and charts."""
@@ -312,6 +329,7 @@ _OWN_ANSWER = {
 }
 _WRITTEN = {"formula", "where", "filter", "code", "sql"}
 _TYPED = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
+_FILTERED = re.compile(r"(?<= rows, where ).*?(?=; groups of fewer than |$)", re.S)
 _READING_STEPS = {"filter", "dedupe", "drop_missing", "rename"}
 _GROUPING = ("by", "split", "group", "segments", "series", "within", "colour")
 _SINGLE = {"examples", "examples_are", "preview", "top_rows", "first_row", "last_row"}
@@ -447,6 +465,11 @@ class Gate:
             with contextlib.suppress(PipelineError):
                 named = [training.get_split(self.judge.store)["table"]]
         wrong = sorted(self.judge.unsure.intersection(named))
+        asks: dict[str, list[str]] = {}
+        for table in wrong:
+            asks |= counted.waits(self.judge.store, table)
+        if asks:
+            raise PipelineError(counted.question(self.judge.store, asks), "not_sent")
         if wrong:
             raise PipelineError(
                 f"{listed(wrong)} was made in a way that does not show how many people are behind a number. "
@@ -659,6 +682,9 @@ class Gate:
         if not self.on:
             return result
         self.held += sum(one["left_out"] for one in counted.COUNTS.get() or ())
+        self._as_made = (
+            result  # `result` loses what a person typed, and a filter without its values finds no rows
+        )
         if not own:
             result = self._without_typed(result, tool)
             for typed, text in self._typed.items():  # a note can say the same filter again
@@ -699,6 +725,8 @@ class Gate:
                 self.held += 1
                 self._typed[node] = text
             return text
+        if isinstance(node, str) and " rows, where " in node:  # the note of a chart says its filter
+            return _FILTERED.sub(lambda found: self._masked(found[0]), node)
         return node
 
     def _step(self, step: dict) -> dict:
@@ -1606,7 +1634,7 @@ _CHARTS: dict[str, Callable] = {
 
 
 def _chart(gate: Gate, asked: dict, result: dict) -> dict:
-    kind, chosen = result.get("kind"), result.get("settings") or {}
+    kind, chosen = result.get("kind"), gate._as_made.get("settings") or {}
     labels = [chosen["across"]] if gate.is_label(result["table"], chosen.get("across") or "") else []
     gate.check("chart", {**chosen, "table": result.get("table"), "by": labels})
     if kind not in _CHARTS:
@@ -1614,9 +1642,32 @@ def _chart(gate: Gate, asked: dict, result: dict) -> dict:
             f"The chart '{kind}' draws single rows or small cells. Try bars, box, histogram or averages."
         )
     asked.update(
-        {k: v for k, v in chosen.items() if k in ("across", "colour", "where")}, table=result["table"]
+        {k: v for k, v in chosen.items() if k in ("across", "colour", "panels", "up", "where")},
+        table=result["table"],
     )
-    return {**result, "result": _CHARTS[kind](gate, asked, result["result"])}
+    return {**result, "result": _drawn(gate, asked, kind, result["result"])}
+
+
+def _drawn(gate: Gate, asked: dict, kind: str, result: dict) -> dict:
+    """What a chart shows, and each of its panels under the same rules, by the rows of that panel."""
+    out = _CHARTS[kind](gate, asked, result)
+    if not result.get("panels"):
+        return out
+    panels = []
+    for one in result["panels"]:
+        only = _filter(gate, asked["table"], {"column": result["panels_of"], "values": [one["name"]]})
+        where = f"({asked['where']}) and ({only})" if asked.get("where") else only
+        part = {k: v for k, v in asked.items() if k != "panels"} | {"where": where}
+        drawn = {**one["result"], "sentence": one["sentence"]}
+        try:
+            seen = gate._lines("chart", part, _CHARTS[kind](gate, part, drawn))
+        except PipelineError:  # every class of its histogram is too small
+            gate.held += 1
+            continue
+        seen = gate._looked_up("chart", part, {"result": seen})["result"]
+        said = {"sentence": seen["sentence"]} if "sentence" in seen else {}
+        panels.append({"name": one["name"], "rows": one["rows"], **said})
+    return {**out, "panels": panels}
 
 
 def _rules(gate: Gate, asked: dict, result: dict) -> dict:
@@ -2081,11 +2132,23 @@ def _dashboard(gate: Gate, asked: dict, result: dict) -> dict:
             about = gate.judge.about(table)
             if one.get("column") in about["hidden"]:
                 raise refusal(f"A filter on '{one['column']}' would show single rows or people.")
-            if one.get("column") in about["types"] and (few := gate.judge.few(table, _formula(one))):
+            if one.get("column") in about["types"] and (
+                few := gate.judge.few(table, _filter(gate, table, one))
+            ):
                 raise PipelineError(f"No numbers about {few} are sent in this project. {ALLOW}", "not_sent")
-    keep = ("name", "rows", "q1", "median", "q3", "mean")
+    shown = []
+    for one in result["filters"]:  # an end that a person typed can be the amount of somebody
+        ends = {
+            k: "…" for k in ("from", "to") if one.get(k) is not None and not _in_words(one[k]) <= gate.said
+        }
+        if ends:
+            gate.held += 1
+            result = _replaced(result, dashboards.filter_said(one), dashboards.filter_said({**one, **ends}))
+        shown.append({**one, **ends})
     charts = []
-    for one in result["charts"]:
+    for one, made in zip(result["charts"], gate._as_made["charts"], strict=True):
+        if "settings" in one:
+            one |= {k: made[k] for k in ("settings", "filtered")}
         try:
             one = _on_dashboard(gate, asked, one)
         except PipelineError as error:
@@ -2093,38 +2156,40 @@ def _dashboard(gate: Gate, asked: dict, result: dict) -> dict:
             charts.append({"table": one["table"], "problem": str(error)})
             continue
         numbers = one.get("numbers")
-        if numbers and "q1" in numbers[0]:
-            one = {**one, "numbers": [{k: n[k] for k in keep if k in n} for n in numbers]}
-        elif numbers and not any(k in numbers[0] for k in COUNTS):
+        if numbers and not any(k in numbers[0] for k in COUNTS):
             one = {k: v for k, v in one.items() if k != "numbers"}
             gate.held += 1
         charts.append(one)
-    return {**result, "charts": charts}
+    return {**result, "filters": shown, "charts": charts}
 
 
 def _on_dashboard(gate: Gate, asked: dict, one: dict) -> dict:
     """A chart of a dashboard under the rules of the tool `chart`, with the filters of the dashboard."""
     table, kind = one["table"], one.pop("draws", None)
-    chosen = one.pop("settings", {})
+    chosen, drawn = one.pop("settings", {}), one.pop("result", {})
     if kind is None:  # nothing was drawn
         return one
     gate._sure("chart", {"table": table})
-    parts = [chosen.get("where"), *map(_formula, one.pop("filtered", []))]
+    parts = [chosen.get("where"), *(_filter(gate, table, f) for f in one.pop("filtered", []))]
     where = " and ".join(f"({p})" for p in parts if p) or None
     labels = [chosen["across"]] if gate.is_label(table, chosen.get("across") or "") else []
     request = {**chosen, "table": table, "by": labels, "where": where}
     gate.check("chart", request)
     if kind not in _CHARTS and kind != "number":
         raise refusal(f"The chart '{kind}' draws single rows or small cells.")
-    return gate._lines("chart", {**request, "by": chosen.get("across")}, one)
+    request["by"] = chosen.get("across")
+    before = [n for n in one["notes"] if n not in dashboards.told(drawn)["notes"]]  # about the tile
+    drawn = drawn if kind == "number" else _drawn(gate, request, kind, drawn)
+    drawn = gate._looked_up("chart", request, {"result": gate._lines("chart", request, drawn)})["result"]
+    now = dashboards.told(drawn)
+    left = {k: v for k, v in one.items() if k not in ("numbers", "panels", "sentence")}
+    return {**left, **now, "notes": [*now["notes"], *before]}
 
 
-def _formula(one: dict) -> str:
-    column = f"[{one['column']}]"
-    if "values" in one:
-        return f"{column} in {json.dumps([str(v) for v in one['values']], ensure_ascii=False)}"
-    ends = [(">=", one.get("from")), ("<=", one.get("to"))]
-    return " and ".join(f"{column} {sign} {json.dumps(v)}" for sign, v in ends if v is not None) or "true"
+def _filter(gate: Gate, table: str, one: dict) -> str | None:
+    """A filter of a dashboard as a formula for this table."""
+    store = gate.judge.store
+    return dashboards.condition(data.scoped_scan(store, table)[0], one, codes.codes_of(store, table))
 
 
 SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {

@@ -14,7 +14,7 @@ from . import portable_network as networks
 from . import renames, sql
 from .portable import PipelineError
 from .project import Store
-from .report import step_said
+from .report import step_told
 
 ANSWERS = ("target", "event")  # uses of a column that hold what a model has to find out
 FEW = 4
@@ -240,8 +240,7 @@ class Origins:
             _add(out, trail.files)
         return out
 
-    @staticmethod
-    def _fixed(table: str, columns: dict[str, _Trail], steps: list[dict]) -> dict[str, _Trail]:
+    def _fixed(self, table: str, columns: dict[str, _Trail], steps: list[dict]) -> dict[str, _Trail]:
         """What the fixes of a table do to its columns."""
         now = {c: t.copy() for c, t in columns.items()}
         for step in steps:
@@ -263,7 +262,7 @@ class Origins:
                     trail.also(
                         now.get(column) or now.get("*") or _Trail(unknown=[f"{column} is not in {table}"])
                     )
-                trail.then(table, step_said(step), "fix")
+                trail.then(table, step_told(step, self.store), "fix")
                 now[step["name"]] = trail
             else:
                 asked = (core.step_columns(step) or set()) & set(now)
@@ -283,7 +282,7 @@ class Origins:
                         now[column].earlier |= now[helper].earlier
                         now[column].computed |= now[helper].computed
                         _add(now[column].unknown, now[helper].unknown)
-                    now[column].then(table, step_said(core.only_for(step, {column})), "fix")
+                    now[column].then(table, step_told(core.only_for(step, {column}), self.store), "fix")
         return now
 
     # -- the target
