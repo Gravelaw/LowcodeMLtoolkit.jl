@@ -1061,3 +1061,44 @@ def test_a_blank_from_rows_chosen_by_the_target_is_named(tmp_path, target):
     assert all(p.origin("kept", c)["rows_chosen_by"] for c in ("noise", "again", "extra"))
     p.steps("best", [{"op": "rename", "names": {"who": "person", "seen": "day"}}])
     assert p.origin("average", "average_noise")["rows_chosen_by"]
+
+
+@pytest.mark.parametrize("way", ["file again", "file again, new name", "arg_max", "arg_max of file again"])
+def test_training_names_what_another_file_or_a_figure_tells(noisy, tmp_path, way):
+    """The page knows the target also by its name, and what a query worked out with it. So does the training."""
+    p, v = noisy
+    v.write_parquet(tmp_path / "again.parquet")
+    p.add(tmp_path / "again.parquet")
+    base, target, source = "v", "y", "again" if "again" in way else "v"
+    if way == "file again, new name":
+        p.steps("v", [{"op": "rename", "names": {"y": "result"}}])
+        target = "result"
+    p.roles("v", **{target: "target"})
+    figure = "arg_max" in way
+    p.save_query(
+        f"SELECT who, arg_max(x, y) AS noise, max(x) AS most FROM {source} GROUP BY who"
+        if figure
+        else f"SELECT DISTINCT ON (who) who, x AS noise FROM {source} ORDER BY who, y DESC",
+        "best",
+    )
+    found = p.combine(base, "best", on="who", repeats="each")
+    assert any("noise" in w or "Each of its columns" in w for w in found["warnings"])
+    p.combine(base, "best", on="who", repeats="each", save="t")
+    p.roles("t", **{target: "target", "who": "ignore", "at": "ignore"})
+    warned = [w for w in p.split("t")["warnings"] if "'noise'" in w and f"target (y of {source})" in w]
+    assert len(warned) == 1
+    told = p.origin("t", "noise")
+    assert told["reads_target" if figure else "rows_chosen_by"] == f"y of {source}"
+    named = {s["column"] for s in p.train("linear")["suspects"]}
+    assert named == {"noise"}  # not `most`, which has nothing to do with the target, nor `x`
+    data.set_known_before(p.store, "t", ["noise"])
+    assert not any("'noise'" in w for w in p.split("t")["warnings"])
+
+
+def test_a_value_from_before_the_row_is_not_named(noisy):
+    p, _ = noisy
+    p.save_query('SELECT who, "at", round(y / 10) AS band FROM v', "q")
+    p.combine("v", "q", on="who", known_by="at", dated="at", repeats="latest", columns=["band"], save="t")
+    p.roles("t", y="target", who="ignore", at="ignore")
+    assert not any("'band'" in w for w in p.split("t")["warnings"])
+    assert not p.train("linear")["suspects"]
