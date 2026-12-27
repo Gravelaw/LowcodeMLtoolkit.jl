@@ -328,7 +328,7 @@ def _aside(
             if table not in known or data.lock_of(store, table) != key:
                 kept_away = "The table has other rows now, and later charts and tests use all of them."
             elif any(report.before_the_lock(store, f) for f in findings if f.get("table") == table):
-                kept_away = "Charts and tests from before that used every row, later ones did not use these."
+                kept_away = "Charts and tests with other test rows, or none, may have used some of these."
             what = f"{num(rows['test'])} of {num(rows['dev'] + rows['test'])} rows of {table}"
             if ahead:
                 what = f"The last {plural(how['horizon'], 'period')} of {table}, {what},"
