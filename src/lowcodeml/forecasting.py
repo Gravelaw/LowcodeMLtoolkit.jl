@@ -5,6 +5,7 @@ The calculations of a run are in portable_forecast.py. This file connects them t
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import math
@@ -20,8 +21,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from . import data as tables
 from . import (
+    counted,
     kept,
     networks,
     originals,
@@ -32,6 +33,7 @@ from . import (
     scores,
     tuning,
 )
+from . import data as tables
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -1735,6 +1737,35 @@ def _share(share: float) -> str:
     return "under 1%" if share < 0.01 else f"{share:.0%}"
 
 
+def _shared_periods(
+    store: Store, table: str, df: pl.DataFrame, settings: dict, value: str
+) -> tuple[pl.DataFrame, pl.DataFrame, int | None]:
+    """For an assistant only the periods with enough people, also without blanks, and how many are enough. None for a
+    person, who sees every period."""
+    fewest = counted.least(store)
+    if fewest is None:
+        return df, df.drop_nulls(value), None
+    known = df.drop_nulls(value)
+    known = known.with_columns(__at=pl.Series(pf.period_numbers(known[settings["time"]], settings)))
+    left = counted.enough(store, table, known.lazy(), ["__at"]).drop("__at").collect()
+    return left, left, fewest if left.height < known.height else 0
+
+
+def _shared_length(store: Store, table: str, df: pl.DataFrame, every: str, time: str) -> str | None:
+    """The shortest longer period in which most rows stand with enough others, for an assistant. None: this one."""
+    if counted.least(store) is None or every not in (*LONGER, "weekday"):
+        return None
+    for length in dict.fromkeys([every, *LONGER[LONGER.index("day" if every == "weekday" else every) :]]):
+        at = pl.Series(
+            "__at", pf.period_numbers(df[time], {**pf.period_settings(df[time], length), "time": time})
+        )
+        with contextlib.suppress(PipelineError):
+            left = counted.enough(store, table, df.lazy().with_columns(at), ["__at"])
+            if left.select(pl.len()).collect().item() >= ENOUGH * df.height:
+                return length if length != every else None
+    return None
+
+
 def time_pattern(
     store: Store,
     table: str,
@@ -1756,7 +1787,7 @@ def time_pattern(
     from statsmodels.tsa.seasonal import STL
     from statsmodels.tsa.stattools import acf
 
-    from .explore import doubts, filtered
+    from .explore import doubts, filtered, groups_of
 
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
@@ -1765,7 +1796,10 @@ def time_pattern(
             raise PipelineError(f"No column named '{column}'.", "column_missing")
     if not schema[value].is_numeric():
         raise PipelineError(f"'{value}' is not a number, so it has no trend.")
-    df = lf.select(list(dict.fromkeys(filter(None, (time, value, group))))).collect()
+    lf, scope = groups_of(store, table, lf, scope, [group], value)
+    who = counted.people(store, table) if counted.least(store) else []
+    read = dict.fromkeys(c for c in (time, value, group, *who) if c in schema)
+    df = lf.select(list(read)).collect()
     names: list[str] = []
     series_total = 0
     if group:
@@ -1801,11 +1835,19 @@ def time_pattern(
                 f"period is {_one(longer[0])} here. You can choose another length."
             )
             period, longer = pf.period_settings(df[time], longer[0]), None
+    if not every and (shared := _shared_length(store, table, df, period["every"], time)):
+        notes.append(f"Each period is {_one(shared)} here, so that enough people are in most of them.")
+        period = pf.period_settings(df[time], shared)
     settings = {**period, "time": time, "combine": combine, "gaps": gaps}
+    with_blanks, df, some = _shared_periods(store, table, with_blanks, settings, value)
     panel = pf.build_panel(with_blanks, settings, value)
     raw = panel["y"][0]
     season = pf.EVERY[settings["every"]][0]
-    notes += pf.partial_period(df, settings) + pf.blank_values(panel, settings)
+    if some is None:
+        notes += pf.partial_period(df, settings)
+    elif some:
+        notes.append(f"{_periods_of(settings['every']).capitalize()} of fewer than {some} are left out.")
+    notes += pf.blank_values(panel, settings)
     n = len(raw)
     if n < 8:
         raise PipelineError(f"{n} {_periods_of(settings['every'])} are too few to see a pattern.", "too_few")

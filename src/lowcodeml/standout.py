@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 from scipy import stats
 
-from . import codes, explore, links, overview
+from . import codes, counted, explore, links, overview
 from . import data as tables
 from .links import _codes
 from .portable import PipelineError
@@ -72,9 +72,8 @@ def stands_out(
     if spans:
         progress("Comparing the periods")
         out |= {"months": spans.months, "spans": spans.fit, "date": spans.date}
-        read = rows.select(
-            "__v", *sides, *([person] if person and person not in sides else []), __now=spans.now
-        )
+        who = {*counted.people(store, table), *([person] if person else [])} & set(schema) - set(sides)
+        read = rows.select("__v", *sides, *sorted(who), __now=spans.now)
         df = read.filter(pl.col("__now").is_not_null()).collect(engine="streaming")
         out |= _moved(store, table, df, sides, person, how, spans)
     out["chart"] = _chart(store, table, out, schema)
@@ -159,12 +158,12 @@ def _largest(store: Store, table: str, rows: pl.LazyFrame, sides: list[str], how
     if not whole["rows"]:
         return out
     for column in sides:
-        df = (
-            rows.filter(pl.col(column).is_not_null())
-            .group_by(column)
-            .agg(figures)
-            .collect(engine="streaming")
-        )
+        known_rows = rows.filter(pl.col(column).is_not_null())
+        try:
+            known_rows = counted.enough(store, table, known_rows, [column])
+        except PipelineError:  # nobody shares a label with enough others
+            continue
+        df = known_rows.group_by(column).agg(figures).collect(engine="streaming")
         df = df.filter(pl.col("rows") >= FEWEST).sort(
             ["mean" if how == "mean" else "sum", column], descending=[True, False]
         )
@@ -209,7 +208,12 @@ def _moved(
     whole = _figure(v, now, np.ones(len(v), dtype=bool), how)
     known, looked, found = codes.codes_of(store, table), 0, []
     for column in sides:
-        labels = df[column].drop_nulls().unique().sort().to_list()
+        sets = [df.lazy().filter(pl.col("__now") == side) for side in (True, False)]
+        try:
+            shared = counted.enough(store, table, df.lazy(), [column], sets=sets).select(column).collect()
+        except PipelineError:
+            continue
+        labels = shared[column].drop_nulls().unique().sort().to_list()
         for label in labels:
             inside = (df[column] == label).fill_null(False).to_numpy()
             count = [int((inside & ~now).sum()), int((inside & now).sum())]

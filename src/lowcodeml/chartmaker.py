@@ -369,6 +369,7 @@ def _panels(
     from .dashboards import condition
 
     known = codes.codes_of(store, table)
+    lf, _ = explore.groups_of(store, table, lf, {"note": ""}, [panels], s["up"])
     sizes = lf.group_by(panels).agg(n=pl.len()).collect(engine="streaming")
     ranked = sizes.sort(["n", panels], descending=[True, False], nulls_last=True)
     shown = ranked.head(PANELS)

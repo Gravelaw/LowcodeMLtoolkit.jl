@@ -805,7 +805,7 @@ ithax-ml score --model ill@production --inbox arrivals --out results
 
 With `--inbox` it waits for subfolders of `arrivals` that hold a file for each table, such as `may/patients.csv` and `may/visits.csv`, and scores each once. The files must have stayed the same for 10 seconds, so that none is read while it is being copied (`--settle` changes that). If a file changes, that folder is scored again. `--once` stops when nothing is left. `ithax-ml drift` takes `--table` too.
 
-At training, 200 rows of the first table are put together once as a whole and once in two halves. If a row then gets other values, as with a rank or an average over all rows, this way of predicting is refused and the run says why. It is also refused when one of the tables was itself made from others, or changed after they were put together. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
+This is refused when a row of the first table depends on other rows of it, such as a rank, "earlier orders of this customer" or a blank filled from the row before, because a new file may not hold those rows. The app reads the SQL for this and also puts some rows together twice, as a whole and in two halves. The run says why. In such a case, add the new files to the project together with the earlier rows, and predict from the finished table. It is also refused when one of the tables was itself made from others, or changed after they were put together. Predictions stand in the order of the first file. Columns that nothing uses may be missing from new files. A packed model carries the query and the names, types and fixes of the columns, never rows. An export gets `sources.sql` and `predict.py`, which need DuckDB but not Ithax-ML.
 
 **Read a comparison.** The interval is corrected for folds that share training rows. "Within noise" means the data cannot tell the two models apart. Runs on different splits are not ranked.
 
@@ -1698,7 +1698,7 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | About | Tools |
 | --- | --- |
 | Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
-| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`*, `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`*, `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
+| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
 | Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
 | Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
 | Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `model_card`, `check_model`, `compare_versions`* (asks), `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `train_again`*, `origin_of_predictions`, `draft_contract` |
@@ -1714,6 +1714,7 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | Replace a title or summary that you wrote for the report | They are your words |
 | Split again, change the task or the target, or import the split file once more | The locked test rows could be seen |
 | Take the use Group or ID away from a column, or count people by one more | It no longer knows who a number is about |
+| Change the use or the name of a column that looks like it names people | The same. The form also says how you can tell it that the column stands for things |
 | Turn free text into labels | Values that several rows share would be sent |
 | Take the names of columns from a row you name | A row of data would be sent as names |
 
@@ -1725,17 +1726,23 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 
 | | Results only | Results and rows |
 | --- | --- | --- |
-| Totals, averages, tests, scores | Yes, for groups of at least 5 | Yes |
+| Totals, averages, tests, scores | Yes, for groups of at least 5 with a value in the column | Yes |
 | Names of tables and columns | Yes | Yes |
 | Labels, such as a city | If at least 5 rows or people share them | Yes |
 | Single rows, free text, ids, names of people | No | Yes |
-| Smallest and largest value | No. The 5% and 95% points stand in for them | Yes |
+| Smallest and largest value | No. The 5% and 95% points stand in for them, where at least 5 people lie on each side | Yes |
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
 - People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. Say it yourself to be sure.
-- If a column with the use ID or Group names things, such as shops or machines, tick it under "Columns that stand for things, not people". Its values are then sent like any label, and an assistant may forecast each shop. Only you can say so.
+- If a column with the use ID or Group names things, such as shops or machines, tick it under "Columns that stand for things, not people". Its values are then sent like any label, an assistant may forecast each shop, and a report counts rows instead of shops. The answer belongs to that column of that table. It stays when the column is renamed or copied, and another table with a column of the same name needs its own. Only you can say so, and a refusal tells you when it would help.
 - 5 is the smallest group of your report. If you change it there, it changes here too.
+- Small groups are left out before anything is worked out, drawn or written. So a sentence, a panel or a dashboard never rests on them. If a total would tell about the one that is gone, a second group is left out with it. To compare two larger groups, the assistant can name them.
+- Only people with a value count. If a column is filled in for one patient, nothing about its values is sent, however many rows the table has.
+- A group in which one person has more than half of the rows counts as that one person, because its numbers say what that one is like.
+- The middle value, and every other point such as the 95% point, is the value of somebody. It is sent only if at least 5 people have that value or less, and at least 5 that value or more.
+- Every number needs a count of the people behind it, and is looked up in the table once more before it leaves. One without a count is left out, also when a later version of Ithax-ML has a tool that nobody checked for this.
+- From a report, the assistant gets a result only if the people behind it were counted when it was kept. If a result says "nobody counted the people", update it.
 - An answer that left something out says so under `not_sent`.
 - A table that an assistant makes with its own SQL sends only its columns and its number of rows, because nobody can tell how many people are behind it. You can allow its numbers under **Project settings and log**. A new version of the table asks again. Tables from "Combine tables" and from cleaning steps keep their people and need no choice.
 - Some columns can be closed fully. For an assistant they do not exist, not even their names.
@@ -1748,7 +1755,7 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 ithax-ml assistants                      # what is sent, and who was here last
 ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns; --never alone opens them again
-ithax-ml assistants --things shop        # each shop is a thing, not a person
+ithax-ml assistants --things sales.shop  # each shop in the table sales is a thing, not a person
 ithax-ml assistants --allow visits_2025  # send the numbers of a table it made with SQL
 ```
 

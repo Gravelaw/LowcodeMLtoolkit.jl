@@ -45,7 +45,7 @@ def settings(store: Store) -> dict:
         "send": found["send"] if chosen else USUAL,
         "chosen": chosen,
         "never": list(found.get("never") or []),
-        "things": sorted(counted.things(store)),
+        "things": [f"{t}.{c}" for t in store.manifest()["tables"] for c in sorted(counted.things(store, t))],
         "keep_days": found.get("keep_days", KEEP),
         "smallest": holds.settings_of(report.words(store))["smallest"],
         "allowed": [t for t in counted.unsure(store) if not counted.is_unsure(store, t)],
@@ -62,8 +62,8 @@ def choose(
 ) -> dict:
     """Save what assistants may receive. Only a person can call this: no tool of the MCP server leads here. `allow`
     names the tables whose numbers may be sent although nobody can tell how many people are behind them. It holds for
-    their rows as they are now. `things` names the columns with the use ID or Group that stand for things, such as shops,
-    and not for people."""
+    their rows as they are now. `things` names the columns that stand for things, such as shops, and not for people,
+    each as `table.column`: the answer holds for that column of that table, and for copies and joins of it."""
     if send is not None and send not in SEND:
         raise PipelineError(f"send must be one of: {', '.join(SEND)}.", "usage")
     if keep_days is not None and (
@@ -84,10 +84,9 @@ def choose(
         if wrong := [t for t in allow if t not in counted.unsure(store)]:
             raise PipelineError(f"The numbers of {listed(wrong)} are sent already.", "usage")
 
-    if things is not None and (
-        wrong := [c for c in things if c not in counted.named(store) and c not in before["things"]]
-    ):
-        raise PipelineError(f"No table has a column '{wrong[0]}' with the use ID or Group.", "column_missing")
+    if things is not None:
+        counted.answer(store, things)
+        report.count_again(store)
 
     def change(manifest: dict) -> None:
         new = {
@@ -97,7 +96,6 @@ def choose(
             "send": send,
             "never": None if never is None else list(dict.fromkeys(never)),
             "keep_days": keep_days,
-            "things": None if things is None else list(dict.fromkeys(things)),
         }
         manifest[SECTION] = {
             **(manifest.get(SECTION) or {}),
@@ -200,7 +198,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         **settings(store),
         "columns": sorted({c for t in store.manifest()["tables"] for c in data.table_types(store, t)}),
         "unsure": counted.unsure(store),
-        "about": sorted({*counted.named(store), *settings(store)["things"]}),
+        "about": [f"{t}.{c}" for t, c in counted.named(store)],
         "total": len(calls),
         "calls": calls[-last:][::-1],
         "seen": {k: calls[-1][k] for k in ("app", "time")} if calls else None,

@@ -286,9 +286,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--things",
         nargs="*",
-        metavar="COLUMN",
-        help="columns with the use ID or Group that stand for things, such as shops, not for people. The list replaces "
-        "the one before",
+        metavar="TABLE.COLUMN",
+        help="columns that stand for things, such as shops, not for people. The answer goes along into copies and "
+        "joins of the table. The list replaces the one before",
     )
     p.add_argument(
         "--keep-days", type=int, metavar="DAYS", help="how long to keep what assistants did (default: 90)"

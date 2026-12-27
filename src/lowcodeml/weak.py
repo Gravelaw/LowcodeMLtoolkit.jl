@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import data, scores, training
+from . import counted, data, scores, training
 from . import portable as core
 from .describe import person_of
 from .portable import FOLD, ROW, PipelineError
@@ -40,7 +40,44 @@ GROWS, STEPS = 1.12, 32  # sizes of mistakes that are tried, each 12% larger
 _EDGE = 1e-4  # a chance of exactly 0 would make one row count more than all others
 
 
-def weak_spots(
+def weak_spots(store: Store, run_id: str | int, *args: Any, **options: Any) -> dict:
+    """Look for groups for which the answers of a run could be put right, and keep what was found. An assistant hears
+    only of groups of enough people."""
+    found = _weak_spots(store, run_id, *args, **options)
+    return found if counted.least(store) is None else _of_enough(store, found)
+
+
+def _of_enough(store: Store, found: dict) -> dict:
+    """The groups that enough people are in. What is kept holds all of them, for a person."""
+    run, rows = training.get_model_run(store, found["run"]), None
+    counted.note(run["table"])
+    out = {**found}
+    for kind in ("weak", "harder"):
+        out[kind] = []
+        for group in found[kind]:
+            rows = rows or _Rows(store, run, found["asked"]["seed"])
+            codes, names = rows.codes(group["column"])
+            table = pl.scan_parquet(rows.path, glob=False)
+            code = pl.DataFrame({ROW: rows.numbers, "__part": codes})
+            table = table.join(code.lazy(), on=ROW)
+            here = pl.col("__part") == names.index(group["value"])
+            left = counted.enough(store, run["table"], table, ["__part"])
+            if left.select(here.any()).collect(engine="streaming").item():
+                out[kind].append(group)
+    if found["rows"] >= LEAST:
+        out["sentence"] = _how_many(out["weak"])
+    return out
+
+
+def _how_many(weak: list[dict]) -> str:
+    return (
+        f"{plural(len(weak), 'group')} could be predicted better."
+        if weak
+        else "No group stands out from chance."
+    )
+
+
+def _weak_spots(
     store: Store,
     run_id: str | int,
     smallest: int = SMALLEST,
@@ -49,7 +86,6 @@ def weak_spots(
     again: bool = False,
     progress: Progress = silent,
 ) -> dict:
-    """Look for groups for which the answers of a run could be put right, and keep what was found."""
     run = training.get_model_run(store, run_id)
     if run["task"] == "forecasting":
         raise PipelineError("A forecast has scores per series and per step instead: see its curves.", "usage")
@@ -92,11 +128,7 @@ def weak_spots(
     out["harder"] = [g for g in worst if g["harder"] and not g["weak"]]
     progress("Working out how small a weak spot it could have found", 0.97)
     out["findable"] = _findable(rows, tried, bar, seed)
-    out["sentence"] = (
-        f"{plural(len(out['weak']), 'group')} could be predicted better."
-        if out["weak"]
-        else "No group stands out from chance."
-    )
+    out["sentence"] = _how_many(out["weak"])
     out["findable_words"] = findable_words(out)
     out["made"] = now()
     (store.path / "weak").mkdir(exist_ok=True)
@@ -133,7 +165,7 @@ class _Rows:
             self.at = oof.select(ROW).join(places, on=ROW, how="left", maintain_order="left")["at"]
         self.weight = core.row_weights(oof, {"weight": "weight" if self.spec.get("weight") else None})
         self.actual, said = scores.from_oof(oof, self.spec)
-        self.count = len(self.actual)
+        self.count, self.numbers = len(self.actual), oof[ROW]
         del oof
         self.cluster = self._clusters(run)
         self.prepare(said, seed)

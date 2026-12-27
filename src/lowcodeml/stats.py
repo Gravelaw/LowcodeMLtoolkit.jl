@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
-from . import codes, ranks, renames
+from . import codes, counted, ranks, renames
 from . import data as tables
 from . import portable as core
 from .explore import doubts, filtered
@@ -29,6 +29,26 @@ LEVEL = 0.95
 # ---- shared helpers
 
 
+def _of_enough(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    columns: list[str],
+    groups: Sequence[str],
+    counts: Sequence[str],
+) -> pl.LazyFrame:
+    """The rows without the labels of a few people, counted among the complete rows: those are what a test looks at.
+    A label that goes takes rows along, so another one can become small."""
+    if counted.least(store) is None:
+        return lf
+    while small := counted.rare(store, table, lf.drop_nulls(columns), columns, groups, counts):
+        lf = counted.without(lf, small)
+    complete = lf.drop_nulls(columns)
+    if complete.head(1).collect().height:
+        counted.enough(store, table, complete, [])  # stops where it is about a few people
+    return lf
+
+
 def _rows(
     store: Store,
     table: str,
@@ -37,8 +57,13 @@ def _rows(
     *,
     independent: bool = True,
     only: tuple[str, list[str]] | None = None,
+    groups: Sequence[str] = (),
+    counts: Sequence[str] = (),
+    carry: Sequence[str] = (),
 ):
-    """The complete rows to test, how many were left out and why. `only` keeps some labels of one column."""
+    """The complete rows to test, how many were left out and why. `only` keeps some labels of one column, and
+    `groups` are the columns whose groups are compared, also when they hold numbers, and `counts` those of which only
+    rows are counted. `carry` are columns that come along and may be blank."""
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
     unknown = [c for c in columns if c not in schema]
@@ -48,6 +73,7 @@ def _rows(
         column, labels = only
         lf = lf.filter(_label(column, schema[column]).is_in(labels))
         scope["groups"] = f"{column}: {', '.join(labels)}"
+    lf = _of_enough(store, table, lf, columns, groups, counts)
     roles = store.table_entry(table)["roles"]
     id_column = next((c for c, r in roles.items() if r == "id" and c in schema), None)
     checks = []
@@ -78,9 +104,10 @@ def _rows(
             )
     if text := doubts(lf, columns):
         checks.append(_check("codes and spellings", False, text))
-    df = lf.select(list(dict.fromkeys(columns))).collect()
-    used = df.drop_nulls()
-    missing = {c: int(df[c].null_count()) for c in df.columns if df[c].null_count()}
+    columns = list(dict.fromkeys(columns))
+    df = lf.select(list(dict.fromkeys([*columns, *(c for c in carry if c in schema)]))).collect()
+    used = df.drop_nulls(columns)
+    missing = {c: int(df[c].null_count()) for c in columns if df[c].null_count()}
     n = {
         "not_chosen": scope["total"] - df.height,  # rows of groups the user did not ask for
         "supplied": df.height,
@@ -121,7 +148,9 @@ def _groups(df: pl.DataFrame, value: str, group: str, only: list[str] | None) ->
     if small:
         raise PipelineError(f"Group(s) with fewer than 2 values: {', '.join(small)}.")
     if len(out) < 2:
-        raise PipelineError(f"'{group}' has only one value, so there is nothing to compare.")
+        raise PipelineError(
+            f"'{group}' has only one value, so there is nothing to compare.{counted.left_out()}"
+        )
     return out
 
 
@@ -445,7 +474,9 @@ def compare_groups(
     known = codes.codes_of(store, table)
     chosen = [str(g) for g in codes.codes_for(known.get(group), groups)] if groups else None
     only = (group, chosen) if chosen else None
-    df, n, checks, scope = _rows(store, table, columns, where, independent=not pair, only=only)
+    df, n, checks, scope = _rows(
+        store, table, columns, where, independent=not pair, only=only, groups=[group]
+    )
     stored = df[group].dtype
     df = df.with_columns(words(df[group]))
     repeated = person is not None and df.select(person, group).is_duplicated().any()
@@ -872,7 +903,7 @@ def relate_categories(
     store: Store, table: str, first: str, second: str, *, where: str | None = None, family: str = ""
 ) -> dict:
     """Do two sets of labels go together?"""
-    df, n, checks, scope = _rows(store, table, [first, second], where)
+    df, n, checks, scope = _rows(store, table, [first, second], where, counts=[first, second])
     checks += _repeated_check(store, table, [first, second], where)
     text = pl.DataFrame({"r": words(df[first]), "c": words(df[second])})
     rows, columns = sorted(text["r"].unique().to_list()), sorted(text["c"].unique().to_list())

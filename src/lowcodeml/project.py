@@ -32,6 +32,7 @@ import time
 import tomllib
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,14 @@ from .portable import PipelineError
 
 # Who does what happens now, when it is not a person: "an assistant". The logs of the project say so.
 ACTOR: contextvars.ContextVar[str | None] = contextvars.ContextVar("ACTOR", default=None)
+
+
+class Threads(ThreadPoolExecutor):
+    """Threads that know who asks. A plain pool forgets `ACTOR`, and would answer an assistant as if it were a person."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        return super().submit(contextvars.copy_context().run, fn, *args, **kwargs)
+
 
 FORMAT_VERSION = 1
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
