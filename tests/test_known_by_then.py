@@ -708,6 +708,7 @@ FROM_THE_TARGET = {
     "with union": 'SELECT who, "at", round(y / 10) AS x FROM v UNION ALL SELECT who, "at", x FROM v WHERE false',
     "with replace": "SELECT * EXCLUDE (y) REPLACE (round(y / 10) AS x) FROM v",
     "by a join on a range": 'SELECT v.who, v."at", b.name AS band FROM v JOIN bands b ON v.y >= b.low AND v.y < b.high',
+    "by the names in common": 'SELECT who, "at", name AS band FROM v NATURAL JOIN names',
     "without a name": 'SELECT who, "at", round(y / 10) FROM v',
 }
 
@@ -723,6 +724,8 @@ def noisy(tmp_path):
         "name": list(range(10)),
     }
     p = project(tmp_path, task="regression", v=v, bands=bands)
+    v.select("y", name=pl.col("y").rank()).write_parquet(tmp_path / "names.parquet")
+    p.add(tmp_path / "names.parquet")
     p.roles("v", y="target")
     return p, v
 

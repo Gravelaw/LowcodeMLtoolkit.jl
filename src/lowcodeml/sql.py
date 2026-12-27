@@ -661,7 +661,9 @@ def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set
     if (
         query["type"] != "SELECT_NODE"
         or query["cte_map"]["map"]
-        or any(n["type"] in hard or n.get("column_name_alias") for n in parts)
+        or any(
+            n["type"] in hard or n.get("column_name_alias") or n.get("ref_type") == "NATURAL" for n in parts
+        )
     ):
         return everything
 
