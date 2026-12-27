@@ -1971,7 +1971,34 @@ form > [role="alert"]:empty,
   min-width: 0;
 }
 .dashboard > .part.full,
-.dashboard > .empty {
+.dashboard > /* Report: headings and own text between the results, and the place where one is added. */
+.own-heading > header > :is(h2, h3) {
+  font-size: var(--text-large);
+}
+.own-heading > header > h3 {
+  font-size: var(--text-heading);
+}
+.add-here {
+  margin-block: calc(-1 * var(--space-8));
+}
+.written {
+  flex: 1 1 32ch; /* on a phone the buttons go below the words */
+  min-width: min(100%, 24ch);
+  max-width: 70ch;
+}
+.written .taken {
+  border-bottom: 1px dotted currentcolor;
+}
+.numbers-list {
+  max-height: 50vh;
+  overflow: auto;
+}
+.numbers-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.empty {
   grid-column: 1 / -1;
 }
 /* The number of a tile is its largest word, so the sentence below it is plain text. */
@@ -2158,6 +2185,13 @@ dialog section,
 }
 .notice.ask > div:first-child {
   flex: 1 1 320px;
+}
+.notice.beside {
+  background: var(--tint);
+  color: var(--ink);
+}
+.notice.beside > :is(p, ul, details) {
+  font-weight: 400;
 }
 .notice.bad {
   background: var(--bad-bg);

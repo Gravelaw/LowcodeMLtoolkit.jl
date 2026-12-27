@@ -5,7 +5,8 @@ import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
 import { trendForm } from "./pages-forecast.js";
 import { csv } from "./chart-file.js";
-import { bars, boxPlot, chart, intervals, legendOf, picture, scatterPlot, timeline } from "./charts.js";
+import { chart, scatterPlot } from "./charts.js";
+import { drawAnswer, findingOf, howItWas } from "./drawings.js";
 import { sentence, whereField } from "./pages-charts.js";
 import { makerForm } from "./pages-maker.js";
 import { overviewPart } from "./pages-overview.js";
@@ -170,37 +171,13 @@ function groupsForm({ app, name, columns, ...rest }) {
   for (const control of [method, pair.node, group, value]) control.addEventListener("change", fit);
   fit();
   return form("Test", async () => {
-    const r = await app.act("compare_groups", {
+    const asked = {
       permutation: !shuffled.hidden && !!shuffle.value, one_row: (single && !single.hidden && one.value) || null,
       table: name, value: value.value, group: group.value, groups: only.value.trim() ? only.value.split(",").map((g) => g.trim()) : null,
       pair: pair.chosen.length ? pair.chosen : null, method: method.value, smallest_effect: !ranked() && smallest.value ? Number(smallest.value) : null, where: where(),
-    });
-    const data = { columns: [{ key: "group", label: group.value }, { key: "n", label: "rows", num: true }, { key: "mean", label: "average", num: true }, { key: "median", num: true }, { key: "sd", label: "spread (SD)", num: true }], rows: r.groups };
-    const figures = [];
-    if (r.differences && r.interval) {
-      const title = `${r.boxes ? "Typical" : "Average"} difference in ${value.value} within pairs`;
-      figures.push({ title, data, svg: intervals(title, [{ label: "Difference", estimate: r.estimate, interval: r.interval, tip: `${num(r.estimate)}\n${range(r.interval)}` }], { label: "The dashed line means no difference." }) });
-    } else if (r.boxes) {
-      const title = `${value.value} by ${group.value}`;
-      figures.push({ title, data, svg: boxPlot(title, r.boxes, value.value, { by: group.value }), note: "The box holds the middle half of the rows, and the line in it is the middle value. Rings are values far from the rest." });
-    } else {
-      const title = `Average ${value.value} by ${group.value}`;
-      const drawn = r.groups.map((g) => {
-        return { label: `${group.value} = ${g.group}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: `Average ${num(g.mean)}\n${g.low == null ? "one row, no range" : `${num(g.low)} to ${num(g.high)}`}\n${num(g.n)} rows` };
-      });
-      const middle = drawn.reduce((sum, d) => sum + d.estimate, 0) / drawn.length;
-      figures.push({ title, data, svg: intervals(title, drawn, { zero: middle, label: `Average ${value.value}. The dashed line is the mean of the groups.` }), note: "The lines are the 95% ranges of each average." });
-    }
-    if (r.pairs?.length && "chance" in r.pairs[0] && r.p != null) {
-      const rows = r.pairs.map((p) => ({ label: `${p.first} above ${p.second}`, estimate: p.chance, interval: p.interval, low: p.interval?.[0], high: p.interval?.[1], p: p.p, tip: p.interval ? `${pct(p.chance)}\n${pct(p.interval[0])} to ${pct(p.interval[1])}` : `${pct(p.chance)}\nThe groups do not overlap` }));
-      const title = "Which groups differ", share = (key) => (p) => (p[key] == null ? "" : pct(p[key]));
-      figures.push({ title, data: { columns: [{ key: "label", label: "pair" }, { key: "estimate", label: "chance", num: true, render: share("estimate") }, { key: "low", num: true, render: share("low") }, { key: "high", num: true, render: share("high") }, { key: "p", label: "p (adjusted)", num: true, render: (p) => pText(p.p) }], rows }, svg: intervals(title, rows, { zero: 0.5, label: "Chance that a value of the first group is larger. At the dashed line it is one half." }), note: "The ranges allow for the number of pairs. A range across the dashed line may be chance." });
-    } else if (r.pairs?.length && r.pairs[0].interval) {
-      const rows = r.pairs.map((p) => ({ label: `${p.first} − ${p.second}`, estimate: p.difference, interval: p.interval, low: p.interval[0], high: p.interval[1], p: p.p, tip: `${num(p.difference)}\n${range(p.interval)}` }));
-      const title = "Which groups differ";
-      figures.push({ title, data: { columns: [{ key: "label", label: "pair" }, { key: "estimate", label: "difference", num: true }, { key: "low", num: true }, { key: "high", num: true }, { key: "p", label: "p (adjusted)", num: true, render: (p) => pText(p.p) }], rows }, svg: intervals(title, rows, { label: `Difference in ${value.value}. A range across the dashed line may be chance.` }) });
-    }
-    answer({ app, name, ...rest }, r, figures);
+    };
+    const r = await app.act("compare_groups", asked);
+    answer({ app, name, ...rest }, r, drawAnswer("compare_groups", r, asked));
   }, field("Number", value), field("Between groups in", group), fold("Options",
     field("Only these groups", only, "Separate with commas."), pair.node, field("Compare", method),
     shuffled, single, smallestField, whereBox));
@@ -225,17 +202,9 @@ function visitsForm({ app, name, columns, ...rest }) {
   fill(reference, arm.value);
   fill(main, visit.value);
   return form("Compare", async () => {
-    const r = await app.act("compare_visits", { table: name, outcome: outcome.value, patient: patient.value, arm: arm.value, visit: visit.value, main_visit: main.value || null, reference: reference.value || null, baseline: baseline.value || null, factors: factors.chosen.length ? factors.chosen : null, where: where() });
-    const [treated, base] = r.arms, title = `Difference in ${outcome.value} at each visit`, along = `${outcome.value} over the visits`;
-    const at = (a, v) => r.averages.find((one) => one.arm === a && one.visit === v), tones = ["--c1", "--c2"];
-    const rows = r.visits.map((v) => ({ ...v, low: v.interval[0], high: v.interval[1], treated: at(treated, v.visit).estimate, base: at(base, v.visit).estimate, n: v.patients.join(" and ") }));
-    const data = { columns: [{ key: "visit", label: visit.value }, { key: "treated", label: `${arm.value} = ${treated}`, num: true }, { key: "base", label: `${arm.value} = ${base}`, num: true }, { key: "estimate", label: "difference", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "n", label: "patients" }], rows };
-    const names = r.visits.map((v) => v.visit), points = (a, keys) => names.map((v, i) => [i, ...keys(at(a, v))]);
-    answer({ app, name, ...rest }, r, [
-      { title, data, svg: intervals(title, r.visits.map((v) => ({ label: `${visit.value} = ${v.visit}`, estimate: v.estimate, interval: v.interval, tip: `${num(v.estimate)}\n${range(v.interval)}\n${v.patients.join(" and ")} patients` })), { label: `'${treated}' minus '${base}'. The dashed line means no difference.` }), note: `The p-value is that of ${visit.value} = ${r.main_visit}. The ranges of the other visits are not adjusted for looking at several.` },
-      { title: along, legend: legendOf(r.arms.map((a, i) => [`${arm.value} = ${a}`, tones[i]])), svg: timeline(along, { times: names, lines: r.arms.map((a, i) => ({ name: a, tone: tones[i], dashed: i === 1, points: points(a, (one) => [one.estimate]) })), bands: r.arms.map((a, i) => ({ name: a, tone: tones[i], points: points(a, (one) => one.interval) })) }, { x: visit.value, y: `Average ${outcome.value}` }),
-        data: { columns: [{ key: "visit", label: visit.value }, { key: "arm", label: arm.value }, { key: "patients", num: true }, { key: "estimate", label: "average", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }], rows: r.averages.map((a) => ({ ...a, low: a.interval[0], high: a.interval[1] })) }, note: "Averages of the model, also for patients who missed a visit. The bands are 95% ranges." },
-    ]);
+    const asked = { table: name, outcome: outcome.value, patient: patient.value, arm: arm.value, visit: visit.value, main_visit: main.value || null, reference: reference.value || null, baseline: baseline.value || null, factors: factors.chosen.length ? factors.chosen : null, where: where() };
+    const r = await app.act("compare_visits", asked);
+    answer({ app, name, ...rest }, r, drawAnswer("compare_visits", r, asked));
   }, field("Number", outcome), field("Measured on", patient, "One row for each patient and visit."), field("Between the two groups in", arm), field("Visit", visit), field("Number before the treatment", baseline, "If there is one, the answer gets more exact."), fold("Options", field("Compare with", reference), field("The visit that counts", main, "Decide this before you look."), factors, whereBox));
 }
 
@@ -247,14 +216,11 @@ function relateForm({ app, name, columns, ...rest }) {
   return form("Test", async () => {
     const numeric = kind.value === "numbers" || (kind.value === "auto" && columns.numbers.includes(first.value) && columns.numbers.includes(second.value));
     const shared = { table: name, first: first.value, second: second.value, where: where() };
-    if (numeric) return answer({ app, name, ...rest }, await app.act("relate_numbers", { ...shared, method: method.value }), []);
+    if (numeric) return answer({ app, name, ...rest }, await app.act("relate_numbers", { ...shared, method: method.value }), { figures: [] });
     const r = await app.act("relate_categories", shared);
-    const { rows, columns: labels, counts, standardized_residuals: residuals } = r.table;
-    const data = { columns: [{ key: "row", label: first.value }, ...labels.map((label, i) => ({ key: `c${i}`, label, num: true })), { key: "total", label: "rows", num: true }], rows: rows.map((row, i) => ({ row, i, total: counts[i].reduce((a, b) => a + b, 0), ...Object.fromEntries(labels.map((_, j) => [`c${j}`, counts[i][j]])) })) };
+    const drawn = drawAnswer("relate_categories", r, shared), { data } = drawn, residuals = r.table.standardized_residuals;
     const shares = data.columns.map((c, j) => (/^c\d/.test(c.key) ? { ...c, render: (row) => [`${pct(row[c.key] / row.total)} `, h("i", null, `(${num(row[c.key])})`), Math.abs(residuals[row.i][j - 1]) > 2 && (residuals[row.i][j - 1] > 0 ? " ▲" : " ▼")] } : c));
-    const part = `Shares within each ${first.value}`, share = (v, total) => (total ? pct(v / total) : "");
-    r.more = [{ title: part, columns: data.columns, rows: data.rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, /^c\d/.test(k) ? share(v, row.total) : v]))) }];
-    return answer({ app, name, ...rest }, r, [], data, section(`${second.value} within each ${first.value}`, button("Copy", () => copyTable(data.columns, data.rows), "text"), table(shares, data.rows),
+    return answer({ app, name, ...rest }, r, drawn, section(`${second.value} within each ${first.value}`, button("Copy", () => copyTable(data.columns, data.rows), "text"), table(shares, data.rows),
       h("p", null, h("small", null, "Shares add up to 100% across a row. ▲ and ▼ mark cells clearly higher or lower than if the two had nothing to do with each other."))));
   }, field("First", first), field("Second", second), fold("Options", field("Treat them as", kind), field("For two numbers, look for", method), whereBox));
 }
@@ -303,18 +269,11 @@ function changeForm({ app, name, columns, holder, log }) {
     }
     if (!segments.chosen.length) throw new Error("Tick at least one column to look inside.");
     const r = await app.act("explain_change", { table: name, value: value.value, before: before.value, after: after.value, segments: segments.chosen, how: how.value, where: where() });
-    const total = r.how === "sum", word = total ? "total" : "average";
-    const [a, b] = total ? ["from_rows", "from_average"] : ["mix", "rate"], [aWords, bWords] = total ? ["from more or fewer rows", "from a different average"] : ["from its share of rows", "from its own average"];
-    const top = r.segments.slice(0, 15).map((g) => ({ label: `${g.segment}: ${g.value}`, value: g.contribution, tip: `${num(g.contribution)}\n${aWords}: ${num(g[a])}\n${bWords}: ${num(g[b])}\n${num(g.rows_before)} → ${num(g.rows_after)} rows` }));
-    const title = `What moved the ${word} of ${r.value}`;
-    const data = { columns: [{ key: "segment", label: "column" }, { key: "value" }, { key: "contribution", label: "change", num: true }, { key: a, label: aWords, num: true }, { key: b, label: bWords, num: true }, { key: "rows_before", num: true, label: "rows before" }, { key: "rows_after", num: true, label: "rows after" }], rows: r.segments };
-    const side = (s) => `${num(total ? s.sum : s.mean)} (${plural(s.rows, "row")} where ${s.filter})`;
-    const periods = [["Before", side(r.before)], ["After", side(r.after)], ["Change", num(r.estimate)], r.interval && ["95% range", range(r.interval)], r.parts && ["Because of the number of rows", num(r.parts.from_rows)], r.parts && ["Because of the average", num(r.parts.from_average)]];
-    const text = `${r.sentence} Before: ${side(r.before)}. After: ${side(r.after)}.`;
+    const { title, text, periods, figures: [figure] } = drawAnswer("explain_change", r);
     aged(holder);
     holder.replaceChildren(
       section("Answer", null, h("p", { class: "lead" }, r.sentence), facts(periods), list(r.warnings)),
-      section(title, null, chart({ title, svg: bars(title, top), data, note: "Within one column, the parts add up to the whole change.", keep: (extra) => app.keep({ from: r, title, table: name, text, scope: r.scope.note, notes: r.warnings, ...extra }) })));
+      section(title, null, chart({ ...figure, keep: (extra) => app.keep({ from: r, title, table: name, text, scope: r.scope.note, notes: r.warnings, ...extra }) })));
     tell(r.sentence);
     log();
   }, field("Explain", how), field("Of", value), months, own, segments);
@@ -339,28 +298,15 @@ function regressionForm({ app, name, columns, ...rest }) {
   outcome.addEventListener("change", offer);
   return form("Estimate", async () => {
     const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: cluster.chosen.length ? cluster.chosen : null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), where: where() });
-    const ratio = (v) => (v >= 0.001 && v < 1000 ? v.toPrecision(3) : num(v, 3)); // 0.940, not 0.94 beside 0.951
-    const terms = r.terms.filter((t) => t.term !== "(intercept)");
-    const data = { columns: [{ key: "term" }, { key: "estimate", label: r.positive != null ? "estimate (log-odds)" : "estimate", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }, ...(r.positive != null ? [{ key: "odds_ratio", label: "odds ratio (95% range)" }] : [])], rows: r.terms.map((t) => ({ ...t, low: t.interval[0], high: t.interval[1], odds_ratio: r.positive == null || t.term === "(intercept)" ? "" : `${ratio(t.odds_ratio)} (${t.odds_interval.map(ratio).join(" to ")})` })) };
-    const effects = r.marginal_effects?.map((m) => ({ label: m.term, value: m.average_change_in_probability }));
-    answer({ app, name, ...rest }, r, [
-      { title: `Factors that go with ${outcome.value}`, tableFirst: true, data, svg: intervals("Factors", terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${num(t.estimate)}\n${range(t.interval)}\np ${pText(t.p)}` })), { label: r.estimand }) },
-      effects && { title: `Average change in the chance of "${r.positive}"`, svg: bars("Average change in chance", effects, { format: (v) => `${(100 * v).toFixed(1)} pts` }), data: { columns: [{ key: "label", label: "factor" }, { key: "value", label: "change", num: true }], rows: effects }, note: "Percentage points, for one more unit or compared with the reference label." },
-      r.residuals && { title: "Is a straight line a fair description?", svg: scatterPlot("Errors against predictions", r.residuals.predicted.map((x, i) => ({ x, y: r.residuals.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.residuals.predicted.map((predicted, i) => ({ predicted, residual: r.residuals.residual[i] })) }, note: "A curve or a funnel here means the line misses something." },
-    ].filter(Boolean));
+    answer({ app, name, ...rest }, r, drawAnswer("regression", r, { outcome: outcome.value }));
   }, field("Outcome", outcome), factors, bases, fold("Options", cluster.node, whereBox));
 }
 
 /** The shared layout of every test: the answer first, then what to check, the charts, and the method folded away. */
-function answer({ app, name, holder, log }, r, figures, data = figures[0]?.data, ...more) {
+function answer({ app, name, holder, log }, r, drawn, ...more) {
   const failed = r.checks.filter((c) => !c.ok);
-  const p = r.p != null && `p ${r.p < 0.0001 ? "" : "= "}${pText(r.p)}`;
-  const method = `${r.method}. ${r.estimate != null ? `Estimate ${num(r.estimate)}${r.interval ? ` (95% range ${range(r.interval)})` : ""}. ` : ""}${r.statistic != null ? `Statistic ${num(r.statistic)}${r.df != null ? `, df ${[r.df].flat().map((d) => num(d)).join(", ")}` : ""}${p ? `, ${p}` : ""}. ` : ""}${num(r.n.used)} rows used${r.n.pairs ? ` in ${num(r.n.pairs)} pairs` : ""}, ${num(r.n.excluded)} left out for missing values${r.n.not_chosen ? `, ${num(r.n.not_chosen)} in groups you did not choose` : ""}.`;
-  const size = r.effect?.value != null && `${r.effect.name} ${num(r.effect.value, 3)}${r.effect.interval ? ` (95% range ${range(r.effect.interval)})` : ""}. `, notes = failed.map((c) => c.detail);
-  const drawing = (f) => picture(f.svg, null, { wide: 640, tips: true }), shared = { from: r, table: name, scope: r.scope.note, method: `${method} ${size || ""}`.trim(), notes, code: r.code };
-  // The whole answer goes along. A cloud of points is only a picture there: its numbers are as many as the rows.
-  const parts = [...(r.more ?? []), ...figures.slice(1).map((f) => ({ title: f.title, note: f.note, image: drawing(f), ...(f.data.rows.length <= 200 ? f.data : {}) }))];
-  const keep = () => app.keep({ ...shared, title: r.question, text: [r.sentence, r.verdict].filter(Boolean).join(" "), ...(figures[0] ? { image: drawing(figures[0]), note: figures[0].note } : {}), ...(data ?? {}), ...(parts.length ? { more: parts } : {}) });
+  const { figures } = drawn, method = howItWas(r), { notes, method: whole, ...finding } = findingOf(r, drawn), shared = { from: r, table: name, scope: r.scope.note, method: whole, notes, code: r.code };
+  const keep = () => app.keep({ ...shared, ...finding });
   for (const f of figures) f.keep = (extra) => app.keep({ ...shared, title: f.title, text: r.question, ...extra });
   aged(holder);
   holder.replaceChildren(
@@ -379,7 +325,7 @@ async function testLog(app, box) {
   const entries = await app.act("test_log", {}), different = entries.filter((e) => e.repeat_of == null).length;
   if (!entries.length) return;
   const columns = [{ key: "number", label: "#", num: true }, { key: "time", label: "When", render: (e) => when(e.time) }, { key: "table", label: "Table" }, { key: "method", label: "Method", wrap: true }, { key: "asked", label: "Columns", wrap: true }, { key: "p", num: true, render: (e) => pText(e.p) }, { key: "p_holm", label: "p, adjusted", num: true, render: (e) => pText(e.p_holm) }, { key: "note", label: "", wrap: true, render: (e) => e.note ?? "" }];
-  const rows = entries.map((e) => ({ ...e, asked: Object.entries(e.variables).filter(([, v]) => v != null).map(([k, v]) => `${k}: ${v}`).join(", ") }));
+  const rows = entries.map((e) => ({ ...e, asked: Object.entries(e.variables).filter(([, v]) => v != null).map(([k, v]) => `${k}: ${v}`).join(", "), note: [e.note, e.by && "By an assistant."].filter(Boolean).join(" ") }));
   const open = box.querySelector("details")?.open;
   box.replaceChildren(fold(`${plural(different, "test")} run in this project`, h("p", null, "About 1 in 20 tests looks unusual by chance alone. The adjusted p-value (Holm) allows for how many you ran."), table(columns, rows), h("p", null, button("Copy", () => copyTable(columns, rows), "text"))));
   box.firstChild.open = !!open;

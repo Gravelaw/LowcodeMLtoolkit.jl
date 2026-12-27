@@ -18,3 +18,6 @@ benchmark.json
 !.env.example
 *.log
 .DS_Store
+
+# The other program that asks the server for assistants, see tests/second-client
+node_modules/
