@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, data, origin
+from lowcodeml import PipelineError, data, origin, originals, portable_sources
 from lowcodeml.cli import main
 
 START = dt.datetime(2026, 3, 1, 6)
@@ -1295,6 +1295,14 @@ WRONG_DATE = {
     "best of all": 'SELECT who, "at" AS seen, max(y) OVER (PARTITION BY who) + x AS noise FROM v',
     "next row": """SELECT a.who, a."at" AS seen, b.y + b.x AS noise FROM v a JOIN v b
                    ON a.who = b.who AND b."at" > a."at" AND b."at" < a."at" + INTERVAL 7 HOUR""",
+    "whole row": """SELECT a.who, a."at" AS seen, struct_extract(b, 'y') + 0 AS noise FROM v a JOIN v b
+             ON a.who = b.who AND b."at" > a."at" AND b."at" < a."at" + INTERVAL 7 HOUR""",
+    "field of a row": """SELECT a.who, a."at" AS seen, b['y'] / 4 + b.x AS noise FROM v a JOIN v b
+             ON a.who = b.who AND b."at" > a."at" AND b."at" < a."at" + INTERVAL 7 HOUR""",
+    "row as text": """SELECT a.who, a."at" AS seen, length(CAST(to_json(b) AS VARCHAR)) AS noise FROM v a JOIN v b
+             ON a.who = b.who AND b."at" > a."at" AND b."at" < a."at" + INTERVAL 7 HOUR""",
+    "row after": """SELECT who, "at" AS seen, struct_extract(lead(v) OVER (PARTITION BY who ORDER BY "at"), 'y') AS noise
+                    FROM v""",
     "best of the others": 'SELECT a.who, a."at" AS seen, max(b.y) AS noise FROM v a JOIN v b USING (who) GROUP BY ALL',
     "month": """SELECT who, date_trunc('hour', "at") AS seen, avg(y) AS noise FROM v GROUP BY ALL""",
 }
@@ -1311,6 +1319,7 @@ def test_a_figure_made_with_the_target_is_named_whatever_its_date(noisy, way, ho
     p.combine("v", "q", save="t", **asked)
     words = "noise of q was worked out with what the project wants to find out"
     assert any(words in w for w in found["warnings"])
+    assert not any("comes from an earlier row instead" in w for w in found["warnings"])
     assert any(words in n for n in data.table_meta(p.store, "t")["notes"])
     column = "average_noise" if how == "summary" else "noise"
     p.roles("t", y="target", who="ignore", at="ignore")
@@ -1331,6 +1340,8 @@ def test_a_figure_made_with_the_target_is_named_whatever_its_date(noisy, way, ho
         'SELECT a.who, b."at" AS seen, b.y + a.x AS noise FROM v a JOIN v b USING (who, "at")',
         'SELECT a.who, b."at" AS seen, b.y AS noise FROM v a JOIN v b ON a.who = b.who AND b."at" > a."at"',
         'SELECT who, min("at") AS seen, avg(x) AS noise FROM v GROUP BY who',
+        """SELECT who, "at" AS seen, struct_extract(v, 'y') AS noise FROM v""",
+        'SELECT who, "at" AS seen, count(*) AS noise FROM v GROUP BY ALL',
     ],
 )
 def test_a_figure_of_its_own_moment_is_not_named(noisy, query):
@@ -1374,3 +1385,19 @@ def test_a_date_is_followed_through_two_queries(noisy, first, second, named):
     assert any("worked out with" in w for w in found["warnings"]) == named
     p.roles("t", y="target", who="ignore", at="ignore")
     assert any("'noise'" in w and "the target" in w for w in p.split("t")["warnings"]) == named
+
+
+@pytest.mark.parametrize("measure", ["last", "rows_back"])
+def test_the_last_value_skips_a_blank_of_the_same_moment(tmp_path, measure):
+    p = project(
+        tmp_path,
+        log={"who": [1], "at": [at(5)]},
+        lab={"who": [1, 1, 1], "seen": [at(0), at(1), at(1)], "x": [3.0, 1.0, None]},
+    )
+    way = {"on": "who", "known_by": "at", "dated": "seen", "repeats": "summary", "measures": {"x": [measure]}}
+    said = any("at the same moment" in w for w in p.combine("log", "lab", **way)["warnings"])
+    assert said == (measure == "rows_back")
+    p.combine("log", "lab", save="t", **way)
+    recipe, _ = originals._recipe(p.store, data.table_meta(p.store, "t"))
+    files = {t: tmp_path / f"{t}.parquet" for t in ("log", "lab")}
+    assert bool(portable_sources.moment_words(recipe, files)) == said

@@ -848,9 +848,17 @@ def rows_behind(
         if node.get("class") == "COLUMN_REF":
             if refs := found(node):
                 return [(*r, how) for r in refs[:1]]
-            made = said.get(node["column_names"][-1].lower(), (None, []))[1]
-            return [(a, c, max(h, how, key=order.index)) for a, c, h in made]
-        if node.get("class") == "WINDOW":
+            name = node["column_names"][-1].lower()
+            if name in said and name not in of:
+                return [(a, c, max(h, how, key=order.index)) for a, c, h in said[name][1]]
+            # The name of a table is a whole row of it, so every column. So is any name that nobody knows.
+            return [(a, c, how) for a in ([name] if name in of else of) for c in sorted(has[of[a]])]
+        if node.get("class") in ("STAR", "POSITIONAL_REFERENCE"):
+            among = [node["relation_name"].lower()] if node.get("relation_name") else [*of]
+            return [(a, c, how) for a in among if a in of for c in sorted(has[of[a]])]
+        if node.get("class") == "FUNCTION" and node["function_name"].lower() in ("count", "count_star"):
+            node = {**node, "arguments": [n for n in node["arguments"] if n["expression"]["class"] != "STAR"]}
+        if node.get("class") in ("WINDOW", "SUBQUERY"):
             how = "window"
         elif node.get("class") == "FUNCTION" and node["function_name"].lower() in totals:
             how = max("total", how, key=order.index)
