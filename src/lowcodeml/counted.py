@@ -400,12 +400,14 @@ def candidates(store: Store, table: str) -> dict[str, bool]:
                     (one < 0).any().alias("below"),
                     (one == 0).any().alias("none"),
                     one.filter(one > 0).min().cast(pl.Float64).alias("first"),
+                    one.max().cast(pl.Float64).alias("last"),
                 ]
             else:
                 each = one.cast(pl.String).unique()
                 facts += [
                     each.str.contains(_MEASURED).mean().alias("measured"),
                     (each.str.contains(_FULL_NAME) | each.str.contains(_CODE)).mean().alias("called"),
+                    (each.str.contains(_SHORT) & ~each.str.contains(_MEASURED)).mean().alias("short"),
                 ]
             asked.append(pl.struct(facts).alias(c))
         about = lf.select(asked).collect(engine="streaming").row(0, named=True)
@@ -417,6 +419,10 @@ def candidates(store: Store, table: str) -> dict[str, bool]:
     likely = likely or {
         c for c in (*_open_names(lf, set()), *people(store, table, unknown=True)) if not _is_thing(c)
     }
+    # Beside one of them there can be a second: the pupil beside the teacher, the admission beside the doctor.
+    if likely:
+        others = [c for c in columns if c not in likely and about[c]["different"] >= _MANY]
+        likely |= {c for c in others if _could_be_second(about[c], c)}
     likely = (likely | {*columns_of_people(store, table)}) - things(store, table)
     settled = {*stands_for(store, table), *said}
     found = {
@@ -436,6 +442,16 @@ ASKED = "people_said"  # in the entry of a table: the columns of its file that a
 
 def _is_text(kind: pl.DataType) -> bool:
     return kind == pl.String or isinstance(kind, pl.Categorical | pl.Enum)
+
+
+def _could_be_second(about: dict, column: str) -> bool:
+    """Whether a column holds many names or codes. Numbers are codes where they lie close together, unlike amounts."""
+    if _is_thing(column) or not _names_rows(about, column):
+        return False
+    if "whole" not in about:
+        return about["called"] > 0.5 or about["short"] > 0.5
+    first, last = about["first"] or 0, about["last"] or 0
+    return first >= 100 and last - first < 3 * about["different"]
 
 
 def _names_rows(about: dict, column: str) -> bool:
@@ -750,6 +766,25 @@ def things(store: Store, table: str) -> set[str]:
 # The counts of people that the numbers of one call rest on. Every function below adds what it counted. The gate sends
 # a number about groups only when there is such a count: see `gate.NUMBERS`.
 COUNTS: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar("COUNTS", default=None)
+
+
+def in_file(store: Store, columns: list[str]) -> list[str]:
+    """The columns of a file, not yet imported, that name people, by what a person said about tables with such columns.
+    A file with a column that nobody said anything about is refused: nobody knows who its rows are about."""
+    known, found = set(), set()
+    for table in store.manifest()["tables"]:
+        if not is_waiting(store, table):
+            known |= {*data.table_types(store, table), *data.table_meta(store, table)["types"]}
+            now = who(store, table)
+            found |= now | {old for old, name in data.names_now(store, table).items() if name in now}
+    if new := [c for c in columns if c not in known]:
+        raise PipelineError(
+            f"Nobody said yet which columns of this file name people, and {listed(new[:5])} "
+            f"{'is' if len(new) == 1 else 'are'} in no table that a person answered for. Import the file first. Then "
+            "ask the user: they answer once, under Project settings and log.",
+            "not_sent",
+        )
+    return [c for c in columns if c in found]
 
 
 def note(table: str, by: Iterable[Any] = (), left_out: bool = False) -> None:

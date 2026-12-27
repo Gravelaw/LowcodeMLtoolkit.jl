@@ -138,9 +138,13 @@ def begin(store: Store, tool: str, app: str, names: dict[str, list[str]]) -> str
     return key
 
 
-def end(store: Store, key: str, result: str, *, rows: int = 0, made: dict | None = None) -> None:
-    """`result`: done, refused, declined, asked or error."""
-    _write(store, {"id": key, "result": result, **({"rows": rows} if rows else {}), **(made or {})})
+def end(
+    store: Store, key: str, result: str, *, rows: int = 0, masked: int = 0, made: dict | None = None
+) -> None:
+    """`result`: done, refused, declined, asked or error. `masked`: how many names of people were found in the answer
+    at the last moment and not sent."""
+    counts = {k: n for k, n in (("rows", rows), ("masked", masked)) if n}
+    _write(store, {"id": key, "result": result, **counts, **(made or {})})
 
 
 def _write(store: Store, entry: dict) -> None:
@@ -191,6 +195,8 @@ def said(call: dict) -> str:
     names = [*call.get("tables", []), *call.get("columns", []), *(f"run {r}" for r in call.get("runs", []))]
     about = f": {', '.join(names)}" if names else ""
     sent = f" {plural(call['rows'], 'row')} sent." if call.get("rows") else ""
+    if n := call.get("masked"):
+        sent += f" {plural(n, 'name')} or codes of people taken out at the last moment."
     if call["result"] == "done":
         return f"{did}{about}.{sent}"
     return f"{RESULTS.get(call['result'], call['result'])}: {did[0].lower()}{did[1:]}{about}."
@@ -317,6 +323,17 @@ def waiting(store: Store) -> dict[str, dict[str, bool]]:
     for table in store.manifest()["tables"]:
         out |= counted.waits(store, table)
     return out
+
+
+def open_question(store: Store) -> list[str]:
+    """The tables of which a person has to say which columns name people, once an assistant has been in the project."""
+    if settings(store)["send"] == "rows" or not (store.path / FILE).is_file():
+        return []
+    return [
+        t
+        for t in store.manifest()["tables"]
+        if counted.is_imported(store, t) and counted.is_waiting(store, t)
+    ]
 
 
 def in_words(found: dict) -> str:

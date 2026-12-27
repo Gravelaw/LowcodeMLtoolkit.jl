@@ -821,7 +821,14 @@ class Door(MCPServer):
     def _close(self, store: Store, key: str, call: Call) -> None:
         made = assistants.names_in(store, call.asked)  # with tables that did not exist before
         made["runs"] += [r for r in call.made if r not in made["runs"]]
-        assistants.end(store, key, call.outcome, rows=call.rows, made={k: v for k, v in made.items() if v})
+        assistants.end(
+            store,
+            key,
+            call.outcome,
+            rows=call.rows,
+            masked=call.gate.masked if call.gate else 0,
+            made={k: v for k, v in made.items() if v},
+        )
 
 
 def _error(text: str) -> CallToolResult:
@@ -4153,7 +4160,11 @@ def _operations(app: Server) -> None:
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
             written = Path(work) / "contract.toml"
             written.write_text(contract, encoding="utf-8")
-            return check.check_file(path, written)
+            store = app.store(project)
+            careful = assistants.settings(store)["send"] != "rows"
+            return check.check_file(
+                path, written, people=functools.partial(counted.in_file, store) if careful else None
+            )
 
     @app.tool("Draft a data contract", reads=True)
     def draft_contract(project: Project, table: Table) -> dict:

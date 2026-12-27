@@ -402,6 +402,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
             "practice": bool(manifest.get("practice")),
+            "who_is_who": assistants.open_question(store),
             "tables": {name: _table(store, name) for name in manifest["tables"]},
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
