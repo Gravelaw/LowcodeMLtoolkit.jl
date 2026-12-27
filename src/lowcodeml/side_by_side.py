@@ -257,6 +257,9 @@ def _value(value: Any) -> str:
     return num(value) if isinstance(value, float) else str(value)
 
 
+_MEANT = {"meaning": "What it means", "order": "Order of the steps", "steps": "Steps go in as"}
+
+
 def _preparation(mine: dict, theirs: dict, add: Any) -> None:
     usual = {**DEFAULT_PREP, **MORE_PREP}
 
@@ -275,7 +278,7 @@ def _preparation(mine: dict, theirs: dict, add: Any) -> None:
     own = [(c, k) for p in (mine, theirs) for c, s in p.get("columns", {}).items() for k in s]
     for column, key in dict.fromkeys(own):
         values = of(mine, key, column), of(theirs, key, column)
-        add(f"{_PREP.get(key, key)}: {column}", *values, words(key), column=column)
+        add(f"{_PREP.get(key, _MEANT.get(key, key))}: {column}", *values, words(key), column=column)
 
 
 def _learning(one: dict, other: dict, add: Any) -> None:

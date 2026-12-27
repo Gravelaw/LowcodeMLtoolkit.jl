@@ -519,7 +519,7 @@ function detail(app, p, f, warnings = [], c, edit, draw, info) {
   const unused = info.roles[c.column] === "ignore";
   return h("div", { class: "form" },
     warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
-    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(namesOf(app, p.table, f.name) ? `Change the names of ${f.name}` : `Name the codes of ${f.name}`, () => openNames(app, p.table, f.name))),
+    h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(`What ${f.name} means`, () => openNames(app, p.table, f.name))),
     columnPicture(app, p, f), whereFrom(app, p.table, c.column));
 }
 

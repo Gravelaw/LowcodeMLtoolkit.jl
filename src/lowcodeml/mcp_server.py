@@ -273,6 +273,8 @@ def run_view(run: dict) -> dict:
         if k in spec
     }
     changed = {k: v for k, v in (spec.get("prep") or {}).items() if v != DEFAULT_PREP.get(k)}
+    if own := changed.get("columns"):  # an order holds every label, also the rare ones
+        changed["columns"] = {c: {k: v for k, v in s.items() if k != "order"} for c, s in own.items()}
     done = [f"{c['column']}: {c['did']}" for c in (run.get("preparation") or {}).get("columns", [])]
     out = {k: run[k] for k in _RUN_PARTS if run.get(k) not in (None, [], "")}
     if quick := tuning.quicker(run):
@@ -1534,9 +1536,16 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
         kind: Annotated[
-            Literal["steps", "labels", "amounts"] | None,
+            Literal["steps", "labels", "yes_no", "amounts", "counts"] | None,
             Field(
-                description="steps on a scale (usual), labels without an order, or amounts that stay numbers"
+                description="What the values mean: steps in an order, labels without one, yes or no, amounts or counts. New "
+                "models follow it, so ask the user"
+            ),
+        ] = None,
+        order: Annotated[
+            list[str] | None,
+            Field(
+                description="For one column: its steps from the lowest to the highest, or the no and then the yes"
             ),
         ] = None,
         folder: Annotated[
@@ -1559,9 +1568,19 @@ def _projects_and_data(app: Server) -> None:
             path = app.file(project, folder or "", file)
             out = codes.from_file(store, table, path, by="an assistant")
         if names:
-            ready = {c: n and {"names": n, **({"kind": kind} if kind else {})} for c, n in names.items()}
+            said = {k: v for k, v in (("kind", kind or (order and "steps")), ("order", order)) if v}
+            if order and len(names) > 1:
+                raise PipelineError("An order is for one column. Name them one after the other.", "usage")
+            ready = {c: n and {"names": n, **said} for c, n in names.items()}
+            ready |= {c: said for c, n in names.items() if n == {} and said}
             codes.set_names(store, table, ready, by="an assistant")
-        return out | {"codes": codes.codes_of(store, table)}
+        # The order lists every value of a column, also the rare ones, so only their number is said.
+        known = {
+            c: {k: v for k, v in e.items() if k != "order"}
+            | ({"ordered": len(e["order"])} if "order" in e else {})
+            for c, e in codes.codes_of(store, table).items()
+        }
+        return out | {"codes": known}
 
     @app.tool("Suggest cleaning", reads=True)
     async def suggest_cleaning(project: Project, table: Table, ctx: Context) -> dict:
@@ -3312,6 +3331,13 @@ def _models(app: Server) -> None:
                 "xgboost and random_forest. Only what the user knows to be true"
             ),
         ] = None,
+        meanings: Annotated[
+            dict[str, Literal["labels", "steps", "place", "number"]] | Literal["off"] | None,
+            Field(
+                description="Models follow what the user said about columns (name_codes). This changes it for one run: "
+                "place is steps as one number, number ignores the meaning"
+            ),
+        ] = None,
         smote: Annotated[
             bool | dict[str, int | float] | None,
             Field(
@@ -3384,6 +3410,7 @@ def _models(app: Server) -> None:
             "learn_weight": learn_weight,
             "smote": smote,
             "directions": directions,
+            "meanings": meanings,
             "seeds": seeds,
             "seed": seed,
         }

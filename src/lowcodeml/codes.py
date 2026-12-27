@@ -16,15 +16,36 @@ from .portable import ROW, PipelineError
 from .project import Store
 
 KINDS = {
-    "steps": "Steps on a scale, in the order of the codes",
+    "steps": "Steps in an order",
     "labels": "Labels without an order",
     "yes_no": "Yes or no",
-    "amounts": "Amounts, so the column stays a number",
-    "counts": "Counts, such as visits or children",
+    "amounts": "Amount",
+    "counts": "Count of things",
 }
 NUMBERS = ("amounts", "counts")  # their values are calculated with, so they never become words
 # What one training can do with a column that has a meaning, besides following it.
 WAYS = ("labels", "steps", "place", "number")
+# Scales that people use in words, from the lowest to the highest. Words with the same place mean the same.
+SCALES = [
+    [w.split("|") for w in scale.split(", ")]
+    for scale in (
+        "none|never|absent, very low|lowest|minimal, low|small|minor|mild, medium|middle|moderate|average|normal, "
+        "high|large|big|major|severe, very high|highest|critical|extreme|very severe",
+        "never, rarely|seldom, sometimes|occasionally, often|frequently|usually, always",
+        "very poor|very bad|terrible, poor|bad, fair|average|ok|okay|acceptable, good, very good|great, excellent|perfect",
+        "strongly disagree, disagree|somewhat disagree, neutral|neither|neither agree nor disagree|undecided, "
+        "agree|somewhat agree, strongly agree",
+        "very dissatisfied, dissatisfied, neutral, satisfied, very satisfied",
+        "xxs, xs, s, m, l, xl, xxl, xxxl",
+        "beginner, intermediate, advanced, expert",
+        "junior, mid|middle, senior, lead|principal",
+        "bronze, silver, gold, platinum, diamond",
+        "monday|mon, tuesday|tue, wednesday|wed, thursday|thu, friday|fri, saturday|sat, sunday|sun",
+        "january|jan, february|feb, march|mar, april|apr, may, june|jun, july|jul, august|aug, september|sep, "
+        "october|oct, november|nov, december|dec",
+    )
+]
+MANY_STEPS = 11  # codes in a row up to here look like a scale, such as 0 to 10
 MOST_NAMES = 200
 LONGEST = 200  # letters of a name or a title
 
@@ -80,7 +101,7 @@ def named(
         if not entry or column not in schema or entry["kind"] in NUMBERS:
             continue
         found = lf.select(pl.col(column).unique()).collect(engine="streaming")[column].drop_nulls()
-        old = in_order(entry, found)
+        old = arranged(entry, found)
         said = [name_of(entry, v) for v in old]
         given = set(entry["names"].values())
         said = [
@@ -89,12 +110,12 @@ def named(
         ]
         if not old:
             continue
-        kind = pl.Enum(said) if in_order or entry["kind"] == "steps" else pl.String
+        kind = pl.Enum(said) if in_order or entry["kind"] in ("steps", "yes_no") else pl.String
         new.append(pl.col(column).replace_strict(old, said, return_dtype=kind))
     return lf.with_columns(new) if new else lf
 
 
-def in_order(entry: dict, values: pl.Series) -> list:
+def arranged(entry: dict, values: pl.Series) -> list:
     """Different values in the order that somebody gave them. Without one numbers have their own, and words that in
     which they were named. What nobody placed comes last."""
     order = entry.get("order") or ([] if values.dtype.is_numeric() else list(entry["names"]))
@@ -153,7 +174,7 @@ def for_models(
                     f"Nobody gave the steps of {column} an order yet. Do that on its page first."
                 )
             placed = {*(entry or {}).get("order", ()), *((entry or {"names": ()})["names"])}
-            order = [_text(v) for v in in_order(entry or {"names": {}}, values)]
+            order = [_text(v) for v in arranged(entry or {"names": {}}, values)]
             if (entry or {}).get("order") or dtype == pl.String:
                 order = [v for v in order if v in placed]
         if len(order) > 1:
@@ -163,6 +184,14 @@ def for_models(
         else:
             out[column] = {"meaning": "labels"}
     notes = []
+    if out:
+        ways = [
+            f"{c} ({len(s['order'])} steps{', as one number' if 'steps' in s else ''})"
+            if "order" in s
+            else f"{c} (labels)"
+            for c, s in out.items()
+        ]
+        notes.append(f"Read by what they mean: {', '.join(ways)}.")
     if open_:
         many = len(open_) > 1
         notes.append(
@@ -203,21 +232,43 @@ def ask_labels(known: dict[str, dict], labels: dict[str, str] | None) -> dict[st
     return {c: codes_for(known.get(c), [v])[0] for c, v in labels.items()} if labels else labels
 
 
+def suggest(values: list) -> dict:
+    """What a column may mean, from its different values: `kind`, and `order` for words of a known scale. A person
+    confirms it before anything follows it."""
+    if not values:
+        return {"kind": "labels"}
+    if not isinstance(values[0], str):
+        whole = sorted(int(v) for v in values)
+        if whole == [0, 1]:
+            return {"kind": "yes_no"}
+        in_a_row = whole == list(range(whole[0], whole[0] + len(whole))) and whole[0] in (0, 1)
+        return {"kind": "steps" if in_a_row and 2 < len(whole) <= MANY_STEPS else "labels"}
+    words = {v: " ".join(v.lower().replace("_", " ").replace("-", " ").split()) for v in values}
+    if {*words.values()} in ({"yes", "no"}, {"y", "n"}, {"true", "false"}):
+        return {"kind": "yes_no", "order": sorted(values, key=lambda v: words[v][0] in "yt")}
+    for scale in SCALES:
+        places = {w: i for i, step in enumerate(scale) for w in step}
+        found = {places.get(w) for w in words.values()}
+        if len(values) > 1 and None not in found and len(found) == len(values):
+            return {"kind": "steps", "order": sorted(values, key=lambda v: places[words[v]])}
+    return {"kind": "labels"}
+
+
 def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
     """What the dialog shows: every code with its rows and its name, and the other columns with the same codes."""
     lf, _ = tables.scoped_scan(store, table)
     schema, known = lf.collect_schema(), codes_of(store, table)
     _check_column(store, table, lf, column)
     sizes = lf.group_by(column).agg(rows=pl.len()).drop_nulls(column).sort(column).collect(engine="streaming")
-    entry = known.get(column, {"title": "", "kind": "steps", "names": {}})
+    entry = known.get(column) or {"title": "", "names": {}, **suggest(sizes[column].to_list())}
     mine = {_text(v) for v in sizes[column]}
     extra = [c for c in entry["names"] if c not in mine]  # named, and in no row now
     codes = [
         {"code": _text(v), "rows": n, "name": entry["names"].get(_text(v), "")} for v, n in sizes.iter_rows()
     ]
     codes += [{"code": c, "rows": 0, "name": entry["names"][c]} for c in extra]
-    if column in known:
-        places = {_text(v): i for i, v in enumerate(in_order(entry, sizes[column]))}
+    if column in known or entry.get("order"):
+        places = {_text(v): i for i, v in enumerate(arranged(entry, sizes[column]))}
         ordered = {c: i for i, c in enumerate(entry.get("order", ()))}
         codes.sort(key=lambda c: (ordered.get(c["code"], len(ordered)), places.get(c["code"], len(places))))
     alike = []
@@ -260,7 +311,7 @@ def set_names(
     by: str | None = None,
 ) -> dict:
     """Names for the codes of columns. For each column either `{code: name}`, or `{"names": {code: name}, "title": …,
-    "kind": one of `KINDS`, "order": [code, …]}`, or None to take its names and its meaning away."""
+    "kind": one of `KINDS`, "order": [code, …]}` (for yes or no: the no, then the yes), or None to take its names and its meaning away."""
     lf, _ = tables.scoped_scan(store, table)
     ready = {}
     for column, given in names.items():
@@ -297,9 +348,9 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
     full = isinstance(given.get("names"), dict) or (given.keys() <= settings and given.get("kind") in KINDS)
     if full and (unknown := given.keys() - settings):
         raise PipelineError(f"Unknown setting of names: {', '.join(sorted(unknown))}.")
-    if full and "names" not in given:
-        given = {"names": (old or {}).get("names", {}), **given}
     old = old or {}
+    if full and "names" not in given:
+        given = {"names": old.get("names", {}), **given}
     kind = (given.get("kind") if full else None) or old.get("kind", "steps")
     if kind not in KINDS:
         raise PipelineError(f"kind must be one of: {', '.join(KINDS)}.")
@@ -340,11 +391,16 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
             )
         seen[said] = code
     out = {"title": title, "kind": kind, "names": names}
-    order = (given["order"] if full and "order" in given else old.get("order")) if kind == "steps" else None
+    order = given["order"] if full and "order" in given else old.get("order")
+    order = order if kind in ("steps", "yes_no") else None
     if order:
         order = [_text(v).strip() for v in order]
         if len(order) < 2 or len(set(order)) < len(order):
             raise PipelineError(f"The steps of {column} need an order of at least two different values.")
+        if kind == "yes_no" and len(order) != 2:
+            raise PipelineError(
+                f"{column} can only be yes or no with two values: first the no, then the yes."
+            )
         if len(order) > MOST_NAMES:
             raise PipelineError(f"{column} can have at most {MOST_NAMES} steps.")
         out["order"] = order

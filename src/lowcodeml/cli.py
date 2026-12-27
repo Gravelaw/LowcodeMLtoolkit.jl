@@ -529,7 +529,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("names", nargs="*", type=_pair, metavar="code=name")
     p.add_argument("--title", help="what the column is called in full")
     p.add_argument(
-        "--kind", choices=["steps", "labels", "amounts"], help="what the codes are (default: steps)"
+        "--kind",
+        choices=["steps", "labels", "yes_no", "amounts", "counts"],
+        help="what the values mean. New models, charts and tests follow it",
+    )
+    p.add_argument(
+        "--order",
+        nargs="+",
+        metavar="VALUE",
+        help="the steps from the lowest to the highest, or the no and then the yes",
     )
     p.add_argument(
         "--from",
@@ -997,6 +1005,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="COLUMN=WAY",
         help="a column that may push the answer only `up` or only `down`, such as price=down; may be repeated",
+    )
+    p.add_argument(
+        "--meaning",
+        action="append",
+        default=[],
+        metavar="COLUMN=WAY",
+        help="how this model reads a column: `labels`, `steps`, `place` (1, 2, 3 as one number) or `number`; or `off` "
+        "for all of them. Left out, it follows what was said with `names`",
     )
     p.add_argument(
         "--smote",
@@ -1876,14 +1892,20 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         if args.names_file:
             return codes.from_file(store, args.table, args.names_file), 0
-        if (args.names or args.title is not None or args.kind or args.clear) and not args.column:
+        said = args.names or args.title is not None or args.kind or args.order
+        if (said or args.clear) and not args.column:
             raise PipelineError("Say which column the names are for.", "usage")
         if args.clear:
             codes.set_names(store, args.table, {args.column: None})
-        elif args.names or args.title is not None or args.kind:
+        elif said:
             old = codes.codes_of(store, args.table).get(args.column, {"names": {}})
             given = {"names": old["names"] | dict(args.names)}
-            given |= {k: v for k, v in (("title", args.title), ("kind", args.kind)) if v is not None}
+            given |= {
+                k: v
+                for k, v in (("title", args.title), ("kind", args.kind or (args.order and "steps")))
+                if v is not None
+            }
+            given |= {"order": args.order} if args.order else {}
             codes.set_names(store, args.table, {args.column: given})
         if args.column:
             return codes.to_name(store, args.table, args.column), 0
@@ -2025,6 +2047,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 learn_weight=False if args.no_weight else True if args.with_weight else None,
                 smote=_smote(args),
                 directions=_directions(args.direction),
+                meanings=_meanings(args.meaning),
                 seeds=args.seeds,
                 range=_range(args),
                 seed=args.seed,
@@ -3031,6 +3054,26 @@ def _directions(asked: list[str]) -> dict[str, str]:
     return out
 
 
+def _meanings(asked: list[str]) -> dict[str, str] | str | None:
+    if asked == ["off"]:
+        return "off"
+    out = {}
+    for one in asked:
+        name, _, way = one.rpartition("=")
+        if not name:
+            raise PipelineError(f"'{one}' names no column. Write severity=steps, or off alone.", "usage")
+        out[name] = way
+    return out or None
+
+
+def meaning_words(entry: dict) -> list[str]:
+    """What somebody said that a column means, for one line."""
+    if not entry.get("said"):
+        return []
+    order = f" ({' < '.join(entry['order'])})" if entry.get("order") else ""
+    return [f"{entry['kind'].replace('_', ' ')}{order}"]
+
+
 def _smote(args: argparse.Namespace) -> dict | None:
     if args.smote is None:
         return None
@@ -3386,8 +3429,9 @@ def show(result: Any) -> str:
     if result.keys() == {"codes"}:
         names = result["codes"].items()
         return "\n".join(
-            f"{c}: {', '.join(f'{k} = {n}' for k, n in e['names'].items())}" for c, e in names
-        ) or ("No column has names for its codes.")
+            f"{c}: {', '.join([*meaning_words(e), *(f'{k} = {n}' for k, n in e['names'].items())])}"
+            for c, e in names
+        ) or ("No column has a meaning or names for its codes.")
     if result.keys() == {"measures", "facts"}:
         return show_measures(result)
     if {"table", "groups", "note", "scope"} == result.keys():
