@@ -319,7 +319,7 @@ OTHER_FILES = {
     "originals.py": 9,  # rows for one trial of the query behind a table, which goes along with models
     "parts.py": 1,  # several files of the user as one
     "portable.py": 1,  # goes along with saved models, so it knows no project
-    "portable_sources.py": 12,  # goes along too
+    "portable_sources.py": 14,  # goes along too
     "prepared.py": 1,  # a file that somebody takes away
     "reshape.py": 1,  # a preview
     "samples.py": 3,  # rows for a quick first look, which can be made again at any time

@@ -1146,6 +1146,7 @@ class Gate:
             node = plain
         if (key in _OF_PROGRAM or key in self.judge.tables) and _HEX.fullmatch(node):
             return node
+        node = _AT_ONE_MOMENT.sub(r"Some \1s\2 have several rows in", node)
         said = node if self._known(node, whole=key not in _FIXED) else self._sentences(node)
         if said != node:
             self.held += 1
@@ -1375,6 +1376,8 @@ def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
     return _new_file(gate, asked, {**result, "results": results, "beside": beside})
 
 
+# How many people have two rows of the same moment, see `portable_sources.same_moment`.
+_AT_ONE_MOMENT = re.compile(r"\b\d[\d,]* (value|moment)s?((?: of .{1,200}?)?) (?:has|have) several rows in")
 _FEW_ROWS = re.compile(
     r"(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
 )

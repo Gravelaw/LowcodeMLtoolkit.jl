@@ -193,3 +193,21 @@ def test_files_of_people_by_their_names(home, monkeypatch, names, people):
     meta["source"]["part_column"] = "of"
     monkeypatch.setattr(counted.data, "table_meta", lambda store, table: meta)
     assert counted._files_of_people(p.store, "a") == ({"of"} if people else set())
+
+
+async def test_rows_at_the_same_moment_are_told_without_their_number(home):
+    pl.DataFrame({"patient": [f"P{i // 2:03}" for i in range(60)], "at": ["2025-02-01"] * 60}).write_csv(
+        home / "visits.csv"
+    )
+    labs = [(f"P{i:03}", "2025-01-01", i * 1.5) for i in range(30)] + [("P003", "2025-01-01", 99.5)]
+    pl.DataFrame(labs, schema=["patient", "taken", "lab"], orient="row").write_csv(home / "labs.csv")
+    p = lc.open(home / "work" / "demo")
+    p.add(home / "visits.csv", "visits")
+    p.add(home / "labs.csv", "labs")
+    recipe = {"base": "visits", "tables": ["labs"], "on": [["patient", "patient"]], "repeats": "latest"}
+    asked = {**P, "recipe": {**recipe, "known_by": "at", "dated": "taken"}}
+    calls = [("try_combine", asked), ("save_combine", {**asked, "table": "both"}), ("describe_project", P)]
+    found = await ask(server(home), calls)
+    assert not any(error for _, error, _ in found), found
+    assert "Some values of patient have several rows in labs" in found[0][2]
+    assert not any("1 value of patient" in text for _, _, text in found)
