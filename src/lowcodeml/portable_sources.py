@@ -83,7 +83,9 @@ def read_table(name: str, lf: pl.LazyFrame, recipe: dict) -> pl.DataFrame:
 
 
 def combine(recipe: dict, files: dict[str, Path], out: Path) -> None:
-    """Run the query over these Parquet files, one per table. It can read them and write `out`, and nothing else."""
+    """Run the query over these Parquet files, one per table. It can read them and write `out`, and nothing else. When
+    the query hands on the number of each row of the first table (`row`), the result is in that order, without it."""
+    row = recipe.get("row")
     with duckdb.connect(":memory:") as connection:
         for setting in (
             "python_enable_replacements = false",
@@ -94,6 +96,12 @@ def combine(recipe: dict, files: dict[str, Path], out: Path) -> None:
         ):
             connection.execute(f"SET {setting}")
         for name, path in files.items():
+            if row and name == recipe["first"]:
+                connection.execute(
+                    f"CREATE VIEW {quoted(name)} AS SELECT * EXCLUDE (file_row_number), file_row_number AS {quoted(row)} "
+                    f"FROM read_parquet({as_text(path)}, file_row_number = true)"
+                )
+                continue
             connection.execute(
                 f"CREATE VIEW {quoted(name)} AS SELECT * EXCLUDE ({core.ROW}) FROM read_parquet({as_text(path)})"
                 if core.ROW in pl.read_parquet_schema(path)
@@ -103,7 +111,10 @@ def combine(recipe: dict, files: dict[str, Path], out: Path) -> None:
         connection.execute("SET lock_configuration = true")
         try:
             result = connection.sql(recipe["query"])
-            values = zip(plain_types(result.types), recipe["columns"], strict=True)
+            values = [v for v, c in zip(plain_types(result.types), result.columns, strict=True) if c != row]
+            values = zip(values, recipe["columns"], strict=True)
+            if row:
+                result = result.order(f"{quoted(row)} NULLS LAST")
             result.project(", ".join(f"{v} AS {quoted(c)}" for v, c in values)).write_parquet(str(out))
         except duckdb.Error as error:
             text = str(error).splitlines()[0]

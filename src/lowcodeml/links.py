@@ -9,7 +9,6 @@ matrices, and calculates again exactly what might be listed.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -20,6 +19,7 @@ import scipy.stats
 
 from . import portable as core
 from .folds import at_once
+from .project import Threads
 from .stats import words
 
 LIMIT = 0.1  # the smallest strength that is worth a word
@@ -92,7 +92,7 @@ def _each(look: Callable, places: Iterable[int]) -> list:
     of the matrix products would wait for each other."""
     from threadpoolctl import threadpool_limits
 
-    with threadpool_limits(1), ThreadPoolExecutor(at_once()) as pool:
+    with threadpool_limits(1), Threads(at_once()) as pool:
         return list(pool.map(look, places))
 
 

@@ -13,7 +13,7 @@ import polars as pl
 import scipy
 
 from . import charts
-from .explore import doubts, filtered, scatter, with_parts
+from .explore import doubts, filtered, groups_of, scatter, with_parts
 from .portable import PipelineError
 from .project import Store
 from .stats import LEVEL, show
@@ -79,6 +79,7 @@ def _numbers(store: Store, table: str, column: str, by: str | None, where: str |
     if by == column:
         raise PipelineError("Choose another column for the groups than the one with the values.")
     names = [column, *([charts._label(schema, by)] if by else [])]
+    lf, scope = groups_of(store, table, lf, scope, [by], column)
     df = lf.select(names).filter(charts._finite(schema, column)).collect(engine="streaming")
     if not df.height:
         raise PipelineError(f"{column} has no values in these rows.", "empty")

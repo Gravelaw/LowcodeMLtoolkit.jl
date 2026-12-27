@@ -33,15 +33,13 @@ def contents(store: Store, numbers: bool = False, careful: bool = False) -> dict
     if careful:
         least = holds.settings_of(words)["smallest"]
         hide = {"rows": "hide", "groups": "hide"}
-        results = [
-            {
-                **{k: v for k, v in f.items() if k in _OUTSIDE},
-                "text": "Not sent: nobody counted the people behind it.",
-            }
-            if counted.of_finding(store, f)
-            else holds.without(f, hide, least)
-            for f in blocks.results(shown)
-        ]
+        results = []
+        for f in blocks.results(shown):
+            why = holds.why_not_sent(f, least)
+            if counted.of_finding(store, f):
+                why = "Not sent: nobody counted the people behind it."
+            kept = {k: v for k, v in f.items() if k in _OUTSIDE}
+            results.append({**kept, "text": why} if why else holds.without(f, hide, least))
         by_id = {f["id"]: f for f in results}
         shown = [by_id.get(e["id"]) or {**e, "plain": _reads(e, results)} for e in shown]
     results, all_of_them = [], []

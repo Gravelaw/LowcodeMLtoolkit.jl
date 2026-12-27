@@ -446,3 +446,26 @@ def test_the_command_line_saves_uses_and_deletes(split, tmp_path, capsys):
     run("train", "lightgbm", "--search-from", "few", *at)
     last = training.get_run(split.store, training.list_runs(split.store)[-1]["id"])
     assert last["id"] != first and last["tuning"]["saved"]["name"] == "few"
+
+
+def test_a_half_written_file_can_be_replaced_or_deleted(user_folder):
+    for name in ("Again", "Gone"):
+        library.save("fixes", name, FIXES)
+        (user_folder / "fixes" / name / "0001.json").write_text('{"name": "Ag', encoding="utf-8")
+    assert library.save("fixes", "Again", FIXES)["version"] == 2
+    library.delete("fixes", "Gone")
+    assert library.names("fixes") == ["Again"]
+    (user_folder / "fixes" / "Gone" / "last.json").write_text("", encoding="utf-8")
+    assert library.save("fixes", "Gone", FIXES)["name"] == "Gone"
+
+
+@pytest.mark.parametrize("steps", [5, [5], [{"op": "derive"}], None])
+def test_a_file_with_wrong_content_is_named_in_the_list(user_folder, steps):
+    library.save("fixes", "Good", FIXES)
+    (user_folder / "fixes" / "Odd").mkdir()
+    odd = {"name": "Odd", "version": 1, "created": "2026-12-26T00:00:00+00:00", "note": "", "steps": steps}
+    (user_folder / "fixes" / "Odd" / "0001.json").write_text(
+        json.dumps({**odd, "columns": {}}), encoding="utf-8"
+    )
+    found = {e["name"]: e for e in reuse.listed("fixes")}
+    assert found["Odd"]["damaged"] and "damaged" not in found["Good"]

@@ -13,17 +13,16 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 
-from . import chartmaker, charts, codes, explore
+from . import chartmaker, charts, codes, counted, explore
 from . import data as tables
 from .chartkinds import DATE, LABEL, NUMBER
 from .portable import ROW, PipelineError
-from .project import Store, digest, file_lock, now, read_json, write_json
+from .project import Store, Threads, digest, file_lock, now, read_json, write_json
 from .stats import words
 
 VERSION = 1
@@ -268,12 +267,15 @@ def one_number(
     notes: list[str] = []
     out = {"name": name, "scope": scope, "before": None, "change": None, "period": None}
     if not across:
+        lf, scope = explore.groups_of(store, table, lf, scope, [], up)
         value = lf.select(figure).collect().item()
         out |= {"value": value, "sentence": f"{name}: {said(value)}."}
     else:
         column, _, period = across.rpartition(":")
         if column not in schema or period not in explore.PERIODS or not schema[column].is_temporal():
             raise PipelineError("Compare over a date with a period, such as signup:month.")
+        lf, scope = explore.groups_of(store, table, lf, scope, [across], up)
+        whole = counted.enough(store, table, whole, [explore._key(across, schema)[1]])
         spans = explore._spans(whole, column, period)
         if not spans:
             raise PipelineError(f"{column} has no dates.", "empty")
@@ -292,7 +294,7 @@ def one_number(
         out |= {"value": value, "before": before, "period": now_, "period_before": then}
         text = f"{name} in {now_}: {said(value)}"
         if value is not None and before is not None:
-            counted = how in ("rows", "unique")
+            in_rows = how in ("rows", "unique")
             if said(value) == said(before):
                 text += f", the same as in {then}"
             elif yes_no:
@@ -302,7 +304,7 @@ def one_number(
             elif before > 0 and value >= 0:
                 out["change"] = value / before - 1
                 way = (
-                    ("more" if counted else "higher") if value > before else ("fewer" if counted else "lower")
+                    ("more" if in_rows else "higher") if value > before else ("fewer" if in_rows else "lower")
                 )
                 share = abs(100 * out["change"])
                 text += (
@@ -411,6 +413,7 @@ def filter_values(store: Store, name: str, column: str, search: str) -> list[dic
             continue
         lf = codes.named(tables.scoped_scan(store, table)[0], codes.codes_of(store, table), [column])
         if column in lf.collect_schema():
+            lf = counted.enough(store, table, lf, [column])
             sizes = (
                 lf.group_by(column).agg(n=pl.len()).sort(["n", column], descending=[True, False]).collect()
             )
@@ -430,7 +433,7 @@ def _said(wanted: dict) -> str:
     return f"{name} is {low} or more" if high is None else f"{name} is {high} or less"
 
 
-def _offer(lf: pl.LazyFrame, column: str, known: dict[str, dict]) -> dict:
+def _offer(store: Store, table: str, lf: pl.LazyFrame, column: str, known: dict[str, dict]) -> dict:
     """What can be chosen for a filter: the most common labels, or the lowest and the highest value."""
     dtype = lf.collect_schema()[column]
     kind, value = _kind(dtype), pl.col(column)
@@ -438,6 +441,7 @@ def _offer(lf: pl.LazyFrame, column: str, known: dict[str, dict]) -> dict:
         few = lf.select(value.unique().head(chartmaker.FEW_NUMBERS + 1).len()).collect().item()
         kind = LABEL if few <= chartmaker.FEW_NUMBERS else NUMBER
     if kind == LABEL:
+        lf = counted.enough(store, table, lf, [column])
         sizes = (
             lf.group_by(column).agg(n=pl.len()).sort(["n", column], descending=[True, False], nulls_last=True)
         )
@@ -448,6 +452,8 @@ def _offer(lf: pl.LazyFrame, column: str, known: dict[str, dict]) -> dict:
         names = words(codes.named(top.lazy(), known, [column]).collect()[column]).fill_null(charts.BLANK)
         choices = [{"name": n, "rows": r} for n, r in zip(names, top["n"], strict=True)]
         return {"column": column, "kind": kind, "choices": choices, "more": max(0, found.height - MOST_TICKS)}
+    if counted.least(store) is not None:  # the ends are the values of single rows
+        return {"column": column, "kind": kind, "lowest": None, "highest": None}
     ends = lf.select(value.min().alias("a"), value.max().alias("b")).collect().row(0)
     low, high = (str(v)[:10] if kind == DATE and v is not None else v for v in ends)
     return {"column": column, "kind": kind, "lowest": low, "highest": high}
@@ -511,8 +517,12 @@ def _draw(
     where = parts[0] if len(parts) == 1 else " and ".join(f"({p})" for p in parts) or None
     print_, steps = tables.fingerprint(store, table), len(store.table_entry(table)["steps"])
     split = store.manifest().get("active_split")
-    key = digest([str(store.path), table, print_, split, settings, where, codes.codes_of(store, table)], 24)
+    whose = [counted.least(store), counted.people(store, table)] if counted.least(store) else None
+    shown = [str(store.path), table, print_, split, settings, where, codes.codes_of(store, table), whose]
+    key = digest(shown, 24)
     out["rows_of"] = scope["total"]
+    if whose:  # a kept answer was counted when it was made: the same rows for the same kind of reader
+        counted.note(table, ["kept"])
     if key in _answers:
         answer, seconds = _answers[key]
     else:
@@ -586,10 +596,11 @@ def dashboard(
     """
     held = _read(store, name)
     wanted = held["filters"] if filters is None else _checked_filters(filters)
-    base = f"{store.path}|{_file(store, name).name}"
+    base = f"{store.path}|{_file(store, name).name}|{counted.least(store)}"
     known, offers = store.manifest()["tables"], []
     used = [t for t in dict.fromkeys(c["table"] for c in held["charts"]) if t in known]
     frames = {t: tables.scoped_scan(store, t)[0] for t in used}
+    holder = {c: t for t, lf in reversed(frames.items()) for c in lf.collect_schema()}
     first = {c: lf for lf in reversed(frames.values()) for c in lf.collect_schema()}
     names = {
         c: e for t in reversed(used) for c, e in codes.codes_of(store, t).items() if first.get(c) is frames[t]
@@ -597,7 +608,7 @@ def dashboard(
     kinds = {
         c: _kind(lf.collect_schema()[c]) for c, lf in first.items()
     }  # a column of another type is not filtered
-    with ThreadPoolExecutor(4) as pool:
+    with Threads(4) as pool:
         done = list(
             pool.map(
                 lambda c: _draw(store, f"{base}|{c['id']}", c, wanted, kinds, c["id"] in (again or [])),
@@ -607,7 +618,9 @@ def dashboard(
     for one in wanted:
         lf = first.get(one["column"])
         offer = (
-            _offer(lf, one["column"], names) if lf is not None else {"column": one["column"], "kind": None}
+            _offer(store, holder[one["column"]], lf, one["column"], names)
+            if lf is not None
+            else {"column": one["column"], "kind": None}
         )
         offers.append(offer | one)
     columns = dict.fromkeys(c for lf in frames.values() for c in lf.collect_schema() if c != ROW)

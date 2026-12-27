@@ -13,7 +13,7 @@ from typing import Any
 
 import polars as pl
 
-from . import data, portable_network, registry, training, watch
+from . import counted, data, portable_network, registry, training, watch
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Store, check_name
@@ -68,6 +68,8 @@ def one_sided(store: Store, model: str) -> str | None:
     if not watch.live_folder(path).is_dir():
         return None
     lines = watch.with_silence(store, model.partition("@")[0], path)
+    if counted.least(store) is not None:
+        return None  # nobody knows how many people the answered rows are about
     heard = lines["real"].drop_nulls()
     if spec["task"] == "classification" and FEWEST <= len(heard) < lines.height and heard.n_unique() == 1:
         return (

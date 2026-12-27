@@ -60,6 +60,7 @@ from . import (
     notes,
     origin,
     registry,
+    renames,
     renewal,
     report,
     report_page,
@@ -749,7 +750,8 @@ class Door(MCPServer):
         except PipelineError as error:
             return _error(_words(error))
         CALL.set(call)
-        ACTOR.set("an assistant")
+        before = ACTOR.set("an assistant")
+        counted.COUNTS.set([])  # every number of the answer needs a count of the people behind it
         try:
             if not self.app.shapes:
                 self.app.shapes = {t.name: t.input_schema for t in await self.list_tools()}
@@ -777,6 +779,7 @@ class Door(MCPServer):
             call.outcome = "cut off"
             raise
         finally:
+            ACTOR.reset(before)  # what comes after in this program may be for a person
             if store and key:
                 with contextlib.suppress(PipelineError, OSError), anyio.CancelScope(shield=True):
                     await anyio.to_thread.run_sync(self._close, store, key, call)
@@ -983,6 +986,8 @@ class Server:
                 call.tool, call.asked = _TOOL_OF.get(asked["kind"], asked["kind"]), asked["params"]
             passed = time.monotonic() - start
             if now_["state"] == "succeeded":
+                if (counts := counted.COUNTS.get()) is not None:
+                    counts += now_.get("counts") or []
                 return view(now_["kind"], now_["result"])
             if now_["state"] in FINISHED:
                 error = now_.get("error") or {"message": f"The work was {now_['state']}."}
@@ -1084,6 +1089,20 @@ def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[s
         asked.append(f"Count people by {listed(list(new))} as well as by {listed(sorted(who - {*new}))}?")
     if asked:
         ways.append(f"ithax-ml roles {table} " + " ".join(f"{c}={r or 'feature'}" for c, r in roles.items()))
+    names = counted.names_people(store, table) - {*lost}
+    used = [c for c, r in roles.items() if c in names and r not in counted.WHO and entry["roles"].get(c) != r]
+    typed = [c for c, t in types.items() if c in names and now_.get(c) != t]
+    if other := list(dict.fromkeys([*used, *typed])):
+        asked.append(
+            f"Change the use or the type of {listed(other)}? It seems to name people, and people are counted by it, so "
+            "that an assistant gets no number about one person."
+        )
+        ways += (
+            [f"ithax-ml roles {table} " + " ".join(f"{c}={roles[c] or 'feature'}" for c in used)]
+            if used
+            else []
+        )
+        ways += [f"ithax-ml types {table} " + " ".join(f"{c}={types[c]}" for c in typed)] if typed else []
     shown = [c for c, t in types.items() if now_.get(c) == "text" and t in ("category", "boolean")]
     if shown:
         asked.append(
@@ -1092,6 +1111,25 @@ def _may_see(store: Store, table: str, types: dict, roles: dict) -> tuple[list[s
         )
         ways.append(f"ithax-ml types {table} " + " ".join(f"{c}={types[c]}" for c in shown))
     return asked, ways
+
+
+def _new_names(store: Store, table: str, names: dict[str, str]) -> tuple[str, str] | None:
+    """What to ask before a column that names people gets another name, and the command. A name is one of the signs by
+    which the program knows such a column."""
+    if assistants.settings(store)["send"] == "rows":
+        return None
+    closed = counted.closed(store)  # the form passes through the assistant's app
+    wanted = {a: b for a, b in names.items() if a in counted.names_people(store, table)}
+    if not wanted:
+        return None
+    told = [f"'{a}' to '{one_line(b, 200)}'" for a, b in wanted.items() if a not in closed]
+    told += ["a column that is closed to assistants"] if len(told) < len(wanted) else []
+    return (
+        f"Rename {listed(told)}? It names people, and people are counted by it, so that an assistant gets no number "
+        "about one person.",
+        f"ithax-ml clean {table} "
+        + " ".join(f"--rename {a}={b}" for a, b in names.items() if a not in closed),
+    )
 
 
 def _words(error: PipelineError) -> str:
@@ -1647,10 +1685,39 @@ def _projects_and_data(app: Server) -> None:
         uses it, here and in the workbench. null goes back to the standard settings."""
         return app.act(project, "prep", table=table, prep=prep or {})
 
+    def may_set_steps(
+        project: str, table: str, steps: list[dict], ctx: Context
+    ) -> Approval | Elicit[Approval]:
+        """Steps can give new names, or take away one that a person gave."""
+        try:
+            store = app.store(project)
+            columns = [*data.table_meta(store, table)["types"]]
+            question = _new_names(
+                store, table, renames.changed(store.table_entry(table)["steps"], steps, columns)
+            )
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        except (KeyError, TypeError, AttributeError):  # the tool says what is wrong with the steps
+            return ALREADY
+        return ask(ctx, question[0], f"run: {question[1]}") if question else ALREADY
+
+    def may_rename(
+        project: str, table: str, names: dict[str, str] | None, tidy: bool, save: bool, ctx: Context
+    ) -> Approval | Elicit[Approval]:
+        if not save:
+            return ALREADY
+        try:
+            store = app.store(project)
+            question = _new_names(store, table, renames.plan(store, table, names, tidy)["names"])
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        return ask(ctx, question[0], f"run: {question[1]}") if question else ALREADY
+
     @app.tool("Set table steps")
     def set_table_steps(
         project: Project,
         table: Table,
+        answer: Annotated[Answered, Resolve(may_set_steps)],
         steps: Annotated[
             list[dict[str, Any]],
             Field(
@@ -1668,12 +1735,14 @@ def _projects_and_data(app: Server) -> None:
     ) -> dict:
         """Replace all cleaning steps of a table. describe_project shows the current ones; include those that
         should stay. Returns the number of rows before and after each step."""
+        approved(answer)
         return app.act(project, "steps", table=table, steps=steps)
 
     @app.tool("Rename columns")
     def rename_columns(
         project: Project,
         table: Table,
+        answer: Annotated[Answered, Resolve(may_rename)],
         names: Annotated[dict[str, str] | None, Field(description='{"Income": "income"}')] = None,
         tidy: Annotated[
             bool, Field(description="Small letters without spaces and signs, for all other names")
@@ -1682,6 +1751,7 @@ def _projects_and_data(app: Server) -> None:
     ) -> dict:
         """Give columns new names. Uses, types, rules and later steps follow, models keep the names they learned, and
         the next file may have the old names. Tell the user what `by_hand` lists: it still uses the old names."""
+        approved(answer)
         return app.act(project, "rename", table=table, names=names, tidy=tidy, save=save)
 
     @app.tool("Write a table to a file")
@@ -2765,9 +2835,16 @@ def _questions(app: Server) -> None:
             store = app.store(project)
             least = holds.settings_of(report.words(store))["smallest"]
             kept = {f["id"]: f for f in report.findings(store)}
-            hidden = [one for one in updated if counted.of_finding(store, kept[one["id"]])]
-            updated = [one for one in updated if one not in hidden]
-            found["stayed"] += [{**one, "why": "Its numbers may not be sent."} for one in hidden]
+
+            def why_not(key: str) -> str | None:
+                if counted.of_finding(store, kept[key]):
+                    return "Its numbers may not be sent."
+                both = (kept[key], kept[key]["next"])
+                return next(filter(None, (holds.why_not_sent(f, least) for f in both)), None)
+
+            hidden = {one["id"]: why for one in updated if (why := why_not(one["id"]))}
+            found["stayed"] += [{**one, "why": hidden[one["id"]]} for one in updated if one["id"] in hidden]
+            updated = [one for one in updated if one["id"] not in hidden]
             updated = [{**one, **renewal.beside(kept[one["id"]], least)} for one in updated]
         return {
             "prepared": [

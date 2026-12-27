@@ -57,7 +57,7 @@ def test_a_person_says_that_a_column_stands_for_things(page, workbench, tmp_path
     assert faults(page, '"#main"') == []
     page.get_by_role("button", name="Save the choice").click()
     expect(page.get_by_text("Saved. It holds from the next question on.")).to_be_visible()
-    assert p.assistants()["things"] == ["age"]
+    assert p.assistants()["things"] == ["people.age"]
 
 
 def test_the_choice_and_the_record(page, workbench, tmp_path):
