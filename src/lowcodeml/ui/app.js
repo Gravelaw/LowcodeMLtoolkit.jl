@@ -160,20 +160,23 @@ function askUntil(error) {
 }
 // Several parts of a page can need the same file or table at once: they share one question. A "not now" holds until the next page.
 const asked = new Map();
+// Here a "not now" holds as long as the app is open in this tab. The overview keeps the question.
+const explored = new Map();
 /** A table can show locked test rows and nobody can tell which. Resolves with true once the person says that it may be explored. */
 const mayExplore = (error) => {
-  const { table, of } = error.details[0], key = `${app.id}/${table}`, whose = of.join(" and ");
-  if (!asked.has(key)) asked.set(key, new Promise((done) => {
+  const { table, of } = error.details[0], whose = of.join(" and "), key = `${app.id}/${table}/${whose}`;
+  if (!explored.has(key)) explored.set(key, new Promise((done) => {
     let yes = false;
     const { box, close } = dialog(`May ${table} be explored with test rows of ${whose}?`, form("Yes, explore it", async () => {
       await act("may_explore", { table });
       yes = true;
+      explored.delete(key); // when other rows are locked later, it asks again
       close();
     }, h("p", null, `${table} was made before test rows of ${whose} were set aside, and nobody can tell which of its rows they are. What you see here would spoil the last check of a model.`),
     h("p", null, `Best make ${table} again: then it comes without them.`)), [closer("Not now")]);
     box.addEventListener("close", () => done(yes));
   }));
-  return asked.get(key);
+  return explored.get(key);
 };
 window.addEventListener("hashchange", () => asked.clear());
 /** Show a Python file of the project and ask whether it may run on this computer. */

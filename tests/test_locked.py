@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import actions, data, overview
+from lowcodeml import actions, blanks, data, overview
 
 
 def orders(first=0, last=1000, seed=3):
@@ -452,6 +452,9 @@ CHAINS = {
     "the whole row": _query_on(
         "SELECT * FROM orders", "SELECT number, size, price, to_json(q1)::VARCHAR AS money FROM q1"
     ),
+    "the whole row by a short name": _query_on(
+        "SELECT * FROM orders", "SELECT o.number, o.size, o.price, to_json(o)::VARCHAR AS money FROM q1 AS o"
+    ),
     "rows chosen by it": _query_on(
         "SELECT number, size, price FROM orders WHERE churn > 100", "SELECT number, size, price FROM q1"
     ),
@@ -499,6 +502,70 @@ def test_a_value_moved_to_another_row_is_asked_about(project):
     p.split("orders")
     assert data.unsure(p.store, "q1") == data.unsure(p.store, "q2") == ["orders"]
     assert not data.unsure(p.store, "fine")
+
+
+@pytest.mark.parametrize(
+    ("query", "asks"),
+    [
+        (
+            "SELECT number, size, price, lead(round(churn, 1)) OVER (ORDER BY number) AS later FROM orders",
+            True,
+        ),
+        (
+            "SELECT number, size, price, lag(churn) OVER w AS l FROM orders WINDOW w AS (ORDER BY number)",
+            True,
+        ),
+        ("SELECT number, size, price, lead(o) OVER (ORDER BY number) AS later FROM orders o", True),
+        (
+            "SELECT number, size, price, lead(m) OVER (ORDER BY number) AS later "
+            "FROM (SELECT *, churn * 2 AS m FROM orders)",
+            True,
+        ),
+        ("SELECT a.number, a.size, b.churn FROM orders a JOIN orders b ON b.number = a.number + 1", True),
+        ("SELECT a.number, a.size, b.churn FROM orders a ASOF JOIN orders b ON b.number > a.number", True),
+        ("SELECT a.number, a.size, b.churn FROM orders a JOIN orders b USING (customer)", True),
+        (
+            "SELECT number, size, (SELECT max(churn) FROM orders b WHERE b.number = a.number + 1) AS m FROM orders a",
+            True,
+        ),
+        (
+            "WITH c AS (SELECT number + 1 AS number, churn FROM orders) "
+            "SELECT a.number, a.size, c.churn FROM orders a JOIN c USING (number)",
+            True,
+        ),
+        ("SELECT a.number, a.size, b.price, b.churn FROM orders a JOIN orders b USING (number)", False),
+        (
+            "SELECT a.number, a.size, b.price, b.churn FROM orders a JOIN orders b ON a.number = b.number",
+            False,
+        ),
+        ("SELECT * FROM orders WHERE size < 5 UNION ALL SELECT * FROM orders WHERE size >= 5", False),
+        ("WITH a AS (SELECT * FROM orders) SELECT * FROM a", False),
+        ("SELECT *, row_number() OVER (ORDER BY number) AS place FROM orders", False),
+        ("SELECT o.*, p.region FROM orders o JOIN people p USING (customer)", False),
+        ("SELECT a.number, b.size AS next FROM orders a JOIN orders b ON b.number = a.number + 1", False),
+    ],
+)
+def test_the_target_beside_the_values_of_another_row(project, query, asks):
+    p = project
+    p.roles("orders", number="id")
+    p.save_query(query, "asked")
+    p.split("orders")
+    assert bool(data.unsure(p.store, "asked")) == asks
+
+
+def test_blanks_and_earlier_overviews_do_not_show_locked_rows(project):
+    p = project
+    p.save_query("SELECT churn * 2 AS money, size FROM orders", "asked")
+    p.save_query("SELECT customer, avg(price) AS paid FROM orders GROUP BY customer", "other")
+    for table in ("asked", "other"):
+        overview.overview(p.store, table)
+    p.split("orders")
+    assert overview.kept_overview(p.store, "asked", old=True) is None
+    assert overview.kept_overview(p.store, "other", old=True)
+    with pytest.raises(lowcodeml.PipelineError, match="can show test rows"):
+        blanks.patterns(p.store, "asked")
+    p.may_explore("asked")
+    assert "can be among them" in blanks.patterns(p.store, "asked")["scope"]
 
 
 def test_columns_beside_the_target_are_not_asked_about(project):
