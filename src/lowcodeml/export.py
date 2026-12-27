@@ -351,7 +351,7 @@ def _build(
 
     snapshot = store.path / "data" / split["snapshot"]
     meta = read_json(snapshot / "meta.json")
-    train_name = _copy_rows(tables.source_file(store, split["snapshot"]), out / "data" / "train")
+    train_name = _copy_rows(tables.checked_source(store, split["snapshot"]), out / "data" / "train")
     plan = {
         "spec": spec,
         "types": split["types"],
@@ -383,7 +383,7 @@ def _build(
             score_name = "score.parquet"
             store_files.save_as(shown.lf.drop(core.ROW), out / "data" / score_name)
         else:
-            score_name = _copy_rows(tables.source_file(store, score_meta["id"]), out / "data" / "score")
+            score_name = _copy_rows(tables.checked_source(store, score_meta["id"]), out / "data" / "score")
         result = score_table_file(
             store,
             scorer,
@@ -487,7 +487,7 @@ def score_table_file(
 ) -> dict:
     """Score a table that is already in the project, as its page shows it: with its own fixes, see `as_shown`."""
     meta = tables.table_meta(store, table)
-    source = tables.source_file(store, meta["id"])
+    source = tables.checked_source(store, meta["id"])
     shown = as_shown.for_scorer(store, scorer, table, rename, [since] if since else [])
     chosen = {
         "output": output,
