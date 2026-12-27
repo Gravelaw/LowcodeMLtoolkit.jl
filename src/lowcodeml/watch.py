@@ -31,9 +31,9 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import late, record_keys, registry
 from . import portable as core
 from . import portable_forecast as pf
-from . import record_keys, registry
 from .portable import ROW, PipelineError
 from .project import Store, now, read_json, replace, write_json
 from .scoring import Scorer
@@ -61,6 +61,10 @@ LINE = {
     "t": pl.Float64,
     "a": pl.String,
     "w": pl.Float64,  # what the row counts
+    # For the time until something happens, where `a` of an outcome is that time:
+    "e": pl.Float64,  # what ended it: 1 is the event of the model, 0 nothing yet
+    "h": pl.Float64,  # how far ahead the chance of a row already under way looks
+    "s": pl.Float64,  # how long that row had been there when it was asked about
 }
 
 
@@ -118,10 +122,12 @@ def _seal(folder: Path) -> bool:
 _NO_TARGET = "Groups and unusual rows have no real outcome to compare with."
 NO_OUTCOMES = {
     **dict.fromkeys(core.PATTERN_TASKS, _NO_TARGET),
-    "survival": "How long it really took is only known once it has happened, and the rows where it happens first are "
-    "not like the others. So answers of a survival model are not scored one by one. Import the later rows as a "
-    "table and train again to see how the scores hold up.",
 }
+
+
+def no_outcomes(spec: dict) -> str | None:
+    """Why the answers of a model cannot be compared with what really happened. None for all others."""
+    return late.RISK_ONLY if core.no_chances(spec) else NO_OUTCOMES.get(spec["task"])
 
 
 class Recorder:
@@ -145,7 +151,7 @@ class Recorder:
     @property
     def needs_keys(self) -> bool:
         """Without an id column, each answer needs a key of its own to find its outcome later."""
-        return self.id is None and self.scorer.spec["task"] not in {*NO_OUTCOMES, "forecasting"}
+        return self.id is None and not self.scorer.forecasts and not no_outcomes(self.scorer.spec)
 
     def add(self, rows: pl.DataFrame, result: pl.DataFrame, keys: list[str] | None = None) -> None:
         """`rows` as they came, and the predictions with `output="both"`."""
@@ -263,7 +269,7 @@ class Recorder:
         self, day: str, stamp: float, result: pl.DataFrame, keys: list[str] | None, rows: pl.DataFrame
     ):
         spec = self.scorer.spec
-        if spec["task"] in NO_OUTCOMES:  # there is no outcome to wait for
+        if no_outcomes(spec):  # there is no outcome to wait for
             return None
         at = pl.Series("at", [day] * result.height, dtype=pl.String)
         if self.scorer.forecasts:
@@ -283,8 +289,14 @@ class Recorder:
             {"a": self._answer(result).cast(pl.String), "at": at, "k": names.cast(pl.String)}
         )
         more = []
+        if core.is_survival(spec):  # the chance is what can be compared, not the risk
+            found = found.with_columns(a=result[core.survival_columns(spec)["chance"]].cast(pl.String))
+            if asked := self.scorer.under_way:
+                since = rows[asked["since"]].cast(pl.Float64, strict=False)
+                found, more = found.with_columns(h=pl.lit(float(asked["ahead"])), s=since), ["h", "s"]
+            found = found.filter(pl.col("a").is_not_null())
         if core.WEIGHT in rows.columns:
-            found, more = found.with_columns(w=rows[core.WEIGHT]), ["w"]
+            found, more = found.with_columns(w=rows[core.WEIGHT]), [*more, "w"]
         found = found.filter(pl.col("k").is_not_null())
         keys = record_keys.sealed(record_keys.plain(found["k"]), record_keys.of(self.folder)[0])
         return found.select(keys, "at", pl.lit(stamp).alias("t"), "a", *more)
@@ -316,11 +328,13 @@ def outcomes_of(
     key: str | None = None,
     actual: str | None = None,
     strange: dict[str, int] | None = None,
+    time: str | None = None,
 ) -> pl.DataFrame:
     """Rows with what really happened, as checksums of their ids and outcomes in the form of the answers.
 
     Outcomes that the model does not know are counted in `strange`, and the other rows are used. Without it, or when
-    nothing else is left, they are refused."""
+    nothing else is left, they are refused. For the time until something happens, `actual` is the column that says what
+    happened, and `time` the one with how long it took."""
     spec = scorer.spec
     if scorer.forecasts:
         panel = pf.build_panel(scorer.frame(lf), spec["split"], spec["target"])
@@ -330,17 +344,30 @@ def outcomes_of(
             step + panel["first"], names if spec["split"].get("group") else None, spec["target"]
         )
         return _outcome_lines(keys, pl.Series("a", panel["y"][row, step]))
-    key, actual = key or spec.get("id") or "prediction_id", actual or spec["target"]
+    lasts = core.is_survival(spec)
+    key = key or spec.get("id") or "prediction_id"
+    actual = actual or (spec["event"]["column"] if lasts else spec["target"])
     schema = lf.collect_schema()
     in_file = core.names_before(spec["steps"], schema)  # the next file can have the names it always had
-    key, actual = (c if c in schema else in_file.get(c, c) for c in (key, actual))
-    missing = [c for c in (key, actual) if c not in schema]
+    key, actual, time = (
+        c if c in schema else in_file.get(c, c) for c in (key, actual, time or spec["target"])
+    )
+    missing = [c for c in (key, actual, *([time] if lasts else [])) if c not in schema]
     if missing:
         raise PipelineError(
-            f"The outcomes have no column '{missing[0]}'. They need the id of each row and what really happened. "
-            f"Name the columns with key and actual. Found: {', '.join(c for c in schema if c != ROW)}.",
+            f"The outcomes have no column '{missing[0]}'. They need the id of each row and "
+            + (
+                "how long it took and what happened. Name the columns with key, time and actual. Dates are turned into both "
+                "on the Data page, or with ithax-ml watched"
+                if lasts
+                else "what really happened. Name the columns with key and actual"
+            )
+            + f". Found: {', '.join(c for c in schema if c != ROW)}.",
             "column_missing",
         )
+    if lasts:
+        found = late.lines_of(spec, lf, key, actual, time, strange)
+        return _outcome_lines(found["key"], found["a"], found["e"])
     known = tables.types_after(spec["steps"], spec["inputs"])
     kind = known.get(spec["id"], "text") if spec.get("id") else "text"
     frame = lf.select(
@@ -396,16 +423,18 @@ def _plainly(text: pl.Expr) -> pl.Expr:
     return text.str.strip_chars().str.to_lowercase().str.replace(r"^(-?\d+)\.0+$", "$1")
 
 
-def _outcome_lines(keys: pl.Series, actual: pl.Series) -> pl.DataFrame:
+def _outcome_lines(keys: pl.Series, actual: pl.Series, ended: pl.Series | None = None) -> pl.DataFrame:
     moment = clock()
-    return pl.DataFrame(
+    lines = pl.DataFrame(
         {
             "k": record_keys.plain(keys),
             "at": pl.Series([_day(moment)] * len(keys), dtype=pl.String),
             "t": pl.Series([moment] * len(keys), dtype=pl.Float64),
             "a": actual.cast(pl.String),
         }
-    ).unique("k", keep="last", maintain_order=True)
+    )
+    lines = lines if ended is None else lines.with_columns(e=ended)
+    return lines.unique("k", keep="last", maintain_order=True)
 
 
 def write_outcomes(folder: Path, lines: pl.DataFrame) -> None:
@@ -447,17 +476,25 @@ class Answered:
 
 
 def add_outcomes(
-    store: Store, model: str, source: str, key: str | None = None, actual: str | None = None, options=None
+    store: Store,
+    model: str,
+    source: str,
+    key: str | None = None,
+    actual: str | None = None,
+    time: str | None = None,
+    options=None,
 ) -> dict:
     """Tell what really happened to rows that a watched model answered, from a table or a file.
 
     `key` is the column with the id of each row, `actual` the column with the outcome. Left out, they are the id
-    and the target of the training table. For a forecaster, send the history with the new periods."""
+    and the target of the training table. For a forecaster, send the history with the new periods. For a model of the time
+    until something happens, `actual` is the event column and `time` the one with how long it took; rows where nothing
+    happened yet can be left out."""
     forget_old(store)
     path = registry.resolve(store, model)
     scorer, folder = Scorer(path, model), live_folder(path)
-    if scorer.spec["task"] in NO_OUTCOMES:
-        raise PipelineError(NO_OUTCOMES[scorer.spec["task"]], "usage")
+    if why := no_outcomes(scorer.spec):
+        raise PipelineError(why, "usage")
     answers = _lines(folder, "answers")
     if not answers.height:
         text = f"No answers of {model} were recorded yet, so there is nothing to compare."
@@ -468,8 +505,10 @@ def add_outcomes(
             )
         raise PipelineError(text, "empty")
     wanted = [key or scorer.spec.get("id"), actual or scorer.spec["target"], *core.read_inputs(scorer.spec)]
+    if core.is_survival(scorer.spec):
+        wanted += [actual or scorer.spec["event"]["column"], time or scorer.spec["target"]]
     with registry.open_rows(store, source, options, filter(None, wanted)) as lf:
-        lines = outcomes_of(scorer, lf, key, actual, strange := {})
+        lines = outcomes_of(scorer, lf, key, actual, strange := {}, time)
     lines = record_keys.under_each(folder, lines)
     known = lines.join(answers.select("k").unique(), on="k", how="semi")
     if not known.height:
@@ -483,13 +522,15 @@ def add_outcomes(
     store.audit("outcomes added", model=model, version=scorer.version, rows=added)
     out = {"added": added, "not_answered": lines["row"].n_unique() - added, "model": model}
     if strange:
-        out |= {"strange": strange, "note": strange_words(strange)}
+        out |= {"strange": strange, "note": strange_words(strange, scorer.spec)}
     return out
 
 
-def strange_words(strange: dict[str, int]) -> str:
+def strange_words(strange: dict[str, int], spec: dict | None = None) -> str:
     """Names the outcomes of new rows that the model has never learned."""
     rows, names = sum(strange.values()), ", ".join(f"{n} ({c:,})" for n, c in list(strange.items())[:5])
+    if spec and core.is_survival(spec):
+        return f"{rows:,} row{'s' if rows > 1 else ''} where it happened not used: {', '.join(strange)}."
     return (
         f"{rows:,} row{'s' if rows > 1 else ''} not used, because the model does not know the outcome: {names}. "
         "If it is another name for a known one, add it to the names of the outcomes and train again."
@@ -542,13 +583,45 @@ def arrival(store: Store, model: str) -> dict:
 
 
 def set_arrival(
-    store: Store, model: str, arrive: str | None = None, silence: str | None = None, after: int | None = None
+    store: Store,
+    model: str,
+    arrive: str | None = None,
+    silence: str | None = None,
+    after: int | None = None,
+    complete: str | None = None,
+    unit: str | None = None,
 ) -> dict:
     """Say how outcomes arrive: `all` rows sooner or later, rows picked at `random`, or only `some` rows. `silence` is
-    what it means when nothing was heard for `after` days: `ask`, `no` (it did not happen) or `unknown`."""
+    what it means when nothing was heard for `after` days: `ask`, `no` (it did not happen) or `unknown`.
+
+    A model of the time until something happens needs two others instead: `complete`, the day until which the outcomes are
+    complete, and `unit`, what its time is counted in, where the app cannot tell."""
     name, scorer = model.partition("@")[0], Scorer(_any_version(store, model), model)
-    if scorer.spec["task"] in NO_OUTCOMES:
-        raise PipelineError(NO_OUTCOMES[scorer.spec["task"]], "usage")
+    if why := no_outcomes(scorer.spec):
+        raise PipelineError(why, "usage")
+    lasts = core.is_survival(scorer.spec)
+    if lasts and (silence, after) != (None, None):
+        raise PipelineError(
+            "For this model, rows without news count as still going until the day up to which the outcomes are complete. "
+            "Say that day (complete), and not what silence means.",
+            "usage",
+        )
+    if not lasts and (complete, unit) != (None, None):
+        raise PipelineError(
+            "The day until which outcomes are complete, and the unit, are for models of the time until something happens.",
+            "usage",
+        )
+    if unit is not None and unit not in late.DAYS:
+        raise PipelineError(f"unit must be one of: {', '.join(late.DAYS)}.", "usage")
+    if complete is not None:
+        try:
+            complete = date.fromisoformat(complete).isoformat()
+        except (TypeError, ValueError) as error:
+            raise PipelineError("The day must be written as 2025-01-31.", "usage") from error
+        if complete > _day(clock()):
+            raise PipelineError(
+                f"{complete} is still to come, so nothing can be complete until then.", "usage"
+            )
     if scorer.forecasts:
         raise PipelineError(
             "What really happened to a forecast is in the later rows of its history.", "usage"
@@ -563,13 +636,13 @@ def set_arrival(
             "Silence can only mean that it did not happen when the outcome is yes or no. This model has other outcomes.",
             "usage",
         )
-    told = {"arrive": arrive, "silence": silence, "after": after}
+    told = {"arrive": arrive, "silence": silence, "after": after, "complete": complete, "unit": unit}
     new = {**arrival(store, name), **{k: v for k, v in told.items() if v is not None}}
     if new != arrival(store, name):
-        chosen = {k: new[k] for k in USUAL}
+        chosen = {k: v for k, v in new.items() if k != "keep" and v is not None}
         store.update(lambda manifest: manifest.setdefault("live", {}).setdefault(name, {}).update(chosen))
         store.audit("how outcomes arrive", model=name, **chosen)
-    return {k: new[k] for k in USUAL}
+    return {k: v for k, v in new.items() if k != "keep"}
 
 
 def set_keep(store: Store, model: str, days: int | None) -> dict:
@@ -730,7 +803,7 @@ def live_use(
         sizes = dict(answers.group_by("at").len().iter_rows())
     else:
         sizes = {day: total["rows"] for day, total in days.items()}
-    metric = _metric(scorer)
+    metric, lasts = _metric(scorer), core.is_survival(scorer.spec)
     out = {
         "model": model,
         "version": scorer.version,
@@ -740,17 +813,21 @@ def live_use(
         "known": int(answers["real"].is_not_null().sum()),
         "silent": 0,  # rows that count as "it did not happen", because nothing was heard for long enough
         "arrival": {
-            **arrival(store, model),
+            **(told := arrival(store, model)),
             "can_be_silent": _can_be_silent(scorer.spec),
             "no": _by_label(scorer.spec)["classes"][0] if _can_be_silent(scorer.spec) else None,
         }
-        if task not in NO_OUTCOMES and not forecasts
+        if not no_outcomes(scorer.spec) and not forecasts
         else None,
         "question": None,
         "waiting": None,
         "outcome": None
-        if task in NO_OUTCOMES
-        else {"key": scorer.spec.get("id"), "actual": scorer.spec["target"]},
+        if no_outcomes(scorer.spec)
+        else {
+            "key": scorer.spec.get("id"),
+            "actual": scorer.spec["target"],
+            **({"actual": scorer.spec["event"]["column"], "time": scorer.spec["target"]} if lasts else {}),
+        },
         "metric": metric,
         "higher_is_better": metric is not None and core.higher_is_better(metric, scorer.spec),
         "expected": scorer.manifest["validation"].get(metric) if metric else None,
@@ -766,6 +843,7 @@ def live_use(
         "left_out": 0,
         "drift": None,
         "accuracy": None,
+        "chances": None,  # for the time until something happens, what was said beside what happened
         "columns": [],
         "last_day": max(days, default=None),
         "first_day": min(days, default=None),
@@ -775,7 +853,9 @@ def live_use(
     out["quiet_days"] = quiet_for(out["last_day"], scorer.manifest["created"])
     if not sizes:
         return out
-    if out["arrival"] and answers.height:
+    if lasts and out["arrival"]:
+        out["chances"] = found = late.judge(answers, told, scorer.spec) if answers.height else None
+    elif out["arrival"] and answers.height:
         answers, out["question"] = _hear_silence(answers, out["arrival"], scorer.spec)
         out["silent"] = int(answers["silent"].sum())
     out["every"] = every = every or _usual_period(sizes, 1 if forecasts else min_rows)
@@ -800,6 +880,9 @@ def live_use(
             )
             if out["silent"]:
                 period["silent"] = int(lines["silent"].sum())
+        elif out["chances"]:
+            lines = answers.filter(pl.col("at") == start)
+            period |= {"known": lines["real"].count(), "events": int((lines["ended"] == 1).sum())}
         out["periods"].append(period)
     judged = [p for p in out["periods"] if p.get("shift")]
     if judged:
@@ -819,6 +902,26 @@ def live_use(
     out["accuracy"] = _accuracy_verdict([p for p in out["periods"] if p.get("verdict")])
     if metric and out["outcome"]:
         out["waiting"] = _waiting(out)
+    if out["chances"]:
+        found |= {"words": late.words(found)}
+        if found["verdict"]:
+            whole = found["all"]
+            out["accuracy"] = {
+                **{
+                    "status": found["verdict"],
+                    "from": min(sizes),
+                    "known": found["known"],
+                    "asked": found["asked"],
+                },
+                **{
+                    "score": whole["happened"],
+                    "low": whole["low"],
+                    "high": whole["high"],
+                    "said": whole["said"],
+                },
+            }
+        else:
+            out["waiting"] = {"why": found["why"], "words": late.waiting(found, scorer.spec)}
     return out
 
 
@@ -898,7 +1001,7 @@ def _read(path: Path) -> pl.DataFrame:
 
 
 def _matched(folder: Path) -> pl.DataFrame:
-    real = _lines(folder, "outcomes").select("k", real="a", told="t")
+    real = _lines(folder, "outcomes").select("k", real="a", told="t", ended="e")
     return _lines(folder, "answers").join(real, on="k", how="left")
 
 
@@ -953,7 +1056,9 @@ LABELS_ONLY = {
 def _metric(scorer: Scorer) -> str | None:
     """The score to follow: the one the model was chosen by, where single answers are enough to work it out."""
     spec, chosen = scorer.spec, scorer.manifest["metric"]
-    if spec["task"] in NO_OUTCOMES:
+    if spec["task"] in NO_OUTCOMES or core.is_survival(
+        spec
+    ):  # chances of times are judged together, see late.py
         return None
     if scorer.forecasts:
         return "wape" if "wape" in scorer.manifest["validation"] else "mae"

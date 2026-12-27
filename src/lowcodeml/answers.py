@@ -77,6 +77,9 @@ class _Part:
         if self.model["kind"] == "random_forest" or self.model.get("of", self.model["kind"]) == "lightgbm":
             splits = [b.feature_importance("split") for b in core.load_boosters(self.model, self.x.shape[1])]
             self.used = np.sum(splits, axis=0) > 0
+        elif self.model["kind"] == "steps":  # the last column of its trees is the step
+            [trees] = core.load_boosters(self.model["inside"], self.x.shape[1] + 1)
+            self.used = trees.feature_importance("split")[:-1] > 0
 
     def touched(self, columns: set[str]) -> tuple[list[int], list[dict], list[str]]:
         """Matrix columns that depend on these inputs, the entries of the preparation that make them, and the

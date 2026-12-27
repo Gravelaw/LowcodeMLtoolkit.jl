@@ -33,6 +33,8 @@ def found_in(live: dict, quiet_days: int | None = None) -> list[dict]:
         out.append({"kind": "drift", "text": text})
     if live["accuracy"] and live["accuracy"]["status"] == "alert":
         text = "The model has been worse than in validation for two periods in a row."
+        if live.get("chances"):
+            text = f"The chances of the model are off. {live['chances']['words']}"
         out.append({"kind": "accuracy", "text": text})
     if quiet_days is not None and live["quiet_days"] >= quiet_days:
         last = f"since {live['last_day']}" if live["last_day"] else "while it was watched"

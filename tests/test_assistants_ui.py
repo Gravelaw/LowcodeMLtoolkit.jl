@@ -26,6 +26,7 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     p = lc.create(tmp_path / "projects" / "team")
     open_settings(page, workbench)
     expect(page.get_by_text("none yet")).to_be_visible()
+    expect(page.get_by_text(assistants.TESTED)).to_be_visible()
     copied = json.loads(page.get_by_label("Text to copy").inner_text())["mcpServers"]["ithax-ml"]
 
     async def first() -> str:
@@ -41,6 +42,8 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     line = page.get_by_label("Command to copy").inner_text()
     assert line.startswith("claude mcp add --scope user ithax-ml -- ")
     assert line in assistants.how_to_connect(p.store.path.parent)
+    for told in (assistants.how_to_connect(p.store.path.parent), assistants.in_words(p.assistants())):
+        assert assistants.TESTED in told
 
 
 def test_a_person_says_that_a_column_stands_for_things(page, workbench, tmp_path):

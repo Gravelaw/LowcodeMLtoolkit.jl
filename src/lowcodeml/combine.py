@@ -237,7 +237,7 @@ def save(
         options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)} | timed,
         warnings=[sql.TOTALS] if summary else [],
         later=found.get("later", [])
-        + [w for x in found.get("links", []) for w in (x["time"] or {}).get("almost", [])],
+        + [w for x in found.get("links", []) for w in (x["time"] or x).get("almost", [])],
         defaults=_defaults(store, found),
         came_from=found["came_from"],
         made=found["made"],
@@ -1302,7 +1302,37 @@ class _Link:
             say(f"Looking at the time before each row of {self.base}", None)
             self.time.look()
         self.repeated = recipe["repeats"] == "each" and facts["most_matched"] > 1
+        if not self.time:
+            facts["almost"] = self._tells_the_target()
         self.disagree = [] if self.time else [*self._several(), *self._different()]
+
+    def _tells_the_target(self) -> list[str]:
+        """Columns that would hand a model the answer, in a match without time. The user knows if they come in time."""
+        if not self.targets or not self.recipe["on"]:
+            return []
+        other, columns = (
+            self.other.label,
+            list(dict.fromkeys(c for _, c, _ in self.wanted() if c is not None)),
+        )
+        made, out = [c for c in columns if c in self.answers], []
+        if any(b in self.answers for _, b in self.recipe["on"]):
+            return [
+                f"Which rows {other} has depends on what the project wants to find out. So each of its columns, a blank and "
+                "the number of rows can tell a model the answer. Leave them out unless they are known by then."
+            ]
+        same, almost = in_time.like_a_target(self, [c for c in columns if c not in made])
+        if made := [c for c in columns if c in made or c in same]:
+            one = len(made) == 1
+            out.append(
+                f"{in_time.few(made)} of {other} {'is' if one else 'are'} what the project wants to find out, or can be made from it. "
+                f"A model would learn the answer from {'it' if one else 'them'}, so leave {'it' if one else 'them'} out "
+                f"unless {'it is' if one else 'they are'} known by then."
+            )
+        same_on = _and([a for a, _ in self.recipe["on"]])
+        return out + [
+            in_time.almost_the_target(column, other, target, f"for the same {same_on}", alike)
+            for column, (target, alike) in almost.items()
+        ]
 
     def _several(self) -> list[str]:
         """When most matches have one row in the other table and a few have more, those few may be mistakes. And when
@@ -1395,13 +1425,15 @@ class _Link:
         """Why a model must not learn from this, if it has to answer at the moment of each row."""
         if self.time:
             return self.time.later()
+        almost = self.facts.get("almost", [])
         if not self.ahead:
-            return None
+            return " ".join(almost) or None
         mine, dated = self.dates
-        return (
+        late = (
             f"{_count(self.ahead)} of {self.base} get values of {self.other.label} that are dated later than the row "
             f'({dated} is after {mine}). If they were not known yet, choose "The last one known by then".'
         )
+        return " ".join([*almost, late])
 
     def settle(self, anew: bool = True) -> None:
         if anew:

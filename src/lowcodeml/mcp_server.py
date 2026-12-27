@@ -234,7 +234,7 @@ _RUN_PARTS = [
     "suspects",
 ]
 _RUN_CUT = ("result.map", "result.scores", "explanation.rows")
-_CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level")
+_CURVES = ("confusion", "matrix", "classes", "in_range", "range_level", "series", "level", "levels")
 
 
 def _best_mean(run: dict) -> float:
@@ -382,7 +382,19 @@ VIEWS: dict[str, Callable[[Any], Any]] = {
     "test_log": lambda r: prune(r, "*.asked", "*.versions", "*.fingerprint"),
     "test_again": lambda r: prune(r, *_TEST_CUT),
     "survival_curves": lambda r: prune(
-        r, "curves.*.times", "curves.*.share", "curves.*.low", "curves.*.high", "curves.*.until"
+        r,
+        "curves.*.times",
+        "curves.*.share",
+        "curves.*.low",
+        "curves.*.high",
+        "curves.*.until",
+        "curves.*.nothing_yet",
+        "curves.*.outcomes.*.share",
+        "curves.*.outcomes.*.low",
+        "curves.*.outcomes.*.high",
+        "smooth.groups.*.times",
+        "smooth.groups.*.share",
+        "smooth.groups.*.fits",
     ),
     "explain_rows": lambda r: prune(
         {**r, "rows": len(r["rows"])},
@@ -453,6 +465,20 @@ Table = Annotated[str, Field(description="Table name, from describe_project")]
 Run = Annotated[str, Field(description="Run id such as 0003, or a registered model such as churn@2")]
 RunId = Annotated[str, Field(description="Run id, such as 0003")]
 Where = Annotated[str | None, Field(description="Only rows where this formula is true")]
+Entry = Annotated[
+    str | None,
+    Field(
+        description="Column with the time at which each row came into view, for rows that were there before the records "
+        "begin. Left out: the one that time_from_dates made; an empty text: none"
+    ),
+]
+EndedBy = Annotated[
+    str | list[str] | None,
+    Field(
+        description="Values of the event column that end it for good without it happening, such as death before a "
+        "relapse. Remembered for the table; an empty list takes that back"
+    ),
+]
 Family = Annotated[str, Field(description="Name for tests that belong together; their p-values are adjusted")]
 Outcome = Annotated[str | None, Field(description="With three or more classes: the class to explain")]
 Replace = Annotated[
@@ -1337,11 +1363,20 @@ def _projects_and_data(app: Server) -> None:
             ),
         ] = None,
         roles: Annotated[
-            dict[str, Literal["target", "event", "id", "group", "time", "weight", "feature", "ignore"] | None]
+            dict[
+                str,
+                Literal[
+                    *("target", "event", "id", "group", "time", "weight", "feature", "ignore"),
+                    *("ahead", "until_now", "fixed"),
+                ]
+                | None,
+            ]
             | None,
             Field(
                 description="Column to role; null takes a role away. group: rows that belong together. weight: how "
-                "many people or cases a row stands for, as in a survey"
+                "many people or cases a row stands for, as in a survey. Forecasts only, when a value is known: ahead "
+                "(in advance, such as a planned promotion), until_now (only afterwards, such as the weather), fixed "
+                "(never changes in a series). Ask the user: a wrong 'ahead' makes scores too good"
             ),
         ] = None,
         accept_blanks: Annotated[
@@ -2109,6 +2144,42 @@ def _questions(app: Server) -> None:
         options = {"cluster": cluster, "references": references, "where": where, "family": family}
         return app.act(project, "regression", table=table, outcome=outcome, factors=factors, **options)
 
+    @app.tool("Work out a time from dates")
+    def time_from_dates(
+        project: Project,
+        table: Table,
+        start: Annotated[str, Field(description="Date column: when it began")],
+        end: Annotated[str, Field(description="Date column: when it happened, blank where it has not yet")],
+        until: Annotated[
+            str | None,
+            Field(
+                description="Until when the others are known: one date for all, or the column with the day each row was "
+                "last seen. Ask the user; the latest date in the table is a guess"
+            ),
+        ] = None,
+        unit: Literal["days", "hours", "months", "years"] = "days",
+        entry: Annotated[
+            str | None,
+            Field(
+                description="For rows that were there before the records begin: the first day of the records, or a column"
+            ),
+        ] = None,
+        from_start: Annotated[
+            bool,
+            Field(description="The user said that there are no such rows: all were watched from their start"),
+        ] = False,
+        visits: Annotated[
+            float | None, Field(description="Days between two visits, if rows are only seen then")
+        ] = None,
+        save: Annotated[bool, Field(description="False: only tell what would come out")] = True,
+    ) -> dict:
+        """How long each row was watched and whether it had happened by then, as two new columns, for survival questions
+        and models. Use this in place of a formula. Tell the user the answer under 'says', the rows under 'problems',
+        and ask what 'records' and 'asks_visits' ask."""
+        options = {"start": start, "end": end, "until": until, "unit": unit, "entry": entry, "visits": visits}
+        options["from_start"] = from_start
+        return app.act(project, "watched", table=table, save=save, **options)
+
     @app.tool("Show how long until something happens")
     def survival_curves(
         project: Project,
@@ -2118,6 +2189,7 @@ def _questions(app: Server) -> None:
         happened: Annotated[
             str | None, Field(description="Value of the event column that means it happened")
         ] = None,
+        ended_by: EndedBy = None,
         group: Annotated[str | None, Field(description="Compare the groups of this column")] = None,
         groups: Annotated[list[str] | None, Field(description="Only these groups")] = None,
         within: Annotated[
@@ -2125,13 +2197,39 @@ def _questions(app: Server) -> None:
             Field(description="Compare only rows that share a value of this column, or of all these"),
         ] = None,
         at: Annotated[float | None, Field(description="A moment to read the curves at")] = None,
+        upto: Annotated[
+            float | None,
+            Field(
+                description="Count the average time up to this moment; left out: the last one all groups reach"
+            ),
+        ] = None,
+        smooth: Annotated[
+            Literal["best", "weibull", "lognormal"] | None,
+            Field(
+                description="Add a smooth curve. With it, `at` may lie beyond the time watched, which is a guess"
+            ),
+        ] = None,
+        entry: Entry = None,
+        after: Annotated[
+            float | None, Field(description="Begin the curves at this moment, for rows that got that far")
+        ] = None,
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """Kaplan-Meier curves for a table where it has not happened yet for some rows: the time by which half had it,
-        and with groups a log-rank test and hazard ratio. It is logged."""
+        and with groups a log-rank test and hazard ratio. It also gives the average time up to a moment, and all pairs
+        of three or more groups. With ended_by, the share per outcome instead. It is logged.
+        Ask the user what each value of the event column means when there are three or more."""
         options = {"happened": happened, "group": group, "groups": groups, "within": within, "at": at}
-        options |= {"where": where, "family": family}
+        options |= {
+            "entry": entry,
+            "after": after,
+            "smooth": smooth,
+            "upto": upto,
+            "ended_by": ended_by,
+            "where": where,
+            "family": family,
+        }
         return app.act(project, "survival_curves", table=table, time=time, event=event, **options)
 
     @app.tool("Find what makes it happen sooner")
@@ -2144,6 +2242,7 @@ def _questions(app: Server) -> None:
         happened: Annotated[
             str | None, Field(description="Value of the event column that means it happened")
         ] = None,
+        ended_by: EndedBy = None,
         within: Annotated[
             str | list[str] | None,
             Field(description="Compare only rows that share a value of this column, or of all these"),
@@ -2151,14 +2250,47 @@ def _questions(app: Server) -> None:
         references: Annotated[
             dict[str, str] | None, Field(description="{factor: label} the other labels are compared with")
         ] = None,
+        entry: Entry = None,
         where: Where = None,
         family: Family = "",
     ) -> dict:
         """Hazard ratios from a Cox model: how many times as often it happens with each factor, the others held equal.
         It is logged. To predict new rows use a survival project and train_model."""
-        options = {"happened": happened, "within": within, "references": references}
-        options |= {"factors": factors, "where": where, "family": family}
+        options = {"happened": happened, "within": within, "references": references, "entry": entry}
+        options |= {"factors": factors, "ended_by": ended_by, "where": where, "family": family}
         return app.act(project, "survival_factors", table=table, time=time, event=event, **options)
+
+    @app.tool("Make the table of a paper on time until something happens")
+    def survival_table(
+        project: Project,
+        table: Table,
+        time: Annotated[str, Field(description="Column with how long each row was watched")],
+        event: Annotated[str, Field(description="Column that says if it had happened by then")],
+        group: Annotated[str, Field(description="A row for each value of this column")],
+        moments: Annotated[
+            list[float] | None, Field(description="Up to three moments for the share by then")
+        ] = None,
+        adjust: Annotated[
+            list[str] | None, Field(description="Columns held equal in a second hazard ratio")
+        ] = None,
+        happened: Annotated[
+            str | None, Field(description="Value of the event column that means it happened")
+        ] = None,
+        ended_by: EndedBy = None,
+        within: Annotated[
+            str | list[str] | None,
+            Field(description="Compare only rows that share a value of this column, or of all these"),
+        ] = None,
+        entry: Entry = None,
+        where: Where = None,
+        family: Family = "",
+    ) -> dict:
+        """One row per group: rows, events, time watched, half by, share by each moment, and hazard ratios against the
+        first group, alone and adjusted, all with 95% ranges. The figures of survival_curves and survival_factors in
+        one table, for a report. It is logged once."""
+        options = {"group": group, "moments": moments, "adjust": adjust, "happened": happened}
+        options |= {"ended_by": ended_by, "within": within, "entry": entry, "where": where, "family": family}
+        return app.act(project, "survival_table", table=table, time=time, event=event, **options)
 
     @app.tool("List the tests done", reads=True)
     def test_log(project: Project, family: str | None = None) -> list:
@@ -2603,6 +2735,7 @@ def _models(app: Server) -> None:
                 "column that means it happened"
             ),
         ] = None,
+        ended_by: EndedBy = None,
         seed: int | None = None,
         horizon: Annotated[int | None, Field(description="Forecasting: periods to forecast")] = None,
         every: Annotated[
@@ -2616,7 +2749,35 @@ def _models(app: Server) -> None:
             Literal["missing", "zero"] | None, Field(description="Forecasting: periods without rows")
         ] = None,
         season: Annotated[
-            int | None, Field(description="Forecasting: periods in a season; 1 for none")
+            int | list[int] | None,
+            Field(description="Forecasting: periods in a season, or in two, such as [24, 168]; 1 for none"),
+        ] = None,
+        step: Annotated[
+            int | None, Field(description="Forecasting: periods between two starts; found if left out")
+        ] = None,
+        delay: Annotated[
+            int | None, Field(description="Forecasting: how many periods late the data arrives")
+        ] = None,
+        level: Annotated[
+            float | None,
+            Field(
+                ge=0.5, le=0.95, description="Forecasting: share of values the range holds; 0.8 if left out"
+            ),
+        ] = None,
+        events: Annotated[
+            dict[str, str] | None,
+            Field(
+                description='Forecasting: holidays and other special days, past and coming: {"2024-12-25": "Christmas"}. '
+                "The same name every year"
+            ),
+        ] = None,
+        before_events: Annotated[int | None, Field(description="Forecasting: days before each event")] = None,
+        after_events: Annotated[int | None, Field(description="Forecasting: days after each event")] = None,
+        levels: Annotated[
+            list[str] | None,
+            Field(
+                description="Forecasting: also show totals by these columns, such as region and shop, and of all series"
+            ),
         ] = None,
         move_fills: Annotated[
             bool | None,
@@ -2630,8 +2791,10 @@ def _models(app: Server) -> None:
         The user is asked first if there is a split already."""
         approved(answer)
         options = {"strategy": strategy, "folds": folds, "test_size": test_size, "positive": positive}
-        options["move_fills"] = move_fills
+        options |= {"move_fills": move_fills, "ended_by": ended_by}
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
+        time_options |= {"step": step, "delay": delay, "level": level, "events": events}
+        time_options |= {"before_events": before_events, "after_events": after_events, "levels": levels}
         return await app.job(
             ctx, project, "split", table=table, seed=seed, season=season, **options, **time_options
         )
@@ -3059,10 +3222,64 @@ def _models(app: Server) -> None:
         run: Annotated[str | None, Field(description="Forecasting run, such as 0002")] = None,
         model: Annotated[str | None, Field(description="Or a registered model, such as demand@1")] = None,
         series: str | None = None,
+        plan: Annotated[
+            dict[str, str | float | bool] | None,
+            Field(description="Another value for columns known in advance, to compare: {'promo': 1}"),
+        ] = None,
     ) -> dict:
         """The periods after the end of a table, with a range for each value. One series at a time; use
-        score_table for all of them."""
-        return app.act(project, "forecast_view", source=table, run=run, model=model, series=series)
+        score_table for all of them. Columns known in advance need rows for these periods with a blank target."""
+        return app.act(project, "forecast_view", source=table, run=run, model=model, series=series, plan=plan)
+
+    @app.tool("Keep a forecast to correct it")
+    def keep_forecast(
+        project: Project,
+        table: Annotated[str, Field(description="Table with the history")],
+        run: Annotated[str | None, Field(description="Forecasting run, such as 0002")] = None,
+        model: Annotated[str | None, Field(description="Or a registered model, such as demand@1")] = None,
+    ) -> dict:
+        """Make a forecast and keep it as it is. The user can then put own numbers beside it (correct_forecast), and
+        compare both with what happened later (compare_forecast)."""
+        return app.act(project, "keep_forecast", source=table, run=run, model=model)
+
+    @app.tool("Show kept forecasts", reads=True)
+    def kept_forecasts(
+        project: Project,
+        forecast: Annotated[
+            str | None, Field(description="One of them, such as 0001. Left out: a list")
+        ] = None,
+        series: str | None = None,
+    ) -> dict:
+        """Kept forecasts with the corrections made by hand, and whether those lowered the error."""
+        if forecast is None:
+            return app.act(project, "kept_forecasts")
+        return app.act(project, "kept_forecast", forecast=forecast, series=series)
+
+    @app.tool("Correct a forecast by hand")
+    def correct_forecast(
+        project: Project,
+        forecast: Annotated[str, Field(description="Kept forecast, such as 0001")],
+        changes: Annotated[
+            list[dict[str, str | float | None]],
+            Field(
+                description="Numbers that the user gave: [{'time': '2024-05-01', 'series': 'Oslo', 'value': 120, 'reason': "
+                "'a fair'}]. A value of null takes one back"
+            ),
+        ],
+        by: Annotated[str, Field(description="Who decided the numbers: the name of the user")],
+    ) -> dict:
+        """Put the user's numbers beside a kept forecast, which itself never changes. Only numbers and reasons that the
+        user gave, never your own. Models do not learn from them."""
+        return app.act(project, "correct_forecast", forecast=forecast, changes=changes, by=by)
+
+    @app.tool("Compare a kept forecast with what happened")
+    def compare_forecast(
+        project: Project,
+        forecast: Annotated[str, Field(description="Kept forecast, such as 0001")],
+        table: Annotated[str, Field(description="Table with the history again, now with the new periods")],
+    ) -> dict:
+        """The error of the forecast and of the corrections, over the corrected periods that are known by now."""
+        return app.act(project, "compare_forecast", forecast=forecast, source=table)
 
     def may_evaluate(project: str, run: str, ctx: Context) -> Approval | Elicit[Approval]:
         store = app.store(project)
@@ -3106,6 +3323,14 @@ def _operations(app: Server) -> None:
         live: Annotated[
             bool, Field(description="Count these rows as real use of the model, for model_in_use")
         ] = False,
+        since: Annotated[
+            str | None,
+            Field(
+                description="Survival models, for rows already under way: the column with how long each row has been "
+                "there. The answer is then the chance that it happens within the next `ahead`"
+            ),
+        ] = None,
+        ahead: Annotated[float | None, Field(description="How far ahead, in the unit of the target")] = None,
         skip_bad: Annotated[
             bool,
             Field(
@@ -3124,6 +3349,7 @@ def _operations(app: Server) -> None:
         if (app.store(project).path / "exports" / Path(out).name).exists():
             raise PipelineError(f"{out} already exists in the exports folder. Choose another name.", "exists")
         options = {"run": run, "model": model, "output": output, "reasons": reasons, "live": live}
+        options |= {"since": since, "ahead": ahead}
         options["skip_bad"] = skip_bad
         options["rename"] = rename
         return await app.job(ctx, project, "score", source=table, name=out, **options)
@@ -3134,9 +3360,15 @@ def _operations(app: Server) -> None:
         run: RunId,
         ctx: Context,
         score_table: Annotated[str | None, Field(description="Also repeat the predictions for it")] = None,
+        since: Annotated[
+            str | None, Field(description="With score_table, as in the tool that scores a table")
+        ] = None,
+        ahead: Annotated[float | None, Field(description="As in the tool that scores a table")] = None,
     ) -> dict:
         """Write a run as a small Python project that repeats its scores without Ithax-ML."""
-        return await app.job(ctx, project, "export", run_id=run, score_table=score_table)
+        return await app.job(
+            ctx, project, "export", run_id=run, score_table=score_table, since=since, ahead=ahead
+        )
 
     @app.tool("Register a model version")
     async def register_model(
@@ -3321,11 +3553,18 @@ def _operations(app: Server) -> None:
         """Rows, drift and accuracy over time of a model whose use is recorded. Drift needs 1,000 rows in a
         period, accuracy 30 rows with a known outcome (add_outcomes). While outcomes are still arriving there is no
         verdict; `waiting` says why. `question` is something only the user can answer: ask them, then call
-        outcomes_arrive."""
+        outcomes_arrive. `chances` is for survival: what was said beside what happened."""
         return app.act(project, "live_use", model=model, every=every)
 
     def may_change_arrival(
-        project: str, model: str, arrive: str | None, silence: str | None, after: int | None, ctx: Context
+        project: str,
+        model: str,
+        arrive: str | None,
+        silence: str | None,
+        after: int | None,
+        complete: str | None,
+        unit: str | None,
+        ctx: Context,
     ) -> Elicit[Approval]:
         words = {
             "arrive": {
@@ -3341,8 +3580,11 @@ def _operations(app: Server) -> None:
         }
         said = [words[k][v] for k, v in (("arrive", arrive), ("silence", silence)) if v]
         said += [f"it counts as no news after {after} days"] if after else []
+        said += [f"everything that happened until {complete} is in the outcomes"] if complete else []
+        said += [f"its time is counted in {unit}"] if unit else []
         question = f"For the model '{model}' in '{project}': is it true that {', and '.join(said) or 'nothing changes'}?"
         options = [("--arrive", arrive), ("--silence", silence), ("--after", after)]
+        options += [("--complete-until", complete), ("--unit", unit)]
         command = f'run: ithax-ml live -p "{app.store(project).path}" --model "{model}"'
         return ask(ctx, question, command + "".join(f" {k} {v}" for k, v in options if v))
 
@@ -3362,11 +3604,23 @@ def _operations(app: Server) -> None:
             Field(description="What it means when nothing is heard: no is that it did not happen"),
         ] = None,
         after: Annotated[int | None, Field(ge=1, le=730, description="Days without news")] = None,
+        complete: Annotated[
+            str | None,
+            Field(
+                description="Only for the time until something happens: the day until which the outcomes are complete, "
+                "such as 2025-01-31. Rows without news count as still going until then"
+            ),
+        ] = None,
+        unit: Annotated[
+            Literal["hours", "days", "weeks", "months", "years"] | None,
+            Field(description="What that time is counted in, where the app asks"),
+        ] = None,
     ) -> dict:
         """How the outcomes of a watched model arrive and what silence means, for its accuracy in use. Only the user
         can know this, so they are asked."""
         approved(answer)
-        return app.act(project, "outcomes_arrive", model=model, arrive=arrive, silence=silence, after=after)
+        told = {"arrive": arrive, "silence": silence, "after": after, "complete": complete, "unit": unit}
+        return app.act(project, "outcomes_arrive", model=model, **told)
 
     @app.tool("Add real outcomes")
     async def add_outcomes(
@@ -3376,11 +3630,19 @@ def _operations(app: Server) -> None:
         ctx: Context,
         key: Annotated[str | None, Field(description="Id column; the one of the model if left out")] = None,
         actual: Annotated[
-            str | None, Field(description="Column with the outcome; the target if left out")
+            str | None,
+            Field(
+                description="Column with the outcome; the target if left out, or the event column for survival"
+            ),
+        ] = None,
+        time: Annotated[
+            str | None,
+            Field(description="Only for survival: column with how long it took; the target if left out"),
         ] = None,
     ) -> dict:
         """Tell what really happened to rows that a watched model answered, to see its accuracy in use."""
-        return await app.job(ctx, project, "add_outcomes", model=model, source=table, key=key, actual=actual)
+        about = {"model": model, "source": table, "key": key, "actual": actual, "time": time}
+        return await app.job(ctx, project, "add_outcomes", **about)
 
     @app.tool("Say where a column comes from", reads=True)
     def column_origin(

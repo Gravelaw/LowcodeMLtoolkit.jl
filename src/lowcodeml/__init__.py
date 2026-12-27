@@ -571,16 +571,33 @@ class Project:
 
         return regression(self.store, table, outcome, factors, **options)
 
+    def watched(self, table: str, start: str, end: str, until: str | None = None, **options: Any) -> dict:
+        """How long each row was watched and whether it had happened by then, from dates. `end` is blank where it has
+        not happened yet, and `until` says until when you know about those rows: a date, or the column with the day each
+        was last seen. Options: unit (days, hours, months, years), entry, from_start, visits, save."""
+        from .watched import watched
+
+        return watched(self.store, table, start, end, until, **options)
+
     def survival_curves(self, table: str, time: str, event: str, **options: Any) -> dict:
         """How long until it happens: curves with ranges, and a test with `group`. `time` is how long each row was
-        watched, `event` whether it had happened. Options: happened, group, groups, within, at, where."""
+        watched, `event` whether it had happened. Options: happened, group, groups, within, at, entry, after,
+        where."""
         from .survival import survival_curves
 
         return survival_curves(self.store, table, time, event, **options)
 
+    def survival_table(self, table: str, time: str, event: str, group: str, **options: Any) -> dict:
+        """The table that papers show: a row per group with events, time watched, half by, the share by up to three
+        `moments`, and hazard ratios, alone and with the columns of `adjust` held equal. Options: happened, groups,
+        within, entry, ended_by, where."""
+        from .survival import survival_table
+
+        return survival_table(self.store, table, time, event, group, **options)
+
     def survival_factors(self, table: str, time: str, event: str, factors: list[str], **options: Any) -> dict:
         """Hazard ratios from a Cox model: how much sooner it happens with each factor, the others held equal.
-        Options: happened, within, references, where."""
+        Options: happened, within, references, entry, where."""
         from .survival import survival_factors
 
         return survival_factors(self.store, table, time, event, factors, **options)
@@ -671,7 +688,10 @@ class Project:
     # ---- models
 
     def split(self, table: str, strategy: str | None = None, **options: Any) -> dict:
-        """Set test rows aside. Forecasting projects: horizon, every, combine, gaps and season."""
+        """Set test rows aside. Forecasting projects: horizon, every, combine, gaps, season,
+        step, delay, level, and events with before_events and after_events. `events` are holidays and other special days:
+        {"2024-12-25": "Christmas"}, pairs, or lines of text. `levels`, such as ["region", "shop"], also shows totals by
+        these columns and of all series."""
         from .training import make_split
 
         return make_split(self.store, table, strategy, **options)
@@ -894,16 +914,70 @@ class Project:
 
         return backtest_view(self.store, _run_id(run), series)
 
-    def forecast(self, run: dict | str | int, source: str | Path) -> pl.DataFrame:
-        """The next periods after the end of a table or file, with a range around each value."""
+    def forecast(
+        self, run: dict | str | int, source: str | Path, plan: dict[str, Any] | None = None
+    ) -> pl.DataFrame:
+        """The next periods after the end of a table or file, with a range around each value.
+
+        Columns known in advance need rows for these periods, with a blank target. `plan` tries another value for all of
+        them, such as {"promo": 1}."""
         import tempfile
 
         import polars as pl
 
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
             out = Path(folder) / "forecast.parquet"
-            self.predict(run, source, out)
+            self.predict(run, source, out, plan=plan)
             return pl.read_parquet(out)
+
+    def keep_forecast(self, run: dict | str | int, source: str | Path) -> dict:
+        """Make a forecast and keep it, so that it can be corrected by hand and later compared with what happened. `run` is
+        a run, or a registered model such as "demand@1"."""
+        from . import corrections
+
+        model = run if isinstance(run, str) and not run.isdigit() else None
+        return corrections.keep(self.store, str(source), run=None if model else _run_id(run), model=model)
+
+    def kept_forecasts(self, run: str | None = None, model: str | None = None) -> dict:
+        """The kept forecasts, and how their corrections did."""
+        from . import corrections
+
+        return corrections.kept(self.store, run, model)
+
+    def kept_forecast(self, forecast: dict | str | int, series: str | None = None) -> dict:
+        """One kept forecast: the periods of a series with your numbers, and both errors where it is known what happened."""
+        from . import corrections
+
+        return corrections.view(self.store, _kept_id(forecast), series)
+
+    def correct_forecast(
+        self, forecast: dict | str | int, changes: list[dict] | str | Path, by: str, reason: str = ""
+    ) -> dict:
+        """Put your numbers beside a kept forecast, which itself never changes: [{"time": "2024-05-01", "series": "Oslo",
+        "value": 120, "reason": "a fair"}]. None takes one back. Or name the file of `write_forecast`, filled in."""
+        from . import corrections
+
+        if isinstance(changes, str | Path):
+            return corrections.read(self.store, _kept_id(forecast), str(changes), by, reason)
+        return corrections.correct(self.store, _kept_id(forecast), changes, by, reason)
+
+    def write_forecast(self, forecast: dict | str | int, out: str | Path | None = None) -> dict:
+        """Write a kept forecast as a CSV file with a column for your numbers."""
+        from . import corrections
+
+        return corrections.write(self.store, _kept_id(forecast), out)
+
+    def compare_forecast(self, forecast: dict | str | int, source: str | Path) -> dict:
+        """Compare a kept forecast and its corrections with a table or file that holds what happened."""
+        from . import corrections
+
+        return corrections.compare(self.store, _kept_id(forecast), str(source))
+
+    def delete_forecast(self, forecast: dict | str | int) -> dict:
+        """Delete a kept forecast and its corrections."""
+        from . import corrections
+
+        return corrections.delete(self.store, _kept_id(forecast))
 
     def explain_rows(self, run: dict | str | int, **options: Any) -> dict:
         """SHAP values of many rows, summarized. Options: table, outcome, rows."""
@@ -960,8 +1034,9 @@ class Project:
         return final_evaluation(self.store, _run_id(run), by)
 
     def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key, rejects, and rename for columns
-        that the model knows under another name: {"Income": "income"}."""
+        """Score a file or an imported table. Options: output, contract, reasons, run_key, plan, rejects, and rename for columns
+        that the model knows under another name: {"Income": "income"}. For a model of the time until something happens
+        also since, the column with how long each row has been there, and ahead."""
         from .export import note_scoring, score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run, learned
@@ -977,7 +1052,7 @@ class Project:
         return result
 
     def export(self, run: dict | str | int, out: str | Path | None = None, **options: Any) -> dict:
-        """Write a standalone Python project. Options: score_table, output, contract."""
+        """Write a standalone Python project. Options: score_table, output, contract, since, ahead."""
         from .export import export_run
 
         return export_run(self.store, _run_id(run), out, **options)
@@ -1114,7 +1189,8 @@ class Project:
         return live_use(self.store, model, **options)
 
     def add_outcomes(self, model: str, source: str | Path, **options: Any) -> dict:
-        """What really happened to rows a watched model answered. Options: key, actual, options."""
+        """What really happened to rows a watched model answered. Options: key, actual, time, options. For
+        the time until something happens, `actual` is the event column and `time` the one with how long it took."""
         from .watch import add_outcomes
 
         return add_outcomes(self.store, model, str(source), **options)
@@ -1122,7 +1198,9 @@ class Project:
     def outcomes_arrive(self, model: str, **options: Any) -> dict:
         """Say how outcomes of a model arrive, which decides when its accuracy gets a verdict. `arrive` is "all" (for
         every row, sooner or later), "random" (rows picked at random) or "some". `silence` is what it means when nothing
-        was heard `after` so many days: "ask", "no" (it did not happen) or "unknown"."""
+        was heard `after` so many days: "ask", "no" (it did not happen) or "unknown". For the time until something
+        happens, say instead until which day the outcomes are `complete`, such as "2025-01-31", and, where the app asks,
+        the `unit` of the time."""
         from .watch import set_arrival
 
         return set_arrival(self.store, model, **options)
@@ -1139,6 +1217,10 @@ class Project:
         from .watch import collect
 
         return collect(self.store, model, folder)
+
+
+def _kept_id(forecast: dict | str | int) -> str | int:
+    return forecast["forecast"] if isinstance(forecast, dict) else forecast
 
 
 def _run_id(run: dict | str | int) -> str | int:
