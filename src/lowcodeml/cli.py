@@ -17,7 +17,7 @@ import signal
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -381,6 +381,12 @@ def build_parser() -> argparse.ArgumentParser:
         help='only rows of a period: "day=24 months" or day=2024-01-01..2024-12-31',
     )
     group.add_argument("--large", action="store_true", help="also more than 10 million rows or 2 GB")
+    group.add_argument(
+        "--version",
+        type=int,
+        metavar="N",
+        help="an older version of a Delta Lake table (default: the newest)",
+    )
 
     p = command(
         "refresh",
@@ -490,14 +496,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--remove", action="store_true", help="take the schedule out of the system again")
     tell_option(p)
 
-    p = sub.add_parser("connect", help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse)")
+    p = sub.add_parser(
+        "connect",
+        help="Connections to databases (PostgreSQL, TimescaleDB, ClickHouse, InfluxDB, Oracle, Delta Lake)",
+    )
     actions = p.add_subparsers(dest="action", required=True, metavar="action")
     p = command("add", "Keep a connection for all projects; asks for what is missing", actions, project=False)
     p.add_argument("name", help="what you want to call it, such as shop")
     p.add_argument("--kind", choices=KINDS)
     p.add_argument("--address", help="name of the server, such as db.example.org")
     p.add_argument("--port", type=int)
-    p.add_argument("--database")
+    p.add_argument("--database", help="its name; for Oracle the name of the service")
+    p.add_argument("--folder", help="for Delta Lake: the folder with the tables")
     p.add_argument("--user")
     p.add_argument(
         "--encryption",
@@ -507,7 +517,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--certificate", metavar="FILE", help="the certificate file of the server's owner")
     p.add_argument("--certificate-name", metavar="NAME", help="the name on it, when you reach it by another")
-    p.add_argument("--proxy", metavar="URL", help="web proxy, for ClickHouse: http://proxy.example.org:8080")
+    p.add_argument(
+        "--proxy", metavar="URL", help="web proxy, for ClickHouse and InfluxDB: http://proxy.example.org:8080"
+    )
     p.add_argument("--ask", action="store_true", help="ask for the password each time instead of keeping it")
     p = command("list", "The connections of this computer", actions, project=False)
     p = command("message", "A text that asks the owner of a database for access", actions, project=False)
@@ -2480,6 +2492,8 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     of_table = {"where": args.where or None, "since": args.since, "large": args.large or None}
     of_table["columns"] = "all" if args.columns == "all" else _names(args.columns or "") or None
     of_table = {k: v for k, v in of_table.items() if v}
+    if args.version is not None:
+        of_table["version"] = args.version
 
     def add(source: str, name: str | None = None) -> dict:
         from . import remote
@@ -2747,15 +2761,43 @@ def _run_connect(args: argparse.Namespace) -> Any:
     return found
 
 
+def _ask_server(args: argparse.Namespace, wanted: dict, ask: Callable) -> None:
+    from . import connections
+
+    ask("address", "Address of the server")
+    if "://" in (wanted["address"] or ""):
+        found = connections.parse_address(wanted["address"])
+        if found.pop("password", None):
+            print("The password in this address was left out. Type it below.", file=sys.stderr)
+        wanted |= {k: v for k, v in found.items() if not (k == "port" and args.port)}
+    kind = KINDS.get(wanted["kind"], {})
+    ask("port", "Port", str(kind.get("port", "")))
+    ask("database", "Name of the service" if wanted["kind"] == "oracle" else "Name of the database")
+    if kind.get("secret") != "Token":
+        ask("user", "User")
+
+
 def _add_connection(args: argparse.Namespace) -> dict:
     """What is not on the command line is asked, the password always, because a command line can be read by others."""
     from . import connections, passwords, remote
 
-    fields = ("kind", "address", "port", "database", "user", "encryption", "certificate", "certificate_name")
+    fields = (
+        "kind",
+        "address",
+        "port",
+        "database",
+        "folder",
+        "user",
+        "encryption",
+        "certificate",
+        "certificate_name",
+    )
     wanted: dict = {k: getattr(args, k) for k in (*fields, "proxy")} | {"name": args.name}
     wanted["keep"] = "ask" if args.ask else "store"
     if args.certificate:
         wanted["certificate"] = str(Path(args.certificate).absolute())
+    if args.folder:
+        wanted |= {"folder": str(Path(args.folder).expanduser().absolute()), "kind": args.kind or "delta"}
     person = sys.stdin.isatty()
 
     def ask(field: str, question: str, usual: str = "") -> None:
@@ -2764,16 +2806,11 @@ def _add_connection(args: argparse.Namespace) -> dict:
             wanted[field] = sys.stdin.readline().strip() or usual
 
     ask("kind", f"Kind of database ({', '.join(KINDS)})", "postgresql")
-    ask("address", "Address of the server")
-    if "://" in (wanted["address"] or ""):
-        found = connections.parse_address(wanted["address"])
-        if found.pop("password", None):
-            print("The password in this address was left out. Type it below.", file=sys.stderr)
-        wanted |= {k: v for k, v in found.items() if not (k == "port" and args.port)}
-    port = KINDS.get(wanted["kind"], {}).get("port", "")
-    ask("port", "Port", str(port))
-    ask("database", "Name of the database")
-    ask("user", "User")
+    kind = KINDS.get(wanted["kind"], {})
+    if "folder" in kind.get("fields", ()):
+        ask("folder", "Folder with the tables")
+    else:
+        _ask_server(args, wanted, ask)
     connection = connections.checked(wanted)
     try:
         password = passwords.find(connection, note=False)[0]  # from a file or a variable
@@ -2787,7 +2824,7 @@ def _add_connection(args: argparse.Namespace) -> dict:
                 f"{passwords.FILE}{passwords.variable(args.name)}.",
                 "password_needed",
             ) from None
-        given = password = getpass.getpass("Password: ")
+        given = password = getpass.getpass(f"{kind.get('secret', 'Password')}: ")
     tested = remote.test(connection, password)
     if tested["admin"]:
         print(f"warning: {tested['warns'][0]}", file=sys.stderr)

@@ -143,7 +143,7 @@ def tables_of(store: Store, sql: str) -> list[dict]:
     known, out = connections.load(), []
     for path in outside(sql):
         name = _connection(path, known)
-        held = name and _description(store, path, name, passwords.server_of(known[name]))
+        held = name and _description(store, path, name, passwords.source_of(known[name]))
         out.append({"connection": name or path[0], "table": held.full if held else ".".join(path[1:])})
     return out
 
@@ -156,7 +156,13 @@ def _place(connection: dict, path: tuple[str, ...]) -> dict:
     else:
         wanted, schema = path[1], None
     found = remote.list_tables(name)["tables"]
-    usual = "public" if connection["kind"] == "postgresql" else connection.get("database") or "default"
+    usual = {
+        "postgresql": "public",
+        "clickhouse": connection.get("database") or "default",
+        "influxdb": "iox",
+        "oracle": (connection.get("user") or "").upper(),
+        "delta": "main",
+    }[connection["kind"]]
     if schema is None and "." in wanted and not any(t["name"].lower() == wanted.lower() for t in found):
         schema, wanted = wanted.split(".", 1)
 
@@ -200,7 +206,7 @@ def _described(store: Store, path: tuple[str, ...], anew: bool) -> _Known:
             "not_found",
         )
     connection = connections.get(name)
-    server = passwords.server_of(connection)
+    server = passwords.source_of(connection)
     if not anew and (held := _description(store, path, name, server)):
         return held
     place = _place(connection, path)
@@ -459,7 +465,7 @@ def _gathered(store, sql, folder, paths, shown, large, fresh, consent, ask, prog
 def _kept_description(store: Store, path: tuple[str, ...]) -> _Known | None:
     known = connections.load()
     name = _connection(path, known)
-    return _description(store, path, name, passwords.server_of(known[name])) if name else None
+    return _description(store, path, name, passwords.source_of(known[name])) if name else None
 
 
 def _not_yet(path: tuple[str, ...]) -> PipelineError:
@@ -808,7 +814,7 @@ class _Apart:
             return False
         server = connections.load().get(made["connection"])
         return made["connection"] == table.connection or (
-            server is not None and passwords.server_of(server) == table.server
+            server is not None and passwords.source_of(server) == table.server
         )
 
     @staticmethod

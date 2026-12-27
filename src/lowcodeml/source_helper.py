@@ -47,6 +47,9 @@ from .source_base import (
     watched,
     web_problem,
 )
+from .source_delta import Delta
+from .source_influx import Influx
+from .source_oracle import Oracle
 from .sources import EXACT, Rule, checked, clickhouse_rule, local_conditions, postgres_rule, query
 
 MEMORY = 1 << 30  # bytes for this whole process, because DuckDB doesn't count what drivers use
@@ -574,6 +577,23 @@ def called(columns: list[str]) -> dict[str, str]:
     return out
 
 
+def _no_rows(raw: Path, columns: list[str], rules: dict[str, Rule], where: list[dict]) -> None:
+    """Some servers send nothing at all when no row fits. Then the empty table is made here."""
+    if any(raw.glob("*.parquet")) if raw.is_dir() else raw.stat().st_size:
+        return
+    names = [*columns, *(c for c in dict.fromkeys(one["column"] for one in where) if c not in columns)]
+    kinds = {"integer": "bigint", "number": "double", "boolean": "boolean", "date": "date"}
+    parts = [
+        f"null::{'timestamp' if rules[c].extra.get('utc') else 'varchar' if rules[c].extra.get('cast') else kinds.get(rules[c].target, 'varchar')}"
+        f' as "c{i}"'
+        for i, c in enumerate(names)
+    ]
+    db = engine()
+    to = raw / "000000.parquet" if raw.is_dir() else raw
+    db.execute(f"copy (select {', '.join(parts)} where false) to {text(str(to))} (format parquet)")
+    db.close()
+
+
 def finish(
     raw: Path,
     to: Path,
@@ -589,7 +609,8 @@ def finish(
 
     A server may send the same rows in another order each time. So they are sorted by the key, or by every column.
     Without `sort` they stay as they came, for rows that only a query reads."""
-    source, notes = f"read_parquet({text(str(raw))}, binary_as_string = true)", []
+    parts = str(raw / "*.parquet") if raw.is_dir() else str(raw)
+    source, notes = f"read_parquet({text(parts)}, binary_as_string = true)", []
     names = [*columns, *(c for c in dict.fromkeys(one["column"] for one in where) if c not in columns)]
     at = {c: f'"c{i}"' for i, c in enumerate(names)}
     with tempfile.TemporaryDirectory(dir=to.parent, prefix="sort-", ignore_cleanup_errors=True) as work:
@@ -605,9 +626,11 @@ def finish(
                 rule, c = rules[column], at[column]
                 if rule.target == EXACT:
                     looks += [
-                        f"max(length(regexp_extract({c}, '^-?0*(\\d*)', 1)))",
+                        # 1E+125 is how Oracle writes what has more digits than its text can hold.
+                        f"max(case when contains({c}, 'E') then 99 else length(regexp_extract({c}, '^-?0*(\\d*)', 1)) end)",
                         f"max(length(rtrim(regexp_extract({c}, '\\.(\\d*)$', 1), '0')))",
-                        f"count(*) filter ({c} is not null and not regexp_full_match({c}, '-?\\d+(\\.\\d+)?'))",
+                        f"count(*) filter ({c} is not null and not regexp_full_match({c}, '-?\\d+(\\.\\d+)?(E[+-]\\d+)?'))",
+                        f"count(*) filter (not contains({c}, 'E') and length(regexp_extract({c}, '^-?0*(\\d*)', 1)) > 15)",
                     ]
                 elif rule.target in ("date", "datetime", "moment"):
                     kind = (
@@ -617,21 +640,30 @@ def finish(
                         if rule.target == "moment"
                         else "timestamp"
                     )
-                    looks += [f"count(*) filter (isinf({c}::{kind}))", "0", "0"]
+                    looks += [f"count(*) filter (isinf({c}::{kind}))", "0", "0", "0"]
                 elif rule.target == "text":
-                    looks += [f"count(*) filter (contains({c}, chr(65533)))", "0", "0"]
+                    looks += [f"count(*) filter (contains({c}, chr(65533)))", "0", "0", "0"]
                 else:
-                    looks += ["0", "0", "0"]
+                    looks += ["0", "0", "0", "0"]
             seen = db.execute(f"select count(*), {', '.join(looks)} from {source}").fetchall()[0]
             arrived = seen[0]
             for i, column in enumerate(names):
                 rule, c = rules[column], at[column]
-                one, two, three = (n or 0 for n in seen[1 + 3 * i : 4 + 3 * i])
+                one, two, three, long = (n or 0 for n in seen[1 + 4 * i : 5 + 4 * i])
                 exprs[column] = c
                 if rule.target == EXACT:
-                    if one + two > 38 or (two == 0 and one > 18):
+                    if one + two > 38 and (two or one == 99) and not long and rule.extra.get("round"):
+                        exprs[column] = f"try_cast({c} as double)"
+                        notes.append(
+                            f"'{column}' has numbers with more than 38 digits. They are rounded to about 16."
+                        )
+                    elif one + two > 38 or (two == 0 and one > 18):
                         exprs[column] = f"nullif(nullif(nullif({c}, 'NaN'), 'Infinity'), '-Infinity')"
-                        what = "whole numbers too large" if two == 0 else "numbers with too many digits"
+                        what = (
+                            "whole numbers too large"
+                            if two == 0 and one < 99
+                            else "numbers with too many digits"
+                        )
                         notes.append(f"'{column}' has {what} to calculate with exactly. It came as text.")
                     else:
                         whole = two == 0
@@ -644,7 +676,9 @@ def finish(
                         )
                 elif rule.target in ("datetime", "moment", "date"):
                     kind = {"date": "date", "datetime": "timestamp", "moment": "timestamptz"}[rule.target]
-                    if not rule.type.startswith(("DateTime64(7", "DateTime64(8", "DateTime64(9")):
+                    if rule.extra.get("utc"):  # it says no zone, and means UTC
+                        exprs[column] = f"({c} at time zone 'UTC')"
+                    elif not rule.type.startswith(("DateTime64(7", "DateTime64(8", "DateTime64(9")):
                         exprs[column] = f"{c}::{kind}"
                     if one:
                         exprs[column] = f"case when isfinite({c}::{kind}) then {exprs[column]} end"
@@ -656,6 +690,8 @@ def finish(
                     notes.append(
                         f"'{column}': a character could not be read in {one:,} of the texts. It is shown as �."
                     )
+                elif rule.extra.get("cast"):
+                    exprs[column] = f"try_cast({c} as {rule.extra['cast']})"
                 if rule.note and column in columns:
                     notes.append(f"'{column}': {rule.note}.")
                 if rule.target == "moment" and column in columns:
@@ -702,7 +738,13 @@ def q(name: str) -> str:
 
 
 STOPPING: list[duckdb.DuckDBPyConnection] = []  # what else is working now, for `stop`
-SOURCES = {"postgresql": Postgres, "clickhouse": ClickHouse}
+SOURCES = {
+    "postgresql": Postgres,
+    "clickhouse": ClickHouse,
+    "influxdb": Influx,
+    "oracle": Oracle,
+    "delta": Delta,
+}
 
 
 class Helper:
@@ -786,6 +828,7 @@ class Helper:
         target = Path(to)
         raw, made = target.with_name(f"{target.name}.raw"), target.with_name(f"{target.name}.made")
         self.files = (raw, made)
+        self.source.long = any(rules[c].extra.get("long") for c in rules if c in wanted)
         too_much = threading.Event()
 
         def arrived(size: int) -> None:
@@ -813,8 +856,11 @@ class Helper:
                 self.source.fetch(sql, values, raw, seconds, arrived)
             if self.stopping:
                 raise Problem("stopped")
+            _no_rows(raw, wanted, rules, where)
             self.say({"stage": "Checking the values"})
             done = finish(raw, made, wanted, rules, where, table.get("key", []), named, sort)
+            if self.source.kind == "oracle" and any(rules[c].target == "text" for c in wanted):
+                done["notes"].append("Oracle keeps an empty text as a blank, so both arrive as blanks.")
             if old and (ids or key):
                 self.say({"stage": "Comparing with the copy from before"})
                 with self._working(target.parent) as db:
@@ -831,6 +877,7 @@ class Helper:
             "types": {named[c]: rules[c].type for c in wanted},
             "named": {named[c]: c for c in wanted if named[c] != c},
             "left": left,
+            "table_version": table.get("version"),
             "started": started,
             "version": self.source.about_version()
             if hasattr(self.source, "about_version")
@@ -951,6 +998,8 @@ class Helper:
 
     def leave_no_files(self) -> None:
         for path in self.files:
+            if path.is_dir():  # what comes in parts
+                shutil.rmtree(path, ignore_errors=True)
             path.unlink(missing_ok=True)
 
     def halt(self) -> threading.Thread:
@@ -974,7 +1023,7 @@ class Helper:
             self.halting.pop().join(10)
         self.over.clear()
         self.stopping = False
-        if isinstance(self.source, ClickHouse):
+        if hasattr(self.source, "stopped"):
             self.source.stopped = False
 
     def stop(self) -> None:
@@ -994,6 +1043,8 @@ def _trusted(folder: str, connection: dict) -> str:
         if not Path(named).is_file():
             raise Problem("certificate_file")
         return named
+    if not connection.get("address"):
+        return ""
     context = ssl.create_default_context()
     known = context.get_ca_certs(binary_form=True)
     if not known and (file := ssl.get_default_verify_paths().cafile):

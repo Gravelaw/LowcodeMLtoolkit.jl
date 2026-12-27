@@ -50,6 +50,7 @@ from . import (
     pipelines,
     refresh,
     registry,
+    remote,
     renewal,
     report,
     report_page,
@@ -201,6 +202,17 @@ class Workspace:
                     "forbidden",
                 )
             outside_projects(real.parent)
+
+    def may_connect(self, connection: Any) -> None:
+        """A folder with Delta tables lies in an approved folder, too, or was connected on the command line."""
+        folder = remote.folder_of(connection) if isinstance(connection, dict) else None
+        if folder and not any(folder.resolve().is_relative_to(r) for r in self.roots.values()):
+            raise PipelineError(
+                f"The app may only read these folders here: {', '.join(map(str, self.roots.values()))}. Start it with "
+                "--root for another one, or connect it with ithax-ml connect add.",
+                "forbidden",
+                [{"field": "folder"}],
+            )
 
     def list(self, root: str, relative: str) -> dict:
         folder = self.resolve(root, relative)
@@ -544,6 +556,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def act(project: str, action: str, params: dict = Body(default={})) -> Any:
         if action not in IMMEDIATE:
             raise PipelineError(f"Unknown action '{action}'.", "not_found")
+        if action in ("test_connection", "save_connection"):
+            workspace.may_connect(params.get("connection"))
         return run_action(workspace.store(project), action, params)
 
     @app.post("/api/projects/{project}/uploads", status_code=201)

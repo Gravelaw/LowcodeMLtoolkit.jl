@@ -24,6 +24,7 @@ from pathlib import Path
 from .own_code import home_folder
 from .portable import PipelineError
 from .project import digest, file_lock, read_json, write_json
+from .sources import KINDS
 
 VARIABLE, FILE = "ITHAX_ML_PASSWORD_", "ITHAX_ML_PASSWORD_FILE_"
 SECRETS = Path("/run/secrets")  # where Docker puts them
@@ -63,6 +64,13 @@ def server_of(connection: dict) -> str:
     """What a password was typed for. Another address, port, user or encryption is another server."""
     keys = ("kind", "address", "port", "user", "encryption", "certificate", "certificate_name", "proxy")
     return digest([connection.get(k) or "" for k in keys], 32)
+
+
+def source_of(connection: dict) -> str:
+    """Whose tables these are. Another database on the same server has others, under the same names."""
+    return digest(
+        [server_of(connection), connection.get("database") or "", connection.get("folder") or ""], 32
+    )
 
 
 # ---- where the password of a variable or a file may go
@@ -217,6 +225,9 @@ def find(connection: dict, note: bool = True) -> tuple[str, str, list[str]]:
     """The password, where it was found and warnings. Without one, the error `password_needed` asks the person.
 
     `note` is false for a connection that is only tried and not kept."""
+    secret = KINDS.get(connection["kind"], {}).get("secret", "Password")
+    if secret is None:
+        return "", "none", []
     name, server = connection["name"], server_of(connection)
     outside, moved = _outside(name), False
     if outside and _meant_for(connection, note):
@@ -225,12 +236,17 @@ def find(connection: dict, note: bool = True) -> tuple[str, str, list[str]]:
         if held and held[0] == server:
             return held[1], where, []
         moved |= bool(held)
-    why = f"What is the password of {connection.get('user') or 'the user'} on {name}?"
+    secret, whom = secret.lower(), connection.get("user") or "the user"
+    why = (
+        f"What is the token for {name}?"
+        if secret == "token"
+        else f"What is the password of {whom} on {name}?"
+    )
     if moved or outside:
-        whose = f"The one in the {outside[1]}" if outside else "Its password"
+        whose = f"The one in the {outside[1]}" if outside else f"Its {secret}"
         why = (
             f"The address, the user or the encryption of {name} changed. {whose} was meant for another server, so type "
-            "the password again."
+            f"the {secret} again."
         )
     raise PipelineError(
         why,

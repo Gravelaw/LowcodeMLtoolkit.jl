@@ -36,6 +36,7 @@ FIELDS = (
     "address",
     "port",
     "database",
+    "folder",
     "user",
     "encryption",
     "certificate",
@@ -116,6 +117,10 @@ def checked(connection: dict) -> dict:
     out["name"] = check_name(str(connection.get("name") or ""), "name for a connection")
     if out["kind"] not in KINDS:
         raise PipelineError(f"Choose the kind of database: {', '.join(k['label'] for k in KINDS.values())}.")
+    kind = KINDS[out["kind"]]
+    if "folder" in kind["fields"]:
+        return _checked_folder(out)
+    out["folder"] = None
     address = str(out["address"] or "")
     if not address:
         raise PipelineError("Type the address of the server.", "field", [{"field": "address"}])
@@ -127,13 +132,18 @@ def checked(connection: dict) -> dict:
         )
     out["address"] = address.strip("[]")
     try:
-        out["port"] = int(out["port"] or KINDS[out["kind"]]["port"])
+        out["port"] = int(out["port"] or kind["port"])
         if not 0 < out["port"] < 65536:
             raise ValueError
     except (TypeError, ValueError):
         raise PipelineError("The port is a number from 1 to 65535.", "field", [{"field": "port"}]) from None
     for field, called in (("database", "database"), ("user", "user")):
-        if out["kind"] == "postgresql" and not out[field]:
+        if field in kind["fields"] and not out[field]:
+            called = (
+                "service (Oracle has no other name for a database)"
+                if out["kind"] == "oracle" and field == "database"
+                else called
+            )
             raise PipelineError(f"Type the name of the {called}.", "field", [{"field": field}])
         if any(ord(c) < 32 for c in out[field] or ""):
             raise PipelineError(
@@ -155,9 +165,11 @@ def checked(connection: dict) -> dict:
     if out["certificate"] and not Path(out["certificate"]).is_file():
         raise PipelineError("There is no such file with a certificate.", "field", [{"field": "certificate"}])
     if out["proxy"]:
-        if out["kind"] == "postgresql":
+        if not kind.get("web"):
             raise PipelineError(
-                "PostgreSQL can't be reached through a web proxy.", "field", [{"field": "proxy"}]
+                f"{kind['label'].split(' or ')[0]} can't be reached through a web proxy.",
+                "field",
+                [{"field": "proxy"}],
             )
         proxy = urllib.parse.urlsplit(out["proxy"])
         if proxy.scheme != "http" or not proxy.hostname or proxy.username:
@@ -165,6 +177,16 @@ def checked(connection: dict) -> dict:
                 "Write the proxy as http://name:port, without a password.", "field", [{"field": "proxy"}]
             )
     return out
+
+
+def _checked_folder(out: dict) -> dict:
+    folder = Path(str(out["folder"] or "")).expanduser()
+    if not out["folder"] or not folder.is_absolute():
+        raise PipelineError("Type the whole path of the folder.", "field", [{"field": "folder"}])
+    if not folder.is_dir():
+        raise PipelineError(f"There is no folder {folder}.", "field", [{"field": "folder"}])
+    kept = {"kind": out["kind"], "name": out["name"], "folder": str(folder.resolve())}
+    return {**dict.fromkeys(FIELDS), **kept, "keep": "ask", "encryption": "checked"}
 
 
 def save(connection: dict, password: str | None = None, before: str | None = None) -> dict:
@@ -237,7 +259,7 @@ def listed() -> list[dict]:
 def brief() -> list[dict]:
     """What a page needs to list the connections of this user."""
     return [
-        {"name": n, "label": KINDS[c["kind"]]["label"], "database": c.get("database")}
+        {"name": n, "label": KINDS[c["kind"]]["label"], "database": c.get("database") or c.get("folder")}
         for n, c in load().items()
     ]
 
@@ -325,6 +347,7 @@ def parse_address(address: str) -> dict:
     except ValueError:
         raise refusal from None
     kinds = {"postgresql": "postgresql", "postgres": "postgresql", "timescaledb": "postgresql"}
+    kinds |= {"oracle": "oracle", "influxdb": "influxdb", "influxdb3": "influxdb"}
     kinds |= dict.fromkeys(("clickhouse", "clickhouses", "clickhousedb", "https", "http"), "clickhouse")
     kind = kinds.get(parts.scheme.lower())
     if not kind or not parts.hostname:
@@ -347,26 +370,54 @@ def parse_address(address: str) -> dict:
 
 def message(kind: str = "postgresql") -> str:
     """A text for the person who runs the database, that asks for all that is needed."""
-    label = KINDS[kind]["label"].split(" or ")[0]
-    if kind == "postgresql":
-        how = (
-            "  CREATE ROLE ithax_reader LOGIN PASSWORD '...';\n"
-            "  GRANT pg_read_all_data TO ithax_reader;   -- version 14 or later; or GRANT SELECT on single tables\n"
-            "  ALTER ROLE ithax_reader SET default_transaction_read_only = on;"
+    known = KINDS[kind]
+    if kind == "delta":
+        return (
+            "Hello,\n\nI would like to read your Delta Lake tables with Ithax-ML, a program on my computer. It only reads, and "
+            "copies the tables that I choose.\n\nPlease tell me the folder on the network drive where they lie, and give my "
+            "account the right to read it. The right to write is not needed.\n\nThank you!"
         )
+    label = known["label"].split(" or ")[0]
+    how = _HOW[kind]
+    if kind == "influxdb":
+        wanted = "four things: address, port, name of the database and a token"
     else:
-        how = (
-            "  CREATE USER ithax_reader IDENTIFIED BY '...' SETTINGS readonly = 1;\n"
-            "  GRANT SELECT ON sales.* TO ithax_reader;   -- the database that I need"
-        )
-    five = "address, port, name of the database, user and password"
-    port = " Please send the port for HTTPS, usually 8443." if kind == "clickhouse" else ""
+        named = "service name" if kind == "oracle" else "name of the database"
+        wanted = f"five things: address, port, {named}, user and password"
+    port = _PORTS.get(kind, "")
+    secret, account = known["secret"].lower(), "A token" if kind == "influxdb" else "An account"
     return (
         f"Hello,\n\nI would like to read tables from our {label} database with Ithax-ML, a program on my computer. It only "
-        f"reads, and copies the tables that I choose.\n\nPlease send me five things: {five}.{port} Please send the "
-        "password by another way than the rest.\n\nAn account that may only read is best. For example:\n\n"
+        f"reads, and copies the tables that I choose.\n\nPlease send me {wanted}.{port} Please send the "
+        f"{secret} by another way than the rest.\n\n{account} that may only read is best. For example:\n\n"
         f"{how}\n\nIf the server has a certificate of your own, please send me its certificate file, too.\n\nThank you!"
     )
+
+
+_PORTS = {
+    "clickhouse": " Please send the port for HTTPS, usually 8443.",
+    "oracle": " Please send the port with TLS (TCPS), often 2484. Oracle's own network encryption is not enough.",
+}
+_HOW = {
+    "postgresql": (
+        "  CREATE ROLE ithax_reader LOGIN PASSWORD '...';\n"
+        "  GRANT pg_read_all_data TO ithax_reader;   -- version 14 or later; or GRANT SELECT on single tables\n"
+        "  ALTER ROLE ithax_reader SET default_transaction_read_only = on;"
+    ),
+    "clickhouse": (
+        "  CREATE USER ithax_reader IDENTIFIED BY '...' SETTINGS readonly = 1;\n"
+        "  GRANT SELECT ON sales.* TO ithax_reader;   -- the database that I need"
+    ),
+    "oracle": (
+        '  CREATE USER ithax_reader IDENTIFIED BY "...";\n'
+        "  GRANT CREATE SESSION TO ithax_reader;\n"
+        "  GRANT READ ON sales.orders TO ithax_reader;   -- each table that I need; READ can't lock rows, SELECT can"
+    ),
+    "influxdb": (
+        '  influxdb3 create token --permission "db:sales:read" --name ithax-reader   # InfluxDB 3 Enterprise\n'
+        "  InfluxDB 3 Core has only tokens that may do everything."
+    ),
+}
 
 
 # ---- which project may use a connection
@@ -390,7 +441,7 @@ def _allowed() -> dict:
 
 def allow(store: Store, name: str, tables: list[str]) -> None:
     """The user's own yes: this project may read these tables."""
-    server = passwords.server_of(get(name))
+    server = passwords.source_of(get(name))
     folder()
     with file_lock(_allowed_file().with_name(".allowed-connections.lock")):
         known = _allowed()
@@ -409,7 +460,7 @@ def consent(store: Store, wanted: list[dict]) -> None:
 def require(store: Store, name: str, tables: list[str]) -> None:
     """Refuse with a question when this project was not allowed to read these tables on this computer."""
     held = _allowed().get(_key(store), {}).get(name) or {}
-    server = passwords.server_of(get(name))
+    server = passwords.source_of(get(name))
     missing = [t for t in tables if t not in held.get("tables", []) or held.get("server") != server]
     if missing:
         what = f"{len(missing)} tables" if len(missing) > 1 else "a table"
@@ -451,10 +502,21 @@ _WORDS = {
     "memory_there": "{name} ran out of memory for this. Choose fewer columns or rows.",
     "proxy": "The web proxy for {name} did not let the connection through. Check the proxy.",
     "redirect": "{name} sent us on to another address. This is not followed, because the password was typed for this one.",
-    "not_this_kind": "What answers there is not a ClickHouse database. For ClickHouse, use its port for HTTP, usually 8443.",
-    "missing_extra": 'Reading PostgreSQL needs one more package. Install it with: pip install "lowcodeml[postgres]"',
-    "extra_version": "The package for PostgreSQL does not fit the DuckDB that is installed. Install both again with: pip "
-    'install --upgrade "lowcodeml[postgres]"',
+    "not_this_kind": "What answers there is not the kind of database that you chose. For ClickHouse, use its port for HTTP, "
+    "usually 8443, and for InfluxDB 3 usually 8181.",
+    "missing_extra": 'Reading this kind of database needs one more package. Install it with: pip install "lowcodeml[{text}]"',
+    "extra_version": "A package for {name} does not fit the DuckDB that is installed. Install both again with: pip "
+    'install --upgrade "lowcodeml[postgres,delta]"',
+    "own_encryption": "{name} asks for Oracle's own network encryption, or is older than version 12.1. Neither can be used "
+    "here. Ask for a port with TLS (TCPS), often 2484.",
+    "no_folder": "The folder of {name} is not there. Is the drive connected?",
+    "no_version": "This version of the table is no longer there. Older versions are deleted at the source after a while. "
+    "Choose another one.",
+    "outside_folder": "The list of this table names files outside of its own folder. They are not read, because a table from "
+    "somebody else could bring in any file that way.",
+    "files_gone": "Files of this version of the table are gone. They are deleted at the source after a while. Choose a newer "
+    "version.",
+    "shorter": "{name} does not read such a long time in one go. Choose a shorter period.",
     "helper": "The part that talks to {name} ended without a word. Try again.",
     "large": "{name} sent more than 2 GB, so this was stopped. Nothing was kept. Choose fewer rows or columns, or read all of "
     "it on purpose.",
@@ -480,9 +542,16 @@ def tested(name: str, found: dict) -> dict:
     """What the test of a connection says. It never says "safe": what functions on the server do stays hidden."""
     count = found["tables"]
     says, warns = [f"Connected. {count:,} {'table' if count == 1 else 'tables'}."], []
-    if found["admin"]:
+    if found.get("unknown_rights"):
         warns.append(
-            "This account can do anything on the server. Ithax-ML only reads, but ask for a smaller account."
+            "InfluxDB does not say what this token may do. Ithax-ML only reads, but a token that may only read is better."
+        )
+    elif found["admin"]:
+        warns.append(
+            "This token can do anything on the server: InfluxDB 3 Core has no others. Ithax-ML only reads. Keep the token "
+            "as safe as the password of an administrator."
+            if found.get("token")
+            else "This account can do anything on the server. Ithax-ML only reads, but ask for a smaller account."
         )
     elif found["changes"]:
         names, many = found["changes"], len(found["changes"])
