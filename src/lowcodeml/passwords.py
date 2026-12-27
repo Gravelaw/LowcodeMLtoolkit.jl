@@ -65,6 +65,11 @@ def server_of(connection: dict) -> str:
     return digest([connection.get(k) or "" for k in keys], 32)
 
 
+def source_of(connection: dict) -> str:
+    """Whose tables these are. Another database on the same server has others, under the same names."""
+    return digest([server_of(connection), connection.get("database") or ""], 32)
+
+
 # ---- where the password of a variable or a file may go
 
 
