@@ -288,6 +288,11 @@ def test_one_question_before_a_table_with_test_rows_is_explored(page, workbench,
     expect(question).to_have_count(1)
     question.get_by_role("button", name="Not now").click()
     expect(page.get_by_text("asked can show test rows of customers").first).to_be_visible()
+    # A "not now" holds for the whole visit: another chart only gives the reason.
+    page.evaluate("location.hash = location.hash.replace('across=twice', 'across=gone')")
+    expect(page.get_by_label("Across")).to_have_value("gone")
+    expect(page.get_by_text("asked can show test rows of customers").first).to_be_visible()
+    expect(question).to_have_count(0)
     page.reload()
     question.get_by_role("button", name="Yes, explore it").click()
     expect(page.locator("svg.chart, .chart svg").first).to_be_visible()

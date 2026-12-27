@@ -4,9 +4,13 @@ as one that does: then the rows are looked for by the other columns, or a person
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
+
+import duckdb
 
 from . import data as tables
 from . import portable as core
@@ -22,7 +26,6 @@ _EVERY = re.compile(
     re.IGNORECASE,
 )
 _ROWS = re.compile(r"\b(?:where|having|qualify|on|using)\b", re.IGNORECASE)
-_WINDOW = re.compile(r"\w+\s*\([^()]*\)[^(),]*\bover\s*(?:\([^()]*\)|\w+)", re.IGNORECASE)
 
 
 @dataclass
@@ -130,8 +133,7 @@ class _Search:
             return everything
         else:
             out.columns = self.by_query(text, columns, before)
-            names = set().union(*(h.columns for h in before.values()))
-            out.moved |= any(_mentions(names, part) for part in _WINDOW.findall(text))
+            out.moved |= bool(out.columns) and self.moves(text, before)
         return out
 
     def by_query(self, text: str, columns: set[str], before: dict[str, _Held]) -> set[str]:
@@ -147,6 +149,84 @@ class _Search:
         every = low | {c.lower() for h in before.values() for c in h.every}
         read = queries.columns_read(text, sorted(columns), every)
         return {c for c in columns if c not in read or read[c] & low}
+
+    def moves(self, text: str, before: dict[str, _Held]) -> bool:
+        """Whether a query can put the target of one row beside the values of another: with a window function that
+        reads it, or by reading these rows twice, unless both are matched by the id of a row."""
+        with duckdb.connect(":memory:") as parser:
+            said = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [text]).fetchone()[0])
+        if said["error"]:
+            return True
+        names = {n.lower() for h in before.values() for n in h.columns}
+        ids = {c.lower() for c, r in self.known[self.split["table"]]["roles"].items() if r == "id"}
+        # Only in a table that no query made is the id surely that of the row.
+        plain = {t.lower() for t in before if not _made(tables.table_meta(self.store, t)["source"])}
+        files = {t: tables.origins(tables.table_meta(self.store, t)).keys() for t in before}
+        held = set().union(*(files[t] for t, h in before.items() if h.columns))
+        whole = {t.lower() for t in before if files[t] & held}  # a table with only other rows moves nothing
+
+        def table(node: Any) -> str | None:
+            return node["table_name"].lower() if node.get("type") == "BASE_TABLE" else None
+
+        def by_id(join: dict) -> bool:
+            if {table(join["left"]), table(join["right"])} - plain or join["ref_type"] != "REGULAR":
+                return False
+            condition = join.get("condition")
+            parts = (
+                condition["children"] if (condition or {}).get("type") == "CONJUNCTION_AND" else [condition]
+            )
+            pairs = [
+                [side["column_names"] for side in (p["left"], p["right"])]
+                for p in parts
+                if p
+                and p["type"] == "COMPARE_EQUAL"
+                and p["left"]["class"] == p["right"]["class"] == "COLUMN_REF"
+            ]
+            using = {c.lower() for c in join.get("using_columns") or []}
+            return bool(using & ids) or any(
+                a[-1].lower() == b[-1].lower() and a[-1].lower() in ids and a[:-1] != b[:-1] for a, b in pairs
+            )
+
+        def reads(node: Any) -> bool:
+            """Whether something in a window function is the target, or every column, or a whole row."""
+            if isinstance(node, list):
+                return any(map(reads, node))
+            if not isinstance(node, dict):
+                return False
+            named = [c.lower() for c in node.get("column_names") or []]
+            one = len(named) == 1 and named[0] in rows  # a whole row as one value
+            return one or bool({*named} & names) or any(map(reads, node.values()))
+
+        def times(node: Any, known: dict[str, int]) -> int:
+            """How many times these rows are read for one row of the result. Parts of a UNION stand below each other."""
+            if isinstance(node, list):
+                return sum(times(n, known) for n in node)
+            if not isinstance(node, dict):
+                return 0
+            if node.get("cte_map"):
+                known = dict(known)
+                for one in node["cte_map"]["map"]:
+                    known[one["key"].lower()] = times(one["value"]["query_node"], known)
+            if (name := table(node)) is not None:
+                return known.get(name, 0)
+            rest = [v for k, v in node.items() if k != "cte_map"]
+            if node.get("type") == "SET_OPERATION_NODE":
+                return max(times(n, known) for n in node["children"])
+            return sum(times(v, known) for v in rest) - (node.get("type") == "JOIN" and by_id(node))
+
+        def inside(node: Any) -> list[dict]:
+            nodes = node.values() if isinstance(node, dict) else node if isinstance(node, list) else []
+            return ([node] if isinstance(node, dict) else []) + [n for item in nodes for n in inside(item)]
+
+        query = said["statements"][0]["node"]
+        parts = inside(query)
+        rows = whole | {n["alias"].lower() for n in parts if n.get("ref_type") or table(n) if n.get("alias")}
+        given = [n for n in parts if n.get("class") and n.get("alias")]
+        while new := {n["alias"].lower() for n in given if reads(n)} - names:
+            names |= new  # the target under a name that the query itself gives
+        if any(n.get("class") == "WINDOW" and reads(n) for n in parts):
+            return True
+        return times(query, dict.fromkeys(whole, 1)) > 1
 
 
 def after(held: _Held, steps: list[dict]) -> _Held:
@@ -173,12 +253,17 @@ def _mentions(names: set[str], text: str) -> bool:
 
 
 def _whole_row(before: dict[str, _Held], text: str) -> bool:
-    """Whether a query takes a whole row as one value: `SELECT to_json(orders) FROM orders`."""
+    """Whether a query takes a whole row as one value: `SELECT to_json(o) FROM orders o`."""
+    called = {
+        n
+        for t in before
+        for n in re.findall(rf'(?<!\w){re.escape(t)}"?\s+(?:as\s+)?"?(\w+)', text, re.IGNORECASE)
+    }
     return any(
         re.search(
             rf'(?:\bselect|\bby|,|\w\()\s*"?{re.escape(t)}"?\s*(?:,|\)|\bas\b|\bfrom\b)', text, re.IGNORECASE
         )
-        for t in before
+        for t in {*before, *called}
     )
 
 
