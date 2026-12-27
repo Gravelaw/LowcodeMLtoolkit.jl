@@ -125,8 +125,26 @@ def patiently(action: Callable[[], Any]) -> Any:
     return action()
 
 
+class FileOpen(PipelineError, PermissionError):
+    """Another program did not let go of a file. Whoever has another way out catches it as a PermissionError; else its
+    words reach the user."""
+
+    def __init__(self, name: str):
+        self.said = (
+            f"Another program, such as a virus scanner or a backup, holds {name} open, so it could not be put in its place. "
+            "Close it there, or try again in a moment."
+        )
+        super().__init__(self.said, "file_open")
+
+    def __str__(self) -> str:
+        return self.said
+
+
 def replace(source: Path, target: Path) -> None:
-    patiently(lambda: os.replace(source, target))
+    try:
+        patiently(lambda: os.replace(source, target))
+    except PermissionError as error:
+        raise FileOpen(target.name) from error
 
 
 def write_json(path: Path, value: Any) -> None:
