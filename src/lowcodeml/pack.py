@@ -20,6 +20,7 @@ from . import (
     combine,
     data,
     figures,
+    further,
     holds,
     networks,
     own_code,
@@ -187,7 +188,12 @@ def _runs(store: Store, findings: list[dict]) -> list[dict]:
 
 def _run(run: dict) -> dict:
     """What it takes to train the run again. No curve goes along, because its points can be single rows."""
-    return {**{k: run[k] for k in _OF_A_RUN if k in run}, "split": run["split"]}
+    came = further.chosen_in(run)
+    return {
+        **{k: run[k] for k in _OF_A_RUN if k in run},
+        **({"settings_from": {**came, "elsewhere": True}} if came else {}),
+        "split": run["split"],
+    }
 
 
 def _tested(store: Store, run: dict) -> bool:
