@@ -187,3 +187,65 @@ def test_the_last_overview_is_taken_also_within_one_second(shop, monkeypatch):
         p = shop(holes(i, rows=rows))
         p.overview("t")
     assert [k["rows"] for k in p.overview_since("t")["choice"]] == sizes[-2::-1]
+
+
+def visits(seed, blank=0.2, each=10, own=False, people=120):
+    """Several rows per person: all of a person are blank, or each person has blanks at a rate of their own."""
+    rng = np.random.default_rng([seed, each])
+    who, level = np.repeat(np.arange(people), each), rng.normal(size=people)
+    rate = rng.beta(2 * blank, 2 * (1 - blank), people) if own else (rng.random(people) < blank).astype(float)
+    value = level[who] + rng.normal(size=len(who))
+    far = np.where(rng.random(people) < 0.03, 90.0, 0.0)[who] + rng.normal(size=len(who))
+    frame = pl.DataFrame({"patient_id": [f"P{i:04d}" for i in who], "far": far.round(3)})
+    dose = (
+        pl.when(pl.Series(rng.random(len(who)) < rate[who])).then(None).otherwise(pl.Series(value.round(1)))
+    )
+    return frame.with_columns(dose.alias("dose"))
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_blanks_are_counted_by_person(shop, own):
+    """Rows of one person are alike, so 1,200 rows of 120 people say much less than 1,200 people."""
+    p, called = shop(visits(0, own=own)), 0
+    for seed in range(1, 21):
+        p.overview("t")
+        shop(visits(seed, own=own))
+        found = p.overview_since("t")
+        assert "blanks" in {x["kind"] for x in found["since"]}
+        called += any(x["status"] != "same" for x in found["since"])
+    assert called <= 3  # 16 and 6 of 20 when each row counted by itself
+    p.overview("t")
+    shop(visits(50, blank=0.55, own=own))
+    [blanks] = [x for x in p.overview_since("t")["since"] if x["kind"] == "blanks"]
+    assert blanks["status"] == "changed"
+
+
+def test_an_overview_from_before_persons_were_counted(shop):
+    """It is still compared, with the measure of the rows that are there now, also when both are that old."""
+    p = shop(visits(1))
+    assert "alike" not in p.overview("t")
+    shop(visits(2))
+    p.overview("t")
+    for file in samples.folder(p.store).glob("t-*.json"):
+        kept = read_json(file)
+        assert kept["alike"]["persons"] == 120 and 8 < kept["alike"]["each"]["blanks dose"] < 12
+        write_json(file, {k: v for k, v in kept.items() if k != "alike"})
+    assert {x["status"] for x in p.overview_since("t")["since"]} == {"same"}
+
+
+def test_how_alike_rows_are_is_in_no_answer(shop):
+    p = shop(visits(1))
+    assert "alike" not in p.overview("t") and "alike" not in p.overview("t")  # made, and read from the file
+    shop(visits(2))
+    assert "alike" not in overview.kept_overview(p.store, "t", old=True)
+    assert "alike" not in str(p.overview_since("t"))
+
+
+def test_few_persons_are_said(shop):
+    for people, few in ((35, True), (120, False)):
+        for seed in (1, 2):
+            p = shop(visits(seed, people=people))
+            p.overview("t")
+        assert any("Fewer than 50 persons" in n for n in p.overview_since("t")["notes"]) == few
+        for file in samples.folder(p.store).glob("t-*.json"):
+            file.unlink()

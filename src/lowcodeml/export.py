@@ -101,7 +101,8 @@ RUN_SCRIPT = (
     + SPLIT_AGAIN
     + """\
 # 4. Cross-validate. Preparation is learned from the training rows of each fold.
-scores, *_ = pipeline.cross_validate(table, spec)
+gaps = pipeline.np.full(table.height, pipeline.np.nan)  # how far each answer was off, for the ranges
+scores, *_ = pipeline.cross_validate(table, spec, **({{"gaps": gaps}} if spec.get("range") else {{}}))
 problems = 0
 for metric, value in pipeline.summarize(scores).items():
     before = expected["validation"][metric]["mean"]
@@ -111,6 +112,8 @@ for metric, value in pipeline.summarize(scores).items():
 
 # 5. Refit on all development rows and predict.
 fitted = pipeline.fit_pipeline(table, spec)
+if spec.get("range") and (found := pipeline.learn_range(table, spec, gaps)[0]):
+    fitted["around"] = found
 """
     + SCORE_AGAIN
 )

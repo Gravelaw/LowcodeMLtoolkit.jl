@@ -108,6 +108,7 @@ def made_from(store: Store, finding: dict) -> dict | None:
         rows = data.table_meta(store, name)["rows"] if log == [] else log[-1]["after"] if log else None
         steps = [step_said(s) for s in store.table_entry(name)["steps"]]
         out[name] = {"print": data.fingerprint(store, name), "steps": steps, "rows": rows}
+        out[name]["held"] = held_back(store, name)
         out[name] |= file_of(data.table_meta(store, name))
         if blank := made_blank(store, name):
             out[name]["made_blank"] = blank
@@ -160,6 +161,16 @@ def _of_run(store: Store, run_id: str) -> dict:
     return {run["table"]: out}
 
 
+def held_back(store: Store, table: str) -> str | None:
+    """Changes with the test rows that this table holds back, its own or those of another. None: it shows all rows."""
+    lock = data.lock_of(store, table)
+    if not lock:
+        return None
+    name = data.locked_name(store, table, lock)
+    split = read_json(store.path / "splits" / lock / "split.json")
+    return name if name != lock or split["rows"]["test"] else None
+
+
 def changed(store: Store, finding: dict) -> str | None:
     """One line about a result whose table is not the same any more."""
     known, now = store.manifest()["tables"], []
@@ -171,8 +182,19 @@ def changed(store: Store, finding: dict) -> str | None:
         elif older := data.outdated(store, name):
             verb = "has" if len(older) == 1 else "have"
             now.append(f"{' and '.join(older)} {verb} changed since the table {name} was made.")
-        if not finding.get("run") and _locked_later(store, name, finding):
-            now.append(f"It includes rows of {name} that were locked as test rows later.")
+        if finding.get("run"):
+            continue
+        if "held" not in was:  # kept by a version that did not write it down
+            if _locked_later(store, name, finding):
+                now.append(f"It includes rows of {name} that were locked as test rows later.")
+        elif (held := held_back(store, name)) != was["held"]:
+            now.append(
+                f"It includes rows of {name} that were locked as test rows later."
+                if not was["held"]
+                else f"Other rows of {name} are held back as test rows now."
+                if held
+                else f"It lacks rows of {name} that were test rows then and are none now."
+            )
     return " ".join(now) or None
 
 
@@ -839,6 +861,7 @@ def _scores(store: Store, result: dict) -> dict:
         score = row["score"] or {}
         rows.append(
             {"run": f"{row['run']}, {row['label']}", "mean": score.get("mean"), "sd": score.get("sd")}
+            | {"expected": row.get("expected")}
             | {"simple": run["baseline"].get(result["metric"]) if run.get("baseline") else None}
         )
         if "difference" in row:
@@ -849,6 +872,7 @@ def _scores(store: Store, result: dict) -> dict:
         {"key": "run", "label": "Run", "num": False},
         {"key": "mean", "label": name, "num": True},
         {"key": "sd", "label": "Spread between folds", "num": True},
+        {"key": "expected", "label": "Without the luck of the best trial", "num": True},
         {"key": "simple", "label": "Simple guess", "num": True},
     ]
     columns = [c for c in columns if any(r[c["key"]] is not None for r in rows)]

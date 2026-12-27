@@ -2,8 +2,8 @@
 people have to be counted, also in a table that was made from others.
 
 Most ways to make a table keep the column that says who a row is about. SQL does not have to: it can repeat one row
-until it looks like many. A table that an assistant made in such a way is `unsure`, and stays so in every table made
-from it, until a person allows its numbers.
+until it looks like many. "Combine tables" can leave it out as well. Such a table is `unsure`, whoever made it, and so
+is every table made from it, until a person allows its numbers.
 """
 
 from __future__ import annotations
@@ -112,18 +112,25 @@ def who(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set[str
     return found & set(types) - {c for c, a in answers.items() if a == THING}
 
 
-def guessed(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set[str]:
+def guessed(
+    store: Store, table: str, seen: frozenset[str] = frozenset(), from_the_first: bool = False
+) -> set[str]:
     """Columns that look like they say who or what a row is about, where nobody said so. An answer or a use settles it.
 
     The name that a column had in the file counts too, and so does what its values are called in the table they come
-    from: a new name makes nobody disappear."""
+    from: a new name makes nobody disappear.
+
+    A column `patient` with three names can be three patients or three kinds of them. `from_the_first` takes them for
+    patients."""
     tables = store.manifest()["tables"]
     lf, _ = data.scoped_scan(store, table)
     schema, now = lf.collect_schema(), data.names_now(store, table)
     said = who(store, table)
     settled = {*stands_for(store, table), *said, ROW}
     meta, seen = data.table_meta(store, table), seen | {table}
-    before = {t: guessed(store, t, seen) for t in behind(meta) if t in tables and t not in seen}
+    before = {
+        t: guessed(store, t, seen, from_the_first) for t in behind(meta) if t in tables and t not in seen
+    }
     copied = before.get((meta["source"].get("copied") or {}).get("table"), set())
     comes = {now.get(c, c) for c in meta["types"] if c in copied}
     for column, made in (meta["source"].get("made") or {}).items():
@@ -157,6 +164,7 @@ def guessed(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set
     )
     counts = counts.collect(engine="streaming").row(0, named=True)
     found, others = set(), set()
+    names_, numbers_ = (1, 1) if from_the_first else (_FEW_NAMES, _FEW_NUMBERS)
     for i, name in enumerate(names):
         rows, different = counts[f"{i}"], counts[f"{i} different"]
         if different == rows:  # each is there once, so rows and people are the same number
@@ -168,9 +176,10 @@ def guessed(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set
         elif schema[name].is_numeric():
             # Beside a column that says who, one with zeros says how many: nobody is number 0.
             amount = data.counts_things(lf, name) or (said and counts[f"{i} none"])
-            if different >= _FEW_NUMBERS and not amount:
+            flag = different <= 2 and counts[f"{i} none"]  # 0 and 1 say whether it is one
+            if different >= numbers_ and not amount and not flag:
                 found.add(name)
-        elif different >= _FEW_NAMES and not data.names_kinds(lf, name):
+        elif schema[name] != pl.Boolean and different >= names_ and not data.names_kinds(lf, name):
             found.add(name)
     # A visit_id counts nobody where a patient_id does.
     return found or (set() if said else others)
@@ -179,7 +188,8 @@ def guessed(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set
 def people(store: Store, table: str, unknown: bool | None = None) -> list[str]:
     """The columns by which people are counted: those that say who a row is about, where several rows can be about the
     same one. What nobody said, but the names and values of a column do, counts too. With `unknown`, as for every
-    assistant, columns of codes or names count if there is nothing better: they could be people."""
+    assistant, columns count if there is nothing better that hold a few names under a word for people, or many codes or
+    names under any word: they could be people."""
     unknown = least(store) is not None if unknown is None else unknown
     manifest = store.manifest()
     split = manifest.get("active_split")
@@ -196,6 +206,8 @@ def people(store: Store, table: str, unknown: bool | None = None) -> list[str]:
     repeats = [(pl.col(c).count() > pl.col(c).drop_nulls().n_unique()).alias(c) for c in said]
     more = lf.select(repeats).collect(engine="streaming").row(0, named=True) if said else {}
     found = sorted({c for c in said if more[c]} | guessed(store, table))
+    if unknown and not found:
+        found = sorted(guessed(store, table, from_the_first=True))
     if unknown and not found:
         found = _could_be_people(lf, {*stands_for(store, table), *said, ROW})
     if len(_kept) > 200:
@@ -235,7 +247,7 @@ def _could_be_people(lf: pl.LazyFrame, settled: set[str]) -> list[str]:
 
 def names_people(store: Store, table: str) -> set[str]:
     """Every column that says, or seems to say, who a row is about. An assistant changes nothing about them."""
-    return who(store, table) | guessed(store, table) | {*people(store, table, unknown=True)}
+    return who(store, table) | {*people(store, table, unknown=True)}
 
 
 def named(store: Store) -> list[tuple[str, str]]:
@@ -703,8 +715,17 @@ def take_over(store: Store, table: str) -> list[str]:
 
 def is_unsure(store: Store, table: str) -> bool:
     """Whether nobody can tell how many people are behind this table, and no person allowed its numbers."""
-    meta = data.table_meta(store, table)
-    return bool(meta["source"].get("unsure")) and meta["id"] not in allowed(store)
+    return data.table_meta(store, table)["id"] not in allowed(store) and _is_marked(store, table)
+
+
+def _is_marked(store: Store, table: str) -> bool:
+    """Whether a table was marked when it was made, or lost its people by what is known about them today: somebody can
+    say later who the rows of a table are about that another one was made from."""
+    meta, tables = data.table_meta(store, table), store.manifest()["tables"]
+    if meta["source"].get("unsure"):
+        return True
+    before = [t for t in behind(meta) if t in tables and t != table]
+    return any(is_unsure(store, t) for t in before) or _lost(store, table, meta)
 
 
 def allowed(store: Store) -> list[str]:
@@ -713,8 +734,31 @@ def allowed(store: Store) -> list[str]:
 
 
 def unsure(store: Store) -> list[str]:
-    """All tables made by an assistant without a count of people, also those that a person allowed."""
-    return [t for t in store.manifest()["tables"] if data.table_meta(store, t)["source"].get("unsure")]
+    """All tables that do not show how many people are behind them, also those that a person allowed."""
+    return [t for t in store.manifest()["tables"] if _is_marked(store, t)]
+
+
+def _lost(store: Store, name: str, meta: dict) -> bool:
+    """Whether the columns are gone that name people, or seem to, in a table that this one was made from. An average of
+    each ward then hides that a ward has one patient."""
+    options, tables = meta["options"], store.manifest()["tables"]
+    combine, reshape = options.get("combine"), options.get("reshape")
+    before = [t for t in behind(meta) if t in tables and t != name]
+    if not (combine or reshape or options.get("sql")):
+        return False
+    names = {t: found for t in before if (found := names_people(store, t))}
+    if not (combine or reshape):
+        # Nobody can tell what a query did, only whether a column of that name is left.
+        new = data.names_now(store, name).values() if name in tables else ()
+        left = {c.lower() for c in (*meta["columns"], *new)}
+        return any(not {c.lower() for c in found} & left for found in names.values())
+    kept = {tuple(f) for m in (meta["source"].get("made") or {}).values() if not m["how"] for f in m["from"]}
+    now = {t: data.names_now(store, t) for t in names}
+    kept |= {(t, now[t].get(c, c)) for t, c in kept if t in now}  # a column can have a new name since
+    counted = {t for t, found in names.items() if any((t, c) in kept for c in found)}
+    for matched, on in _links(combine or {}):
+        counted |= {t for t in matched if t in names and any(b in names[t] for _, b in on)}
+    return bool(names.keys() - counted)
 
 
 def loses_people(store: Store, name: str, meta: dict) -> bool:
@@ -723,24 +767,18 @@ def loses_people(store: Store, name: str, meta: dict) -> bool:
     before = [t for t in behind(meta) if t in tables]
     if any(is_unsure(store, t) for t in before):
         return True
-    options, source = meta["options"], meta["source"]
+    options = meta["options"]
     combine, reshape = options.get("combine"), options.get("reshape")
     was = data.table_meta(store, name) if name in tables else {"source": {}}
     if was["source"].get("unsure") and options.get("sql") and was["options"].get("sql") == options["sql"]:
         return True  # the same query on newer rows
+    if _lost(store, name, meta):
+        return True
     if not ACTOR.get():
         return False
     if not (combine or reshape):
         return bool(options.get("sql"))
-    kept = {tuple(f) for m in (source.get("made") or {}).values() if not m["how"] for f in m["from"]}
-    ids = {t: {c for c in who(store, t) if (t, c) in kept} for t in before}
-    counted = {t for t in before if ids[t]}
-    named = {t for t in before if who(store, t)}
-    for matched, on in _links(combine or {}):
-        counted |= {t for t in matched if t in named and any(b in who(store, t) for _, b in on)}
-    if named - counted:
-        return True
-    if named:
+    if any(who(store, t) for t in before):
         return False
     # Nobody said which column names the people, so rows count. They must not become more than there were, and one row
     # must not be spread over many: by a match on a column that a formula made, or from a table filtered down to it.

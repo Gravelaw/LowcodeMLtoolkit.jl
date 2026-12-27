@@ -176,7 +176,7 @@ p.profile("passengers")
 - Two things stop it with a question, and nothing is changed until you answer. A combination begins to repeat rows, for example because the new file has two rows per person: totals would double. It also stops when rows that were repeated before are repeated at least a fifth more often; when it is less, the result says so with both numbers. Or the file has a new numbered column, such as `visit_4` after `visit_1` to `visit_3`, and those were made into rows.
 - When the usual value of a column is ten times as large or small as before, you are asked to check its unit.
 - A survival model keeps the time that you chose. Where the program found the time, it finds it again, and you are told when it is another one. Forecasts, groups and searches for unusual rows are made again too.
-- The new rows need new test rows, set aside in the same way. So scores from before and after come from different rows, and the runs are not ranked together.
+- The new rows need new test rows, set aside in the same way. So scores from before and after come from different rows, and the runs are not ranked together. For a forecast every setting stays, such as the delay, the step, the range and the holidays. A table beside it that holds the same rows holds them back too: the answer names it, says how many rows it shows now, and which results of the report are older.
 - If something cannot be made again, for example because a column is missing, no table is changed, and the message says which one stopped it. A result that cannot be asked again stays as it was, with the reason.
 - After "Add data…" replaced a table, "Update everything…" does the same for all that still holds the old rows. It also finishes what was left when the program stopped right after the new tables were in place.
 
@@ -255,7 +255,7 @@ p.overview("customers", understand="churned")
 
 On the command line it is `ithax-ml overview customers --understand churned`, with `--all` for more than five findings.
 
-**The overview next month.** When the rows of a table were replaced, for example by next month's file, the overview has a part "Since the last overview". It says which findings changed, are new, are gone, or are the same within chance. A link counts as changed only when its strength moved by more than chance, and one that was just too weak to be listed before is not called new. The same holds for counts of rows, such as blanks, values far from the others or a rare outcome. Findings that compare two months are left out, because they are about other months each time. If other test rows were set aside, findings about the target are left out. With several earlier overviews, "Compare with" chooses one. The same with `p.overview_since("customers")` or `ithax-ml overview customers --since`.
+**The overview next month.** When the rows of a table were replaced, for example by next month's file, the overview has a part "Since the last overview". It says which findings changed, are new, are gone, or are the same within chance. A link counts as changed only when its strength moved by more than chance, and one that was just too weak to be listed before is not called new. The same holds for counts of rows, such as blanks, values far from the others or a rare outcome. Several rows of one person are alike, so they count for less than as many people would. Findings that compare two months are left out, because they are about other months each time. If other test rows were set aside, findings about the target are left out. With several earlier overviews, "Compare with" chooses one. The same with `p.overview_since("customers")` or `ithax-ml overview customers --since`.
 
 - **Only some rows.** Write a formula beside "Only rows where", such as `region == "West"`. Every finding then says which rows it is about. In Python it is `where=`, on the command line `--where`.
 - **Is it the same in every group?** Some links turn round or nearly vanish once rows are compared only with others of their own group or time. Big hospitals treat the worst cases, so a good treatment can look bad. Such a link says so: "Turns round inside each region". The app cannot know which of the two figures is the right one for your question.
@@ -612,6 +612,7 @@ On the command line: `ithax-ml describe patients age sex --by arm`, with `--one-
 
 - Choose the visit that counts before you look; the last one is used if you do not. Its p-value goes into the log. The ranges of the other visits are not adjusted.
 - "Method, checks and code" gives the same model for the R package mmrm.
+- With other factors, such as sex, the average of each arm holds them at their average in your table, so it describes the patients that you have. R's emmeans weighs each label the same unless you ask for `weights = "proportional"`, so its averages can differ. The differences between the arms do not.
 - The model needs 10 patients per arm. If it does not settle on an answer, the app says so and never changes to a simpler model by itself.
 
 On the command line: `ithax-ml test visits trial pressure --patient patient --arm arm --visit week --baseline before`.
@@ -762,13 +763,22 @@ p.tune("lightgbm", space={"num_leaves": {"from": 8, "to": 64}, "prep.outliers": 
 
 `space` names the only settings to try, each with a range or a list of values. The search ends at the first limit it reaches: at most 200 trials, 40 if you say nothing. The number of cores does not change what is found, unless `minutes` ended the search. The minutes include training the best model on all rows: trials that still run when the time is up are stopped, and the run says how many. Only the first trial and the last training are finished however long they take, and the run says so when that took longer than the limit. `trial_seconds=60` stops any trial whose folds together take longer than that; the search then looks elsewhere. To be able to stop a trial, the app trains in processes of its own, which takes a few seconds to start. When the memory has no room for them, the run calls the limit approximate. Forecasts only start no new trial after the time.
 
-**A tuning that was stopped** keeps its finished trials. In the browser, the message and "Jobs" in the menu say how many there were, and "Use its settings" fills in the form with the best one. After Ctrl+C or a crash on the command line, `ithax-ml runs` names the file in the folder `searches` of the project with all finished trials. Delete it when you do not need it.
+**A tuning that was stopped** keeps its finished trials. In the browser, the message and "Jobs" in the menu say how many there were, and "Use its settings" fills in the form with the best one. On the command line, the first Ctrl+C ends the search and keeps the best model so far; the second one stops at once. After that, or after a crash, `ithax-ml runs` names the file in the folder `searches` of the project with all finished trials.
 
-**Let the app find the model.** `p.tune()` tries several kinds of models. All start with their usual settings, and the weaker half drops out after each stage. `models=["logistic", "lightgbm"]` limits the kinds, and `stack=True` tries the best three together at the end. The curved support vector machine is left out above 5,000 rows and the neural network above 100,000 rows, unless you name them.
+**Go on with a search.** A finished search, or one that was cut off, can try more: "Continue this search…" on the run, `p.tune(continue_from=12, trials=20)`, or `ithax-ml train --continue 12 --trials 20`. For one that was cut off, name its file; without a number of trials it does what was left. It learns from the old trials and ends as if there had been no break. Rows, columns, score and all other settings stay as they were; only the values to try can change (`space`). The best trial is trained once more: when it does not give its old score, because a package changed, the app refuses to mix old and new trials.
+
+**Take one trial.** A trial that is nearly as good and much faster, or easier to explain, can be the better choice, and the run names one when there is one. "Train trial 7" below the list of trials, `p.train(from_trial=(12, 7))` or `ithax-ml train --from-trial 12:7` makes it a run of its own.
+
+**Let the app find the model.** `p.tune()` tries several kinds of models. All start with their usual settings, and the weaker half drops out after each stage. `models=["logistic", "lightgbm"]` limits the kinds, and `stack=True` tries the best three together at the end. What to aim for and how much outcomes count are asked once for all kinds, such as `params={"class_weight": "balanced"}`. Kinds that cannot do it are left out, and the run says which. A setting for one kind has its name in front: `params={"lightgbm.learning_rate": 0.1}`, or `space={"lightgbm.num_leaves": {"from": 4, "to": 32}}`. On the Model page, open the kind under "Kinds of models".
+
+**A graphics card** takes one trial at a time, while trials on the processor go on beside it. With `params={"xgboost.device": "auto"}` only XGBoost uses it. When the card is missing or full, the processor takes over and the run says so.
+ The curved support vector machine is left out above 5,000 rows and the neural network above 100,000 rows, unless you name them.
 
 On the command line: `ithax-ml train auto --minutes 10`, or `ithax-ml train lightgbm --search --trials 40 --range num_leaves=8..64`. In the browser, choose "Find the best model", or a model and then "Search for good ones". "Finish now, keep the best" ends it early without losing anything. The run shows how the search went, the score of each kind, which settings mattered and every trial. When the best value lies at the edge of its range, it says so.
 
-A search is no substitute for better columns or more rows. The more trials, the more the best score is partly luck, above all with a few hundred rows. The locked test rows give the honest one.
+A search is no substitute for better columns or more rows.
+
+**How much of the best score is luck?** The more trials, the luckier the best one, above all with a few hundred rows. So the app repeats the choice up to 500 times on rows drawn at random (whole groups, when the split keeps groups together), and scores each winner on the rows that were not drawn. The run then says, for example, "Best of 40 trials: log loss 0.617. Expect about 0.633 on new rows". Nothing is trained for it, and the winner stays the same. The gain over the usual settings is called clear only when it holds over the folds and over these draws. From 10,000 rows, luck hardly moves the score, so only the gain is checked, and a gain in ROC AUC is never called clear. There is no check for splits by time, forecasts, survival, fewer than five trials, or an own Python score that is too slow for it. The locked test rows still give the final answer.
 
 **Save time on large grids.** With `stop_weak=True`, every combination is scored on the first fold, and only the best third (at least three) goes on to the others:
 
@@ -782,7 +792,7 @@ Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the ot
 
 Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
 
-**The table the model gets.** On a run, open "How the columns were prepared" and choose "The table the model gets" under "Show". You see the first 100 learning rows as the model got them, and for each column which input it was made from and what was done. "Save as CSV" and "Save as Parquet" write all learning rows with their row number, fold and target, to the last digit. Test rows are never in it. The preparation was learned from all of these rows together, so own folds made from the file give scores that are too good. Also `ithax-ml prepared 3 --out table.csv`, or `p.prepared(run)` in Python.
+**The table the model gets.** On a run, open "How the columns were prepared" and choose "The table the model gets" under "Show". You see the first 100 learning rows as the model got them, and for each column which input it was made from and what was done. "Save as CSV" and "Save as Parquet" write all learning rows with their row number, fold and target, to the last digit. Test rows are never in it. The preparation was learned from all of these rows together, so own folds made from the file give scores that are too good. You can add the file to the same project as a table. As long as nobody changed it, the app recognises it: test rows that you set aside later stay locked in it, and in what you make from it a person is asked where they cannot be told. A file that was changed, or that is added to another project, is a new table to the app and can show them. So is one that was written before this version. Also `ithax-ml prepared 3 --out table.csv`, or `p.save_prepared(run, "table.csv")` in Python. `p.prepared(run)` gives the rows as a data frame; a file that you write from it yourself is not recognised.
 
 **Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, single values that always go with one outcome (every row that says "Withdrawn" is a non-responder), numbers that alone tell a yes from a no, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 
@@ -822,6 +832,16 @@ This is refused when a row of the first table depends on other rows of it, such 
 | `custom_network` | a neural network that you draw yourself | needs PyTorch to train, see [Draw a neural network](#draw-a-neural-network) |
 
 **Trees that stop by themselves.** Too many trees learn the rows by heart, and small tables suffer most. So `n_estimators` is `auto`: a fifth of the training rows is left out, trees are added until those rows get no better for 50 rounds, and the model learns again from all training rows with the best number. The run says "Stopped at 48 trees" and draws the curve. The rows that give the score take no part. `max_trees` (2,000) and `patience` (50) are under "When the trees stop", and a number such as `n_estimators=200` works as before.
+
+**A range around a predicted number.** A model for numbers also learns how far off it usually is: "240, between 205 and 280 (8 in 10)". On average 8 of 10 real values lie inside. Rows that are hard to predict get a wider range.
+
+```python
+r = p.train("lightgbm", range=0.9)  # 0.5 to 0.99, "off", or {"share": 0.9, "width": "same"}
+r["range"]["inside"]  # the share of validation rows that lay inside
+p.predict(r, "new.csv", "out.csv", output="range")  # adds price_low and price_high
+```
+
+On the command line: `--answer-range 90` for training and `--output range` for scoring. In the browser: "Range around each answer" under "More", and "Write" on Deploy. The errors come from validation rows, so the model had not seen them; groups stay whole, and with a split by time only the latest two windows count. It takes at least 50 validation rows, and 20 groups when the split is by group. A model that aims for a level (`quantile`) has no range. The range holds on average over many rows, not for each kind of row, and not after a change that comes later: "Record of use" shows whether it still holds. For the target on another scale, both ends are turned back, so they need not lie equally far from the answer.
 
 **Combine models.** A stack trains the models you choose and averages their answers. How much each one counts is learned from training rows that the models had not seen.
 
@@ -1266,7 +1286,9 @@ To change it, open the network builder and begin with "Whole past", "Straight li
 
 ```python
 kept = p.keep_forecast(run, "sales")
-p.correct_forecast(kept, [{"time": "2024-05-01", "series": "Oslo", "value": 120, "reason": "a fair"}], by="Ann")
+p.correct_forecast(
+    kept, [{"time": "2024-05-01", "series": "Oslo", "value": 120, "reason": "a fair"}], by="Ann"
+)
 p.write_forecast(kept, "plan.csv")  # or fill in your_number and reason with Excel,
 p.correct_forecast(kept, "plan.csv", by="Ann")  # and take it over
 p.compare_forecast(kept, "sales_until_june")["result"]["words"]
@@ -1285,7 +1307,7 @@ Use this when the question is "how long until?": until a customer leaves, a mach
 **Dates instead of a time.** Give the day it started and the day it happened, which is blank where it has not happened yet. Also say until when you know about the others: one day for all, such as the day the data was taken, or a column with the day each was last seen. The app then makes both columns:
 
 ```python
-p.watched("customers", "joined", "left", "2025-01-01")             # days_watched and has_left
+p.watched("customers", "joined", "left", "2025-01-01")  # days_watched and has_left
 p.watched("visits", "first", "relapse", "last_visit", unit="months")
 ```
 
@@ -1347,7 +1369,9 @@ In the app, choose "Predict how long until something happens" as the purpose, th
 **Rows that are already under way.** For machines that have been running for some years, ask for the chance from now on. Name the column with how long each one has been there, and how far to look ahead:
 
 ```python
-p.predict(a, "machines_now.csv", "next.csv", since="age", ahead=2)  # the chance to fail within the next 2 years
+p.predict(
+    a, "machines_now.csv", "next.csv", since="age", ahead=2
+)  # the chance to fail within the next 2 years
 ```
 
 The answer is in the unit of the time column. Give the other columns as they were at the start of each row, not as they are today. The answer is blank for a row where that goes beyond the longest time in the training rows. In the app, answer "Have the new rows already been running for a while?" on the Deploy page. An exported model, the HTTP service and a stream take `--since age --ahead 2`.
@@ -1414,6 +1438,7 @@ ithax-ml live --model survival@production --outcomes what_happened.csv
 ```
 
 - *Drift.* Each day, week or month with 1,000 rows is compared with the training rows: the answers and every column.
+- *Ranges.* The web service, the stream and the record always hold the range of a predicted number. Once outcomes are known, you see how many lay inside, beside how many were promised.
 - *Accuracy.* Add what really happened when you know it: a table with the id of each row and the outcome, on Deploy, with `--outcomes`, or over HTTP as `{"outcomes": [{"id": 1, "actual": 1}]}` to `/v1/outcomes`. From 30 outcomes in a period you see the score with the range that chance allows, next to validation. One period clearly worse is a warning, two in a row are an alert.
 - *Outcomes that arrive late.* The first outcomes are often not like the rest: a customer who leaves is known at once, one who stays only later. So there is no verdict until 95% of the outcomes of a period are known, unless the missing ones cannot change it. Until then the page says how many are known, and the chart draws a ring. Under "How do outcomes arrive?" you can say that only rows picked at random are checked (then 30 are enough), or only some rows (then there is a score but no verdict). On the command line: `ithax-ml live --model survival --arrive random`.
 - *Silence.* Often nobody reports that nothing happened. When some outcomes came and nothing more for 30 days, the page asks once whether it did not happen for the others or whether you do not know. `--silence no --after 30` says it on the command line.
@@ -1734,7 +1759,7 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
-- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. Say it yourself to be sure.
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. For an assistant, a few names or numbers in a column called patient, client or name are taken for people too, if no other column says who the rows are about. Say it yourself to be sure.
 - If a column with the use ID or Group names things, such as shops or machines, tick it under "Columns that stand for things, not people". Its values are then sent like any label, an assistant may forecast each shop, and a report counts rows instead of shops. The answer belongs to that column of that table. It stays when the column is renamed or copied, and another table with a column of the same name needs its own. Only you can say so, and a refusal tells you when it would help.
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - Small groups are left out before anything is worked out, drawn or written. So a sentence, a panel or a dashboard never rests on them. If a total would tell about the one that is gone, a second group is left out with it. To compare two larger groups, the assistant can name them.
@@ -1744,7 +1769,8 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 - Every number needs a count of the people behind it, and is looked up in the table once more before it leaves. One without a count is left out, also when a later version of Ithax-ML has a tool that nobody checked for this.
 - From a report, the assistant gets a result only if the people behind it were counted when it was kept. If a result says "nobody counted the people", update it.
 - An answer that left something out says so under `not_sent`.
-- A table that an assistant makes with its own SQL sends only its columns and its number of rows, because nobody can tell how many people are behind it. You can allow its numbers under **Project settings and log**. A new version of the table asks again. Tables from "Combine tables" and from cleaning steps keep their people and need no choice.
+- A table that lost the column of people sends only its columns and its number of rows, because nobody can tell how many people are behind it. An example is the average of each ward, made with "Combine tables", "Reshape" or SQL: a ward can have one patient. It does not matter who made the table, or if you set the use Group later. The same holds for every table that an assistant makes with its own SQL. You can allow the numbers under **Project settings and log**. A new version of the table asks again. A table that keeps the column of people needs no choice, and neither do cleaning steps.
+- The values that you typed into a fix or a filter stay here, since `income != 93101` names the income of somebody. The assistant sees `income != …`. It can keep such a fix by its number when it changes the others.
 - Some columns can be closed fully. For an assistant they do not exist, not even their names.
 - When an assistant imports a file that another project knows, closed columns stay closed, and the uses ID and Group come along.
 - Numbers of rows below 5 are not told apart from none. A step that would mark fewer than 5 people, or copy one person's value to others, is refused.
@@ -1756,7 +1782,7 @@ ithax-ml assistants                      # what is sent, and who was here last
 ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns; --never alone opens them again
 ithax-ml assistants --things sales.shop  # each shop in the table sales is a thing, not a person
-ithax-ml assistants --allow visits_2025  # send the numbers of a table it made with SQL
+ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people
 ```
 
 In Python: `p.assistants(send="results", never=["salary"], allow=["visits_2025"])`.

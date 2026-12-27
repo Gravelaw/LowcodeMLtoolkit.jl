@@ -23,6 +23,7 @@ import polars as pl
 
 from . import (
     counted,
+    further,
     kept,
     networks,
     originals,
@@ -684,6 +685,8 @@ def train(
     progress,
     plan: tuning.Plan | None = None,
     graphs: dict[str, dict] | None = None,
+    link: further.Picked | further.Earlier | None = None,
+    asked: dict | None = None,
 ) -> dict:
     """Test one setting, each in `trials` or those of a search on every window, then learn from all development
     periods."""
@@ -744,7 +747,10 @@ def train(
         log, best, tests, leaders = [], None, {}, {}
         several = plan or len(trials) > 1
         words = score_words(metric, spec)
-        keep = kept.Kept(store, getattr(progress, "trials", None), metric, words) if several else None
+        about = further.head(asked, plan, split, mine, label, graphs or {}, link)
+        keep = kept.Kept(store, getattr(progress, "trials", None), metric, words, about) if several else None
+        if isinstance(link, further.Earlier):
+            link.check(split, mine)
 
         def test(number: int, trial: dict, stage: str, share: Callable[[float], float]) -> float:
             """Test one setting on every window. Returns its loss."""
@@ -799,6 +805,7 @@ def train(
             summary = core.summarize(tested["scores"])
             mean, sd = summary[metric]["mean"], summary[metric]["sd"]
             entry = {"trial": number, "params": trial["params"], "mean": mean, "sd": sd}
+            entry["folds"] = [one[metric] for one in tested["scores"]]
             entry |= {k: summary[metric][k] for k in ("size",) if k in summary[metric]}
             entry["seconds"] = round(time.perf_counter() - begun, 3)
             log.append(entry | ({"model": trial["model"]} if plan else {}))
@@ -811,16 +818,57 @@ def train(
             return loss
 
         if plan:
-            standards = {m: pf.check_forecaster(m, plan.fixed) for m in plan.models}
+            standards = {m: pf.check_forecaster(m, plan.fixed_of(m)) for m in plan.models}
             if graphs:  # the search starts from the settings in the drawing
                 standards[plan.models[0]] |= networks.drawn_settings(graphs, plan.space[plan.models[0]])
-            search, problem = tuning.Search(plan, standards, {}, seed), None
-            while found := search.round(enough):
+            problem = None
+            notes += [f"Not tried: {one['why']}" for one in plan.unfit]
+
+            def new() -> tuning.Search:
+                return tuning.Search(plan, standards, {}, seed)
+
+            def params_of(trial: tuning.Trial) -> dict:
+                return pf.check_forecaster(trial.model, standards[trial.model] | trial.params)
+
+            search, waiting = new(), []
+            if link:
+                search, waiting = further.take_up(
+                    new, link, lambda t: {"params": params_of(t), "prep": {}}, metric, spec, seed
+                )
+                most, waiting = waiting, waiting[: max(0, plan.trials - len(link.trials))]
+                if len(most) > len(waiting):
+                    search.forget(most[len(waiting) :])
+            keep.clock = lambda: search.seconds
+            if link:
+                keep.head |= {} if search.exact else {"adopted": True}
+                further.write_down(keep, link, search)
+                old, writer, keep = link.best, keep, None
+                test(
+                    old["trial"],
+                    {**spec, "model": old["model"], "params": old["params"]},
+                    f"Testing the best trial of {link.name} again, ",
+                    lambda part: None,
+                )
+                device = further.device_of(best["tested"]["last"])
+                link.still_so(log.pop(), device, environment())
+                keep = writer
+                log += [{k: v for k, v in t.items() if k != "loss"} for t in link.trials]
+                fresh = tests[old["trial"]]
+                tests |= {
+                    t["trial"]: [{metric: v} for v in t["folds"]]
+                    for t in link.trials
+                    if t["mean"] is not None
+                }
+                tests[old["trial"]] = fresh
+            while found := waiting or search.round(enough):
+                if not waiting:
+                    keep.round(search.rounds[-1])
+                waiting = []
                 for place, trial in enumerate(found):
                     if best and search.time_left() <= 0:
                         search.cut(found[place:])
                         break
-                    params = pf.check_forecaster(trial.model, standards[trial.model] | trial.params)
+                    params = params_of(trial)
                     kind = pf.FORECASTERS[trial.model]["label"].partition(" (")[0]
                     of = "" if plan.minutes else f" of {plan.trials}"
                     done = trial.number
@@ -842,9 +890,11 @@ def train(
                         problem = problem or error
                         entry = {"trial": done + 1, "model": trial.model, "params": params, "mean": None}
                         log.append(entry | {"sd": None, "seconds": 0.0, "problem": str(error)})
+                        keep.add(log[-1], trial.model)
                         search.tell(trial, None, problem=str(error))
                     else:
                         search.tell(trial, loss)
+            path = {"rounds": search.rounds, "exact": search.exact, "seconds": round(search.seconds, 3)}
             if best is None:
                 raise problem
             settled = lambda t: pf.check_forecaster(t.model, standards[t.model] | t.params)  # noqa: E731
@@ -862,11 +912,16 @@ def train(
                     )
                 except PipelineError as error:
                     notes.append(str(error))
+            log.sort(key=lambda t: t["trial"])
+            if link:
+                old = len(link.trials)
+                notes.append(f"Continues {link.name}: {old} trials from there, {search.tried - old} new.")
+                notes += link.notes
             if said := search.words():
                 notes.append(said)
-            if failed := sum("problem" in t for t in log):
+            if failed := [t["problem"] for t in log if "problem" in t]:
                 notes.append(
-                    f"{failed} of {len(log)} trials could not be trained. The first reason: {problem}"
+                    f"{len(failed)} of {len(log)} trials could not be trained. The first reason: {failed[0]}"
                 )
         else:
             for number, params in enumerate(trials, 1):
@@ -907,6 +962,8 @@ def train(
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     itself = is_guess({"model": model, "spec": spec, "guess": guess})
+    if isinstance(link, further.Picked):
+        notes = link.note(metric, tested["scores"]) + notes
     if not itself and not _beats(summary, baseline, metric, spec):
         said = score_words(metric, spec)
         notes.append(f"By {said}, this model is not better than {guess['label']}.")
@@ -981,6 +1038,10 @@ def train(
                 **({"totals": totals} if totals else {}),
                 "trials": log,
                 "best_trial": best["number"],
+                "asked": asked,
+                **({"drawings": graphs} if graphs else {}),
+                **({"path": path} if plan else {}),
+                **further.linked(link, len(log)),
                 "tuning": against(search, best["number"], tests, spec, "horizon") if plan else None,
                 "suggested_threshold": None,
                 "explanation": explanation,
@@ -1009,6 +1070,7 @@ def train(
         )
     if keep:
         keep.done()
+    further.finished(link)
     return trained(store, "model trained")
 
 

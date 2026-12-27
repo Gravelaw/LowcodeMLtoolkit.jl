@@ -634,3 +634,150 @@ def test_an_assistant_waits_for_the_answer_of_a_person(project, tmp_path):
     assert len(p.query("SELECT * FROM asked")) == 1000
     p.may_explore("asked")
     Gate(p.store, set()).check("chart", {"table": "asked"})
+
+
+def prepared_again(p, tmp_path, kind="csv", name="got", **settings):
+    """The table that a model got, written to a file and added to the project like any other."""
+    run = p.train("linear", **settings)
+    p.save_prepared(run, tmp_path / f"{name}.{kind}")
+    p.add(tmp_path / f"{name}.{kind}", name=name)
+    return run
+
+
+def numbers(p, table):
+    """The rows of orders that Explore, SQL and the preview show in a table with their row numbers."""
+    every = [
+        set(data.scoped_scan(p.store, table)[0].collect()["row number"]),
+        set(p.query(f'SELECT "row number" FROM {table}')["row number"]),
+        {r["row number"] for r in data.preview(p.store, table, limit=1000)["rows"]},
+    ]
+    assert every[0] == every[1] >= every[2]
+    return {n - 1 for n in every[0]}
+
+
+@pytest.mark.parametrize("kind", ["csv", "parquet"])
+def test_a_prepared_table_that_comes_back_keeps_its_origin(project, tmp_path, kind):
+    project.split("orders", seed=1)
+    first = test_rows(project)
+    prepared_again(project, tmp_path, kind)
+    assert numbers(project, "got") == set(range(1000)) - first
+    assert data.lock_of(project.store, "got") is None  # the model never got these test rows
+    assert not data.can_show(project.store, "got")
+    project.split("orders", seed=2)
+    second = test_rows(project)
+    assert second - first and numbers(project, "got") == set(range(1000)) - first - second
+    assert not data.unsure(project.store, "got") and not data.can_show(project.store, "got")
+    assert "Test rows of orders stay locked" in " ".join(data.table_meta(project.store, "got")["notes"])
+
+
+def test_a_prepared_table_that_comes_back_after_the_split(project, tmp_path):
+    project.split("orders", seed=1)
+    run = project.train("linear")
+    first = test_rows(project)
+    project.save_prepared(run, tmp_path / "late.csv")
+    project.split("orders", seed=2)
+    project.add(tmp_path / "late.csv", name="late")
+    assert numbers(project, "late") == set(range(1000)) - first - test_rows(project)
+
+
+def test_a_prepared_table_and_the_file_of_next_month(project, tmp_path):
+    project.split("orders", seed=1)
+    first = test_rows(project)
+    prepared_again(project, tmp_path)
+    orders(0, 1300).write_csv(tmp_path / "orders.csv")
+    project.add(tmp_path / "orders.csv")
+    project.split("orders", seed=2)
+    second = test_rows(project)
+    assert second - first and numbers(project, "got") == set(range(1000)) - first - second
+
+
+def test_what_is_made_from_a_prepared_table_is_asked_about(project, tmp_path):
+    project.split("orders", seed=1)
+    prepared_again(project, tmp_path)
+    project.save_query("SELECT * FROM got", "all_of_it")
+    project.save_query("SELECT size FROM got", "no_target")
+    data.save_copy(project.store, "got", "copy")
+    project.split("orders", seed=2)
+    assert data.unsure(project.store, "all_of_it") == data.unsure(project.store, "copy") == ["orders"]
+    assert not data.unsure(project.store, "no_target")
+    project.save_query("SELECT * FROM got", "later")  # made without the new test rows
+    assert not data.unsure(project.store, "later")
+    assert not numbers(project, "later") & test_rows(project)
+
+
+def test_a_changed_file_of_a_prepared_table_is_a_stranger(project, tmp_path):
+    project.split("orders", seed=1)
+    run = project.train("linear")
+    made = project.save_prepared(run, tmp_path / "got.csv")
+    assert "A file that was changed" in " ".join(made["notes"])
+    pl.read_csv(tmp_path / "got.csv").head(500).write_csv(tmp_path / "part.csv")
+    project.add(tmp_path / "part.csv", name="part")
+    assert "prepared" not in data.table_meta(project.store, "part")["source"]
+
+
+def test_a_prepared_column_says_what_it_was_made_from(project, tmp_path):
+    project.split("orders", seed=1)
+    run = prepared_again(project, tmp_path)
+    found = project.origin("got")
+    assert f"prepared for run {run['id']} from size" in str(found["size"])
+    assert "orders.csv" in str(found["churn"])
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_values_that_a_tree_got_unchanged_are_no_proof(tmp_path, update):
+    """Trees get numbers as they are, but with blanks filled in, so a copy of their table has most test rows and not
+    all of them. A person is asked, also when the file behind it was updated."""
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    towns = pl.Series("town", [f"t{i % 40}" for i in range(2000)])
+    frame = orders(0, 2000).with_columns(towns, size=pl.when(pl.col("number") % 3 > 0).then("size"))
+    frame[:1000].write_csv(tmp_path / "orders.csv")
+    p.add(tmp_path / "orders.csv")
+    p.roles("orders", churn="target", number="id")
+    p.split("orders", seed=1)
+    prep = {"numeric_missing": "median", "categories": "target"}
+    p.save_prepared(p.train("random_forest", prep=prep, params={"n_estimators": 10}), tmp_path / "got.csv")
+    p.add(tmp_path / "got.csv", name="got")
+    found = data.table_meta(p.store, "got")["source"]["found"]
+    assert found["price"] == ["price"] and "churn" in next(v for c, v in found.items() if "town" in v)
+    p.save_query("SELECT * FROM got", "all_of_it")
+    p.save_query('SELECT price, "town (average)" FROM got', "encoded")
+    if update:
+        frame[:1300].write_csv(tmp_path / "orders.csv")
+        p.add(tmp_path / "orders.csv")
+    p.split("orders", seed=2)
+    assert not numbers(p, "got") & test_rows(p)
+    assert data.unsure(p.store, "all_of_it") == data.unsure(p.store, "encoded") == ["orders"]
+
+
+def test_groups_found_without_a_target(tmp_path):
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    orders().write_csv(tmp_path / "orders.csv")
+    p.add(tmp_path / "orders.csv")
+    p.roles("orders", number="id")
+    p.save_prepared(p.find_groups("orders", 3), tmp_path / "got.csv")
+    p.add(tmp_path / "got.csv", name="got")
+    assert len(numbers(p, "got")) == 1000
+    p.roles("orders", churn="target", number="id")
+    p.split("orders", seed=2)
+    assert numbers(p, "got") == set(range(1000)) - test_rows(p)
+
+
+@pytest.mark.parametrize("model", ["linear", "random_forest"])
+def test_a_split_of_the_prepared_table_locks_the_table_behind_it(project, tmp_path, model):
+    p = project
+    p.combine("orders", ["people"], on="customer", save="joined")
+    p.split("orders", seed=1)
+    first = test_rows(p)
+    run = p.train(model, **({"params": {"n_estimators": 10}} if model == "random_forest" else {}))
+    for name, kind in (("got", "csv"), ("other", "parquet")):
+        p.save_prepared(run, tmp_path / f"{name}.{kind}")
+        p.add(tmp_path / f"{name}.{kind}", name=name)
+    p.roles("got", churn="target", **{"row number": "id", "fold": "ignore"})
+    split = p.split("got", seed=2)["id"]
+    test = pl.read_parquet(p.store.path / "splits" / split / "test.parquet")["row number"]
+    second = {n - 1 for n in test}
+    assert second and not second & first
+    assert numbers(p, "got") == numbers(p, "other") == set(range(1000)) - first - second
+    assert "churn" in data.scoped_scan(p.store, "orders")[0].collect_schema()
+    assert shown(p, "orders") == set(range(1000)) - first - second
+    assert "got" in data.unsure(p.store, "joined")
