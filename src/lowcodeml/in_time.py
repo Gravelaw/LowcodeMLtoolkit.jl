@@ -19,10 +19,15 @@ if TYPE_CHECKING:
     from .combine import _Link
 
 ONE = ("latest", "nearest", "period")  # ways that give each row one row of the other table
-SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age")
+SETTINGS = ("known_by", "dated", "until", "same_day", "back", "back_of", "delay", "age", "rows_back")
 ORIGINAL = dict.fromkeys(SETTINGS) | {"same_day": False, "age": True}
+USUAL_BACK = 20  # readings side by side when nobody says how many
+MOST_BACK = 100
 NR = '"__nr"'  # no column of a table can start with two underscores
 THEN, _AT, _ONE = '"__then"', '"__at"', '"__one"'
+ALMOST = (
+    0.95  # from this likeness on, a column may be the target from another file, a little changed or rounded
+)
 MOST_COMPARED = 50_000  # moments at which a column is compared with the target
 MOST_PAIRS = 100_000_000  # for what cannot be worked out in the order of time
 # Of several dates, the one that says when a result was there, not when the sample was taken.
@@ -69,6 +74,14 @@ def checked(repeats: str | None, given: dict) -> dict:
         raise PipelineError(f"repeats='{repeats}' has no {'delay' if out['delay'] else 'back'}.")
     if out["back_of"] and repeats not in (None, "latest", "nearest"):
         raise PipelineError("back_of belongs to repeats='latest' or 'nearest'.")
+    if out["rows_back"] is not None:
+        if repeats != "summary":
+            raise PipelineError(
+                "rows_back puts several rows side by side, so it belongs to repeats='summary'."
+            )
+        number = out["rows_back"]
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= MOST_BACK:
+            raise PipelineError(f"rows_back is a whole number from 1 to {MOST_BACK}. Got: {number!r}.")
     spans = [("back", out["back"]), ("delay", out["delay"]), *(out["back_of"] or {}).items()]
     for name, span in spans:
         if isinstance(span, str) and not _SPAN.fullmatch(span):
@@ -113,6 +126,16 @@ def rough(seconds: float) -> str:
 def rounded(seconds: float) -> str:
     """The next usual length that is not shorter, such as 8 hours."""
     return rough(next((n for n in _ROUND if n >= seconds * 0.999), seconds))
+
+
+def _place(how: str | None) -> int:
+    """3 for the measures "rows_back 3" and "age 3" of rows side by side, 0 for all others."""
+    return int((how or "").partition(" ")[2] or 0)
+
+
+def ordered(added: list) -> bool:
+    """Whether a summary asks which row came last. Then the order in the file decides between equal moments."""
+    return any(how == "last" or _place(how) for *_, how in added)
 
 
 class InTime:
@@ -162,6 +185,9 @@ class InTime:
         )
         if self.how in ("nearest", "period") or (self.how == "latest" and not self.by_day):
             recipe["same_day"] = False
+        self.almost: dict[
+            str, tuple[str, float]
+        ] = {}  # columns close to a target at the same moments, and how close
         self.held: list[str] = []  # answers that would have counted for their own moment
         self.back, self.delay = length(recipe["back"], self.dates), length(recipe["delay"], self.dates) or 0
         if self.how == "summary" and self.back == 0:
@@ -195,9 +221,17 @@ class InTime:
             self.link.other.answers |= self.in_disguise(asked)
             self.held = [c for c in self.recipe["measures"] or {} if c in self.link.answers]
             self.recipe["same_day"] = not self.held
+            if self.held:
+                self.almost = {}
         elif self.how in ONE and not self._all_earlier():
             asked = [c for c in self.link.taken() if c not in self.link.answers]
             self.link.other.answers |= self.in_disguise(asked)
+        self.facts["almost"] = [
+            f"{column} of {self.link.other.label} says almost the same as {target} at the same "
+            f"{'day' if self.by_day else 'moment'} (likeness {math.floor(alike * 100) / 100:.2f} of 1). If it was made from "
+            f"{target}, or is only known afterwards, leave it out: a model would learn the answer from it."
+            for column, (target, alike) in self.almost.items()
+        ]
 
     def in_disguise(self, columns: list[str]) -> set[str]:
         """Those of these columns that say what the target says at the same moment, whatever they are called: a query, a
@@ -205,6 +239,7 @@ class InTime:
 
         Rows with the same match and the same moment are compared as one, by their average or by all their labels."""
         link, found = self.link, set()
+        self.almost = {}
         if self.delay or not columns or not link.targets:
             return found
         names = [f"__k{i}" for i in range(len(link.pairs))]
@@ -233,24 +268,26 @@ class InTime:
             )
             for column in columns:
                 compare = self._compared(same, number, column)
-                count, numbers, straight, ranks, mine, others, both, equal = link.db.execute(
+                count, numbers, straight, ranks, mine, others, both, equal, told = link.db.execute(
                     compare.replace("%s", "__theirs")
                 ).fetchall()[0]
                 if count < 10:  # hardly ever filled, so look at all moments
                     all_theirs = f"(FROM {theirs} SEMI JOIN {moments % ''} USING ({same}, __at))"
-                    count, numbers, straight, ranks, mine, others, both, equal = link.db.execute(
+                    count, numbers, straight, ranks, mine, others, both, equal, told = link.db.execute(
                         compare.replace("%s", all_theirs)
                     ).fetchall()[0]
                 if count < 10 or mine < 2:
                     continue
                 if numbers:
-                    known = (
-                        max((r for r in (straight, ranks) if r is not None and r == r), default=0) > 0.99999
-                    )
+                    alike = max((r for r in (straight, ranks) if r is not None and r == r), default=0)
+                    known = alike > 0.99999
                 else:  # each label goes with one other label, and often enough
+                    alike = told if 2 * others <= count else 0
                     known = equal or (mine == others == both and 2 * both <= count)
                 if known:
                     found.add(column)
+                elif alike >= ALMOST:
+                    self.almost[column] = (target, alike)
         return found
 
     @staticmethod
@@ -259,17 +296,21 @@ class InTime:
             f"(SELECT {same}, __at, avg({number}) AS n, count(*) = count({number}) AS is_n, "
             f"string_agg(DISTINCT CAST(__v AS VARCHAR), chr(31) ORDER BY CAST(__v AS VARCHAR)) AS t FROM {rows} GROUP BY ALL)"
             for rows in (
-                "(FROM __shared SEMI JOIN theirs USING (" + same + ", __at))",
-                "theirs",
+                "(FROM __shared SEMI JOIN __them USING (" + same + ", __at))",
+                "__them",
             )
         ]
         return (
-            f"WITH theirs AS (SELECT {same}, __at, {quoted(column)} AS __v FROM %s WHERE __v IS NOT NULL), "
+            f"WITH __them AS (SELECT {same}, __at, {quoted(column)} AS __v FROM %s WHERE __v IS NOT NULL), "
             f"p AS (SELECT a.n AS a, b.n AS b, a.t AS s, b.t AS t, a.is_n AND b.is_n AS is_n FROM {each[0]} a "
             f"JOIN {each[1]} b USING ({same}, __at) LIMIT {MOST_COMPARED}), "
             "q AS (SELECT *, rank() OVER (ORDER BY a) AS ra, rank() OVER (ORDER BY b) AS rb FROM p) "
             "SELECT count(*), bool_and(is_n), abs(corr(a, b)), abs(corr(ra, rb)), count(DISTINCT s), count(DISTINCT t), "
-            "count(DISTINCT (s, t)), bool_and(s = t) FROM q"
+            "count(DISTINCT (s, t)), bool_and(s = t), "
+            # Labels: how much better the target can be told from the column than from its most common label.
+            "((SELECT sum(n) FROM (SELECT max(n) AS n FROM (SELECT t, s, count(*) AS n FROM p GROUP BY t, s) GROUP BY t)) - "
+            "(SELECT max(n) FROM (SELECT count(*) AS n FROM p GROUP BY s))) / "
+            "nullif(count(*) - (SELECT max(n) FROM (SELECT count(*) AS n FROM p GROUP BY s)), 0) FROM q"
         )
 
     @property
@@ -448,18 +489,19 @@ class InTime:
         return f"{unit}_since_{self.link.other.ending}"
 
     def parts(self, name: str) -> list[str]:
-        """The pieces that `join` needs, for a query outside of the finished one."""
-        source = f'"of_{name}"'
+        """The pieces that `join` needs, for a query outside of the finished one. No table can have a name that starts
+        with two underscores, so names inside a query do."""
+        source = f'"{name}_of"'
         return [f"{source} AS ({self.link.other.numbered()})", f'"{name}" AS ({self.candidates(source)})']
 
     def rows_found(self, source: str) -> str:
         """The numbers of the rows of `source` that find something."""
-        first = f'"first" AS (SELECT row_number() OVER () AS {NR}, * FROM {source})'
+        first = f'"__first" AS (SELECT row_number() OVER () AS {NR}, * FROM {source})'
         if self.how == "summary":
-            before = self.before('"first"', self.link.from_other(), added=[])
-            return f"WITH {first}, found AS ({before}) SELECT nr FROM found"
-        one, joined = '"first"', '"found"'
-        parts = ", ".join([first, *self.parts("found")])
+            before = self.before('"__first"', self.link.from_other(), added=[])
+            return f"WITH {first}, __found AS ({before}) SELECT nr FROM __found"
+        one, joined = '"__first"', '"__found"'
+        parts = ", ".join([first, *self.parts("__found")])
         return f"WITH {parts} SELECT {NR} AS nr FROM {one} {self.join(one, joined)} WHERE {self.reached(one, joined)}"
 
     # -- a summary of the time before each row
@@ -503,8 +545,10 @@ class InTime:
         link, now, known = self.link, self._now(first), self._known(quoted(self.recipe["dated"]))
         mine, theirs = link.keys(0, f"{first}."), link.keys(1)
         names = [f"key{i}" for i in range(1, len(mine) + 1)]
-        used = list(dict.fromkeys(c for _, c, _ in added if c is not None))
-        order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}", NR] if self._last(added) else []
+        used = {c: None for _, c, _ in added if c is not None}
+        if any(_place(how) for *_, how in added):
+            used[self.recipe["dated"]] = None
+        order = [f"{self._moment(quoted(self.recipe['dated']))} AS {THEN}", NR] if ordered(added) else []
         # Strictly before is the same as a microsecond later and not after. A window that ends with the row itself takes
         # a third less time than one that ends before it.
         later = self.strict and self.dates
@@ -518,7 +562,9 @@ class InTime:
         lines = [
             f"{'count(' + _ONE + ')' if column is None else link.calculated(column, measure)} OVER earlier AS v{i}"
             for i, (_, column, measure) in enumerate(added)
+            if not _place(measure)
         ]
+        lines += [line.replace(" AS latest", " OVER earlier AS latest") for line in self._latest(added)]
         far = "UNBOUNDED" if reach == math.inf else f"to_microseconds({round(reach * 1e6) - later})"
         there = [" AND ".join(f"{x} IS NOT NULL" for x in side) for side in ([*theirs, known], [*mine, now])]
         order_by = _AT  # the current row has all rows of its moment with it
@@ -531,10 +577,6 @@ class InTime:
             f"RANGE BETWEEN {far} PRECEDING AND CURRENT ROW))\n  WHERE nr IS NOT NULL AND found > 0"
         )  # fmt: skip
 
-    @staticmethod
-    def _last(added: list) -> bool:
-        return any(how == "last" for *_, how in added)
-
     def _before_by_pairs(self, first: str, source: str, added: list) -> str:
         link, dated = self.link, quoted(self.recipe["dated"])
         keys = " AND ".join(
@@ -542,7 +584,7 @@ class InTime:
         )
         now, then = self._now(first), self._then(f"o.{dated}")
         more = "" if self.back is None else f", unnest([0, 1]) AS {quoted('__s')}"
-        more += f", {self._moment(dated)} AS {THEN}" if self._last(added) else ""
+        more += f", {self._moment(dated)} AS {THEN}" if ordered(added) else ""
         when = [keys, f"{now} {'>' if self.strict else '>='} {self._known(f'o.{dated}')}"]
         if self.back is not None:
             when.append(f"{self._bucket(now)} = {self._bucket(then)} + o.{quoted('__s')}")
@@ -550,9 +592,10 @@ class InTime:
             when.append(f"{now} {apart} {then} + {self._span(self.back)}")
         lines = [f"{first}.{NR} AS nr"]
         for i, (_, column, measure) in enumerate(added):
-            lines.append(
-                f"{'count(*)' if column is None else link.calculated(column, measure, 'o.')} AS v{i}"
-            )
+            if not _place(measure):
+                value = "count(*)" if column is None else link.calculated(column, measure, "o.")
+                lines.append(f"{value} AS v{i}")
+        lines += self._latest(added, "o.")
         return (
             "SELECT\n    " + ",\n    ".join(lines) + f"\n  FROM {first}\n  JOIN (SELECT *{more} FROM {source}) o\n    ON "
             + "\n    AND ".join(when) + f"\n  GROUP BY {first}.{NR}"
@@ -570,11 +613,12 @@ class InTime:
             near = f" AND l.now {apart} r.then + {self._span(self.back)}"
         same = " AND ".join(f"r.{n} = l.{n}" for n in names)
         return link.db.execute(
-            f"WITH l AS (SELECT DISTINCT {mine}, {self._now('l')} AS now FROM {link.table.source} l WHERE now IS NOT NULL), "
-            f"r AS (SELECT {theirs}, {self._known(dated)} AS known, {self._then(dated)} AS then "
+            f"WITH __l AS (SELECT DISTINCT {mine}, {self._now('l')} AS now FROM {link.table.source} l WHERE now IS NOT NULL), "
+            f"__r AS (SELECT {theirs}, {self._known(dated)} AS known, {self._then(dated)} AS then "
             f"FROM {link.from_other()} WHERE {dated} IS NOT NULL) "
-            f"SELECT count(*) FROM (SELECT * FROM r SEMI JOIN l USING ({', '.join(names)})) r "
-            f"ASOF LEFT JOIN l ON {same} AND l.now {'>' if self.strict else '>='} r.known WHERE NOT coalesce(l.now IS NOT NULL{near}, false)"
+            f"SELECT count(*) FROM (SELECT * FROM __r SEMI JOIN __l USING ({', '.join(names)})) r "
+            f"ASOF LEFT JOIN __l l ON {same} AND l.now {'>' if self.strict else '>='} r.known "
+            f"WHERE NOT coalesce(l.now IS NOT NULL{near}, false)"
         ).fetchall()[0][0]
 
     def pairs(self) -> int:
@@ -657,14 +701,14 @@ class InTime:
                 )
             self.facts["unused"] = self.unused()
             numbered = f"SELECT row_number() OVER () AS {NR}, * FROM {link.table.source}"
-            source = f"WITH l AS ({numbered}), b AS ({self.before('l', link.from_other(), added=[])})"
+            source = f"WITH __l AS ({numbered}), __b AS ({self.before('__l', link.from_other(), added=[])})"
             case += "WHEN b.nr IS NULL THEN 'early' ELSE 'matched' END"
             gaps = self.gaps(link.table, self.recipe["known_by"], link.keys(0))
             self.facts["gaps"] = gaps and gaps | {"suggest": self._usual(gaps)}
-            joins, more = f"LEFT JOIN b ON b.nr = l.{NR}", "NULL, NULL"
+            joins, more = f"LEFT JOIN __b b ON b.nr = l.{NR}", "NULL, NULL"
         else:
-            found = '"a"'
-            source = f"WITH l AS (SELECT * FROM {link.table.source}), {', '.join(self.parts('a'))}"
+            found = '"__a"'
+            source = f"WITH __l AS (SELECT * FROM {link.table.source}), {', '.join(self.parts('__a'))}"
             case += (
                 f"WHEN {self._one('known', 'l', found)} IS NULL THEN 'early' WHEN {self.reached('l', found)} "
                 "THEN 'matched' ELSE 'old' END"
@@ -678,7 +722,7 @@ class InTime:
         counts = {
             what: rest
             for what, *rest in db.execute(
-                f"{source} SELECT {case} AS what, count(*), {more} FROM l {joins} LEFT JOIN {link.counts()} n ON {same} "
+                f"{source} SELECT {case} AS what, count(*), {more} FROM __l l {joins} LEFT JOIN {link.counts()} n ON {same} "
                 "GROUP BY what"
             ).fetchall()
         }
@@ -723,14 +767,14 @@ class InTime:
         )
         late = "l.now IS NULL"
         if None not in limits:
-            apart = ">" if self.how == "latest" or (self.by_day and not self.recipe["same_day"]) else ">="
+            apart = ">" if self.how == "latest" or self._whole() else ">="
             late += f" OR l.now {apart} r.dated + {self._span(max(limits))}"
         same = " AND ".join(f"r.{k} = l.{k}" for k in ks)
         return self.link.db.execute(
-            f"WITH r AS ({rows}), l AS ({moments}) SELECT count(*) FILTER (r.known IS NULL), "
+            f"WITH __r AS ({rows}), __l AS ({moments}) SELECT count(*) FILTER (r.known IS NULL), "
             f"count(*) FILTER (r.known IS NOT NULL AND ({late})) "
-            f"FROM (FROM r SEMI JOIN (SELECT DISTINCT {', '.join(ks)} FROM l) USING ({', '.join(ks)})) r "
-            f"ASOF LEFT JOIN (FROM l WHERE now IS NOT NULL) l ON {same} AND r.known <= l.now"
+            f"FROM (FROM __r SEMI JOIN (SELECT DISTINCT {', '.join(ks)} FROM __l) USING ({', '.join(ks)})) r "
+            f"ASOF LEFT JOIN (FROM __l WHERE now IS NOT NULL) l ON {same} AND r.known {'<' if self.strict else '<='} l.now"
         ).fetchall()[0]
 
     def _overlaps(self) -> int:
@@ -744,6 +788,29 @@ class InTime:
         ).fetchall()[0][0]
 
     # -- in words
+
+    def _latest(self, added: list, alias: str = "") -> list[str]:
+        """The latest rows before each row, the last one first. A blank keeps its place, so that every new column shows
+        the same row at the same place."""
+        if not (columns := {c for _, c, how in added if _place(how)}):
+            return []
+        kept = ", ".join(
+            f"{quoted(c)} := {alias}{quoted(c)}" for c in sorted(columns | {self.recipe["dated"]})
+        )
+        order = f"struct_pack(at := {alias}{THEN}, nr := {alias}{NR})"
+        there = f" FILTER ({alias}{THEN} IS NOT NULL)"
+        return [f"arg_max(struct_pack({kept}), {order}, {self.recipe['rows_back']}){there} AS latest"]
+
+    def beside(self, column: str, how: str, first: str, joined: str) -> str:
+        """One of the latest rows: what it holds in a column, or how long before the row it was."""
+        value = f"{joined}.latest[{_place(how)}].{quoted(column)}"
+        if not how.startswith("age"):
+            return value
+        now, then = self._now(first), self._then(value)
+        if not self.dates:
+            return f"{now} - {then}"
+        unit, parts = ("day", "") if self.by_day else ("millisecond", " / 3600000.0")
+        return f"date_diff('{unit}', {then}, {now}){parts}"
 
     def rule(self) -> str:
         """Which row of the other table counts, for somebody who has to prepare new rows in the same way."""
@@ -812,12 +879,14 @@ class InTime:
 
     def later(self) -> str | None:
         """Why a model must not learn from this, if it has to answer at the moment of each row."""
+        out = []
         if self.how == "nearest" and self.facts["ahead"]:
-            return (
+            out.append(
                 f"{counted(self.facts['ahead'])} of {self.link.base} get a value of {self.link.other.label} from after "
                 "their own time, because it is the nearest."
             )
-        return None
+        out += self.facts.get("almost", [])
+        return " ".join(out) or None
 
     def notes(self) -> list[str]:
         recipe, facts, other = self.recipe, self.facts, self.link.other.label
@@ -837,7 +906,7 @@ class InTime:
         if apart := [c for c in self.link.taken() if c in self.apart()]:
             one = len(apart) == 1
             out.append(
-                f"{few(apart)} {'is' if one else 'are'} what the project wants to find out, or made from it. So a value of "
+                f"{few(apart)} {'is' if one else 'are'} what the project wants to find out, or can be made from it. So a value of "
                 f"the same {'day' if self.by_day else 'moment'} is not used. {'It comes' if one else 'They come'} from "
                 f"{'an earlier row' if self.how == 'latest' else 'a row of another moment'} instead."
             )
@@ -854,7 +923,7 @@ class InTime:
         if self.held:
             one = len(self.held) == 1
             out.append(
-                f"{few(self.held)} {'is' if one else 'are'} what the project wants to find out, or made from it. So the "
+                f"{few(self.held)} {'is' if one else 'are'} what the project wants to find out, or can be made from it. So the "
                 f"same {'day' if self.by_day else 'moment'} does not count here, whatever is ticked."
             )
         if self.by_day and self.how in ("latest", "summary"):

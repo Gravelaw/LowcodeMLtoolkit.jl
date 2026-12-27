@@ -70,6 +70,15 @@ FUNCTIONS = {
 }
 
 
+STOPPED = (
+    "The query met a value that it cannot work with. Which one is not sent. Use TRY_CAST in place of CAST, and "
+    "leave out rows that do not fit with WHERE."
+)
+NOT_RUN = (
+    "The query cannot run as it is written. Check the names of the columns and what each function works on."
+)
+
+
 @functools.cache
 def words() -> dict:
     """The names that need quotes as a column, and the functions to suggest."""
@@ -124,15 +133,19 @@ def unreadable(sql: str, message: str, position: int | None) -> PipelineError:
 
 
 def explained(
-    error: duckdb.Error, sql: str = "", columns: dict[str, list[str]] | None = None
+    error: duckdb.Error, sql: str = "", columns: dict[str, list[str]] | None = None, careful: bool = False
 ) -> PipelineError:
-    """What is wrong in a query that could be read. `columns` are those of every table of the project."""
+    """What is wrong in a query that could be read. `columns` are those of every table of the project. With `careful`
+    nothing that DuckDB says about the rows is passed on, because it can name a value."""
     if isinstance(error, duckdb.OutOfMemoryException):
         return PipelineError(
             "The query needs more memory than it may use. Read fewer columns or rows.", "memory"
         )
     if isinstance(error, duckdb.InterruptException):
         return PipelineError("The query took too long and was stopped.", "slow")
+    # These two come before any row is read.
+    if careful and not isinstance(error, duckdb.BinderException | duckdb.CatalogException):
+        return PipelineError(STOPPED, "sql")
     raw = str(error)
     if found := re.search(r"Table with name (.*?) does not exist", raw):
         return _no_table(found[1], list(columns or {}), sql)
@@ -140,6 +153,8 @@ def explained(
         if found := re.search(pattern, raw, re.S):
             text, near, instead = answer(found, sql, columns or {})
             return PipelineError(text, "sql", _place(sql, _find(sql, near), near, instead))
+    if careful:
+        return PipelineError(NOT_RUN, "sql")
     message = " ".join(raw.split("\n\nLINE ")[0].split())
     return PipelineError(f"SQL: {message[:500]}", "sql")
 

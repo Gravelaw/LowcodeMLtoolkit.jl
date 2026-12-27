@@ -13,11 +13,12 @@ import time
 import uuid
 from pathlib import Path
 
-from . import data, registry, training, watch
+from . import data, editions, registry, training, watch
 from . import portable as core
 from .jobs import busy_elsewhere
 from .portable import PipelineError
 from .project import Store, file_lock, read_json, replace
+from .words import plural
 
 ABANDONED = 24 * 3600  # seconds after which an unfinished file in .tmp belongs to nobody
 RECORDS = {"meta.json", "split.json"}
@@ -100,9 +101,14 @@ def free_space(store: Store, items: list[str], accept_losses: bool = False) -> d
 def _unused(store: Store) -> list[dict]:
     manifest = store.manifest()
     live = {entry["snapshot"] for entry in manifest["tables"].values()}
-    active = set(data.locks(manifest).values())
+    # Splits whose test rows were found in another table: the next version of the file is compared with them again.
+    held = {
+        f["split"] for e in manifest["tables"].values() for f in e.get("locked", {}).get("from", {}).values()
+    }
+    active = set(data.locks(manifest).values()) | held
     runs = training.list_runs(store)
     splits = [read_json(p) for p in sorted((store.path / "splits").glob("*/split.json"))]
+    live |= {s["snapshot"] for s in splits if s["id"] in held}
     names = _names(store)
     found = []
     for record in sorted((store.path / "data").glob("*/meta.json")):
@@ -165,6 +171,18 @@ def _unused(store: Store) -> list[dict]:
             "runs": [],
         }
     )
+    if kept := editions.editions(store):
+        found.append(
+            {
+                "id": "editions",
+                "kind": "editions",
+                "title": "Saved files of the report",
+                "about": f"{plural(len(kept), 'edition')}, each as it was sent",
+                "paths": sorted((store.path / editions.FOLDER).glob("[0-9]*")),
+                "runs": [],
+                "loses": "You can no longer look up what an earlier file said. The report itself stays.",
+            }
+        )
     for record in watch.records(store):
         found.append(
             {
@@ -184,7 +202,7 @@ def _unused(store: Store) -> list[dict]:
         item["models"] = _models(store, item["runs"]) if item["runs"] else []
         item["loses"] = item.get("loses") or _losses(item, item.pop("exports", True))
         # Everything else can be made again from the import and the settings.
-        item["safe"] = item["kind"] not in ("table", "live", "version") and not item["runs"]
+        item["safe"] = item["kind"] not in ("table", "live", "editions", "version") and not item["runs"]
     return sorted((i for i in found if i["paths"]), key=lambda i: -i["bytes"])
 
 
@@ -268,7 +286,7 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
         )
         stems.add(view.stem)
         if lock := data.lock_of(store, table):
-            stems.add(data.learn_file(view, lock).stem)
+            stems.add(data.learn_file(view, data.locked_name(store, table, lock)).stem)
     old = [
         path
         for snapshot, stems in current.items()

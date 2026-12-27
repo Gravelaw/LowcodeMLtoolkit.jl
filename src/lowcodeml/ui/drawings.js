@@ -1,0 +1,159 @@
+// The figures and tables that are made of an answer: on Explore, and again in the report after an update.
+import { num, pct, plural, pText, range } from "./core.js";
+import { bars, boxPlot, intervals, legendOf, line, scatterPlot, steps, timeline } from "./charts.js";
+import { picture } from "./chart-file.js";
+import { drawChart } from "./pages-charts.js";
+
+const TONES = ["--c1", "--c2", "--c3"], REST = "--c-rest";
+export const NOT_YET = "Share not yet happened";
+export const ratio = (v) => (v >= 0.001 && v < 1000 ? v.toPrecision(3) : num(v, 3)); // 0.940, not 0.94 beside 0.951
+/** Names and colours for lines: three colours, and grey for the others, which then carry their names. */
+export const toned = (list) => list.map((one, i) => ({ ...one, tone: TONES[i] ?? REST }));
+export const legend = (list) => legendOf([...list.slice(0, 3).map((g) => [g.name, g.tone]), ...(list.length > 3 ? [[list.length > 4 ? "Others" : list[3].name, REST]] : [])]);
+
+function groups(r, p) {
+  const data = { columns: [{ key: "group", label: p.group }, { key: "n", label: "rows", num: true }, { key: "mean", label: "average", num: true }, { key: "median", num: true }, { key: "sd", label: "spread (SD)", num: true }], rows: r.groups };
+  const figures = [];
+  if (r.differences && r.interval) {
+    const title = `${r.boxes ? "Typical" : "Average"} difference in ${p.value} within pairs`;
+    figures.push({ title, data, svg: intervals(title, [{ label: "Difference", estimate: r.estimate, interval: r.interval, tip: `${num(r.estimate)}\n${range(r.interval)}` }], { label: "The dashed line means no difference." }) });
+  } else if (r.boxes) {
+    const title = `${p.value} by ${p.group}`;
+    figures.push({ title, data, svg: boxPlot(title, r.boxes, p.value, { by: p.group }), note: "The box holds the middle half of the rows, and the line in it is the middle value. Rings are values far from the rest." });
+  } else {
+    const title = `Average ${p.value} by ${p.group}`;
+    const drawn = r.groups.map((g) => {
+      return { label: `${p.group} = ${g.group}`, estimate: g.mean, interval: g.low == null ? null : [g.low, g.high], tip: `Average ${num(g.mean)}\n${g.low == null ? "one row, no range" : `${num(g.low)} to ${num(g.high)}`}\n${num(g.n)} rows` };
+    });
+    const middle = drawn.reduce((sum, d) => sum + d.estimate, 0) / drawn.length;
+    figures.push({ title, data, svg: intervals(title, drawn, { zero: middle, label: `Average ${p.value}. The dashed line is the mean of the groups.` }), note: "The lines are the 95% ranges of each average." });
+  }
+  if (r.pairs?.length && "chance" in r.pairs[0] && r.p != null) {
+    const rows = r.pairs.map((t) => ({ label: `${t.first} above ${t.second}`, estimate: t.chance, interval: t.interval, low: t.interval?.[0], high: t.interval?.[1], p: t.p, tip: t.interval ? `${pct(t.chance)}\n${pct(t.interval[0])} to ${pct(t.interval[1])}` : `${pct(t.chance)}\nThe groups do not overlap` }));
+    const title = "Which groups differ", share = (key) => (t) => (t[key] == null ? "" : pct(t[key]));
+    figures.push({ title, data: { columns: [{ key: "label", label: "pair" }, { key: "estimate", label: "chance", num: true, render: share("estimate") }, { key: "low", num: true, render: share("low") }, { key: "high", num: true, render: share("high") }, { key: "p", label: "p (adjusted)", num: true, render: (t) => pText(t.p) }], rows }, svg: intervals(title, rows, { zero: 0.5, label: "Chance that a value of the first group is larger. At the dashed line it is one half." }), note: "The ranges allow for the number of pairs. A range across the dashed line may be chance." });
+  } else if (r.pairs?.length && r.pairs[0].interval) {
+    const rows = r.pairs.map((t) => ({ label: `${t.first} − ${t.second}`, estimate: t.difference, interval: t.interval, low: t.interval[0], high: t.interval[1], p: t.p, tip: `${num(t.difference)}\n${range(t.interval)}` }));
+    const title = "Which groups differ";
+    figures.push({ title, data: { columns: [{ key: "label", label: "pair" }, { key: "estimate", label: "difference", num: true }, { key: "low", num: true }, { key: "high", num: true }, { key: "p", label: "p (adjusted)", num: true, render: (t) => pText(t.p) }], rows }, svg: intervals(title, rows, { label: `Difference in ${p.value}. A range across the dashed line may be chance.` }) });
+  }
+  return { figures };
+}
+
+function visits(r, p) {
+  const [treated, base] = r.arms, title = `Difference in ${p.outcome} at each visit`, along = `${p.outcome} over the visits`;
+  const at = (a, v) => r.averages.find((one) => one.arm === a && one.visit === v), tones = ["--c1", "--c2"];
+  const rows = r.visits.map((v) => ({ ...v, low: v.interval[0], high: v.interval[1], treated: at(treated, v.visit).estimate, base: at(base, v.visit).estimate, n: v.patients.join(" and ") }));
+  const data = { columns: [{ key: "visit", label: p.visit }, { key: "treated", label: `${p.arm} = ${treated}`, num: true }, { key: "base", label: `${p.arm} = ${base}`, num: true }, { key: "estimate", label: "difference", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "n", label: "patients" }], rows };
+  const names = r.visits.map((v) => v.visit), points = (a, keys) => names.map((v, i) => [i, ...keys(at(a, v))]);
+  const figures = [
+    { title, data, svg: intervals(title, r.visits.map((v) => ({ label: `${p.visit} = ${v.visit}`, estimate: v.estimate, interval: v.interval, tip: `${num(v.estimate)}\n${range(v.interval)}\n${v.patients.join(" and ")} patients` })), { label: `'${treated}' minus '${base}'. The dashed line means no difference.` }), note: `The p-value is that of ${p.visit} = ${r.main_visit}. The ranges of the other visits are not adjusted for looking at several.` },
+    { title: along, legend: legendOf(r.arms.map((a, i) => [`${p.arm} = ${a}`, tones[i]])), svg: timeline(along, { times: names, lines: r.arms.map((a, i) => ({ name: a, tone: tones[i], dashed: i === 1, points: points(a, (one) => [one.estimate]) })), bands: r.arms.map((a, i) => ({ name: a, tone: tones[i], points: points(a, (one) => one.interval) })) }, { x: p.visit, y: `Average ${p.outcome}` }),
+      data: { columns: [{ key: "visit", label: p.visit }, { key: "arm", label: p.arm }, { key: "patients", num: true }, { key: "estimate", label: "average", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }], rows: r.averages.map((a) => ({ ...a, low: a.interval[0], high: a.interval[1] })) }, note: "Averages of the model, also for patients who missed a visit. The bands are 95% ranges." },
+  ];
+  return { figures };
+}
+
+function labels(r, p) {
+  const { rows, columns: labels, counts, standardized_residuals: residuals } = r.table;
+  const data = { columns: [{ key: "row", label: p.first }, ...labels.map((label, i) => ({ key: `c${i}`, label, num: true })), { key: "total", label: "rows", num: true }], rows: rows.map((row, i) => ({ row, i, total: counts[i].reduce((a, b) => a + b, 0), ...Object.fromEntries(labels.map((_, j) => [`c${j}`, counts[i][j]])) })) };
+  const part = `Shares within each ${p.first}`, share = (v, total) => (total ? pct(v / total) : "");
+  const more = [{ title: part, columns: data.columns, rows: data.rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, /^c\d/.test(k) ? share(v, row.total) : v]))) }];
+  return { figures: [], data, more };
+}
+
+function change(r) {
+  const total = r.how === "sum", word = total ? "total" : "average";
+  const [a, b] = total ? ["from_rows", "from_average"] : ["mix", "rate"], [aWords, bWords] = total ? ["from more or fewer rows", "from a different average"] : ["from its share of rows", "from its own average"];
+  const top = r.segments.slice(0, 15).map((g) => ({ label: `${g.segment}: ${g.value}`, value: g.contribution, tip: `${num(g.contribution)}\n${aWords}: ${num(g[a])}\n${bWords}: ${num(g[b])}\n${num(g.rows_before)} → ${num(g.rows_after)} rows` }));
+  const title = `What moved the ${word} of ${r.value}`;
+  const data = { columns: [{ key: "segment", label: "column" }, { key: "value" }, { key: "contribution", label: "change", num: true }, { key: a, label: aWords, num: true }, { key: b, label: bWords, num: true }, { key: "rows_before", num: true, label: "rows before" }, { key: "rows_after", num: true, label: "rows after" }], rows: r.segments };
+  const side = (s) => `${num(total ? s.sum : s.mean)} (${plural(s.rows, "row")} where ${s.filter})`;
+  const periods = [["Before", side(r.before)], ["After", side(r.after)], ["Change", num(r.estimate)], r.interval && ["95% range", range(r.interval)], r.parts && ["Because of the number of rows", num(r.parts.from_rows)], r.parts && ["Because of the average", num(r.parts.from_average)]];
+  const text = `${r.sentence} Before: ${side(r.before)}. After: ${side(r.after)}.`;
+  return { title, text, periods, figures: [{ title, data, svg: bars(title, top), note: "Within one column, the parts add up to the whole change." }], plain: true };
+}
+
+function factors(r, p) {
+  const terms = r.terms.filter((t) => t.term !== "(intercept)");
+  const data = { columns: [{ key: "term" }, { key: "estimate", label: r.positive != null ? "estimate (log-odds)" : "estimate", num: true }, { key: "low", label: "95% low", num: true }, { key: "high", label: "95% high", num: true }, { key: "se", label: "std. error", num: true }, { key: "p", num: true, render: (t) => pText(t.p) }, ...(r.positive != null ? [{ key: "odds_ratio", label: "odds ratio (95% range)" }] : [])], rows: r.terms.map((t) => ({ ...t, low: t.interval[0], high: t.interval[1], odds_ratio: r.positive == null || t.term === "(intercept)" ? "" : `${ratio(t.odds_ratio)} (${t.odds_interval.map(ratio).join(" to ")})` })) };
+  const effects = r.marginal_effects?.map((m) => ({ label: m.term, value: m.average_change_in_probability }));
+  const figures = [
+    { title: `Factors that go with ${p.outcome}`, tableFirst: true, data, svg: intervals("Factors", terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${num(t.estimate)}\n${range(t.interval)}\np ${pText(t.p)}` })), { label: r.estimand }) },
+    effects && { title: `Average change in the chance of "${r.positive}"`, svg: bars("Average change in chance", effects, { format: (v) => `${(100 * v).toFixed(1)} pts` }), data: { columns: [{ key: "label", label: "factor" }, { key: "value", label: "change", num: true }], rows: effects }, note: "Percentage points, for one more unit or compared with the reference label." },
+    r.residuals && { title: "Is a straight line a fair description?", svg: scatterPlot("Errors against predictions", r.residuals.predicted.map((x, i) => ({ x, y: r.residuals.residual[i] })), { x: "Predicted", y: "Actual minus predicted" }, { zero: true }), data: { columns: [{ key: "predicted", num: true }, { key: "residual", num: true }], rows: r.residuals.predicted.map((predicted, i) => ({ predicted, residual: r.residuals.residual[i] })) }, note: "A curve or a funnel here means the line misses something." },
+  ].filter(Boolean);
+  return { figures };
+}
+
+function curves(r, p) {
+  const unit = p.time, moment = r.curves.find((c) => c.at)?.at.time, title = `How long until ${p.event} is ${r.happened}`;
+  const list = toned(r.curves.map((c) => ({ name: c.group ?? "All rows", until: c.until, points: [{ x: 0, y: 1, low: 1, high: 1 }, ...c.times.map((x, i) => ({ x, y: c.share[i], low: c.low[i], high: c.high[i] }))] })));
+  // Ranges of many lines would cover each other.
+  if (list.length > 3) for (const one of list) for (const p of one.points) delete p.low;
+  const half = (c) => (c.median == null ? "not by the end" : `${num(c.median)}${c.median_interval[0] != null ? ` (${num(c.median_interval[0])} to ${c.median_interval[1] == null ? "?" : num(c.median_interval[1])})` : ""}`);
+  const data = { columns: [{ key: "group", label: p.group || "Rows", head: true }, { key: "rows", label: "Rows", num: true }, { key: "events", label: "Happened", num: true }, { key: "half", label: "Half by (95% range)" }, { key: "by", label: `Happened by ${num(moment)} (95% range)` }],
+    rows: r.curves.map((c) => ({ group: c.group ?? "All rows", rows: c.rows, events: c.events, half: half(c), by: c.at ? `${pct(1 - c.at.share)} (${pct(1 - c.at.high, 0)} to ${pct(1 - c.at.low, 0)})` : "not watched so long" })) };
+  const figures = [{ title, data, legend: p.group ? legend(list) : null, svg: steps(title, list, { x: unit, y: NOT_YET }, { at: moment != null ? { x: moment, text: num(moment) } : null, named: list.length > 4 }),
+    note: `Each line starts at 100% and drops when it happens. Rows that were only watched for a while count until then.${list.length <= 3 ? " The shade is the 95% range." : ""}` }];
+  return { figures, data };
+}
+
+function hazards(r) {
+  const title = "How much more often it happens";
+  const data = { columns: [{ key: "term", label: "Factor", head: true }, { key: "ratio", label: "Hazard ratio (95% range)" }, { key: "p", num: true, render: (t) => pText(t.p) }, { key: "estimate", label: "logarithm", num: true }, { key: "se", label: "std. error", num: true }], rows: r.terms.map((t) => ({ ...t, ratio: `${ratio(t.hazard_ratio)} (${t.hazard_interval.map(ratio).join(" to ")})` })) };
+  const figures = [{ title, tableFirst: true, data, svg: intervals(title, r.terms.map((t) => ({ label: t.term, estimate: t.estimate, interval: t.interval, tip: `${ratio(t.hazard_ratio)} times as often\n${t.hazard_interval.map(ratio).join(" to ")}\np ${pText(t.p)}` })), { label: "Logarithm of the hazard ratio: right of 0 it happens sooner" }),
+    note: "A hazard ratio of 2 means twice as often at any moment, 0.5 half as often. For a number column it is about one unit more." }];
+  return { figures };
+}
+
+/** The rows of a query with one label and one number: a line over time, or bars. */
+export function queryChart(rows, label, name) {
+  const title = `${name} by ${label}`, dates = rows.filter((r) => r[label] != null);
+  const points = rows.map((r) => ({ label: r[label] ?? "blank", value: r[name] })), inTime = dates.length > 1 && dates.every((r) => /^\d{4}-\d\d-\d\d/.test(r[label]));
+  const ordered = points.filter((p) => p.label !== "blank" && p.value != null).sort((a, b) => (a.label < b.label ? -1 : 1));
+  return { title, svg: inTime ? line(title, ordered, { x: label, y: name }) : bars(title, points), data: { columns: [{ key: "label", label }, { key: "value", label: name, num: true }], rows: points } };
+}
+
+const DRAW = { compare_groups: groups, compare_visits: visits, relate_categories: labels, explain_change: change, regression: factors, survival_curves: curves, survival_factors: hazards };
+/** What is shown for an answer: `figures`, each with its numbers, and the table of the whole answer (`data`). `asked` are the inputs of the question. */
+export function drawAnswer(action, r, asked = {}) {
+  const drawn = DRAW[action]?.(r, asked) ?? { figures: [] };
+  return { data: drawn.figures[0]?.data, ...drawn };
+}
+
+export function howItWas(r) {
+  const p = r.p != null && `p ${r.p < 0.0001 ? "" : "= "}${pText(r.p)}`;
+  return `${r.method}. ${r.estimate != null ? `Estimate ${num(r.estimate)}${r.interval ? ` (95% range ${range(r.interval)})` : ""}. ` : ""}${r.statistic != null ? `Statistic ${num(r.statistic)}${r.df != null ? `, df ${[r.df].flat().map((d) => num(d)).join(", ")}` : ""}${p ? `, ${p}` : ""}. ` : ""}${num(r.n.used)} rows used${r.n.pairs ? ` in ${num(r.n.pairs)} pairs` : ""}, ${num(r.n.excluded)} left out for missing values${r.n.not_chosen ? `, ${num(r.n.not_chosen)} in groups you did not choose` : ""}.`;
+}
+
+const drawing = (f) => picture(f.svg, null, { wide: 640, tips: true });
+/** The whole answer as a result of the report. */
+export function findingOf(r, { figures, data, more = [], text, plain }) {
+  const size = !plain && r.effect?.value != null && `${r.effect.name} ${num(r.effect.value, 3)}${r.effect.interval ? ` (95% range ${range(r.effect.interval)})` : ""}. `;
+  // A cloud of points is only a picture there: its numbers are as many as the rows.
+  const parts = [...more, ...figures.slice(1).map((f) => ({ title: f.title, note: f.note, image: drawing(f), ...(f.data.rows.length <= 200 ? f.data : {}) }))];
+  return {
+    title: r.question, text: text ?? [r.sentence, r.verdict].filter(Boolean).join(" "), method: plain ? undefined : `${howItWas(r)} ${size || ""}`.trim(), notes: plain ? r.warnings : r.checks.filter((c) => !c.ok).map((c) => c.detail),
+    ...(figures[0] ? { image: drawing(figures[0]), note: figures[0].note } : {}), ...(data ?? {}), ...(parts.length ? { more: parts } : {}),
+  };
+}
+
+const asPart = (f) => ({ ...f.data, rows: f.data.rows.slice(0, 200), rows_total: f.data.rows.length, note: f.note, image: drawing(f) });
+
+/** The pictures and tables of an update, made of its answer. `old` is the kept result: one chart of an answer stays one chart. */
+export async function drawAgain(app, old, answer) {
+  const { action, params } = old.request;
+  if (action === "chart") {
+    if (answer.kind === "number") return {}; // a tile with one number is only words
+    let kept;
+    const box = document.createElement("div");
+    box.append(...drawChart({ ...app, board: null, choose: null, keep: (finding) => (kept = finding) }, params.table, answer).filter(Boolean));
+    [...box.querySelectorAll("*")].find((n) => n.keep)?.keep();
+    return kept;
+  }
+  if (action === "query") return old.image && old.columns?.length === 2 ? asPart(queryChart(answer.rows, old.columns[0].label, old.columns[1].label)) : {};
+  const drawn = drawAnswer(action, answer, params), one = drawn.figures.find((f) => f.title === old.title);
+  if (one && !drawn.plain) return asPart(one);
+  return findingOf(answer, drawn);
+}

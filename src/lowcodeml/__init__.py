@@ -21,6 +21,8 @@ from .project import Store
 if TYPE_CHECKING:
     import polars as pl
 
+    from .writer import Report
+
 __version__ = version("lowcodeml")
 __all__ = ["PipelineError", "Project", "create", "open", "practice"]
 
@@ -79,7 +81,8 @@ class Project:
 
         In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
         back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
-        summarizes only the time before each row. on=[] matches by time alone.
+        summarizes only the time before each row, and last=20 puts the last 20 rows before it side by side. on=[] matches
+        by time alone.
 
         `like` takes all settings from a saved combination, for new tables of the same kind: base and tables stand
         for those that it was made from, in the same order. Without `save`, sample chooses the rows of the preview:
@@ -140,6 +143,27 @@ class Project:
         if each_id_once is not None:
             set_counts_once(self.store, table, each_id_once)
         return self.store.table_entry(table)["roles"]
+
+    def names(self, table: str, file: str | Path | None = None, **columns: dict | None) -> dict:
+        """Names for the codes of columns: `names("trial", phase={2: "Phase II", 3: "Phase III"})`, or from a `file`
+        with column, code and name, or a data dictionary of REDCap. None takes the names of a column away. Charts and
+        tables say the names, and every number stays as it is. Without anything it answers the names that there are."""
+        from . import codes
+
+        out = codes.from_file(self.store, table, file) if file else {}
+        if columns:
+            codes.set_names(self.store, table, columns)
+        return out | {"codes": codes.codes_of(self.store, table)}
+
+    def measures(self, table: str, **columns: str | bool | None) -> dict:
+        """Say that a column holds something else for each label of another: `measures("lab", value="test")`. Then each
+        test is described by itself. False says that it is one measure, None takes the answer back. Without columns it
+        answers what was said, and the facts of each measure with the results that were entered twice."""
+        from . import measures
+
+        if columns:
+            measures.set_measures(self.store, table, columns)
+        return measures.facts(self.store, table)
 
     def related_rows(self, table: str) -> dict:
         """Rows that may belong together, such as several of one customer, as questions to answer before `split`.
@@ -217,18 +241,69 @@ class Project:
 
         return similar(self.store, table, column, **options)
 
-    def overview(self, table: str, understand: str | None = None) -> dict:
+    def overview(self, table: str, understand: str | None = None, where: str | None = None) -> dict:
         """What is in a table: at most eight findings, how sure each one is and where it leads, and the facts of every
-        column. `understand` names the column whose links come first."""
+        column. `understand` names the column whose links come first. With `where`, such as 'region == "West"', only those
+        rows are looked at."""
         from .overview import overview
 
-        return overview(self.store, table, understand)
+        return overview(self.store, table, understand, where)
 
-    def set_aside(self, table: str, finding: str, understand: str | None = None, aside: bool = True) -> dict:
+    def about(self, table: str, column: str, second: str | None = None, where: str | None = None) -> dict:
+        """One column: its blanks, odd values, the five columns that go with it most and its last months. With `second`:
+        how strongly the two go together, and whether that may be chance."""
+        from .about import about
+
+        return about(self.store, table, column, second, where)
+
+    def stands_out(self, table: str, value: str | None = None, **options: Any) -> dict:
+        """What stands out for a number: the group that moved it, its change against an equal earlier time, and its
+        largest groups. Without `value` the number of rows. Options: how ("sum" or "mean"), months (1, 3, 6 or 12),
+        against ("before" or "year"), where."""
+        from .standout import stands_out
+
+        return stands_out(self.store, table, value, **options)
+
+    def blanks(self, table: str) -> dict:
+        """Which columns are blank in the same rows, how often, and what goes with it, such as a visit at which
+        nothing was measured."""
+        from .blanks import patterns
+
+        return patterns(self.store, table)
+
+    def compare_tables(self, table: str, other: str, by: list[str] | None = None) -> dict:
+        """What is different in `table` since `other`, such as last month: new, gone and changed columns, and the rows
+        that are new, gone or changed when a column names them. `by` says which columns do."""
+        from .versus import compare
+
+        return compare(self.store, table, other, by)
+
+    def keep_differences(
+        self, table: str, other: str, which: str, name: str, by: list[str] | None = None
+    ) -> dict:
+        """Keep the rows that are "new", "gone" or "changed" as a table called `name`."""
+        from .versus import keep
+
+        return keep(self.store, table, other, which, name, by)
+
+    def may_explore(self, table: str) -> dict:
+        """Say that a table may be explored, though it can show test rows of the table that it was made from."""
+        from .data import set_fine
+
+        return set_fine(self.store, table)
+
+    def set_aside(
+        self,
+        table: str,
+        finding: str,
+        understand: str | None = None,
+        aside: bool = True,
+        where: str | None = None,
+    ) -> dict:
         """Leave a finding, by its id, out of the overview of a table. `aside=False` takes that back."""
         from .overview import set_aside
 
-        return set_aside(self.store, table, finding, understand, aside)
+        return set_aside(self.store, table, finding, understand, aside, where)
 
     def find_values(self, table: str, values: list) -> dict:
         """Which columns hold any of these values, such as 99, and whether it lies outside all their other values."""
@@ -274,6 +349,33 @@ class Project:
         from .data import scoped_scan
 
         return scoped_scan(self.store, table, scope)[0].collect()
+
+    def assistants(
+        self,
+        send: str | None = None,
+        never: list[str] | None = None,
+        keep_days: int | None = None,
+        allow: list[str] | None = None,
+        things: list[str] | None = None,
+    ) -> dict:
+        """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
+        "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that an
+        assistant made with SQL and whose numbers it may receive. `things` names columns with the use ID or Group
+        that stand for things, such as shops, and not for people."""
+        from . import assistants
+
+        if any(v is not None for v in (send, never, keep_days, allow, things)):
+            assistants.choose(self.store, send, never, keep_days, allow, things)
+        return assistants.overview(self.store, self.store.path)
+
+    def log(self, by: str | None = None) -> list[dict]:
+        """The main events of the project, the oldest first. `by="assistant"`: every call that an AI assistant
+        made, also those that were refused."""
+        from . import assistants
+
+        if by not in (None, "assistant"):
+            raise PipelineError('by must be "assistant", or left out.', "usage")
+        return assistants.log(self.store) if by else self.store.audit_log()
 
     def disk_space(self) -> dict:
         """What the project takes up, and what no table uses any more."""
@@ -338,9 +440,9 @@ class Project:
         **more: Any,
     ) -> dict:
         """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options (see the guide)."""
-        from .chartmaker import chart
+        from .chartmaker import chart, with_unused
 
-        return chart(self.store, table, across, up, colour, **more)
+        return with_unused(chart(self.store, table, across, up, colour, **more))
 
     def find_kind(self, text: str) -> list[dict]:
         """Kinds of chart by their name here, in Plotly, in Seaborn or in Altair."""
@@ -523,10 +625,48 @@ class Project:
 
         return save_result(self.store, _run_id(run), name)
 
+    def make_list(self, run: dict | str | int, rows: int | None = None, **options: Any) -> dict:
+        """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file."""
+        from .checklist import make_list
+
+        return make_list(self.store, _run_id(run), rows, **options)
+
+    def lists(self, run: dict | str | int | None = None) -> list[dict]:
+        """The lists that were made to be checked, and what was found on them."""
+        from .checklist import lists
+
+        return lists(self.store, None if run is None else _run_id(run))
+
+    def read_list(self, number: str | int, path: str | Path, name: str | None = None, **options: Any) -> dict:
+        """Take a checked list back: what was found, and a new table with the verdict as target. Options: judge, options."""
+        from .checklist import read_list
+
+        return read_list(self.store, number, str(path), name, **options)
+
     def test_log(self, family: str | None = None) -> list[dict]:
-        from .stats import test_log
+        """Every test so far, with p-values that allow for how many there were. `family` names one question."""
+        from .testlog import test_log
 
         return test_log(self.store, family)
+
+    def test_again(self, number: int) -> dict:
+        """Do a test of the log again with the same settings. `earlier` in the answer compares the two."""
+        from .testlog import test_again
+
+        return test_again(self.store, number)
+
+    def test_questions(self) -> list[dict]:
+        """The questions that tests were given with `family`, and how the p-values of each are adjusted."""
+        from .testlog import test_questions
+
+        return test_questions(self.store)
+
+    def set_question(self, name: str, closed: bool | None = None, adjustment: str | None = None) -> dict:
+        """Close the list of tests of a question, or open it again. A closed list may have adjustment="fdr", the
+        false discovery rate, instead of "holm"."""
+        from .testlog import set_question
+
+        return set_question(self.store, name, closed, adjustment)
 
     # ---- models
 
@@ -873,28 +1013,47 @@ class Project:
         *,
         title: str | None = None,
         summary: str | None = None,
-        order: list[int] | None = None,
-    ) -> dict:
-        """What is in the report. With `out`, write it as one HTML file, the same as from the workbench.
+        order: list[int | str] | None = None,
+        single_rows: str | None = None,
+        small_groups: str | None = None,
+        smallest: int | None = None,
+        steps: str | None = None,
+        sql: str | None = None,
+        style: str | None = None,
+        former_numbers: str | None = None,
+    ) -> Report:
+        """What is in the report. With `out`, write it as one HTML file, the same as from the workbench. The answer
+        also has ways to write in it, such as `p.report().text("...")`, and to update it: see `lowcodeml.writer`.
+
+        `holds` in the answer says which single rows and small groups the file would give away. `single_rows` and
+        `small_groups` are "hide" or "keep", for results without a choice so far; the choice is saved. A group is
+        small with fewer than `smallest` rows, 5 if not chosen. `steps="hide"` leaves out the values typed in table
+        steps, and `sql="hide"` the text of queries. `style="paper"` writes numbers as journals do, such as "12 of 48 (25%)".
 
         `title` and `summary` are saved with the project. `order` lists the numbers of the results as they are now,
-        in the order they should get, such as [2, 1, 3].
+        in the order they should get, such as [2, 1, 3]. Headings and texts are called a, b, c.
+        `former_numbers="show"` lists the numbers from before an update in the file.
         """
+        from . import holds
         from . import report as kept
-        from .report_page import save_page, usual_title
+        from .report_page import save_page
+        from .writer import Report
 
-        if title is not None or summary is not None:
-            kept.save_words(self.store, title, summary)
+        said = (title, summary, style, former_numbers)
+        if any(v is not None for v in said):
+            kept.save_words(self.store, title, summary, style=style, former=former_numbers)
         if order is not None:
             kept.renumber(self.store, order)
-        file = save_page(self.store, out) if out is not None else None
-        words = kept.words(self.store)
-        results = [
-            {"number": i, "title": f.get("title"), "changed": f["changed"]}
-            for i, f in enumerate(kept.shown(self.store), 1)
-        ]
-        said = {"title": words.get("title") or usual_title(self.store), "summary": words.get("summary", "")}
-        return {**said, "results": results, "file": str(file) if file else None}
+        chosen = {
+            "rows": single_rows,
+            "groups": small_groups,
+            "smallest": smallest,
+            "steps": steps,
+            "sql": sql,
+        }
+        if any(v is not None for v in chosen.values()):
+            holds.choose(self.store, **chosen)
+        return Report(self.store, save_page(self.store, out) if out is not None else None)
 
     # ---- operations
 

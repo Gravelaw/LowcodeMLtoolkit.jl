@@ -217,6 +217,10 @@ def test_the_answer_of_the_same_moment_is_never_known(tmp_path, numbers):
     assert any("y is what the project wants to find out" in w for w in found["warnings"])
     p.combine("v", "w", same_day=True, save="u", **ways)
     assert read(p, "u")["last_y"].to_list() == before
+    p.combine(
+        "v", "w", same_day=True, save="side", **ways | {"measures": {"y": ["rows_back"]}, "rows_back": 2}
+    )
+    assert read(p, "side")["y_back_1"].to_list() == before
     p.combine("v", "w", same_day=True, save="x", **ways | {"measures": {"x": ["last"]}})
     assert read(p, "x")["last_x"].to_list() == log["x"]
     p.combine("v", "w", save="then", **ways | {"repeats": "latest", "measures": None, "columns": ["y"]})

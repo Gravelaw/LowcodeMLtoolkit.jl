@@ -10,8 +10,8 @@ import math
 import numpy as np
 import polars as pl
 
+from . import codes, stats, testlog
 from . import data as tables
-from . import stats
 from .explore import doubts, filtered
 from .portable import PipelineError
 from .project import Store
@@ -25,6 +25,7 @@ ROWS = ("first", "last", "visit", "all")
 GROUP, ORDER = "__group", "__order"
 
 
+@testlog.logged
 def describe_groups(
     store: Store,
     table: str,
@@ -53,13 +54,17 @@ def describe_groups(
         raise PipelineError("Name the column of the visits and the visit, together with one_row = visit.")
     if p_values and not group:
         raise PipelineError("P-values compare groups. Choose a group column first.")
-    lf, scope = filtered(store, table, where)
+    known = codes.codes_of(store, table)
+    wanted = [c for c in known if columns is None or c in (*columns, group, visit_column)]
+    lf, scope = filtered(store, table, where, names=wanted, in_order=True)
+    if visit is not None and visit_column in known:
+        visit = codes.name_of(known[visit_column], visit)
     schema = lf.collect_schema()
     named = [*(columns or []), *([group] if group else []), *([visit_column] if visit_column else [])]
     if unknown := [c for c in named if c not in schema]:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
     roles = store.table_entry(table)["roles"]
-    person = _person(lf, roles, group)
+    person = person_of(lf, roles, group)
     if one_row and not person:
         raise PipelineError("No column with the use Group has repeated values, so every row counts already.")
     apart = {group, person, visit_column, tables.ROW}
@@ -101,7 +106,7 @@ def describe_groups(
     if difference and len(groups) != 2:
         raise PipelineError("The standardized difference is between exactly two groups.")
     difference = len(groups) == 2 if difference is None else difference
-    parts = [_part(found, i, c, kinds[c]) for i, c in enumerate(chosen)]
+    parts = [_part(found, i, c, kinds[c], schema[c]) for i, c in enumerate(chosen)]
     if difference:
         for part in parts:
             _differences(part)
@@ -117,8 +122,10 @@ def describe_groups(
     question = f"How do the groups of {group} compare?" if group else f"What is in {table}?"
     if p_values and not wait:
         options = {"group": group, "one_row": one_row, "visit": visit and f"{visit_column} = {visit}"}
-        if not person:  # else one row stands for each of them
-            checks += stats._repeated_check(store, table, [group], where, several=True)
+        if not person:  # nobody said which rows belong together, but a name may show it
+            for check in stats._repeated_check(store, table, [group], where, several=True):
+                more = " Or give that column the use Group, and choose here which row counts for each."
+                checks.append(check | {"detail": check["detail"] + more})
         checks += _p_values(
             store, table, lf, parts, options | {"where": where}, scope, figures, family or question
         )
@@ -162,7 +169,7 @@ def _rows(count: int) -> str:
 # ---- which rows count
 
 
-def _person(lf: pl.LazyFrame, roles: dict[str, str], group: str | None) -> str | None:
+def person_of(lf: pl.LazyFrame, roles: dict[str, str], group: str | None) -> str | None:
     """The column that says which rows belong to one person, if somebody has several."""
     schema = lf.collect_schema()
     for wanted in ("group", "id"):
@@ -257,7 +264,7 @@ def _measures(i: int, column: str, kind: str, dtype: pl.DataType) -> list[pl.Exp
     return out
 
 
-def _part(found: pl.DataFrame, i: int, column: str, kind: str) -> dict:
+def _part(found: pl.DataFrame, i: int, column: str, kind: str, dtype: pl.DataType) -> dict:
     """What one column has in each group."""
     prefix = f"{i} "
     cells = [
@@ -283,7 +290,8 @@ def _part(found: pl.DataFrame, i: int, column: str, kind: str) -> dict:
             ]
     elif kind == "label":
         counted = [{v[column]: v["count"] for v in cell.pop("labels")} for cell in cells]
-        names = sorted({name for c in counted for name in c})
+        places = {name: i for i, name in enumerate(dtype.categories)} if isinstance(dtype, pl.Enum) else {}
+        names = sorted({name for c in counted for name in c}, key=lambda n: (places.get(n, 0), n))
         if max(cell["different"] for cell in cells) > MOST_LABELS or len(names) > MOST_LABELS:
             part["kind"] = "many"
         else:
@@ -348,7 +356,7 @@ def _p_values(store, table, lf, parts, options: dict, scope: dict, figures: str,
             variables = {"first": group, "second": column}
         result = {"estimate": None, "interval": None, **found, "n": {"used": used.height}}
         result |= {"scope": dict(scope), "checks": []}
-        stats._record(store, table, result, variables | options, family)
+        testlog.record(store, table, result, variables | options, family)
         part["p"], part["test"] = result["p"], result["method"]
         if part["p"] is None:
             apart.append(column)

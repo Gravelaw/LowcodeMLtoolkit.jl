@@ -4,6 +4,9 @@ They are in `findings.json`, in the order of the report, and the title and summa
 does not follow its table. So it remembers the steps and the row count of that moment, and the report can say when the
 table has changed since. It also remembers what was asked (`request`), so that it can be asked again.
 `report_page.py` writes the file.
+
+Headings and own texts are entries of the same list (`blocks.py`). A project can have several reports. They share their
+results: `items` of a report says which entries it has and in which order. As long as there is only one, it has them all.
 """
 
 from __future__ import annotations
@@ -12,10 +15,12 @@ import contextlib
 import json
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
+from datetime import UTC, datetime
 from typing import Any
 
-from . import data, scores, sql, training
+from . import blocks, captions, data, figures, holds, scores, sql, training
 from . import portable as core
 from .portable import PipelineError
 from .project import Store, digest, file_lock, now, read_json, write_json
@@ -24,7 +29,12 @@ from .words import listed, num, plural
 FILE = "findings.json"
 KEPT = 200  # rows of a result that go along
 DRAWN = 25  # bars of a drawing that the browser makes for a result from elsewhere
-_NOT_THE_RESULT = ("id", "created", "comment", "changed", "said", "request")
+# What the page says anew each time and is never stored.
+_SAID = ("changed", "said", "about", "parts", "unknown", "outdated", "update", "can_update")
+_NOT_THE_RESULT = (
+    *("id", "created", "comment", "comment_at", "request", "facts", "caption", "answer"),
+    *("next", "updated", "former", "drawing", *_SAID),
+)
 _CLIP = re.compile(r"clip-\w+-\d+")  # a drawing gets new names for its parts every time it is made
 
 
@@ -152,18 +162,23 @@ def changed(store: Store, finding: dict) -> str | None:
         elif older := data.outdated(store, name):
             verb = "has" if len(older) == 1 else "have"
             now.append(f"{' and '.join(older)} {verb} changed since the table {name} was made.")
-        if not finding.get("run") and _before_the_lock(store, name, finding):
+        if not finding.get("run") and _locked_later(store, name, finding):
             now.append(f"It includes rows of {name} that were locked as test rows later.")
     return " ".join(now) or None
 
 
-def _before_the_lock(store: Store, table: str, finding: dict) -> bool:
+def _locked_later(store: Store, table: str, finding: dict) -> bool:
     """Whether a result was kept before test rows of its table were set aside."""
     lock = data.lock_of(store, table) if finding.get("created") else None
     if not lock:
         return False
     split = read_json(store.path / "splits" / lock / "split.json")
     return bool(split["rows"]["test"]) and finding["created"] < split["created"]
+
+
+def before_the_lock(store: Store, finding: dict) -> bool:
+    known = {} if finding.get("run") else store.manifest()["tables"]
+    return any(_locked_later(store, t, finding) for t in finding.get("made") or {} if t in known)
 
 
 def same(a: dict, b: dict) -> bool:
@@ -180,14 +195,127 @@ def same(a: dict, b: dict) -> bool:
 # ---- the list
 
 
-def findings(store: Store) -> list[dict]:
+# The report that a command or a request names, for as long as it runs. Otherwise the one that was opened last.
+_CHOSEN: ContextVar[str | None] = ContextVar("report", default=None)
+
+
+@contextlib.contextmanager
+def using(store: Store, name: str | None) -> Iterator[None]:
+    """Work on this report, by its id or its title, and leave the open one as it is."""
+    from .several import which
+
+    before = _CHOSEN.set(which(store, name) if name is not None else _CHOSEN.get())
+    try:
+        yield
+    finally:
+        _CHOSEN.reset(before)
+
+
+def book(store: Store) -> dict:
+    path = store.path / "report.json"
+    return read_json(path) if path.is_file() else {}
+
+
+def open_one(known: dict) -> str:
+    chosen = _CHOSEN.get()
+    now = known.get("open", "") if chosen is None else chosen
+    return now if now in (known.get("others") or {}) else ""
+
+
+def words(store: Store) -> dict:
+    """What is chosen and written about the report itself: title, summary, style, and what the file may hold."""
+    known = book(store)
+    return words_of(known, open_one(known))
+
+
+def words_of(known: dict, name: str) -> dict:
+    return known["others"][name] if name else {k: v for k, v in known.items() if k not in ("others", "open")}
+
+
+def write_words(store: Store, new: dict) -> None:
+    """Put this in the place of `words`. Only while holding the lock of the results."""
+    known = book(store)
+    if name := open_one(known):
+        known["others"][name] = new
+    else:
+        known = {**new, **{k: known[k] for k in ("others", "open") if k in known}}
+    write_json(store.path / "report.json", known)
+
+
+def pool(store: Store) -> list[dict]:
     path = store.path / FILE
     return read_json(path) if path.is_file() else []
 
 
+def items_of(kept: list[dict], said: dict) -> list[dict]:
+    if "items" not in said:
+        return kept
+    by_id = {e["id"]: e for e in kept}
+    return [by_id[i] for i in said["items"] if i in by_id]
+
+
+def entries(store: Store) -> list[dict]:
+    """Results, headings and texts of the report, in order."""
+    return items_of(pool(store), words(store))
+
+
+def findings(store: Store) -> list[dict]:
+    """The results of the report without its headings and texts."""
+    return blocks.results(entries(store))
+
+
 def shown(store: Store) -> list[dict]:
-    """The kept results, each with a line when its table is not the same any more."""
-    return [{**f, "changed": changed(store, f), "said": cautions_of(f)} for f in findings(store)]
+    """The entries of the report. Results come with a line when their table is not the same any more, and texts with
+    their numbers filled in."""
+    from . import renewal
+
+    kept, out = entries(store), []
+    updated = max((f["updated"] for f in kept if f.get("updated")), default="")
+    abouts = captions.numbered(kept)
+    for f, about in zip(kept, abouts, strict=True):
+        if blocks.is_block(f):
+            out.append(_shown_block(f, kept, updated))
+            continue
+        line, reason = changed(store, f), None
+        if line:
+            reason = renewal.why_not(store, f)
+        out.append(
+            {**f, "changed": line, "said": cautions_of(f), "about": about}
+            | ({"can_update": reason is None, "why_not": reason} if line else {})
+            | ({"update": renewal.beside(f)} if f.get("next") else {})
+            | (
+                {"outdated": True}
+                if f.get("comment") and _older(f.get("comment_at"), f.get("updated"))
+                else {}
+            )
+        )
+    return out
+
+
+def _moment() -> str:
+    """Finer than `now`, because a text can be written in the same second as an update is taken."""
+    return datetime.now(UTC).isoformat()
+
+
+def summary_outdated(store: Store) -> bool:
+    """Whether results changed after the summary was written."""
+    said, taken = words(store), [f["updated"] for f in findings(store) if f.get("updated")]
+    return bool(said.get("summary") and taken) and _older(said.get("summary_at"), max(taken))
+
+
+def _older(written: str | None, updated: str | None) -> bool:
+    return bool(updated) and (written or "") < (updated or "")
+
+
+def _shown_block(block: dict, kept: list[dict], updated: str) -> dict:
+    said = blocks.fill(block, kept)
+    out = {**block, "plain": blocks.plain(block["text"], said)}
+    if block["block"] == "text":
+        out["parts"] = blocks.parsed(block["text"], said)
+        out["gone"] = sorted(label for label, one in said.items() if one == blocks.REMOVED)
+        if not block.get("numbers") and _older(block["written"], updated):
+            out["outdated"] = True
+    return out
 
 
 def cautions_of(finding: dict) -> dict | None:
@@ -202,10 +330,34 @@ def cautions_of(finding: dict) -> dict | None:
 
 
 def _change(store: Store, change: Callable[[list[dict]], list[dict]]) -> dict:
+    """Change the entries of the report. A result that another report has too is changed there as well, and stays there
+    when it is removed here."""
     with file_lock(store.path / ".findings.lock"):
-        items = change(findings(store))
-        write_json(store.path / FILE, items)
-    return {"count": len(items)}
+        stored, known = pool(store), book(store)
+        said = words(store)
+        before = items_of(stored, said)
+        had = {e["id"] for e in before}
+        items = change(list(before))
+        if known.get("others") or "items" in said:
+            here = open_one(known)
+            elsewhere = {
+                i
+                for name in ["", *known.get("others", {})]
+                if name != here
+                for i in words_of(known, name).get("items", [])
+            }
+            new = {e["id"]: e for e in items}
+            stored = [
+                new.pop(e["id"], e)
+                for e in stored
+                if e["id"] in new or e["id"] in elsewhere or e["id"] not in had
+            ]
+            stored += new.values()
+            write_words(store, {**said, "items": [e["id"] for e in items]})
+            write_json(store.path / FILE, stored)
+        else:
+            write_json(store.path / FILE, items)
+    return {"count": len(blocks.results(items))}
 
 
 def keep_finding(
@@ -213,13 +365,20 @@ def keep_finding(
 ) -> dict:
     """Put a result in the report, with the state of its tables. One that is there already is not added again.
     `name`: the question, when the program has to write the title."""
-    finding = {
-        k: v for k, v in finding.items() if k not in ("changed", "said")
-    }  # said anew each time, never stored
+    finding = {k: v for k, v in finding.items() if k not in (*_SAID, "why_not", "plain", "gone")}
+    if blocks.is_block(finding):  # one that was removed comes back
+        return _put_back(store, {**finding, "id": key or finding["id"]}, at)
+    finding = only_shown(finding)
     # One that comes back with its date was kept before: what it was made from is not how the tables are now.
     if "created" not in finding:
         if "request" not in finding and (asked := _asked(finding)):
             finding["request"] = asked
+        if found := holds.facts(store, finding):
+            finding["facts"] = found
+        if "answer" in finding and not (answer := figures.main_of(finding["answer"])):
+            finding.pop("answer")
+        elif "answer" in finding:
+            finding["answer"] = answer
         finding |= {"created": now(), "made": made_from(store, finding)}
     if name:
         finding["title"] = title_of(*name, finding)
@@ -236,6 +395,64 @@ def keep_finding(
         return items if again else [*items, new]
 
     return {**_change(store, change), "again": again}
+
+
+def _put_back(store: Store, entry: dict, at: int | None) -> dict:
+    def change(items: list[dict]) -> list[dict]:
+        rest = [e for e in items if e["id"] != entry["id"]]
+        place = len(rest) if at is None else at
+        return [*rest[:place], entry, *rest[place:]]
+
+    return {**_change(store, change), "again": False}
+
+
+def write_block(
+    store: Store,
+    kind: str,
+    text: str,
+    *,
+    level: int = 1,
+    key: str | None = None,
+    at: int | None = None,
+    before: str | None = None,
+    assistant: bool = False,
+    strict: bool = True,
+) -> dict:
+    """Add a heading or a text to the report, or with `key` change one. `at`: its place, from 0. Numbers of results
+    stand in braces, see `blocks.py`. With `before`, refuse if somebody else saved another text since."""
+    text = blocks.check(kind, text, level)
+    made: dict = {}
+
+    def change(items: list[dict]) -> list[dict]:
+        old = next((e for e in items if e["id"] == key), None) if key else None
+        if key and (old is None or old.get("block") != kind):
+            raise PipelineError(f"This {kind} is no longer in the report.", "not_found")
+        if old:
+            _check_unchanged(f"The {kind}", old["text"], before)
+        said, numbers = (
+            blocks.resolve(text, items, (old or {}).get("numbers"), strict) if kind == "text" else (text, {})
+        )
+        if assistant:
+            blocks.check_assistant(said)
+        made.update(id=key or uuid.uuid4().hex, block=kind, text=said, written=_moment())
+        made.update({"level": level} if kind == "heading" else {"numbers": numbers})
+        if assistant or (old and old.get("by_assistant") and old["text"] == said):
+            made["by_assistant"] = True
+        if old:
+            return [made if e is old else e for e in items]
+        place = len(items) if at is None else max(0, min(at, len(items)))
+        return [*items[:place], made, *items[place:]]
+
+    return {**_change(store, change), "id": made["id"], "text": made["text"]}
+
+
+def only_shown(finding: dict) -> dict:
+    """Without what the page keeps in its rows beside the columns that it shows, such as every point of a drawing."""
+    out = {**finding, **({"more": [only_shown(p) for p in finding["more"]]} if finding.get("more") else {})}
+    if out.get("columns") and out.get("rows"):
+        keys = {c["key"] for c in out["columns"]}
+        out["rows"] = [{k: v for k, v in row.items() if k in keys} for row in out["rows"]]
+    return out
 
 
 def _asked(finding: dict) -> dict | None:
@@ -265,15 +482,47 @@ def put_in_order(store: Store, order: list[str], seen: list[str] | None = None) 
     return _change(store, change)
 
 
-def renumber(store: Store, order: list[int]) -> dict:
-    """The same with the numbers that the results have now, from 1."""
-    ids = [f["id"] for f in findings(store)]
-    if sorted(order) != list(range(1, len(ids) + 1)):
-        raise PipelineError(f"Give every number from 1 to {len(ids)} once.", "usage")
-    return put_in_order(store, [ids[n - 1] for n in order], ids)
+def refs(items: list[dict]) -> list[str]:
+    """What each entry is called outside the browser: results are 1, 2, 3, and headings and texts a, b, c."""
+    out, count, blocks_ = [], 0, 0
+    for entry in items:
+        if blocks.is_block(entry):
+            blocks_ += 1
+            letters, n = "", blocks_
+            while n:
+                n, rest = divmod(n - 1, 26)
+                letters = chr(97 + rest) + letters
+            out.append(letters)
+        else:
+            count += 1
+            out.append(str(count))
+    return out
 
 
-def _one(store: Store, key: str, what: Callable[[dict], None]) -> dict:
+def at_ref(store: Store, ref: str | int) -> dict:
+    """The entry with this number or letter."""
+    items = entries(store)
+    for name, entry in zip(refs(items), items, strict=True):
+        if name == str(ref).strip().lower():
+            return entry
+    raise PipelineError(
+        f"The report has no entry {ref}. It has: {', '.join(refs(items)) or 'none'}.", "not_found"
+    )
+
+
+def renumber(store: Store, order: list[int | str]) -> dict:
+    """The same with the numbers and letters that the entries have now, such as [a, 2, 1]."""
+    items = entries(store)
+    by_ref = dict(zip(refs(items), (e["id"] for e in items), strict=True))
+    wanted = [str(n).strip().lower() for n in order]
+    if sorted(wanted) != sorted(by_ref):
+        letters = any(not r.isdigit() for r in by_ref)
+        each = ", ".join(by_ref) if letters else f"every number from 1 to {len(by_ref)}"
+        raise PipelineError(f"Give {each} once{' each' if letters else ''}.", "usage")
+    return put_in_order(store, [by_ref[n] for n in wanted], list(by_ref.values()))
+
+
+def change_one(store: Store, key: str, what: Callable[[dict], None]) -> dict:
     def change(items: list[dict]) -> list[dict]:
         found = next((f for f in items if f["id"] == key), None)
         if found is None:
@@ -298,9 +547,25 @@ def comment_on(store: Store, key: str, comment: str, before: str | None = None) 
 
     def write(finding: dict) -> None:
         _check_unchanged("The comment", finding.get("comment") or "", before)
-        finding["comment"] = comment
+        finding |= {"comment": comment, "comment_at": _moment()}
 
-    return _one(store, key, write)
+    return change_one(store, key, write)
+
+
+def caption_on(store: Store, key: str, caption: str, part: int | None = None) -> dict:
+    """Put another sentence in the place of the program's caption. An empty one brings the program's back."""
+
+    def write(finding: dict) -> None:
+        if part is not None:
+            more = finding.get("more") or []
+            if not 0 <= part < len(more):
+                raise PipelineError("This part is no longer in the report.", "not_found")
+            finding = more[part]
+        finding.pop("caption", None)
+        if caption.strip():
+            finding["caption"] = caption.strip()
+
+    return change_one(store, key, write)
 
 
 def add_picture(store: Store, key: str, image: str, part: int | None = None) -> dict:
@@ -317,12 +582,7 @@ def add_picture(store: Store, key: str, image: str, part: int | None = None) -> 
             finding["image"] = image
             finding.setdefault("note", finding.get("draw", {}).get("note"))
 
-    return _one(store, key, add)
-
-
-def words(store: Store) -> dict:
-    path = store.path / "report.json"
-    return read_json(path) if path.is_file() else {}
+    return change_one(store, key, add)
 
 
 def save_words(
@@ -331,9 +591,17 @@ def save_words(
     summary: str | None = None,
     before: dict | None = None,
     assistant: bool = False,
+    style: str | None = None,
+    former: str | None = None,
 ) -> dict:
     """Save the title and the summary; what is left out stays. `before`: what the writer saw, see `comment_on`.
-    What an assistant writes is marked, until a person writes something else."""
+    What an assistant writes is marked, until a person writes something else. `style`: "plain", or "paper" for the
+    way that journals write counts, ranges and p-values. `former`: "show" to list the numbers from before an update in
+    the file, or "hide"."""
+    if former not in (None, "show", "hide"):
+        raise PipelineError("former must be show or hide.", "usage")
+    if style is not None and style not in captions.STYLES:
+        raise PipelineError(f"style must be one of: {', '.join(captions.STYLES)}.", "usage")
     new = {k: v for k, v in (("title", title), ("summary", summary)) if v is not None}
     with file_lock(store.path / ".findings.lock"):
         stored = words(store)
@@ -343,9 +611,15 @@ def save_words(
                 _check_unchanged(f"The {name}", stored.get(name, ""), (before or {}).get(name))
                 marked = marked | {name} if assistant and text else marked - {name}
         stored = {k: v for k, v in stored.items() if k != "by_assistant"} | new
+        if style is not None:
+            stored["style"] = style
+        if former is not None:
+            stored["former"] = former
         if marked:
             stored["by_assistant"] = sorted(marked)
-        write_json(store.path / "report.json", stored)
+        if summary is not None:
+            stored["summary_at"] = _moment()
+        write_words(store, stored)
     return stored
 
 
@@ -397,7 +671,8 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
 
         if not {"run"} <= set(arguments) <= {"run", "parts"}:
             raise PipelineError("summary needs a run, and can take parts.", "usage")
-        return summary(store, arguments["run"], arguments.get("parts"))
+        found = summary(store, arguments["run"], arguments.get("parts"))
+        return {**found, "request": found.get("request") or {"action": tool, "params": arguments}}
     request = {"action": tool, "params": arguments}
     if tool == "try_row":
         from .tryrow import finding
@@ -420,6 +695,12 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
             raise PipelineError(f"{tool}: {error}.") from error
     else:
         result = run_action(store, REPORTED[tool], arguments)
+    return finding_from(tool, arguments, result)
+
+
+def finding_from(tool: str, arguments: dict, result: dict) -> dict:
+    """An answer about a table in the form the report shows."""
+    request = {"action": tool, "params": arguments}
     scope = result.get("scope")
     out: dict = {
         "table": arguments.get("table"),
@@ -433,13 +714,14 @@ def finding_of(store: Store, tool: str, arguments: dict) -> dict:
         "code": arguments.get("sql") or result.get("code"),
         "query": "sql" in arguments or None,
         "rows_total": result.get("groups") if tool == "summarize" else None,
+        "answer": figures.main_of(result) if tool not in ("query", "summarize", "describe_groups") else None,
         "request": request,
     }
     if tool == "describe_groups":
         out |= {"columns": result["columns"], "rows": result["rows"]}
     if tool in ("query", "summarize"):
-        out |= _numbers(result["columns"], result["rows"])
-    return {k: v for k, v in out.items() if v not in (None, [])}
+        out |= _numbers(result["columns"], result["rows"], result.get("measure"))
+    return {k: v for k, v in out.items() if v not in (None, [], {})}
 
 
 def title_of(tool: str, asked: dict, found: dict) -> str:
@@ -489,18 +771,21 @@ def _bars(label: str, value: str, what: str) -> dict:
     return {"label": label, "value": value, "note": f"The bars show {what}."}
 
 
-def _numbers(names: list[str], rows: list[dict]) -> dict:
-    """The columns and rows of a result, and what a drawing of it would show: one bar per label."""
+def _numbers(names: list[str], rows: list[dict], measure: str | None = None) -> dict:
+    """The columns and rows of a result, and what a drawing of it would show: one bar per label, for `measure` or else
+    the last number."""
     rows = rows[:KEPT]
     number = {
-        n: all(isinstance(r[n], int | float | None) for r in rows) and any(r[n] is not None for r in rows)
+        n: all(isinstance(r[n], int | float | None) and not isinstance(r[n], bool) for r in rows)
+        and any(r[n] is not None for r in rows)
         for n in names
     }
     out: dict = {"columns": [{"key": n, "label": n, "num": number[n]} for n in names], "rows": rows}
     label = next((n for n in names if not number[n]), None)
     values = [n for n in names if number[n] and not data.names_rows(n)]
     if label and values and 2 <= len(rows) <= DRAWN and len({str(r[label]) for r in rows}) == len(rows):
-        out["draw"] = _bars(label, values[-1], f"{values[-1]} for each {label}")
+        value = measure if measure in values else values[-1]
+        out["draw"] = _bars(label, value, f"{value} for each {label}")
     return out
 
 
@@ -565,6 +850,7 @@ def _groups(store: Store, run_id: str | int) -> dict:
         raise PipelineError(f"Run {run['id']} did not look for groups.")
     groups = run["result"]["groups"]
     told = any("comes_back" in g for g in groups)  # older runs do not know it
+    weighed = run["spec"].get("weight")
     return {
         "table": run["table"],
         "run": run["id"],
@@ -575,7 +861,7 @@ def _groups(store: Store, run_id: str | int) -> dict:
         "columns": [
             {"key": "group", "label": "Group", "num": False},
             {"key": "rows", "label": "Rows", "num": True},
-            {"key": "share", "label": "Share of rows (%)", "num": True},
+            {"key": "share", "label": f"Share {'by weight' if weighed else 'of rows'} (%)", "num": True},
             *([{"key": "back", "label": "Comes back", "num": False}] if told else []),
             {"key": "traits", "label": "What stands out", "num": False},
         ],
