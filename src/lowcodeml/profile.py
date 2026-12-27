@@ -438,10 +438,17 @@ def _add_up(df: pl.DataFrame, target: str, names: list[str], within: str | None)
     if within in df.columns:
         steady = df.group_by(within).agg(pl.col(called).drop_nulls().n_unique()).select(called).max().row(0)
         asked = [c for c, n in zip(called, steady, strict=True) if n <= 1] or called
-    return {
+    said = {
         c: f"Together with {listed([o for o in called if o != c])} it gives {target} exactly, by adding and subtracting."
         for c in asked
     }
+    for i in set(range(len(numbers))) - set(
+        kept
+    ):  # the same numbers once more, such as the days and the last day
+        for k in [k for k in kept if numbers[k] in asked and spread[i] > 0]:
+            if min(np.abs(x[:, i] - x[:, k]).max(), np.abs(x[:, i] + x[:, k]).max()) < 1e-6:
+                said[numbers[i]] = said[numbers[k]]
+    return said
 
 
 def answer_warnings(df: pl.DataFrame, target: str, names: list[str], roles: dict) -> list[dict]:

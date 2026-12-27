@@ -289,13 +289,20 @@ def test_the_last_day_of_a_series_is_asked_about_and_the_day_is_not(tmp_path):
     engine = np.repeat(np.arange(25), last)
     cycle = np.concatenate([np.arange(1, n + 1) for n in last])
     df = pl.DataFrame(
-        {"engine": engine, "cycle": cycle, "last": last[engine], "heat": rng.normal(size=len(engine))}
+        {
+            "engine": engine,
+            "cycle": cycle,
+            "last": last[engine],
+            "days": last[engine],
+            "heat": rng.normal(size=len(engine)),
+        }
     )
     df = df.with_columns(left=pl.col("last") - pl.col("cycle"))
     p = _project(tmp_path, df, task="regression", left="target", engine="group")
     p.split("t")
     asked = p.train("linear")["suspects"]
-    assert [s["column"] for s in asked] == ["last"] and "Together with cycle" in asked[0]["evidence"]
+    assert sorted(s["column"] for s in asked) == ["days", "last"]
+    assert "Together with cycle" in asked[0]["evidence"]
     assert not p.train("linear", features=["cycle", "heat"])["suspects"]
 
 
