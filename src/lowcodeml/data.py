@@ -3496,6 +3496,11 @@ def _with_types(
     return pl.concat([rows.drop(changed), fresh], how="horizontal").select(ROW, *types)
 
 
+def before_fixes(store: Store, table: str) -> pl.LazyFrame:
+    """All rows as they are before the first fix, also those that a split has locked. Nothing of them may be shown."""
+    return _typed_rows(store, table, file_types(store, table))
+
+
 def view_path(store: Store, table: str) -> Path:
     return _view(store, table, store.table_entry(table)["steps"])
 
