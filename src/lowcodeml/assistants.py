@@ -27,7 +27,11 @@ KEEP, LEAST_KEPT, MOST_KEPT = 90, 30, 3650  # days
 FILE = "assistant.jsonl"
 MISSING = 'This needs the mcp extra. Install it with: uv tool install "./LowcodeMLtoolkit.jl[mcp]"'
 GOES_TO = "What it receives goes to the company behind its language model."
-TESTED = "This setting is still being tested. Don't connect an assistant to a project with personal data."
+LIMITS = (
+    "If you ticked every column that names people, an assistant gets totals, averages and middle values, but no names "
+    "and no rows. Two answers together, such as everybody and then everybody without one ward, can still show the "
+    "number of one person. A table with a column for each person is not protected."
+)
 CANNOT = (
     "This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that "
     "must not leave, close the columns or use no assistant."
@@ -226,7 +230,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         "goes_to": GOES_TO,
         "cannot": CANNOT,
         "connected": CONNECTED,
-        "tested": TESTED,
+        "limits": LIMITS,
     }
 
 
@@ -289,7 +293,7 @@ def how_to_connect(
         first, *rest = how["steps"][name]
         lines += [title, f"1. {first}", "", how[name], "", *(f"{i}. {s}" for i, s in enumerate(rest, 2))]
         lines += [f"   For example: {how['try']}", ""]
-    lines += [TESTED, CONNECTED]
+    lines += [f"Results only: {LIMITS}", CONNECTED]
     lines.append(
         f"{GOES_TO} Projects send results only, no rows. To change that: ithax-ml assistants -p PROJECT"
     )
@@ -338,7 +342,8 @@ def open_question(store: Store) -> list[str]:
 
 def in_words(found: dict) -> str:
     """The choice of a project, for the command line."""
-    lines = [TESTED, f"An assistant receives: {SEND[found['send']]}. {GOES_TO}", CONNECTED]
+    lines = [f"An assistant receives: {SEND[found['send']]}. {GOES_TO}"]
+    lines += [LIMITS, CONNECTED] if found["send"] == "results" else [CONNECTED]
     if found["never"]:
         lines.append(f"Never sent, not even the name: {', '.join(found['never'])}.")
     if found["things"]:

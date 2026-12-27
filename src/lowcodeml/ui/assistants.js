@@ -15,7 +15,7 @@ export async function assistantSections(app) {
   return [...(found.about.some((t) => t.open) ? [second, first] : [first, second]), did(app, found)]; // a question goes first
 }
 
-function connect({ connect: whole, seen, groups, tested }, home) {
+function connect({ connect: whole, seen, groups }, home) {
   const steps = h("ol", null), reads = checkbox(false), some = groups.filter((g) => g.key !== "projects"); // every other tool needs those
   const kinds = checks("Tools it gets", some.map((g) => [g.key, `${g.title} (${plural(g.tools.all, "tool")})`]), some.map((g) => g.key));
   let how = whole, kind = APPS[0][0];
@@ -34,7 +34,6 @@ function connect({ connect: whole, seen, groups, tested }, home) {
     show();
   });
   return section("Work with an assistant", null,
-    notice("warn", tested),
     h("p", null, "An AI assistant such as Claude can work in this project: import, compare, train and explain. It asks before it does something that cannot be undone, and you see here what it did."),
     h("p", null, h("b", null, "Last seen: "), seen ? `${seen.app}, ${when(seen.time)}` : "none yet"),
     how.install && notice("warn", how.install),
@@ -72,7 +71,7 @@ function receives(app, found, home) {
       await put(home, { send: send.value, never: never.chosen, keep_days: Number(days.value), ...(allow && { allow: allow.chosen }), ...said() });
       toast("Saved. It holds from the next question on.");
       app.reload();
-    }, open.length > 0 && notice("warn", `Which columns name people in ${open.map((t) => t.table).join(", ")}? Look at the ticks below, change what is wrong, and save. Until then an assistant gets no numbers from there. Columns that name shops, machines or products need no tick. If a column of people has none, an assistant can get numbers of a single person.`), open.map((t) => t.node), send.node, h("p", null, found.goes_to), h("p", null, found.connected), allow,
+    }, open.length > 0 && notice("warn", `Which columns name people in ${open.map((t) => t.table).join(", ")}? Look at the ticks below, change what is wrong, and save. Until then an assistant gets no numbers from there. Columns that name shops, machines or products need no tick. If a column of people has none, an assistant can get numbers of a single person.`), open.map((t) => t.node), send.node, h("p", null, found.limits), h("p", null, found.goes_to), h("p", null, found.connected), allow,
     before.length > 0 && fold("Columns that name people, as you said before", before.map((t) => t.node)),
     fold(found.never.length ? `More choices: ${plural(found.never.length, "column")} never sent` : "More choices", never, field("Keep what assistants did for this many days", days, "From 30 to 3,650.")),
     h("small", null, `Smallest group: ${num(found.smallest)}, as in the report. ${found.cannot}`)));

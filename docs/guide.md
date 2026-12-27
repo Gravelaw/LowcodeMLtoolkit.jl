@@ -1767,9 +1767,9 @@ This matters, because "Results only", the questions below and the list of what a
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself. Without the connection there is no form and no refusal: see "Check that the chat is connected".
 
-**This setting is still being tested. Don't connect an assistant to a project with personal data.** Ordinary answers can still hold an exact value of one person, for example in a report or a chart with panels. This note goes once that is repaired.
-
 **What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it. It holds only for a chat that is connected to Ithax-ML.
+
+**What "Results only" can do.** If you ticked every column that names people, an assistant gets totals, averages and middle values, but no names and no rows. Two answers together, such as everybody and then everybody without one ward, can still show the number of one person. A table with a column for each person is not protected.
 
 | | Results only | Results and rows |
 | --- | --- | --- |

@@ -27,7 +27,7 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     p = lc.create(tmp_path / "projects" / "team")
     open_settings(page, workbench)
     expect(page.get_by_text("none yet")).to_be_visible()
-    expect(page.get_by_text(assistants.TESTED)).to_be_visible()
+    expect(page.get_by_text(assistants.LIMITS)).to_be_visible()
     expect(page.get_by_text(assistants.CONNECTED)).to_be_visible()
     copied = json.loads(page.get_by_label("Text to copy").inner_text())["mcpServers"]["ithax-ml"]
 
@@ -45,7 +45,7 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     assert line.startswith("claude mcp add --scope user ithax-ml -- ")
     assert line in assistants.how_to_connect(p.store.path.parent)
     for told in (assistants.how_to_connect(p.store.path.parent), assistants.in_words(p.assistants())):
-        assert assistants.TESTED in told and assistants.CONNECTED in told
+        assert assistants.LIMITS in told and assistants.CONNECTED in told
 
 
 def test_a_person_says_which_columns_name_people(page, workbench, tmp_path):
