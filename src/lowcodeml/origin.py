@@ -149,7 +149,11 @@ class Origins:
             return out
 
         every = {c.lower() for trails in before.values() for c in trails}
-        read = sql.columns_read(query, columns, every) if query else dict.fromkeys(columns, every)
+        # A name counts as a target only if no other table of the query has it for something else.
+        targets = {(n, c.lower()) for n in before for c in self.target_of(n)}
+        others = {c.lower() for n, trails in before.items() for c in trails if (n, c.lower()) not in targets}
+        whole = {c for _, c in targets} - others
+        read = sql.columns_read(query, columns, every, whole) if query else dict.fromkeys(columns, every)
         return {column: behind(names) for column, names in read.items()}
 
     def _answer(self, table: str, source: dict, column: str, features: list[str]) -> _Trail:
