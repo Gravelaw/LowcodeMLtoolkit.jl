@@ -23,6 +23,7 @@ DOES = {
     "list": "list the reports of the project",
     "open": "work on another report from now on",
     "copy": "copy the report under a new title",
+    "from": "make a new report from a pattern of ithax-ml saved report",
     "delete": "remove a report",
     "pack": "write a folder with which a colleague repeats every number",
 }
@@ -75,6 +76,11 @@ def _done(project: Any, args: argparse.Namespace, words: str) -> tuple[Any, str]
     if what == "copy":
         made = own.copy(words, results=not args.empty)
         return made, f"“{made['title']}” is now the open report.\n{_reports(store)}"
+    if what == "from":
+        made = own.from_saved(words, dict(args.table))
+        lines = [f"“{made['title']}” is now the open report, with {plural(made['kept'], 'result')}."]
+        lines += [f"Left out: {one['title']}. {one['why']}" for one in made["left_out"]]
+        return made, "\n".join([*lines, _reports(store)])
     if what == "delete":
         own.delete(words)
         return several.reports(store), _reports(store)

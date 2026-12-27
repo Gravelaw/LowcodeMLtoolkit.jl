@@ -219,6 +219,8 @@ RIGHT = [
     ("free_disk_space", {**P, "items": ["data:nothing"]}),
     ("storage", P),
     ("change_storage", {**P, "form": "duckdb"}),
+    ("save_for_all_projects", {**P, "kind": "report", "name": "monthly", "values_seen": True}),
+    ("report_from_saved", {**P, "name": "monthly"}),
 ]
 # Typed by a person: a rare label, one address, one income.
 FIXES = [
@@ -429,7 +431,7 @@ async def test_no_answer_holds_a_planted_text(answers):
 async def test_saved_fixes_keep_their_typed_values_here(answers):
     """The assistant hears that there are values to look at, but not which."""
     _, right, wrong = answers
-    first, second = (json.loads(x) for t, _, x in right if t == "save_for_all_projects")
+    first, second, _ = (json.loads(x) for t, _, x in right if t == "save_for_all_projects")
     assert first["saved"] is False and first["values_in_it"] and "workbench" in first["next"]
     assert second["version"] == 1 and "values" not in second
     tried, used = (json.loads(x) for t, _, x in right if t == "use_saved_fixes")
@@ -1068,6 +1070,8 @@ ORDINARY = [
             ("relate_columns", {"first": "arm", "second": "dose"}),
         )
     ),
+    ("save_for_all_projects", {**P, "kind": "report", "name": "monthly", "values_seen": True}),
+    ("report_from_saved", {**P, "name": "monthly"}),
     ("read_report", P),
 ]
 
@@ -1471,6 +1475,8 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     p.save_dashboard(
         "d", [{"table": "staff", "settings": mean}], [{"column": "income", "from": 1, "to": 8420276.5}]
     )
+    p.report().text("Leave out 8420277, says Zanzibarfield.")
+    p.save_for_all("report", "monthly")
     pl.read_csv(tmp_path / "shared" / "staff.csv").write_csv(tmp_path / "shared" / "new.csv")
     new = {**T, "folder": "shared", "file": "new.csv"}
     calls = [("column_origin", {**T, "column": c}) for c in ("income", "city", "early", "start")]
@@ -1482,6 +1488,8 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     ]
     calls += [("look_at_new_file", new), ("do_again", new), ("profile_table", T), ("saved_charts", P)]
     calls += [("read_report", P), ("read_dashboard", {**P, "name": "d"}), ("chart", {**P, "saved": "c"})]
+    calls[7:7] = [("saved_things", {**P, "kind": "report", "name": "monthly"})]
+    calls[-2:-2] = [("report_from_saved", {**P, "name": "monthly"})]
     found = await ask(server(tmp_path), calls)
     for tool, _, text in found:
         assert not (m := re.search(r".{0,90}(8,?420,?27|Zanzibar|2019-03|Mar 2019).{0,30}", text)), (

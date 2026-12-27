@@ -8,7 +8,7 @@ from typing import Any
 import polars as pl
 
 from . import data as tables
-from . import library, networks, portable_forecast
+from . import library, networks, portable_forecast, several
 from . import portable as core
 from .check import similar_names
 from .formulas import KINDS as KIND_WORDS
@@ -106,6 +106,19 @@ def search_of_run(store: Store, run_id: str) -> dict:
     return {"model": model, "search": {**search, "space": space}, "params": stays}
 
 
+def report_of(store: Store, texts: str | list[str] | None = None) -> dict:
+    """The open report as a pattern."""
+    found = several.template(store, texts)
+    if not found["entries"]:
+        left = (
+            " Its results belong to a run or a picture, which no other project has."
+            if "left_out" in found
+            else ""
+        )
+        raise PipelineError(f"There is nothing in this report to use elsewhere.{left}", "empty")
+    return found
+
+
 def drawing(graph: dict) -> str:
     """The same for two drawings with the same blocks and arrows, wherever the blocks stand."""
 
@@ -117,7 +130,7 @@ def drawing(graph: dict) -> str:
 
 
 def content_of(store: Store, kind: str, **given: Any) -> dict:
-    ways = {"fixes": fixes_of, "preparation": preparation_of, "search": search_of}
+    ways = {"fixes": fixes_of, "preparation": preparation_of, "search": search_of, "report": report_of}
     if kind not in ways:
         raise PipelineError("Blocks are saved from the drawing they are in. Choose them there.", "usage")
     return ways[kind](store, **given)
@@ -125,8 +138,10 @@ def content_of(store: Store, kind: str, **given: Any) -> dict:
 
 def look(store: Store, kind: str, **given: Any) -> dict:
     """What would be saved, in words, and the values that would leave the project. Nothing is saved."""
-    found = library.look(kind, content_of(store, kind, **given))
-    return {**told(kind, found["content"]), "values": found["values"], "names": library.names(kind)}
+    content = content_of(store, kind, **given)
+    found = library.look(kind, content)
+    out = {**told(kind, found["content"]), "values": found["values"], "names": library.names(kind)}
+    return out | {k: content[k] for k in ("left_out", "written") if content.get(k)}
 
 
 def save(store: Store, kind: str, name: str, note: str = "", **given: Any) -> dict:
@@ -162,6 +177,9 @@ def told(kind: str, content: dict) -> dict:
         words = [f"{k}: {_said(v)}" for k, v in (search.get("space") or {}).items()]
         words += [f"{k}: {_said(v)}" for k, v in search.items() if k != "space"]
         words += [f"{k} stays {_said(v)}" for k, v in content["params"].items()]
+    elif kind == "report":
+        asked = {t: ANY for t in several.tables_of(content)}
+        return {"words": several.in_words(content), "needs": asked}
     else:
         words = [f"{len(content['nodes']) - 2} parts"]
     return {"words": words, "needs": content.get("columns", {})}

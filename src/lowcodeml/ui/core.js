@@ -887,9 +887,9 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
   let first = rows;
   const heads = shown.map((c) => {
     if (sorting && c.sort !== false) {
-      return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(c.label ?? c.key, () => sorting(c.key)));
+      return h("th", { scope: "col", class: c.num ? "num" : "", "aria-sort": order.key !== c.key ? "none" : order.down ? "descending" : "ascending" }, button(heading(c), () => sorting(c.key)));
     }
-    if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : c.label ?? c.key);
+    if (!c.sort) return h("th", { scope: "col", class: c.num ? "num" : "" }, c.label === "" ? h("span", { class: "unseen" }, c.key === "tick" ? "Select" : "Row") : heading(c));
     const of = typeof c.sort === "function" ? c.sort : (r) => r[c.key];
     const sorted = (down) => {
       head.setAttribute("aria-sort", down ? "descending" : "ascending");
@@ -900,7 +900,7 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
         return (down ? -1 : 1) * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y)));
       });
     };
-    const head = h("th", { scope: "col", class: c.num ? "num" : "" }, button(c.label ?? c.key, () => {
+    const head = h("th", { scope: "col", class: c.num ? "num" : "" }, button(heading(c), () => {
       const down = head.getAttribute("aria-sort") === "ascending";
       for (const other of heads) other.removeAttribute("aria-sort");
       Object.assign(order, { key: c.key, down });
@@ -931,9 +931,16 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting,
 }
 const plain = (v) => (v == null ? "" : String(v));
 
+/** What stands above a column, with the unit where it is known. Like `heading` in units.py. */
+const heading = (c) => {
+  const name = String(c.label ?? c.key), unit = c.unit?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!unit || new RegExp(`(?:^|[^\\p{L}\\p{N}])${unit}[^\\p{L}\\p{N}]*$`, "iu").test(name)) return name;
+  return name.endsWith(")") ? `${name}, ${c.unit}` : `${name} (${c.unit})`;
+};
+
 /** Copies as a real table for Word, Outlook and Excel, and as tab-separated text for everything else. */
 export async function copyTable(columns, rows) {
-  const names = columns.map((c) => c.label ?? c.key);
+  const names = columns.map(heading);
   const values = rows.map((r) => columns.map((c) => plain(r[c.key])));
   const text = [names, ...values].map((line) => line.map((v) => v.replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
   const markup = h("table", null, h("tr", null, names.map((n) => h("th", null, n))), values.map((r) => h("tr", null, r.map((v) => h("td", null, v)))));

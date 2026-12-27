@@ -68,6 +68,7 @@ from . import (
     reuse,
     samples,
     scores,
+    several,
     side_by_side,
     similar,
     space,
@@ -545,6 +546,7 @@ BACKGROUND: dict[str, Callable] = {
     "free_space": space.free_space,
     "update_report": renewal.prepare_all,
     "pack_report": pack_report,
+    "report_from_saved": several.from_saved,
 }
 IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
