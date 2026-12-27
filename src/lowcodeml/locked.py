@@ -360,11 +360,14 @@ def _rows_of(lf: pl.LazyFrame, column: str) -> pl.Series:
 
 
 def _imported(store: Store, split: dict) -> pl.LazyFrame | None:
-    """The table of a split as it was read from its file, before any cleaning. None when the file was deleted."""
+    """The table of a split as it was read from its file, before any cleaning. None when the file was deleted. A damaged
+    file has to be repaired first: without it, nobody could tell which rows of another table are test rows."""
     meta = tables.snapshot_meta(store, split["snapshot"])
     try:
         return core.cast_table(tables.source_rows(store, split["snapshot"]), meta["types"])
-    except PipelineError:
+    except PipelineError as error:
+        if error.code != "deleted":
+            raise
         return None
 
 
