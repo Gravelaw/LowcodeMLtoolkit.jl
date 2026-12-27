@@ -548,6 +548,7 @@ def test_a_table_that_comes_without_new_test_rows_says_so(tmp_path):
     out = p.again("t", tmp_path / "t.csv")
     assert not any("is made without" in s for t in out["tables"] for s in t["says"])
     # A table that was not made again holds back the new test rows that are in it, and no old ones.
+    p.again("t", tmp_path / "next.csv")
     beside = p.store.manifest()["tables"]["beside"].get("locked")
     data_locks = data.locks(p.store.manifest())
-    assert all(v["split"] == data_locks[k] for k, v in (beside or {}).get("from", {}).items())
+    assert beside["from"]["t"]["split"] == data_locks["t"]
