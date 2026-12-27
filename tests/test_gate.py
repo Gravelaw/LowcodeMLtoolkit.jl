@@ -799,6 +799,129 @@ async def test_a_contract_does_not_answer_about_one_person(p, tmp_path):
     assert '"rows":[' not in told[0]
 
 
+def alone() -> pl.DataFrame:
+    """Patients with rows of their own. One has 20 rows, and nobody else is in the same city, month, arm or age."""
+    random.seed(5)
+    rows = []
+    for i in range(400):
+        one, day = (
+            i < 20,
+            dt.date(2024, 9 if i < 20 else 1, 1) + dt.timedelta(days=i % (28 if i < 20 else 240)),
+        )
+        rows.append(
+            {
+                "visit": i,
+                "patient_id": "Rose Field" if one else f"P{i // 2}",
+                "city": "Nordhaven" if one else random.choice(["Oslo", "Rome", "Lima"]),
+                "dose": "high" if one or i % 3 == 0 else random.choice(["low", "mid"]),
+                "arm": "C" if one else "AB"[i % 2],
+                "income": 9345677.25 if one else 1000.0 * (i // 2) + 300 + random.random(),
+                "weight": 187.3456 if one else 50 + random.random() * 30,
+                "age": 93 if one else 20 + (i // 2) % 50,
+                "start": day,
+                "left": random.choice(["yes", "no"]),
+            }
+        )
+    return pl.DataFrame(rows)
+
+
+ALONE = re.compile(r"9,?345,?67|9\.3[45]\d*e|187\.3|Nordhaven|Rose Field|2024-09-20")
+BY_MONTH = {"across": "start:month", "up": "income"}
+BY_TWO = {"across": "arm", "up": "income", "colour": "dose"}
+HIGH = {**T, "value": "income", "how": "mean"}
+ORDINARY = [
+    ("profile_table", T),
+    ("overview", {**T, "understand": "income"}),
+    ("about_column", {**T, "column": "income"}),
+    ("stands_out", {**T, "value": "income"}),
+    ("find_groups", {**T, "features": ["income", "weight", "age", "start", "city"]}),
+    ("get_run", {**P, "run": "1"}),
+    ("find_unusual", T),
+    ("chart", {**T, **BY_MONTH}),
+    ("chart", {**T, **BY_MONTH, "kind": "bars"}),
+    ("chart", {**T, **BY_TWO}),
+    ("chart", {**T, "across": "city", "up": "income"}),
+    *(("averages", {**T, "value": "income", "by": f"start:{p}"}) for p in ("week", "month", "quarter")),
+    *(("averages", {**T, "value": "income", "by": by}) for by in ("age", "arm", "city")),
+    ("grouped_bars", {**HIGH, "by": "arm", "split": "dose"}),
+    ("grouped_bars", {**HIGH, "by": "city", "split": "left"}),
+    ("summarize", {**HIGH, "by": ["start:month"]}),
+    ("summarize", {**HIGH, "by": ["arm", "dose"]}),
+    ("clustermap", {**T, "by": "city"}),
+    ("clustermap", {**T, "by": "arm"}),
+    ("time_pattern", {**T, "time": "start", "value": "income"}),
+    ("time_pattern", {**T, "time": "start", "value": "income", "every": "month"}),
+    ("value_spread", {**T, "column": "income", "by": "arm", "kind": "boxes"}),
+    ("value_spread", {**T, "column": "income", "by": "arm"}),
+    ("compare_groups", {**T, "value": "income", "group": "arm"}),
+    ("describe_groups", {**T, "columns": ["income", "weight"], "group": "city"}),
+    ("relate_columns", {**T, "first": "arm", "second": "dose"}),
+    ("add_to_dashboard", {**T, "name": "d", "settings": BY_MONTH}),
+    ("add_to_dashboard", {**T, "name": "d", "settings": BY_TWO}),
+    ("read_dashboard", {**P, "name": "d"}),
+    (
+        "save_reshape",
+        {
+            **P,
+            "shape": {**WIDE, "row": ["age"], "summary": "average"},
+            "table": "wide",
+        },
+    ),
+    ("describe_project", P),
+    ("split_data", {**T, "test_size": 0}),
+    ("train_model", {**P, "model": "logistic"}),
+    ("score_table", {**T, "run": "3", "out": "scores.csv"}),
+    ("score_by_group", {**P, "run": "3", "column": "arm"}),
+]
+
+
+@pytest.mark.parametrize("use", ["group", None])
+async def test_a_person_who_is_alone_in_a_group_stays_unseen(tmp_path, use):
+    """20 rows of one person are no group, whether or not somebody said which column names the people."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    alone().write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="classification")
+    p.add(tmp_path / "staff.csv", "staff")
+    p.roles("staff", left="target", patient_id=use, visit="ignore")
+    found = await ask(server(tmp_path), ORDINARY)
+    for (tool, _, text), (_, asked) in zip(found, ORDINARY, strict=True):
+        seen = [text[max(m.start() - 80, 0) : m.end() + 20] for m in ALONE.finditer(text)]
+        assert not seen, (tool, asked, seen[:3])
+    failed = [(t, x) for t, error, x in found if error]
+    assert {t for t, _ in failed} <= {"compare_groups", "describe_groups"}, failed
+
+
+async def test_shops_are_no_people_once_somebody_says_so(tmp_path):
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    days = [dt.date(2024, 1, 1) + dt.timedelta(days=i) for i in range(60)]
+    lines = [
+        {"day": d, "shop": f"s{k}", "sales": 100.0 * k + i % 7} for k in range(4) for i, d in enumerate(days)
+    ]
+    pl.DataFrame(lines).write_csv(tmp_path / "sales.csv")
+    p = lc.create(tmp_path / "work" / "demo", task="forecasting")
+    p.add(tmp_path / "sales.csv", "sales")
+    p.roles("sales", sales="target", day="time", shop="group")
+    asked = {**P, "table": "sales"}
+    [(_, error, text)] = await ask(server(tmp_path), [("profile_table", asked)])
+    assert error and "fewer than 5" in text
+    with pytest.raises(PipelineError, match="with the use ID or Group"):
+        p.assistants(things=["sales"])
+    assert main(["assistants", "-p", str(p.store.path), "--things", "shop"]) == 0
+    p.split("sales", horizon=5, folds=2)
+    run = p.train("ridge")["id"]
+    calls = [
+        ("profile_table", asked),
+        ("summarize", {**asked, "by": ["shop"], "value": "sales", "how": "mean"}),
+        ("forecast", {**asked, "run": run, "series": "s1"}),
+        ("backtest", {**P, "run": run, "series": "s1"}),
+        ("get_run", {**P, "run": run}),
+    ]
+    for tool, error, text in await ask(server(tmp_path), calls):
+        assert not error and ("s1" in text), (tool, text)
+
+
 async def test_one_row_spread_over_a_table_sends_no_numbers(tmp_path):
     """Without a column that names people: by a filter down to one row, or by a match on a made column."""
     new_home(tmp_path)
@@ -837,7 +960,7 @@ async def test_one_series_is_one_person(tmp_path):
     calls = [("forecast", {**P, "table": "dose", "run": run, **s}) for s in ({}, {"series": "w1"})]
     calls += [("backtest", {**P, "run": run, "series": "w1"})]
     for tool, error, text in await ask(server(tmp_path), calls):
-        assert error and "is one person or thing" in text, (tool, text)
+        assert error and "may be one person" in text, (tool, text)
 
 
 async def test_closed_columns_do_not_exist(p, tmp_path):
