@@ -44,7 +44,8 @@ def related_rows(store: Store, table: str, progress=lambda stage, share=None: No
         progress("Looking for an order in time", 0.6)
         questions += _later(store, table, lf, roles, said)
     progress("Looking for repeated rows", 0.8)
-    checksums = lf.select(pl.struct(pl.exclude(ROW)).hash().alias("h")).collect(engine="streaming")["h"]
+    exact = store_files.scan(tables.view_path(store, table), exact=True)  # an hour apart in autumn is no copy
+    checksums = exact.select(pl.struct(pl.exclude(ROW)).hash().alias("h")).collect(engine="streaming")["h"]
     return {
         "table": table,
         "questions": questions,

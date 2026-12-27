@@ -1844,6 +1844,7 @@ def table_types(store: Store, table: str) -> dict[str, str]:
     types = types_after(steps, file_types(store, table))
     if steps and any(t in core.EXACT_TYPES for t in types.values()) and (log := step_log(store, table)):
         types |= {c: core.read_as(types[c]) for c in log[-1].get("rounded", ()) if c in types}
+        types |= dict.fromkeys((c for c in log[-1].get("texts", ()) if c in types), "text")
     return types
 
 
@@ -2049,7 +2050,7 @@ def repeated_names(store: Store, table: str, marked: str | None = None) -> dict[
     Without the use Id (`marked`) the name must say so, and the values must look like it. Either nearly all are
     different, so a repeat is a copy, or things have several rows, such as a video on each day. A few values, such as
     category_id, are labels."""
-    lf = store_files.scan(view_path(store, table))
+    lf = store_files.scan(view_path(store, table), exact=True)
     roles = store.table_entry(table)["roles"]
     names = [c for c in lf.collect_schema() if c == marked or (names_things(c) and c not in roles)]
     if not names:
@@ -2369,8 +2370,39 @@ def set_types(
             "type_mismatch",
             details,
         )
-    store.update(lambda m: m["tables"][table]["types"].update(asked), revision)
+    doubled = came_twice(source_scan(store, table), asked)
+
+    def change(manifest: dict) -> None:
+        entry = manifest["tables"][table]
+        entry["types"].update(asked)
+        twice = {c: n for c, n in entry.pop("came_twice", {}).items() if c not in asked} | doubled
+        if twice:
+            entry["came_twice"] = twice
+
+    store.update(change, revision)
     return failures
+
+
+def came_twice(lf: pl.LazyFrame, types: dict[str, str]) -> dict[str, int]:
+    """How many times of each column lie in the hour that came twice in autumn, where the file does not say which."""
+    zones, schema = {c: z for c, t in types.items() if (z := core.zone_of(t))}, lf.collect_schema()
+    if not zones:
+        return {}
+    ask = lf.select(core.came_twice(c, z, schema[c]).sum().alias(c) for c, z in zones.items())
+    return {c: n for c, n in ask.collect(engine="streaming").row(0, named=True).items() if n}
+
+
+def hour_twice(store: Store, table: str) -> dict[str, int]:
+    """`came_twice` as it was found when the types were chosen, by the names of today."""
+    now = names_now(store, table)
+    return {now[c]: n for c, n in store.table_entry(table).get("came_twice", {}).items() if c in now}
+
+
+def said_twice(column: str, count: int) -> str:
+    return (
+        f"{column}: {count:,} time{'s lie' if count > 1 else ' lies'} in the hour that came twice, when summer time ended. The "
+        f"file does not say which one it was, so {'they count' if count > 1 else 'it counts'} as the first, still in summer time."
+    )
 
 
 def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=None) -> None:

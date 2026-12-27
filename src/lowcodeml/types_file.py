@@ -63,6 +63,7 @@ def fits(said: dict, lf: pl.LazyFrame, found: dict[str, str]) -> tuple[dict | No
     """The types and meanings for the columns that are there, where every value fits, and notes. `found` are the types that
     the values alone gave. The file can come from anybody, so nothing in it is taken as it stands."""
     from . import codes
+    from .data import came_twice, said_twice
 
     if "wrong" in said:
         return None, [said["wrong"]]
@@ -80,6 +81,8 @@ def fits(said: dict, lf: pl.LazyFrame, found: dict[str, str]) -> tuple[dict | No
             f"{said['name']} gives '{column}' the type {other[column]}, but {f['count']:,} "
             f"value{'s do' if f['count'] != 1 else ' does'} not fit it. It stays {found[column]}."
         )
+    for column, count in came_twice(lf, {c: types[c] for c in taken}).items():
+        notes.append(said_twice(column, count))
     schema = core.cast_table(lf, {**found, **types}).collect_schema()
     meaning, proposed = {}, []
     for column, given in said["meaning"].items():

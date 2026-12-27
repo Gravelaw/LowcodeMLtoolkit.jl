@@ -291,6 +291,21 @@ def test_a_misspelled_step_is_refused_and_a_step_to_come_is_noted(project):
     assert said["notes"] == ["No row has 'extreme' in level yet."]
     said = project.names("t", level={"kind": "steps", "order": STEPS[:-1]})
     assert "leaves out 'very high'" in said["notes"][0]
+    named = {v: v.title() for v in wrong}
+    with pytest.raises(
+        lc.PipelineError, match="No row has 'very hihg' in level"
+    ):  # when the names give the order, too
+        project.names("t", level={"kind": "steps", "names": named})
+
+
+def test_naming_steps_again_in_another_order_turns_nothing_round(project):
+    project.names("t", level={"kind": "steps", "names": {v: v.title() for v in STEPS}})
+    kept = project.names("t", level={v: v.upper() for v in reversed(STEPS)})["codes"]["level"]
+    assert kept["order"] == STEPS
+    lines = [f"level,{v},Level {v}" for v in reversed(STEPS)]
+    file = project.store.path.parent / "names.csv"
+    file.write_text("\n".join(["column,code,name", *lines]))
+    assert project.names("t", file)["codes"]["level"]["order"] == STEPS
 
 
 def test_an_older_app_refuses_a_model_that_follows_a_meaning(project):

@@ -119,7 +119,7 @@ def suggest(
     file = tables.scoped_file(store, table)[0]
     facts = known_facts(file)
     needed, beside = _needed_for(about, names, facts) if about else (set(names), set(names))
-    if not about and (repeated := _copies(lf, names, facts, total)):
+    if not about and (repeated := _copies(_rows(store, table, True)[0], names, facts, total)):
         found.append(
             {
                 "kind": "repeated rows",

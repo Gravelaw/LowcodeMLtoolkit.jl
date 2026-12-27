@@ -32,7 +32,7 @@ from datetime import datetime
 from functools import lru_cache, partial
 from pathlib import Path
 from types import ModuleType
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import polars as pl
@@ -389,20 +389,33 @@ def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
     return _first_fit(value, [partial(as_date, f) for f in formats], pl.Date)
 
 
-def there(value: pl.Expr, zone: str) -> pl.Expr:
+def there(value: pl.Expr, zone: str, which: Literal["earliest", "latest"] = "earliest") -> pl.Expr:
     """What the clocks in a zone showed, as moments. An hour that came twice in autumn counts as the first one, and a
     time that was left out in spring is no moment."""
-    return value.dt.replace_time_zone(zone, ambiguous="earliest", non_existent="null")
+    return value.dt.replace_time_zone(zone, ambiguous=which, non_existent="null")
 
 
-def _parse_moments(value: pl.Expr, zone: str | None = None) -> pl.Expr:
+def came_twice(name: str, zone: str, dtype: pl.DataType) -> pl.Expr:
+    """Whether a time without an offset lies in the hour that came twice in autumn, so that nobody can tell which it was."""
+    if dtype == pl.String:
+        first, second = (_parse_moments(clean_text(name), zone, w) for w in ("earliest", "latest"))
+    elif isinstance(dtype, pl.Datetime) and not dtype.time_zone:
+        first, second = (there(pl.col(name).cast(pl.Datetime("us")), zone, w) for w in ("earliest", "latest"))
+    else:
+        return pl.lit(False)
+    return (first != second).fill_null(False)
+
+
+def _parse_moments(
+    value: pl.Expr, zone: str | None = None, which: Literal["earliest", "latest"] = "earliest"
+) -> pl.Expr:
     """Without an offset such as +02:00 a time is what the clocks showed, in the `zone` if there is one."""
 
     def read(form: str, v: pl.Expr) -> pl.Expr:
         return v.str.to_datetime(form, strict=False, time_unit="us")
 
     def plain(form: str, v: pl.Expr) -> pl.Expr:
-        return there(read(form, v), zone) if zone else read(form, v)
+        return there(read(form, v), zone, which) if zone else read(form, v)
 
     def zoned(form: str, v: pl.Expr) -> pl.Expr:
         moment = read(form, v.str.replace(r"Z$", "+0000"))
@@ -478,11 +491,13 @@ def steps_done(
 ) -> tuple[pl.DataFrame, list]:
     """`apply_steps` for rows with exact types. The steps calculate with usual numbers and with what the clocks showed, and
     each value that they leave alone stays as exact as it was. Rows count as repeated only when their exact values are the
-    same. `rounded` in the log names the columns that are usual numbers after a step."""
+    same. `rounded` in the log names the columns that hold about 15 digits after a step, `texts` those of them that became
+    text."""
     if not any(_is_exact(t) for t in df.schema.values()):
         return apply_steps(df, steps, **options)
     log: list[dict] = []
     for number, step in enumerate(steps, 1):
+        shorter: list[str] = []
         if step.get("op") == "dedupe":
             df, done = apply_steps(df, [step], first=number, **options)
         else:
@@ -494,12 +509,27 @@ def steps_done(
             )
             df, done = apply_steps(widened(df), [step], first=number, **options)
             df = as_kept(df, types, before)
-        if usual := [
-            c for c, t in types.items() if t in EXACT_TYPES and c in df.columns and df.schema[c].is_float()
-        ]:
-            done[-1]["rounded"] = usual
+            if step.get("op") == "derive":
+                read = [c for c in step_columns(step) if c in before.columns and c in exact]
+                shorter = [c for c in read if _loses_digits(before[c])]
+        usual = [
+            c
+            for c, t in types.items()
+            if t in EXACT_TYPES and c in df.columns and not isinstance(df.schema[c], pl.Decimal)
+        ]
+        if usual or shorter:
+            done[-1]["rounded"] = [*usual, *([step["name"]] if shorter and step["name"] not in usual else [])]
+        if texts := [c for c in usual if df.schema[c] == pl.String]:
+            done[-1]["texts"] = texts
         log += done
     return df, log
+
+
+def _loses_digits(values: pl.Series) -> bool:
+    """Whether usual numbers, which hold about 15 digits, cannot hold these exact decimals."""
+    if not isinstance(values.dtype, pl.Decimal):
+        return False
+    return not values.cast(pl.Float64).cast(values.dtype, strict=False).equals(values)
 
 
 def _is_exact(dtype: pl.DataType) -> bool:
@@ -8677,7 +8707,7 @@ def rule_tests(rule: dict, schema: pl.Schema) -> tuple[pl.Expr, pl.Expr]:
     if rule.get("formula"):
         fits = _is_true(rule["formula"], schema, "rule")
     elif rule.get("unique"):
-        names = rule["unique"]
+        names = [_EXACT + c if _EXACT + c in schema else c for c in rule["unique"]]
         # Each value may stand once among the rows that count; blanks are not compared.
         there = pl.all_horizontal(pl.col(c).is_not_null() for c in names) & looked
         fits = ~there | (pl.struct([there.alias("__there"), *names]).is_first_distinct())
@@ -8712,9 +8742,20 @@ def rule_tests(rule: dict, schema: pl.Schema) -> tuple[pl.Expr, pl.Expr]:
     return (~fits).fill_null(False) & looked, looked
 
 
+_EXACT = "__exact "
+
+
+def _with_exact(lf: pl.LazyFrame, repeated: set[str]) -> pl.LazyFrame:
+    """Rows to calculate with, and beside them the exact values of the columns that a rule looks for repeats in. Two rows
+    an hour apart, in the night in which the clocks went back, are not the same."""
+    keep = [c for c, t in lf.collect_schema().items() if c in repeated and _is_exact(t)]
+    return widened(lf.with_columns(pl.col(c).to_physical().alias(_EXACT + c) for c in keep))
+
+
 def check_rules(lf: pl.LazyFrame, rules: list[dict], examples: int = 20) -> list[dict]:
     """How many rows break each rule, counted in one pass, with the first of them. A rule that cannot be checked on
     these columns says why. `broken` is true when more rows break it than its share allows."""
+    lf = _with_exact(lf, {c for r in rules for c in r.get("unique") or ()})
     schema, found, tests = lf.collect_schema(), [], {}
     for number, rule in enumerate(rules):
         one = {"rule": rule_words(rule), "level": rule.get("level", "warn"), "share": rule.get("share", 0)}

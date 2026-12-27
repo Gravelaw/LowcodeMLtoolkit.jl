@@ -210,6 +210,33 @@ def test_digits_stay_through_every_step_that_leaves_them_alone(tmp_path):
     assert str(p.query("SELECT max(large) AS m FROM t")["m"].item()) == "1234567890123456.79"
 
 
+def test_a_long_decimal_beside_a_usual_number_is_named(tmp_path):
+    p, _ = long_numbers(tmp_path)
+    p.types("t", big="decimal_2")
+    (tmp_path / "n.csv").write_text("id,big\n8,0.5\n9,2.25\n")
+    p.add(tmp_path / "n.csv", "n")
+    p.types("n", big="number")
+
+    def notes(query):
+        return " ".join(sql.query(p.store, query)["notes"])
+
+    for mixed in (
+        "SELECT big FROM t UNION ALL SELECT big FROM n",
+        "SELECT big FROM t UNION ALL BY NAME SELECT big FROM n",
+        "SELECT * FROM t JOIN n ON t.big = n.big",
+    ):
+        assert "big stands beside usual numbers" in notes(mixed), mixed
+    for fine in (
+        "SELECT big FROM t",
+        "SELECT big * 2 + 1 FROM t WHERE big > 0.5",
+        "SELECT big::DOUBLE FROM t",
+        "SELECT big FROM t UNION ALL SELECT CAST(big AS DECIMAL(18, 2)) FROM n",
+    ):
+        assert "usual numbers" not in notes(fine), fine
+    found = p.stack(["t", "n"])
+    assert any("big is an exact decimal in t" in w for w in found["warnings"])
+
+
 def test_a_step_that_rounds_changes_the_type_and_the_step_says_so(tmp_path):
     p, _ = long_numbers(tmp_path)
     p.types("t", big="decimal_2")
@@ -240,3 +267,18 @@ def test_excel_gets_long_decimals_as_text_with_a_note(tmp_path):
     assert any("big is written as text" in n for n in saved["notes"])
     sheet = openpyxl.load_workbook(saved["path"]).worksheets[0]
     assert sheet["B2"].value == "1234567890123456.78"
+
+
+def test_a_step_that_makes_text_or_a_copy_of_a_long_decimal_says_so(tmp_path):
+    p, _ = long_numbers(tmp_path)
+    p.types("t", big="decimal_2")
+    p.steps(
+        "t",
+        [{"op": "derive", "name": "q", "formula": "big"}, {"op": "derive", "name": "r", "formula": "id * 2"}],
+    )
+    assert [s.get("rounded") for s in data.step_log(p.store, "t")] == [["q"], None]
+    assert p.types("t")["big"] == "decimal_2"
+    p.steps("t", [{"op": "replace", "column": "big", "values": {"0.5": "none"}}])
+    assert data.step_log(p.store, "t")[0]["rounded"] == ["big"]
+    assert p.types("t")["big"] == "text"
+    assert p.frame("t", exact=True).schema["big"] == pl.String

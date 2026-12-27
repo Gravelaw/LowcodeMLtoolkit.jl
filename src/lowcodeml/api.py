@@ -883,6 +883,7 @@ def _table(store: Store, name: str) -> dict:
         "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
         "offsets": [c for c in data.no_zone_yet(store, name) if c not in hidden],
+        "came_twice": {c: n for c, n in data.hour_twice(store, name).items() if c not in hidden},
         "outdated": data.outdated(store, name),
     }
 

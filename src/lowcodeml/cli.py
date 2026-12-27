@@ -1884,6 +1884,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "types":
         if args.types:
             data.set_types(store, args.table, dict(args.types), accept_blanks=args.accept_blanks)
+            for column, count in data.hour_twice(store, args.table).items():
+                if column in dict(args.types):
+                    print(data.said_twice(column, count), file=sys.stderr)
         return data.table_types(store, args.table), 0
     if name == "roles":
         if args.roles:

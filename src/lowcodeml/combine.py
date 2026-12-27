@@ -130,6 +130,7 @@ def check(
             plan = _plan(store, connection, recipe)
             found = plan.look(say)
             data.same_measure(store, plan.compared())
+            found["warnings"] += _shorter(store, connection, plan.compared())
             found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
             if how == "rows":
                 found["warnings"] += _names_under(store, plan.names)[1]
@@ -878,6 +879,26 @@ class _Rows:
         return [f"SELECT *, {_words(n)} AS {quoted(self.source)}\nFROM {quoted(n)}" for n in self.names]
 
 
+def _shorter(store: Store, connection: duckdb.DuckDBPyConnection, pairs: list[tuple]) -> list[str]:
+    """Notes about exact decimals that become usual numbers, because the column beside them holds these."""
+    kinds = {t: data.table_types(store, t) for pair in pairs for t, _ in pair}
+    said = {}
+    for pair in pairs:
+        for (table, column), (other, theirs) in (pair, pair[::-1]):
+            exact = [k in core.EXACT_TYPES for k in (kinds[table].get(column), kinds[other].get(theirs))]
+            if (
+                exact == [True, False]
+                and (table, column) not in said
+                and sql.shortened(connection, table, column)
+            ):
+                said[table, column] = (
+                    f"{column} is an exact decimal in {table} and a usual number in {other}. Together they are usual "
+                    "numbers, which hold about 15 digits, so longer values are rounded. To keep every digit, give both "
+                    "the same exact type on the Data page first."
+                )
+    return [*said.values()]
+
+
 def _under_each_other(kinds: dict[str, dict[str, str]]) -> list[tuple]:
     found: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for name, columns in kinds.items():
@@ -1112,6 +1133,9 @@ class _Link:
         self.db, self.recipe, self.table, self.other = table.db, recipe, table, other
         self.base = table.label
         self.copies: list[str] = []
+        self.compared: dict[
+            str, tuple[int, int]
+        ] = {}  # columns that both have: blanks to fill, and other values
         self.added: list[tuple[str, str | None, str | None]] = []
         self.codes: list[str] = []  # numbers that look like names, so their most common value was suggested
         self.suggested = self.repeated = False
@@ -1676,7 +1700,6 @@ class _Link:
             used |= self.time.not_added()
         mine = {c.lower(): c for c in self.left}
         twice = [c for c in self.right if c not in used and c.lower() in mine]
-        self.compared: dict[str, tuple[int, int]] = {}
         if not twice:
             return
         if self.time:

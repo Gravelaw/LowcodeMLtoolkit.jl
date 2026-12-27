@@ -1549,14 +1549,21 @@ def _projects_and_data(app: Server) -> None:
         asked, ways = [], []
         for column, given in (names or {}).items():
             if given is None:
-                if known.get(column, {}).get("said"):
+                old = known.get(column, {})
+                if old.get("said") or old.get("reasons"):
                     asked.append(
-                        f"Forget what the values of '{column}' mean? New models then guess it from the type."
+                        f"Forget what the values of '{column}' mean? New models then guess it from the type"
+                        + (", and values that count as blanks come back." if old.get("reasons") else ".")
                     )
                     ways.append(f"ithax-ml names {table} {column} --clear")
                 continue
             if meant := kind or (order and "steps"):
-                line = f", from the lowest: {', '.join(map(one_line, order))}" if order else ""
+                steps = order or (list(given) if meant == "steps" and len(given) > 1 else [])
+                if not order and all(
+                    re.fullmatch(r"[+-]?\d+", v) for v in steps
+                ):  # codes have an order already
+                    steps = sorted(steps, key=int)
+                line = f", from the lowest: {', '.join(map(one_line, steps))}" if steps else ""
                 asked.append(
                     f"Do the values of '{column}' mean: {codes.KINDS[meant]}{line}? New models follow it."
                 )

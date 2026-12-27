@@ -7,8 +7,9 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import combine, data, queries, reshape, sql, store_files, versus
+from lowcodeml import clean, combine, data, queries, related, reshape, rules, sql, store_files, versus
 from lowcodeml import portable as core
+from lowcodeml.actions import run_action
 
 BERLIN = "datetime:Europe/Berlin"
 
@@ -373,6 +374,10 @@ def test_times_with_and_without_a_zone_are_not_matched_before_somebody_says_the_
         "WITH d AS (SELECT date_trunc('hour', seen) AS h FROM b) SELECT * FROM a JOIN d ON a.seen = d.h",
         "SELECT * FROM a JOIN b USING (id) WHERE a.seen BETWEEN b.seen AND b.seen",
         "SELECT a.seen - b.seen FROM a JOIN b USING (id)",
+        "SELECT id, seen FROM a UNION ALL BY NAME SELECT seen FROM b",
+        "SELECT a.id FROM a JOIN b ON (a.id, a.seen) = (b.id, b.seen)",
+        "SELECT a.id FROM a JOIN b ON {'k': a.seen} = {'k': b.seen}",
+        "SELECT id FROM a, (SELECT list(seen) AS l FROM b) WHERE list_contains(l, a.seen)",
         "SELECT * FROM a JOIN b USING (seen), range(2)",
     ],
 )
@@ -380,6 +385,80 @@ def test_sql_does_not_mix_times_with_and_without_a_zone(two_clocks, query):
     with pytest.raises(lc.PipelineError, match="In which zone are they") as error:
         two_clocks.query(query)
     assert error.value.code == "sql"
+
+
+def autumn(folder, step="1h"):
+    """A row for each hour of the night in which the clocks of Berlin went back, otherwise all the same."""
+    hours = pl.datetime_range(pl.datetime(2024, 10, 26, 20), pl.datetime(2024, 10, 27, 6), step, eager=True)
+    pl.DataFrame({"at": hours.dt.strftime("%Y-%m-%dT%H:%M:%SZ"), "x": 1}).write_csv(folder / "night.csv")
+    p = lc.create(folder / "p", task="regression")
+    p.add(folder / "night.csv", "t")
+    p.types("t", at="datetime:Europe/Berlin")
+    return p
+
+
+def test_rows_an_hour_apart_are_no_copies_anywhere(tmp_path):
+    p = autumn(tmp_path)
+    assert "repeated rows" not in {f["kind"] for f in clean.suggest(p.store, "t")["found"]}
+    assert related.related_rows(p.store, "t")["copies"] == 0
+    [rule] = rules.check_table(p.store, "t", [{"unique": ["at"]}])["rules"]
+    assert (rule["rows"], rule["broken"]) == (0, False)
+    p.roles("t", at="id")
+    assert data.repeated_names(p.store, "t", "at") == {}
+
+
+def test_a_clock_time_that_came_twice_is_named(tmp_path):
+    (tmp_path / "t.csv").write_text(
+        "id,at\n1,2024-10-27 01:30:00\n2,2024-10-27 02:30:00\n3,2024-10-27 02:45:00\n"
+    )
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    done = run_action(p.store, "types", {"table": "t", "types": {"at": "datetime:Europe/Berlin"}})
+    assert "2 times lie in the hour that came twice" in done["notes"][0]
+    assert data.hour_twice(p.store, "t") == {"at": 2}
+    assert "notes" not in run_action(p.store, "types", {"table": "t", "types": {"at": "datetime"}})
+    assert data.hour_twice(p.store, "t") == {}
+
+
+@pytest.fixture
+def two_units(tmp_path):
+    p = lc.create(tmp_path / "p", task="analysis")
+    for name, took in (("h", "duration_h"), ("m", "duration_min")):
+        (tmp_path / f"{name}.csv").write_text("id,took\n1,1.5\n2,90\n3,2.25\n")
+        p.add(tmp_path / f"{name}.csv", name)
+        p.types(name, took=took)
+    return p
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT h.id FROM h JOIN m ON h.took = m.took",
+        "SELECT * FROM h JOIN m USING (took)",
+        "SELECT took FROM h UNION ALL SELECT took FROM m",
+        "SELECT took FROM h UNION BY NAME SELECT took FROM m",
+        "SELECT id FROM h WHERE took IN (SELECT took FROM m)",
+        "SELECT h.took + m.took FROM h JOIN m USING (id)",
+        "SELECT coalesce(h.took, m.took) FROM h JOIN m USING (id)",
+        "WITH x AS (SELECT max(took) AS t FROM h) SELECT * FROM x JOIN m ON x.t > m.took WHERE m.took > 3",
+    ],
+)
+def test_sql_does_not_mix_hours_with_minutes(two_units, query):
+    with pytest.raises(lc.PipelineError, match=r"holds .* the same number does not mean the same") as error:
+        two_units.query(query)
+    assert error.value.code == "sql"
+
+
+def test_a_unit_that_is_brought_to_the_other_may_be_compared_and_stays_under_another_name(two_units):
+    p = two_units
+    assert p.query("SELECT h.id FROM h JOIN m ON h.took * 60 = m.took")["id"].to_list() == [1]
+    assert p.query("SELECT a.id FROM h a JOIN h b ON a.took = b.took WHERE a.took > 2")["id"].len() == 2
+    p.save_query(
+        "SELECT id, took AS spent, took * 60 AS minutes, max(took) OVER () AS longest, sqrt(took) AS r FROM h",
+        "s",
+    )
+    kinds = p.types("s")
+    assert (kinds["spent"], kinds["longest"], kinds["minutes"]) == ("duration_h", "duration_h", "number")
 
 
 def test_sql_still_compares_days_texts_and_what_somebody_wrote_out(two_clocks):

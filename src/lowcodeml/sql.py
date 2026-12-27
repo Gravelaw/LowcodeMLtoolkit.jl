@@ -33,7 +33,7 @@ from .portable import PipelineError
 from .portable_sources import as_text as _text
 from .portable_sources import plain_types, quoted, usual_times
 from .project import ACTOR, Store, check_name
-from .sql_words import explained, two_clocks, unreadable
+from .sql_words import explained, two_clocks, two_units, unreadable
 
 # Lists of what is allowed, not of what is forbidden: something new in DuckDB is then refused, not let in.
 _READING = {"SELECT_NODE", "SET_OPERATION_NODE", "RECURSIVE_CTE_NODE", "CTE_NODE"}
@@ -142,32 +142,91 @@ def zones(store: Store, names: list[str]) -> dict[str, list[str]]:
     return dict(sorted(found.items(), key=lambda z: -len(z[1])))
 
 
-def _one_clock(store: Store, names: list[str], connection: duckdb.DuckDBPyConnection, sql: str) -> None:
-    """Refuse a query that puts times with a zone beside times without one. DuckDB would read those without one as if
-    they were in the zone of the query, and wrong rows would match without a word. Who writes the change into the query
-    has said what they mean."""
-    if not (known := zones(store, names)):
-        return
+def _alike(
+    store: Store, names: list[str], connection: duckdb.DuckDBPyConnection, sql: str, units: dict | None = None
+) -> list[str]:
+    """Refuse a query that puts values beside each other that do not measure the same, which DuckDB does without a word:
+    times with a zone and times without one, which it would read as if they were in the zone of the query, and lengths of
+    time in two units. Who writes the change into the query has said what they mean.
+
+    Returns notes about exact decimals that lose digits beside usual numbers. `units` is filled with the unit of each
+    length of time in the result, by its name there."""
+    known = zones(store, names)
+    kinds = {n: {c: k for c, k in tables.table_types(store, n).items()} for n in names}
+    lengths = {n: {c: k for c, k in t.items() if k in _UNITS} for n, t in kinds.items()}
+    exact = [(n, c) for n, t in kinds.items() for c, k in t.items() if k in core.EXACT_TYPES]
+    if not (known or exact or any(lengths.values())):
+        return []
     with duckdb.connect(":memory:") as empty:  # DuckDB can't write down a plan that reads files
         for (name,) in connection.execute(
             "SELECT view_name FROM duckdb_views() WHERE NOT internal"
         ).fetchall():
             table = connection.table(quoted(name))
-            columns = ", ".join(f"{quoted(c)} {t}" for c, t in zip(table.columns, table.types, strict=True))
-            empty.execute(f"CREATE TABLE {quoted(name)} ({columns})")
+            shapes = {
+                c: _UNITS.get(lengths.get(name, {}).get(c), t)
+                for c, t in zip(table.columns, table.types, strict=True)
+            }
+            for schema, marked in (("main", True), ("plain", False)):
+                empty.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+                columns = ", ".join(
+                    f"{quoted(c)} {shapes[c] if marked else t}"
+                    for c, t in zip(table.columns, table.types, strict=True)
+                )
+                empty.execute(f"CREATE TABLE {schema}.{quoted(name)} ({columns})")
+        marked = _can_run(empty, sql)
+        if not marked:  # a function that takes no such number, or a mistake in the query
+            empty.execute("USE plain")
+        elif units is not None:
+            result = empty.sql(_bare(sql))
+            back = {t: k for k, t in _UNITS.items()}
+            units |= {
+                c: back[str(t)] for c, t in zip(result.columns, result.types, strict=True) if str(t) in back
+            }
+            units.setdefault("", "")  # they are known, also when there are none
         plan = json.loads(empty.execute(_PLAN, [_bare(sql)]).fetchall()[0][0])
         if plan["error"]:  # a mistake in the query, or a part of which there is no plan, such as range()
-            if _can_run(empty, sql) and not _can_run(empty, sql, "SET disable_timestamptz_casts = true"):
+            careful = "SET disable_timestamptz_casts = true"
+            if known and _can_run(empty, sql) and not _can_run(empty, sql, careful):
                 raise two_clocks(sql, "", 0, next(iter(known)))
-            return
-    for cast, beside in _casts(plan["plans"]):
-        at, long = cast.get("query_location", len(sql)), cast.get("query_location_length", 0)
-        said = sql[at : at + long]
-        if re.match(r"(?i)::|(try_)?cast\b", said) or not _has_column(cast):
+            return []
+    for cast, beside in _casts(plan["plans"], _gains_a_zone) if known else ():
+        if _written(sql, cast) or (beside and not any(_has_column(b) for b in beside)):  # such as now()
             continue
-        if beside and not any(_has_column(b) for b in beside):  # such as now()
-            continue
-        raise two_clocks(sql, said, at, next(iter(known)))
+        raise two_clocks(sql, _said(sql, cast), cast.get("query_location", 0), next(iter(known)))
+    if marked and (pair := next(_two_units(plan["plans"]), None)):
+        raise two_units(sql, [(_said(sql, node), core.TYPES[kind]) for node, kind in pair], pair[0][0])
+    if not any(not _written(sql, cast) for cast, _ in _casts(plan["plans"], _loses_digits)):
+        return []
+    lost = [c for n, c in dict.fromkeys(exact) if shortened(connection, n, c)]
+    lost = [
+        c for c in dict.fromkeys(lost) if "*" in sql or re.search(rf"(?i)(?<!\w){re.escape(c)}(?!\w)", sql)
+    ]
+    if not lost:
+        return []
+    many = len(lost) > 1
+    return [
+        f"{' and '.join(lost)} {'stand' if many else 'stands'} beside usual numbers, which hold about 15 digits, so longer "
+        f"values of {'them' if many else 'it'} are rounded. To keep every digit, make the other number exact in the query, "
+        "such as CAST(price AS DECIMAL(18, 2))."
+    ]
+
+
+# In the plan each unit is a kind of number of its own that nothing else in a query has.
+_UNITS = {kind: f"DECIMAL(30,{11 + i})" for i, kind in enumerate(core.LENGTHS)}
+
+
+def shortened(connection: duckdb.DuckDBPyConnection, table: str, column: str) -> bool:
+    """Whether usual numbers cannot hold the exact decimals of a column."""
+    name, types = (
+        quoted(column),
+        dict(
+            connection.execute(f"SELECT column_name, column_type FROM (DESCRIBE {quoted(table)})").fetchall()
+        ),
+    )
+    if not (kind := types.get(column, "")).startswith("DECIMAL"):
+        return False
+    asked = f"SELECT bool_or(TRY_CAST({name}::DOUBLE AS {kind}) IS DISTINCT FROM {name}) FROM {quoted(table)}"
+    return bool(connection.execute(asked).fetchall()[0][0])
 
 
 def _can_run(connection: duckdb.DuckDBPyConnection, sql: str, setting: str = "") -> bool:
@@ -181,28 +240,98 @@ def _can_run(connection: duckdb.DuckDBPyConnection, sql: str, setting: str = "")
 _PLAN = "SELECT json_serialize_plan(?::VARCHAR, skip_null := true, skip_empty := true, optimize := false)"
 
 
-def _casts(node, beside: list | None = None) -> Iterator[tuple[dict, list]]:
-    """Each place in a plan where a time gets a zone, with what stands beside it."""
+def _said(sql: str, node: dict) -> str:
+    """What somebody wrote for a part of a plan. A part that DuckDB added stands nowhere."""
+    at, long = node.get("query_location", len(sql)), node.get("query_location_length", 0)
+    return sql[at : at + long]
+
+
+def _written(sql: str, cast: dict) -> bool:
+    return bool(re.match(r"(?i)::|(try_)?cast\b", _said(sql, cast))) or not _has_column(cast)
+
+
+def _casts(
+    node, wanted: Callable[[dict, dict], bool], beside: list | None = None
+) -> Iterator[tuple[dict, list]]:
+    """Each place in a plan where a value gets another type that is `wanted`, with what stands beside it."""
     if isinstance(node, list):
         for item in node:
-            yield from _casts(item, [x for x in node if x is not item])
+            yield from _casts(item, wanted, [x for x in node if x is not item])
     elif isinstance(node, dict):
         inner = (node.get("children") or [{}])[0]
-        gets = node.get("type") == "OPERATOR_CAST" and _kind_of(node) == _ZONED
-        if gets and _kind_of(inner).startswith("TIMESTAMP") and _kind_of(inner) != _ZONED:
+        if node.get("type") == "OPERATOR_CAST" and wanted(
+            node.get("return_type", {}), inner.get("return_type", {})
+        ):
             yield node, beside or []
         for key, item in node.items():
             if key in ("left", "right"):  # the two sides of a join
-                yield from _casts(item, [node["right" if key == "left" else "left"]])
+                yield from _casts(item, wanted, [node["right" if key == "left" else "left"]])
+            elif key == "expressions":  # the columns of a result stand in a row, and nothing compares them
+                for one in item:
+                    yield from _casts(one, wanted)
             elif isinstance(item, dict | list):
-                yield from _casts(item)
+                yield from _casts(item, wanted)
+
+
+def _gains_a_zone(to: dict, before: dict) -> bool:
+    """Whether a time gets a zone here, also one inside a list or a group of values, such as (id, seen) = (id, seen)."""
+    if to.get("id") == _ZONED:
+        return before.get("id", "").startswith("TIMESTAMP") and before["id"] != _ZONED
+    pairs = zip(_inside(to), _inside(before), strict=False)
+    return any(_gains_a_zone(a, b) for a, b in pairs)
+
+
+def _inside(kind: dict) -> list[dict]:
+    more = kind.get("type_info") or {}
+    return (
+        [more["child_type"]] if "child_type" in more else [c["second"] for c in more.get("child_types", ())]
+    )
+
+
+def _loses_digits(to: dict, before: dict) -> bool:
+    if to.get("id") in ("DOUBLE", "FLOAT"):
+        return before.get("id") == "DECIMAL" and before["type_info"].get("width") == 18
+    return any(_loses_digits(a, b) for a, b in zip(_inside(to), _inside(before), strict=False))
+
+
+def _two_units(node) -> Iterator[list[tuple[dict, str]]]:
+    """Lengths of time in two units that are compared, added or put under each other."""
+    if isinstance(node, list):
+        for item in node:
+            yield from _two_units(item)
+        return
+    if not isinstance(node, dict):
+        return
+    beside = []
+    if node.get("type") in ("LOGICAL_UNION", "LOGICAL_EXCEPT", "LOGICAL_INTERSECT"):
+        beside = [*zip(*(c.get("expressions", ()) for c in node.get("children", ())), strict=False)]
+    elif "left" in node and "right" in node:
+        beside = [(node["left"], node["right"])]
+    elif "return_type" in node and (node.get("qname") or {}).get("path", [""])[-1] not in (
+        "*",
+        "/",
+        "//",
+        "%",
+    ):
+        beside = [node.get("children") or ()]
+    for parts in beside:
+        found = {kind: part for part in parts if (kind := _unit(part))}
+        if len(found) > 1:
+            yield [(part, kind) for kind, part in found.items()]
+    for item in node.values():
+        yield from _two_units(item)
+
+
+def _unit(node) -> str | None:
+    while isinstance(node, dict) and node.get("type") == "OPERATOR_CAST":
+        node = (node.get("children") or [None])[0]
+    kind = node.get("return_type", {}) if isinstance(node, dict) else {}
+    more = kind.get("type_info") or {}
+    said = f"{kind.get('id')}({more.get('width')},{more.get('scale')})"
+    return next((k for k, t in _UNITS.items() if t == said), None)
 
 
 _ZONED = "TIMESTAMP WITH TIME ZONE"
-
-
-def _kind_of(node: dict) -> str:
-    return node.get("return_type", {}).get("id", "")
 
 
 def _has_column(node) -> bool:
@@ -287,7 +416,8 @@ def keep_result(
         defaults = {"types": {}, "roles": {}}
 
     def fetch(work: Path) -> tuple[Path, dict]:
-        result, notes, _, names = _run(store, sql, work)
+        units: dict[str, str] = {}
+        result, notes, _, names = _run(store, sql, work, units=units)
         if name in names:
             raise PipelineError(f"The query reads '{name}' itself. Choose another name.", "exists")
         inputs = {n: tables.fingerprint(store, n) for n in names}
@@ -311,7 +441,12 @@ def keep_result(
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if came_from is None:
             defaults["codes"] = _codes(store, names, result, kept)
-            defaults["types"] = _lengths(store, names, result, kept) | defaults["types"]
+            known_units = (
+                {c: k for c, k in units.items() if c in kept}
+                if units
+                else _lengths(store, names, result, kept)
+            )
+            defaults["types"] = known_units | defaults["types"]
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if made_up := _guessed(store, names, kept, came_from or {}):
@@ -493,17 +628,18 @@ def _run(
     watched: Callable[
         [duckdb.DuckDBPyConnection], contextlib.AbstractContextManager
     ] = contextlib.nullcontext,
+    units: dict[str, str] | None = None,
 ) -> tuple[Path, list[str], str, list[str]]:
     """Run a query into a Parquet file. Returns the file, notes, the rows in scope and the tables it read.
 
-    `watched` is around the work, with the connection that does it.
+    `watched` is around the work, with the connection that does it. `units` is filled as `_alike` says.
     """
     known = store.manifest()["tables"]
     wanted = _check(sql, _careful(store), inside=True)
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
     with session(store, names, folder, sql) as (connection, notes, scope), watched(connection):
-        _one_clock(store, names, connection, sql)
+        notes += _alike(store, names, connection, sql, units)
         result = write(connection, sql, folder / "source.parquet", limit, notes)
     return result, notes, scope, names
 

@@ -66,7 +66,7 @@ def set_rules(store: Store, table: str, rules: list[dict], revision: int | None 
 def check_table(store: Store, table: str, rules: list[dict] | None = None) -> dict:
     """How many rows break each rule, with the first of them. Locked test rows are not looked at. Without `rules`,
     the saved ones are checked."""
-    lf, scope = tables.scoped_scan(store, table)
+    lf, scope = tables.scoped_scan(store, table, exact=True)
     asked = of(store, table) if rules is None else [_tidy(r) for r in rules]
     found = core.check_rules(lf, asked, EXAMPLES)
     for one in found if rules is not None else []:

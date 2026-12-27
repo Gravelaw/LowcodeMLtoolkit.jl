@@ -948,6 +948,7 @@ async def test_an_assistant_cannot_say_by_itself_what_a_column_means(home, reply
     p.add(home / "shared" / "people.csv", "people")
     p.names("people", branch={"kind": "labels"})
     was, (city, *more) = p.names("people"), p.frame("people")["branch"].unique().sort().to_list()
+    cities = ["Rome", "Lima", "Oslo"]
     client, asked = connect(server(home).mcp, reply)
     async with client:
         call = Assistant(client, asked)
@@ -962,7 +963,14 @@ async def test_an_assistant_cannot_say_by_itself_what_a_column_means(home, reply
             assert ("said no" if reply else "cannot ask them") in words, change
         assert p.names("people") == was
         await call("name_codes", **at, names={"branch": {str(city): "The first"}})  # a name changes no model
-    assert len(asked) == (4 if reply else 0)
+        p.names("people", city={"kind": "steps", "names": {v: v.upper() for v in cities}})
+        await call("name_codes", **at, names={"city": {v: f"Group {v}" for v in reversed(cities)}})
+        assert p.names("people")["codes"]["city"]["order"] == cities  # and turns no order round
+        p.names("people", city=None)
+        p.names("people", city={"names": {}, "reasons": {cities[0]: "refused"}})
+        words = await call.refused("name_codes", **at, names={"city": None})  # the blanks would come back
+        assert ("said no" if reply else "cannot ask them") in words
+    assert len(asked) == (5 if reply else 0)
     client, asked = connect(server(home).mcp, YES)
     async with client:
         await Assistant(client, asked)(

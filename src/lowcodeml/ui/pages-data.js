@@ -374,6 +374,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   /** The way of writing, when it is not the usual one, or the question when two ways fit. */
   const written = (c) => {
     const { type } = now(c), { base, example } = kindOfType(type), ways = unsure.has(c.column);
+    if (info.came_twice[c.column]) return h("small", null, `${plural(info.came_twice[c.column], "time")} in the hour that came twice in autumn: counted as the first one, in summer time`);
     if (type === "datetime" && info.offsets.includes(c.column)) return h("div", null, h("small", null, "Days are counted in UTC: "), button("Choose the time zone", () => { open.add(c.column); again(c); }, "text", { "aria-label": `Choose the time zone of ${c.column}` }));
     if (zoneOf(type)) return h("div", null, h("small", null, zoneOf(type).replaceAll("_", " ")));
     return ways ? h("div", null, h("small", null, "Fits more than one way of writing: "), button("Choose", () => { open.add(c.column); again(c); }, "text", { "aria-label": `Choose how ${c.column} is written` })) : base !== type && h("div", null, h("small", null, `written ${example}`));

@@ -178,6 +178,17 @@ def two_clocks(sql: str, said: str, at: int, zone: str) -> PipelineError:
     )
 
 
+def two_units(sql: str, sides: list[tuple[str, str]], node: dict) -> PipelineError:
+    """For lengths of time in two units."""
+    (one, unit), (other, second) = sides[:2]
+    return PipelineError(
+        f"{one or 'One column'} holds {unit}, and {other or 'the other'} holds {second}, so the same number does not mean the "
+        f"same. Bring one of them to the unit of the other in the query, such as {one or 'took'} * 60.",
+        "sql",
+        _place(sql, node.get("query_location") if one else None, one),
+    )
+
+
 def _no_table(name: str, known: list[str], sql: str) -> PipelineError:
     close = _closest(name, known)
     if not close:  # names that ran into each other, such as trainUSUBJID

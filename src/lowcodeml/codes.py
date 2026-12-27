@@ -192,7 +192,7 @@ def for_models(
                 raise PipelineError(
                     f"Nobody gave the steps of {column} an order yet. Do that on its page first."
                 )
-            placed = {*(entry or {}).get("order", ()), *((entry or {"names": ()})["names"])}
+            placed = {*((entry or {}).get("order") or (entry or {"names": ()})["names"])}
             order = [_text(v) for v in arranged(entry or {"names": {}}, values)]
             if (entry or {}).get("order") or dtype == pl.String:
                 order = [v for v in order if v in placed]
@@ -381,7 +381,7 @@ def set_names(
     that stand for a blank, "middle": the step that a chart of answers puts in the middle, "compared": the label that a
     test compares the others with, or None to take its names and its meaning away."""
     lf, _ = tables.scoped_scan(store, table)
-    ready, whole, notes = {}, {}, []
+    ready, whole, notes, before = {}, {}, [], codes_of(store, table)
     for column, given in names.items():
         whole[column] = lf.collect_schema().get(column, pl.String()).is_integer()
         if given is None:
@@ -389,8 +389,8 @@ def set_names(
             ready[column] = None
             continue
         _check_column(store, table, lf, column)
-        ready[column] = _entry(column, given, codes_of(store, table).get(column), lf.collect_schema()[column])
-        if isinstance(given, dict) and given.get("order"):
+        ready[column] = _entry(column, given, before.get(column), lf.collect_schema()[column])
+        if ready[column].get("order") and ready[column]["order"] != before.get(column, {}).get("order"):
             notes += _odd_steps(lf, column, ready[column])
     for column, entry in ready.items():
         if _make_blank(store, table, column, (entry or {}).get("reasons", {}), whole[column], revision):
@@ -460,6 +460,7 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
     if full and (unknown := given.keys() - settings):
         raise PipelineError(f"Unknown setting of names: {', '.join(sorted(unknown))}.")
     old = old or {}
+    spoken = bool(given.get("names")) or not old.get("order")
     if full and "names" not in given:
         given = {"names": old.get("names", {}), **given}
     kind = (given.get("kind") if full else None) or old.get("kind", "steps")
@@ -503,6 +504,18 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
         seen[said] = code
     out = {"title": title, "kind": kind, "names": names}
     order = given["order"] if full and "order" in given else old.get("order")
+    chosen = full and bool(given.get("kind"))
+    if (
+        kind == "steps"
+        and dtype == pl.String
+        and chosen
+        and "order" not in given
+        and spoken
+        and len(names) > 1
+    ):
+        # Words have no order of their own, so it is that of the names, once and for all: naming them again later, in
+        # any order, turns nothing round.
+        order = list(names)
     order = order if kind in ("steps", "yes_no") else None
     reasons = given["reasons"] if full and "reasons" in given else old.get("reasons")
     reasons = {_text(code).strip(): why for code, why in (reasons or {}).items()}
@@ -534,7 +547,7 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
             raise PipelineError("The middle needs a step on each side of it.")
         out[key] = value
     # Models follow a meaning only once somebody chose it. Names alone do not say one.
-    if (full and given.get("kind")) or (old.get("said") and kind == old.get("kind")):
+    if chosen or (old.get("said") and kind == old.get("kind")):
         if kind == "steps" and dtype == pl.String and not (order or len(names) > 1):
             raise PipelineError(f"The steps of {column} need an order, from the lowest to the highest.")
         out["said"] = True

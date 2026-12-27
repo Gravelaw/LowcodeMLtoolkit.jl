@@ -203,7 +203,7 @@ def check_file(source: str | Path, contract_path: str | Path, options: dict | No
                 f"{new['count']:,} new: {', '.join(new['labels'][:5])}" if new["count"] else "no new labels"
             )
             add(f"{column}.labels", not new["count"], "the labels known before", shown, level="warn")
-        _rules(core.cast_table(lf, types), contract, wanted, add)
+        _rules(core.cast_table(lf, types, exact=True), contract, wanted, add)
         fresh = contract.get("freshness")
         if fresh:
             _freshness(lf, schema, fresh, wanted.get(fresh["column"], {}).get("type"), add)
