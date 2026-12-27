@@ -703,6 +703,12 @@ FROM_THE_TARGET = {
     "by its new name": 'SELECT who, "at", y / 10 AS part, floor(part) AS band FROM v',
     "by which rows are there": 'SELECT who, "at", 1 AS band FROM v WHERE y > 55',
     "in two steps": 'WITH s AS (SELECT *, y - 3 AS less FROM v) SELECT who, "at", round(less / 9) AS band FROM s',
+    "under the name of another": 'WITH s AS (SELECT who, "at", round(y / 10) AS x FROM v) SELECT * FROM s',
+    "in a query inside": 'SELECT * FROM (SELECT who, "at", round(y / 10) AS x FROM v)',
+    "with union": 'SELECT who, "at", round(y / 10) AS x FROM v UNION ALL SELECT who, "at", x FROM v WHERE false',
+    "with replace": "SELECT * EXCLUDE (y) REPLACE (round(y / 10) AS x) FROM v",
+    "by a join on a range": 'SELECT v.who, v."at", b.name AS band FROM v JOIN bands b ON v.y >= b.low AND v.y < b.high',
+    "by the names in common": 'SELECT who, "at", name AS band FROM v NATURAL JOIN names',
     "without a name": 'SELECT who, "at", round(y / 10) FROM v',
 }
 
@@ -712,7 +718,14 @@ def noisy(tmp_path):
     chance = random.Random(8)
     rows = [(w, at(2 * i), chance.random() * 9, chance.gauss(50, 10)) for w in range(20) for i in range(20)]
     v = pl.DataFrame(rows, schema=["who", "at", "x", "y"], orient="row")
-    p = project(tmp_path, task="regression", v=v)
+    bands = {
+        "low": [10 * i for i in range(10)],
+        "high": [10 * i + 10 for i in range(10)],
+        "name": list(range(10)),
+    }
+    p = project(tmp_path, task="regression", v=v, bands=bands)
+    v.select("y", name=pl.col("y").rank()).write_parquet(tmp_path / "names.parquet")
+    p.add(tmp_path / "names.parquet")
     p.roles("v", y="target")
     return p, v
 
@@ -729,7 +742,7 @@ def test_what_a_query_computes_from_the_target_waits_too(noisy, way):
     wanted = v.sort("at").join_asof(
         q, left_on="at", right_on="known", by="who", allow_exact_matches=False, check_sortedness=False
     ).sort("who", "at")["band"]  # fmt: skip
-    for table, column in (("t", band), ("s", None)):
+    for table, column in (("t", f"{band}_q" if band in v.columns else band), ("s", None)):
         found = read(p, table).sort("who", "at")
         column = column if column in found.columns else found.columns[-1]
         assert found[column].to_list() == wanted.to_list(), table
@@ -844,3 +857,17 @@ def test_the_sentence_counts_unused_rows_of_a_summary(tmp_path, back):
     unused = sum(i in there and not any(i == j and 0 < h - g <= most for j, h in mine) for i, g in theirs)
     assert unused and f"{unused} of the 80 rows of r are not used" in found["sentence"]
     assert any(w.startswith(f"{unused} rows of r come") for w in found["warnings"])
+
+
+def test_a_query_that_does_not_read_the_target_gives_all(noisy):
+    p, _ = noisy
+    asked = {"on": "who", "repeats": "latest", "known_by": "at", "dated": "at"}
+    for query in (
+        'WITH s AS (SELECT who, "at", x * 2 AS twice FROM v) SELECT who, "at", twice FROM s',
+        'SELECT who, "at", twice FROM (SELECT who, "at", x * 2 AS twice FROM v)',
+        'SELECT v.who, v."at", b.name FROM v JOIN bands b ON v.x >= b.low AND v.x < b.high',
+        'SELECT who, "at", count(*) AS n FROM v GROUP BY who, "at"',
+    ):
+        p.save_query(query, "q")
+        found = p.combine("v", "q", **asked)
+        assert not any("never from the same" in rule for rule in found["rules"].values()), query
