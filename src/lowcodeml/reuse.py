@@ -16,7 +16,7 @@ from .formulas import kind_of
 from .library import ANY, stamp
 from .portable import ROW, PipelineError
 from .project import Store, digest
-from .report import step_words
+from .report import step_told
 
 LOOK_AT = 1000  # rows that show what saved fixes give
 SHOWN = 5
@@ -149,7 +149,7 @@ def _said(value: Any) -> str:
 def told(kind: str, content: dict) -> dict:
     """The content in words, and the columns it needs."""
     if kind == "fixes":
-        words = [step_words(s) for s in content["steps"]]
+        words = [step_told(s) for s in content["steps"]]
     elif kind == "preparation":
         usual, prep = {**core.DEFAULT_PREP, **core.MORE_PREP}, content["prep"]
         words = [f"{k}: {v}" for k, v in prep.items() if k != "columns" and v != usual[k]]
@@ -345,7 +345,7 @@ def use_fixes(
     touched = [*dict.fromkeys([*(names[c] for c in needed), *(names[c] for c in made)])]
     shown = done.select([c for c in touched if c in done.columns]).unique(maintain_order=True).head(SHOWN)
     return {
-        "words": [step_words(s) for s in new],
+        "words": [step_told({**s, "saved": None}, store) for s in new],
         "rows": tables.json_rows(shown),
         "removed": sum(e["before"] - e["after"] for e in log),
         "looked_at": rows.height,

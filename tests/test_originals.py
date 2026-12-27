@@ -3,17 +3,20 @@
 import asyncio
 import json
 import os
+import random
 import re
 import subprocess
 import sys
 import zipfile
 
+import duckdb
 import numpy as np
 import polars as pl
 import pytest
 
 import lowcodeml as lc
 from lowcodeml import networks, one_row, originals
+from lowcodeml import portable_sources as ps
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.registry import lineage
@@ -310,12 +313,206 @@ def test_equal_moments_in_another_table_are_refused(tmp_path, query):
     # A new file with two visits at the last moment of one person.
     last = times.sort("id", "day").tail(1)
     pl.concat([times, last.with_columns(cost=pl.col("cost") + 50)]).write_csv(files["visits"])
-    with pytest.raises(PipelineError, match="cost changes with their order"):
+    with pytest.raises(PipelineError, match="differ in cost"):
         p.predict(run, files, tmp_path / "c.csv")
     # The same at training.
     p.add(files["visits"], "visits")
     p.save_query(query, "all")
-    assert "cost changes with their order" in ready(p).train("logistic")["originals"]["why"]
+    assert "differ in cost" in ready(p).train("logistic")["originals"]["why"]
+
+
+def tied(tmp_path, query, visits, needed=("kind",)):
+    """The guarded queries, and the column in which visits at the same place differ."""
+    files = {"patients": tmp_path / "p.parquet", "visits": tmp_path / "v.parquet"}
+    pl.DataFrame({"id": [1, 2], "day": [9, 9]}).write_parquet(files["patients"])
+    pl.DataFrame(visits, schema=["id", "day", "kind", "cost", "nr"], orient="row").write_parquet(
+        files["visits"]
+    )
+    recipe = {"query": query, "first": "patients", "columns": ["id", *needed], "read": [*needed]}
+    ties = originals._guarded(recipe, files)
+    return ties, ps.equal_places({**recipe, "ties": ties}, files, tmp_path)
+
+
+CHOICES = {
+    "arg_max": "SELECT p.id, v.kind FROM patients p LEFT JOIN "
+    "(SELECT id, arg_max(kind, day) AS kind FROM visits GROUP BY id) v ON v.id = p.id",
+    "arg_min of a count": """WITH n AS (SELECT id, kind, count(*) AS n FROM visits GROUP BY ALL)
+    SELECT p.id, arg_min(n.kind, -n.n) AS kind FROM patients p LEFT JOIN n ON n.id = p.id GROUP BY p.id""",
+    "last": "SELECT p.id, last(v.kind ORDER BY v.day) AS kind FROM patients p LEFT JOIN visits v ON v.id = p.id "
+    "GROUP BY p.id",
+    "row_number": "SELECT p.id, v.kind FROM patients p LEFT JOIN visits v ON v.id = p.id "
+    "QUALIFY row_number() OVER (PARTITION BY p.id ORDER BY v.day DESC) = 1",
+    "row_number over all": """WITH l AS (SELECT * FROM visits QUALIFY row_number() OVER
+    (PARTITION BY id ORDER BY day DESC) = 1) SELECT p.id, l.kind FROM patients p LEFT JOIN l ON l.id = p.id""",
+    "limit": "SELECT p.id, (SELECT kind FROM visits v WHERE v.id = p.id ORDER BY day DESC LIMIT 1) AS kind FROM patients p",
+    "distinct on": """SELECT p.id, l.kind FROM patients p LEFT JOIN
+    (SELECT DISTINCT ON (id) * FROM visits ORDER BY id, day DESC) l ON l.id = p.id""",
+    "asof": "SELECT p.id, v.kind FROM patients p ASOF LEFT JOIN visits v ON v.id = p.id AND v.day <= p.day",
+    "asof using": "SELECT p.id, v.kind FROM patients p ASOF LEFT JOIN visits v USING (id, day)",
+    "first_value": """SELECT p.id, v.kind FROM patients p LEFT JOIN (SELECT DISTINCT id, first_value(kind) OVER
+    (PARTITION BY id ORDER BY day DESC) AS kind FROM visits) v ON v.id = p.id""",
+}
+
+
+@pytest.mark.parametrize("name", CHOICES)
+@pytest.mark.parametrize("kinds", ["abba", "baab", "aabb", "bbab"])
+def test_equal_places_are_found_in_every_order_of_the_file(tmp_path, name, kinds):
+    last = [(1, 9, k, 5.0, n) for n, k in enumerate(kinds)]
+    earlier = [(1, 1, "c", 5.0, 9), (2, 9, "a", 1.0, 10), (2, 8, "b", 1.0, 11)]
+    if "count" in name:  # as many of a as of b
+        last, earlier = [(1, n, k, 5.0, n) for n, k in enumerate("abba")], [(2, 1, "a", 1.0, 9)]
+    assert tied(tmp_path, CHOICES[name], last + earlier)[1] == "kind"
+    # The same kind twice at the last moment is one answer, also when a column that nobody reads differs.
+    same = [(1, 9, "a", 5.0, 1), (1, 9, "a", 7.0, 2), (1, 9, "a", 5.0, 3)]
+    if "count" not in name:
+        assert tied(tmp_path, CHOICES[name], same + earlier)[1] is None
+
+
+PICKED = [  # one row, or one value `x`, `y` per person: `{k}` is the place, `{o}` the order, `{f}` the frame
+    "(SELECT id, arg_max(kind, day) AS x, max(cost) AS y FROM visits GROUP BY id)",
+    "(SELECT id, first(kind ORDER BY {o}) AS x, last(cost ORDER BY {o}) AS y FROM visits GROUP BY id)",
+    "(SELECT id, string_agg(kind, ',' ORDER BY {o}) AS x, any_value(cost ORDER BY {o}) AS y FROM visits GROUP BY id)",
+    "(SELECT id, mode(kind ORDER BY {o}) AS x, count(*) AS y FROM visits GROUP BY id)",
+    "(SELECT id, kind AS x, cost AS y FROM visits QUALIFY row_number() OVER (PARTITION BY id ORDER BY {o}) = {k})",
+    """(SELECT id, x, y FROM (SELECT id, kind AS x, cost AS y, row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn
+    FROM visits) WHERE rn = {k})""",
+    """(SELECT id, max(x) AS x, sum(y) AS y FROM (SELECT id, kind AS x, cost AS y,
+    row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) WHERE rn <= {k} GROUP BY id)""",
+    """(SELECT id, max(x) AS x, sum(y * rn) AS y FROM (SELECT id, kind AS x, cost AS y,
+    row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) GROUP BY id)""",
+    "(SELECT DISTINCT ON (id) id, kind AS x, cost AS y FROM visits ORDER BY id, {o})",
+    "(SELECT DISTINCT ON (id) id, kind AS x, * EXCLUDE (id, kind), cost AS y FROM visits ORDER BY 1, {o})",
+    """(SELECT DISTINCT id, first_value(kind) OVER (PARTITION BY id ORDER BY {o}) AS x,
+    nth_value(cost, {k}) OVER (PARTITION BY id ORDER BY {o} ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS y
+    FROM visits)""",
+    """(SELECT id, max(x) AS x, max(y) AS y FROM (SELECT id, lag(kind, {k}) OVER (PARTITION BY id ORDER BY {o}) AS x,
+    sum(cost) OVER (PARTITION BY id ORDER BY {o} {f}) AS y FROM visits) GROUP BY id)""",
+    """(SELECT id, max(t) AS y, max(kind) AS x FROM (SELECT *, sum(cost) OVER (PARTITION BY id ORDER BY {o} {f}) AS t
+    FROM visits) WHERE kind = 'b' GROUP BY id)""",
+    """(SELECT id, max(p) AS x, count(*) AS y FROM (SELECT *, lead(kind) OVER (PARTITION BY id ORDER BY {o}) AS p
+    FROM visits) WHERE cost > 5 GROUP BY id)""",
+    """(SELECT id, kind AS x, n AS y FROM (SELECT id, kind, count(*) AS n FROM visits GROUP BY ALL)
+    QUALIFY row_number() OVER (PARTITION BY id ORDER BY n DESC) = {k})""",
+    """(SELECT id, max(q) AS y, max(kind) AS x FROM (SELECT id, kind, ntile(2) OVER (PARTITION BY id ORDER BY {o}) AS q
+    FROM visits) WHERE q = 1 GROUP BY id)""",
+    """(SELECT id, count(*) AS y, max(kind) AS x FROM (SELECT DISTINCT * EXCLUDE (nr) FROM (SELECT *,
+    row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits)) GROUP BY id)""",
+]
+BESIDE = [  # the same without a table of its own
+    "(SELECT kind FROM visits v WHERE v.id = p.id ORDER BY {o} LIMIT 1)",
+    "(SELECT kind FROM visits v WHERE v.id = p.id ORDER BY {o} LIMIT 1 OFFSET {k})",
+    "(SELECT sum(cost)::VARCHAR FROM (SELECT * FROM visits v WHERE v.id = p.id ORDER BY {o} LIMIT {k}))",
+]
+MADE = [
+    "v.x AS a, v.y AS b",
+    "v.x = 'b' AS a, abs(v.y - 5) AS b",
+    "coalesce(v.x, 'none') || p.day AS a, greatest(v.y, 5) AS b",
+    "CASE WHEN v.x IN ('a', 'c') THEN 1 ELSE 0 END AS a, 1 AS b",
+    "1 AS a, v.y > 1 AS b",
+]
+
+
+def any_query(draw) -> str:
+    places = {
+        "o": draw.choice(
+            ["day", "day DESC", "day DESC, cost", "day // 2, kind DESC", "cost NULLS FIRST, day, kind"]
+        ),
+        "k": draw.choice([1, 1, 2, 3]),
+        "f": draw.choice(["", "ROWS UNBOUNDED PRECEDING", "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW"]),
+    }
+    made, kind = draw.choice(MADE), draw.random()
+    if kind < 0.12:
+        limit = draw.choice(BESIDE).format(**places)
+        return f"SELECT p.id, {made.replace('v.x', limit).replace('v.y', 'p.day')} FROM patients p"
+    if kind < 0.3:
+        on = draw.choice(["ON v.id = p.id AND v.day <= p.day", "USING (id, day)"])
+        made = made.replace("v.x", "v.kind").replace("v.y", "v.cost")
+        return f"SELECT p.id, {made} FROM patients p ASOF LEFT JOIN visits v {on}"
+    return f"SELECT p.id, {made} FROM patients p LEFT JOIN {draw.choice(PICKED).format(**places)} v ON v.id = p.id"
+
+
+def in_all_orders(folder, seed: int, orders: int = 30) -> tuple[str, str | None, bool]:
+    """A random query over random visits with ties: the query, why it is refused, and whether the order of the file
+    changes what it gives."""
+    draw = random.Random(seed)
+    query = any_query(draw)
+    days = draw.choice([3, 6, 12])
+    rows = [
+        (p, draw.randrange(days), draw.choice("abc"), draw.choice([1, 5, 9, None]), n)
+        for p in range(4)
+        for n in range(draw.randrange(5))
+    ]
+    visits = pl.DataFrame(
+        rows, schema=["id", "day", "kind", "cost", "nr"], orient="row", infer_schema_length=None
+    )
+    visits = visits.cast(
+        {"id": pl.Int64, "day": pl.Int64, "kind": pl.String, "cost": pl.Int64, "nr": pl.Int64}
+    )
+    files = {"patients": folder / "p.parquet", "visits": folder / "v.parquet"}
+    pl.DataFrame({"id": range(5), "day": [2, 9, 4, 0, 5]}).write_parquet(files["patients"])
+    visits.write_parquet(files["visits"])
+    recipe = {"query": query, "first": "patients", "columns": ["id", "a", "b"], "read": ["a", "b"]}
+    one_row.check(query, ["patients", "visits"], ["a", "b"], lambda columns: "id" in columns)
+    recipe["ties"] = originals._guarded(recipe, files)
+    why = ps.equal_places(recipe, files, folder)
+    seen = []
+    with duckdb.connect(":memory:") as tables:
+        for name, path in files.items():
+            tables.execute(f"CREATE TABLE {name} AS SELECT * FROM read_parquet({ps.as_text(path)})")
+        for at in range(orders):
+            seen.append(tables.execute(f"SELECT * FROM ({query}) ORDER BY id").fetchall())
+            tables.execute(f"CREATE OR REPLACE TABLE visits AS FROM visits ORDER BY hash(id, nr, {at})")
+    return query, why, any(one != seen[0] for one in seen)
+
+
+def test_no_answer_depends_on_the_order_of_a_file(tmp_path):
+    found = [in_all_orders(tmp_path, seed) for seed in range(40)]
+    assert [query for query, why, differs in found if differs and not why] == []
+    assert sum(why is None for _, why, _ in found) > 15  # and it does not simply refuse everything
+
+
+def test_ranks_and_running_totals_take_equal_places_together(tmp_path):
+    rows = [(1, 9, "a", 5.0, 1), (1, 9, "b", 7.0, 2), (2, 9, "a", 1.0, 3)]
+    query = """SELECT p.id, v.r, v.t FROM patients p LEFT JOIN (SELECT id, rank() OVER (PARTITION BY id ORDER BY day) AS r,
+    sum(cost) OVER (PARTITION BY id ORDER BY day{}) AS t FROM visits) v ON v.id = p.id"""
+    assert tied(tmp_path, query.format(""), rows, ("r", "t"))[0] == []
+    assert tied(tmp_path, query.format(" ROWS UNBOUNDED PRECEDING"), rows, ("r", "t"))[1] == "cost"
+
+
+@pytest.mark.parametrize(
+    ("query", "words"),
+    [
+        (
+            "SELECT * FROM patients p ASOF JOIN visits v ON id = v.id AND v.day <= p.day",
+            "ASOF JOIN whose conditions",
+        ),
+        (
+            "SELECT p.*, v.n FROM patients p LEFT JOIN (SELECT id, last_value(kind) OVER (PARTITION BY id ORDER BY day) AS n "
+            "FROM visits) v ON v.id = p.id",
+            "ROWS BETWEEN",
+        ),
+        (
+            "SELECT p.id, arg_max(v.kind, v.day, 2) AS n FROM patients p JOIN visits v ON v.id = p.id GROUP BY p.id",
+            "several values",
+        ),
+    ],
+)
+def test_orders_that_cannot_be_looked_through_are_refused(query, words):
+    with pytest.raises(PipelineError, match=words):
+        one_row.check(query, ["patients", "visits"], ["n"], lambda columns: "id" in columns)
+
+
+def test_not_a_number_is_a_blank_in_new_files_too(tmp_path):
+    people = patients(300).with_columns(
+        weight=pl.when(pl.col("id") % 7 == 0).then(float("nan")).otherwise(pl.col("age") * 2)
+    )
+    people.write_parquet(tmp_path / "patients.parquet")
+    p = lc.create(tmp_path / "clinic", task="classification")
+    p.add(tmp_path / "patients.parquet")
+    run = ready(p, "patients").train("logistic")
+    p.predict(run, "patients", tmp_path / "a.csv")
+    p.predict(run, tmp_path / "patients.parquet", tmp_path / "b.csv")
+    same(tmp_path / "a.csv", tmp_path / "b.csv")
 
 
 @pytest.mark.parametrize("again", ["{}.0", "{} "])

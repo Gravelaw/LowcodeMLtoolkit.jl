@@ -534,6 +534,7 @@ function whereFrom(app, name, column) {
       h("p", null, h("b", null, "Where it comes from: "), o.sentence.slice(column.length + 2)),
       more && fold("Step by step", h("ol", null, o.path.map((s) => h("li", null, `${s.words} `, s.table !== name && h("small", null, `in ${s.table}`))))),
       o.reads_target && notice(o.only_earlier ? "info" : "warn", o.only_earlier ? `It holds earlier values of the target (${o.reads_target}). Only those known before each row count.` : `It was made from the target (${o.reads_target}), so a model that gets it can look better than it is.`),
+      o.rows_chosen_by && notice("warn", `The target (${o.rows_chosen_by}) chose which rows the other table has. So a model can tell the answer from this column, also from a blank.`),
       o.made.length > 0 && h("p", null, h("b", null, "Made from it: "), ...list(others.map((m) => (m ? h("a", { href: app.address("data", { table: m.table }) }, m.table === name ? m.column : `${m.column} in ${m.table}`) : `${plural(o.made.length - 7, "more column")}`))), "."),
       o.runs.length > 0 && h("p", null, h("b", null, "Used by: "), ...list([...o.models.filter((m) => m.live).map((m) => h("a", { href: app.address("deploy") }, `${m.model}, live`)), ...o.runs.slice(-6).reverse().map((r) => h("a", { href: app.address("model", { run: r.run }) }, `run ${r.run}${r.blocks.length ? ", where a block reads it by name" : ""}`))]), o.runs.length > 6 ? ` and ${plural(o.runs.length - 6, "earlier run")}.` : "."),
     ].filter(Boolean));

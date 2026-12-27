@@ -28,8 +28,12 @@ GOES_TO = "What it receives goes to the company behind its language model."
 TESTED = "This setting is still being tested. Don't connect an assistant to a project with personal data."
 CANNOT = (
     "This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that "
-    "must not leave, close the columns or use no assistant. Nor can it stop an assistant that may open files or run "
-    "commands on this computer."
+    "must not leave, close the columns or use no assistant."
+)
+CONNECTED = (
+    "This choice, the questions before something is removed and the list of what was done hold only for a chat that is "
+    "connected to ithax-ml. An assistant that may open files or run commands on this computer can go around all three. "
+    "So look first whether the chat lists ithax-ml among its tools. In Claude Code, /mcp shows it."
 )
 
 
@@ -198,6 +202,8 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         **settings(store),
         "columns": sorted({c for t in store.manifest()["tables"] for c in data.table_types(store, t)}),
         "unsure": counted.unsure(store),
+        "asks": (asks := waiting(store)),
+        "question": counted.question(store, asks) if asks else None,
         "about": [f"{t}.{c}" for t, c in counted.named(store)],
         "total": len(calls),
         "calls": calls[-last:][::-1],
@@ -207,6 +213,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         "groups": [{"key": k, "title": v, "tools": doors.count(k)} for k, v in doors.GROUPS.items()],
         "goes_to": GOES_TO,
         "cannot": CANNOT,
+        "connected": CONNECTED,
         "tested": TESTED,
     }
 
@@ -270,26 +277,36 @@ def how_to_connect(
         first, *rest = how["steps"][name]
         lines += [title, f"1. {first}", "", how[name], "", *(f"{i}. {s}" for i, s in enumerate(rest, 2))]
         lines += [f"   For example: {how['try']}", ""]
-    lines.append(TESTED)
+    lines += [TESTED, CONNECTED]
     lines.append(
         f"{GOES_TO} Projects send results only, no rows. To change that: ithax-ml assistants -p PROJECT"
     )
     return "\n".join(lines)
 
 
+def waiting(store: Store) -> dict[str, list[str]]:
+    """The tables of which a person has to say what a row is about, before their numbers are sent."""
+    out: dict[str, list[str]] = {}
+    for table in store.manifest()["tables"]:
+        out |= counted.waits(store, table)
+    return out
+
+
 def in_words(found: dict) -> str:
     """The choice of a project, for the command line."""
-    lines = [TESTED, f"An assistant receives: {SEND[found['send']]}. {GOES_TO}"]
+    lines = [TESTED, f"An assistant receives: {SEND[found['send']]}. {GOES_TO}", CONNECTED]
     if found["never"]:
         lines.append(f"Never sent, not even the name: {', '.join(found['never'])}.")
     if found["things"]:
         lines.append(
             f"Things and not people: {', '.join(found['things'])}. Their values are sent like any label."
         )
-    if waiting := [t for t in found["unsure"] if t not in found["allowed"]]:
+    if found["question"]:
+        lines.append(found["question"])
+    if held := [t for t in found["unsure"] if t not in found["allowed"]]:
         lines.append(
-            f"No numbers are sent about {listed(waiting)}: nobody can tell how many people are behind them. "
-            f"To allow it: ithax-ml assistants --allow {' '.join([*found['allowed'], *waiting])}"
+            f"No numbers are sent about {listed(held)}: nobody can tell how many people are behind them. "
+            f"To allow it: ithax-ml assistants --allow {' '.join([*found['allowed'], *held])}"
         )
     lines.append(f"Smallest group: {found['smallest']}, as in the report. {CANNOT}")
     seen = found["seen"]

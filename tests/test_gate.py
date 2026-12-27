@@ -1090,6 +1090,12 @@ async def test_few_people_with_many_rows_are_few(tmp_path, name):
         ("averages", {**T, "value": "pay", "by": name}),
     ]
     found = await ask(server(tmp_path), calls)
+    if name == "ref":  # no word for people: somebody has to say it
+        assert all(
+            error and "Ask the user whether staff.ref names people" in text for _, error, text in found
+        )
+        p.assistants(things=[])
+        found = await ask(server(tmp_path), calls)
     for tool, _, text in found:
         assert not re.search(r"7,?654,?3|K00", text), (tool, text)
     assert [error for _, error, _ in found] == [False, False, False, False, True]
@@ -1188,6 +1194,181 @@ async def test_a_table_that_lost_its_people_sends_only_its_shape(tmp_path):
     assert {*counted.unsure(p.store)} == lost
 
 
+NAMES = [f"{a} {b}" for a in ("Daan", "Anna", "Jörg", "Élise") for b in ("Visser", "Østby", "de Wit", "Łuk")][
+    :14
+]
+
+
+def staff_of(tmp_path, column, names=NAMES, more=None):
+    """14 people with 20 rows each. One of them earns a lot and is alone in a department."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    rows = [
+        {
+            column: names[i % 14],
+            "Abteilung": "x" if i % 14 == 0 else "yz"[i % 14 % 2],
+            "pay": 9345678.0 if i % 14 == 0 else 100.0 + (i * 7919) % 5000,
+        }
+        for i in range(280)
+    ]
+    pl.DataFrame(rows).write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "work" / "demo")
+    p.add(tmp_path / "staff.csv", "staff")
+    return p
+
+
+def of_staff(column):
+    return [
+        ("averages", {**T, "value": "pay", "by": column}),
+        ("averages", {**T, "value": "pay", "by": "Abteilung"}),
+        ("summarize", {**T, "by": ["Abteilung"], "value": "pay", "how": "mean"}),
+        ("overview", T),
+        ("profile_table", T),
+        ("stands_out", {**T, "value": "pay"}),
+    ]
+
+
+NOT_ONE = re.compile(r"9,?345,?6|9\.3\d*e|Daan|Visser|K00")
+
+
+@pytest.mark.parametrize(
+    ("column", "codes"),
+    [
+        *((c, False) for c in ("Mitarbeiter", "Medewerker", "nom", "Vorname", "cognome", "氏名")),
+        *(
+            (c, True)
+            for c in ("PatientenNr", "Kundennummer", "klantnummer", "patiëntnummer", "BSN", "matricule")
+        ),
+        *((c, True) for c in ("N° client", "código_paciente", "Nummer Kunde")),
+    ],
+)
+async def test_people_in_other_languages(tmp_path, column, codes):
+    """Nobody has to say it where the name of the column does."""
+    p = staff_of(tmp_path, column, [f"K{i:04}" for i in range(14)] if codes else NAMES)
+    assert counted.people(p.store, "staff", unknown=True) == [column] and not counted.unsaid(p.store, "staff")
+    found = await ask(server(tmp_path), of_staff(column))
+    assert not [text for *_, text in found if NOT_ONE.search(text)]
+    assert found[0][1] and not found[3][1]
+
+
+async def test_a_person_says_once_what_a_row_is_about(tmp_path):
+    """A word that the program does not know, with names that come back."""
+    p = staff_of(tmp_path, "Werkster")
+    for calls in (of_staff("Werkster"), [("query", {**P, "sql": "SELECT avg(pay) AS a FROM staff"})]):
+        for tool, _, text in await ask(server(tmp_path), calls):
+            assert not NOT_ONE.search(text) and "9345" not in text, (tool, text)
+    p.save_query('SELECT "Abteilung", avg(pay) AS pay FROM staff GROUP BY 1', "by_part")
+    [(_, error, text)] = await ask(server(tmp_path), [("overview", {**P, "table": "by_part"})])
+    assert error and "staff.Werkster names people" in text, "also a table that was made from it"
+    seen = p.assistants()
+    assert seen["asks"] == {"staff": ["Werkster"]} and "staff.Werkster" in seen["about"]
+
+    p.assistants(things=[])  # people
+    assert p.assistants()["asks"] == {} and counted.people(p.store, "staff") == ["Werkster"]
+    found = await ask(server(tmp_path), of_staff("Werkster"))
+    assert not [text for *_, text in found if NOT_ONE.search(text)] and not found[3][1]
+    [(_, error, text)] = await ask(server(tmp_path), [("overview", {**P, "table": "by_part"})])
+    assert error and "does not show how many people" in text
+
+    p.assistants(things=["staff.Werkster"])
+    [(_, error, text)] = await ask(server(tmp_path), of_staff("Werkster")[:1])
+    assert not error and "Daan Visser" in text
+
+
+@pytest.mark.parametrize(
+    ("column", "values", "asks"),
+    [
+        ("shop", ["Blue Corner", "Red Corner", "Old Mill"], False),
+        ("Neighborhood", [f"Park {i}" for i in range(25)], False),
+        ("payment", ["cash", "card", "gift"], False),
+        ("sensor_id", [f"S{i}" for i in range(30)], False),
+        ("Quartal", ["Q1", "Q2", "Q3", "Q4"], False),
+        ("wanneer", [f"2024-01-{i:02}" for i in range(1, 29)], False),
+        ("Filiale", [f"F{i}" for i in range(9)], True),
+        ("chi", ["anna", "piet", *(f"n{chr(97 + i)}" for i in range(24))], True),
+    ],
+)
+def test_what_is_asked_and_what_not(tmp_path, column, values, asks):
+    pl.DataFrame({column: [values[i % len(values)] for i in range(400)], "n": range(400)}).write_csv(
+        tmp_path / "t.csv"
+    )
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "t.csv", "t")
+    assert counted.unsaid(p.store, "t") == ([column] if asks else [])
+
+
+@pytest.mark.parametrize("column", ["employee", "Mitarbeiter", "Wie", "name"])
+@pytest.mark.parametrize("group", [None, "id"])
+async def test_a_list_with_one_row_per_person_tells_of_the_one_who_is_alone(tmp_path, column, group):
+    """The average of each department, joined to its shifts, is the pay of the only one who works there."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    people = [
+        {column: NAMES[i], "part": "x" if not i else "yz"[i % 2], "pay": 9345678.0 if not i else 2000.0 + i}
+        for i in range(14)
+    ]
+    pl.DataFrame(people).write_csv(tmp_path / "list.csv")
+    pl.DataFrame([{"part": "xyz"[i % 3], "hours": i % 9} for i in range(300)]).write_csv(
+        tmp_path / "shifts.csv"
+    )
+    p = lc.create(tmp_path / "work" / "demo")
+    p.add(tmp_path / "list.csv", "list")
+    p.add(tmp_path / "shifts.csv", "shifts")
+    if group:
+        p.roles("list", **{column: group})
+    p.save_query(
+        "SELECT s.*, l.pay FROM shifts s JOIN (SELECT part, avg(pay) AS pay FROM list GROUP BY 1) l USING (part)",
+        "both",
+    )
+    p.save_query("SELECT part, count(*) AS n FROM shifts GROUP BY 1", "fine")
+    calls = [
+        ("averages", {**P, "table": "both", "value": "pay", "by": "part"}),
+        ("overview", {**P, "table": "both"}),
+    ]
+    calls += [
+        ("overview", {**P, "table": "shifts"}),
+        ("averages", {**P, "table": "list", "value": "pay", "by": "part"}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert not [text for *_, text in found if NOT_ONE.search(text)]
+    assert [error for _, error, _ in found[:3]] == [True, True, False]
+
+
+@pytest.mark.parametrize("group", [None, "id"])
+async def test_a_dashboard_is_looked_up_chart_by_chart(tmp_path, group):
+    """One person with 20 of 75 rows and the highest amounts: the upper quarter would be an amount of theirs."""
+    (tmp_path / "work").mkdir()
+    (tmp_path / "shared").mkdir()
+    rows = [
+        {
+            "patient": 0 if i < 20 else 1 + i % 11,
+            "ward": "north" if i < 20 or i % 2 else "south",
+            "cost": 9345678.0 + i if i < 20 else 100.0 + i,
+        }
+        for i in range(75)
+    ]
+    pl.DataFrame(rows).write_csv(tmp_path / "visits.csv")
+    p = lc.create(tmp_path / "work" / "demo")
+    p.add(tmp_path / "visits.csv", "visits")
+    if group:
+        p.roles("visits", patient=group)
+    V = {**P, "table": "visits"}
+    charts = [
+        {"kind": "histogram", "across": "cost"},
+        {"kind": "box", "across": "ward", "up": "cost"},
+        {"kind": "histogram", "across": "cost", "panels": "ward"},
+        {"kind": "number", "up": "cost", "summary": "median"},
+        {"kind": "number", "up": "cost", "summary": "mean"},
+    ]
+    p.save_dashboard("d", [{"table": "visits", "settings": one} for one in charts])
+    calls = [("read_dashboard", {**P, "name": "d"})]
+    calls += [("read_dashboard", {**P, "name": "d", "filters": [{"column": "ward", "values": ["north"]}]})]
+    calls += [("chart", {**V, **c}) for c in charts[:3]]
+    for tool, _, text in await ask(server(tmp_path), calls):
+        assert not re.search(r"9,?345,?[67]", text), (tool, text)
+        assert "between" not in text or "between 133" in text, "a quarter would be an amount of one person"
+
+
 async def test_values_that_a_person_typed_stay_here(p, tmp_path):
     """The assistant sees the kind and the columns of a fix, and can keep one by its number."""
     typed = [
@@ -1217,6 +1398,80 @@ async def test_values_that_a_person_typed_stay_here(p, tmp_path):
     assert seen[1] == {"step": 2, "op": "replace", "column": "city", "values_left_out": True}
     assert not done[1] and p.store.table_entry("staff")["steps"] == [*typed, own]
     assert wrong[1] and "There is no step 9" in wrong[2]
+
+
+async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
+    """Where a column comes from, what is saved for all projects, and what a new file would change."""
+    typed = [
+        {"op": "fill", "columns": ["income"], "value": 8420271.13},
+        {"op": "fill", "columns": ["city"], "value": "Zanzibarville"},
+        {"op": "blank", "columns": ["income"], "values": [8420272], "above": 8420273.5},
+        {"op": "replace", "column": "city", "values": {"Zanzibarhill": "Zanzibarfield"}},
+        {"op": "filter", "formula": "start >= '2019-03-07'"},
+        {
+            "op": "derive",
+            "name": "early",
+            "formula": "col(\"start\") < '2019-03-08' or city == 'Zanzibarbay'",
+        },
+    ]
+    p.steps("staff", typed)
+    p.save_for_all("fixes", "mine", table="staff")
+    p.save_query("SELECT * FROM staff WHERE start > '2019-03-09'", "later")
+    p.save_chart("c", p.chart("staff", "city", "income", where="start > '2019-03-10' and income != 8420274"))
+    p.add_to_report(
+        "By city", "summarize", table="staff", by=["city"], value="income", where="start > '2019-03-11'"
+    )
+    mean = {"kind": "averages", "across": "city", "up": "income", "where": "income != 8420275"}
+    p.save_dashboard(
+        "d", [{"table": "staff", "settings": mean}], [{"column": "income", "from": 1, "to": 8420276.5}]
+    )
+    pl.read_csv(tmp_path / "shared" / "staff.csv").write_csv(tmp_path / "shared" / "new.csv")
+    new = {**T, "folder": "shared", "file": "new.csv"}
+    calls = [("column_origin", {**T, "column": c}) for c in ("income", "city", "early", "start")]
+    calls += [("column_origin", {**P, "table": "later", "column": "income"})]
+    calls += [
+        ("saved_things", P),
+        ("saved_things", {**P, "kind": "fixes", "name": "mine"}),
+        ("describe_project", P),
+    ]
+    calls += [("look_at_new_file", new), ("do_again", new), ("profile_table", T), ("saved_charts", P)]
+    calls += [("read_report", P), ("read_dashboard", {**P, "name": "d"}), ("chart", {**P, "saved": "c"})]
+    found = await ask(server(tmp_path), calls)
+    for tool, _, text in found:
+        assert not (m := re.search(r".{0,90}(8,?420,?27|Zanzibar|2019-03|Mar 2019).{0,30}", text)), (
+            tool,
+            m[0],
+        )
+    assert not [(t, text) for t, error, text in found if error]
+    assert "fill blanks in income with …" in found[0][2] and "fill blanks in income with …" in found[5][2]
+    chart, board = json.loads(found[-1][2]), json.loads(found[-2][2])["charts"][0]
+    assert chart["settings"]["where"].count("…") == 2 and chart["result"], "it is drawn all the same"
+    assert board["numbers"] and "Rome" in board["sentence"]
+    # A person still reads what they typed.
+    assert "8420271.13" in json.dumps(p.origin("staff", "income"), ensure_ascii=False)
+
+
+@pytest.mark.parametrize("group", [None, "group", "id"])
+async def test_a_column_per_person_comes_without_the_name(tmp_path, group):
+    p = staff_of(tmp_path, "name")
+    if group:
+        p.roles("staff", name=group)
+    p.steps("staff", [{"op": "derive", "name": "week", "formula": "pay // 100"}])
+    p.reshape(
+        "staff", way="columns", row=["week"], names="name", values=["pay"], summary="average", save="wide"
+    )
+    p.save_query(
+        "SELECT week, avg(pay) FILTER (WHERE name = 'Daan Visser') AS \"Daan Visser\" FROM staff GROUP BY 1",
+        "one",
+    )
+    p.save_query("SELECT * FROM wide WHERE week > 2", "after")
+    p.assistants(allow=["wide", "one", "after"])
+    calls = [("describe_project", P), ("look_at_new_file", T), ("column_origin", {**T, "column": "pay"})]
+    for table in ("wide", "one", "after"):
+        calls += [(tool, {**P, "table": table}) for tool in ("profile_table", "overview", "suggest_cleaning")]
+        calls += [("query", {**P, "sql": f"SELECT * FROM {table}"}), ("remove_table", {**P, "table": table})]
+    for tool, _, text in await ask(server(tmp_path), calls, NO):
+        assert not (m := re.search(r".{0,60}(Daan|Visser|Østby|de Wit)", text)), (tool, m[0])
 
 
 def test_a_column_of_which_nobody_knows_counts_as_people(tmp_path):

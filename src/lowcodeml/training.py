@@ -308,9 +308,13 @@ def make_split(
     entry = store.table_entry(table)
     unused = {target, *(c for c, r in entry["roles"].items() if r in ("ignore", "id", "event", "weight"))}
     inputs = [c for c in tables.table_types(store, table) if c not in unused]
-    came_from, given_away = origin.for_inputs(store, table, [*inputs, *tables.derived_columns(store, table)])
+    came_from, given_away, chosen = origin.for_inputs(
+        store, table, [*inputs, *tables.derived_columns(store, table)]
+    )
     known = tables.known_before(store, table, target)
     warnings += [text for column, text in given_away.items() if column not in known]
+    if chosen := {c: said for c, said in chosen.items() if c not in known}:
+        warnings.append(origin.chosen_by_target(chosen))
     split_id = digest(
         [
             checksum,
@@ -380,6 +384,10 @@ def make_split(
     if "related" not in (old := read_json(kept_as)):  # the same rows were set aside before anybody looked
         more = {"related": rows_apart, "outcome_rows": outcome_rows, "came_from": came_from}
         write_json(kept_as, {**old, **more})
+    elif (
+        old["warnings"] != warnings
+    ):  # somebody has answered a question since, or the app has learned to ask it
+        write_json(kept_as, {**old, "warnings": warnings})
 
     held = locked.for_others(store, table, split_id)
 
@@ -1074,7 +1082,11 @@ def train(
     if model is None:
         raise PipelineError("Name a model, or auto.", "usage")
     from . import beside as others
-    from . import insight, reuse  # they read runs, so they import this module
+    from . import (  # they read runs, so they import this module
+        insight,
+        origin,  # as in `make_split`
+        reuse,
+    )
 
     started, clock = now(), time.perf_counter()
     if handle is not None:
@@ -1648,7 +1660,12 @@ def train(
                 "preparation": preparation,
                 "suspects": []
                 if model == "baseline"
-                else suspects(df, [target, *([event["column"]] if event else [])], chosen),
+                else origin.with_chosen(
+                    store,
+                    split["table"],
+                    chosen,
+                    suspects(df, [target, *([event["column"]] if event else [])], chosen),
+                ),
                 "left_out": unticked,
                 "curves": _curves(*held, spec, own, much),
                 "rows": df.height,

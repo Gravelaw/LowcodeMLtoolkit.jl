@@ -25,6 +25,7 @@ import polars as pl
 from . import (
     chartmaker,
     combine,
+    counted,
     dashboards,
     data,
     explore,
@@ -127,16 +128,21 @@ def _dates(text: Any) -> list[str]:
     return list(dict.fromkeys(m[0] for m in _FIXED.finditer(text))) if isinstance(text, str) else []
 
 
+def _said(store: Store, dates: list[str]) -> str:
+    """The dates of a query, which an assistant does not get: somebody typed them."""
+    return listed(dates) if counted.least(store) is None else "…"
+
+
 def _dates_of(store: Store, table: str) -> list[str]:
     """What a table itself fixes to a date: in the filters and formulas of its steps, and in its SQL."""
     out = [
-        f"{'keeps the rows where' if step['op'] == 'filter' else 'has a fixed date in'} {step['formula']}"
+        f"{'keeps the rows where' if step['op'] == 'filter' else 'has a fixed date in'} {report.told(step['formula'], store)}"
         for step in store.table_entry(table)["steps"]
         if _dates(step.get("formula"))
     ]
     if kind_of(store, table) == "SQL table":
         found = _dates(data.table_meta(store, table)["options"]["sql"])
-        out += [f"has a fixed date in its SQL: {listed(found)}"] if found else []
+        out += [f"has a fixed date in its SQL: {_said(store, found)}"] if found else []
     return out
 
 
@@ -214,7 +220,8 @@ def hanging(store: Store, table: str) -> dict:
                 "title": f.get("title") or "Result",
                 "run": _about_a_run(f),
                 "stays": why,
-                "fixed": [x for x in _formulas(params).values() if _dates(x)] + _dates(params.get("sql")),
+                "fixed": [report.told(x, store) for x in _formulas(params).values() if _dates(x)]
+                + ([_said(store, days)] if (days := _dates(params.get("sql"))) else []),
             }
         )
     charts = _charts_on(store, names)
@@ -483,7 +490,9 @@ def _move_filters(draft: Draft, olds: list[Store], table: str) -> tuple[list[dic
         if not _dates(step.get("formula")):
             continue
         if step["op"] != "filter":
-            fixed.append(f"The fix of {table} has a fixed date in its formula: {step['formula']}")
+            fixed.append(
+                f"The fix of {table} has a fixed date in its formula: {report.told(step['formula'], draft)}"
+            )
             continue
         *then, today = [Draft(one) for one in (*olds, draft)]
         for one in (*then, today):
@@ -496,7 +505,7 @@ def _move_filters(draft: Draft, olds: list[Store], table: str) -> tuple[list[dic
                 {"what": f"The fix of {table}", "was": _name(step["formula"]), "now": _name(formula)}
             )
         elif not _is_last(today, table, step["formula"]):
-            fixed.append(f"The fix of {table} keeps the rows where {step['formula']}")
+            fixed.append(f"The fix of {table} keeps the rows where {report.told(step['formula'], draft)}")
     if moved:
         data.set_steps(draft, table, new)
     return moved, fixed
@@ -635,12 +644,12 @@ def _renew_result(
         if formulas[k] != f
     ]
     fixed = [
-        f"{title} keeps the rows where {f}"
+        f"{title} keeps the rows where {report.told(f, draft)}"
         for k, f in formulas.items()
         if k not in new and _dates(f) and not _is_last(draft, params.get("table"), f)
     ]
     if finding.get("query") and (days := _dates(asked["params"].get("sql"))):
-        fixed.append(f"{title} has a fixed date in its SQL: {listed(days)}")
+        fixed.append(f"{title} has a fixed date in its SQL: {_said(draft, days)}")
     now_title = title
     for k, f in new.items():
         now_title = now_title.replace(formulas[k], f).replace(_name(formulas[k]), f"\0{k}\0")
@@ -714,7 +723,7 @@ def _chart_filters(
             changes.append({**chart, "new": new})
             moved.append({"what": what, "was": _name(formulas["where"]), "now": _name(new["where"])})
         fixed += [
-            f"{what} keeps the rows where {f}"
+            f"{what} keeps the rows where {report.told(f, draft)}"
             for k, f in formulas.items()
             if k not in new and _dates(f) and not _is_last(draft, chart["table"], f)
         ]
