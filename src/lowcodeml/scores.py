@@ -20,7 +20,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import own_code
+from . import own_code, store_files
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -654,7 +654,7 @@ def from_oof(oof: pl.DataFrame, spec: dict) -> tuple[np.ndarray, np.ndarray]:
 def held_out(store: Store, run: dict) -> tuple[np.ndarray, np.ndarray, list[np.ndarray], np.ndarray | None]:
     """The real values of the validation rows, what the run said while they were held out, the rows of each fold, and
     how much each row counts, see `portable.row_weights`."""
-    oof = pl.read_parquet(store.path / "runs" / run["id"] / "oof.parquet", glob=False)
+    oof = store_files.read(store.path / "runs" / run["id"] / "oof")
     oof = oof.filter(pl.col("actual").is_not_null())
     actual, predicted = from_oof(oof, run["spec"])
     fold = oof[FOLD].to_numpy()
@@ -688,8 +688,8 @@ def score_runs(store: Store, run_ids: list[str | int] | None = None, progress: P
         lacks = [m for m in lacks if not m.startswith("top_") or int(m[4]) < len(spec["classes"])]
         if not new and not (lacks and "metrics" not in spec):  # runs from before these scores existed
             continue
-        path = store.path / "runs" / run["id"] / "oof.parquet"
-        if not path.is_file():
+        path = store.path / "runs" / run["id"] / "oof"
+        if not store_files.find(path):
             continue
         asked = {**spec, "metrics": new, "metric": None}
         own = scorers(store, asked, run["id"])
@@ -732,7 +732,7 @@ def _simple_scores(store: Store, run: dict, spec: dict, own: dict) -> dict:
             return core.summarize(pf.backtest(forecasting._panel(store, split), plain, own=own)["scores"])
         path = tables.split_file(store, split["id"], "dev")
         wanted = [ROW, FOLD, *core.answer_columns(spec), *training._weight_column(spec)]
-        df = pl.read_parquet(path, columns=wanted, glob=False)
+        df = store_files.read(path, wanted)
         rule = training.chooser(
             run.get("threshold_rule"), run["metric"], run["spec"], scorers(store, run["spec"], run["id"])
         )

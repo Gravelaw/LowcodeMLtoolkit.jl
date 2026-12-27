@@ -1783,7 +1783,7 @@ def _projects_and_data(app: Server) -> None:
     async def write_table(
         project: Project,
         table: Table,
-        file: Annotated[str, Field(description="Name that ends in .xlsx, .csv or .parquet")],
+        file: Annotated[str, Field(description="Name that ends in .xlsx, .csv, .parquet or .duckdb")],
         ctx: Context,
     ) -> dict:
         """Write a table with its fixes and all rows to the exports folder of the project. You get the place, not the
@@ -2003,6 +2003,34 @@ def _projects_and_data(app: Server) -> None:
         """What the project takes up in bytes, and which files no table uses any more. `safe` files can be made
         again; `loses` says what would stop working."""
         return app.act(project, "disk_space")
+
+    @app.tool("Show how tables are stored", reads=True)
+    def storage(project: Project) -> dict:
+        """Whether new tables are kept as DuckDB or Parquet files, and how many files still have the other form."""
+        return app.act(project, "storage")
+
+    def may_store(project: str, form: Literal["duckdb", "parquet"], ctx: Context) -> Elicit[Approval]:
+        now = app.act(project, "storage")
+        names = {"duckdb": "DuckDB files", "parquet": "Parquet files"}
+        question = (
+            f"Keep the tables of the project '{project}' as {names[form]}? All stored tables are moved over "
+            f"({now['files']} files, {size_words(now['bytes'])}). Rows, splits and models stay the same."
+        )
+        if form == "duckdb" and now["older_apps"]:
+            question += " Older versions of Ithax-ML can never open the project again, also after going back."
+        return ask(ctx, question, "do it under Project settings and log in the workbench (ithax-ml ui).")
+
+    @app.tool("Change how tables are stored", risky=True)
+    async def change_storage(
+        project: Project,
+        form: Literal["duckdb", "parquet"],
+        ctx: Context,
+        answer: Annotated[Answered, Resolve(may_store)],
+    ) -> dict:
+        """Keep all tables of a project as DuckDB or as Parquet files, also those that are stored already. The user is
+        asked first."""
+        approved(answer)
+        return await app.job(ctx, project, "convert_storage", form=form)
 
     def may_free(project: str, items: list[str], ctx: Context) -> Elicit[Approval]:
         store = app.store(project)

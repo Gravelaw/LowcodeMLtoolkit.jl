@@ -32,12 +32,14 @@ from . import (
     overview_again,
     report,
     report_words,
+    storage,
     summary,
     training,
     weak,
 )
 from . import portable as core
 from .data import table_name
+from .jobs import limited
 from .portable import (
     ANSWERS,
     AUTO_PREP,
@@ -53,6 +55,7 @@ from .portable import (
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
 from .watched import UNITS
+from .words import plural
 
 EXIT = {
     "usage": 2,
@@ -74,6 +77,10 @@ COSTS = {
     "too_low": "numbers and forecasts: each unit that the answer is too low (default: 1)",
     "too_high": "numbers and forecasts: each unit that the answer is too high (default: 1)",
 }
+
+
+def _say(stage: str, _share: float | None = None) -> None:
+    print(stage, file=sys.stderr)
 
 
 def _value(text: str) -> Any:
@@ -571,7 +578,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("table")
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--as", dest="new_name", metavar="NAME", help="name of the new table")
-    group.add_argument("--file", metavar="NAME", help="a .xlsx, .csv or .parquet file in the exports folder")
+    group.add_argument(
+        "--file", metavar="NAME", help="a .xlsx, .csv, .parquet or .duckdb file in the exports folder"
+    )
     p.add_argument("--restore", action="store_true", help="with --as: undo the steps on the first table")
 
     p = command("clean", "Show what may need cleaning, with a ready step for each finding")
@@ -656,6 +665,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("profile", "Describe every column and warn about leakage")
     p.add_argument("table")
     p.add_argument("--scoring-table")
+
+    p = command("storage", "Show or choose how the project keeps its tables: DuckDB or Parquet files")
+    p.add_argument(
+        "form", nargs="?", choices=list(storage.NAMES), help="for everything that is stored from now on"
+    )
+    p.add_argument("--convert", action="store_true", help="also move the tables that are stored already")
+
+    p = command("save-all", "Write every table to a file of its own in the exports folder")
+    p.add_argument("--kind", choices=storage.KINDS, default="parquet")
 
     p = command("space", "Show what can be deleted to free disk space, and delete it")
     p.add_argument("--delete", nargs="+", metavar="ID", help="delete these for good (ids are in the list)")
@@ -1691,9 +1709,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "repeat":
         from . import pack
 
-        found = pack.repeat(
-            args.pack, args.files, args.keep, progress=lambda stage, share=None: print(stage, file=sys.stderr)
-        )
+        found = pack.repeat(args.pack, args.files, args.keep, progress=_say)
         return (found if args.json else pack.in_words(found)), 0 if found["ok"] else 3
     if name == "create":
         store = Store.create(args.path, args.task)
@@ -1924,6 +1940,14 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.file:
             return data.save_file(store, args.table, args.file), 0
         return data.save_copy(store, args.table, args.new_name, args.restore), 0
+    if name == "storage":
+        if args.convert:
+            told = [] if args.json else [_say]
+            result = storage.convert_storage(store, *told, form=args.form)
+            return result, 1 if result["failed"] else 0
+        return storage.set_storage(store, args.form) if args.form else storage.storage(store), 0
+    if name == "save-all":
+        return storage.save_tables(store, args.kind), 0
     if name == "space":
         wanted = list(args.delete or [])
         if args.safe:
@@ -2029,7 +2053,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         options = {k: getattr(args, k) for k in ("method", "features", "seed", "threads", "label")}
         options["prep"] = {k: _value(v) for k, v in args.prep}
         options["learn_weight"] = not args.no_weight
-        options["progress"] = lambda stage, share=None: print(stage, file=sys.stderr)
+        options["progress"] = _say
         if name == "groups":
             result = project.find_groups(args.table, args.groups, metric=args.metric, **options)
         else:
@@ -2415,7 +2439,7 @@ def _run_metric(project: Project, args: argparse.Namespace) -> Any:
     if args.action == "remove":
         return project.remove_metric(args.name)
     if args.action == "score":
-        found = scores.score_runs(store, progress=lambda stage, share=None: print(stage, file=sys.stderr))
+        found = scores.score_runs(store, progress=_say)
         return f"Scored: {', '.join(found['runs'])}." if found["runs"] else "Every run has all its scores."
     if args.action in ("code", "allow"):
         from .own_code import visible
@@ -3096,6 +3120,37 @@ def show_chart(drawn: dict) -> str:
     return "\n".join(lines)
 
 
+def show_storage(result: dict) -> str:
+    """How the project keeps its tables, and what came of moving them."""
+    name, other = storage.NAMES[result["form"]], result["other_form"]
+    lines = [f"New tables are stored as {name}."]
+    size = f"{size_words(result['bytes'])} in {result['files']} files."
+    if "converted" in result:
+        lines += [
+            f"{result['converted']} files converted. Before: {size_words(result['before'])}. Now: {size}"
+        ]
+        for key, why in (
+            ("cannot", "stays a Parquet file, because a DuckDB file cannot hold it exactly"),
+            ("still_open", "converted; its old file goes next time, because another program has it open"),
+            ("failed", "NOT converted, its file cannot be read or written. It stays as it was"),
+        ):
+            lines += [f"  {title}: {why}." for title in result[key]]
+    else:
+        lines += [f"Stored: {size}"]
+        if other:
+            lines += [
+                f"{other} files still have the other form and work as before. Move them with --convert."
+            ]
+    if result["given"]:
+        lines += [
+            f"Imported Parquet files stay as they were given: {plural(result['given'], 'file')}, "
+            f"{size_words(result['given_bytes'])}."
+        ]
+    if not result["older_apps"]:
+        lines += ["Versions of the app from before DuckDB files cannot open this project."]
+    return "\n".join(lines)
+
+
 def show_list(result: dict) -> str:
     """A list to check, or what came back on it."""
     notes = [f"  note: {n}" for n in result["notes"]]
@@ -3170,6 +3225,8 @@ def show(result: Any) -> str:
         return show_split(result)
     if "can_be_freed" in result:
         return show_space(result)
+    if "other_form" in result:
+        return show_storage(result)
     if "still_open" in result:
         text = f"Freed {size_words(result['freed'])}."
         still = ", ".join(result["still_open"])
@@ -4265,14 +4322,29 @@ def _tell_unfinished(folder: str) -> None:
         )
 
 
+def _tell_memory(args: argparse.Namespace, why: str) -> None:
+    if getattr(args, "json", False):
+        print(json.dumps({"error": why, "code": "memory", "details": []}), flush=True)
+    else:
+        print(f"error: {why}", file=sys.stderr, flush=True)
+    if args.command == "train":
+        _tell_unfinished(args.project)
+        sys.stderr.flush()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     as_json = getattr(args, "json", False)
     for stream in (sys.stdout, sys.stderr):  # Windows consoles may default to an older encoding
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    # Only a program of its own may be ended, not a notebook that calls this. What keeps running has jobs of its own, or
+    # must go on answering.
+    alone = argv is None and args.command not in ("ui", "mcp", "serve", "stream")
+    limit = limited(lambda why: _tell_memory(args, why), EXIT["memory"])
     try:
-        result, code = run(args)
+        with limit if alone else contextlib.nullcontext():
+            result, code = run(args)
     except PipelineError as error:
         code = EXIT.get(error.code, 3)
         if as_json:

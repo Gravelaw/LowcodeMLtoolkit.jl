@@ -47,6 +47,8 @@ SENT: dict[str, dict[str, str]] = {
     },
     "disk_space": {SETTING: "**"},
     "free_disk_space": {SETTING: "**"},
+    "storage": {SETTING: "**"},
+    "change_storage": {SETTING: "**"},
     "wait_for_job": {},  # the answer counts as that of the tool whose work it was
     "finish_job": {},
     "cancel_job": {},

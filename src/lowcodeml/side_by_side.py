@@ -9,10 +9,9 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-import polars as pl
 
 from . import portable_forecast as pf
-from . import scores, training
+from . import scores, store_files, training
 from .portable import (
     DEFAULT_PREP,
     FOLD,
@@ -388,10 +387,7 @@ def agreement(store: Store, one: dict, other: dict) -> dict | None:
     An outcome is right or wrong. A number is right when it is at most as far off as half of all answers of both runs.
     """
     keys = [FOLD, pf.SERIES, pf.TIME, pf.STEP] if one["task"] == "forecasting" else [ROW]
-    sides = [
-        pl.read_parquet(store.path / "runs" / r["id"] / "oof.parquet", glob=False).sort(keys)
-        for r in (one, other)
-    ]
+    sides = [store_files.read(store.path / "runs" / r["id"] / "oof").sort(keys) for r in (one, other)]
     if not sides[0].select(keys).equals(sides[1].select(keys)):
         rows = [s.join(o.select(keys), on=keys, how="semi").sort(keys) for s, o in (sides, sides[::-1])]
         sides = rows
