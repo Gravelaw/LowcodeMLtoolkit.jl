@@ -467,7 +467,11 @@ def walk(shop, run, folder, model, options):
         assert learned["spec"]["threshold"] == run["spec"]["threshold"]
     seen["beside the one before"] = shop.compare_versions(newer["model"], "orders@1")["rows"]
     known = pl.read_csv(folder / "orders.csv", infer_schema=False)
-    first = pl.read_csv(folder / "first.csv", n_rows=0).columns if "first" in shop.tables() else known.columns
+    first = (
+        pl.read_csv(folder / "first.csv", n_rows=0).columns
+        if "first" in shop.store.manifest()["tables"]
+        else known.columns
+    )
     pl.concat([known, known.head(40).with_columns(id="9" + pl.col("id"))]).select(first).write_csv(
         folder / "next.csv"
     )  # a combination is made again from the new file of its first table
