@@ -1510,7 +1510,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 
 ## Databases
 
-Copy a table from PostgreSQL (TimescaleDB too) or ClickHouse into a project. The app only reads there: it asks for a session that can't write.
+Copy a table from PostgreSQL (TimescaleDB too), ClickHouse, Oracle, InfluxDB 3 or a folder with Delta Lake tables into a project. The app only reads there: it asks for a session that can't write, or sends nothing but questions where there is no such session.
 
 **Connect.** Open **Add data…**, then **A database**. *Paste a connection address* fills the form from an address such as `postgresql://reader@db.example.org:5432/shop`. If somebody else owns the database, *Copy a message that asks for them* asks for an account that may only read. A connection belongs to this computer and works in all projects. **Test** says how many tables the account can read and whether it could change any.
 
@@ -1528,7 +1528,22 @@ ithax-ml add shop:public.orders --columns id day amount --since "day=24 months"
 ithax-ml refresh orders
 ```
 
-ClickHouse needs no package. With `pip install "lowcodeml[databases]"` passwords can be kept in the password store of the system. In Python it is `project.add("shop:public.orders")` and `project.update("orders")`.
+ClickHouse and InfluxDB need no package. With `pip install "lowcodeml[databases]"` passwords can be kept in the password store of the system. In Python it is `project.add("shop:public.orders")` and `project.update("orders")`.
+
+**Oracle, InfluxDB and Delta Lake** differ in a few points:
+
+- **Oracle** needs `pip install "lowcodeml[oracle]"`, and no program of Oracle. The server must be version 12.1 or later and offer TLS (TCPS, often on port 2484), because the app doesn't speak Oracle's own network encryption. Under *Service name* goes the name that the owner of the database gives you. Long numbers arrive with all their digits, up to 38. Times with a zone arrive in UTC. Oracle can't tell an empty text from a blank, so both arrive as blanks.
+- **InfluxDB 3** asks for a token in place of user and password. A copy needs a period, such as the last 30 days, or a condition on the time, because the server doesn't say how much there is. InfluxDB 3 Core has only tokens that may do everything, and the app warns about it. Versions 1 and 2 are not supported.
+- **Delta Lake** needs `pip install "lowcodeml[delta]"`. A connection is a folder on this computer or a network drive: one table, or several up to three folders below. In the browser the folder has to lie in one that the app may read (`ithax-ml ui FOLDER --root D:\lake`). Choose a *Version* to get the table as it was then. A copy of a version stays at it, and a copy without one takes the newest each time. Tables in a cloud store can't be read directly. On Windows it works on computers with an Intel or AMD processor.
+
+```
+ithax-ml connect add plant --kind oracle --address ora.example.org --database sales --user reader
+ithax-ml connect add meters --kind influxdb --address influx.example.org --database plant
+ithax-ml add meters:iox.power --since "time=30 days"
+ithax-ml connect add lake --folder D:\lake
+ithax-ml connect columns lake:main.trips
+ithax-ml add lake:main.trips --version 12
+```
 
 **What arrives.** Whole numbers, decimals, dates and yes/no keep their type. A text stays a text, also when it looks like a number: `1.10` and `1.1` are two codes. If you want to calculate with it, choose another type afterwards. Texts such as `N/A`, `NULL` or `-` count as blanks, as in files, and a note says how many. Dates outside of the years 1 to 9999 become blanks, with a note. When the names of two columns differ only in capitals, the second gets a number, such as `ID_2`.
 
@@ -1561,7 +1576,7 @@ GROUP BY p.segment
 In the browser, "Tables and columns" on the "Query with SQL" page lists your databases. Nothing is read while you type, only when you press **Run**. The first time, the app asks whether this project may read the table.
 
 - **Only what is needed travels.** The database sends the columns that the query names and the rows that its conditions let through. Your computer does the rest. *What the databases sent* shows it for each table: how many rows of how many, how many columns, and the query that the database got. A condition it can't check there, such as one with a function that works differently in the database, is checked here and named.
-- **A large table is a question.** When more than 10 million rows or 2 GB would come, the query stops before it reads and says which table and why. Add a condition, or choose **Read all the same**.
+- **A large table is a question.** When more than 10 million rows or 2 GB would come, the query stops before it reads and says which table and why. A table of InfluxDB always needs a condition, because its size is not known. Add a condition, or choose **Read all the same**.
 - **The same question again** uses the rows that are here already, also for a narrower condition. Changes in the database since then are missing. **Ask the databases again** gets the rows of now. The app keeps at most 5 GB of such rows, and **Disk space** can delete them.
 - **Test rows stay hidden.** If you have a copy of a table and set test rows aside, a query of the table itself leaves the same rows out. The app finds them by the key of the table. Without a key it can't, so it refuses to join the table with its own copy.
 - **Save it as a table** to chart it and train on it. "Get the rows of now" asks again, and a [pipeline](#keep-a-finished-table-up-to-date) does so on its own.

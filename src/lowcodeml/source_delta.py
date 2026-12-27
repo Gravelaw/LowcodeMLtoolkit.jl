@@ -156,7 +156,7 @@ class Delta:
         )
         inside = os.path.realpath(place)
         for (name,) in files:
-            path = name.removeprefix("file://")
+            path = _plain(name)
             if "://" in path or not _inside(Path(path), Path(inside)):
                 raise Problem("outside_folder")
         for file in (place / LOG).iterdir():
@@ -176,7 +176,7 @@ class Delta:
             f"select data_file from delta_list_files({text(str(place))}, version = {version})", 60
         ):
             with contextlib.suppress(OSError):
-                size += os.path.getsize(name.removeprefix("file://"))
+                size += os.path.getsize(_plain(name))
         if " where " in sql and rows:
             some = self.ask(f"select count(*) from ({sql})", 60)[0][0]
             return some, int(size * some / rows)
@@ -185,6 +185,11 @@ class Delta:
     def fetch(self, sql: str, values: dict, to: Path, seconds: float, progress) -> None:
         with watched(to, progress), self._limit(seconds):
             self.db.execute(f"copy ({sql}) to {text(str(to))} (format parquet, compression zstd)")
+
+
+def _plain(name: str) -> str:
+    """A file as the system names it. Windows writes file:///C:/lake."""
+    return re.sub(r"^/(?=[A-Za-z]:)", "", name.removeprefix("file://"))
 
 
 def _scan(place: Path, version: int) -> str:

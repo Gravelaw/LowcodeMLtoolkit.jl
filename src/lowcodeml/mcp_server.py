@@ -1408,7 +1408,8 @@ def _projects_and_data(app: Server) -> None:
     @app.tool("Describe a table of a database", reads=True)
     def describe_database_table(connection: Connection, table: RemoteTable) -> dict:
         """The columns of a table in a database. No rows are read. Those that look personal are not copied unless named."""
-        found = remote.list_columns(connection, table)["columns"]
+        told = remote.list_columns(connection, table)
+        found = told["columns"]
         return {
             "columns": [
                 {"name": c["name"], "type": c["type"], "about": one_line(c.get("about") or "")}
@@ -1417,7 +1418,7 @@ def _projects_and_data(app: Server) -> None:
                 for c in found[:500]
             ],
             "more": max(0, len(found) - 500),
-        }
+        } | ({"versions": told["history"][:20]} if told.get("history") else {})
 
     def may_copy(
         project: str,
@@ -1428,10 +1429,11 @@ def _projects_and_data(app: Server) -> None:
         where: list[dict[str, Any]] | None,
         since: dict[str, Any] | None,
         replace: bool,
+        version: int | None,
         ctx: Context,
     ) -> Elicit[Approval]:
         try:
-            place = remote.split_name(connection, source)
+            place = remote.split_name(connection, source, version)
             known = [c for c in remote.list_columns(connection, place)["columns"] if c["usable"]]
             chosen = columns or [c["name"] for c in known if not c["personal"]]
             about = remote.estimate(connection, place, chosen, where, since)
@@ -1445,7 +1447,7 @@ def _projects_and_data(app: Server) -> None:
         if since:
             rows += f", and {one_line(json.dumps(since, ensure_ascii=False), 200)}"
         question = (
-            f"Copy {place['schema']}.{place['name']} from {connection} into the project '{project}' as '{table}'?\n"
+            f"Copy {place['schema']}.{place['name']}{'' if version is None else f', version {version},'} from {connection} into the project '{project}' as '{table}'?\n"
             f"Columns: {one_line(', '.join(chosen), 600)}.\nRows: {one_line(rows, 400)}. {about['says']}\n"
             + (f"These look personal: {', '.join(personal[:20])}.\n" if personal else "")
             + (f"The rows that '{table}' has now are replaced.\n" if exists else "")
@@ -1476,8 +1478,11 @@ def _projects_and_data(app: Server) -> None:
             dict[str, Any] | None,
             Field(
                 description='A period: {"column":"day","last":24,"unit":"months"} or {"column":"day",'
-                '"from":"2024-01-01","to":"2024-12-31"}'
+                '"from":"2024-01-01","to":"2024-12-31"}. InfluxDB needs one'
             ),
+        ] = None,
+        version: Annotated[
+            int | None, Field(description="An older version of a Delta Lake table. Left out: the newest")
         ] = None,
         like: Annotated[
             str | None, Field(description="Reuse types, roles and steps of this earlier table")
@@ -1490,7 +1495,11 @@ def _projects_and_data(app: Server) -> None:
         database itself is only read, never changed."""
         approved(answer)
         options = {"columns": columns, "where": where, "since": since, "like": like, "large": True}
-        options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
+        options |= {
+            "accept_blanks": accept_blanks or None,
+            "own_types": own_types or None,
+            "version": version,
+        }
         return await app.job(
             ctx, project, "copy_table", connection=connection, table=source, name=table, **options
         )

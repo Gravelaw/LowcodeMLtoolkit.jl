@@ -77,9 +77,11 @@ class Live:
     cut: bool = False  # there are more rows than were fetched for a look
 
     def scope(self) -> str:
+        versions = [f", version {s['version']}" if "version" in s else "" for s in self.sources]
         return "; ".join(
-            f"{s['connection']}: {s['table']}: {s['rows']:,} rows sent, read {s['time'][:16].replace('T', ' ')} UTC"
-            for s in self.sources
+            f"{s['connection']}: {s['table']}{version}: "
+            f"{s['rows']:,} rows sent, read {s['time'][:16].replace('T', ' ')} UTC"
+            for s, version in zip(self.sources, versions, strict=True)
         )
 
 
@@ -684,6 +686,7 @@ def _fetch_one(store: Store, one: _Wanted, large: bool, say: Callable[[str], Non
         "query": done["query"],
         "left": sources.in_words(done["left"]),
         "version": done["version"],
+        "table_version": done.get("table_version"),
         "types": done["types"],
         "time": now(),
         "reused": False,
@@ -731,6 +734,7 @@ def _told(one: _Wanted, plan: planner.Plan, hides: _Apart) -> dict:
         "time": about["time"],
         "reused": about["reused"],
         "query": about["query"],
+        **({} if about.get("table_version") is None else {"version": about["table_version"]}),
     }
 
 

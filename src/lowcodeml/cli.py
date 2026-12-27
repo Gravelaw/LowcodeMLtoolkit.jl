@@ -2557,7 +2557,7 @@ def _password(connection: str) -> None:
         if error.code != "password_needed" or not sys.stdin.isatty():
             raise
         print(error, file=sys.stderr)
-        connections.give_password(connection, getpass.getpass("Password: "))
+        connections.give_password(connection, getpass.getpass(f"{KINDS[known['kind']]['secret']}: "))
 
 
 def _run_refresh_all(project: Project, args: argparse.Namespace) -> dict | list[dict]:
@@ -2744,7 +2744,10 @@ def _run_connect(args: argparse.Namespace) -> Any:
         return remote.forget(args.name)
     if args.action == "password":
         connection = connections.get(args.name)
-        connections.give_password(args.name, getpass.getpass(f"Password of {connection.get('user')}: "))
+        if not (secret := KINDS[connection["kind"]]["secret"]):
+            raise PipelineError(f"{args.name} is a folder and needs no password.", "usage")
+        whom = f" of {connection['user']}" if connection.get("user") else ""
+        connections.give_password(args.name, getpass.getpass(f"{secret}{whom}: "))
         return remote.test(args.name)
     if args.action == "columns":
         if not (found := remote.named(args.table)):
@@ -2820,7 +2823,7 @@ def _add_connection(args: argparse.Namespace) -> dict:
             raise
         if not person:
             raise PipelineError(
-                f"Nobody is here to type the password. Put it into a file, and name the file in the variable "
+                f"Nobody is here to type the {kind['secret'].lower()}. Put it into a file, and name the file in the variable "
                 f"{passwords.FILE}{passwords.variable(args.name)}.",
                 "password_needed",
             ) from None
@@ -3626,6 +3629,9 @@ def show_remote(result: dict) -> str:
             words = [c["type"], c.get("about"), c.get("note"), "looks personal" if c["personal"] else None]
             words += [] if c["usable"] else ["can't be copied"]
             lines.append(f"  {c['name']}: {', '.join(filter(None, words))}")
+        for one in result.get("history", [])[:20]:
+            words = [f"version {one['version']}", (one["time"] or "")[:16].replace("T", " "), one["what"]]
+            lines.append(f"  {', '.join(filter(None, words))}")
         return "\n".join([f"{name}:{result['table']['schema']}.{result['table']['name']}", *lines])
     for t in result["tables"]:
         rows = "rows not known" if t.get("rows") is None else f"about {t['rows']:,} rows"
@@ -3988,6 +3994,8 @@ def show_line(item: Any) -> str:
         return "\n".join([head, *(f"  note: {n}" for n in item["notes"])])
     if "encryption" in item and "label" in item:  # a connection
         kept_ = "" if item["password"] else ", asks for the password"
+        if item.get("folder"):
+            return f"{item['name']}: {item['label']}: {item['folder']}"
         return f"{item['name']}: {item['label']}, {item.get('database') or 'any database'} on {item['address']}{kept_}"
     if "why" in item and "kind" in item:
         return f"{item['title']} ({item['kind']}): {item['why']}"

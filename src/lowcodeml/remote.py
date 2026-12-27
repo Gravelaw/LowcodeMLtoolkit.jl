@@ -247,8 +247,10 @@ def list_columns(name: str, table: str) -> dict:
     return {"connection": name, "table": place, **found}
 
 
-def split_name(name: str, table: str | dict) -> dict:
+def split_name(name: str, table: str | dict, version: int | None = None) -> dict:
     """`public.orders` as {"schema", "name"}. A name with a dot in it is looked up in the list of tables."""
+    if version is not None:
+        return _at_version(name, split_name(name, table), version)
     if isinstance(table, dict):
         out = {"schema": str(table["schema"]), "name": str(table["name"])}
         return _at_version(name, out, table.get("version"))
@@ -415,11 +417,7 @@ def copy_table(
     time of change, "id": columns that name a row, "back": days, "until": how far that copy reaches}. Without "until",
     everything is copied. What comes back then says under "remote" how far the new copy reaches.
     """
-    place = (
-        _at_version(connection, split_name(connection, table), version)
-        if version is not None
-        else split_name(connection, table)
-    )
+    place = split_name(connection, table, version)
     full = f"{place['schema']}.{place['name']}"
     if consent:
         connections.allow(store, connection, [full])

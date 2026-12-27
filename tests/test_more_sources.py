@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import socket
+import struct
 import threading
 import time
 import urllib.parse
@@ -27,7 +28,9 @@ from test_across import ask_many
 from test_connections import certificates
 from test_databases import _by_hand, home, project  # noqa: F401
 
+import lowcodeml as lc
 from lowcodeml import connections, data, passwords, pipelines, remote
+from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 from lowcodeml.source_base import engine
 
@@ -37,6 +40,8 @@ PASSWORD = "rd'%@é/ pw1"
 
 def _named(kind: str) -> tuple[dict, str]:
     if not (address := os.environ.get(NAMES[kind])):
+        if os.environ.get("LOWCODEML_NEED_DATABASES"):
+            pytest.fail(f"{NAMES[kind]} is not set.")
         pytest.skip(f"{NAMES[kind]} names no server")
     found = connections.parse_address(address)
     return found, found.pop("password")
@@ -595,6 +600,35 @@ def test_delta_files_outside_of_the_table_are_refused(delta, lake, tmp_path, pro
     assert not (project.store.path / "data" / "bad").exists()
 
 
+def test_delta_rows_that_are_only_marked_as_deleted(delta, lake, project):  # noqa: F811
+    """Databricks and Spark leave the file as it is and write down which of its rows are gone."""
+    pl.DataFrame({"id": [1, 2, 3, 4]}).write_delta(lake / "marked")
+    gone = [1, 3]  # by position, in the format of Roaring bitmaps
+    bitmap = struct.pack("<iiHHI", 12346, 1, 0, len(gone) - 1, 16) + struct.pack(f"<{len(gone)}H", *gone)
+    marks = struct.pack("<iqi", 1681511377, 1, 0) + bitmap
+    digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+    words = struct.unpack(f">{len(marks) // 4}I", marks)
+    inline = "".join(digits[word // 85**i % 85] for word in words for i in (4, 3, 2, 1, 0))
+
+    def change(one: dict) -> dict:
+        if "add" in one:
+            one["add"]["deletionVector"] = {
+                "storageType": "i", "pathOrInlineDv": inline, "sizeInBytes": len(marks), "cardinality": len(gone),
+            }  # fmt: skip
+        if "protocol" in one:
+            features = ["deletionVectors"]
+            one["protocol"] = {"minReaderVersion": 3, "minWriterVersion": 7} | dict.fromkeys(
+                ("readerFeatures", "writerFeatures"), features
+            )
+        if "metaData" in one:
+            one["metaData"]["configuration"] = {"delta.enableDeletionVectors": "true"}
+        return one
+
+    _rewrite(lake / "marked", change)
+    delta.connect()
+    assert _copied(project, delta, "marked", place={"name": "marked"})[0]["id"].to_list() == [1, 3]
+
+
 def test_delta_a_folder_that_is_one_table(lake, project):  # noqa: F811
     connections.save({"kind": "delta", "name": "one", "folder": str(lake / "odd")})
     assert [t["name"] for t in remote.list_tables("one")["tables"]] == ["odd"]
@@ -757,3 +791,22 @@ def test_words_for_each_kind():
             }
         )
     assert passwords.find({"kind": "delta", "name": "lake", "folder": "/x"})[0] == ""
+
+
+def test_delta_on_the_command_line(lake, tmp_path, capsys, monkeypatch):
+    folder = str(tmp_path / "project")
+    monkeypatch.setattr("getpass.getpass", lambda *_: pytest.fail("a folder has no password"))
+    assert main(["connect", "add", "lake", "--folder", str(lake)]) == 0
+    assert "Connected. 2 tables." in capsys.readouterr().out
+    assert main(["connect", "list"]) == 0 and str(lake) in capsys.readouterr().out
+    assert main(["connect", "columns", "lake:main.odd"]) == 0
+    assert "  version 1, 20" in capsys.readouterr().out
+    assert main(["create", folder]) == 0
+    assert main(["add", "-p", folder, "lake:main.odd", "--name", "old", "--version", "0"]) == 0
+    demo = lc.open(folder)
+    assert demo.query("select count(*) n from old").item() == 2
+    assert demo.add("lake:north.days.parts", "parts", version=0)["rows"] == 3
+    capsys.readouterr()
+    assert main(["query", "-p", folder, "select count(*) n from lake.odd"]) == 0
+    assert "lake: main.odd, version 1: 5 rows sent" in capsys.readouterr().out
+    assert main(["connect", "password", "lake"]) != 0 and "needs no password" in capsys.readouterr().err
