@@ -134,7 +134,12 @@ def _unused(store: Store) -> list[dict]:
                 "kind": "table",
                 "title": f"{'Earlier rows of ' if old else ''}{name or meta['source']['name']}",
                 "about": f"{'Replaced' if old else 'Removed'} table, {meta['rows']:,} rows from "
-                f"{meta['source']['name']}" + (", with its test rows" if mine else ""),
+                f"{meta['source']['name']}"
+                + (
+                    ", with its test rows. If these rows come back, nobody knows then which were test rows"
+                    if mine
+                    else ""
+                ),
                 "paths": paths,
                 "runs": [r["id"] for r in runs if r["snapshot"] == folder.name],
                 "exports": False,

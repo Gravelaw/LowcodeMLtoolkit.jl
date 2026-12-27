@@ -1,11 +1,13 @@
 """Test rows stay locked in newer versions of a file, in joined tables, in copies and in saved queries."""
 
+import json
+
 import numpy as np
 import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import actions, blanks, data, locked, overview, store_files
+from lowcodeml import actions, blanks, data, locked, overview, space, store_files
 from lowcodeml.portable import PipelineError
 
 
@@ -300,6 +302,7 @@ def test_a_new_split_moves_the_lock(project, tmp_path):
     second = test_rows(p)
     assert first != second
     assert shown(p, "next") == set(range(1300)) - second
+    assert shown(p, "orders") == set(range(1000)) - second
 
 
 def test_renamed_columns_are_found_too(project, tmp_path):
@@ -954,7 +957,7 @@ def test_the_first_file_comes_back_after_another(project, tmp_path):
     assert any("199 of its 200 test rows were found" in n for n in made["notes"])
     assert shown(p, "orders") == set(range(1000)) - test
     made = p.add(tmp_path / "orders.csv", name="orders")
-    assert any("200 rows of this table were test rows" in n for n in made["notes"])
+    assert any("from before are in this table too: 200." in n for n in made["notes"])
     assert shown(p, "orders") == set(range(1000)) - test
 
 
@@ -988,7 +991,7 @@ def test_a_second_copy_keeps_the_test_rows_of_a_table_that_goes(project, tmp_pat
     for name in ("twin", "copy"):
         assert shown(p, name) == set(range(1000)) - test
     made = add(p, tmp_path, orders(0, 1200), "later")
-    assert any("200 rows of this table were test rows of orders before" in n for n in made["notes"])
+    assert any("Test rows of orders from before are in this table too: 200." in n for n in made["notes"])
     assert shown(p, "later") == set(range(1200)) - test
     p.roles("later", churn="target", number="id")
     p.split("later", seed=5)  # of another table: it opens nothing
@@ -1082,3 +1085,40 @@ def test_files_in_any_order(tmp_path, seed):
             seen = shown(p, table) & test
             assert not seen or any("test rows" in n for n in told.get(table, [])), (done, table, len(seen))
             assert not seen, (done, table, len(seen), "with a note")
+
+
+def test_a_project_of_an_older_version(project, tmp_path):
+    """Its log does not say which splits a new one ended: those of the same table."""
+    p = project
+    p.split("orders", seed=1)
+    p.split("orders", seed=2)
+    test = test_rows(p)
+    log = p.store.path / "audit.jsonl"
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    for line in lines:
+        line.pop("ends", None)
+    log.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    actions.remove_table(p.store, "orders")
+    past = locked.ended(p.store, p.store.manifest())
+    assert [e.over for e in past] == [True, False]
+    add(p, tmp_path, orders(0, 1200), "later")
+    assert shown(p, "later") == set(range(1200)) - test
+
+
+def test_deleted_files_and_another_purpose_end_the_lock(project, tmp_path):
+    p = project
+    p.split("orders")
+    actions.remove_table(p.store, "orders")
+    [item] = [i for i in space.disk_space(p.store)["items"] if i["kind"] == "table"]
+    assert "nobody knows then which were test rows" in item["about"]
+    space.free_space(p.store, [item["id"]])
+    p.add(tmp_path / "orders.csv")
+    assert len(shown(p, "orders")) == 1000
+
+    p.roles("orders", churn="target", number="id")
+    p.split("orders")
+    actions.remove_table(p.store, "orders")
+    actions.set_task(p.store, "analysis")
+    actions.set_task(p.store, "regression")
+    p.add(tmp_path / "orders.csv")
+    assert len(shown(p, "orders")) == 1000

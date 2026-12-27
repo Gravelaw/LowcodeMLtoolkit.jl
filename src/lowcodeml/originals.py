@@ -17,8 +17,8 @@ from typing import Any
 import duckdb
 import polars as pl
 
+from . import as_shown, in_time, one_row, sql
 from . import data as tables
-from . import in_time, one_row, sql
 from . import portable as core
 from . import portable_sources as ps
 from . import store_files as stored
@@ -520,14 +520,23 @@ def open_originals(
             table = source or name
             if table in known:
                 meta = tables.table_meta(store, table)
-                found[name], origin = tables.source_scan(store, table), meta["source"]
+                part = recipe["tables"][name]
+                shown = as_shown.rows(
+                    store, table, part["types"], part["steps"], answered=name == recipe["first"]
+                )
+                found[name], origin = shown.lf, meta["source"]
+                if shown.names:
+                    found[name] = shown.named
+                notes += shown.notes
+                if shown.fixes:
+                    origin = {**origin, "fixes": shown.fixes}
                 if not source:
                     day = str(meta.get("imported") or "")[:10]
                     notes.append(f"{name} is the table in the project{f', imported {day}' if day else ''}.")
             else:
                 (work / f"in-{at}").mkdir()
                 found[name], origin = open_source(Path(table), work / f"in-{at}", options or {})
-            sources[name] = {"name": origin["name"], "sha256": origin["sha256"]}
+            sources[name] = {k: origin[k] for k in ("name", "sha256", "fixes") if k in origin}
         unusual: dict[str, str] = {}
         together = ps.put_together(recipe, found, work, unusual)
         if words := unusual.pop(ps.MOMENT, None):  # nothing that differs from the training, so no drift

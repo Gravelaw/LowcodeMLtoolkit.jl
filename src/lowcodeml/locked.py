@@ -28,6 +28,7 @@ class Ended(NamedTuple):
     table: str
     snapshot: str
     over: bool  # somebody set test rows aside anew in newer rows of the same table
+    last: bool  # no later split is of the very same rows
 
 
 def ended(store: Store, manifest: dict, made: dict | None = None) -> list[Ended]:
@@ -45,14 +46,17 @@ def ended(store: Store, manifest: dict, made: dict | None = None) -> list[Ended]
             if split in line["ends"] if "ends" in line else before["table"] == line["table"]:
                 before["over"] = True
         found[line["split"]] = {"table": line["table"], "over": False}
-    in_use = set(tables.locks(manifest).values())
-    out = []
-    for split, f in found.items():
+    of = {}
+    for split in found:
         folder = store.path / "splits" / split
-        if split in in_use or not (folder / "split.json").is_file() or not store_files.find(folder / "test"):
-            continue
-        out.append(Ended(split, f["table"], read_json(folder / "split.json")["snapshot"], f["over"]))
-    return out
+        if (folder / "split.json").is_file() and store_files.find(folder / "test"):
+            of[split] = read_json(folder / "split.json")["snapshot"]
+    last, in_use = {snapshot: split for split, snapshot in of.items()}, tables.locks(manifest).values()
+    return [
+        Ended(split, found[split]["table"], snapshot, found[split]["over"], last[snapshot] == split)
+        for split, snapshot in of.items()
+        if split not in in_use
+    ]
 
 
 def candidates(
@@ -62,12 +66,9 @@ def candidates(
     table that is just being replaced, and those of the `past`. The very rows of a split keep its test rows even when
     newer rows have a split of their own."""
     used = {name: split for name, split in tables.locks(manifest).items() if name != table} | (also or {})
-    last = {e.snapshot: e.split for e in past}
     before: dict[str, str] = {}
     for e in past:
-        if e.split in used.values() or (
-            e.over and not (e.snapshot == snapshot and last[snapshot] == e.split)
-        ):
+        if e.split in used.values() or (e.over and not (e.last and e.snapshot == snapshot)):
             continue
         name, more = e.table, 1
         while name in used or name in before:
@@ -134,7 +135,7 @@ def find(
             here = _rows_of(store_files.scan(folder / "test"), ROW)
             parts.append(here)
             facts[name] = {"split": split_id, "found": here.len(), "of": here.len(), "related": True}
-            facts[name] |= {"ended": True} if same else {}
+            facts[name] |= {"ended": True, "same": True} if same else {}
             continue
         if split["snapshot"] == meta["id"] or not split["rows"]["test"]:
             continue  # the very same rows: they are locked by their number
@@ -579,13 +580,15 @@ def words(name: str, found: dict | None) -> list[str]:
             )
         elif f.get("ended") and f["found"]:
             said.append(
-                f"{f['found']:,} rows of this table were test rows of {whose} before, and stay locked. Rows with changed "
-                "values are not recognised."
+                f"Test rows of {whose} from before are in this table too: {f['found']:,}. They stay locked. Rows with "
+                "changed values are not recognised."
             )
         elif not f["related"]:
+            looks = "looks like a newer version of" if f["found"] >= ENOUGH * f["of"] else "has rows of"
+            verbs = ("was", "is") if f["found"] == 1 else ("were", "are")
             said.append(
-                f"This looks like a newer version of {whose}. {f['found']:,} of its {f['of']:,} test rows were found "
-                "and are locked. Rows with changed values are not recognised."
+                f"This {looks} {whose}. {f['found']:,} of its {f['of']:,} test rows {verbs[0]} found and {verbs[1]} "
+                "locked. Rows with changed values are not recognised."
             )
     return said
 

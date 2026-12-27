@@ -3665,7 +3665,9 @@ def _of_other_splits(store: Store, table: str) -> Path | None:
 def locked_name(store: Store, table: str, split_id: str) -> str:
     """Changes with the rows that are locked in this table."""
     if held := held_rows(store, table):
-        return held["id"]
+        [first, *more] = [*held["from"].values()] or [{}]
+        # The very rows of a split keep its name when its table goes, so nothing counts as changed then.
+        return first["split"] if first.get("same") and not more else held["id"]
     others = _of_other_splits(store, table)
     return digest([split_id, others.stem]) if others else split_id
 
