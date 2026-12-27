@@ -1608,7 +1608,8 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
-- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one.
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. Say it yourself to be sure.
+- If a column with the use ID or Group names things, such as shops or machines, tick it under "Columns that stand for things, not people". Its values are then sent like any label, and an assistant may forecast each shop. Only you can say so.
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - An answer that left something out says so under `not_sent`.
 - A table that an assistant makes with its own SQL sends only its columns and its number of rows, because nobody can tell how many people are behind it. You can allow its numbers under **Project settings and log**. A new version of the table asks again. Tables from "Combine tables" and from cleaning steps keep their people and need no choice.
@@ -1622,6 +1623,7 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 ithax-ml assistants                      # what is sent, and who was here last
 ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns; --never alone opens them again
+ithax-ml assistants --things shop        # each shop is a thing, not a person
 ithax-ml assistants --allow visits_2025  # send the numbers of a table it made with SQL
 ```
 

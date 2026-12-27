@@ -50,7 +50,18 @@ def who(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set[str
     for matched, on in _links(meta["options"].get("combine") or {}):
         ids = set().union(*(before.get(t, set()) for t in matched if t))
         found |= {now.get(a, a) for a, b in on if b in ids}
-    return found & set(types)
+    return found & set(types) - things(store)
+
+
+def things(store: Store) -> set[str]:
+    """Columns with the use ID or Group that a person said stand for things, such as shops, and not for people."""
+    return set((store.manifest().get("assistants") or {}).get("things") or [])
+
+
+def named(store: Store) -> list[str]:
+    """The columns that say who or what a row is about, in any table."""
+    tables = store.manifest()["tables"].values()
+    return sorted({c for t in tables for c, r in t["roles"].items() if r in WHO})
 
 
 def closed(store: Store) -> set[str]:

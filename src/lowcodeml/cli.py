@@ -234,6 +234,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="tables that an assistant made with SQL and whose numbers it may receive. The list replaces the one before",
     )
     p.add_argument(
+        "--things",
+        nargs="*",
+        metavar="COLUMN",
+        help="columns with the use ID or Group that stand for things, such as shops, not for people. The list replaces "
+        "the one before",
+    )
+    p.add_argument(
         "--keep-days", type=int, metavar="DAYS", help="how long to keep what assistants did (default: 90)"
     )
 
@@ -1975,6 +1982,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.summary(args.run, add=args.add, parts=args.parts, comment=args.comment), 0
     if name == "assistants":
         chosen = {"send": args.send, "never": args.never, "keep_days": args.keep_days, "allow": args.allow}
+        chosen["things"] = args.things
         found = project.assistants(**chosen)
         return (found if args.json else _assistant_words(found)), 0
     if name == "log":
