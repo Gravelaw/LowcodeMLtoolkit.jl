@@ -165,6 +165,13 @@ def test_the_line_about_a_filter_hides_that_only_a_few_rows_are_left(tmp_path):
     first, second = (holds.without(f, {}, 5) for f in report.findings(p.store))
     assert first["scope"].startswith("fewer than 5 of 600 rows") and "3 of" not in str(first)
     assert second["scope"].startswith("597 of 600 rows")
+    p.add_to_report("Overview", "describe_groups", columns=["pay"], table="staff", where='branch == "island"')
+    p.add_to_report(
+        "Link", "relate_columns", first="pay", second="left", table="staff", where='branch == "island"'
+    )
+    for found in report.findings(p.store)[2:]:
+        left = str(holds.without(found, {"rows": "hide", "groups": "hide"}, 5) | {"created": "", "made": ""})
+        assert not re.search(r"\b3 rows|'used': 3\b", left), left
 
 
 def test_a_file_can_keep_everything(staff, tmp_path):

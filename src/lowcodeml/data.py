@@ -554,6 +554,9 @@ def _name_table(
         if names := {c: n for c, n in old.get("codes", {}).items() if c in there}:
             entry["codes"] = names
         entry |= _measures_kept(old.get("measures", {}), there)
+        # Whether a column names people or things is an answer about these very values, so no other table takes it over.
+        if like in (None, name) and not ACTOR.get() and old.get("stands_for"):
+            entry["stands_for"] = {c: a for c, a in old["stands_for"].items() if c in there}
     elif defaults:
         entry["types"] = {c: t for c, t in defaults["types"].items() if meta["types"].get(c, t) != t}
         entry["roles"] = {c: r for c, r in defaults["roles"].items() if c in meta["types"]}
@@ -1712,6 +1715,14 @@ _KINDS = re.compile(
 _FEW_PEOPLE = 10
 
 
+def names_kinds(lf: pl.LazyFrame, column: str) -> bool:
+    """Whether the words in a column are kinds, such as "Group A" and "Group B"."""
+    names = lf.select(pl.col(column).cast(pl.String).drop_nulls().unique().head(_FEW_PEOPLE)).collect()[
+        column
+    ]
+    return bool(names.len()) and all(_KINDS.match(n) for n in names)
+
+
 def names_people(lf: pl.LazyFrame, column: str) -> bool:
     """Whether a column that names things names people, so that a few different values are already enough to say that
     rows belong together. A category_id is no person, words in a column "customer" can be kinds of customers, and a few
@@ -1724,9 +1735,9 @@ def names_people(lf: pl.LazyFrame, column: str) -> bool:
         if column.lower() not in ("customer", "person"):
             return True
         return lf.select(pl.col(column).drop_nulls().n_unique()).collect().item() >= _FEW_PEOPLE
-    names = lf.select(pl.col(column).drop_nulls().unique()).collect()[column]
-    kinds = names.len() and all(_KINDS.match(n) for n in names.head(_FEW_PEOPLE))
-    return not kinds and bool(lf.select(pl.col(column).str.contains(r"\d").mean() > 0.5).collect().item())
+    return not names_kinds(lf, column) and bool(
+        lf.select(pl.col(column).str.contains(r"\d").mean() > 0.5).collect().item()
+    )
 
 
 def counts_things(lf: pl.LazyFrame, column: str) -> bool:
@@ -2349,6 +2360,8 @@ def _restore(entry: dict, columns: list[str]) -> None:
     entry["roles"] = {c: r for c, r in entry["roles"].items() if c in columns}
     if "columns" in entry.get("prep", {}):
         entry["prep"]["columns"] = {c: s for c, s in entry["prep"]["columns"].items() if c in columns}
+    if "stands_for" in entry:
+        entry["stands_for"] = {c: a for c, a in entry["stands_for"].items() if c in columns}
     codes, measures = entry.pop("codes", {}), entry.pop("measures", {})
     if names := {c: n for c, n in codes.items() if c in columns}:
         entry["codes"] = names

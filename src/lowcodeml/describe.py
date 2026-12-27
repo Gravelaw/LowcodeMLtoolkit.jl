@@ -10,9 +10,9 @@ import math
 import numpy as np
 import polars as pl
 
-from . import codes, stats, testlog
+from . import codes, counted, stats, testlog
 from . import data as tables
-from .explore import doubts, filtered
+from .explore import doubts, filtered, groups_of
 from .portable import PipelineError
 from .project import Store
 
@@ -87,6 +87,8 @@ def describe_groups(
     if person and one_row != "all":
         lf, said = _one_each(lf, schema, person, group, one_row, visit_column, visit)
         checks += said
+    lf, scope = groups_of(store, table, lf, scope, [group])
+    lf = counted.labels(store, table, lf, chosen)
     if text := doubts(lf, chosen):
         checks.append(stats._check("codes and spellings", False, text))
 

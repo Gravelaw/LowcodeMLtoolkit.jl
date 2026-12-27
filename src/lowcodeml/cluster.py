@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import warnings
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import polars as pl
@@ -12,9 +11,9 @@ import scipy  # its parts load when they are first used
 from . import links
 from . import portable as core
 from .data import names_rows
-from .explore import doubts, filtered
+from .explore import doubts, filtered, groups_of
 from .portable import ROW, PipelineError
-from .project import Store
+from .project import Store, Threads
 from .stats import cramers_v, words
 
 METHODS = ("spearman", "pearson", "strength")
@@ -73,6 +72,8 @@ def clustermap(
         notes.append(f"The first {MAX_COLUMNS} of {len(chosen)} columns.")
         chosen = chosen[:MAX_COLUMNS]
     doubt = doubts(lf, [*([by] if by else []), *chosen])
+    if by:
+        lf, scope = groups_of(store, table, lf, scope, [by])
     result = _groups(lf, chosen, by) if by else _pairs(lf, chosen, method, scope["total"])
     return {
         "by": by,
@@ -140,7 +141,7 @@ def _strengths(df: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
             out[i, i] = 1.0
     fit = [i for i in range(len(ready)) if out[i, i] == 1]
     pairs = [(i, j) for i in fit for j in fit if j < i]
-    with ThreadPoolExecutor() as pool:
+    with Threads() as pool:
         found = pool.map(lambda pair: abs(links.measure(table, *pair).strength), pairs)
         for (i, j), strength in zip(pairs, found, strict=True):
             out[i, j] = out[j, i] = strength

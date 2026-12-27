@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import codes, stats, testlog
+from . import codes, counted, stats, testlog
 from .explore import doubts, filtered
 from .portable import PipelineError
 from .project import Store
@@ -205,6 +205,7 @@ def compare_visits(
         if not schema[column].is_numeric():
             raise PipelineError(f"'{column}' must be a number.")
     checks = []
+    lf = counted.labels(store, table, lf, others, [arm, visit])
     if text := doubts(lf, [outcome, *others]):
         checks.append(stats._check("codes and spellings", False, text))
     df = lf.select(*named, *others).drop_nulls([patient, arm, visit]).collect()

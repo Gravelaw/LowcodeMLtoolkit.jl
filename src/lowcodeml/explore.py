@@ -8,11 +8,12 @@ import json
 import keyword
 import math
 import re
+from collections.abc import Sequence
 
 import numpy as np
 import polars as pl
 
-from . import codes, testlog
+from . import codes, counted, testlog
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -71,6 +72,28 @@ def _key(item: str, schema: pl.Schema) -> tuple[str, pl.Expr]:
             raise PipelineError(f"'{name}' is not a date, so it cannot be grouped by {period}.")
         return item, pl.col(name).dt.truncate(PERIODS[period]).cast(pl.Date).alias(item)
     raise PipelineError(f"No column named '{item}'.", "column_missing")
+
+
+def groups_of(
+    store: Store,
+    table: str,
+    lf: pl.LazyFrame,
+    scope: dict,
+    keys: list[str | None],
+    value: str | None = None,
+    sets: Sequence[pl.LazyFrame] = (),
+) -> tuple[pl.LazyFrame, dict]:
+    """The rows to put into groups by these keys, such as `region` and `signup:month`, and which rows those are. For an
+    assistant the groups of a few people are gone, so that nothing made from the groups can tell of them: see
+    `counted.enough`."""
+    schema = lf.collect_schema()
+    known = pl.col(value).is_not_null() if value else None
+    kept = counted.enough(store, table, lf, [_key(k, schema)[1] for k in keys if k], known, sets)
+    if kept is lf:
+        return lf, scope
+    total = kept.select(pl.len()).collect(engine="streaming").item()
+    note = f"{scope['note']}; groups of fewer than {counted.least(store)} are left out"
+    return kept, scope | {"total": total, "note": note}
 
 
 def part_of(item: str | None, schema: pl.Schema) -> str | None:
@@ -244,6 +267,7 @@ def summarize(
         limit = MAX_PLACES
         by, longer = _fitting(lf, by, schema)
         notes += longer
+    lf, scope = groups_of(store, table, lf, scope, by, value if how != "rows" else None)
     keys = [_key(b, schema) for b in by]
     name = "rows" if how == "rows" else f"{how} of {value}"
     figures = [pl.len().alias("rows")]
@@ -491,6 +515,10 @@ def explain_change(
     for s in segments:
         if s not in schema:
             raise PipelineError(f"No column named '{s}'.", "column_missing")
+    # A segment of a few people in one of the two sets stays out of both, or its figure there would be theirs.
+    for s in segments:
+        sets = [core.filter_rows(lf, formula) for formula in (before, after)]
+        lf, scope = groups_of(store, table, lf, scope, [s], value, sets)
 
     warnings, frames, periods = [], [], []
     for name, formula in (("Before", before), ("After", after)):
@@ -738,7 +766,10 @@ def last_periods(store: Store, table: str, date_column: str | None = None) -> di
         raise PipelineError(f"No column named '{date_column}'.", "column_missing")
     elif not schema[date_column].is_temporal():
         raise PipelineError(f"'{date_column}' is not a date.")
-    months, quarters, years = (_filters(lf, date_column, p) for p in ("month", "quarter", "year"))
+    months, quarters, years = (
+        _filters(counted.enough(store, table, lf, [_key(f"{date_column}:{p}", schema)[1]]), date_column, p)
+        for p in ("month", "quarter", "year")
+    )
     full = [m for m in months if m["full"]]
     before, after = (full if len(full) >= 2 else months)[-2:] if len(months) >= 2 else (None, None)
     return {

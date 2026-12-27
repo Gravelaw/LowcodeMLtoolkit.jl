@@ -360,8 +360,8 @@ class Project:
     ) -> dict:
         """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
         "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that an
-        assistant made with SQL and whose numbers it may receive. `things` names columns with the use ID or Group
-        that stand for things, such as shops, and not for people."""
+        assistant made with SQL and whose numbers it may receive. `things` names columns that stand for
+        things, such as shops, and not for people, each as "table.column"."""
         from . import assistants
 
         if any(v is not None for v in (send, never, keep_days, allow, things)):
