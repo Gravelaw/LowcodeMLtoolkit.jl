@@ -429,11 +429,13 @@ class _Before:
         types = {**found, **taken}
         self.view_types = found
         if view.exists():
-            typed = _with_types(store_files.scan(view), found, lf, types)
+            typed = core.widened(_with_types(store_files.scan(view, exact=True), found, lf, types))
         else:
             typed = core.cast_table(lf, types)
             if fits:
-                typed.sink_parquet(view, row_group_size=store_files.together(len(types) + 1))
+                core.cast_table(lf, types, exact=True).sink_parquet(
+                    view, row_group_size=store_files.together(len(types) + 1)
+                )
                 typed, self.view_types = store_files.scan(view), types
         said: dict = {"with": self.table}
         try:
@@ -1390,7 +1392,7 @@ def _copy_duckdb(source: Path, work: Path, options: dict, original: Path) -> tup
     sha, size = core.sha256_file(source), source.stat().st_size
     if not options["sql"] and store_files.ours(source):  # a table that was saved here as a DuckDB file
         target, notes = work / "source.parquet", []
-        store_files.save_as(store_files.scan(source), target)
+        store_files.save_as(store_files.scan(source, exact=True), target)
     else:
         target, notes = copy_duckdb(source, work, options["sql"])
     return target, new_meta(original.name, sha, size, {}, notes)
@@ -1444,7 +1446,7 @@ def infer_types(
         elif dtype.is_numeric():
             types[column] = "number"
             if isinstance(dtype, pl.Decimal):
-                notes.append(f"'{column}' is an exact decimal in the file; calculations use floating point.")
+                types[column] = _exact_in_file(lf, column, dtype, notes)
         elif dtype == pl.Boolean:
             types[column] = "boolean"
         elif dtype == pl.Time:  # as it is in other files: with_time() puts it together with a day
@@ -1506,6 +1508,13 @@ def infer_types(
             value.str.ends_with("%").mean().alias(f"{i}|percent"),
             value.approx_n_unique().alias(f"{i}|unique"),
         ]
+        for way in {"amount", "amount_comma"} & set(to_check[column]):
+            mark = r"[^,]*," if way == "amount_comma" else r"[^.]*\."
+            after = value.str.replace_all(r"[^0-9.,]", "").str.replace(rf"^({mark}|.*$)", "")
+            expressions += [
+                after.str.strip_chars_end("0").str.len_chars().max().alias(f"{i}|{way}|places"),
+                core.cast_expr(column, way, pl.String()).abs().max().alias(f"{i}|{way}|most"),
+            ]
         if {"amount", "amount_comma"} & set(to_check[column]):
             expressions += [e.alias(f"{i}|{m}") for m, e in core.signs_in(column).items()]
         expressions += [
@@ -1552,6 +1561,9 @@ def infer_types(
             fitting = []
         if fitting:
             types[column] = fitting[0]
+            if fitting[0] in ("amount", "amount_comma") and mixed and mixed != ["%"]:
+                way = fitting[0]
+                types[column] = _money(way, full[f"{i}|{way}|places"] or 0, full[f"{i}|{way}|most"] or 0)
             if prefer_comma and fitting[0] == "number" and full[f"{i}|dots"]:
                 notes.append(
                     f"'{column}': the dot is read as the decimal mark, so 1.500 is one and a half. If it separates "
@@ -1578,6 +1590,27 @@ def infer_types(
             bad = present - full[f"{i}|{nearly[0]}"]
             notes.append(f"'{column}' looks like {nearly[0]}, but {bad:,} value(s) do not fit. Kept as text.")
     return _in_order(types, schema), notes
+
+
+def _exact_in_file(lf: pl.LazyFrame, column: str, dtype: pl.Decimal, notes: list[str]) -> str:
+    """The type of a column that is an exact decimal in the file: the same, if its places and digits are ones of ours."""
+    kind = f"decimal_{dtype.scale}" if dtype.scale else "integer"
+    if kind in core.TYPES:
+        fits = core.cast_expr(column, kind, dtype).is_not_null().sum() == pl.col(column).is_not_null().sum()
+        if lf.select(fits).collect(engine="streaming").item():
+            return kind
+    notes.append(
+        f"'{column}' is an exact decimal in the file with more places or digits than the {core.DIGITS} that are kept "
+        "exactly. It is read as a usual decimal number, which keeps about 15 digits."
+    )
+    return "number"
+
+
+def _money(written: str, places: int, most: float) -> str:
+    """The exact type for money that a file writes in this way, or the way itself when an amount has too many digits."""
+    places = max(places, 2)
+    kind = f"{written}_{places}"
+    return kind if kind in core.TYPES and most < 10.0 ** (15 - places) else written
 
 
 def _guess(likely: list[str], fitting: list[str], prefer_comma: bool) -> str | None:
@@ -2453,7 +2486,7 @@ def _copy_rows(store: Store, seen: Store, table: str, name: str, progress: Progr
 
     def fetch(work: Path) -> tuple[Path, dict]:
         progress("Writing the new table")
-        file = store_files.write(store, store_files.scan(view).drop(ROW), work / "source")
+        file = store_files.write(store, store_files.scan(view, exact=True).drop(ROW), work / "source")
         meta = new_meta(f"copy of {table}", store_files.rows_sha256(file), file.stat().st_size, {}, [])
         meta["source"]["copied"] = {"table": table, "steps": entry["steps"], "types": entry["types"]}
         meta["source"]["origins"] = origins(table_meta(seen, table))
@@ -2694,7 +2727,8 @@ def numbers_excel(title: str, columns: list[dict], rows: list[dict], about: list
 def write_file(store: Store, table: str, out: Path, progress: Progress = silent) -> tuple[int, list[str]]:
     """Write every row of a table as it is now to a .csv, .xlsx, .parquet or .duckdb file. Returns how many there are,
     and notes about columns that had to become text."""
-    lf = store_files.scan(view_path(store, table)).drop(ROW)
+    lf = store_files.scan(view_path(store, table), exact=True).drop(ROW)
+    lf = core.in_size(lf, table_types(store, table))
     for folder in (out.parent, store.path / ".tmp"):
         folder.mkdir(exist_ok=True)
     temporary = store.path / ".tmp" / f"{uuid.uuid4().hex}{out.suffix}"
@@ -2915,19 +2949,21 @@ def _view(store: Store, table: str, steps: list[dict]) -> Path:
     code = _steps_file(store)
     if place.with_suffix(".json").exists() and (kept := store_files.find(place)):
         return kept
-    rows, log = _typed_rows(store, table, types), []
+    rows, log = _typed_rows(store, table, types, exact=True), []
     if steps:
         if any(s.get("op") == "python" for s in steps) and code.is_file():
             own_code.require(code)
-        rows, log = core.apply_steps(rows.collect(), steps, code=code)
+        rows, log = core.steps_done(rows.collect(), steps, types, code=code)
     path = store_files.write(store, rows, place)
     write_json(place.with_suffix(".json"), log)
     return path
 
 
-def _typed_rows(store: Store, table: str, types: dict[str, str]) -> pl.LazyFrame:
+def _typed_rows(store: Store, table: str, types: dict[str, str], *, exact: bool = False) -> pl.LazyFrame:
     """The imported rows in these types, before any step. Columns that already have their type in a kept copy
     come from there, because reading them from the imported file again takes several times as long."""
+    if not exact:
+        return core.widened(_typed_rows(store, table, types, exact=True))
     source, meta = source_scan(store, table), table_meta(store, table)
     for known in (types, meta["types"]):
         place = store.path / "data" / meta["id"] / _view_name(known, [], "")
@@ -2937,9 +2973,9 @@ def _typed_rows(store: Store, table: str, types: dict[str, str]) -> pl.LazyFrame
         if any(known.get(c) == t for c, t in types.items()):
             if any(known.get(c) != t for c, t in types.items()):
                 _as_given(store, meta)
-            return _with_types(store_files.scan(kept), known, source, types)
+            return _with_types(store_files.scan(kept, exact=True), known, source, types)
     _as_given(store, meta)
-    return core.cast_table(source, types)
+    return core.cast_table(source, types, exact=True)
 
 
 def _damaged(file: Path, meta: dict) -> bool:
@@ -2966,7 +3002,9 @@ def _with_types(
     changed = {c: t for c, t in types.items() if known.get(c) != t}
     if not changed:
         return rows
-    fresh = core.cast_table(source, changed).drop(ROW)  # both files hold every row, in the same order
+    fresh = core.cast_table(source, changed, exact=True).drop(
+        ROW
+    )  # both files hold every row, in the same order
     return pl.concat([rows.drop(changed), fresh], how="horizontal").select(ROW, *types)
 
 
@@ -3263,7 +3301,7 @@ def _changed_since(store: Store, table: str, split: dict) -> tuple[Path, list[st
     if not path:
         rows = split_file(store, split["id"], "dev") if own else view
         path = store_files.write(
-            store, _without_test_rows(store, table, store_files.scan(rows), split["id"]), place
+            store, _without_test_rows(store, table, store_files.scan(rows, exact=True), split["id"]), place
         )
     rows = store_files.count(path)
     as_now = "" if own else " of the table as it is now"
@@ -3363,6 +3401,11 @@ def json_rows(df: pl.DataFrame) -> list[dict]:
     """Rows that survive JSON and a browser: dates as text and integers beyond 2^53 as strings."""
     out = []
     for column in df.get_columns():
+        if isinstance(column.dtype, pl.Decimal):  # beyond fifteen digits a browser would round it
+            large = column.len() and (column.cast(pl.Float64).abs().max() or 0) >= 10.0 ** (
+                15 - column.dtype.scale
+            )
+            column = column.cast(pl.String if large else pl.Float64)
         if column.dtype.is_temporal():
             column = column.dt.to_string("iso") if column.dtype != pl.Date else column.cast(pl.String)
         elif column.dtype.is_integer() and column.len() and (column.abs().max() or 0) > 2**53:

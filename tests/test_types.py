@@ -13,7 +13,7 @@ from lowcodeml import portable as core
 
 OLD = Path(__file__).parent / "assets" / "old-project"
 SOURCE = Path(core.__file__).parent
-FAMILIES = {"whole", "decimal", "yes or no", "date", "moment", "label", "text"}
+FAMILIES = {"exact", "whole", "decimal", "yes or no", "date", "moment", "label", "text"}
 # Names that only column types have. "number", "date" and "text" are also words for other things.
 OWN_NAMES = {"integer", "amount", "amount_comma", "boolean", "date_dmy", "date_mdy", "category", "datetime"}
 # What may still ask for a name, because the way of writing matters there or the word means something else.
@@ -38,7 +38,8 @@ def old(tmp_path):
 
 def test_an_old_project_and_its_models_give_the_same_answers(old, tmp_path):
     known = pl.read_csv(OLD / "answers.csv")
-    assert set(old.types("trees").values()) == set(core.TYPES)
+    newer = {n for n, about in core.REGISTER.items() if about.family == "exact" or n in core.SIZES}
+    assert set(old.types("trees").values()) == set(core.TYPES) - newer
     for number, model in enumerate(known.columns, 1):
         old.predict(f"{number:04}", OLD / "new.csv", tmp_path / f"{model}.csv")
         now = pl.read_csv(tmp_path / f"{model}.csv")["y"]
@@ -60,7 +61,8 @@ def test_each_type_has_a_family_and_reads_into_what_the_register_says():
     assert {t.family for t in core.REGISTER.values()} == FAMILIES
     raw = pl.DataFrame({"x": ["1", None]})
     for name, about in core.REGISTER.items():
-        assert raw.select(core.cast_expr("x", name, pl.String())).schema["x"] == about.polars, name
+        kept = pl.Int64 if about.read_as == "integer" else pl.Float64 if name in core.SIZES else about.polars
+        assert raw.select(core.cast_expr("x", name, pl.String(), exact=True)).schema["x"] == kept, name
         assert about.words and about.duckdb
 
 
@@ -128,6 +130,6 @@ def test_the_way_of_writing_is_found_from_the_values(tmp_path):
 def test_every_type_a_person_chooses_has_a_name_and_every_way_an_example():
     for name, kind in core.REGISTER.items():
         ways = core.ways_of(name)
-        assert core.REGISTER[ways[0]].called and core.native(name) == type(kind.polars).__name__
+        assert core.REGISTER[ways[0]].called and core.native(name).startswith(type(kind.polars).__name__)
         assert (len(ways) == 1) or kind.example
         assert bool(kind.called) == (name == ways[0]) and bool(kind.written) == (name != ways[0])

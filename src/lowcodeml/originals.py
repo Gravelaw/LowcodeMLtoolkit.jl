@@ -274,7 +274,7 @@ def _try(
             ready[name] = imported(name)
             continue
         ready[name] = folder / f"ready-{at}.parquet"  # the project may keep its rows in another form
-        stored.scan(tables.view_path(store, name)).sink_parquet(ready[name])
+        stored.scan(tables.view_path(store, name), exact=True).sink_parquet(ready[name])
 
     def result(some: pl.DataFrame, recipe: dict = recipe, blank: dict | None = None) -> pl.DataFrame:
         given = {**ready, first: some.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64)).lazy()}

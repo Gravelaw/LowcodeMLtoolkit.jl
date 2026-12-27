@@ -354,7 +354,7 @@ def _build(
     train_name = _copy_rows(tables.source_file(store, split["snapshot"]), out / "data" / "train")
     plan = {
         "spec": spec,
-        "types": split["types"],
+        "types": {c: core.read_as(t) for c, t in split["types"].items()},
         "steps": split["steps"],
         # Without a split, rows with a missing target were used too.
         "target": split["target"] if run["split"] else None,

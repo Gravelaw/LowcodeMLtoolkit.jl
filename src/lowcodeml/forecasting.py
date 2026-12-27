@@ -469,7 +469,7 @@ def history_plan(steps: list[dict], needed: set[str], types: dict[str, str]) -> 
             continue
         kept.append(step if everything else core.only_for(step, needed))
         needed |= core.step_columns(kept[-1]) or set()  # filling from other rows also reads who and when
-    return {c: types[c] for c in types if c in needed}, kept[::-1]
+    return {c: core.read_as(types[c]) for c in types if c in needed}, kept[::-1]
 
 
 # ---- the simple guesses
@@ -714,7 +714,7 @@ def train(
     spec = {
         "task": "forecasting",
         "target": target,
-        "target_type": tables.types_after(split["steps"], split["types"]).get(target, "number"),
+        "target_type": core.read_as(tables.types_after(split["steps"], split["types"]).get(target, "number")),
         "classes": None,
         "labels": None,
         "id": None,

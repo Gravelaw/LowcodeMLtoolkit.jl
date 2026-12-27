@@ -62,6 +62,7 @@ class Type(NamedTuple):
     written: str = ""
     called: str = ""
     example: str = ""
+    read_as: str = ""  # the type that models and tests see in its place
 
 
 # The one list of types. Code that asks what a type can do asks the sets below it, so a new type needs one line here.
@@ -118,7 +119,46 @@ REGISTER = {
         "free text or codes, kept exactly as written", "text", pl.String(), "VARCHAR", called="Text"
     ),
 }
+# Exact decimals, by the number of places. Ten times 0.10 is 1.00 in them, and 0.9999999999999999 in Float64. The digits
+# leave room for sixteen before the point with two places, and fit a whole number of 64 bits, which is fast.
+PLACES, DIGITS = range(1, 10), 18
+for _places in PLACES:
+    _exact = pl.Decimal(DIGITS, _places)
+    for _name, _new in (("number", "decimal"), ("amount", "amount"), ("amount_comma", "amount_comma")):
+        _like = REGISTER[_name]
+        REGISTER[f"{_new}_{_places}"] = Type(
+            f"{_like.words}, exact to {_places} place{'s' if _places > 1 else ''}",
+            *("exact", _exact, f"DECIMAL({DIGITS},{_places})", _like.written),
+            called="" if _like.written else f"Exact decimal, {_places} place{'s' if _places > 1 else ''}",
+            example=_like.example,
+            read_as=_name,
+        )
+# Smaller numbers, as other programs keep them. The app calculates in Int64 and Float64, because 100 + 100 is -56 in
+# Int8. The size says which values fit, and what a written file holds.
+for _dtype, _sql in (
+    *((pl.Int8(), "TINYINT"), (pl.Int16(), "SMALLINT"), (pl.Int32(), "INTEGER")),
+    *((pl.UInt8(), "UTINYINT"), (pl.UInt16(), "USMALLINT"), (pl.UInt32(), "UINTEGER")),
+):
+    _low, _high = pl.select(_dtype.min().alias("low"), _dtype.max().alias("high")).row(0)
+    REGISTER[str(_dtype).lower()] = Type(
+        f"whole numbers from {_low:,} to {_high:,}",
+        *("whole", _dtype, _sql),
+        called=f"Whole number, {_low:,} to {_high:,}",
+        read_as="integer",
+    )
+REGISTER["float32"] = Type(
+    "decimal numbers with about 7 digits",
+    *("decimal", pl.Float32(), "FLOAT"),
+    called="Decimal number, about 7 digits",
+    read_as="number",
+)
+SIZES = frozenset(n for n, t in REGISTER.items() if t.read_as and t.family != "exact")
 TYPES = {name: t.words for name, t in REGISTER.items()}
+
+
+def read_as(kind: str) -> str:
+    """The type in which models and tests read a column of this one."""
+    return REGISTER[kind].read_as or kind if kind in REGISTER else kind
 
 
 def types_of(*families: str) -> frozenset[str]:
@@ -127,16 +167,19 @@ def types_of(*families: str) -> frozenset[str]:
 
 def ways_of(kind: str) -> list[str]:
     """The types that are stored like this one. The first is what people choose, the others are ways to write it."""
-    return [name for name, t in REGISTER.items() if t.family == REGISTER[kind].family]
+    own = REGISTER[kind]
+    return [name for name, t in REGISTER.items() if (t.family, t.polars) == (own.family, own.polars)]
 
 
 def native(kind: str) -> str:
     """The name of a type in Polars."""
-    return type(REGISTER[kind].polars).__name__
+    dtype = REGISTER[kind].polars
+    return f"Decimal({dtype.precision}, {dtype.scale})" if kind in EXACT_TYPES else type(dtype).__name__
 
 
 WHOLE_TYPES = types_of("whole")
-NUMERIC_TYPES = types_of("whole", "decimal")
+EXACT_TYPES = types_of("exact")
+NUMERIC_TYPES = types_of("whole", "decimal", "exact")
 SIGNED_TYPES = frozenset(
     n for n in NUMERIC_TYPES if REGISTER[n].written
 )  # may have a currency or percent sign
@@ -259,10 +302,80 @@ def _parse_moments(value: pl.Expr) -> pl.Expr:
     return _first_fit(value, attempts, pl.Datetime("us"))
 
 
-def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
-    """Turn a source column into `kind`. Values that do not fit become null; `cast_failures` counts them."""
+def _exact(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
+    """A column as an exact decimal. A value with more places or digits than that becomes null: Polars alone would cut
+    the places off without a word."""
+    to, source = REGISTER[kind].polars, pl.col(name)
+    if isinstance(dtype, pl.Decimal) or dtype.is_integer():
+        small = source.cast(to, strict=False)
+        return pl.when(small.cast(dtype, strict=False) == source).then(small)
+    if dtype.is_float():
+        source = source.cast(pl.Float64)
+        near = source.round(to.scale)
+        fits = (near == source) & (source.abs() < 10.0 ** (15 - to.scale))  # Float64 keeps fifteen digits
+        return pl.when(fits).then(near.cast(to, strict=False))
+    value = clean_text(name)
+    if REGISTER[kind].written:
+        value = _plain_number(value, comma=kind in COMMA_TYPES)
+    fits = value.str.contains(rf"^[+-]?(\d+(\.\d{{0,{to.scale}}}0*)?|\.\d{{1,{to.scale}}}0*)$")
+    return pl.when(fits).then(value.str.replace(rf"(\.\d{{{to.scale}}})0+$", "$1").cast(to, strict=False))
+
+
+def as_kept(df: pl.DataFrame, types: dict[str, str]) -> pl.DataFrame:
+    """Rows after the table steps, which calculate in Float64, with their exact decimals again. A column that got more
+    places than its type has, such as an average in place of a blank, stays as it is: rounding would change it."""
+    for column, kind in types.items():
+        if kind in EXACT_TYPES and column in df.columns and df[column].dtype.is_float():
+            exact = df.select(_exact(column, kind, df[column].dtype).alias(column))[column]
+            if exact.null_count() == df[column].null_count():
+                df = df.with_columns(exact)
+    return df
+
+
+def steps_done(
+    df: pl.DataFrame, steps: list[dict], types: dict[str, str], **options: Any
+) -> tuple[pl.DataFrame, list]:
+    """`apply_steps` for rows with exact decimals: it calculates in Float64, and what still fits is exact again."""
+    if not steps:
+        return df, []
+    out, log = apply_steps(widened(df), steps, **options)
+    return as_kept(out, {now: types[c] for c, now in names_after(steps, types).items()}), log
+
+
+def widened(lf: Any) -> Any:
+    """Rows to calculate with: exact decimals as Float64. That is the same number that reading the text gives."""
+    exact = [c for c, dtype in lf.lazy().collect_schema().items() if isinstance(dtype, pl.Decimal)]
+    return lf.with_columns(pl.col(exact).cast(pl.Float64)) if exact else lf
+
+
+def in_size(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
+    """Rows on their way into a file, with whole and decimal numbers in the size that was chosen for them. A step may
+    have made a value that is too large: then the column keeps the usual size."""
+    schema = lf.collect_schema()
+    small = {
+        c: REGISTER[t].polars
+        for c, t in types.items()
+        if t in SIZES and c in schema and schema[c].is_numeric()
+    }
+    whole = {c: to for c, to in small.items() if to.is_integer()}
+    if whole:
+        fits = lf.select((pl.col(c).cast(to, strict=False) == pl.col(c)).all() for c, to in whole.items())
+        good = fits.collect(engine="streaming").row(0, named=True)
+        small = {c: to for c, to in small.items() if good.get(c, True)}
+    return lf.with_columns(pl.col(c).cast(to) for c, to in small.items()) if small else lf
+
+
+def cast_expr(name: str, kind: str, dtype: pl.DataType, *, exact: bool = False) -> pl.Expr:
+    """Turn a source column into `kind`. Values that do not fit become null; `cast_failures` counts them. Exact
+    decimals come as Float64 to calculate with, unless `exact` asks for them as they are kept."""
     if kind not in TYPES:
         raise PipelineError(f"Unknown type '{kind}' for column '{name}'. Use one of: {', '.join(TYPES)}.")
+    if kind in EXACT_TYPES:
+        value = _exact(name, kind, dtype)
+        return (value if exact else value.cast(pl.Float64)).alias(name)
+    if kind in SIZES:
+        value, to = cast_expr(name, read_as(kind), dtype), REGISTER[kind].polars
+        return pl.when(value.cast(to, strict=False).is_finite()).then(value).alias(name)
     source = pl.col(name)
     if dtype.is_numeric() and kind in NUMERIC_TYPES:
         if kind == "integer":
@@ -289,7 +402,7 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
         out = value.cast(pl.Int64, strict=False)
     elif kind in NUMERIC_TYPES:
         if kind != "number":
-            value = _plain_number(value, comma=kind == "amount_comma")
+            value = _plain_number(value, comma=kind in COMMA_TYPES)
         out = value.cast(pl.Float64, strict=False)
         out = pl.when(out.is_finite()).then(out).otherwise(None)
     elif kind == "boolean":
@@ -349,10 +462,10 @@ def with_unread(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
     return lf.with_columns(cast_expr(c, spec["inputs"][c], pl.String()) for c in unread)
 
 
-def cast_table(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
+def cast_table(lf: pl.LazyFrame, types: dict[str, str], *, exact: bool = False) -> pl.LazyFrame:
     schema = lf.collect_schema()
     require_columns(schema, types)
-    return lf.select([pl.col(ROW), *(cast_expr(c, k, schema[c]) for c, k in types.items())])
+    return lf.select([pl.col(ROW), *(cast_expr(c, k, schema[c], exact=exact) for c, k in types.items())])
 
 
 def cast_failures(lf: pl.LazyFrame, types: dict[str, str], limit: int = 20) -> dict[str, dict]:

@@ -362,7 +362,7 @@ def make_split(
         if len(used) > df.height:  # rows without a target have no fold
             every = every.gather(pl.select(pl.when(used).then(used.cum_sum() - 1)).to_series())
         # Side by side, not matched by row number: these are the rows of the same file, in the same order.
-        labelled = pl.concat([store_files.scan(view), every.to_frame().lazy()], how="horizontal")
+        labelled = pl.concat([store_files.scan(view, exact=True), every.to_frame().lazy()], how="horizontal")
         if names:
             order = labelled.collect_schema().names()
             renamed = pl.concat([labelled.drop(target), whole.to_frame().lazy()], how="horizontal")
@@ -969,7 +969,7 @@ def scoring_plan(
         elif core.changes(step) & needed:
             kept.append(core.only_for(step, needed))
             needed |= core.step_columns(kept[-1])  # filling from other rows also reads who and when
-    inputs = {c: types[c] for c in types if c in needed}
+    inputs = {c: core.read_as(types[c]) for c in types if c in needed}
     return inputs, kept[::-1]
 
 
@@ -1754,7 +1754,7 @@ def _averaged(model: dict) -> dict:
 
 def _target_type(split: dict) -> str:
     """What the answers are written as. Whole numbers that got names are not numbers any more."""
-    known = tables.types_after(split["steps"], split["types"]).get(split["target"], "category")
+    known = core.read_as(tables.types_after(split["steps"], split["types"]).get(split["target"], "category"))
     if known in core.WHOLE_TYPES and split.get("outcomes"):
         numbers = all(re.fullmatch(r"-?\d+", c) for c in split["classes"])
         return known if numbers else "category"

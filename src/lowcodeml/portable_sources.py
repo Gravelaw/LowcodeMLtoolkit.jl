@@ -80,10 +80,12 @@ def read_table(name: str, lf: pl.LazyFrame, recipe: dict) -> pl.DataFrame:
         raise PipelineError(
             f"{name}: some values do not fit the types from training ({said}).", "type_mismatch"
         )
-    df = core.cast_table(lf, table["types"]).collect(engine="streaming")
+    df = core.cast_table(lf, table["types"], exact=True).collect(engine="streaming")
     if any(step["op"] == "python" for step in table["steps"]):
         raise PipelineError(f"{name} has a fix in Python, which cannot be repeated here.", "forbidden")
-    return core.apply_steps(df, table["steps"], scoring=name == recipe["first"])[0].drop(core.ROW)
+    return core.steps_done(df, table["steps"], table["types"], scoring=name == recipe["first"])[0].drop(
+        core.ROW
+    )
 
 
 def combine(recipe: dict, files: dict[str, Path], out: Path, settings: tuple[str, ...] = ()) -> None:

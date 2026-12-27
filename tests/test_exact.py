@@ -1,0 +1,141 @@
+"""Exact decimals and sizes of numbers: tables, SQL and files keep them, and models see the same numbers as before."""
+
+import numpy as np
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import data, store_files
+from lowcodeml import portable as core
+
+
+def shop(folder, rows=300, form="decimal"):
+    rng = np.random.default_rng(2)
+    cents = rng.integers(1, 500_000, rows)
+    frame = pl.DataFrame({"id": np.arange(rows), "cents": cents, "age": rng.integers(18, 90, rows)})
+    price = pl.format("{}.{}", pl.col("cents") // 100, (pl.col("cents") % 100).cast(pl.String).str.zfill(2))
+    frame = frame.select(
+        "id", price.alias("price"), "age", y=pl.col("cents") / 1000 + pl.Series(rng.normal(size=rows))
+    )
+    if form == "money":
+        frame = frame.with_columns(pl.format("€ {}", "price").alias("price"))
+    frame.write_csv(folder / f"{form}.csv")
+    return folder / f"{form}.csv", frame
+
+
+def stored(p, table):
+    return store_files.schema(data.view_path(p.store, table), exact=True)
+
+
+def test_money_is_exact_in_a_new_table_and_sums_to_the_cent(tmp_path):
+    p = lc.create(tmp_path / "p", task="analysis")
+    (tmp_path / "t.csv").write_text(
+        "a,b,c,d,e\n" + '$0.10,"€ 1.200,505",12%,0.10,"$1,200"\n' * 3 + '$0.20,"€ 3,5",7.5%,0.20,$5\n'
+    )
+    p.add(tmp_path / "t.csv", "t")
+    assert p.types("t") == {
+        "a": "amount_2",
+        "b": "amount_comma_3",
+        "c": "amount",
+        "d": "number",
+        "e": "amount_2",
+    }
+    assert stored(p, "t")["b"] == pl.Decimal(18, 3) and p.frame("t").schema["b"] == pl.Float64
+    found = p.query(
+        "SELECT sum(a) = 0.5 AS a, sum(b) = 3605.015 AS b, sum(c) = 43.5 AS c FROM t"
+    )
+    assert found.row(0) == (True, True, True)
+
+
+def test_models_give_the_same_answers_for_exact_and_usual_numbers(tmp_path):
+    file, _ = shop(tmp_path)
+    said = []
+    for kind in ("number", "decimal_2"):
+        p = lc.create(tmp_path / kind, task="regression")
+        p.add(file, "t")
+        p.types("t", price=kind)
+        p.roles("t", y="target", id="id")
+        p.split("t")
+        for model in ("ridge", "lightgbm", "neural_network"):
+            run = p.train(model)
+            assert run["spec"]["inputs"]["price"] == "number"  # an older app reads the model too
+            p.predict(run, file, out := tmp_path / f"{kind}-{model}.csv")
+            said.append((model, run["summary"]["rmse"]["mean"], out.read_bytes()))
+        assert isinstance(stored(p, "t")["price"], pl.Decimal) == (kind == "decimal_2")
+        assert isinstance(
+            store_files.schema(data.split_file(p.store, run["split"], "dev"), exact=True)["price"], pl.Decimal
+        ) == (kind == "decimal_2")
+    assert said[:3] == said[3:]
+
+
+def test_more_places_are_found_and_never_cut_off(tmp_path):
+    (tmp_path / "t.csv").write_text("a\n0.10\n0.125\n1.500\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    with pytest.raises(lc.PipelineError, match="1 value"):
+        p.types("t", a="decimal_2")
+    p.types("t", a="decimal_3")
+    assert p.query("SELECT sum(a) = 1.725 AS same FROM t")["same"].item()
+    for text, fits in (
+        ("1e3", False),
+        ("-.5", True),
+        ("12345678901234567.1", False),
+        ("7.", True),
+        ("+3.00000", True),
+    ):
+        one = pl.DataFrame({"a": [text]}).select(core.cast_expr("a", "decimal_2", pl.String(), exact=True))
+        assert (one["a"][0] is not None) == fits, text
+
+
+def test_a_fix_with_more_places_keeps_its_value(tmp_path):
+    (tmp_path / "t.csv").write_text("a,b\n$0.10,1\n$0.15,2\n,3\n$0.10,4\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    p.steps("t", [{"op": "fill", "columns": ["a"], "how": "mean"}])
+    assert stored(p, "t")["a"] == pl.Float64 and p.frame("t")["a"][2] == pytest.approx(0.35 / 3)
+    p.steps("t", [{"op": "filter", "formula": "b > 1"}])
+    assert stored(p, "t")["a"] == pl.Decimal(18, 2) and p.frame("t")["a"].to_list() == [0.15, None, 0.1]
+
+
+def test_exact_numbers_match_usual_ones_and_a_result_stays_exact(tmp_path):
+    file, frame = shop(tmp_path, form="money")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(file, "a")
+    frame.select(price=pl.col("price").str.slice(2).cast(pl.Float64)).unique().with_columns(
+        name=pl.format("n{}", pl.int_range(pl.len()))
+    ).write_csv(tmp_path / "b.csv")
+    p.add(tmp_path / "b.csv", "b")
+    assert (p.types("a")["price"], p.types("b")["price"]) == ("amount_2", "number")
+    joined = p.query("SELECT count(*) AS n FROM a JOIN b ON a.price = b.price")["n"].item()
+    assert joined == 300
+    p.save_query("SELECT age, sum(price) AS paid FROM a GROUP BY age", "sums")
+    assert p.types("sums")["paid"] == "decimal_2"
+
+
+def test_files_and_copies_keep_what_a_column_is(tmp_path):
+    file, _ = shop(tmp_path, form="money")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(file, "t")
+    p.types("t", age="uint8", y="float32")
+    out = data.write_file(p.store, "t", tmp_path / "out.parquet")
+    assert out[0] == 300
+    kept = pl.read_parquet_schema(tmp_path / "out.parquet")
+    assert (kept["price"], kept["age"], kept["y"]) == (pl.Decimal(18, 2), pl.UInt8, pl.Float32)
+    assert p.frame("t").schema["age"] == pl.Int64
+    p.save_copy("t", "copy")
+    assert stored(p, "copy")["price"] == pl.Decimal(18, 2)
+    p.add(tmp_path / "out.parquet", "back")
+    assert p.types("back")["price"] == "decimal_2"
+    with pytest.raises(lc.PipelineError, match="whole numbers from 0 to 255"):
+        p.types("t", id="uint8")
+
+
+def test_steps_calculate_in_the_usual_size(tmp_path):
+    (tmp_path / "t.csv").write_text("a\n100\n120\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", a="int8")
+    p.steps("t", [{"op": "derive", "name": "twice", "formula": "a + a"}])
+    assert p.frame("t")["twice"].to_list() == [200, 240]
+    data.write_file(p.store, "t", tmp_path / "out.parquet")
+    assert pl.read_parquet_schema(tmp_path / "out.parquet")["a"] == pl.Int8
