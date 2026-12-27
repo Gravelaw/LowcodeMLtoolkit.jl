@@ -8,6 +8,7 @@ import pytest
 
 import lowcodeml as lc
 from lowcodeml import data, library, networks, reuse, training
+from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
 FIXES = {"steps": [{"op": "derive", "name": "double", "formula": "age * 2"}], "columns": {"age": "number"}}
@@ -505,7 +506,7 @@ def test_a_half_written_file_can_be_replaced_or_deleted(user_folder):
         library.save("fixes", name, FIXES)
         (user_folder / "fixes" / name / "0001.json").write_text('{"name": "Ag', encoding="utf-8")
     assert library.save("fixes", "Again", FIXES)["version"] == 2
-    library.delete("fixes", "Gone")
+    assert main(["saved", "delete", "fixes", "Gone", "--yes"]) == 0
     assert library.names("fixes") == ["Again"]
     (user_folder / "fixes" / "Gone" / "last.json").write_text("", encoding="utf-8")
     assert library.save("fixes", "Gone", FIXES)["name"] == "Gone"
