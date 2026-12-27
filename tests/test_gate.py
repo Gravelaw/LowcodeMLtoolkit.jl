@@ -53,6 +53,9 @@ RIGHT = [
     ("list_projects", {}),
     ("describe_project", P),
     ("list_files", {"folder": "shared"}),
+    ("look_at_file", {**P, "folder": "shared", "file": "staff.csv"}),
+    ("import_together", {**P, "folder": "shared", "path": "halves", "table": "halves"}),
+    ("refresh_table", {**P, "table": "halves"}),
     ("profile_table", T),
     ("suggest_cleaning", T),
     ("suggest_fills", T),
@@ -101,6 +104,11 @@ RIGHT = [
     ("profile_table", {**P, "table": "blown"}),
     ("try_combine", {**P, "recipe": {"base": "staff", "tables": ["long"], "on": [["id", "id"]]}}),
     ("save_combine", {**P, "recipe": {"how": "rows", "tables": ["staff", "most"]}, "table": "both"}),
+    ("suggest_names", {**P, "recipe": {"base": "staff", "tables": ["most"], "on": [["email", "email"]]}}),
+    (
+        "save_unmatched",
+        {**P, "recipe": {"base": "staff", "tables": ["most"], "on": [["id", "id"]]}, "table": "rest"},
+    ),
     ("disk_space", P),
     ("summarize", {**T, "by": ["city"], "value": "income", "how": "mean"}),
     ("summarize", {**T, "by": ["city", "left"]}),
@@ -334,6 +342,14 @@ def new_home(home):
     return p
 
 
+def in_halves(shared, name="staff.csv"):
+    """The same rows as two files in a folder."""
+    (shared / "halves").mkdir()
+    rows = pl.read_csv(shared / name)
+    for i, half in enumerate((rows[: len(rows) // 2], rows[len(rows) // 2 :])):
+        half.write_csv(shared / "halves" / f"{i}.csv")
+
+
 @pytest.fixture
 def p(tmp_path):
     return new_home(tmp_path)
@@ -357,6 +373,7 @@ async def answers(tmp_path_factory):
     home = tmp_path_factory.mktemp("gate")
     p = new_home(home)
     p.steps("staff", FIXES)
+    in_halves(home / "shared")
     with pytest.MonkeyPatch.context() as patch:  # what is saved for all projects lies in the home folder
         patch.setenv("ITHAX_ML_HOME", str(tmp_path_factory.mktemp("user")))
         made = library.save("fixes", "sent", reuse.fixes_of(p.store, "staff"))
@@ -399,6 +416,7 @@ async def test_no_answer_holds_a_planted_text(answers):
             "train_again",
             "compare_versions",
             "compare_tables",
+            "suggest_names",
         ),
     }
     assert next(e for t, e, _ in right if t == "chart") is False

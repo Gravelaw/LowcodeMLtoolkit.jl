@@ -150,12 +150,25 @@ p.add("titanic.csv", "passengers")
 p.profile("passengers")
 ```
 
-**Open a messy file.** The separator, the encoding and the column types are detected from every row. Results list what was guessed under `notes`.
+**See a file before it is added.** "Add data…" shows the first eight rows of each file, with a list under each name that holds its type. Change a type there, or choose "leave out" for a column nobody needs. Where something is in doubt, such as a title above the names, a file without names or lines that are too short, a question stands above the rows, and nothing is added until you answer it. "Settings of the file" has the rest: separator, letters, quotes, lines to leave out. The rows of a large file are read from its start, middle and end, so the window opens at once.
+
+```python
+seen = p.look("titanic.csv", types={"ticket": "text"})
+seen["questions"]                       # each with the setting that answers it
+p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
+```
+
+`ithax-ml add titanic.csv --look` prints the same, and `--type ticket=text` chooses a type. In Python and on the command line, a file with an open question is refused, and the message names the setting.
 
 | Situation | Option |
 | --- | --- |
 | Title rows above the header | `header_row=3` |
-| One sheet of a workbook | `sheet="March"` |
+| Names in two rows, such as 2023 above Q1 | `name_rows=2` |
+| A row with units below the names | `skip_below=1` |
+| Codes that an SPSS file marks as missing stay numbers | `missing_codes="keep"` |
+| Names for the codes of a SAS file are in a file of their own | `catalog="names.sas7bcat"` |
+| Another separator, quote or comment sign | `separator="|"`, `quote="'"`, `comment="#"` |
+| One sheet of a workbook, table of a database or file in a zip | `sheet="March"` |
 | Prices such as `$1,200.50` | column type `amount` |
 | Prices such as `1.200,50` | column type `amount_comma` |
 | Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
@@ -188,7 +201,19 @@ ithax-ml again visits april.csv --new-columns fold --accept-repeats
 
 In Python: `p.look_again("sales", "march.xlsx")`, `p.again("sales", "march.xlsx", runs=True)` and `p.renewals("sales")` for what was made again so far. Without a file, `again` updates what is out of date. The command ends with code 4 when a model could not be trained again. An assistant asks you before it does this.
 
-**A report with a title and a total.** When the column names seem to stand further down, "Add data…" shows the first rows and asks, before anything is imported. Elsewhere the first note names the row, and `ask_header=True` stops instead. A last row that says "Total" or "Sum", with a number that is the sum of the rows above, is found on "Clean this table". The fix removes every row with that word, so the total of the next file goes too. When rows are scored, no row is removed, so a total there still gets a prediction.
+**Several parts in one go.** A workbook, a SQLite or DuckDB file and a zip can hold many tables. "Add data…" lists them to tick, and "Make one table" puts them under each other, with a column `from_file` that says where each row came from. Models leave that column out until you give it a use, because new rows come from other files. Each part is read with its own decimal mark: 1,5 in one file and 1,500 in another become 1.5 and 1500. If a file does not say which mark it uses, you are asked. For a folder that the app may read, there is "Use this folder as one table". Parts with other columns are named first, with those that are perhaps the same under another name, and so is a file that is there twice.
+
+```python
+p.add("year.xlsx", parts=True)                       # each sheet a table
+p.add("year.xlsx", parts=["Jan", "Feb"], as_one=True)
+p.add("sales/", as_one=True, files="*.csv", same={"Quantity": "Qty"}, differ="keep")
+```
+
+On the command line: `ithax-ml add year.xlsx --all-sheets --as-one`, `ithax-ml add sales/ --as-one --match "*.csv"`. Files packed as `.gz` are read directly.
+
+**Paste a table.** "Paste a table…" in "Add data…" takes cells from Excel, a web page or a mail, up to 5 MB. Excel copies only the digits it shows, so choose the file itself when all of them matter.
+
+**A report with a title and a total.** When the column names seem to stand further down, every way of adding a file asks before anything is imported. A last row that says "Total" or "Sum", with a number that is the sum of the rows above, is found on "Clean this table". The fix removes every row with that word, so the total of the next file goes too. When rows are scored, no row is removed, so a total there still gets a prediction.
 
 **Different spellings and typing errors.** On "Clean this table", choose "Replace values…", tick a column and press "Find similar spellings". First come values that differ only in capitals, spaces, accents, punctuation or the order of words, such as `São Paulo` and `Sao Paulo`. Then come values that may be typing errors: one change from 5 letters on, two from 9. Swapped letters count as one change, and the common spelling needs ten times as many rows. Tick the groups that are the same, and change the name that stays if you like. None is ticked for you, because "hyperthyroidism" and "hypothyroidism" are also two changes apart. Values with different numbers, such as `visit 1` and `visit 2`, are never proposed.
 
@@ -677,7 +702,7 @@ On the command line: `ithax-ml note 1 "Ask Ann first." --tag idea --star`, `itha
 
 **Choose the split that matches real use.** Give a column the role `group` (patient, well, customer) and its rows stay together. Give a column the role `time` and validation rows always come after the training rows. The split then follows the role unless you name another strategy.
 
-When rows stay together by a group and the target is an outcome, each part also gets its share of every outcome, as near as whole groups allow. An outcome that only one or two groups have is kept for learning. After the split, the Data page says how often the rarest outcome is in the test rows and in each fold. A part without an outcome is named, with the advice to use fewer folds, and rows to learn from that hold only one outcome are refused.
+When rows stay together by a group and the target is an outcome, each part also gets its share of every outcome, as near as whole groups allow. An outcome that only one or two groups have is kept for learning. A large group is as likely to be a test group as a small one. Only a very large group is always kept for learning: one that alone holds more than one and a quarter times the rows asked for as test rows, such as a school with 15% of all rows when 10% are set aside. The test score then says nothing about that group. Splits made with a version from before the end of December 2026 took the largest groups too often: set test rows aside anew, and train again, for scores that hold for groups of every size. Repeating an older analysis keeps its way of dividing and says so. After the split, the Data page says how often the rarest outcome is in the test rows and in each fold. A part without an outcome is named, with the advice to use fewer folds, and rows to learn from that hold only one outcome are refused.
 
 **Rows that belong together.** If one customer is in the rows to learn from and in the test rows, a model is tested on what it has already seen, and scores look too good. "Choose what to predict" asks, one question at a time:
 
@@ -817,7 +842,7 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 
 **Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same: `p.combine(..., like="the training table")` does it for new tables, or give the model the original tables.
 
-**Predict from the original tables.** A model that learned from tables that were put together can do that part itself. On Deploy, choose "I have the original tables" under "Rows", and one table for each. Every row of the first table gets an answer. A table that rarely changes can stay the one in the project. Each table gets the types and fixes it had, except that no row of the first one is removed.
+**Predict from the original tables.** A model that learned from tables that were put together can do that part itself. On Deploy, choose "I have the original tables" under "Rows", and one table for each. Every row of the first table gets an answer. A table that rarely changes can stay the one in the project. A table with earlier rows, such as the visits or payments before each new row, has to reach up to the newest new row. If it ends sooner or begins too late for the time that is looked back, the figures from it can be too low, and the answer says so. Gaps that were usual at training, such as a weekend or a month between results, are no reason for a note. Each table gets the types and fixes it had, except that no row of the first one is removed.
 
 ```python
 p.predict(run, {"patients": "patients_may.csv", "visits": "visits_may.csv"}, "may.csv")
@@ -1558,7 +1583,20 @@ On the command line: `--rows 500 --random` or `--where name=Ann,Bo`.
 
 **Rows from later.** When the first table has a date and a summary counts rows dated after it, the page says so. A model that has to answer on that date cannot know them. Then choose "A summary of the time before" and the two dates (`known_by` and `dated`), and only earlier rows count.
 
-**Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added.
+**Rows without a match** stay in with blanks, or are left out if you say so. Rows that exist only in the other table are never added. Below the picture of what matches, "Rows of sales without a match…" shows them, from either table, and keeps them as a table of their own, so that you can look first and repair then. In Python: `p.unmatched("sales", "customers", on="customer", save="left_over")`, or `side="other"` for the other table.
+
+**Nearly the same names.** `Acme Ltd.` finds no `Acme Ltd`. "Look for nearly the same names…" lists the names without a match, each beside the one of the other table that differs only in capitals, accents, punctuation or the order of words, or by a typing error. Nothing is ticked before, because two names that are one letter apart can be two companies. When two names are as close, both are shown and neither is proposed, and the others can be paired by hand. The pairs belong to the combination, and your tables stay as they are. Ids and codes are refused: SKU-105 and SKU-106 are one change apart and two products. Test rows that are set aside are not read for this. In Python and on the command line:
+
+```python
+p.suggest_names("sales", "customers", on="customer")
+p.combine("sales", "customers", on="customer", same={"Acme Ltd.": "Acme Ltd"}, save="sales_by_city")
+```
+
+`ithax-ml combine sales customers --suggest-names` prints the pairs, `--same "Acme Ltd.=Acme Ltd"` uses one, and `--unmatched first --save left_over` keeps the rows without a match.
+
+**The same match next time.** Saving a combination remembers how its tables were matched: the columns, the settings of time, and which table had one row per match. The next combination of these tables starts with that, and so does "Query with SQL" when you add one of them. When you replace a table that had one row for each value, and the new file has several, the app says so: "lab had one row per sku. Now 3 have more". Look at those rows before you update what is made from the table. Python, the command line and assistants say the same.
+
+**Tables under each other, with other names.** Exports rename their columns. When `jan` has `Qty` and `feb` has `Quantity`, the page asks "Are they the same?", and one click makes them one column. Pairs that it does not see can be chosen under "Columns that are not in every table". When `amount` is a number in one table and text in another, such as `3,5` and `unknown`, choose "Read as numbers" or "Keep as text". A text that is no number becomes a blank, and the page counts them. In Python: `p.stack(["jan", "feb"], rename={"feb": {"Quantity": "Qty"}}, read={"amount": "number"}, save="year")`. On the command line: `ithax-ml combine jan feb --stack --rename feb.Quantity=Qty --read amount=number`.
 
 **Values written differently.** A number and a text are compared as numbers, so 7 and 007 are the same. For names, tick "Ignore capitals and spaces".
 
@@ -1639,7 +1677,9 @@ All of these take seconds for a million rows and a million visits, except the mo
 **Fill blanks from the other table.** If both tables have the column, tick it under "Fill their blanks, and add no second column". Only blanks get a value, from the same ID. A value that is there is never changed, and the page says how many differ. In Python: `fill=["sex", "birth_year"]`. If the value is in another row of the same table, fill it there with the cleaning step "Fill blanks from other rows". An average over all patients or products is a guess about somebody else, so use it last.
 **If a model learns from the result:**
 - **To predict from laboratory values**, start from the log and take the last result known by then. At the moment of a prediction, the model has the same.
-- **The answer itself never comes from the same moment.** A value of the same moment may be used, because a measurement is often entered together with the row. But if the other table also holds the target of your first table, or a column made from it, only another moment counts for that column. Where dates have no time of day, a day is one moment. The page says so. That also holds for what a typed query computes from the target, such as `round(y / 10)`. A column from another file that is almost the target (a likeness of 0.95 or more) is named, and you decide whether to keep it. If a query, a fix or a copy chose its rows by the target, such as `WHERE y > 55`, no row of the same moment counts at all, and neither the age nor the number of rows is added, because they can tell the answer too, also from a row of another moment. The columns are still added, but whether one is blank can tell the answer as well. So the page warns you, and training names them until you give them the use Not used or say that they are known by then. A match without time only warns about such columns and tables, because nobody can say there what was known by then.
+- **The answer itself never comes from the same moment.** A value of the same moment may be used, because a measurement is often entered together with the row. But if the other table also holds the target of your first table, or a column made from it, only another moment counts for that column. Where dates have no time of day, a day is one moment. The page says so. That also holds for what a typed query computes from the target, such as `round(y / 10)`. A column from another file that is almost the target (a likeness of 0.95 or more) is named, and you decide whether to keep it. If a query, a fix or a copy chose its rows by the target, such as `WHERE y > 55`, no row of the same moment counts at all, and neither the age nor the number of rows is added, because they can tell the answer too, also from a row of another moment. The columns are still added, but whether one is blank can tell the answer as well. So the page warns you, and training names them until you give them the use Not used or say that they are known by then. That also holds if the rows were chosen by what the target was worked out from, such as `y` for `y * 2`. If a column of another file has the same values as the target (compared from 100 rows on), that can be chance, so you only get the warning and nothing is left out. A match without time only warns about such columns and tables, because nobody can say there what was known by then.
+- **A figure that was worked out with the target** can tell the answer whatever date it carries. An example is the highest value of each patient, dated by their first visit. The page, the note of the saved table, the split and the run name such a column in every way of matching. It is not named if its date is the date of its own values, such as a daily average that is dated by its day. A running total is named too, even if it only looks back. If you know that it was there by then, answer "Yes, I know it before" where you choose the inputs. That ends the question and the warning at the split. The same goes for a query that joins two tables, or a table with itself, and shows the date of one beside a target from another row.
+- **Several rows at the same moment.** If one ID has two rows at the same moment and they differ, the one further down in the file counts. The page and the note of the saved table say for how many IDs that is so, and so do predictions from the original tables. If another one should count, take the wrong ones out first with a filter step.
 - **To predict the laboratory value itself**, start from the laboratory table, one row per result, and add a summary of the log before the *sample* was taken. If you start from the log, one result stands on thousands of rows. The app warns you, because the model then finds its answers again among the test rows.
 - **Give the ID the use "Group"** when you set test rows aside, so all rows of one product or patient are on one side. If tables only share the time, use "Time". The app says so if you forget it. An ID with many rows still counts more in the training and in the scores than one with few.
 - **New rows** have to be combined in the same way: `p.combine("log_may", "lab_may", like="log_with_lab", save="may")`, or `--like log_with_lab`. A saved model names the rule for each such column in its card, in its manifest and under `/v1/schema`. A single row that is sent over HTTP or a stream must already hold the last known value.
@@ -1673,7 +1713,37 @@ p.origin("ready", "average_lab")
 
 Lines that are left out are kept beside the import, in `left_out.csv`.
 
-**Read more than CSV.** Excel, JSON, Parquet, partitioned Parquet folders, SQLite and DuckDB files work. For a database with more than one table, give the query. SQLite files use SQLite's SQL. Lengths of time in Excel, such as 26:30, are read as hours: 26.5. Empty lines in a CSV file are passed over, and the notes of the table say how many.
+**Files from SAS, SPSS and Stata.** `.sas7bdat`, `.xpt`, `.sav`, `.zsav`, `.por` and `.dta` are added like any other file. The text of a column, such as "How satisfied are you?", stands under its name, and names for codes ("1 = low") come along: charts show the names, and every calculation keeps the codes. Codes that an SPSS file marks as missing become blanks, and so do the letters that SAS and Stata write in place of a number. The notes count them: "q1: 1 answer marked as missing (99 = refused)". Lengths of time become hours, as from Excel: 26:30 is 26.5. SAS keeps names for codes in a `.sas7bcat` file. Choose it together with the SAS files; one that lies in the same folder as `formats.sas7bcat`, or under the name of the data file, is found without that. An SPSS portable file (`.por`) can also hold names, and an `.xpt` file never does. When next month's file comes, names that you gave yourself stay.
+
+**Update a table from its file.** A table remembers where its file lay. When the file has grown, press "Update" under "File", and the app reads it again with the same settings:
+
+```
+ithax-ml refresh orders            # several names are fine
+```
+```python
+p.refresh("orders")
+```
+
+- *Nothing new?* Then nothing changes, and the table keeps its version.
+- *A folder that became one table* is read again as a whole, and the answer names the files that are new.
+- *Compared as always.* The new rows are held against the old ones. A type that no longer fits stops the update, unless you say `--accept-blanks` or `--own-type`.
+- *Locked test rows stay locked.* The same rows are found again in the new file. If even one cannot be found, because it is gone or a value in it changed, the update stops and says how many. Then add the file by hand and set test rows aside again.
+- *Tables, runs and queries made from it* are named as out of date. They are not made again by themselves.
+- *A file that was sent through the browser* has no place on the computer. "Update from a newer file…" asks for one. The page only reads files in folders the app was started with; add one with `--root`.
+
+For a job that runs every night, the exit codes are 0 when all went well, also when nothing was new, 3 when the new file does not fit, 8 when the test rows are in the way, and 9 when the file could not be reached or was still being written, so that the job can try again later.
+
+The place of the file is kept in the project's `project.toml` only, never in a report or an exported model.
+
+**Rows from your own Python.** For a source that the app does not read, such as a web service, fetch the rows in your script and hand them over: a Polars, pandas or Arrow table.
+
+```python
+p.add(frame, "orders", origin="orders of June, from the shop database")
+```
+
+The words of `origin` stand wherever the name of a file would, also in the report. The connection and the password stay in your script: words that look like `user:secret@host` are refused. Under the same name the rows replace the ones there and are compared with them, as for a file.
+
+**Read more than CSV.** Excel, JSON, Parquet, partitioned Parquet folders, SQLite and DuckDB files work, and so do files from SAS, SPSS and Stata. For a database with more than one table, give the query. SQLite files use SQLite's SQL. Lengths of time in Excel, such as 26:30, are read as hours: 26.5. Empty lines in a CSV file are passed over, and the notes of the table say how many.
 
 ```
 ithax-ml add shop.db --name orders --sql "SELECT o.id, c.region, o.total FROM orders o JOIN customers c ON c.id = o.customer"
@@ -1751,7 +1821,7 @@ This matters, because "Results only", the questions below and the list of what a
 | About | Tools |
 | --- | --- |
 | Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `storage`, `change_storage`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
-| Data | `list_files`, `import_file`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
+| Data | `list_files`, `look_at_file`, `import_file`* (asks), `import_together`* (asks), `refresh_table`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `suggest_names`, `save_unmatched`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
 | Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
 | Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
 | Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `model_card`, `check_model`, `compare_versions`* (asks), `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `train_again`*, `origin_of_predictions`, `draft_contract` |

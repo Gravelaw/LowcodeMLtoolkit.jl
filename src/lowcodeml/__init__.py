@@ -40,16 +40,88 @@ class Project:
 
     # ---- data
 
-    def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
-        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file.
+    def look(self, path: str | Path, **options: Any) -> dict:
+        """A file as it would arrive: names, types, the first rows, and questions where something is in doubt, each with
+        the setting that answers it. Nothing is added. Takes the options of `add` that say how to read a file."""
+        from .look import look
+
+        return look(
+            path, folder=self.store.path / ".tmp" if (self.store.path / ".tmp").is_dir() else None, **options
+        )
+
+    def add(
+        self,
+        path: str | Path | list[str | Path] | Any,
+        name: str | None = None,
+        *,
+        origin: str | None = None,
+        parts: bool | list[str] | None = None,
+        as_one: bool = False,
+        files: str | None = None,
+        **options: Any,
+    ) -> dict | list[dict]:
+        """Import a file. Options: like, sheet, header_row, separator, encoding, sql for a database file, types such as
+        {"id": "text", "note": "leave_out"}, and more, see `data.import_table`. Where something is in doubt nothing is
+        imported, and the error names the setting that answers it.
+
+        `sheet` is one sheet of a workbook, table of a database or file in a zip. `parts` takes several of them, or all
+        with True, each as a table. With `as_one` they become one table, whose column `from_file` (`source_column`) names
+        the part of each row; then `path` can also be a folder, or a list of files. `files` is a pattern such as "*.csv"
+        for a folder. Parts that differ are refused until differ="keep", or `same` such as {"Quantity": "Qty"}.
+
+        Rows that your script made or fetched go in as they are: a Polars, pandas or Arrow table instead of a path, with
+        a name, and `origin` in your words, such as "orders of June, from the shop database". A password does not belong
+        there.
 
         With like="sales", or under the name of a table there is, the file is compared with that table. Values that
         do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
         the type of the new file. True stands for all columns.
         """
-        from .data import import_table
+        from . import parts as several
+        from . import places
+        from .data import add_rows, import_table, table_name
 
-        return import_table(self.store, path, name, **options)
+        paths_ = isinstance(path, (str, Path)) or (
+            isinstance(path, list) and all(isinstance(p, (str, Path)) for p in path)
+        )
+        if not paths_:
+            if not name:
+                raise PipelineError('Give these rows a name: p.add(rows, "orders").', "usage")
+            if parts is not None or as_one or files:
+                raise PipelineError("parts, as_one and files are for files.", "usage")
+            return add_rows(self.store, path, name, origin=origin, **options)
+        if origin is not None:
+            raise PipelineError("A file has its own name as origin. Leave out origin.", "usage")
+        if not as_one and parts is None:
+            if isinstance(path, list):
+                raise PipelineError(
+                    "Add files one by one, or as_one=True to make one table of them.", "usage"
+                )
+            return import_table(self.store, path, name, **options)
+        paths = [Path(p) for p in path] if isinstance(path, list) else [Path(path)]
+        if len(paths) == 1 and paths[0].is_dir():
+            paths = several.files_in(paths[0], files)
+        first = Path(path[0] if isinstance(path, list) else path)
+        named = parts if isinstance(parts, list) else None
+        chosen = several.parts_of(paths, named)
+        if as_one:
+            if first.is_dir():
+                place = places.of_folder(first, paths, files, named)
+            elif named:
+                place = places.of_files(self.store, [{"path": p.path, "sheet": p.name} for p in chosen])
+            else:
+                place = places.of_files(self.store, [{"path": p} for p in paths])
+            return several.import_together(
+                self.store, chosen, name or table_name(first), source=first.name, place=place, **options
+            )
+        return several.import_each(self.store, chosen, several.names_for(chosen, name), **options)
+
+    def refresh(self, table: str, **options: Any) -> dict:
+        """Read the file or the folder of a table once more. `fresh` says whether anything was new, and `said` what. Then
+        the table is replaced, as `add` does under its name. Options: accept_blanks and own_types, as for `add`."""
+        from .refresh import refresh
+
+        return refresh(self.store, table, **options)
 
     def query(self, sql: str) -> pl.DataFrame:
         """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""
@@ -80,6 +152,9 @@ class Project:
         both have, whose blanks are filled), and alike=True for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
         sets those one by one, see `combine.check`.
 
+        `same` pairs names that are spelled differently: same={"Acme Ltd.": "Acme Ltd"}, the name in `base` and the one
+        in the other table. `suggest_names` finds such pairs, and `unmatched` shows the rows without a match.
+
         In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
         back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
         summarizes only the time before each row, and rows_back=20 puts the last 20 rows before it side by side. on=[] matches
@@ -107,9 +182,39 @@ class Project:
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
+    def unmatched(
+        self,
+        base: str,
+        tables: str | list[str],
+        save: str | None = None,
+        on: Any = None,
+        side: str = "first",
+        **options: Any,
+    ) -> dict:
+        """The rows that `combine` with the same settings finds no match for, of `base` or with side="other" of the
+        added table. Shows them, or keeps them as a table with `save`. With several added tables, `of` names one."""
+        from . import alone, combine
+
+        others = [tables] if isinstance(tables, str) else tables
+        recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
+        return alone.rows(self.store, side, name=save, **recipe)
+
+    def suggest_names(self, base: str, tables: str | list[str], on: Any = None, **options: Any) -> dict:
+        """Names of `base` without a match, each with those of the other table that are nearly the same. Nothing is
+        changed. Give the pairs that are right to `combine` as same={"Acme Ltd.": "Acme Ltd"}. Options: spelling
+        ("normal" or "loose"), column, of, and those of `combine`."""
+        from . import alone, combine
+
+        others = [tables] if isinstance(tables, str) else tables
+        return alone.suggest_names(
+            self.store, **{"base": base, "tables": others, "on": combine.pairs(on), **options}
+        )
+
     def stack(self, tables: list[str], save: str | None = None, **options: Any) -> dict:
         """Put tables with the same columns under each other. Shows the result, or keeps it with `save`.
 
+        A column with another name in one table gets that of the others with rename={"feb": {"Quantity": "Qty"}}. One
+        that is numbers here and text there is read with read={"amount": "number"}, or kept with "text".
         Without `save`, sample chooses the rows of the preview, as for `combine`.
         """
         from . import combine
