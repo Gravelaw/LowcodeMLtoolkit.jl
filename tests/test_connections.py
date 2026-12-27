@@ -553,3 +553,12 @@ def test_a_stop_between_two_questions_names_no_other_query():
         assert source.ask("select version()")
     finally:
         server.close()
+
+
+@pytest.mark.parametrize("own", ["0", "1", "2"])
+def test_every_reading_mode_of_an_account_can_copy(server, tmp_path, own):
+    """The mode is set for each question, but an account that has one already may not set it again."""
+    server.readonly = own
+    connections.save(server.connection(), PASSWORD)
+    made = lc.create(tmp_path / "modes", task="regression")
+    assert remote.copy_table(made.store, "shop", "shop.customers")["rows"] == 50

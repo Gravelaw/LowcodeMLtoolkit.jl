@@ -409,11 +409,12 @@ class ClickHouse:
             asked["database"] = c
         if self.settings and not bare:
             asked |= {
-                "readonly": 1,
                 "max_execution_time": int(seconds),
                 "cancel_http_readonly_queries_on_client_close": 1,
                 **more,
             }
+            if self.readonly != "2":  # with 2 it only reads as well, and may not say so again
+                asked["readonly"] = 1
         made = reach(self.connection, self.trusted, seconds)
         if not kills:
             self.id, self.running = asked["query_id"], made

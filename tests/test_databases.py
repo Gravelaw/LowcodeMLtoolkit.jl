@@ -436,10 +436,12 @@ def test_reading_only_holds_for_an_administrator_too(postgres):
     assert postgres.ask("select count(*) from ithax_test.kept") == [(1,)]
 
 
-def test_a_clickhouse_account_that_may_set_nothing_works_too(clickhouse, project):
+@pytest.mark.parametrize("own", [1, 2])
+def test_a_clickhouse_account_with_its_own_reading_mode_works_too(clickhouse, project, own):
+    """With 1 it may set nothing, not even a time limit. With 2 it may set all but this mode itself."""
     clickhouse.do(
         "drop user if exists ithax_test_strict",
-        "create user ithax_test_strict identified by 'x1y2z3' settings readonly = 1",
+        f"create user ithax_test_strict identified by 'x1y2z3' settings readonly = {own}",
         "grant select on ithax_test.* to ithax_test_strict",
         "drop table if exists ithax_test.few",
         "create table ithax_test.few (a Int32, b String) engine = MergeTree order by a",
