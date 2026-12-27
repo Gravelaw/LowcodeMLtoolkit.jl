@@ -1260,18 +1260,19 @@ def is_unsure(store: Store, table: str) -> bool:
     return _is_marked(store, table) or is_waiting(store, table)
 
 
-def _is_lost(store: Store, table: str) -> bool:
-    return data.table_meta(store, table)["id"] not in allowed(store) and _is_marked(store, table)
+def _is_lost(store: Store, table: str, seen: tuple[str, ...] = ()) -> bool:
+    return data.table_meta(store, table)["id"] not in allowed(store) and _is_marked(store, table, seen)
 
 
-def _is_marked(store: Store, table: str) -> bool:
+def _is_marked(store: Store, table: str, seen: tuple[str, ...] = ()) -> bool:
     """Whether a table was marked when it was made, or lost its people by what is known about them today: somebody can
     say later who the rows of a table are about that another one was made from."""
     meta, tables = data.table_meta(store, table), store.manifest()["tables"]
     if meta["source"].get("unsure"):
         return True
-    before = [t for t in behind(meta) if t in tables and t != table]
-    return any(_is_lost(store, t) for t in before) or _lost(store, table, meta)
+    seen = (*seen, table)  # a copy can have the name of the table that it was once copied from
+    before = [t for t in behind(meta) if t in tables and t not in seen]
+    return any(_is_lost(store, t, seen) for t in before) or _lost(store, table, meta)
 
 
 def allowed(store: Store) -> list[str]:

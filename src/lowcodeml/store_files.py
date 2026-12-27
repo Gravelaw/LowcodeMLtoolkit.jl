@@ -64,6 +64,15 @@ def is_changed(file: Path, sha256: str) -> bool:
     return _sum(*_state(file)) != sha256
 
 
+def rows_changed(file: Path, sha256: str) -> bool:
+    """The same for a file that the app wrote, by its rows, because a conversion writes the file anew."""
+    refuse_log(file)
+    try:
+        return rows_sha256(file) != sha256
+    except (pl.exceptions.PolarsError, duckdb.Error, PipelineError):  # cut off, or a file of somebody else
+        return True
+
+
 @functools.lru_cache(maxsize=256)
 def _sum(path: str, _changed: int, _size: int) -> str:
     return core.sha256_file(path)
@@ -641,6 +650,15 @@ def rows_sha256(rows: Path | pl.DataFrame) -> str:
     the pieces changes it. A table that the app made is known by it.
 
     What goes in is written down here and starts with a version, because the ids of tables depend on it."""
+    return _rows_sum(*_state(rows)) if isinstance(rows, Path) else _sum_of(rows)
+
+
+@functools.lru_cache(maxsize=256)
+def _rows_sum(path: str, _changed: int, _size: int) -> str:
+    return _sum_of(Path(path))
+
+
+def _sum_of(rows: Path | pl.DataFrame) -> str:
     types = schema(rows) if isinstance(rows, Path) else rows.schema
     height = count(rows) if isinstance(rows, Path) else rows.height
     names, sums = list(types), []
