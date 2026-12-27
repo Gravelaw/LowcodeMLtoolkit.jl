@@ -2,6 +2,7 @@
 import { busy, button, chain, dialog, field, fold, h, input, madeDates, notice, num, plural, problem, progress, select, table as list, tell, toast, typeWords } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { rareWords } from "./limit.js";
+import { thenNext } from "./keys.js";
 import { likelyEvent } from "./pages-survival.js";
 import { datesLink } from "./pages-watched.js";
 import { splitForm } from "./pages-model.js";
@@ -392,10 +393,12 @@ export function targetDialog(app, name, at = "target") {
 
   async function rows(body, here) {
     const now = app.view.split?.table === name && !app.view.split.stale ? app.view.split : null;
-    const aside = splitForm(app, name, table(), () => {
+    const aside = splitForm(app, name, table(), async () => {
+      const next = thenNext(".go");
       close();
-      app.reload();
       toast("The test rows are set aside. Next: train a model.", false, app.address("model"));
+      await app.reload();
+      next();
     }), found = h("div"), look = async (say) => {
       await lookThrough(app, name, say);
       if (here() && cleanFirst(app, name)) found.replaceChildren(notice("warn", `${foundWords(app, name)} Clean first: after a change you have to set test rows aside again.`, button("Look at them", () => {

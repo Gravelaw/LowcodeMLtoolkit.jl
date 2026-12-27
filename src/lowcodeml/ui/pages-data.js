@@ -3,6 +3,7 @@ import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, 
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
+import { thenNext } from "./keys.js";
 import { addData } from "./pages-add.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
 import { mayName, namesOf, openNames, openNamesFile } from "./pages-codes.js";
@@ -85,6 +86,7 @@ export async function dataPage(app) {
     about: `${plural(info.rows, "row")} and ${count}${sinceImport(info)}`,
     actions: [combine, sql, button([icon("clean"), "Clean this table"], () => openClean(app, name), "main")],
     table: name,
+    skip: view === "rows" ? "Skip to the rows" : "Skip to the columns",
     body: [steps.node, h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
   };
 }
@@ -401,7 +403,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       { key: "column", label: "Column", sort: true, head: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
-      }, "text", { "aria-expanded": String(open.has(c.column)) })), findingWords(found.get(c.column) ?? [])] },
+      }, "text", { "aria-expanded": String(open.has(c.column)), "aria-description": `used as: ${roleOptions(c).find(([key]) => key === now(c).role)?.[1] ?? now(c).role}` })), findingWords(found.get(c.column) ?? [])] },
       { key: "type", label: "Type", render: (c) => c.type ? [select([...typeOptions, ...(["text", "category"].includes(now(c).type) ? [["units", "Numbers with units…"]] : [])], now(c).type, (type) => {
         if (type !== "units") edit(c, { type });
         type === "units" ? openClean(app, name, [c.column], "units") : again(c);
@@ -412,7 +414,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       { key: "unique", label: "Different", num: true, sort: value((f) => f.unique), render: (c) => fact(c, (f) => num(f.unique)) },
       { key: "average", label: "Average", num: true, render: (c) => fact(c, (f) => num(f.mean)) },
       profile?.target && { key: "link", label: `Goes with ${profile.target}`, num: true, sort: (c) => link.get(c.column) ?? null, render: (c) => (link.has(c.column) ? link.get(c.column).toFixed(2) : "–") },
-    ], rows.slice(0, SHOWN), { label: `Columns of ${name}`, order, picked: (c) => ticked.has(c.column), more: (c) => open.has(c.column) && facts.has(c.column) && detail(app, profile, facts.get(c.column), found.get(c.column), c, edit, draw, info) });
+    ], rows.slice(0, SHOWN), { label: `Columns of ${name}`, each: "columns", order, picked: (c) => ticked.has(c.column), more: (c) => open.has(c.column) && facts.has(c.column) && detail(app, profile, facts.get(c.column), found.get(c.column), c, edit, draw, info) });
     grid.replaceChildren(lines);
     if (rows.length > SHOWN) grid.append(h("p", null, h("small", null, `The first ${SHOWN} of ${num(rows.length)} columns. Use Find column for the others.`)));
     drawTop(rows, found);
@@ -439,6 +441,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       Object.keys(types).length > 0 && tick("Turn values that do not fit into blanks", blanks),
       button(["Save", h("kbd", { "aria-hidden": "true" }, "Ctrl S")], async () => {
         let saved = "";
+        const next = thenNext(".savebar"); // with Ctrl+S the focus stays in the list
         try {
           if (Object.keys(types).length) {
             await app.act("types", { table: name, types, accept_blanks: blanks.checked, revision: app.view.revision });
@@ -447,7 +450,8 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
           if (Object.keys(roles).length) await app.act("roles", { table: name, roles, ...(saved ? {} : { revision: app.view.revision }) });
           edits.clear();
           toast(`Saved in ${name}. Your file stays as it is.`);
-          app.reload();
+          await app.reload();
+          next();
         } catch (error) {
           if (error.code === "stale" && !saved) { // the edits stay, as they do after a visit to another page
             await app.reload(); // the message comes when Save works again

@@ -40,6 +40,7 @@ export function cleanPage(app, name) {
   part.arrive();
   return {
     title: `Clean ${name}`,
+    skip: "Skip to the columns",
     about: `${plural(info.rows, "row")} and ${plural(Object.keys(info.types).length + info.derived.length, "column")}${sinceImport(info)}`,
     actions: [h("a", { href: app.address("data", { table: name }) }, `Back to ${name}`), button("Save as a new table or file…", () => saveAsDialog(app, name))],
     table: name,
@@ -438,7 +439,7 @@ function cleaning(app, name, mine) {
         const [one] = here, counts = here.map((o) => o.rows), [low, high] = [Math.min(...counts), Math.max(...counts)];
         return [low === high ? num(low) : `${num(low)} to ${num(high)}`, here.length === 1 && one.low != null && h("small", { class: one.apart ? null : "warn" }, `others ${num(one.low)} to ${num(one.high)}`)].filter(Boolean);
       } },
-    ], rows, { label: `Columns of ${name}`, order: mine.order, sorting, picked: (row) => row.all.some((c) => ticked.has(c)), more: (row) => row.c && mine.open.has(row.c) && facts.has(row.c) && h("div", { class: "form" }, findingsOf(row.c).map(([, why]) => notice("warn", why)), h("div", { class: "row" }, button("Rename…", () => edit("rename", { columns: [row.c] }), "", { "aria-label": `Rename ${row.c}` })), columnPicture(app, profile, facts.get(row.c))) });
+    ], rows, { label: `Columns of ${name}`, each: "columns", order: mine.order, sorting, picked: (row) => row.all.some((c) => ticked.has(c)), more: (row) => row.c && mine.open.has(row.c) && facts.has(row.c) && h("div", { class: "form" }, findingsOf(row.c).map(([, why]) => notice("warn", why)), h("div", { class: "row" }, button("Rename…", () => edit("rename", { columns: [row.c] }), "", { "aria-label": `Rename ${row.c}` })), columnPicture(app, profile, facts.get(row.c))) });
     steady(list, () => list.replaceChildren(rows.length ? lines : h("p", null, "No column matches.")));
     drawTop(canTick, listed, grown);
   }

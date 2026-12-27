@@ -1,6 +1,7 @@
 // Building blocks shared by every page: elements, requests, background jobs, tables and dialogs.
 // Text always goes in through textContent, so data can never become markup.
 import { icon } from "./icons.js";
+import { oneStop, stopIn } from "./keys.js";
 
 export function h(tag, props, ...children) {
   return fill(document.createElement(tag), props, children);
@@ -182,7 +183,7 @@ function mend() {
   const now = document.activeElement ?? document.body;
   if (!held || usable(held.node) || (now !== document.body && now !== held.node)) return;
   const near = held.around.filter((n) => n.isConnected), { tag, name } = describe(held.node);
-  let next = near.length && [...near[0].querySelectorAll(tag)].find((n) => usable(n) && describe(n).name === name);
+  let next = near.length && ([...near[0].querySelectorAll(tag)].find((n) => usable(n) && describe(n).name === name) ?? stopIn(near[0]));
   for (const part of near) {
     if (next || part === document.body) break;
     next = [...part.querySelectorAll('h1, h2, h3, h4, [aria-current="step"]')].find(usable);
@@ -846,19 +847,20 @@ const beyond = (box) => {
   box.classList.toggle("beyond", box.scrollWidth - box.clientWidth - box.scrollLeft > 24);
   box.style.setProperty("--bar", `${box.offsetWidth - box.clientWidth}px`); // the shadow belongs beside the scrollbar, not under it
 };
-/** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. */
+/** A table that does not fit can be reached with the Tab key, so that the arrow keys can move it. In a list the focus moves it up and down. */
 const sizes = new ResizeObserver((seen) => {
   for (const { target: box } of seen) beyond(box);
-  for (const { target: box } of seen) box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
+  for (const { target: box } of seen) box.scrollWidth > box.clientWidth || (box.scrollHeight > box.clientHeight && !box.querySelector("[role=grid]")) ? (box.tabIndex = 0) : box.removeAttribute("tabindex");
 });
 /**
  * columns: [{key, label, num, render, wrap, sort, head}]; sort: a key or a function of the row; head: this column names
  * the row, so it is read out with every other cell. Give each table a `label`, its name. `order` remembers
  * {key, down} for a table that is drawn again. With `sorting`, the rows are a part of a larger table that somebody
  * else sorts: every heading calls it with its key, except those with sort: false. The result has again(row), which draws one line anew, and
- * listed(), the rows in the order they have now.
+ * listed(), the rows in the order they have now. Where a row or a heading has something to use, the table is one stop of
+ * the Tab key, with the arrow keys inside; `each` says what its rows are, such as "columns".
  */
-export function table(columns, rows, { picked, label, more, order = {}, sorting } = {}) {
+export function table(columns, rows, { picked, label, more, order = {}, sorting, each = "rows" } = {}) {
   const shown = columns.filter(Boolean).map((c) => ({ ...c, words: precision(c.num ? rows.map((r) => r[c.key]) : [], String(c.label ?? c.key)) }));
   const body = h("tbody"), lines = new Map();
   let listed = rows;
@@ -906,7 +908,9 @@ export function table(columns, rows, { picked, label, more, order = {}, sorting 
     return head;
   });
   draw(first);
-  const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, h("table", null, h("thead", null, h("tr", null, heads)), body));
+  const top = h("tr", null, heads), whole = h("table", null, h("thead", null, top), body), naming = (line) => line.querySelector("th") ?? line.cells[0];
+  const keys = oneStop(whole, { lines: () => [...body.children].filter((line) => !line.matches(".more")), head: () => top, grid: whole, label, each, name: (line) => (naming(line).querySelector("button, a") ?? naming(line)).textContent });
+  const box = h("div", { class: "scroll", role: "region", "aria-label": label ?? "Table" }, whole, keys);
   sizes.observe(box);
   sizable(box, label ?? "the table", () => label ?? box.closest("section")?.querySelector("h2")?.textContent ?? "");
   box.addEventListener("scroll", () => beyond(box), { passive: true });

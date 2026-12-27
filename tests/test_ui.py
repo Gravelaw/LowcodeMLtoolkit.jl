@@ -901,11 +901,11 @@ def test_slow_work_shows_how_far_it_is(page, workbench, tmp_path):
 
     measuring.get_by_role("button", name="Cancel").click()
     expect(page.locator("#main")).to_contain_text("Measuring was cancelled.")
-    expect(page.get_by_role("table")).not_to_contain_text("…")
+    expect(page.get_by_role("grid")).not_to_contain_text("…")
     cancelled.clear()
     held.clear()
     page.get_by_role("button", name="Measure the columns").click()
-    expect(page.get_by_role("table")).to_contain_text("999.5")
+    expect(page.get_by_role("grid")).to_contain_text("999.5")
     expect(measuring).to_have_count(0)
 
 
@@ -2787,7 +2787,7 @@ def test_a_model_that_is_no_use_is_not_scored_next(page, workbench, tmp_path):
     expect(page.get_by_role("link", name="Try another model")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
     expect(page.get_by_role("button", name="Score test rows…")).not_to_have_class("main")
-    expect(page.get_by_role("cell", name="% worse").first).to_be_visible()
+    expect(page.get_by_role("gridcell", name="% worse").first).to_be_visible()
 
 
 def test_bold_chances_are_corrected_from_the_best_run(page, workbench, tmp_path):

@@ -350,7 +350,12 @@ fieldset {
   gap: var(--space-4) var(--space-12);
   align-items: baseline;
 }
-.option > :first-child {
+.lines,
+.option > .cell {
+  display: contents; /* only for screen readers: a line and its cell in the list */
+}
+.option > :first-child:not(.cell),
+.option > .cell > :first-child {
   flex: 1;
   min-width: 0;
 }
@@ -2347,6 +2352,34 @@ tr.on td:first-child {
 }
 tr.on td:last-child {
   border-radius: 0 var(--radius-6) var(--radius-6) 0;
+}
+/* What the keys do, below a list or in its last line, while the keyboard is in the list. */
+.keys {
+  display: none;
+  margin: 0;
+  color: var(--soft);
+  font-size: var(--text-small);
+}
+.choices:has([data-stop]:focus-visible) + .keys,
+.scroll:has([data-stop]:focus-visible) > .keys {
+  display: block;
+}
+.scroll > .keys {
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  max-width: none;
+  width: 100%;
+  padding: var(--space-6) var(--space-10) var(--space-14); /* room for the edge that changes the height */
+  background: var(--bg);
+}
+/* A line that the keys lead to is not left below the headings, or behind the words about the keys. */
+.scroll > table [data-stop] {
+  scroll-margin: 40px 0;
+}
+tr:not(.more):has([data-stop]:focus-visible) > * {
+  background: var(--tint);
 }
 tr.more td {
   position: static;
