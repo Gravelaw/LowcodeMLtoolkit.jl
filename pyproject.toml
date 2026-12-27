@@ -80,7 +80,10 @@ core-metadata-version = "2.4"
 testpaths = ["tests"]
 addopts = "-q"
 faulthandler_timeout = 600  # a test that hangs shows where; the 225 calls of test_gate.py take minutes on Windows
-markers = ["slow: builds a separate environment; skip with -m 'not slow'"]
+markers = [
+    "slow: builds a separate environment; skip with -m 'not slow'",
+    "together(name): shares a setup that takes minutes, so GitHub runs these tests on one machine",
+]
 filterwarnings = ["error::DeprecationWarning:lowcodeml"]
 
 [tool.ruff]

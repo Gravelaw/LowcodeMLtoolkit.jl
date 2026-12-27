@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import cluster, codes, counted, patterns, renames, store_files
+from . import as_shown, cluster, codes, counted, patterns, store_files
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -601,10 +601,8 @@ def _frame_of(scorer: Scorer, lf: pl.LazyFrame, wanted: pl.Expr) -> pl.DataFrame
 
 
 def _rows_of(store: Store, scorer: Scorer, table: str) -> pl.LazyFrame:
-    """The rows of a table as they were imported, with the names that the model learned."""
-    return tables.source_scan(store, table).rename(
-        renames.for_model(store, table, core.read_inputs(scorer.spec))
-    )
+    """The rows of a table for the model, with the names that it learned."""
+    return as_shown.for_scorer(store, scorer, table).named
 
 
 def _many(
