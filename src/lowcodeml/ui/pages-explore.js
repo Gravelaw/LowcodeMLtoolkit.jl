@@ -164,11 +164,14 @@ function glanceForm({ app, name, columns, was = {}, holder, log }) {
 }
 
 function groupsForm({ app, name, columns, was = {}, ...rest }) {
-  const { a = was.value, b = was.group } = app.query, value = select(columns.values, columns.values.includes(a) ? a : columns.values.find((c) => c !== columns.labels[0])), group = select(columns.labels, columns.labels.includes(b) ? b : columns.labels.find((c) => c !== value.value));
+  const { a = was.value, b = was.group } = app.query, words = Object.entries(app.view.codes?.[name] ?? {}).filter(([c, e]) => e.said && e.kind === "steps" && !columns.values.includes(c) && columns.all.includes(c)).map(([c]) => c), numbers = [...columns.values, ...words]; // words with an order are compared by their place
+  const value = select(numbers, numbers.includes(a) ? a : columns.values.find((c) => c !== columns.labels[0])), group = select(columns.labels, columns.labels.includes(b) ? b : columns.labels.find((c) => c !== value.value));
   put(value, was.value);
   put(group, was.group);
   const only = input(listed(was.groups).join(", ")), pair = chain("Measured on", columns.all, listed(was.pair), { none: "Different subjects", words: (c) => `Same subjects, matched by ${c}`, then: "And by" });
-  const method = select([["mean", "Averages (Welch)"], ["rank", "Typical values, by rank"]], was.method ?? "mean"), [family, familyBox] = belongs(app, was), smallest = input(was.smallest_effect ?? "", { type: "number", step: "any", min: 0 }), [where, whereBox] = whereField(was.where ? { query: was } : app);
+  const method = select([["mean", "Averages (Welch)"], ["rank", "Typical values, by rank"]], was.method ?? "mean"), usual = () => { // steps are compared by rank, until somebody chooses otherwise
+    if (!was.method && !method.touched) method.value = app.view.codes?.[name]?.[value.value]?.said && app.view.codes[name][value.value].kind === "steps" ? "rank" : "mean";
+  }, [family, familyBox] = belongs(app, was), smallest = input(was.smallest_effect ?? "", { type: "number", step: "any", min: 0 }), [where, whereBox] = whereField(was.where ? { query: was } : app);
   const shuffle = select([["", "The t distribution"], ["yes", "Shuffled groups"]], was.permutation ? "yes" : ""), person = Object.entries(app.view.tables[name].roles).find(([, role]) => role === "group")?.[0];
   const one = select([["", "Not chosen yet"], ["first", "The first"], ["last", "The last"], ["average", "Their average"]], was.one_row ?? "");
   const shuffled = field("p-value from", shuffle, "Shuffled groups are fairer below 10 rows per group."), single = person && field(`Rows with the same ${person}`, one, "They count as one. Say which row stands for them.");
@@ -179,7 +182,10 @@ function groupsForm({ app, name, columns, was = {}, ...rest }) {
     if (single) single.hidden = !apart() || person === group.value || person === value.value;
     smallestField.hidden = ranked(); // it is about averages
   };
+  method.addEventListener("change", () => (method.touched = true));
+  value.addEventListener("change", usual);
   for (const control of [method, pair.node, group, value]) control.addEventListener("change", fit);
+  usual();
   fit();
   return form("Test", async () => {
     const asked = {

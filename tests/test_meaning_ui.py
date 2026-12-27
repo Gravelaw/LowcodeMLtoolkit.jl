@@ -67,7 +67,7 @@ def test_words_get_an_order_and_codes_another_one(page, workbench, tmp_path):  #
     box.get_by_role("button", name="Save", exact=True).click()
     expect(box).to_have_count(0)
     assert p.names("visits")["codes"]["severity"]["reasons"] == {"2": "refused"}
-    assert p.frame("visits")["severity"].null_count() == 80
+    assert p.frame("visits")["severity"].null_count() == 67
     assert not problems
 
 

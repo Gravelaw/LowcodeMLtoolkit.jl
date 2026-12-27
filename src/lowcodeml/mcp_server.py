@@ -2308,7 +2308,10 @@ def _questions(app: Server) -> None:
                 description="Column that links two measurements of one case, or several that do so together"
             ),
         ] = None,
-        method: Annotated[Literal["mean", "rank"], Field(description="rank suits skewed numbers")] = "mean",
+        method: Annotated[
+            Literal["mean", "rank"] | None,
+            Field(description="rank suits skewed numbers. Left out: rank for steps in an order, else mean"),
+        ] = None,
         permutation: Annotated[
             bool, Field(description="With rank: shuffle the groups, fairer below 10 rows per group")
         ] = False,

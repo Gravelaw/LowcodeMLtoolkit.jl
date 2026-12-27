@@ -3735,7 +3735,7 @@ def _test(project: Project, args: argparse.Namespace) -> Any:
     shared = {"where": args.where, "family": args.family}
     if args.test == "groups":
         shared |= {"groups": args.only, "pair": args.pair, "one_row": args.one_row}
-        shared |= {"method": "rank" if args.rank else "mean", "permutation": args.shuffle}
+        shared |= {"method": "rank" if args.rank else None, "permutation": args.shuffle}
         return project.compare_groups(
             args.table, args.value, args.group, smallest_effect=args.smallest, **shared
         )

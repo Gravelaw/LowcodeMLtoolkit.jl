@@ -2452,10 +2452,15 @@ dialog {
 /* The scrollbar ends before the round corners. That needs the older way to style it. */
 /* What a column means: the choices beside the values and the picture. */
 dialog:has(.meaning) {
-  width: min(960px, calc(100vw - 24px));
+  width: min(1080px, calc(100vw - 24px));
 }
 .meaning {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+@media (width < 900px) {
+  .meaning {
+    grid-template-columns: 1fr;
+  }
 }
 .meaning > .form {
   align-content: start;

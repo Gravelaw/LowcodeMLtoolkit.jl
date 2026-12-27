@@ -233,3 +233,22 @@ def test_a_reason_goes_when_the_meaning_goes_and_a_model_learns_only_the_blank(p
         assert "refused" not in json.dumps(run["spec"]["prep"])
     project.names("t", region=None)
     assert project.store.table_entry("t")["steps"] == [] and project.names("t")["codes"] == {}
+
+
+def test_groups_are_compared_by_what_the_values_mean(project):
+    usual = project.compare_groups("t", "region", "level", groups=["low", "high"])
+    assert usual["method"].startswith("Welch")
+    project.names(
+        "t", region={"kind": "steps", "order": [3, 1, 2, 4]}, level={"kind": "steps", "order": STEPS}
+    )
+    steps = project.compare_groups("t", "region", "level", groups=["low", "high"])
+    assert steps["method"].startswith("Brunner-Munzel")
+    assert any("1 is 3, 2 is 1, 3 is 2, 4 is 4" in c["detail"] for c in steps["checks"])
+    many = project.compare_groups("t", "level", "region", groups=["1", "2", "3"])  # words have places too
+    assert many["method"].startswith("Kruskal-Wallis")
+    project.names("t", region={"kind": "amounts"})
+    assert project.compare_groups("t", "region", "level")["method"].startswith("Welch")
+    project.names("t", region={"kind": "labels"})
+    assert any(
+        c["check"] == "what the values mean" for c in project.compare_groups("t", "region", "level")["checks"]
+    )

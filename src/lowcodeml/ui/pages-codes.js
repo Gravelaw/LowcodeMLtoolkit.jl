@@ -132,7 +132,7 @@ export async function openNames(app, name, column, done = () => app.reload()) {
     // The other columns have the same values. Their title is their own.
     await app.act("name_codes", { table: name, names: Object.fromEntries(columns.map((c) => [c, c === column ? { ...given, title: title.value.trim() } : given])), revision: app.view.revision });
     close();
-    toast(`Saved for ${columns.join(", ")}: ${r.kinds[kind].toLowerCase()}. The values in the table stay as they are, and new models follow the meaning.`);
+    toast(`Saved for ${columns.join(", ")}: ${r.kinds[kind].toLowerCase()}. ${blank.length ? `${plural(blank.length, "value")} now ${blank.length === 1 ? "counts as a blank" : "count as blanks"}.` : "The values in the table stay as they are."} New models follow the meaning.`);
     await done();
   };
   const forget = async () => {
