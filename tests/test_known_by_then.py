@@ -877,14 +877,101 @@ def test_a_query_that_does_not_read_the_target_gives_all(noisy):
         assert not any("never from the same" in rule for rule in found["rules"].values()), query
 
 
-def test_blanks_do_not_tell_the_target(noisy):
-    """Noise that is only there where the target is above 55."""
+CHOSEN = {
+    "condition": 'SELECT who, "at", x AS noise FROM v WHERE y > 55',
+    "limit": 'SELECT who, "at", x AS noise FROM v ORDER BY y DESC LIMIT 150',
+    "a query on a query": 'SELECT who, "at", noise FROM first WHERE high IS NOT NULL',
+    "fix": None,
+    "copy": None,
+    "combined": None,
+}
+
+
+@pytest.mark.parametrize("way", CHOSEN)
+def test_rows_chosen_by_the_target_do_not_tell_it(noisy, tmp_path, way):
+    """Noise that is only there where the target is high. Neither blanks, the age nor a number of rows may tell."""
     p, v = noisy
-    p.save_query('SELECT who, "at", x AS noise FROM v WHERE y > 55', "q")
-    asked = {"on": "who", "known_by": "at", "dated": "at", "back": "1 hours"}
-    p.combine("v", "q", **asked, repeats="latest", save="t")
-    assert read(p, "t")["noise"].null_count() == v.height  # nothing older than an hour, and not the row's own
     p.save_query('SELECT who, "at", CASE WHEN y > 55 THEN 1 END AS high, x AS noise FROM v', "first")
-    p.save_query('SELECT who, "at", noise FROM first WHERE high IS NOT NULL', "second")
-    p.combine("v", "second", **asked, repeats="latest", save="t2")
-    assert read(p, "t2")["noise"].null_count() == v.height
+    if query := CHOSEN[way]:
+        p.save_query(query, "q")
+    else:
+        v.write_parquet(tmp_path / "w.parquet")
+        p.add(tmp_path / "w.parquet", "q" if way == "fix" else "w")
+        p.steps("q" if way == "fix" else "w", [{"op": "filter", "formula": "y > 55"}])
+        if way == "copy":
+            p.save_copy("w", "q")
+        if way == "combined":
+            p.save_query(CHOSEN["condition"], "high")
+            v.select("who", "at", free="x").write_parquet(tmp_path / "plain.parquet")
+            p.add(tmp_path / "plain.parquet")
+            on = [["who", "who"], ["at", "at"]]
+            p.combine("plain", "high", on=on, keep="matching", repeats="each", save="q")
+    column = next(c for c in ("free", "noise", "x") if c in read(p, "q").columns)
+    q = [(r["who"], r["at"], r[column]) for r in read(p, "q").iter_rows(named=True)]
+    asked = {"on": "who", "known_by": "at", "dated": "at"}
+    rows = v.select("who", "at").rows()
+
+    def hours(a, b):
+        return (a - b).total_seconds() / 3600
+
+    for how in ("latest", "nearest"):
+        p.combine("v", "q", **asked, repeats=how, columns=[column], age=True, save=f"t_{how}")
+        t = read(p, f"t_{how}")
+        wanted = []
+        for who, now in rows:
+            there = [r for r in q if r[0] == who and (r[1] < now if how == "latest" else r[1] != now)]
+            best = min(there, key=lambda r: (abs(hours(now, r[1])), r[1]), default=None)
+            wanted.append((None, None) if best is None else (best[2], hours(now, best[1])))
+        got = t.select(t.columns[-2:]).rows()
+        assert got == [pytest.approx(w) if w[0] is not None else w for w in wanted], how
+        assert 0 not in t["hours_since_q"].to_list()
+    p.combine("v", "q", **asked, repeats="summary", same_day=True, measures={column: ["average"]}, save="s")
+    numbers = [sum(r[0] == who and r[1] < now for r in q) for who, now in rows]
+    assert read(p, "s")["number_of_q"].to_list() == numbers
+    for more in ({"repeats": "latest"}, {"repeats": "summary", "same_day": True}):
+        said = p.combine("v", "q", **asked, **more)["warnings"]
+        assert any("Which rows q has depends on" in w for w in said), more
+
+
+def test_a_period_chosen_by_the_target_does_not_tell_it(noisy):
+    p, _ = noisy
+    p.save_query(
+        'SELECT who, "at" AS starts, "at" + INTERVAL 1 HOUR AS ends, x AS noise FROM v WHERE y > 55', "q"
+    )
+    asked = {"on": "who", "repeats": "period", "known_by": "at", "dated": "starts", "until": "ends"}
+    found = p.combine("v", "q", **asked)
+    assert found["left"]["matched"] == 0 and not found["ready"]  # the rows are two hours apart
+
+
+def test_a_match_without_time_warns_of_the_answer(noisy, tmp_path):
+    p, v = noisy
+    near = v.select("who", "at", level=pl.col("y").round(0), other="x", again=pl.col("y") * 2)
+    near.write_parquet(tmp_path / "near.parquet")
+    p.add(tmp_path / "near.parquet")
+    p.save_query('SELECT who, "at", round(y / 10) AS band, x * 2 AS twice FROM v', "q")
+    p.save_query('SELECT who, "at", x * 2 AS twice FROM v WHERE y > 55', "high")
+    p.save_query('SELECT who, "at", x * 2 AS twice FROM v', "plain")
+    on = [["who", "who"], ["at", "at"]]
+
+    def said(other, **more):
+        found = p.combine("v", other, on=on, repeats="each", **more)
+        return " ".join(w for w in found["warnings"] if "the answer" in w), found
+
+    words, found = said("q")
+    assert words.startswith("band of q is what the project wants to find out, or can be made from it.")
+    assert (
+        "twice" not in words and "band" in found["recipe"]["columns"] if found["recipe"]["columns"] else True
+    )
+    words, _ = said("near")
+    assert (
+        "again of near is what" in words
+        and "level of near says almost the same as y for the same who and at" in words
+    )
+    assert "other" not in words
+    assert "Which rows high has depends on" in said("high")[0]
+    assert not said("plain")[0]
+    p.combine("v", "near", on=on, repeats="each", save="t")
+    assert read(p, "t")["level"].to_list() == near["level"].to_list()  # the choice stays with the user
+    assert any("almost the same" in n for n in data.table_meta(p.store, "t")["notes"])
+    p.roles("v", y=None)
+    assert not said("near")[0]
