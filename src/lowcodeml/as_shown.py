@@ -167,7 +167,7 @@ def rows(
             "twice",
         )
     if not both:
-        gone = [p for p in extra if p.column in lost]
+        gone = [p for p in extra if p.column in lost or p.column == ""]
         raise PipelineError(
             f"{table} gives {listed(sorted(lost))} other values than the model, which works {'it' if len(lost) == 1 else 'them'} "
             f"out itself: {_words(own, gone)}. The model would not see these. Undo them in {table}, or make them in the table "
@@ -219,9 +219,22 @@ def _otherwise(kind: str, learned: str | None, dtype: pl.DataType) -> bool:
     return any(kind in family and learned in family for family in (core.NUMERIC_TYPES, core.DATE_TYPES))
 
 
+def _in_file(steps: list[dict], columns: Iterable[str]) -> list[str]:
+    """These columns of a file and those that the steps give another name. A model says only which ones it reads."""
+    out, made = list(columns), set()
+    for at, step in enumerate(steps):
+        if step["op"] == "derive":
+            made.add(step["name"])
+        elif step["op"] == "rename":
+            now = set(core.names_after(steps[:at], out).values())
+            out += [c for c in step["names"] if c not in now and c not in made]
+            made |= {new for old, new in step["names"].items() if old in made}
+    return out
+
+
 def _parts(steps: list[dict], columns: Iterable[str], of_model=lambda name: name) -> list[_Part]:
     """The steps, taken apart by column. New names are none: they are followed instead."""
-    in_file, out = core.names_before(steps, columns), []
+    in_file, out = core.names_before(steps, _in_file(steps, columns)), []
     for at, step in enumerate(steps):
 
         def name(
