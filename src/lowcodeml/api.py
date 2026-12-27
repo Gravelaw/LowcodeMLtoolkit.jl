@@ -112,7 +112,13 @@ STATUS = {
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
-NOT_FROM_BROWSER = {"import": {"path"}, "read_list": {"path", "options"}, "export": {"out", "contract"}}
+NOT_FROM_BROWSER = {
+    "import": {"path"},
+    "read_list": {"path", "options"},
+    "look_again": {"path"},
+    "again": {"path"},
+    "export": {"out", "contract"},
+}
 
 
 def _there(what: str, names: Iterable[str]) -> str:
@@ -451,6 +457,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         for run in training.list_runs(store):
             out.append(
                 {k: run[k] for k in keep}
+                | {"simple_guess": run.get("simple_guess", {})}
                 | {"trials": len(run["trials"]), "features": len(run["spec"]["features"])}
                 | {"settings": _settings(run), "left_out": run.get("left_out", [])}
                 | {
@@ -582,7 +589,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
         if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
             raise PipelineError("Choose a table of this project.")
-        if kind in ("import", "read_list"):
+        if kind in ("import", "read_list") or (
+            kind in ("look_again", "again") and params.keys() & {"upload", "root", "file"}
+        ):
             params = _import_source(workspace, store, dict(params))
         return runner.submit(store, kind, params, title)
 

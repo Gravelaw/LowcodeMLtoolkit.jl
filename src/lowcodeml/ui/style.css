@@ -517,6 +517,7 @@ form,
   flex-wrap: wrap;
   gap: var(--space-8) var(--space-14);
   align-items: center;
+  max-width: 100%;
 }
 .tools {
   color: var(--soft);
@@ -525,6 +526,10 @@ form,
   display: flex;
   gap: var(--space-8);
   align-items: center;
+  max-width: 100%;
+}
+.tools > label > select {
+  min-width: 0;
 }
 .stage {
   display: flex;

@@ -300,3 +300,26 @@ def test_one_question_before_a_table_with_test_rows_is_explored(page, workbench,
     from lowcodeml import data
 
     assert not data.unsure(p.store, "asked")
+
+
+def test_the_overview_next_month(page, workbench, tmp_path):  # noqa: F811
+    p, cards = opened(page, workbench, tmp_path)
+    expect(cards.first).to_be_visible()
+    since = page.get_by_role("region", name="Since the last overview")
+    expect(since).to_have_count(0)
+    customers(seed=2).with_columns(region=pl.lit("N")).write_parquet(tmp_path / "customers.parquet")
+    p.add(tmp_path / "customers.parquet")
+    page.reload()
+    page.get_by_role("button", name="Update").click()
+    expect(since).to_contain_text("customers has 4,000 rows, 4,000 at the last overview.")
+    expect(since.get_by_text("The same within chance (")).to_be_visible()
+    page.set_viewport_size({"width": 360, "height": 740})
+    assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0
+    since.get_by_role("button", name="Add what is different to the report").click()
+    expect(page.get_by_text("Added to the report.")).to_be_visible()
+    if where := __import__("os").environ.get("LOWCODEML_PICTURES"):
+        since.scroll_into_view_if_needed()
+        page.screenshot(path=f"{where}/overview-since-narrow.png")
+        page.set_viewport_size({"width": 1360, "height": 900})
+        since.scroll_into_view_if_needed()
+        page.screenshot(path=f"{where}/overview-since.png")

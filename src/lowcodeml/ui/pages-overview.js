@@ -7,6 +7,7 @@ import { mayName, namesOf, openNames } from "./pages-codes.js";
 import { kindOf } from "./pages-data.js";
 import { openClean } from "./pages-quality.js";
 import { targetDialog } from "./pages-target.js";
+import { sincePart } from "./overview-since.js";
 import { versusPart } from "./pages-versus.js";
 
 const AT_FIRST = 5, COLUMNS = 40, FIRST = 20000, PICKED = 200000;
@@ -240,7 +241,7 @@ export function overviewPart(app, name, dates) {
   const show = (r, ...above) => {
     const at = document.activeElement, card_ = at?.closest?.(".finding"), place = card_ ? [...card_.querySelectorAll("a, button")].indexOf(at) : -1;
     columns.update(r);
-    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show)], [...measuresPart(app, name, r, make), linksPart(app, name, r), predictPart(app, name, r)]);
+    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show), !r.first && !r.old && sincePart(app, name, params)], [...measuresPart(app, name, r, make), linksPart(app, name, r), predictPart(app, name, r)]);
     // The keyboard stays where it was when the exact numbers replace the first ones.
     if (card_) holder.querySelector(`[data-id="${card_.dataset.id}"]`)?.querySelectorAll("a, button")[place]?.focus();
   };

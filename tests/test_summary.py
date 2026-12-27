@@ -41,7 +41,7 @@ def of_kind(kind, folder):
 
 KINDS = {
     "numbers": r"^Not yet scored on the locked test rows\. On average a prediction of amount is [\d.]+ off, where amount "
-    r"is about [\d.]+\. Always guessing the average is [\d.]+ off\. Each answer comes with a range that should hold 80% of the real "
+    r"is about [\d.]+\. Always guessing the middle value is [\d.]+ off\. Each answer comes with a range that should hold 80% of the real "
     r"values\. On 288 validation rows it held \d+%\.$",
     "two": r'^Not yet scored .*When this model says "yes", it is right in \d+% of the cases\. It finds \d+% of the rows',
     "three": r"^Not yet scored .*The answer is right for \d+% of the rows\. Always the most common one would be right",

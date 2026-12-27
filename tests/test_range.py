@@ -11,7 +11,18 @@ from fastapi.testclient import TestClient
 from test_trust import project
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, actions, export, further, scoring, stream, tryrow, watch
+from lowcodeml import (
+    PipelineError,
+    actions,
+    export,
+    further,
+    renewal,
+    scoring,
+    stream,
+    training,
+    tryrow,
+    watch,
+)
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.serve import create_app
@@ -271,3 +282,25 @@ def test_the_description_for_programmers_names_both_ends(made):
         answer = client.get("/openapi.json").json()["components"]["schemas"]["Answer"]
     assert "80% of the real values" in answer["properties"]["y_low"]["description"]
     assert answer["properties"]["y_high"]["type"] == ["number", "null"]
+
+
+def test_a_run_that_is_made_again_keeps_its_range(tmp_path):
+    p = lc.create(tmp_path / "p", task="regression")
+    for name, seed in (("t", 1), ("new", 2)):
+        table(seed, 200).write_csv(tmp_path / f"{name}.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", y="target")
+    p.split("t")
+    p.train("ridge", range=0.9)
+    p.train("ridge", range="off")
+    named = {s["setting"]: s for s in p.side_by_side(1, 2)["settings"]}["Range around an answer"]
+    assert named["first"].startswith("90%") and named["second"] == "none"
+    p.add(tmp_path / "new.csv", name="t")
+    p.split("t")
+    for run, asked in ((1, {"share": 0.9, "width": "row"}), (2, None)):
+        made = renewal.training_again(p.store, training.get_run(p.store, f"{int(run):04}"))
+        assert (
+            made not in ("0001", "0002")
+            and training.get_run(p.store, f"{int(made):04}")["spec"].get("range") == asked
+        )
+        assert renewal.training_again(p.store, training.get_run(p.store, f"{int(run):04}")) == made
