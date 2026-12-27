@@ -902,10 +902,11 @@ def _scores(store: Store, result: dict) -> dict:
     rows, lines = [], []
     for row, run in zip(result["runs"], runs, strict=True):
         score = row["score"] or {}
+        simple = (run.get("baseline") or {}).get(result["metric"])
         rows.append(
             {"run": f"{row['run']}, {row['label']}", "mean": score.get("mean"), "sd": score.get("sd")}
             | {"expected": row.get("expected")}
-            | {"simple": run["baseline"].get(result["metric"]) if run.get("baseline") else None}
+            | {"simple": simple.get("mean") if isinstance(simple, dict) else simple}
         )
         if "difference" in row:
             clear = "clear" if row.get("clear") else "within noise"

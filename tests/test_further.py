@@ -8,7 +8,18 @@ from test_forecasting import start as start_forecast
 from test_target import amounts
 from test_trust import BOOSTED, project
 
-from lowcodeml import PipelineError, folds, further, kept, training, tuning
+from lowcodeml import (
+    PipelineError,
+    folds,
+    further,
+    kept,
+    methods,
+    renewal,
+    report,
+    summary,
+    training,
+    tuning,
+)
 from lowcodeml.cli import main
 
 SMALL = {"n_estimators": {"from": 10, "to": 40}, "num_leaves": {"from": 3, "to": 15}}
@@ -353,3 +364,41 @@ def test_forecasts_put_together_go_on_too(tmp_path, monkeypatch):
     assert tried(p.train(continue_from=unfinished(p))) == tried(whole)
     more = p.train(continue_from=whole["id"], search={"trials": 2})
     assert sum(t["model"] == "average" for t in more["trials"]) == 1
+
+
+def test_a_run_whose_settings_came_out_of_a_search_says_so_everywhere(split):
+    split.train("lightgbm", search={"trials": 3}, params={"n_estimators": 15}, threads=1)
+    split.train(from_trial=(1, 2))
+    split.train("logistic")
+    more = split.train(continue_from=1, search={"trials": 2})
+    [note] = [n for n in more["notes"] if n.startswith("Continues run 1")]
+    assert summary._weight(note) == "know"
+    split.split("people", seed=5)
+    came = {"run": "0001", "of": 3}
+    for run in ("0001", "0002"):  # the winner, and a trial that was picked by hand
+        old = training.get_run(split.store, run)
+        made = training.get_run(split.store, renewal.training_again(split.store, old))
+        assert made["settings_from"] == came and further.chosen_in(made) == came
+        [note] = [n for n in made["notes"] if "chosen among the 3 trials of run 1" in n]
+        assert summary._weight(note) == "know"
+        assert methods._tuned(made) == [note] == methods._tuned(training.get_run(split.store, "0002"))
+    alone = training.get_run(split.store, "0003")
+    made = training.get_run(split.store, renewal.training_again(split.store, alone))
+    assert "settings_from" not in made and methods._tuned(made) == ["Its settings were not searched for."]
+
+
+def test_the_report_shows_the_simple_guess_as_a_number(split):
+    for model in ("logistic", "lightgbm"):
+        split.train(model)
+    found = report._scores(split.store, split.compare(1, 2))
+    assert all(isinstance(r["simple"], float) for r in found["rows"])
+
+
+def test_a_forecast_that_is_made_again_says_that_a_search_chose_its_settings(tmp_path):
+    p = start_forecast(tmp_path, shops())
+    p.split("sales", horizon=4, folds=3)
+    old = p.tune("ridge", trials=3)
+    p.split("sales", horizon=3, folds=3)
+    made = training.get_run(p.store, renewal.training_again(p.store, old))
+    assert made["settings_from"] == {"run": old["id"], "of": len(old["trials"])}
+    assert any(n.startswith("Its settings were chosen among") for n in made["notes"])

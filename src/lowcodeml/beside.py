@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import networks, portable_network, training
+from . import further, networks, portable_network, training
 from . import portable as core
 from .portable import PipelineError
 from .project import Progress, Store
@@ -82,7 +82,7 @@ def train(
                 else None
             )
             same["target_scale"] = spec.get("target_scale") or plain
-            same["range"] = range_of(run)
+            same |= {"range": range_of(run), "settings_from": further.chosen_in(run)}
             asked.append(("run", run["model"], own, {**options, **same}, None))
         else:  # as it was drawn: a changed setting of a block is part of what is compared
             plain = {k: v for k, v in params.items() if "." not in k and k != "network"}
