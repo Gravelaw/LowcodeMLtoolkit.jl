@@ -2420,6 +2420,7 @@ def test_many_tables_can_be_searched_in_the_menu(page, workbench, csv, tmp_path)
     p.save_copy("people 3", "orders")
     page.reload()
     field = menu.get_by_role("searchbox", name="Search tables")
+    field.click()  # like a person: the page that is still opening then leaves the focus where it is
     field.press_sequentially(" ORD")
     expect(menu.get_by_role("status")).to_have_text("1 of 15 tables")
     expect(menu.locator("[data-table]:visible")).to_have_count(1)
