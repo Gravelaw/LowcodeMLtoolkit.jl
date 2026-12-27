@@ -261,7 +261,7 @@ def save(
         warnings=[sql.TOTALS] if summary else [],
         later=found.get("later", [])
         + [w for x in found.get("links", []) for w in (x["time"] or x).get("almost", [])]
-        + [x["picked"] for x in found.get("links", []) if x["picked"]],
+        + [said for x in found.get("links", []) if (said := x["picked"] or x["maybe"])],
         defaults=_defaults(store, found),
         came_from=found["came_from"],
         made=found["made"],
@@ -1185,6 +1185,9 @@ class _Table:
         self.made = _from(connection, names, self.kinds)
         self.answers: set[str] = set()  # the target, or made from it
         self.targets: set[str] = set()  # by their use in this table
+        self.maybe: dict[
+            str, str
+        ] = {}  # what only equal values say about its columns, see `origin.answers_of`
         self.asked = False  # whether the first table of all has a target
         self.links: list[_Link] = []
         self.steady = True  # its links neither repeat rows nor leave some out
@@ -1629,6 +1632,26 @@ class _Link:
             + ". Leave them out unless they are known by then."
         )
 
+    def maybe_told(self) -> str | None:
+        """What to know if a column with the values of the target chose the rows, or was used for a column. That can be
+        chance, so nothing else changes."""
+        if self.picked or not self.other.asked or not self.other.maybe:
+            return None
+        other, maybe = self.other.label, self.other.maybe
+        if said := maybe.get(""):
+            return (
+                f"{said}. So which rows {other} has may depend on what the project wants to find out, and each of its "
+                "columns may tell a model the answer, also by a blank, the age or the number of rows. Leave them out "
+                "unless they are known by then."
+            )
+        if not (columns := [c for c in dict.fromkeys(c for _, c, _ in self.wanted()) if c in maybe]):
+            return None
+        it = "it" if len(columns) == 1 else "them"
+        return (
+            f"{maybe[columns[0]]}. So {in_time.few(columns)} of {other} may tell a model the answer. Leave {it} out unless "
+            f"{'it is' if len(columns) == 1 else 'they are'} known by then."
+        )
+
     def _tells_the_target(self) -> list[str]:
         """Columns that would hand a model the answer, in a match without time. The user knows if they come in time."""
         if not self.targets or not self.recipe["on"] or self.picked:  # `told_by_rows` speaks for all of them
@@ -1898,6 +1921,7 @@ class _Link:
             "suggested": self.suggested,
             "before": self.before,
             "picked": self.told_by_rows(),
+            "maybe": self.maybe_told(),
             "linked": bool(self.facts),
             "repeated": self.repeated,
         }
@@ -2231,6 +2255,7 @@ class _Columns:
         before: list[dict] | None = None,
         answers: dict[str, set[str]] | None = None,
         targets: dict[str, set[str]] | None = None,
+        maybe: dict[str, dict[str, str]] | None = None,
     ):
         self.db, self.asked, self.known, self.before = connection, recipe, known, before or []
         self.root = _Table(connection, [recipe["base"]])
@@ -2242,6 +2267,7 @@ class _Columns:
             other.ending = _ending(spec)
             other.answers = {c for name in other.names for c in (answers or {}).get(name, ())}
             other.targets = {c for name in other.names for c in (targets or {}).get(name, ())}
+            other.maybe = {c: said for name in other.names for c, said in (maybe or {}).get(name, {}).items()}
             other.asked = bool(self.root.targets)
         self.found: dict[int, _Link] = {}  # the links by their place in the recipe
 
@@ -2347,6 +2373,7 @@ class _Columns:
             sentence = f"The result has {size}. {base} has {_count(own)}."
         warnings = [w for i in sorted(self.found) for w in self.found[i].warnings()]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].told_by_rows())]
+        warnings += [w for i in sorted(self.found) if (w := self.found[i].maybe_told())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].later())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].lost())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].twice_summed())]
