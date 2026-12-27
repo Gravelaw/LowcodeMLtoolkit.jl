@@ -77,7 +77,7 @@ function upright(layer, { targets, box }) {
   }));
 }
 
-async function pixels(markup) {
+export async function pixels(markup) {
   const source = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml" })), image = new Image();
   image.src = source;
   await image.decode();
@@ -110,7 +110,7 @@ export function csv({ columns, rows }) {
 
 const DRAWN = new Set(["svg", "g", "rect", "circle", "path", "text", "title", "clipPath"]);
 /** A kept picture as a drawing in the page. Only shapes and their looks come through, never scripts or links. */
-export function drawn(markup, title) {
+export function drawn(markup, about) {
   const root = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
   if (root.tagName !== "svg") return null;
   const copy = (node) => {
@@ -121,7 +121,7 @@ export function drawn(markup, title) {
   };
   const svg = copy(root);
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", `Chart: ${title}`);
+  svg.setAttribute("aria-label", about);
   svg.setAttribute("class", "kept");
   return svg;
 }

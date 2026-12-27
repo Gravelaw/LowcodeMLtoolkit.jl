@@ -30,7 +30,7 @@ from . import data as tables
 from . import portable as core
 from . import renames
 from .portable import PipelineError
-from .project import Store, check_name
+from .project import ACTOR, Store, check_name
 from .sql_words import explained, unreadable
 
 # Lists of what is allowed, not of what is forbidden: something new in DuckDB is then refused, not let in.
@@ -388,7 +388,7 @@ def _run(
     `watched` is around the work, with the connection that does it.
     """
     known = store.manifest()["tables"]
-    wanted = _check(sql)
+    wanted = _check(sql, _careful(store))
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
     with session(store, names, folder, sql) as (connection, notes, scope), watched(connection):
@@ -407,12 +407,13 @@ def session(
         raise PipelineError(
             f"SQL cannot tell these tables apart: {', '.join(names)}. Import one under another name."
         )
-    notes, scopes, views = [], [], {}
+    notes, scopes, views, closed = [], [], {}, _closed(store)
     for name in names:
         path, hidden, scope = tables.scoped_file(store, name)
-        views[name] = (path, hidden)
+        columns = [*pl.scan_parquet(path, glob=False).collect_schema()]
+        views[name] = (path, [*hidden, *(c for c in columns if c in closed and c not in hidden)])
         scopes.append(f"{name}: {scope['note']}")
-        columns = [c.lower() for c in pl.scan_parquet(path, glob=False).collect_schema()]
+        columns = [c.lower() for c in columns]
         if len(set(columns)) < len(columns):
             notes.append(
                 f"'{name}' has column names that differ only in capitals. SQL adds _1 to the second one."
@@ -433,13 +434,35 @@ def session(
                 "forbidden",
             ) from error
         except duckdb.Error as error:
-            raise explained(error, sql, _all_columns(store) if sql else None) from error
+            careful = _careful(store)
+            raise explained(error, sql, _all_columns(store) if sql else None, careful) from error
+
+
+def _careful(store: Store) -> bool:
+    """Whether an AI assistant asks, in a project that sends it no values."""
+    from .assistants import settings
+
+    return bool(ACTOR.get()) and settings(store)["send"] != "rows"
+
+
+def _closed(store: Store) -> set[str]:
+    """Columns that do not exist for whoever asks: those that an AI assistant must never receive."""
+    if not ACTOR.get():
+        return set()
+    from .assistants import settings
+
+    return set(settings(store)["never"])
 
 
 def _all_columns(store: Store) -> dict[str, list[str]]:
     """The columns of every table by name, without opening their rows."""
+    closed = _closed(store)
     return {
-        name: [*tables.table_types(store, name), *tables.derived_columns(store, name)]
+        name: [
+            c
+            for c in [*tables.table_types(store, name), *tables.derived_columns(store, name)]
+            if c not in closed
+        ]
         for name in store.manifest()["tables"]
     }
 
@@ -532,12 +555,18 @@ def _lock(connection: duckdb.DuckDBPyConnection) -> None:
     connection.execute("SET lock_configuration = true")
 
 
-def _check(sql: str) -> set[str]:
-    """Refuse everything but one reading query. Returns the table names in it, also names it defines itself."""
+def syntax(sql: str) -> dict:
+    """The query as DuckDB reads it: a tree. With `error` if it cannot be read."""
+    with duckdb.connect(":memory:") as parser:
+        return json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+
+
+def _check(sql: str, careful: bool = False) -> set[str]:
+    """Refuse everything but one reading query. Returns the table names in it, also names it defines itself. With
+    `careful` it may not write values into the text of an error either."""
     if not sql.strip():
         raise PipelineError("Write a query first, such as SELECT * FROM my_table.")
-    with duckdb.connect(":memory:") as parser:
-        parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+    parsed = syntax(sql)
     only = "Only one query that reads rows can run here: SELECT, or WITH followed by SELECT."
     if parsed["error"]:
         if parsed.get("error_type") == "parser":
@@ -564,6 +593,8 @@ def _check(sql: str) -> set[str]:
                         "import a file first, then query it.",
                         "forbidden",
                     )
+            if careful and str(node.get("function_name")).lower() == "error":
+                raise PipelineError("error() is not available here.", "forbidden")
             if kind == "BASE_TABLE":
                 names.add(node["table_name"])
             for item in node.values():

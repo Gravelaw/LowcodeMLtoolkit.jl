@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import signal
 import sys
 import tempfile
@@ -18,7 +19,18 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from . import Project, __version__, alerts, kept, notes, outcomes, summary, training
+from . import (
+    Project,
+    __version__,
+    alerts,
+    kept,
+    notes,
+    outcomes,
+    report,
+    report_words,
+    summary,
+    training,
+)
 from . import portable as core
 from .data import table_name
 from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
@@ -116,6 +128,12 @@ def _pair(text: str) -> tuple[str, str]:
     return key, value
 
 
+def _refs(text: str) -> list[str]:
+    if refs := re.findall(r"[A-Za-z]+|\d+", text):
+        return refs
+    raise argparse.ArgumentTypeError(f"write numbers and letters such as a,2,1, not '{text}'")
+
+
 def _numbers(text: str) -> list[int]:
     try:
         return [int(n) for n in text.replace(",", " ").split()]
@@ -180,6 +198,37 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("workspace", nargs="?", default=".", help="folder that holds your projects")
     p.add_argument("--root", action="append", default=[], help="another folder whose files may be imported")
     p.add_argument("--setup", action="store_true", help="show how to connect Claude and other apps")
+    p.add_argument(
+        "--read-only", action="store_true", help="offer only tools that change no table, model or report"
+    )
+    p.add_argument(
+        "--tools", metavar="GROUPS", help="offer only these groups of tools, such as data,explore,report"
+    )
+
+    p = command("assistants", "What AI assistants may receive from this project, and how to change it")
+    p.add_argument(
+        "--send",
+        choices=["results", "rows"],
+        help="results: totals and scores only (default). rows: single rows as well",
+    )
+    p.add_argument(
+        "--never",
+        nargs="*",
+        metavar="COLUMN",
+        help="columns to keep from assistants, even their names. The list replaces the one before; none ends it",
+    )
+    p.add_argument(
+        "--allow",
+        nargs="*",
+        metavar="TABLE",
+        help="tables that an assistant made with SQL and whose numbers it may receive. The list replaces the one before",
+    )
+    p.add_argument(
+        "--keep-days", type=int, metavar="DAYS", help="how long to keep what assistants did (default: 90)"
+    )
+
+    p = command("log", "The main events of the project, or what AI assistants did")
+    p.add_argument("--assistant", action="store_true", help="every call of an assistant, also refused ones")
 
     p = command("create", "Start a project in a new folder", project=False)
     p.add_argument("path")
@@ -956,12 +1005,57 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p = command("report", "Show what is in the report, or write it as one HTML file")
+    p.add_argument(
+        "do",
+        nargs="?",
+        choices=report_words.DOES,
+        metavar="WHAT",
+        help="what to do with it: " + "; ".join(f"{k}: {v}" for k, v in report_words.DOES.items()),
+    )
+    p.add_argument("words", nargs="*", metavar="WORDS", help="the text, numbers, title or folder for it")
+    p.add_argument("--level", type=int, choices=(1, 2), default=1, help="with heading: its level")
+    p.add_argument("--after", metavar="REF", help="with heading and text: the number or letter it follows")
+    p.add_argument("--change", metavar="REF", help="with heading and text: the letter of the one to replace")
+    p.add_argument("--empty", action="store_true", help="with copy: a new report without results")
+    p.add_argument("--of", metavar="TITLE", help="work on this report, and leave the open one as it is")
+    p.add_argument("--length", choices=("short", "paper"), help="with methods: how much it says; saved")
+    p.add_argument("--leave-out", nargs="*", metavar="PART", help="with methods: parts to leave out; saved")
+    p.add_argument(
+        "--former-numbers",
+        choices=("show", "hide"),
+        help="list the numbers from before an update in the file",
+    )
     p.add_argument("--out", metavar="FILE", help="write the report to this .html file, as in the workbench")
     p.add_argument("--title", help="change the title")
     p.add_argument("--summary", help="change the summary at the top")
     p.add_argument(
-        "--order", metavar="2,1,3", type=_numbers, help="change the order: the numbers as they are now"
+        "--order",
+        metavar="2,1,3",
+        type=_refs,
+        help="change the order: the numbers and letters as they are now",
     )
+    for flag, what in (
+        ("--single-rows", "values of single rows, in results without a choice so far"),
+        ("--small-groups", "groups with few rows, in results without a choice so far"),
+        ("--steps", "the values typed in table steps and filters"),
+        ("--sql", "the text of SQL queries"),
+    ):
+        p.add_argument(flag, choices=("hide", "keep"), help=f"{what}; saved for the next time")
+    p.add_argument(
+        "--style", choices=("plain", "paper"), help="how numbers are written; paper: as journals do"
+    )
+    p.add_argument(
+        "--smallest", metavar="N", type=int, help="the smallest group that is shown (default: 5 rows)"
+    )
+
+    p = command(
+        "repeat",
+        "Work every number of a report out again, from the folder that somebody packed",
+        project=False,
+    )
+    p.add_argument("pack", help="the folder from: ithax-ml report pack")
+    p.add_argument("--files", required=True, metavar="FOLDER", help="the folder with the same data files")
+    p.add_argument("--keep", metavar="FOLDER", help="keep the project that this makes, in this new folder")
 
     p = command("lineage", "Trace a prediction file back to its training data")
     p.add_argument("file")
@@ -1086,6 +1180,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return None, 0
     if name == "mcp":
         return _run_mcp(args), 0
+    if name == "repeat":
+        from . import pack
+
+        found = pack.repeat(
+            args.pack, args.files, args.keep, progress=lambda stage, share=None: print(stage, file=sys.stderr)
+        )
+        return (found if args.json else pack.in_words(found)), 0 if found["ok"] else 3
     if name == "create":
         store = Store.create(args.path, args.task)
         return {"project": str(store.path), "task": args.task}, 0
@@ -1501,10 +1602,37 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.comment and not args.add:
             raise PipelineError("--comment only works together with --add.", "usage")
         return project.summary(args.run, add=args.add, parts=args.parts, comment=args.comment), 0
+    if name == "assistants":
+        chosen = {"send": args.send, "never": args.never, "keep_days": args.keep_days, "allow": args.allow}
+        found = project.assistants(**chosen)
+        return (found if args.json else _assistant_words(found)), 0
+    if name == "log":
+        return project.log(by="assistant" if args.assistant else None), 0
     if name == "report":
-        options = {k: getattr(args, k) for k in ("title", "summary", "order")}
-        return project.report(args.out, **options), 0
+        names = (
+            "title",
+            "summary",
+            "order",
+            "single_rows",
+            "small_groups",
+            "smallest",
+            "steps",
+            "sql",
+            "style",
+            "former_numbers",
+        )
+        options = {k: getattr(args, k) for k in names}
+        with report.using(store, args.of):
+            if args.do:
+                return report_words.do(project, args), 0
+            return project.report(args.out, **options), 0
     return registry.lineage(store, args.file), 0
+
+
+def _assistant_words(found: dict) -> str:
+    from .assistants import in_words
+
+    return in_words(found)
 
 
 def _drift_limits(args: argparse.Namespace) -> dict:
@@ -1524,16 +1652,18 @@ def _drift_of_bundle(path: Path, args: argparse.Namespace) -> dict:
 
 
 def _run_mcp(args: argparse.Namespace) -> str | None:
+    from . import assistants, doors
+
+    tools = doors.groups(args.tools)
+    if args.setup:
+        return assistants.how_to_connect(args.workspace, args.root, args.read_only, tools)
     try:
-        from .mcp_server import serve, setup_text
+        from .mcp_server import serve
     except ModuleNotFoundError as error:
         if (error.name or "").partition(".")[0] != "mcp":
             raise
-        text = 'This needs the mcp extra. Install it with: uv tool install "./LowcodeMLtoolkit.jl[mcp]"'
-        raise PipelineError(text, "usage") from error
-    if args.setup:
-        return setup_text(args.workspace, args.root)
-    serve(args.workspace, args.root)
+        raise PipelineError(assistants.MISSING, "usage") from error
+    serve(args.workspace, args.root, args.read_only, tools)
     return None
 
 
@@ -2484,13 +2614,13 @@ def show_note(run: dict) -> str:
 
 
 def show_report(result: dict) -> str:
+    from .holds import NOT_JUDGED
+
+    held = ["", "What this file holds:", *(f"  {line}" for line in result["holds"]["said"]), NOT_JUDGED]
     if result["file"]:
-        return f"Wrote {len(result['results'])} result(s) to {result['file']}."
-    lines = [result["title"], *filter(None, [result["summary"]])]
-    for one in result["results"]:
-        lines.append(f"{one['number']:3}  {one['title']}")
-        lines += [f"     {one['changed']}"] if one["changed"] else []
-    return "\n".join(lines if result["results"] else [*lines, "Nothing is kept yet."])
+        return "\n".join([f"Wrote {len(result['results'])} result(s) to {result['file']}.", *held])
+    lines = report_words.contents(result)
+    return "\n".join([*lines, *held] if result["results"] else [*lines, "No result is kept yet."])
 
 
 def show_rows(result: dict) -> str:
@@ -2677,6 +2807,15 @@ def show_line(item: Any) -> str:
         return f"{item['name']}: {item['settings']['kind']} of {item['table']}{gone}"
     if "gate" in item:
         return f"{'pass' if item['passed'] else 'FAIL'}  {item['gate']}: {item['detail']}"
+    if "said" in item and "tool" in item:
+        return f"{item['time'][:16].replace('T', ' ')}  {item['app']}: {item['said']}"
+    if "event" in item and "time" in item:
+        rest = {
+            k: v for k, v in item.items() if k not in ("time", "event", "previous") and v not in (None, "")
+        }
+        return "  ".join(
+            [item["time"][:16].replace("T", " "), item["event"], *(f"{k}={v}" for k, v in rest.items())]
+        )
     if "versions" in item:
         versions = [
             f"  {item['name']}@{v['version']}  run {v['run']}  {v['label']}{'  <- production' if v['production'] else ''}"
