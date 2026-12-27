@@ -94,6 +94,21 @@ def test_an_overview_makes_way_when_memory_is_short(split, monkeypatch):
     assert wait(split.store, small)["state"] == "succeeded"
 
 
+def test_both_together_stay_below_the_limit(split, monkeypatch):
+    """The overview goes as soon as the two need more than the limit, long before the training would be stopped."""
+    runner = JobRunner(memory_limit_mb=100)
+    part = 60 * 2**20  # each is below the limit and below what an overview may take
+    monkeypatch.setattr(jobs, "_memory", lambda pid: part)
+    long = {"model": "lightgbm", "grid": {"n_estimators": [2000 + i for i in range(100)]}}
+    training = runner.submit(split.store, "train", long)
+    wait(split.store, training, {"running"})
+    small = runner.submit(split.store, "overview", {"table": next(iter(split.store.manifest()["tables"]))})
+    until(lambda: "memory" in get_job(split.store, small["id"])["stage"])
+    assert get_job(split.store, training["id"])["state"] == "running"
+    runner.cancel(split.store, training["id"])
+    assert wait(split.store, small)["state"] == "succeeded"
+
+
 def test_memory_limit(split):
     runner = JobRunner(memory_limit_mb=40)
     grid = {"n_estimators": [2000 + i for i in range(100)]}

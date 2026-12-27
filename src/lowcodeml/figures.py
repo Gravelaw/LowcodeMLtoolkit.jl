@@ -102,7 +102,7 @@ def _of_table(part: dict, title: str, say_p: Callable[[float | None], str]) -> l
     say: dict[str, Any] = {}
     for c in columns:
         values = [r.get(c["key"]) for r in rows]
-        if c["key"] in ("p", "p_holm"):
+        if c["key"] in ("p", "p_holm", "p_adjusted"):
             say[c["key"]] = say_p
         else:
             say[c["key"]] = num if c.get("each") else precision(values, names[c["key"]])

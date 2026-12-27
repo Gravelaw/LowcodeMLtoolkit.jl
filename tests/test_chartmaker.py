@@ -111,6 +111,7 @@ def test_every_name_finds_a_kind():
         "px.pie": "share",
         "ecdfplot": "cumulative",
         "regplot": "trend",
+        "residplot": "distance",
         "px.density_contour": "contours",
         "px.density_heatmap": "density",
         "pointplot": "averages",
@@ -197,7 +198,7 @@ def test_a_saved_chart_is_its_settings_and_follows_the_table(project, tmp_path):
     text = (project.store.path / "charts.json").read_text(encoding="utf-8")
     held = json.loads(text)
     assert held["revision"] == 1 and held["charts"][0]["settings"]["across"] == "at:month"
-    assert held["charts"][0]["settings"]["rules"] == 1 and "places" not in text
+    assert held["charts"][0]["settings"]["rules"] == 2 and "places" not in text
     again = project.open_chart("sales over time")
     assert again["name"] == "Sales over time" and again["result"]["sentence"] == drawn["result"]["sentence"]
     for one, two in zip(drawn["result"]["rows"], again["result"]["rows"], strict=True):
@@ -263,3 +264,18 @@ def test_the_command(project, capsys):
     assert main(["chart", *here, "--find", "boxenplot"]) == 0
     assert "Box with many steps (steps)" in capsys.readouterr().out
     assert main(["chart", *here]) != 0
+
+
+def test_an_unknown_option_is_refused(tmp_path):
+    p = lc.create(tmp_path / "p")
+    pl.DataFrame({"a": np.arange(90.0), "b": np.arange(90.0) % 7, "third": 1.0}).write_parquet(
+        tmp_path / "t.parquet"
+    )
+    p.add(tmp_path / "t.parquet")
+    with pytest.raises(PipelineError, match="Unknown option 'size'"):
+        p.chart("t", "a", "b", kind="bubbles", options={"size": "third"})
+    drawn = p.chart("t", "a", kind="histogram", options={"smoothing": 2})
+    assert (
+        drawn["result"]["notes"][-1]
+        == "Not used: smoothing. A chart of the kind histogram has no such option."
+    )

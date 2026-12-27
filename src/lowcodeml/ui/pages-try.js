@@ -41,7 +41,7 @@ export function tryParts(app, model, { unit = () => "" } = {}) {
     }
     if (mine !== latest) return; // something else was typed while this was worked out
     const top = r.reasons.slice(0, SHOWN), rest = r.reasons.slice(SHOWN), title = "What pushes this answer", signed = (v) => `${v > 0 ? "+" : ""}${num(v, 3)}`;
-    const lines = top.map((c) => ({ label: `${c.feature} = ${wordOf(c.value)}`, value: c.contribution }));
+    const lines = top.map((c) => ({ label: `${c.feature} = ${wordOf(c.label ?? c.value)}`, value: c.contribution }));
     if (rest.length) lines.push({ label: plural(rest.length, "other input"), value: rest.reduce((sum, c) => sum + c.contribution, 0) });
     says.replaceChildren(h("p", { class: "lead" }, r.said), h("p", null, r.careful), ...(r.notes.length ? [notice("warn", r.notes.length === 1 ? r.notes[0] : list(r.notes))] : []),
       h("div", null, button("Add to report", async () => app.keep(await app.act("tried_row", { model, values, ...start, outcome: outcome || null })), "text", { title: "This keeps the values of this row in the report." })),

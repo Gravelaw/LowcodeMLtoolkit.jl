@@ -3,8 +3,11 @@
 import { button, empty, fold, h, input, more, notice, num, plural, problem, progress, s, section, select, table, tell, toast } from "./core.js";
 import { blankBar, valuesOf } from "./column-list.js";
 import { short } from "./chart-plot.js";
+import { mayName, namesOf, openNames } from "./pages-codes.js";
 import { kindOf } from "./pages-data.js";
 import { openClean } from "./pages-quality.js";
+import { targetDialog } from "./pages-target.js";
+import { versusPart } from "./pages-versus.js";
 
 const AT_FIRST = 5, COLUMNS = 40, FIRST = 20000, PICKED = 200000;
 /** The overview that is being made for a table, so that coming back to the page does not start another one. */
@@ -21,7 +24,7 @@ export const STATIONS = [
   ["The whole table", [["overview", "What is in it?"], ["blanks", "Where are the blanks?"]]],
   ["One or two columns", [["chart", "How is a column spread?", false, { kind: "histogram" }], ["chart", "Make a chart"], ["relate", "Do two things go together?", true]]],
   ["Groups", [["glance", "How do the groups compare at a glance?"], ["groups", "Is a difference real?", true], ["visits", "Do two groups differ over several visits?", true]]],
-  ["Time", [["pattern", "Is there a trend or a season?"], ["change", "Why did a number change?"], ["howlong", "How long until it happens?", true], ["sooner", "What makes it happen sooner?", true]]],
+  ["Time", [["pattern", "Is there a trend or a season?"], ["standout", "What stands out for this number?"], ["change", "Why did a number change?"], ["howlong", "How long until it happens?", true], ["sooner", "What makes it happen sooner?", true]]],
   ["Many columns", [["chart", "Which columns move together?", false, { kind: "together" }], ["regression", "What goes with an outcome, all else equal?", true]]],
   ["Rows", [["alike", "Which rows are alike?"], ["unusual", "Which rows are unusual?"]]],
 ];
@@ -62,8 +65,8 @@ function leads(app, name, f, target) {
   for (const step of f.next) {
     if (step.do === "clean") out.unshift([step.text, app.address("data", { table: name, view: "clean" }), () => openClean(app, name, f.columns)]);
     else if (step.do === "blanks") out.unshift([step.text, app.address("data", { table: name, view: "clean", show: "blanks" })]);
-    else if (step.do === "test") out.push([step.text, to(step.question === "groups" ? { q: "groups", a: step.value, b: step.group } : { q: "relate", a: step.first, b: step.second })]);
-    else if (step.do === "change") out.unshift([step.text, to({ q: "change", ...(step.value && { a: step.value }) })]);
+    else if (step.do === "test") out.push([step.text, to({ ...(step.question === "groups" ? { q: "groups", a: step.value, b: step.group } : { q: "relate", a: step.first, b: step.second }), ...(f.where && { where: f.where }) })]);
+    else if (step.do === "change") out.unshift([step.text, to({ q: "change", ...(step.value && { a: step.value }), ...(f.where && { where: f.where }) })]);
     else if (step.do === "together") out.unshift([step.text, to({ q: "chart", kind: "together" })]);
     else if (step.do === "prepare") out.push([step.text, async () => {
       const now = app.view.tables[name].prep ?? {}, [[column, own]] = Object.entries(step.prep.columns);
@@ -79,17 +82,17 @@ function card(app, name, r, f, facts, redraw) {
   const steps = leads(app, name, f, r.target), sentence = f.sentence, [first] = steps;
   // A step to another page is a link, also where it takes something along. The rest are buttons.
   const lead = ([words, where, take], text = words) => (typeof where === "string" ? h("a", { href: where, ...(take && { onclick: (e) => { e.preventDefault(); take(); } }) }, text) : button(text, where, "text"));
-  const keep = () => app.keep({ title: f.columns.length ? f.columns.join(" and ") : "Rows", table: name, text: sentence, scope: `${r.scope.note[0].toUpperCase()}${r.scope.note.slice(1)}`, method: f.hint && `Strength ${f.hint}, from 0 to 1.`, notes: [f.sample && `From ${num(r.looked.used)} rows picked at random.`].filter(Boolean), overview: { id: f.id, understand: r.understand } });
+  const keep = () => app.keep({ title: f.columns.length ? f.columns.join(" and ") : "Rows", table: name, text: sentence, scope: `${r.scope.note[0].toUpperCase()}${r.scope.note.slice(1)}`, method: f.hint && `Strength ${f.hint}, from 0 to 1.`, notes: [f.sample && `From ${num(r.looked.used)} rows picked at random.`].filter(Boolean), overview: { id: f.id, understand: r.understand, ...(r.where && { where: r.where }) } });
   const aside = async () => {
-    await app.act("set_aside", { table: name, finding: f.id, understand: r.understand });
+    await app.act("set_aside", { table: name, finding: f.id, understand: r.understand, where: r.where });
     toast("Set aside. It comes back if the table changes and this does too.", false, { words: "Undo", act: async () => {
       await app.act("set_aside", { table: name, finding: f.id, aside: false });
       redraw();
     } });
     redraw();
   };
-  const sure = f.word ? [`${f.word[0].toUpperCase()}${f.word.slice(1)}. `, h("small", null, `${plural(f.rows, "row")}.`), f.sample && [" ", h("span", { class: "tag" }, "from a sample")]] : f.why ? h("small", null, f.why) : f.class !== 4 && h("small", null, `Counted in ${r.scope.note}.`);
-  return h("li", { class: "finding", "data-id": f.id }, h("h3", null, first ? lead(first, sentence) : sentence), sure && h("p", null, sure),
+  const sure = f.word ? [`${f.word[0].toUpperCase()}${f.word.slice(1)}. `, h("small", null, `${plural(f.rows, "row")}${f.where ? `, where ${f.where}` : ""}.`), f.sample && [" ", h("span", { class: "tag" }, "from a sample")]] : f.why ? h("small", null, f.where ? `Where ${f.where}. ${f.why}` : f.why) : (f.class !== 4 || f.where) && h("small", null, `Counted in ${r.scope.note}.`);
+  return h("li", { class: "finding", "data-id": f.id }, h("h3", null, first ? lead(first, sentence) : sentence), sure && h("p", null, sure), f.inside && h("p", null, f.inside.text),
     h("div", { class: "row" }, first && lead(first), button("Add to report", keep, "text", { "aria-label": `Add to report: ${sentence}` }), more(...steps.slice(1).map((one) => lead(one)), button("Set aside", aside, "text"))), pictureOf(f, facts));
 }
 
@@ -109,7 +112,7 @@ function questionPart(app, name, r, redraw, make) {
     make();
   });
   const later = button("Not now", async () => {
-    await app.act("set_aside", { table: name, finding: q.id, understand: r.understand });
+    await app.act("set_aside", { table: name, finding: q.id, understand: r.understand, where: r.where });
     toast("The question comes again when the table changes.");
     redraw();
   }, "text", { "aria-label": `Not now: ${q.text}` });
@@ -135,7 +138,7 @@ function findingsPart(app, name, r, redraw, show) {
  * box stays where it is, so nobody loses a letter while typing. */
 function columnsPart(app, name, find) {
   const order = {}, from = h("p", { hidden: true });
-  let r = null, all = [], link = new Map();
+  let r = null, codes = new Set(), all = [], link = new Map();
   const { types, roles, derived } = app.view.tables[name], holder = h("div", { class: "wide quality" }), said = h("small", { role: "status" }), narrow = innerWidth < 640;
   const known = (render) => (f) => (r ? render(f) : h("i", null, "…")), goes = (f) => (link.has(f.name) ? `${link.get(f.name).word}, ${Math.abs(link.get(f.name).strength).toFixed(2)}` : "–");
   const draw = () => {
@@ -144,7 +147,7 @@ function columnsPart(app, name, find) {
     holder.replaceChildren(table([
       { key: "name", label: "Column", sort: true, head: true, render: (f) => h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(types[f.name])), h("a", { href: app.address("explore", { table: name, q: "chart", across: f.name }) }, f.name), roles[f.name] === "target" && h("span", { class: "tag gold" }, "target")) },
       // On a phone the other columns would push the table out of the screen, so blanks and a link stand below the values.
-      { key: "values", label: "Values", render: known((f) => [roles[f.name] === "id" ? h("i", null, "names the row") : valuesOf(f), narrow && f.missing > 0 && h("small", null, `${f.missing_pct.toFixed(1)}% blank`), narrow && link.has(f.name) && h("small", null, `Goes with ${r.understand}: ${goes(f)}`)].filter(Boolean)) },
+      { key: "values", label: "Values", render: known((f) => [roles[f.name] === "id" ? h("i", null, "names the row") : [namesOf(app, name, f.name) ? h("span", null, Object.values(namesOf(app, name, f.name)).slice(0, 4).join(", ")) : valuesOf(f), codes.has(f.name) && mayName(app, name, f) && !namesOf(app, name, f.name) && button("Name the codes", () => openNames(app, name, f.name), "text", { "aria-label": `Name the codes of ${f.name}` })], narrow && f.missing > 0 && h("small", null, `${f.missing_pct.toFixed(1)}% blank`), narrow && link.has(f.name) && h("small", null, `Goes with ${r.understand}: ${goes(f)}`)].filter(Boolean)) },
       !narrow && { key: "missing_pct", label: "Blank", num: true, sort: true, render: known((f) => blankBar(f.missing_pct, f.missing ? `${f.missing_pct.toFixed(1)}%` : "0")) },
       !narrow && { key: "unique", label: "Different", num: true, sort: true, render: known((f) => num(f.unique)) },
       !narrow && r?.understand && { key: "link", label: `Goes with ${r.understand}`, sort: (f) => link.get(f.name)?.low ?? null, render: goes },
@@ -152,6 +155,7 @@ function columnsPart(app, name, find) {
   };
   const update = (now) => {
     r = now;
+    codes = new Set(r?.maybe_codes ?? []);
     all = r?.columns ?? [...Object.keys(types), ...derived].map((c) => ({ name: c }));
     link = new Map((r?.with ?? []).map((k) => [k.columns.find((c) => c !== r.understand) ?? r.understand, k]));
     from.hidden = !r?.first;
@@ -178,14 +182,52 @@ function linksPart(app, name, r) {
   r.looked.found > best.length && h("p", null, h("small", null, `The ${best.length} strongest of ${num(r.looked.found)}.`)));
 }
 
+/** Without a target: what a model could learn to predict, each with the reason. */
+function predictPart(app, name, r) {
+  if (!r.could_predict?.length) return null;
+  const explores = app.view.task === "analysis";
+  const go = (c) => (explores ? h("a", { href: app.address("explore", { table: name, understand: c }) }, `See what goes with ${c}`) : button("Predict it…", () => targetDialog(app, name), "text", { "aria-label": `Predict ${c}…` }));
+  return section("What could you predict?", null, h("ul", { class: "found" }, r.could_predict.map((c) => h("li", null, h("div", null, h("b", null, c.column), h("small", null, `${c.why} ${c.task === "regression" ? "A number." : "A label."}`)), h("div", { class: "tools" }, go(c.column))))),
+    h("p", null, h("small", null, explores ? ["This project explores. To train a model, choose another purpose in the ", h("a", { href: app.address("project") }, "project settings"), "."] : "These are guesses from names and links. Only you know what is worth knowing in advance.")));
+}
+
+/** Several measures in one column: each by itself, because together their numbers say nothing. */
+function measuresPart(app, name, r, make) {
+  return (r.measures ?? []).map((m) => section(`${m.column}, one measure per ${m.by}`, null, table([
+    { key: "label", label: m.by, head: true },
+    { key: "rows", label: "Rows", num: true, render: (p) => num(p.rows) },
+    { key: "min", label: "Smallest", num: true, render: (p) => (p.min == null ? "–" : short(p.min)) },
+    { key: "low", label: "Middle half", num: true, render: (p) => (p.low == null ? "–" : `${short(p.low)} to ${short(p.high)}`) },
+    { key: "median", label: "Median", num: true, render: (p) => (p.median == null ? "–" : short(p.median)) },
+    { key: "max", label: "Largest", num: true, render: (p) => (p.max == null ? "–" : short(p.max)) },
+    m.unit && { key: "units", label: "Unit", render: (p) => p.units.join(", ") },
+    m.parts.some((p) => p.beyond) && { key: "beyond", label: "Beyond the limit", num: true, render: (p) => num(p.beyond ?? 0) },
+  ].filter(Boolean), m.parts, { label: `${m.column} for each ${m.by}` }),
+  m.repeats.length > 0 && fold(`Entered twice (${num(m.repeated)})`, h("ul", null, m.repeats.map((one) => h("li", null, one.text))), m.repeated > m.repeats.length && h("small", null, `The first ${m.repeats.length}.`)),
+  h("div", { class: "row" }, h("a", { href: app.address("explore", { table: name, q: "chart", across: m.column, panels: m.by }) }, `A chart for each ${m.by}`), button("It is one measure", async () => {
+    await app.act("measures", { table: name, columns: { [m.column]: false } });
+    make();
+  }, "text"))));
+}
+
 /** The page: the questions at the left, what the table holds at the right. */
 export function overviewPart(app, name, dates) {
-  const key = JSON.stringify([app.id, name]), find = findBox(key), wanted = app.query.understand || null, holder = h("div", { class: "says" }), { node: stage, say } = progress(), id = JSON.stringify([key, wanted]);
+  const key = JSON.stringify([app.id, name]), find = findBox(key), wanted = app.query.understand || null, where = app.query.where || null, holder = h("div", { class: "says" }), { node: stage, say } = progress(), id = JSON.stringify([key, wanted, where]);
   const { types, roles, derived, rows } = app.view.tables[name], target = Object.keys(roles).find((c) => roles[c] === "target");
   const waits = target && app.view.task !== "analysis" && app.view.split?.table !== name;
   const all = [...Object.keys(types), ...derived].filter((c) => !["id", "ignore", "weight"].includes(roles[c]) && !(waits && c === target));
-  const asked = select([["", target && !waits ? `${target}, the target` : "Nothing in particular"], ...all.filter((c) => c !== target).map((c) => [c, c])], wanted ?? "", (c) => app.go("explore", { table: name, ...(c && { understand: c }) }));
-  const params = { table: name, ...(wanted && { understand: wanted }) };
+  /** The same page with something else chosen above it. */
+  const again = (change) => app.go("explore", { ...app.query, table: name, ...change });
+  const asked = select([["", target && !waits ? `${target}, the target` : "Nothing in particular"], ...all.filter((c) => c !== target).map((c) => [c, c])], wanted ?? "", (c) => again({ understand: c }));
+  const params = { table: name, ...(wanted && { understand: wanted }), ...(where && { where }) };
+  const only = input(where ?? "", { class: "mono", placeholder: "All rows", title: 'A formula, such as region == "West"' });
+  only.addEventListener("change", () => only.value.trim() !== (where ?? "") && again({ where: only.value.trim() }));
+  const mine = new Set([...Object.keys(types), ...derived]), other = app.query.with in app.view.tables && app.query.with !== name ? app.query.with : null;
+  const others = Object.entries(app.view.tables).filter(([n, t]) => n !== name && [...Object.keys(t.types), ...t.derived].some((c) => mine.has(c))).map(([n]) => n);
+  const against = others.length > 0 && select([["", "No other table"], ...others.map((n) => [n, n])], other ?? "", (n) => again({ with: n, by: null }));
+  // On a phone these two would push the findings out of sight.
+  const narrow = matchMedia("(width < 700px)").matches, further = [h("label", { class: "beside understand" }, h("span", null, "Only rows where"), only), against && h("label", { class: "beside understand" }, h("span", null, "Compare with"), against)];
+  const versus = other && versusPart(app, name, other, () => again({ with: null, by: null }));
   const say_ = (r) => tell(r.findings.length ? `Overview ready, ${plural(r.findings.length, "finding")}.` : r.nothing);
   const columns = columnsPart(app, name, find);
   /** Everything but the columns is drawn anew, around them. */
@@ -198,7 +240,7 @@ export function overviewPart(app, name, dates) {
   const show = (r, ...above) => {
     const at = document.activeElement, card_ = at?.closest?.(".finding"), place = card_ ? [...card_.querySelectorAll("a, button")].indexOf(at) : -1;
     columns.update(r);
-    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show)], [linksPart(app, name, r)]);
+    around([...above, r.old && notice("warn", "The table or its settings changed after this overview was made.", button("Update", () => make(true))), questionPart(app, name, r, load, make), findingsPart(app, name, r, load, show)], [...measuresPart(app, name, r, make), linksPart(app, name, r), predictPart(app, name, r)]);
     // The keyboard stays where it was when the exact numbers replace the first ones.
     if (card_) holder.querySelector(`[data-id="${card_.dataset.id}"]`)?.querySelectorAll("a, button")[place]?.focus();
   };
@@ -248,5 +290,5 @@ export function overviewPart(app, name, dates) {
     }
   }
   load();
-  return { node: h("div", { class: "overview" }, questionList(app, name, dates), h("div", { class: "says" }, h("label", { class: "beside understand" }, h("span", null, "What do you want to understand?"), asked), holder)) };
+  return { node: h("div", { class: "overview" }, questionList(app, name, dates), h("div", { class: "says" }, h("div", { class: "row" }, h("label", { class: "beside understand" }, h("span", null, "What do you want to understand?"), asked), narrow && !where && !other ? fold("Only some rows, or another table", ...further) : further), versus, holder)) };
 }

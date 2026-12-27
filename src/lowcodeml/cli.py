@@ -432,6 +432,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--reset", action="store_true", help="take earlier names back first")
 
+    p = command("names", "Show or give names for codes, such as 3 = Phase III")
+    p.add_argument("table")
+    p.add_argument("column", nargs="?")
+    p.add_argument("names", nargs="*", type=_pair, metavar="code=name")
+    p.add_argument("--title", help="what the column is called in full")
+    p.add_argument(
+        "--kind", choices=["steps", "labels", "amounts"], help="what the codes are (default: steps)"
+    )
+    p.add_argument(
+        "--from",
+        dest="names_file",
+        metavar="FILE",
+        help="a table with column, code and name, or a data dictionary of REDCap",
+    )
+    p.add_argument("--clear", action="store_true", help="take the names of this column away")
+
+    p = command("measures", "Say that a column holds something else for each label of another")
+    p.add_argument("table")
+    p.add_argument(
+        "columns",
+        nargs="*",
+        type=_pair,
+        metavar="column=by",
+        help="such as value=test; value=no for one measure",
+    )
+
     p = command("steps", "Show the table steps, or replace them from a JSON file")
     p.add_argument("table")
     p.add_argument("file", nargs="?")
@@ -487,7 +513,46 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("overview", "What stands out in a table, and where to look next")
     p.add_argument("table")
     p.add_argument("--understand", metavar="COLUMN", help="show first what goes with this column")
+    p.add_argument("--where", metavar="FORMULA", help="only rows where this is true")
     p.add_argument("--all", action="store_true", help="show all findings, not only the first five")
+    p.add_argument(
+        "--even-so", action="store_true", help="also when it can show locked test rows of another table"
+    )
+
+    p = command("about", "What there is to know about a column, or how strongly two go together")
+    p.add_argument("table")
+    p.add_argument("column")
+    p.add_argument("second", nargs="?", help="a second column")
+    p.add_argument("--where", metavar="FORMULA", help="only rows where this is true")
+
+    p = command("stands-out", "What moved a number, how it changed, and its largest groups")
+    p.add_argument("table")
+    p.add_argument("value", nargs="?", help="a number column, or nothing for the number of rows")
+    p.add_argument("--how", choices=["sum", "mean"], default="sum", help="its total or its average")
+    p.add_argument("--months", type=int, choices=[1, 3, 6, 12], help="the last full months to look at")
+    p.add_argument(
+        "--against", choices=["before", "year"], default="before", help="the months before, or a year ago"
+    )
+    p.add_argument("--where", metavar="FORMULA", help="only rows where this is true")
+
+    p = command("blanks", "Which columns are blank in the same rows, and what goes with it")
+    p.add_argument("table")
+
+    p = command("compare-tables", "What is different in a table since another one, such as last month")
+    p.add_argument("table")
+    p.add_argument("other", help="the older table")
+    p.add_argument(
+        "--by",
+        action="append",
+        metavar="COLUMN",
+        help="a column that names the row, found if left out; repeatable",
+    )
+    p.add_argument(
+        "--keep",
+        nargs=2,
+        metavar=("WHICH", "NAME"),
+        help="keep the rows that are new, gone or changed as a table",
+    )
 
     p = command("fills", "Suggest how models should fill the blanks of each column, and why")
     p.add_argument("table")
@@ -526,8 +591,59 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--visit", type=_pair, metavar="COLUMN=VALUE", help="or the row of this visit")
     p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
 
-    test = sub.add_parser("test", help="Tests that need more than two columns")
+    test = sub.add_parser("test", help="Statistical tests, and the record of all tests done")
     kinds = test.add_subparsers(dest="test", required=True, metavar="kind")
+
+    def belongs(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
+        text = "the question this test belongs to; its tests are adjusted together"
+        p.add_argument("--question", "--family", dest="family", default="", metavar="NAME", help=text)
+
+    p = command("groups", "Is a number different between groups?", kinds)
+    p.add_argument("table")
+    p.add_argument("value", help="column with the number")
+    p.add_argument("group", help="column with the groups")
+    p.add_argument("--only", type=_names, metavar="a,b", help="only these groups")
+    p.add_argument(
+        "--pair", type=_names, metavar="a,b", help="columns that link two measurements of one case"
+    )
+    p.add_argument("--rank", action="store_true", help="compare typical values by rank instead of averages")
+    p.add_argument("--shuffle", action="store_true", help="with --rank: a p-value from shuffled groups")
+    text = "with --rank: which row stands for a person who has several"
+    p.add_argument("--one-row", choices=["first", "last", "average"], help=text)
+    p.add_argument("--smallest", type=float, metavar="SIZE", help="the smallest difference that matters")
+    belongs(p)
+
+    p = command("columns", "Do two columns go together?", kinds)
+    p.add_argument("table")
+    p.add_argument("first")
+    p.add_argument("second")
+    text = "for two numbers: a straight line (pearson, the default) or any steady rise or fall"
+    p.add_argument("--method", choices=["pearson", "spearman", "kendall"], help=text)
+    belongs(p)
+
+    p = command("regression", "What goes with an outcome, all else equal?", kinds)
+    p.add_argument("table")
+    p.add_argument("outcome")
+    p.add_argument("factors", nargs="+", metavar="factor")
+    text = "rows that share a value of these columns are alike"
+    p.add_argument("--cluster", type=_names, metavar="a,b", help=text)
+    text = "compare the labels of a factor with this one, such as arm=placebo (repeat for more)"
+    p.add_argument("--reference", action="append", default=[], metavar="FACTOR=LABEL", help=text)
+    belongs(p)
+
+    p = command("log", "Every test done so far, with p-values that allow for how many there were", kinds)
+    p.add_argument("question", nargs="?", help="only the tests of this question")
+    p = command("again", "Do a test of the log again, with the same settings", kinds)
+    p.add_argument("number", type=int, help="its number in the log")
+    p = command("question", "Close the list of tests of a question, and choose how it is adjusted", kinds)
+    p.add_argument("name")
+    opened = p.add_mutually_exclusive_group()
+    opened.add_argument("--close", action="store_true", help="no new tests belong to it from now on")
+    opened.add_argument("--open", action="store_true", help="tests may be added again (Holm)")
+    text = "holm: no false finding at all, at 5%%. fdr: few of the findings false, only for a closed list"
+    p.add_argument("--adjust", choices=["holm", "fdr"], help=text)
+
     p = command("visits", "Do two arms differ at each of several visits? (mixed model)", kinds)
     p.add_argument("table")
     p.add_argument("outcome", help="column with the number that was measured")
@@ -538,8 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reference", metavar="ARM", help="compare with this arm (default: placebo or control)")
     p.add_argument("--baseline", metavar="COLUMN", help="the number before the treatment")
     p.add_argument("--factor", action="append", metavar="COLUMN", help="hold this equal too")
-    p.add_argument("--where", metavar="FILTER", help="only rows where this formula holds")
-    p.add_argument("--family", default="", help="name for tests that belong together")
+    belongs(p)
 
     p = command("survival", "How long until something happens: curves by group, or hazard ratios of factors")
     p.add_argument("table")
@@ -1334,6 +1449,30 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.each_id_once is not None:
             data.set_counts_once(store, args.table, args.each_id_once)
         return store.table_entry(args.table)["roles"], 0
+    if name == "names":
+        from . import codes
+
+        if args.names_file:
+            return codes.from_file(store, args.table, args.names_file), 0
+        if (args.names or args.title is not None or args.kind or args.clear) and not args.column:
+            raise PipelineError("Say which column the names are for.", "usage")
+        if args.clear:
+            codes.set_names(store, args.table, {args.column: None})
+        elif args.names or args.title is not None or args.kind:
+            old = codes.codes_of(store, args.table).get(args.column, {"names": {}})
+            given = {"names": old["names"] | dict(args.names)}
+            given |= {k: v for k, v in (("title", args.title), ("kind", args.kind)) if v is not None}
+            codes.set_names(store, args.table, {args.column: given})
+        if args.column:
+            return codes.to_name(store, args.table, args.column), 0
+        return {"codes": codes.codes_of(store, args.table)}, 0
+    if name == "measures":
+        from . import measures
+
+        if args.columns:
+            given = {c: False if by.lower() == "no" else by or None for c, by in args.columns}
+            measures.set_measures(store, args.table, given)
+        return measures.facts(store, args.table), 0
     if name == "outcomes":
         given = {**dict(args.name), **dict.fromkeys(args.unknown)}
         if args.reset or given:
@@ -1393,8 +1532,21 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if chosen:
             raise PipelineError("--alike, --times and --accept-time need --similar.", "usage")
         return project.suggest_cleaning(args.table), 0
+    if name == "stands-out":
+        chosen = {"how": args.how, "months": args.months, "against": args.against, "where": args.where}
+        return project.stands_out(args.table, args.value, **chosen), 0
+    if name == "about":
+        return project.about(args.table, args.column, args.second, args.where), 0
+    if name == "blanks":
+        return project.blanks(args.table), 0
+    if name == "compare-tables":
+        if args.keep:
+            return project.keep_differences(args.table, args.other, *args.keep, by=args.by), 0
+        return project.compare_tables(args.table, args.other, args.by), 0
     if name == "overview":
-        return project.overview(args.table, args.understand) | {"all": args.all}, 0
+        if args.even_so:
+            project.may_explore(args.table)
+        return project.overview(args.table, args.understand, args.where) | {"all": args.all}, 0
     if name == "fills":
         return project.suggest_fills(args.table), 0
     if name == "profile":
@@ -1518,6 +1670,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         if args.visit:
             options |= dict(zip(("visit_column", "visit"), args.visit, strict=True), one_row="visit")
         return project.describe_groups(args.table, args.columns or None, args.by, **options), 0
+    if name == "test" and args.test != "visits":
+        return _test(project, args), 0
     if name == "test":
         options = {"main_visit": args.main, "reference": args.reference, "baseline": args.baseline}
         options |= {"factors": args.factor, "where": args.where, "family": args.family}
@@ -2014,7 +2168,9 @@ def _run_chart(store: Store, args: argparse.Namespace) -> Any:
         raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
     names = ("across", "up", "also", "colour", "panels", "summary", "kind", "where", "columns")
     chosen = {n: getattr(args, n) for n in ("order", "groups", "smoothing", "parts", "middle", "week")}
-    drawn = chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
+    drawn = chartmaker.with_unused(
+        chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
+    )
     if args.save:
         saved = chartmaker.save_chart(store, args.save, args.table, drawn["settings"])
         drawn |= {"id": saved["id"], "name": saved["name"]}
@@ -2262,6 +2418,38 @@ def show(result: Any) -> str:
         return show_groups(result)
     if "visit_covariance" in result:
         return show_visits(result)
+    if "tests" in result and "questions" in result:
+        return show_tests(result)
+    if "adjustment" in result and "closed" in result:
+        how = "Holm" if result["adjustment"] == "holm" else "false discovery rate"
+        return f"{result['name']}: {result['tests']} tests, {'closed' if result['closed'] else 'open'}, {how}"
+    if "estimand" in result and "checks" in result and "number" in result:
+        return show_test(result)
+    if "codes" in result and "alike" in result:
+        lines = [result["title"] or result["column"]]
+        lines += [
+            f"  {c['code']:>8}  {c['name'] or '(no name)':40} {c['rows']:>9,} rows" for c in result["codes"]
+        ]
+        same = result["alike"]
+        return "\n".join([*lines, *([f"The same codes are in {', '.join(same)}."] if same else [])])
+    if "left_out" in result and "named" in result:
+        lines = [f"left out: {i['why']}" for i in result["left_out"]]
+        return "\n".join([*lines, f"Names were given to {len(result['named']):,} columns."])
+    if result.keys() == {"codes"}:
+        names = result["codes"].items()
+        return "\n".join(
+            f"{c}: {', '.join(f'{k} = {n}' for k, n in e['names'].items())}" for c, e in names
+        ) or ("No column has names for its codes.")
+    if result.keys() == {"measures", "facts"}:
+        return show_measures(result)
+    if {"table", "groups", "note", "scope"} == result.keys():
+        return show_blanks(result)
+    if "sentences" in result and "largest" in result:
+        return "\n".join([*result["sentences"], result["scope"]["note"]])
+    if "columns" in result and ("odd" in result or "inside" in result):
+        return show_about(result)
+    if "scopes" in result and "other" in result:
+        return show_versus(result)
     if "maybe_codes" in result and "findings" in result:
         return show_overview(result)
     if "column_tree" in result:
@@ -2420,6 +2608,75 @@ def show_visits(result: dict) -> str:
     return "\n".join([*lines, "", result["method"], *checks, result["scope"]["note"]])
 
 
+def _test(project: Project, args: argparse.Namespace) -> Any:
+    if args.test == "log":
+        return {"tests": project.test_log(args.question), "questions": project.test_questions()}
+    if args.test == "again":
+        return project.test_again(args.number)
+    if args.test == "question":
+        closed = True if args.close else False if args.open else None
+        if closed is None and args.adjust is None:
+            raise PipelineError("Say what to change: --close, --open or --adjust.", "usage")
+        return project.set_question(args.name, closed, args.adjust)
+    shared = {"where": args.where, "family": args.family}
+    if args.test == "groups":
+        shared |= {"groups": args.only, "pair": args.pair, "one_row": args.one_row}
+        shared |= {"method": "rank" if args.rank else "mean", "permutation": args.shuffle}
+        return project.compare_groups(
+            args.table, args.value, args.group, smallest_effect=args.smallest, **shared
+        )
+    if args.test == "columns":
+        if args.method:
+            shared["method"] = args.method
+        return project.relate(args.table, args.first, args.second, **shared)
+    pairs = [r.partition("=") for r in args.reference]
+    if wrong := next((r for r, (_, sign, _) in zip(args.reference, pairs, strict=True) if not sign), None):
+        raise PipelineError(f"'{wrong}' is not a reference. Write arm=placebo.", "usage")
+    references = {factor: label for factor, _, label in pairs}
+    return project.regression(
+        args.table, args.outcome, args.factors, cluster=args.cluster, references=references or None, **shared
+    )
+
+
+def show_test(result: dict) -> str:
+    """One test: the answer, its numbers and what to check."""
+    lines = [result["sentence"], *([result["verdict"]] if result.get("verdict") else []), ""]
+    for t in result.get("terms", []):
+        low, high = t["interval"]
+        said = "" if t["p"] is None else f"  p {t['p']:.3g}"
+        lines.append(f"  {t['term'][:32]:32} {t['estimate']:+10.4g}  ({low:.4g} to {high:.4g}){said}")
+    effect = result.get("effect") or {}
+    if effect.get("value") is not None:
+        lines.append(f"{effect['name']} {effect['value']:.3g}")
+    checks = [f"look: {c['check']}: {c['detail']}" for c in result["checks"] if not c["ok"]]
+    before = [result["earlier"]["text"]] if result.get("earlier") else []
+    logged = f"Test {result['number']} in the log."
+    return "\n".join([*lines, result["method"], *checks, result["scope"]["note"], *before, logged])
+
+
+def show_tests(result: dict) -> str:
+    """The log, with the tests of each question together."""
+    asked = {q["name"]: q for q in result["questions"]}
+    lines = []
+    for name in dict.fromkeys(t["family"] for t in result["tests"]):
+        those, q = [t for t in result["tests"] if t["family"] == name], asked.get(name, {})
+        closed = ", closed" if q.get("closed") else ""
+        lines.append(f"{name or 'No question of their own'} ({those[0]['adjusted_by']}{closed})")
+        for t in those:
+            numbers = [f"{k} {'' if t[v] is None else format(t[v], '.3g'):8}" for k, v in _P_VALUES]
+            said = [v if isinstance(v, list) else [v] for k, v in t["variables"].items() if k in _WHO]
+            columns = ", ".join(str(v) for one in said for v in one)
+            lines.append(
+                f"  {t['number']:>4}  {'  '.join(numbers)}  {t['table']}: {columns}  {t['note'] or ''}".rstrip()
+            )
+        lines += [f"  {c['time'][:10]}  {c['text']}" for c in q.get("changes", [])]
+    return "\n".join(lines) or "No test was done yet."
+
+
+_P_VALUES = (("p", "p"), ("adjusted", "p_adjusted"))
+_WHO = ("value", "group", "first", "second", "outcome", "factors", "time", "event")
+
+
 def show_overview(result: dict) -> str:
     found = result["findings"] if result["all"] else result["findings"][:5]
     head = f"What stands out in {result['table']}"
@@ -2428,13 +2685,68 @@ def show_overview(result: dict) -> str:
         lines.append(f"{number}. {f['sentence']}")
         if f.get("hint"):
             lines.append(f"   {f['word']}: {f['hint']}")
+        if f.get("inside"):
+            lines.append(f"   {f['inside']['text']}")
     lines += [result["nothing"]] if result["nothing"] else []
     if len(found) < len(result["findings"]):
         lines.append(f"{len(result['findings']) - len(found)} more with --all.")
     lines += [f"question: {q['text']} {q['why']}" for q in result["questions"][:1]]
+    if result.get("could_predict"):
+        lines.append("What you could predict:")
+        lines += [f"  {c['column']}: {c['why']}" for c in result["could_predict"]]
     if result["asleep"]:
         lines.append(f"Set test rows aside, then see what goes with {result['target']}.")
     return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), result["scope"]["note"]])
+
+
+def show_blanks(result: dict) -> str:
+    lines = []
+    for g in result["groups"]:
+        lines.append(f"{g['text']} {g['clue'] or ''}".strip())
+        lines += [f"  {g['why']}"] if g["why"] else []
+    return "\n".join([*lines, *([f"note: {result['note']}"] if result["note"] else []), result["scope"]])
+
+
+def show_about(result: dict) -> str:
+    if len(result["columns"]) == 2:
+        sure = (
+            f"{result['word'].capitalize()}. Strength {result['hint']}, from 0 to 1."
+            if result["link"]
+            else None
+        )
+        lines = [result.get("text"), sure, (result.get("inside") or {}).get("text"), result["note"]]
+    else:
+        lines = [result["blanks"] or "No blanks.", *result["odd"]]
+        lines += [f"Goes with {k['column']}: {k['word']}, {abs(k['strength']):.2f}" for k in result["with"]]
+        lines += [result["note"], (result["time"] or {}).get("text")]
+    return "\n".join([*filter(None, lines), result["scope"]["note"]])
+
+
+def show_versus(result: dict) -> str:
+    lines = [result["text"]]
+    lines += [
+        f"  {c['column']:24} {c['status']:8} {c['text']}"
+        for c in result["columns"]
+        if c["status"] in ("changed", "new", "gone")
+    ]
+    scopes = [f"{t}: {note}" for t, note in result["scopes"].items()]
+    return "\n".join([*lines, *(f"note: {n}" for n in result["notes"]), *scopes])
+
+
+def show_measures(result: dict) -> str:
+    lines = [f"{c}: one measure" for c, by in result["measures"].items() if not by]
+    for m in result["facts"]:
+        lines.append(f"{m['column']}, by {m['by']}:")
+        lines.append(f"  {'':24} {'rows':>9} {'smallest':>10} {'median':>10} {'largest':>10}")
+        for p in m["parts"]:
+            numbers = " ".join(
+                f"{'' if p[k] is None else f'{p[k]:.4g}':>10}" for k in ("min", "median", "max")
+            )
+            lines.append(f"  {p['label'][:24]:24} {p['rows']:>9,} {numbers}")
+        lines += [f"  {r['text']}" for r in m["repeats"]]
+        if m["repeated"] > len(m["repeats"]):
+            lines.append(f"  {m['repeated'] - len(m['repeats']):,} more were entered twice.")
+    return "\n".join(lines) or "Nobody said yet that a column holds several measures."
 
 
 def show_clustermap(result: dict) -> str:
