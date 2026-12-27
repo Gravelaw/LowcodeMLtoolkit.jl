@@ -7,22 +7,21 @@ Calculations come from SciPy and statsmodels. Every test run in a project is wri
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from collections.abc import Callable
-from contextvars import ContextVar
 
 import numpy as np
 import polars as pl
 import scipy  # its parts load when they are first used
 
+from . import codes, ranks, renames
 from . import data as tables
 from . import portable as core
-from . import ranks, renames
 from .explore import doubts, filtered
 from .portable import PipelineError
-from .project import Store, file_lock, now
+from .project import Store
+from .testlog import logged, record
 
 LEVEL = 0.95
 
@@ -178,7 +177,7 @@ def _repeated_check(
             .row(0, named=True)
         )
         rows, different = found["rows"] or 0, found["keys"]
-        if not different or different >= 0.95 * rows:
+        if not different or different >= 0.95 * rows or tables.counts_things(lf, key):
             continue
         few = f"{rows:,} rows have only {different:,} different values of {key}"
         if found["__same"] and not several:
@@ -187,8 +186,10 @@ def _repeated_check(
                 f"separate answers, so its p-value is too small. Test a table with one row per {key} instead."
             )
             return [_check("repeated values", False, text)]
-        # Few values that come back all the time, such as category_id, are labels and not things with several rows.
-        if different >= max(20, 0.01 * rows) and different / rows < worst[0]:
+        # Few values that come back all the time, such as category_id, are labels and not things with several rows. The
+        # name of a person or a player says that they are not, also when there are only a few of them.
+        enough = 3 if tables.names_people(lf, key) else max(20, 0.01 * rows)
+        if different >= enough and different / rows < worst[0]:
             text = (
                 f"{few}. Rows with the same {key} are often alike, and the test counts each of them as a separate "
                 f"answer, so its p-value can be far too small. Test a table with one row per {key} instead."
@@ -403,6 +404,7 @@ def _sides(value: str, group: str, names: list[str]) -> str:
 # ---- tests
 
 
+@logged
 def compare_groups(
     store: Store,
     table: str,
@@ -440,7 +442,8 @@ def compare_groups(
             "No column of this table has the role group, so there is nothing to take one row of."
         )
     columns = [value, group, *pair, *([person] if person else [])]
-    chosen = [str(g) for g in groups] if groups else None
+    known = codes.codes_of(store, table)
+    chosen = [str(g) for g in codes.codes_for(known.get(group), groups)] if groups else None
     only = (group, chosen) if chosen else None
     df, n, checks, scope = _rows(store, table, columns, where, independent=not pair, only=only)
     stored = df[group].dtype
@@ -461,15 +464,16 @@ def compare_groups(
         checks.append(_check("separate groups", False, text))
     data = _groups(df, value, group, chosen)
     names = list(data)
+    said = codes.say(known, group, names)
     if pair:
         if len(names) != 2:
             raise PipelineError("A paired test compares exactly two groups.")
         a, b, lost = _matched(df, value, group, pair, names)
-        data = dict(zip(names, (a, b), strict=True))
+        data = dict(zip(said, (a, b), strict=True))
         n |= {"pairs": len(a), "used": 2 * len(a), "without_partner": n["used"] - 2 * len(a)}
         detail = f"{len(a):,} complete pairs; {lost:,} without a partner are left out."
         checks.append(_check("pairs", lost == 0, detail))
-        result = _paired(a, b, names, method)
+        result = _paired(a, b, said, method)
         # The method works on the differences, so their shape is what matters.
         shape = _shape_checks({"differences within pairs": a - b}, method)
         if result.get("unchanged"):
@@ -479,6 +483,7 @@ def compare_groups(
             text = f"With more than {ranks.MOST_PAIRS:,} pairs only the middle difference is given, without a range."
             shape.append(_check("range", True, text))
     else:
+        data = dict(zip(said, data.values(), strict=True))
         shape = _shape_checks(data, method)
         if method == "rank":
             result = _by_rank(data, permutation)
@@ -526,9 +531,9 @@ def compare_groups(
         "verdict": verdict,
         "scope": scope,
     }
-    if all(name in ("yes", "no") or not any(c.isalpha() for c in name) for name in names):
+    if all(name in ("yes", "no") or not any(c.isalpha() for c in name) for name in said):
         # 'yes' or '1' says nothing on its own: "Survived = 1" does.
-        for name in names:
+        for name in said:
             result["sentence"] = result["sentence"].replace(f"'{name}'", f"{group} = {name}")
     if method == "rank":
         from .charts import boxes_of
@@ -536,7 +541,7 @@ def compare_groups(
         result["boxes"] = boxes_of(data)
     variables = {"value": value, "group": group, "groups": chosen, "pair": ", ".join(pair), "where": where}
     variables |= {"permutation": permutation, "one_row": one_row}
-    return _record(store, table, result, variables, family)
+    return record(store, table, result, variables, family)
 
 
 ONE_ROW: dict[str, Callable[[pl.Expr], pl.Expr]] = {
@@ -862,6 +867,7 @@ def cramers_v(chi2: float, observed: np.ndarray) -> float | None:
     return math.sqrt(phi / size) if size > 0 else None
 
 
+@logged
 def relate_categories(
     store: Store, table: str, first: str, second: str, *, where: str | None = None, family: str = ""
 ) -> dict:
@@ -878,6 +884,8 @@ def relate_categories(
         )
     counts = dict(((r, c), k) for r, c, k in text.group_by("r", "c").len().iter_rows())
     observed = np.array([[counts.get((r, c), 0) for c in columns] for r in rows])
+    known = codes.codes_of(store, table)
+    rows, columns = codes.say(known, first, rows), codes.say(known, second, columns)
     chi2, _, _, expected = scipy.stats.chi2_contingency(observed, correction=False)
     total = observed.sum()
     effect = {
@@ -938,7 +946,7 @@ def relate_categories(
         "code": _load(store, table, [first, second], where)
         + f"\ntable = df.group_by({first!r}, {second!r}).len().pivot({second!r}, index={first!r}, values='len').fill_null(0)\nprint(stats.{call})\n",
     }
-    return _record(store, table, result, {"first": first, "second": second, "where": where}, family)
+    return record(store, table, result, {"first": first, "second": second, "where": where}, family)
 
 
 def label_test(observed: np.ndarray) -> dict:
@@ -963,6 +971,7 @@ def _category_sentence(result: dict, rows: list[str], columns: list[str]) -> str
     return text + _doubt(None, result["p"])
 
 
+@logged
 def relate_numbers(
     store: Store,
     table: str,
@@ -1040,15 +1049,18 @@ def relate_numbers(
         "code": _load(store, table, [first, second], where)
         + f"\nprint(stats.{ {'pearson': 'pearsonr', 'spearman': 'spearmanr', 'kendall': 'kendalltau'}[method] }(df[{first!r}].cast(pl.Float64), df[{second!r}].cast(pl.Float64)))\n",
     }
-    return _record(store, table, out, {"first": first, "second": second, "where": where}, family)
+    return record(store, table, out, {"first": first, "second": second, "where": where}, family)
 
 
 def factor_matrix(
-    df: pl.DataFrame, factors: list[str], references: dict[str, str] | None = None
+    df: pl.DataFrame,
+    factors: list[str],
+    references: dict[str, str] | None = None,
+    known: dict[str, dict] | None = None,
 ) -> tuple[list[str], np.ndarray, dict[str, str]]:
     """The factors as columns of numbers: one for a number, and one for each label except the one that the others are
-    compared with. Also the names of the columns, and those labels."""
-    given = dict(references or {})
+    compared with. Also the names of the columns, and those labels. `known` are the names for codes, which the terms say."""
+    given = dict(codes.ask_labels(known or {}, references) or {})
     if unknown := [f for f in given if f not in factors]:
         raise PipelineError(
             f"'{unknown[0]}' is not a factor here, so nothing can be compared with its labels."
@@ -1079,11 +1091,12 @@ def factor_matrix(
             raise PipelineError(f"'{f}' has no label '{base}' in these rows.")
         compared[f] = base
         for level in [v for v in levels if v != base]:
-            terms.append(f"{f} = {level}")
+            terms.append(f"{f} = {codes.say(known or {}, f, [level])[0]}")
             matrix.append((column.cast(pl.String) == level).cast(pl.Float64).to_numpy())
     return terms, np.column_stack(matrix), compared
 
 
+@logged
 def regression(
     store: Store,
     table: str,
@@ -1107,6 +1120,7 @@ def regression(
         raise PipelineError("Choose at least one factor, different from the outcome.")
     cluster = core.as_names(cluster)
     names = [outcome, *factors, *cluster]
+    known = codes.codes_of(store, table)
     df, n, checks, scope = _rows(store, table, names, where, independent=not cluster)
     checks += _code_checks(df, factors)
     if not cluster:
@@ -1121,7 +1135,7 @@ def regression(
         if yes_no
         else _numeric(df, outcome)
     )
-    terms, x, compared = factor_matrix(df, factors, references)
+    terms, x, compared = factor_matrix(df, factors, references, known)
     terms, x = ["(intercept)", *terms], np.column_stack([np.ones(df.height), x])
     rank = np.linalg.matrix_rank(x)
     if rank < x.shape[1]:
@@ -1166,24 +1180,28 @@ def regression(
     result = {
         "question": f"How does each factor go with {outcome}, holding the others equal?",
         "method": f"{'Logistic' if yes_no else 'Linear'} regression, {spread} standard errors",
-        "estimand": f"Change in the log-odds of '{values[1]}'"
+        "estimand": f"Change in the log-odds of '{codes.say(known, outcome, values)[1]}'"
         if yes_no
         else f"Change in the mean of {outcome} per unit of each factor",
         "estimate": None,
         "interval": None,
         "p": None,
         "terms": table_rows,
-        "references": compared,
+        "references": codes.say_labels(known, compared),
         "n": n,
         "scope": scope,
         "checks": checks,
         "sentence": "Each row shows one factor with the others held equal."
-        + (f" Compared with: {', '.join(f'{f} = {v}' for f, v in compared.items())}." if compared else "")
+        + (
+            f" Compared with: {', '.join(f'{f} = {v}' for f, v in codes.say_labels(known, compared).items())}."
+            if compared
+            else ""
+        )
         + " These are associations, not proof of cause.",
         "code": _regression_code(store, table, stored, outcome, factors, cluster, where, compared, answer),
         **extra,
     }
-    return _record(
+    return record(
         store,
         table,
         result,
@@ -1329,104 +1347,6 @@ def _regression_code(
     )
 
 
-# ---- the record of every test
-
-
-def _entries(store: Store) -> list[dict]:
-    """The log, with exact repeats of an earlier test marked. A line cut off by a crash is skipped."""
-    path, entries, seen = store.path / "tests.jsonl", [], {}
-    for line in path.read_text(encoding="utf-8").split("\n") if path.exists() else []:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        same = [entry[k] for k in ("table", "method", "variables", "family", "p", "estimate", "rows")]
-        first = seen.setdefault(json.dumps(same, sort_keys=True), entry["number"])
-        entry["repeat_of"] = first if first != entry["number"] else None
-        entries.append(entry)
-    return entries
-
-
-PART_OF_ANOTHER: ContextVar[bool] = ContextVar("part_of_another", default=False)
-
-
-def _record(store: Store, table: str, result: dict, variables: dict, family: str) -> dict:
-    """Add the test to tests.jsonl, so a report can say how many tests were run. An answer that only fills cells of
-    another one is not a test of its own: the other one is written down."""
-    if PART_OF_ANOTHER.get():
-        return result
-    n, scope = result["n"], result["scope"]
-    if "groups" in scope:
-        scope["note"] += f"; only {scope['groups']}"
-    scope |= {"table": table, "used": n["used"]}
-    if n["used"] != scope["total"]:
-        scope["note"] += f"; {n['used']:,} rows used"
-    roles = store.table_entry(table)["roles"] if table in store.manifest()["tables"] else {}
-    if weight := next((c for c, r in roles.items() if r == "weight"), None):
-        text = f"Each row counts once here. The weights in {weight} are only used by models, so this tells about the rows of the table and not about what they stand for."
-        result["checks"].append(_check("weights not used", False, text))
-    path = store.path / "tests.jsonl"
-    with file_lock(store.path / ".tests.lock"):
-        earlier = _entries(store)
-        entry = {
-            "number": earlier[-1]["number"] + 1 if earlier else 1,
-            "time": now(),
-            "table": table,
-            "method": result["method"],
-            "variables": {k: v for k, v in variables.items() if v},
-            "family": family,
-            "p": result["p"],
-            "estimate": result["estimate"],
-            "interval": result["interval"],
-            "rows": n["used"],
-        }
-        if "terms" in result:
-            entry["factor_p_values"] = sum(t["term"] != "(intercept)" for t in result["terms"])
-        torn = path.exists() and not path.read_bytes().endswith(b"\n")
-        with open(path, "a", encoding="utf-8", newline="\n") as handle:
-            handle.write(("\n" if torn else "") + json.dumps(entry, ensure_ascii=False) + "\n")
-        log = _entries(store)
-    result["number"], result["repeat_of"] = entry["number"], log[-1]["repeat_of"]
-    from . import overview  # it uses this file
-
-    asked = [variables.get(k) for k in ("first", "second", "value", "group") if variables.get(k)]
-    if len(asked) == 2 and (seen := overview.same_rows(store, table, *asked)):
-        result["checks"].append(_check("same rows", False, seen))
-    different = sum(e["repeat_of"] is None and e["p"] is not None for e in log)
-    if different >= 5 and result["p"] is not None:
-        text = f"{different} different tests were run in this project. Expect about 1 in 20 to look unusual by chance; see the test log for adjusted p-values."
-        result["checks"].append(_check("many tests", False, text))
-    return result
-
-
-def test_log(store: Store, family: str | None = None) -> list[dict]:
-    """Every test run so far, with Holm-adjusted p-values within the chosen family (or all tests).
-
-    An exact repeat counts once. Regressions hold one p-value per factor and are not adjusted; their
-    `note` says so.
-    """
-    from statsmodels.stats.multitest import multipletests
-
-    entries = [e for e in _entries(store) if family is None or e["family"] == family]
-    tested = [e for e in entries if e["p"] is not None and e["repeat_of"] is None]
-    adjusted = multipletests([e["p"] for e in tested], method="holm")[1] if tested else []
-    holm = {e["number"]: float(p) for e, p in zip(tested, adjusted, strict=True)}
-    for entry in entries:
-        entry["p_holm"] = holm.get(entry["repeat_of"] or entry["number"])
-        entry["note"] = None
-        if entry["repeat_of"]:
-            entry["note"] = f"The same test as number {entry['repeat_of']}, so it counts once."
-        elif "factor_p_values" in entry:
-            count = entry["factor_p_values"]
-            entry["note"] = f"{count} factor p-value(s), which are not part of the adjustment."
-        elif entry["p"] is None:
-            entry["note"] = "No p-value, because the values do not vary."
-    return entries
-
-
-test_log.__test__ = False  # not a pytest test
-
-
 __all__ = [
     "compare_groups",
     "factor_matrix",
@@ -1435,5 +1355,4 @@ __all__ = [
     "regression",
     "relate_categories",
     "relate_numbers",
-    "test_log",
 ]

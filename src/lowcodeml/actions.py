@@ -16,13 +16,16 @@ from typing import Any
 import polars as pl
 
 from . import (
+    about,
     beside,
+    blanks,
     chartmaker,
     charts,
     check,
     checklist,
     clean,
     cluster,
+    codes,
     combine,
     corrections,
     dashboards,
@@ -34,6 +37,7 @@ from . import (
     forecasting,
     formulas,
     insight,
+    measures,
     networks,
     notes,
     origin,
@@ -46,18 +50,22 @@ from . import (
     registry,
     related,
     renames,
+    renewal,
     reshape,
     samples,
     scores,
     similar,
     space,
     sql,
+    standout,
     stats,
     summary,
     survival,
     target,
+    testlog,
     training,
     tryrow,
+    versus,
     visits,
     watch,
     watched,
@@ -65,7 +73,7 @@ from . import (
 from . import rules as table_rules
 from .portable import PipelineError
 from .profile import profile
-from .project import TASKS, Store
+from .project import TASKS, Store, check_name
 from .scoring import Scorer
 
 Progress = Callable[[str, float | None], None]
@@ -101,6 +109,9 @@ def set_task(store: Store, task: str) -> dict:
                 released = {*manifest.get("released", []), *locked.values()}
                 manifest["released"] = sorted(released)
                 manifest.pop("locks", None)
+            if task == "analysis":
+                for entry in manifest["tables"].values():
+                    entry.pop("locked", None)
 
     store.update(change)
     if before != task:
@@ -289,6 +300,17 @@ def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
     return finding_of(store, "try_row", {"run": model, **asked})
 
 
+def pack_report(store: Store, name: str = "report") -> dict:
+    """The folder to repeat every number of the report, among the exports of the project."""
+    from .pack import pack
+
+    place, number = store.path / "exports" / check_name(name, "folder name"), 1
+    while place.exists():
+        number += 1
+        place = place.with_name(f"{name}-{number}")
+    return pack(store, place)
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> dict:
     return {"code": networks.network_code(store, network, graph)}
 
@@ -328,6 +350,11 @@ BACKGROUND: dict[str, Callable] = {
     "profile": profile,
     "suggest_cleaning": clean.suggest,
     "overview": overview.overview,
+    "about": about.about,
+    "stands_out": standout.stands_out,
+    "blank_patterns": blanks.patterns,
+    "compare_tables": versus.compare,
+    "keep_differences": versus.keep,
     "preview_step": clean.preview_step,
     "check_rules": table_rules.check_table,
     "similar": similar.similar,
@@ -354,6 +381,8 @@ BACKGROUND: dict[str, Callable] = {
     "drift": drift_check,
     "add_outcomes": watch.add_outcomes,
     "free_space": space.free_space,
+    "update_report": renewal.prepare_all,
+    "pack_report": pack_report,
 }
 IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
@@ -363,6 +392,10 @@ IMMEDIATE: dict[str, Callable] = {
     "lists": checklist.lists,
     "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
+    "codes": codes.to_name,
+    "name_codes": codes.set_names,
+    "names_from_file": codes.from_upload,
+    "measures": measures.set_measures,
     "independent": related.set_independent,
     "count_once": data.set_counts_once,
     "count_over": data.set_counted_over,
@@ -422,6 +455,7 @@ IMMEDIATE: dict[str, Callable] = {
     "kept_overview": overview.kept_overview,
     "first_look": overview.first_look,
     "set_aside": overview.set_aside,
+    "may_explore": data.set_fine,
     "explain_change": explore.explain_change,
     "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
@@ -433,7 +467,11 @@ IMMEDIATE: dict[str, Callable] = {
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
     "survival_table": survival.survival_table,
-    "test_log": stats.test_log,
+    "test_log": testlog.test_log,
+    "test_questions": testlog.test_questions,
+    "set_question": testlog.set_question,
+    "logged_test": testlog.logged_test,
+    "test_again": testlog.test_again,
     "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
     "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
     "missing_columns": missing_columns,
@@ -508,6 +546,7 @@ _STATISTICS = {
     "survival_curves",
     "survival_factors",
     "survival_table",
+    "test_again",
     "test_log",
     "time_pattern",
 }
@@ -555,6 +594,19 @@ def _quick_look(store: Store, done: Any, progress: Progress) -> None:
 
 
 def run_action(store: Store, name: str, params: dict, progress: Progress | None = None) -> Any:
+    """Every action of the browser, of background jobs and of AI assistants runs here."""
+    from . import advice
+
+    try:
+        return _run(store, name, params, progress)
+    except PipelineError as error:
+        better = advice.helped(store, error, params)
+        if better is error:
+            raise
+        raise better from error
+
+
+def _run(store: Store, name: str, params: dict, progress: Progress | None) -> Any:
     function = BACKGROUND.get(name) or IMMEDIATE.get(name)
     if function is None:
         raise PipelineError(f"Unknown action '{name}'.", "not_found")

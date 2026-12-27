@@ -169,7 +169,7 @@ ithax-ml mcp my-projects --setup
 
 The second command prints what to paste into Claude Code, Claude Desktop or another app. The assistant uses the same engine and the same project folders, so you can follow along in the workbench. You are asked before it opens or unlocks the test rows, changes the live model, or removes or replaces a table.
 
-**The results an assistant asks for, rows included, go to the company that runs it.** Connect it only to data that may leave your computer. The [guide](docs/guide.md#ai-assistants) has the details.
+**The results an assistant asks for, rows included, go to the company that runs it.** Connect it only to data that may leave your computer. The setting that keeps single people out of its answers is still being tested, so don't connect it to a project with personal data. The [guide](docs/guide.md#ai-assistants) has the details.
 
 ## Limits
 

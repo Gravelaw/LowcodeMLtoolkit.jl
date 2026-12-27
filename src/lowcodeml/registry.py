@@ -113,6 +113,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
+            **({"codes": run["codes"]} if run.get("codes") else {}),
             "threshold": scorer.spec["threshold"],
             "forecast": _forecast_facts(scorer.spec) if scorer.forecasts else None,
             **({"weights": _weights(run, evaluation)} if "weights" in run else {}),
@@ -416,7 +417,10 @@ def verify(folder: str | Path, *, allow_code: bool = False) -> dict:
     golden = read_json(folder / "golden.json")
     frame, _ = _records(scorer, golden["rows"])
     predicted = scorer.values(frame)
-    gap = float(np.max(np.abs(predicted - np.array(golden["predicted"])) / np.maximum(1, np.abs(predicted))))
+    known = np.array(golden["predicted"], dtype=np.float64)
+    gaps = np.abs(predicted - known) / np.maximum(1, np.abs(predicted))
+    gaps[np.isnan(predicted) & np.isnan(known)] = 0.0  # a model that only ranks has no chances, then as now
+    gap = float(np.max(gaps))
     if not gap <= 1e-9:  # also when it is not a number
         raise PipelineError(
             f"The known rows get different predictions here (largest gap {gap:.2g}).", "integrity"
@@ -514,14 +518,16 @@ def extra_of(path: Path) -> str | None:
 def version_folder(store: Store, name: str, version: int | str = "production") -> Path:
     home = store.path / "models" / check_name(name, "model name")
     if not home.is_dir():
-        raise PipelineError(f"No model named '{name}'.", "not_found")
+        names = [m["name"] for m in list_models(store)]
+        raise PipelineError(f"No model named '{name}'. Models: {', '.join(names) or 'none'}.", "not_found")
     if version == "production":
         version = _pointer(home)["production"]
         if version is None:
             raise PipelineError(f"No version of '{name}' is in production.", "not_found")
     folder = home / f"{int(version):04d}"
     if not folder.is_dir():
-        raise PipelineError(f"'{name}' has no version {version}.", "not_found")
+        there = ", ".join(str(int(f.name)) for f in sorted(home.iterdir()) if f.name.isdigit()) or "none"
+        raise PipelineError(f"'{name}' has no version {version}. Versions: {there}.", "not_found")
     return folder
 
 

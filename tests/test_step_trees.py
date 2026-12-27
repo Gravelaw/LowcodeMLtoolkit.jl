@@ -97,14 +97,35 @@ def test_the_steps_hold_what_was_watched():
     real = np.column_stack([real, np.full(7, np.nan)])
     moments, place = core._time_steps(real, 2)
     assert moments.tolist() == [1, 2, 3, 4] and place[1] == 1 and place[3] == 2 and 0 < place[0] < 1
-    who, step, what, part = core._in_steps(real, moments, place)
+    who, step, what, part, low, high = core._in_steps(real, moments, place)
     assert np.bincount(who).tolist() == [1, 1, 1, 2, 2, 2, 2]
     assert what.sum() == 4 and part[who == 6].tolist() == [1, 1]
     lost = part[(who == 4) & (step == 1)]  # watched until 3.5: as far as the event at 3
     assert lost == pytest.approx(place[2] - 1)
+    ended = what > 0  # between the moment before and its own
+    assert low[ended] == pytest.approx([0, place[0], 0, place[2] - 1])
+    assert high[ended] == pytest.approx([place[0], 1, place[2] - 1, 1])
+    assert (low[~ended] == part[~ended]).all() and (high[~ended] == part[~ended]).all()
     # A row lost before anything happened says nothing.
     early = np.vstack([real, [0.5, 0, np.nan]])
     assert 7 not in core._in_steps(early, *core._time_steps(early, 2))[0]
+
+
+def test_a_step_in_which_many_were_lost_keeps_its_pace():
+    """One step, a steady pace of 1.4 and 0.6 for two outcomes, and nearly half of the rows lost within the step."""
+    rng = np.random.default_rng(0)
+    first, second = rng.exponential(1 / 1.4, 20_000), rng.exponential(1 / 0.6, 20_000)
+    lost = rng.uniform(0, 1, 20_000)
+    time = np.minimum(np.minimum(first, second), lost)
+    codes = np.where(time == first, 1, np.where(time == second, 2, 0))
+    edge = np.linspace(0, 1, 101)
+    high = np.where(codes > 0, edge[np.minimum(np.searchsorted(edge, time), 100)], time)
+    low = np.where(codes > 0, high - 0.01, time)
+    none = np.zeros((20_000, 3))
+    _, shifts = core._fit_step_curve(none, codes, np.zeros(20_000, int), low, high, 1)
+    over = np.exp(shifts[0])
+    assert np.log1p(over.sum()) == pytest.approx(2, rel=0.03)
+    assert over[0] / over.sum() == pytest.approx(0.7, abs=0.02)
 
 
 def test_many_rows_get_fewer_steps_and_few_events_a_hint(monkeypatch):

@@ -1,15 +1,18 @@
 """Time until something happens, when something else can end it first, such as death before a relapse."""
 
+import hashlib
 import json
 
 import numpy as np
 import polars as pl
 import pytest
+from fastapi.testclient import TestClient
 
 import lowcodeml as lc
-from lowcodeml import cli
+from lowcodeml import cli, registry
 from lowcodeml import portable as core
 from lowcodeml.portable import PipelineError
+from lowcodeml.serve import create_app
 from lowcodeml.survival import event_of
 
 
@@ -141,6 +144,44 @@ def test_models_give_a_risk_and_no_chances(project, tmp_path):
     assert "at" not in project.register(run["id"], "relapse")["event"]
     fitted = json.loads((project.store.path / "runs" / run["id"] / "model.json").read_text(encoding="utf-8"))
     assert fitted["format"] == core.CORRECTED  # an older app would give chances
+
+
+def test_people_under_way_have_neither_relapsed_nor_died(project, tmp_path):
+    """At a steady pace, how long somebody has been there changes nothing about the next year."""
+    project.split("people", positive="relapse", ended_by="died")
+    run = project.train("step_trees", at=1)
+    people = made(20_000, 3)
+    pace = 0.5 * np.where(people["arm"] == "new", 0.6, 1.0) * np.exp((people["age"].to_numpy() - 60) / 20)
+    people = people.with_columns(true=pace / (pace + 0.65) * -np.expm1(-pace - 0.65))
+    for so_far in (0.0, 1.0, 2.0):
+        here = people.filter(pl.col("years") > so_far)  # those who are still there
+        here.select("id", "arm", "age", sofar=pl.lit(so_far)).write_csv(tmp_path / "now.csv")
+        project.predict(run["id"], tmp_path / "now.csv", tmp_path / "said.csv", since="sofar", ahead=1)
+        said = pl.read_csv(tmp_path / "said.csv")["end_within_1"]
+        assert said.mean() == pytest.approx(here["true"].mean(), abs=0.04), so_far
+
+
+def test_a_model_that_only_ranks_can_be_put_to_use(project):
+    project.split("people", positive="relapse", ended_by="died")
+    run = project.train("cox")
+    project.final_evaluation(run["id"], by="Ana")
+    project.register(run["id"], "ranks")
+    folder = project.store.path / "models" / "ranks" / "0001"
+    assert registry.verify(folder)["gap"] <= 1e-9
+    assert project.promote("ranks", 1, by="Ana", reason="first")
+    client = TestClient(create_app(registry.resolve(project.store, "ranks@1")))
+    answer = client.post("/v1/predict", json={"rows": [{"id": 1, "arm": "new", "age": 70}]}).json()
+    assert list(answer["predictions"][0]) == ["id", "years_risk"]
+    # A blank beside a number is still a difference.
+    golden = json.loads((folder / "golden.json").read_text(encoding="utf-8"))
+    golden["predicted"][0][0] = None
+    changed = json.dumps(golden).encode()
+    (folder / "golden.json").write_bytes(changed)
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    manifest["files"]["golden.json"] = hashlib.sha256(changed).hexdigest()
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(PipelineError, match="different predictions"):
+        registry.verify(folder)
 
 
 def test_a_few_other_endings_leave_the_chances(tmp_path):

@@ -29,9 +29,10 @@ def test_what_stands_out_and_where_it_leads(page, workbench, tmp_path):  # noqa:
     page.set_viewport_size({"width": 1360, "height": 860})
     p, cards = opened(page, workbench, tmp_path)
     expect(cards.first).to_be_visible()
-    assert cards.first.bounding_box()["y"] < 500
+    first = cards.first.bounding_box()
+    assert first["y"] + first["height"] < 844  # seen without scrolling
     questions = page.get_by_role("navigation", name="Ask a question").locator("li")
-    expect(questions).to_have_count(17)
+    expect(questions).to_have_count(18)
     assert all(questions.nth(i).bounding_box()["y"] < 840 for i in range(17))
 
     page.get_by_label("What do you want to understand?").select_option("churned")
@@ -104,7 +105,8 @@ def test_on_a_phone(page, workbench, tmp_path):  # noqa: F811
     page.set_viewport_size({"width": 390, "height": 844})
     _, cards = opened(page, workbench, tmp_path)
     expect(cards.first).to_be_visible()
-    assert cards.first.bounding_box()["y"] < 500
+    first = cards.first.bounding_box()
+    assert first["y"] + first["height"] < 844  # seen without scrolling
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.get_by_text("Ask a question").click()
     expect(page.get_by_role("link", name="Is a difference real?")).to_be_visible()
@@ -160,3 +162,141 @@ def test_a_question_stands_over_the_findings(page, workbench, tmp_path):  # noqa
     expect(question).to_have_count(0)
     expect(page.locator(".finding").first).to_be_visible()
     assert p.store.table_entry("customers")["roles"]["customer_id"] == "group"
+
+
+def test_beside_another_table(page, workbench, tmp_path):  # noqa: F811
+    p, cards = opened(page, workbench, tmp_path)
+    expect(cards.first).to_be_visible()
+    old = customers()
+    new = old.filter(pl.col("customer_id") > 50).with_columns(
+        fee=pl.when(pl.col("customer_id") < 90).then(pl.col("fee") + 1).otherwise("fee")
+    )
+    new.write_parquet(tmp_path / "later.parquet")
+    p.add(tmp_path / "later.parquet", "later")
+    page.reload()
+    page.get_by_label("Compare with").select_option("later")
+    expect(page.get_by_role("heading", name="Compared with later")).to_be_visible()
+    expect(page.get_by_text("Rows by customer_id: 51 new, 0 gone, 39 changed").first).to_be_visible()
+    page.get_by_text("Changed rows (39)").click()
+    page.get_by_role("button", name="Keep these rows as a table: Changed rows").click()
+    page.get_by_role("dialog").get_by_label("Table name").fill("moved")
+    page.get_by_role("dialog").get_by_role("button", name="Keep", exact=True).click()
+    expect(page.get_by_text("Table moved has 39 rows.")).to_be_visible()
+    page.get_by_role("button", name="Stop comparing").click()
+    expect(page.get_by_role("heading", name="Compared with later")).to_have_count(0)
+
+
+def test_only_some_rows_and_what_could_be_predicted(page, workbench, tmp_path):  # noqa: F811
+    _, cards = opened(page, workbench, tmp_path)
+    expect(page.get_by_role("heading", name="What could you predict?")).to_be_visible()
+    box = page.get_by_label("Only rows where")
+    box.fill('region == "N"')
+    box.press("Enter")
+    expect(cards.filter(has_text='where region == "N"').first).to_be_visible()
+    page.get_by_role("link", name="See what goes with churned").click()
+    expect(page.get_by_label("What do you want to understand?")).to_have_value("churned")
+
+
+def test_what_stands_out_for_a_number(page, workbench, tmp_path):  # noqa: F811
+    from test_standout import sales
+
+    p = lc.create(tmp_path / "projects" / "shop", task="analysis")
+    sales().write_parquet(tmp_path / "sales.parquet")
+    p.add(tmp_path / "sales.parquet")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="What stands out for this number?").click()
+    lead = page.locator(".says .lead").first
+    expect(lead).to_contain_text("Where region is West, the total of sales fell by")
+    page.get_by_role("combobox", name="Number", exact=True).select_option("")
+    page.get_by_role("button", name="Show", exact=True).click()
+    expect(lead).to_contain_text("the number of rows fell by")
+
+
+def test_a_column_and_a_pair_below_their_chart(page, workbench, tmp_path):  # noqa: F811
+    opened(page, workbench, tmp_path)
+    page.get_by_role("region", name="Columns of customers").get_by_role("link", name="contract").click()
+    about = page.locator("section").filter(has=page.get_by_role("heading", name="About contract"))
+    expect(about).to_contain_text("Goes with")
+    about.get_by_role("link", name="churned").click()
+    pair = page.locator("section").filter(has=page.get_by_role("heading", name="go together?"))
+    expect(pair).to_contain_text("Clear.")
+    page.get_by_label("Colour").select_option("region")
+    expect(page.locator("section").filter(has_text="May be chance.")).to_be_visible()
+
+
+def test_the_record_of_tests(page, workbench, tmp_path):  # noqa: F811
+    p, _ = opened(page, workbench, tmp_path)
+    p.compare_groups("customers", "fee", "region", method="rank", groups=["N", "S"], family="fees")
+    p.relate("customers", "contract", "churned", where="fee > 20", family="fees")
+    p.regression("customers", "fee", ["contract", "region"], references={"region": "S"})
+    page.goto(page.url.split("?")[0] + "?table=customers&q=groups")
+    page.get_by_text("3 tests run in this project").click()
+    fees = page.get_by_role("group", name="fees")
+    fees.get_by_label("This list is closed").check()
+    expect(fees.get_by_label("Adjusted by").locator("option")).to_have_count(2)
+    fees.get_by_label("Adjusted by").select_option("fdr")
+    expect(fees.get_by_text("needs a closed list")).to_have_count(0)
+    for number, lead in ((1, "is larger than one from"), (2, "The association is"), (3, "Compared with")):
+        if number > 1:  # the answer opened on a page of its own, with the record folded
+            page.get_by_text("3 tests run in this project").click()
+        page.get_by_role("button", name=f"Do test {number} again").click()
+        expect(page.locator(".lead").first).to_contain_text(lead)
+        expect(page.get_by_text(f"Test {number} asked the same and gave the same numbers.")).to_be_visible()
+    settings = [e["asked"]["settings"] for e in p.test_log()]
+    assert settings[:3] == settings[3:]
+    assert {q["adjustment"] for q in p.test_questions()} == {"fdr"}
+    # A closed list takes no new test, and the form says so.
+    page.goto(page.url.split("?")[0] + "?table=customers&q=groups")
+    page.locator(".panel").first.get_by_text("Options", exact=True).click()
+    page.get_by_role("combobox", name="Belongs to question").fill("fees")
+    page.get_by_role("button", name="Test", exact=True).click()
+    expect(page.get_by_text("The list of tests of the question 'fees' is closed")).to_be_visible()
+
+
+def test_what_goes_with_the_blanks(page, workbench, tmp_path):  # noqa: F811
+    from test_blanks import visits
+
+    p = lc.create(tmp_path / "projects" / "study", task="analysis")
+    visits(40).write_parquet(tmp_path / "labs.parquet")
+    p.add(tmp_path / "labs.parquet")
+    page.goto(workbench)
+    page.get_by_role("link", name="study").first.click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Where are the blanks?").click()
+    clues = page.get_by_role("region", name="What the blanks go with")
+    expect(clues.get_by_role("listitem")).to_have_count(2)
+    expect(clues).to_contain_text("only filled where visit is 1, 2 or 3.")
+    expect(clues).to_contain_text("only filled where visit is 1 or 5.")
+
+
+def test_one_question_before_a_table_with_test_rows_is_explored(page, workbench, tmp_path):  # noqa: F811
+    """The same answer counts for every part of Explore."""
+    p = lc.create(tmp_path / "projects" / "shop", task="classification")
+    customers().write_parquet(tmp_path / "customers.parquet")
+    p.add(tmp_path / "customers.parquet")
+    p.roles("customers", churned="target")
+    p.save_query("SELECT fee * 2 AS twice, churned AS gone FROM customers", "asked")
+    p.split("customers")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    expect(page.locator(".finding").first).to_be_visible()
+    page.goto(page.url.split("?")[0] + "?table=asked&q=chart&across=twice")
+    question = page.get_by_role("dialog", name="May asked be explored with test rows of customers?")
+    expect(question).to_have_count(1)
+    question.get_by_role("button", name="Not now").click()
+    expect(page.get_by_text("asked can show test rows of customers").first).to_be_visible()
+    # A "not now" holds for the whole visit: another chart only gives the reason.
+    page.evaluate("location.hash = location.hash.replace('across=twice', 'across=gone')")
+    expect(page.get_by_label("Across")).to_have_value("gone")
+    expect(page.get_by_text("asked can show test rows of customers").first).to_be_visible()
+    expect(question).to_have_count(0)
+    page.reload()
+    question.get_by_role("button", name="Yes, explore it").click()
+    expect(page.locator("svg.chart, .chart svg").first).to_be_visible()
+    expect(page.get_by_text("Test rows that are locked in customers can be among them").first).to_be_visible()
+    from lowcodeml import data
+
+    assert not data.unsure(p.store, "asked")

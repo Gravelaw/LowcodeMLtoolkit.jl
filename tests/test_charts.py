@@ -484,6 +484,8 @@ def test_a_zoom_into_a_large_table_loads_its_rows(page, workbench, tmp_path):  #
     page.unroute("**/findings/*")
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_label("2,000 single rows").select_option("keep")
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "report.html")
     page.goto((tmp_path / "report.html").as_uri())
     dot = kept.locator("g circle").last

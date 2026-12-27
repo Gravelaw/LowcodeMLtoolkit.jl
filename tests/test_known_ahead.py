@@ -3,6 +3,7 @@
 import subprocess
 import sys
 from datetime import date, timedelta
+from importlib.util import find_spec
 
 import numpy as np
 import polars as pl
@@ -114,7 +115,8 @@ def test_values_from_after_the_start_change_no_forecast(tmp_path, model, delay):
     assert not np.array_equal(answers(changed("visitors", at - 1, at)), before)
 
 
-KINDS = [k for k in pf.FORECASTERS if k not in ("last_value", "custom_network", "pretrained")]
+LEFT_OUT = {"last_value", "custom_network", "pretrained", *([] if find_spec("xgboost") else ["xgboost"])}
+KINDS = [k for k in pf.FORECASTERS if k not in LEFT_OUT]
 
 
 @pytest.mark.parametrize("model", KINDS)

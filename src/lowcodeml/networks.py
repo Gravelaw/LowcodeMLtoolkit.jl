@@ -736,7 +736,12 @@ def plain(graph: Any) -> dict:
             or not isinstance(node.get("id"), str)
             or node.get("kind") not in pn.BLOCKS
         ):
-            raise PipelineError(f"A block is damaged: {str(node)[:100]}.", "network")
+            kind = node.get("kind") if isinstance(node, dict) else None
+            if isinstance(kind, str) and kind not in pn.BLOCKS:
+                raise PipelineError(
+                    f'There is no block "{kind[:40]}". Kinds: {", ".join(pn.BLOCKS)}.', "network"
+                )
+            raise PipelineError('A block needs an "id" and a "kind", both as text.', "network")
         kept = {
             k: node[k] for k in ("id", "kind", "settings", "label", "block", "set", "x", "y") if k in node
         }

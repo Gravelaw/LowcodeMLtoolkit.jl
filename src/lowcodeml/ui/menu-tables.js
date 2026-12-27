@@ -69,11 +69,11 @@ function inShort(app, name) {
 // ---- which table is being worked on
 
 const DOING = {
-  import: "Importing", profile: "Measuring", suggest_cleaning: "Checking", preview_step: "Checking", blank_map: "Checking", suggest_fills: "Checking", fill_effect: "Checking", split: "Splitting", preview_prep: "Preparing", train: "Training",
+  import: "Importing", profile: "Measuring", suggest_cleaning: "Checking", preview_step: "Checking", blank_map: "Checking", blank_patterns: "Checking", compare_tables: "Comparing", about: "Measuring", stands_out: "Measuring", suggest_fills: "Checking", fill_effect: "Checking", split: "Splitting", preview_prep: "Preparing", train: "Training",
   score_runs: "Scoring", final_evaluation: "Testing", register: "Registering", export: "Exporting", score: "Predicting", drift: "Comparing", add_outcomes: "Comparing", find_groups: "Grouping", find_unusual: "Searching",
-  save_copy: "Copying", save_file: "Writing", save_result: "Saving", make_list: "Writing", read_list: "Reading", combine: "Combining", combine_sample: "Combining", save_combine: "Combining", query: "Querying", save_query: "Querying",
+  save_copy: "Copying", save_file: "Writing", save_result: "Saving", keep_differences: "Saving", make_list: "Writing", read_list: "Reading", combine: "Combining", combine_sample: "Combining", save_combine: "Combining", query: "Querying", save_query: "Querying",
 };
-const MAKES = ["import", "save_copy", "save_result", "read_list", "save_combine", "save_query"]; // `name` is the table that comes out
+const MAKES = ["import", "save_copy", "save_result", "keep_differences", "read_list", "save_combine", "save_query"]; // `name` is the table that comes out
 const OF_THE_SPLIT = ["train", "preview_prep", "score_runs"];
 /** The tables that a job reads or writes, also one that is not there yet. */
 export function touched(view, { kind, params = {} }) {

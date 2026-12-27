@@ -19,6 +19,7 @@ import time
 import uuid
 import webbrowser
 from collections import deque
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,24 +34,33 @@ from starlette.concurrency import run_in_threadpool
 from . import (
     __version__,
     alerts,
+    assistants,
     combine,
     data,
+    doors,
+    editions,
     forecasting,
     formulas,
+    holds,
     made_up,
+    methods,
     patterns,
     pretrained,
     registry,
+    renewal,
     report,
     report_page,
     reshape,
     scores,
+    several,
     summary,
     training,
     tuning,
+    writer,
 )
 from . import portable as core
 from .actions import BACKGROUND, IMMEDIATE, run_action
+from .advice import near
 from .jobs import JobRunner, get_job, list_jobs
 from .portable import (
     AUTO_PREP,
@@ -103,6 +113,13 @@ STATUS = {
 NOT_FROM_BROWSER = {"import": {"path"}, "read_list": {"path", "options"}, "export": {"out", "contract"}}
 
 
+def _there(what: str, names: Iterable[str]) -> str:
+    """The names there are, as many as somebody can read."""
+    names = list(names)
+    more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+    return f"{what}: {', '.join(names[:10]) or 'none'}{more}."
+
+
 def problem(error: PipelineError) -> JSONResponse:
     status = STATUS.get(error.code, 422)
     body = {"title": str(error), "status": status, "code": error.code, "details": error.details[:50]}
@@ -132,13 +149,17 @@ class Workspace:
     def store(self, name: str) -> Store:
         folder = self.stores().get(name)
         if folder is None:
-            raise PipelineError(f"No project named '{name}'.", "not_found")
+            raise PipelineError(
+                f"No project named '{name}'. {_there('Projects', self.stores())}", "not_found"
+            )
         return Store(folder)
 
     def resolve(self, root: str, relative: str) -> Path:
         """The real path, refused when it leaves the approved folder, also through a link."""
         if root not in self.roots:
-            raise PipelineError(f"'{root}' is not an approved folder.", "forbidden")
+            raise PipelineError(
+                f"'{root}' is not an approved folder. {_there('Folders', self.roots)}", "forbidden"
+            )
         path = (self.roots[root] / relative).resolve()
         if not path.is_relative_to(self.roots[root]):
             raise PipelineError("That path is outside the approved folder.", "forbidden")
@@ -375,6 +396,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
+            "codes": {n: t["codes"] for n, t in manifest["tables"].items() if "codes" in t},
+            "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
             "counted_over": {n: c for n, t in manifest["tables"].items() if (c := data.counted_over(t))},
             "checked": [n for n in manifest["tables"] if data.was_checked(store, n)],
@@ -485,6 +508,31 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         events = store.audit_log()
         return {"intact": store.audit_intact(), "total": len(events), "events": events[-500:]}
 
+    @app.get("/api/projects/{project}/assistants")
+    def about_assistants(project: str) -> dict:
+        """What AI assistants may receive, what they did, and what to paste to connect one."""
+        return assistants.overview(workspace.store(project), workspace.folder, workspace.roots.values())
+
+    @app.get("/api/projects/{project}/assistants/connection")
+    def connection(project: str, read_only: bool = False, tools: str = "") -> dict:
+        """What to paste to connect an assistant that gets fewer tools. `tools`: groups, separated by commas."""
+        workspace.store(project)
+        chosen = [t for t in tools.split(",") if t]
+        return assistants.connection(
+            workspace.folder, workspace.roots.values(), read_only, doors.groups(chosen) if chosen else None
+        )
+
+    @app.put("/api/projects/{project}/assistants")
+    def choose_for_assistants(
+        project: str,
+        send: str | None = Body(None),
+        never: list[str] | None = Body(None),
+        keep_days: int | None = Body(None),
+        allow: list[str] | None = Body(None),
+        things: list[str] | None = Body(None),
+    ) -> dict:
+        return assistants.choose(workspace.store(project), send, never, keep_days, allow, things)
+
     # ---- changing a project
 
     @app.post("/api/projects/{project}/actions/{action}")
@@ -576,6 +624,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def comment(project: str, key: str, comment: str = Body(), before: str | None = Body(None)) -> dict:
         return report.comment_on(workspace.store(project), key, comment, before)
 
+    @app.put("/api/projects/{project}/findings/{key}/caption")
+    def caption(project: str, key: str, caption: str = Body(), part: int | None = Body(None)) -> dict:
+        """The sentence under a picture or above a table. An empty one brings the program's own back."""
+        return report.caption_on(workspace.store(project), key, caption, part)
+
     @app.put("/api/projects/{project}/findings/{key}/image")
     def picture(project: str, key: str, image: str = Body(), part: int | None = Body(None)) -> dict:
         """The drawing of a result that was added outside the browser."""
@@ -587,7 +640,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
 
     @app.get("/api/projects/{project}/report")
     def report_words(project: str) -> dict:
-        return report.words(workspace.store(project))
+        store = workspace.store(project)
+        return {**report.words(store), "summary_outdated": report.summary_outdated(store)}
 
     @app.put("/api/projects/{project}/report")
     def save_report_words(
@@ -595,8 +649,117 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         title: str | None = Body(None),
         summary: str | None = Body(None),
         before: dict | None = Body(None),
+        style: str | None = Body(None),
+        former: str | None = Body(None),
     ) -> dict:
-        return report.save_words(workspace.store(project), title, summary, before)
+        return report.save_words(workspace.store(project), title, summary, before, style=style, former=former)
+
+    @app.put("/api/projects/{project}/findings/{key}/block")
+    def block(
+        project: str,
+        key: str,
+        kind: str = Body(),
+        text: str = Body(),
+        level: int = Body(1),
+        at: int | None = Body(None),
+        before: str | None = Body(None),
+    ) -> dict:
+        """Change a heading or a text of the report, or with the key "new" add one at the place `at`."""
+        more = {"level": level, "at": at, "before": before, "key": None if key == "new" else key}
+        return report.write_block(workspace.store(project), kind, text, **more)
+
+    @app.get("/api/projects/{project}/report/numbers")
+    def numbers(project: str) -> list[dict]:
+        """The numbers of each result that a text can take in."""
+        found = writer.contents(workspace.store(project), numbers=True)["entries"]
+        return [e for e in found if e["is"] == "result"]
+
+    @app.post("/api/projects/{project}/findings/{key}/take")
+    def take(project: str, key: str) -> dict:
+        """Put the result that was worked out again in the place of the old one."""
+        return renewal.take(workspace.store(project), key)
+
+    @app.post("/api/projects/{project}/findings/{key}/keep")
+    def keep_old(project: str, key: str) -> dict:
+        return renewal.keep_old(workspace.store(project), key)
+
+    @app.put("/api/projects/{project}/findings/{key}/drawn")
+    def drawn(project: str, key: str, made: dict = Body(), of_next: bool = Body(False)) -> dict:
+        """The picture and tables that the page made from the answer of an update."""
+        return renewal.drawn(workspace.store(project), key, made, of_next)
+
+    @app.get("/api/projects/{project}/findings/{key}/word")
+    def for_word(project: str, key: str) -> dict:
+        """One result as HTML and as text, to be pasted into a document."""
+        return report_page.for_word(workspace.store(project), key)
+
+    @app.get("/api/projects/{project}/report/methods")
+    def how(project: str) -> dict:
+        """How the results were made, and what can be chosen about it."""
+        store = workspace.store(project)
+        found = methods.methods(store, leave_out=[])
+        return {**found, "chosen": methods.settings_of(report.words(store)), "asks": methods.GAPS}
+
+    @app.put("/api/projects/{project}/report/methods")
+    def choose_how(
+        project: str,
+        length: str | None = Body(None),
+        leave_out: list[str] | None = Body(None),
+        answers: dict[str, str] | None = Body(None),
+    ) -> dict:
+        return methods.choose(workspace.store(project), length, leave_out, answers)
+
+    @app.get("/api/projects/{project}/editions")
+    def saved_files(project: str) -> dict:
+        store = workspace.store(project)
+        return {"editions": editions.editions(store), "warnings": editions.warnings(store)}
+
+    @app.post("/api/projects/{project}/editions")
+    def save_edition(project: str) -> dict:
+        """Write the file of the report and keep it as an edition."""
+        store = workspace.store(project)
+        return editions.keep(store, report_page.write_page(store))
+
+    @app.get("/api/projects/{project}/editions/{number}")
+    def edition(project: str, number: int) -> FileResponse:
+        page = editions.page(workspace.store(project), number)
+        return FileResponse(page, media_type="text/html", headers={"Content-Security-Policy": "sandbox"})
+
+    @app.get("/api/projects/{project}/reports")
+    def reports(project: str) -> list[dict]:
+        return several.reports(workspace.store(project))
+
+    @app.post("/api/projects/{project}/reports")
+    def copy_report(project: str, title: str = Body(), results: bool = Body(True)) -> dict:
+        """A copy of the open report, or with `results` off an empty one. It is opened."""
+        return several.copy(workspace.store(project), title, results=results)
+
+    @app.put("/api/projects/{project}/reports/open")
+    def open_report(project: str, name: str = Body(embed=True)) -> list[dict]:
+        return several.open_report(workspace.store(project), name)
+
+    @app.delete("/api/projects/{project}/reports/{name}")
+    def delete_report(project: str, name: str) -> list[dict]:
+        return several.delete(workspace.store(project), name)
+
+    @app.get("/api/projects/{project}/holds")
+    def what_it_holds(project: str) -> dict:
+        """The single rows and small groups that the file of the report would give away, and what was chosen."""
+        return holds.holds(workspace.store(project))
+
+    @app.put("/api/projects/{project}/holds")
+    def choose_what_it_holds(project: str, choices: dict = Body(embed=True)) -> dict:
+        unknown = set(choices) - {"smallest", "steps", "sql", "results"}
+        if unknown:
+            raise PipelineError(f"Unknown choice '{min(unknown)}'.", "usage")
+        return holds.choose(workspace.store(project), **choices)
+
+    @app.post("/api/projects/{project}/holds")
+    def one_holds(project: str, findings: list[dict] = Body(embed=True)) -> dict:
+        """The same for results that are not in the report, such as one chart or those of a dashboard."""
+        store = workspace.store(project)
+        noted = [{**f, "facts": f.get("facts") or holds.facts(store, f)} for f in findings]
+        return holds.holds(store, noted)
 
     @app.get("/api/projects/{project}/report.html")
     def report_file(project: str) -> HTMLResponse:
@@ -604,11 +767,16 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
 
     @app.post("/api/projects/{project}/report.html")
     def page_of_results(
-        project: str, title: str = Body(), summary: str = Body(""), findings: list[dict] = Body()
+        project: str,
+        title: str = Body(),
+        summary: str = Body(""),
+        findings: list[dict] = Body(),
+        choice: dict | None = Body(None),
     ) -> HTMLResponse:
         """The same kind of file from results that are not in the report, such as the charts of a dashboard."""
         store = workspace.store(project)
-        return HTMLResponse(report_page.write_page(store, (title, summary, findings)))
+        noted = [{**f, "facts": f.get("facts") or holds.facts(store, f)} for f in findings]
+        return HTMLResponse(report_page.write_page(store, (title, summary, noted), choice))
 
     app.mount("/", StaticFiles(directory=UI, html=True))
     return app
@@ -632,6 +800,7 @@ def _card(name: str, path: Path) -> dict:
 
 def _table(store: Store, name: str) -> dict:
     meta, entry, log = data.table_meta(store, name), store.table_entry(name), data.step_log(store, name)
+    hidden, _ = data.hidden_columns(store, name)
     return {
         **{k: meta[k] for k in ("id", "source", "imported", "notes")},
         "options": meta["options"]
@@ -644,14 +813,15 @@ def _table(store: Store, name: str) -> dict:
         # What fixes call otherwise than the file does: {name in the file: name now}.
         "renamed": {c: n for c, n in data.names_now(store, name).items() if c != n},
         "original": {"rows": meta["rows"], "types": meta["types"]},
-        "types": data.table_types(store, name),
+        "types": {c: t for c, t in data.table_types(store, name).items() if c not in hidden},
+        "hidden": hidden,
         "roles": entry["roles"],
         "steps": entry["steps"],
         "rules": entry.get("rules", []),
         "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
-        "derived": data.derived_columns(store, name),
+        "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
     }
@@ -687,7 +857,13 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
     path = workspace.resolve(root, file)
     # A folder or a pattern would be expanded later and could then follow a link out of the approved folder.
     if any(c in file for c in "*?[") or not path.is_file():
-        raise PipelineError("Choose one file.", "not_found")
+        folder = path.parent
+        files = (
+            [f.name for f in folder.iterdir() if f.suffix.lower() in DATA_FILES] if folder.is_dir() else []
+        )
+        raise PipelineError(
+            f"Choose one file. There is no {path.name} here.{near([path.name], files)}", "not_found"
+        )
     return {**params, "path": str(path)}
 
 
