@@ -373,6 +373,7 @@ def test_times_with_and_without_a_zone_are_not_matched_before_somebody_says_the_
         "WITH d AS (SELECT date_trunc('hour', seen) AS h FROM b) SELECT * FROM a JOIN d ON a.seen = d.h",
         "SELECT * FROM a JOIN b USING (id) WHERE a.seen BETWEEN b.seen AND b.seen",
         "SELECT a.seen - b.seen FROM a JOIN b USING (id)",
+        "SELECT * FROM a JOIN b USING (seen), range(2)",
     ],
 )
 def test_sql_does_not_mix_times_with_and_without_a_zone(two_clocks, query):
@@ -388,6 +389,7 @@ def test_sql_still_compares_days_texts_and_what_somebody_wrote_out(two_clocks):
     assert rows("seen >= DATE '2024-07-02'") == rows("seen > '2024-07-02'") == [3]
     assert rows("seen > TIMESTAMP '2024-07-01 11:00'") == [2, 3]
     assert rows("seen::DATE = DATE '2024-07-01'") == [1, 2]
+    assert rows("id IN (SELECT range FROM range(3))") == [1, 2]
     assert rows("seen < now()", "b") == rows("seen < now()") == [1, 2, 3]
     assert rows("seen IN (SELECT timezone('Europe/Berlin', seen) FROM b)") == [1, 2, 3]
     assert rows("seen::TIMESTAMP IN (SELECT seen FROM b)") == [1, 2, 3]

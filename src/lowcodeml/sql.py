@@ -148,14 +148,18 @@ def _one_clock(store: Store, names: list[str], connection: duckdb.DuckDBPyConnec
     has said what they mean."""
     if not (known := zones(store, names)):
         return
-    try:
-        found = connection.execute(_PLAN, [_bare(sql)]).fetchall()[0][0]
-        plan = json.loads(found)
-    except (duckdb.Error, ValueError):
-        plan = {"error": True}
-    if plan["error"]:  # then nothing is changed silently at all
-        connection.execute("SET disable_timestamptz_casts = true")
-        return
+    with duckdb.connect(":memory:") as empty:  # DuckDB can't write down a plan that reads files
+        for (name,) in connection.execute(
+            "SELECT view_name FROM duckdb_views() WHERE NOT internal"
+        ).fetchall():
+            table = connection.table(quoted(name))
+            columns = ", ".join(f"{quoted(c)} {t}" for c, t in zip(table.columns, table.types, strict=True))
+            empty.execute(f"CREATE TABLE {quoted(name)} ({columns})")
+        plan = json.loads(empty.execute(_PLAN, [_bare(sql)]).fetchall()[0][0])
+        if plan["error"]:  # a mistake in the query, or a part of which there is no plan, such as range()
+            if _can_run(empty, sql) and not _can_run(empty, sql, "SET disable_timestamptz_casts = true"):
+                raise two_clocks(sql, "", 0, next(iter(known)))
+            return
     for cast, beside in _casts(plan["plans"]):
         at, long = cast.get("query_location", len(sql)), cast.get("query_location_length", 0)
         said = sql[at : at + long]
@@ -164,6 +168,14 @@ def _one_clock(store: Store, names: list[str], connection: duckdb.DuckDBPyConnec
         if beside and not any(_has_column(b) for b in beside):  # such as now()
             continue
         raise two_clocks(sql, said, at, next(iter(known)))
+
+
+def _can_run(connection: duckdb.DuckDBPyConnection, sql: str, setting: str = "") -> bool:
+    try:
+        connection.execute(f"{setting}; EXPLAIN {_bare(sql)}")
+    except duckdb.Error:
+        return False
+    return True
 
 
 _PLAN = "SELECT json_serialize_plan(?::VARCHAR, skip_null := true, skip_empty := true, optimize := false)"
