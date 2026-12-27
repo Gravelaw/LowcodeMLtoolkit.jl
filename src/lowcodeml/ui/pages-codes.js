@@ -8,10 +8,19 @@ export const namesOf = (app, name, column) => {
   return names && Object.keys(names).length ? names : undefined;
 };
 
+const KIND_WORDS = { steps: "steps in an order", labels: "labels", yes_no: "yes or no", amounts: "an amount", counts: "a count" };
+const REASON_WORDS = { not_known: "not known", refused: "refused", not_applicable: "does not apply" };
+
 /** What somebody said that a column means, in a few words, or undefined. */
 export const meaningOf = (app, name, column) => {
   const entry = app.view.codes?.[name]?.[column];
-  return entry?.said ? { steps: "steps in an order", labels: "labels", yes_no: "yes or no", amounts: "an amount", counts: "a count" }[entry.kind] : undefined;
+  return entry?.said ? KIND_WORDS[entry.kind] : undefined;
+};
+
+/** The values that stand for a blank, and why, in a few words, or undefined. */
+export const reasonsOf = (app, name, column) => {
+  const entry = app.view.codes?.[name]?.[column], reasons = Object.entries(entry?.reasons ?? {});
+  return reasons.length ? reasons.map(([code, why]) => `${entry.names?.[code] ?? code}: ${REASON_WORDS[why]}`).join(", ") : undefined;
 };
 
 /** What a preparation of a run says about the meaning of columns, apart from the rest of it. */
@@ -35,7 +44,10 @@ export function meaningChoices(app, name, columns, ways = {}) {
     if (was !== usual) changed[c] = was;
     return field(c, select(options, was, (way) => (way === usual ? delete changed[c] : (changed[c] = way))));
   });
-  const node = lines.length ? fold("What columns mean", h("small", null, "Models follow what you said on the Data page. Here you can change it for this run. Trees split steps along their order; other models get a column for each."), lines) : null;
+  // Nobody said it yet, so it is only a guess, and the model reads the numbers.
+  const guessed = columns.filter((c) => known[c] && !known[c].said && ["steps", "labels", "yes_no"].includes(known[c].kind) && isType(app.view.tables[name].types[c], "whole")).map((c) =>
+    notice("info", `${c}: probably ${KIND_WORDS[known[c].kind]}. That is a guess, so the model reads its codes as numbers.`, button(`What ${c} means`, () => openNames(app, name, c), "text")));
+  const node = lines.length || guessed.length ? fold("What columns mean", lines.length > 0 && h("small", null, "Models follow what you said on the Data page. Here you can change it for this run. Trees split steps along their order; other models get a column for each."), lines, guessed) : null;
   if (node && Object.keys(changed).length) node.open = true;
   return { node, read: (chosen) => {
     const asked = Object.fromEntries(Object.entries(changed).filter(([c]) => chosen.includes(c)));

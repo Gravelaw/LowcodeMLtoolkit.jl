@@ -6,7 +6,7 @@ import { icon } from "./icons.js";
 import { addData } from "./pages-add.js";
 import { againDialog } from "./pages-again.js";
 import { cleanFirst, CARD_WORDS, foundIn, foundParts, foundWords, lookThrough, percents, prepDialog, prepWords } from "./pages-clean.js";
-import { mayName, namesOf, openNames, openNamesFile } from "./pages-codes.js";
+import { mayName, meaningOf, namesOf, openNames, openNamesFile, reasonsOf } from "./pages-codes.js";
 import { combinePage } from "./pages-combine.js";
 import { reshapePage } from "./pages-reshape.js";
 import { cleanPage, openClean } from "./pages-quality.js";
@@ -510,7 +510,7 @@ export function columnPicture(app, p, f) {
       !rows.length ? h("p", null, "Every value is blank.") : f.histogram
         ? chart({ title, keep, svg: histogram(title, f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })
         : chart({ title, keep, svg: bars(title, rows), data: { columns: [{ key: "label", label: f.name }, { key: "value", label: "rows", num: true }], rows } }),
-      facts([["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], ["Different values", num(f.unique)],
+      facts([meaningOf(app, p.table, f.name) && ["Means", meaningOf(app, p.table, f.name)], ["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], reasonsOf(app, p.table, f.name) && ["Counted as blank", reasonsOf(app, p.table, f.name)], ["Different values", num(f.unique)],
         ...(f.kind === "number" ? [["Average", num(f.mean)], ["Median", num(f.quantiles["50%"])], ["Middle half", `${num(f.quantiles["25%"])} to ${num(f.quantiles["75%"])}`], ["Spread (SD)", num(f.sd)], ["Zeros", num(f.zeros)]] : []),
         f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]]));
 }

@@ -301,12 +301,29 @@ ithax-ml stands-out sales amount --months 3 --against year
 
 A date has "By" beside it: from each day to each year, or its weekday or hour. A chart by weekday puts all Mondays together, and an hour without rows keeps its place. "Columns that move together", "Groups compared on many columns" and "Every pair of numbers" (three to five) take a list of columns instead, under Options.
 
-**Names for codes.** A table often holds 1, 2 and 3 where people say "Phase I", "Phase II" and "Phase III". Below a chart whose labels are only numbers, press "Name them" and write a name beside each code, or paste a list. Data has the same under the name of a column, and "Names from a file" names many columns at once: from a table with the columns `column`, `code` and `name`, or from a data dictionary of REDCap. What does not fit is listed before anything is saved. From then on charts, dashboards, the overview, tests and models say the name. No number changes, and filters, formulas and SQL still use the code: `phase == 3`. Say whether the codes are steps on a scale, labels without an order, or amounts that stay numbers. The names go along when tables are joined, copied or replaced by a newer file. If two tables under each other name a code differently, the new table gets no names for that column and says why.
+**Names for codes.** A table often holds 1, 2 and 3 where people say "Phase I", "Phase II" and "Phase III". Below a chart whose labels are only numbers, press "Name them" and write a name beside each code, or paste a list. Data has the same under the name of a column, and "Names from a file" names many columns at once: from a table with the columns `column`, `code` and `name`, or from a data dictionary of REDCap. What does not fit is listed before anything is saved. From then on charts, dashboards, the overview, tests and models say the name. No number changes, and filters, formulas and SQL still use the code: `phase == 3`. The names go along when tables are joined, copied or replaced by a newer file. If two tables under each other name a code differently, the new table gets no names for that column and says why.
 
 ```
 ithax-ml names trial phase 1="Phase I" 2="Phase II" 3="Phase III" --title "Study phase"
 ithax-ml names trial --from codes.csv
 project.names("trial", phase={2: "Phase II", 3: "Phase III"})
+```
+
+**What a column means.** On Data, open a column and press "What level means". It works for codes and for words. Say whether the values are steps in an order, labels without one, yes or no, amounts or counts, and move the steps into their order. The app suggests an answer from the values, such as low, medium and high, but nothing follows a suggestion until you save it.
+
+- Charts and tables keep your order, not that of the alphabet.
+- "Compare groups" compares steps by their ranks (Brunner-Munzel or Kruskal-Wallis) and amounts by their averages (Welch).
+- New trainings read the column that way, with every kind of model. Trees split steps along their order, and other models get a column for each label or step. The notes of the run say so. Models that you trained before stay as they are.
+- A code with only a name is still read as a number, and the run says that too.
+- "Counts as" makes a value a blank with a reason: not known, refused or does not apply. The rows stay, and the value is blank everywhere.
+
+On the Model page, "What columns mean" changes this for one run, for example steps as one number (1, 2, 3).
+
+```
+ithax-ml names visits level --kind steps --order low medium high
+ithax-ml train lightgbm --meaning level=place
+project.names("visits", level={"kind": "steps", "order": ["low", "medium", "high"]})
+project.train("lightgbm", meanings={"level": "labels"})
 ```
 
 **Several measures in one column.** Laboratories often send one row per test: `value` is glucose in one row and sodium in the next. The overview notices this and asks, for example, "Is value something else for each test?". After Yes, every test has its own smallest, median and largest value, results that were entered twice with different numbers are listed by name, and the mixed column is compared with nothing. After No, the question does not come again. A model that uses the mixed column says so in its notes. The app looks for another test of the same person at the same visit or date. Without a visit or date it cannot tell a repeat from a second visit, so it lists none.
@@ -740,6 +757,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `transform` | `none`, `auto`, `power` | pulls in a long tail (Yeo-Johnson); `auto` only for skewed columns; trees ignore it |
 | `bins` | 0, or 2 to 20 | puts a number in groups of about equal size |
 | `categories` | `labels`, `target`, `auto` | one column per label, or the average target per label; `auto` averages above 20 labels |
+| `rare_from` | 1 to 100,000 | how many rows a label needs to stand alone; labels with fewer are read together as one |
 | `text` | `auto`, `words`, `labels`, `answers`, `pieces` | counts words (TF-IDF); `auto` for columns that hold sentences; `answers` and `pieces` are explained above |
 | `interactions` | 0 to 50 | adds up to this many products of two numbers, if they add something |
 | `select` | `all`, `auto`, a number | drops constants, near copies and columns that do no better than a shuffled copy; or keeps the best few |

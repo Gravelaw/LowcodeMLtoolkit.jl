@@ -1548,6 +1548,13 @@ def _projects_and_data(app: Server) -> None:
                 description="For one column: its steps from the lowest to the highest, or the no and then the yes"
             ),
         ] = None,
+        blank: Annotated[
+            dict[str, Literal["not_known", "refused", "not_applicable"]] | None,
+            Field(
+                description='For one column: values that stand for a blank and why, such as {"99": "refused"}. They '
+                "become blank in the table, so ask the user"
+            ),
+        ] = None,
         folder: Annotated[
             str | None, Field(description="Folder of a file with names, from list_projects")
         ] = None,
@@ -1568,16 +1575,20 @@ def _projects_and_data(app: Server) -> None:
             path = app.file(project, folder or "", file)
             out = codes.from_file(store, table, path, by="an assistant")
         if names:
-            said = {k: v for k, v in (("kind", kind or (order and "steps")), ("order", order)) if v}
-            if order and len(names) > 1:
-                raise PipelineError("An order is for one column. Name them one after the other.", "usage")
+            given = (("kind", kind or (order and "steps")), ("order", order), ("reasons", blank))
+            said = {k: v for k, v in given if v}
+            if (order or blank) and len(names) > 1:
+                raise PipelineError(
+                    "An order and blanks are for one column. Name them one after the other.", "usage"
+                )
             ready = {c: n and {"names": n, **said} for c, n in names.items()}
             ready |= {c: said for c, n in names.items() if n == {} and said}
             codes.set_names(store, table, ready, by="an assistant")
-        # The order lists every value of a column, also the rare ones, so only their number is said.
+        # The order and the blanks list values of a column, also rare ones, so only their number is said.
         known = {
-            c: {k: v for k, v in e.items() if k != "order"}
+            c: {k: v for k, v in e.items() if k not in ("order", "reasons")}
             | ({"ordered": len(e["order"])} if "order" in e else {})
+            | ({"blanks": len(e["reasons"])} if e.get("reasons") else {})
             for c, e in codes.codes_of(store, table).items()
         }
         return out | {"codes": known}

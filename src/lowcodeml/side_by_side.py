@@ -271,7 +271,7 @@ def _preparation(mine: dict, theirs: dict, add: Any) -> None:
 
     def words(key: str) -> Any:
         known = _VALUES.get(key, {})
-        return lambda v: known.get(v) if not isinstance(v, bool) and v in known else _value(v)
+        return lambda v: known.get(v) if not isinstance(v, (bool, list, dict)) and v in known else _value(v)
 
     for key, name in _PREP.items():
         if key in mine or key in theirs:
