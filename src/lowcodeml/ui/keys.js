@@ -31,10 +31,11 @@ export const stopIn = (node) => node?.closest("[data-one-stop]")?.querySelector(
  *   each: what the lines are, such as "columns"; name(line): what letters go to.
  * Up and Down go from line to line, Left and Right through one line, Home and End to its ends, letters to a name. What
  * needs these keys itself is opened with Enter, or a text field by writing, so going past it never changes its value.
+ * Escape brings back what stood in a text field.
  */
 export function oneStop(root, { lines, head = () => null, grid, label, each = "lines", name }) {
   const hint = Object.assign(document.createElement("p"), { className: "keys", id: `keys-${(count += 1)}` });
-  let at = null, wish = null, writing = false, byLine = false, typed = "", last = 0;
+  let at = null, wish = null, writing = false, before = "", byLine = false, typed = "", last = 0;
   root.dataset.oneStop = "";
 
   const controls = (line) => (line ? [...line.querySelectorAll(USED)].filter((n) => n.type !== "hidden" && !line.contains(n.closest("[popover]"))) : []);
@@ -91,6 +92,7 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
     if (!byLine) wish = slot(line, target);
     byLine = false;
     writing = target.matches(WRITTEN) && pressed !== null && (pressed === target || pressed.closest?.("label")?.contains(target) === true);
+    before = target.value;
     if (target !== at) settle(target);
     places.set(label, nameOf(target));
     const all = lines().filter((l) => usable(l).length), number = all.indexOf(line) + 1;
@@ -121,7 +123,14 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
       if (key === "Escape" || (key === "Enter" && !target.matches("textarea"))) {
         writing = false;
         done();
-        if (key === "Escape") e.stopPropagation(); // it leaves the field, not the dialog around it
+        if (key === "Escape") {
+          e.stopPropagation(); // it leaves the field, not the dialog around it
+          if (text && target.value !== before) { // and brings back what stood there
+            target.value = before;
+            target.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        }
+        before = target.value;
         return;
       }
       if (list || target.matches("textarea") || !["ArrowUp", "ArrowDown"].includes(key)) return;

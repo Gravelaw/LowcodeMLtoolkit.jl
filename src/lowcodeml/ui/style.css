@@ -2378,6 +2378,9 @@ tr.on td:last-child {
 .scroll > table [data-stop] {
   scroll-margin: 40px 0;
 }
+table [data-stop]:focus-visible {
+  outline-offset: -2px; /* a cell hides what goes beyond it */
+}
 tr:not(.more):has([data-stop]:focus-visible) > * {
   background: var(--tint);
 }

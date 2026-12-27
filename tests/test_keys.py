@@ -195,7 +195,10 @@ def test_a_text_field_in_a_list_keeps_its_keys(opened):
     page.keyboard.press("ArrowDown")
     expect(fields.nth(1)).to_be_focused()
     page.keyboard.type("east")
-    page.keyboard.press("Escape")  # leaves the field, not the dialog
+    page.keyboard.press("Enter")  # keeps it
+    page.keyboard.type("ern")
+    page.keyboard.press("Escape")  # brings back what stood there, and leaves the field, not the dialog
+    expect(fields.nth(1)).to_have_value("east")
     expect(page.get_by_role("dialog")).to_be_visible()
     page.keyboard.press("ArrowUp")
     expect(fields.first).to_be_focused()
