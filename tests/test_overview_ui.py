@@ -269,3 +269,29 @@ def test_what_goes_with_the_blanks(page, workbench, tmp_path):  # noqa: F811
     expect(clues.get_by_role("listitem")).to_have_count(2)
     expect(clues).to_contain_text("only filled where visit is 1, 2 or 3.")
     expect(clues).to_contain_text("only filled where visit is 1 or 5.")
+
+
+def test_one_question_before_a_table_with_test_rows_is_explored(page, workbench, tmp_path):  # noqa: F811
+    """The same answer counts for every part of Explore."""
+    p = lc.create(tmp_path / "projects" / "shop", task="classification")
+    customers().write_parquet(tmp_path / "customers.parquet")
+    p.add(tmp_path / "customers.parquet")
+    p.roles("customers", churned="target")
+    p.save_query("SELECT fee * 2 AS twice, churned AS gone FROM customers", "asked")
+    p.split("customers")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Explore").click()
+    expect(page.locator(".finding").first).to_be_visible()
+    page.goto(page.url.split("?")[0] + "?table=asked&q=chart&across=twice")
+    question = page.get_by_role("dialog", name="May asked be explored with test rows of customers?")
+    expect(question).to_have_count(1)
+    question.get_by_role("button", name="Not now").click()
+    expect(page.get_by_text("asked can show test rows of customers").first).to_be_visible()
+    page.reload()
+    question.get_by_role("button", name="Yes, explore it").click()
+    expect(page.locator("svg.chart, .chart svg").first).to_be_visible()
+    expect(page.get_by_text("Test rows that are locked in customers can be among them").first).to_be_visible()
+    from lowcodeml import data
+
+    assert not data.unsure(p.store, "asked")

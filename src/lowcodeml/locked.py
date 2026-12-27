@@ -3,8 +3,6 @@ query. They are found by their values and stay out there as well. Row numbers of
 
 from __future__ import annotations
 
-import json
-import re
 import uuid
 from pathlib import Path
 
@@ -12,7 +10,7 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
-from . import renames
+from . import renames, taken
 from .portable import FOLD, ROW
 from .project import Store, digest, read_json, replace
 
@@ -54,23 +52,34 @@ def find(
         related = any(split_id not in files[sha] for sha in files.keys() & split.get("origins", {}).keys())
         found = _match(store, rows, split, related)
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
-        times = _uses(store, meta, split) if related and own is None else 0
+        usual = of / max(total, 1)
+        times, moved = 0, False
+        if related:
+            times, moved = taken.uses(
+                store, meta, split, {target for _, target in _variants(store, split, True)}
+            )
+        elif found is None and (behind := _through(store, meta, split)):
+            # The table was made from one that is another file, but holds these test rows too.
+            related, times, moved, usual = True, *behind
         if found is None:
             if not times:
                 continue  # nothing of the target is in it
             if (found := _match_without_target(store, rows, split)) is None:
-                ask.append(name)
+                if own is None:
+                    ask.append(name)
                 continue
         here, seen, target = found
+        if moved and own is None:
+            ask.append(name)  # a window or the like put values of the target into other rows
         share = here.len() / max(meta["rows"], 1)
         if related:
             # A filter keeps about the same share of the test rows as of the others. Far from it, values were changed.
-            usual = of / max(total, 1)
             slack = 5 / max(meta["rows"], 1)
             if not usual / TOO_MANY - slack <= share <= max(TOO_MANY * usual, 0.5) + slack:
                 if own is not None:
                     continue
-                if target is None or times > 1 or hidden | {target, ROW} >= set(rows.collect_schema()):
+                everything = hidden | {target, ROW} >= set(rows.collect_schema())
+                if (target is None or times > 1 or everything) and name not in ask:
                     ask.append(name)  # what comes from the target can have another name here
                 if target is None:
                     continue
@@ -99,6 +108,25 @@ def find(
     }
 
 
+def _through(store: Store, meta: dict, split: dict) -> tuple[int, bool, float] | None:
+    """For a table made from another file that shares rows with this split: how often it takes the target of that file,
+    whether it moved its values, and which share of that file are test rows of the split."""
+    shares: dict[str, float] = {}
+
+    def there(name: str, before: dict) -> set[str] | None:
+        if before["id"] == split["snapshot"]:
+            return None
+        rows = core.cast_table(tables.source_scan(store, name), before["types"])
+        found = _match(store, rows, split, False)
+        if found is None or not found[0].len():
+            return None
+        shares[name] = found[0].len() / max(before["rows"], 1)
+        return {found[2]}
+
+    times, moved = taken.uses(store, meta, split, set(), there)
+    return (times, moved, max(shares.values())) if times and shares else None
+
+
 def _match_without_target(
     store: Store, rows: pl.LazyFrame, split: dict
 ) -> tuple[pl.Series, int, None] | None:
@@ -117,51 +145,6 @@ def _match_without_target(
         here.append(_rows_of(one.join(two, on=common, how="semi", nulls_equal=True), ROW))
         seen.append(_rows_of(two.join(one, on=common, how="semi", nulls_equal=True), KEY))
     return (pl.concat(here).unique(), pl.concat(seen).n_unique(), None) if here else None
-
-
-def _uses(store: Store, meta: dict, split: dict) -> int:
-    """How often the recipe of a table takes the target of a split, directly or through a table between. 0 when nothing
-    of the target can be in it. In doubt it counts as taken."""
-    names = {target for _, target in _variants(store, split, True)}
-    known, source, options = store.manifest()["tables"], meta["source"], meta["options"]
-    made_from = {**source.get("inputs", {}), **source.get("made_from", {})}
-    copied = source.get("copied")
-    if copied:
-        made_from.setdefault(copied["table"], None)
-    for name, was in made_from.items():
-        if name not in known:
-            return 2
-        there = tables.table_meta(store, name)
-        if not tables.origins(there).keys() & split.get("origins", {}).keys():
-            continue
-        steps = known[name]["steps"]
-        if was and was != tables.fingerprint(store, name) and any(s["op"] == "rename" for s in steps):
-            return 2  # the query can have asked for a name from before
-        between = name != split["table"] and there["id"] != split["snapshot"]
-        has_it = names & {*tables.table_types(store, name), *there["columns"]}
-        if between and not has_it and _uses(store, there, split):
-            return 2
-    recipe = json.dumps([options, copied], ensure_ascii=False, default=str)
-    sql = "" if options.keys() & {"combine", "reshape"} else options.get("sql") or ""
-    for name in names:  # a column that is only left out is not taken
-        word = re.escape(name)
-        for left_out in (
-            rf'\bexclude\s*\([^)]*(?<!\w)"?{word}"?(?!\w)[^)]*\)',
-            rf'\bexclude\s+"?{word}"?(?!\w)',
-        ):
-            sql = re.sub(rf"(\w+\.)?\*\s*{left_out}", " ", sql, flags=re.IGNORECASE)
-    if sql:
-        recipe = sql
-    times = sum(len(re.findall(rf"(?<!\w){re.escape(n)}(?!\w)", recipe, re.IGNORECASE)) for n in names)
-    return times + len(_EVERY.findall(sql))
-
-
-# Where a query takes every column without naming it: SELECT *, t.*, COLUMNS(...), UNPIVOT, or FROM alone.
-_EVERY = re.compile(
-    r"\bselect\s+(?:distinct\s+|all\s+)?\*|[,.]\s*\*|\bcolumns\s*\(|\bunpivot\b|\bpivot\b"
-    r"|(?:^|\(|\bunion|\ball)\s*from\b",
-    re.IGNORECASE,
-)
 
 
 def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> tuple[pl.Series, int, str] | None:
@@ -299,5 +282,9 @@ def for_others(store: Store, table: str, split_id: str) -> dict[str, dict | None
                 for other, s in splits.items()
                 if other in manifest["tables"] and tables.rows_alike(store, name, other)
             ]
-        out[name] = find(store, meta, rows, splits, own)
+        found, was = find(store, meta, rows, splits, own), manifest["tables"][name].get("locked") or {}
+        if found and was.get("fine") and {k: v for k, v in was.items() if k != "fine"} == found:
+            asked = {s for s in found["ask"] if after["locks"].get(s) != tables.locks(manifest).get(s)}
+            found |= {} if asked else {"fine": True}  # a yes holds until other rows are locked
+        out[name] = found
     return out

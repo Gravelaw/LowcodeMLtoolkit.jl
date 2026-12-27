@@ -110,3 +110,9 @@ def test_the_same_column_in_bands_says_nothing(bands):
         )
         ready = links.Table([age, pressure], [True, True], names=["a", "b"])
         assert inside.notes(df, ready, [(0, 1)], ["age_group"]) == [None]
+        # A few people in the wrong band, or up to two years off at every border, are still the same column.
+        for wrong in (0.01, 0.02):
+            some = rng.random(2000) < wrong
+            drawn = np.where(some, rng.integers(0, bands, 2000), np.searchsorted(cut, age, side="right"))
+            other = df.with_columns(age_group=pl.Series([f"g{k}" for k in drawn]))
+            assert inside.notes(other, ready, [(0, 1)], ["age_group"]) == [None]

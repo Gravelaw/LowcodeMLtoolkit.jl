@@ -427,6 +427,8 @@ def session(
         )
     notes, scopes, views, closed = [], [], {}, _closed(store)
     for name in names:
+        if ACTOR.get():
+            tables.wait_for_yes(store, name)
         path, hidden, scope = tables.scoped_file(store, name)
         columns = [*pl.scan_parquet(path, glob=False).collect_schema()]
         views[name] = (path, [*hidden, *(c for c in columns if c in closed and c not in hidden)])
@@ -624,10 +626,15 @@ def _check(sql: str, careful: bool = False) -> set[str]:
     return names
 
 
-def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set[str]]:
+def columns_read(
+    sql: str, columns: list[str], known: set[str], targets: set[str] = frozenset()
+) -> dict[str, set[str]]:
     """For the columns of a query, the names of the columns that they were computed from, in small letters. `known`
     are those of the tables that it reads. If the query is more than one plain SELECT, each column counts as computed
-    from everything that is named anywhere in it: under the name of one column can be the values of another."""
+    from everything that is named anywhere in it: under the name of one column can be the values of another.
+
+    What chooses the rows counts for every column, because a blank then tells as much as a value. Only that one of the
+    `targets` has a value at all says nothing about it."""
     with duckdb.connect(":memory:") as parser:
         parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
     if parsed["error"] or len(parsed["statements"]) != 1:
@@ -684,12 +691,6 @@ def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set
         return out
 
     said: dict[str, set[str]] = {}  # new names, which a later column of the same query can use
-    # Which rows are there can give away as much as a value, so a computed column also reads the conditions.
-    beside = names({k: v for k, v in query.items() if k not in ("select_list", "modifiers", "from_table")})
-    matched = names(query["from_table"])
-    if matched is None:
-        return everything
-    matched = matched | joins
     every, plain = False, {}
     for item in query["select_list"]:
         if item["class"] == "STAR":
@@ -701,11 +702,32 @@ def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set
         read = names(item)
         if read is None or not name:
             continue
-        if item["class"] != "COLUMN_REF":
-            if beside is None:
-                continue
-            read = read | beside
         said[name] = plain[name] = read | said.get(name, set())
+
+    def told(condition: dict | None) -> list:
+        """The parts of a condition, without those that only ask for rows with a target."""
+        if condition and condition["type"] == "CONJUNCTION_AND":
+            return [c for child in condition["children"] for c in told(child)]
+        if condition and condition["type"] == "OPERATOR_IS_NOT_NULL":
+            column = condition["children"][0]
+            if column.get("class") == "COLUMN_REF" and column["column_names"][-1].lower() in targets - {
+                *said
+            }:
+                return []
+        return [condition]
+
+    rest = {k: v for k, v in query.items() if k not in ("select_list", "modifiers", "where_clause")}
+    chosen = [rest, told(query["where_clause"])]
+    # An order chooses rows only together with a limit, or with one row for each value.
+    if any(m["type"].startswith("LIMIT") or m.get("distinct_on_targets") for m in query["modifiers"]):
+        orders = [o["expression"] for m in query["modifiers"] for o in m.get("orders") or []]
+        if any(o["class"] == "CONSTANT" for o in orders):  # the number of a column
+            return everything
+        chosen.append(query["modifiers"])
+    matched = names(chosen)
+    if matched is None:
+        return everything
+    matched |= joins
     out = {}
     for column in columns:
         name = column.lower()

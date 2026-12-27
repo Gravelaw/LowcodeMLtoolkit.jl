@@ -708,6 +708,9 @@ FROM_THE_TARGET = {
     "with union": 'SELECT who, "at", round(y / 10) AS x FROM v UNION ALL SELECT who, "at", x FROM v WHERE false',
     "with replace": "SELECT * EXCLUDE (y) REPLACE (round(y / 10) AS x) FROM v",
     "by a join on a range": 'SELECT v.who, v."at", b.name AS band FROM v JOIN bands b ON v.y >= b.low AND v.y < b.high',
+    "by which rows have noise": 'SELECT who, "at", x AS band FROM v WHERE y > 55',
+    "by the best rows": 'SELECT who, "at", x AS band FROM v ORDER BY y DESC LIMIT 200',
+    "by a rank": 'SELECT who, "at", x AS band FROM v QUALIFY row_number() OVER (PARTITION BY who ORDER BY y) < 9',
     "by the names in common": 'SELECT who, "at", name AS band FROM v NATURAL JOIN names',
     "without a name": 'SELECT who, "at", round(y / 10) FROM v',
 }
@@ -867,7 +870,21 @@ def test_a_query_that_does_not_read_the_target_gives_all(noisy):
         'SELECT who, "at", twice FROM (SELECT who, "at", x * 2 AS twice FROM v)',
         'SELECT v.who, v."at", b.name FROM v JOIN bands b ON v.x >= b.low AND v.x < b.high',
         'SELECT who, "at", count(*) AS n FROM v GROUP BY who, "at"',
+        'SELECT who, "at", x AS noise FROM v WHERE y IS NOT NULL AND x > 3 ORDER BY y',
     ):
         p.save_query(query, "q")
         found = p.combine("v", "q", **asked)
         assert not any("never from the same" in rule for rule in found["rules"].values()), query
+
+
+def test_blanks_do_not_tell_the_target(noisy):
+    """Noise that is only there where the target is above 55."""
+    p, v = noisy
+    p.save_query('SELECT who, "at", x AS noise FROM v WHERE y > 55', "q")
+    asked = {"on": "who", "known_by": "at", "dated": "at", "back": "1 hours"}
+    p.combine("v", "q", **asked, repeats="latest", save="t")
+    assert read(p, "t")["noise"].null_count() == v.height  # nothing older than an hour, and not the row's own
+    p.save_query('SELECT who, "at", CASE WHEN y > 55 THEN 1 END AS high, x AS noise FROM v', "first")
+    p.save_query('SELECT who, "at", noise FROM first WHERE high IS NOT NULL', "second")
+    p.combine("v", "second", **asked, repeats="latest", save="t2")
+    assert read(p, "t2")["noise"].null_count() == v.height

@@ -47,8 +47,6 @@ def stands_out(
     if months is not None and months not in SPANS:
         raise PipelineError(f"months must be one of {', '.join(map(str, SPANS))}.", "usage")
     how = how if value else "rows"
-    if tables.unsure(store, table):
-        raise PipelineError("Answer the question in the overview of this table first.", "unsure")
     lf, scope = explore.filtered(store, table, where)
     schema = lf.collect_schema()
     target, waits = overview._target(store, table)[0], overview._asleep(store, table)

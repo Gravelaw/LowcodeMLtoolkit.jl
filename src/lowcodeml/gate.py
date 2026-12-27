@@ -318,6 +318,9 @@ class Gate:
         """Refuse what cannot be answered without rows. The words of a refusal name no value."""
         tool, asked = self._meant(tool, asked)
         self._closed(asked)
+        if tool in OF_VALUES:
+            for table in self._named_tables(asked):
+                data.wait_for_yes(self.judge.store, table)
         if not self.on:
             return
         self._sure(tool, asked)
