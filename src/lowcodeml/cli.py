@@ -329,11 +329,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="tables that do not show how many people are behind them, and whose numbers may be sent. The list replaces the one before",
     )
     p.add_argument(
+        "--people",
+        nargs="+",
+        metavar="TABLE.COLUMN",
+        help="columns that name people. Say it once for each imported table: until then no number about it is sent. "
+        "The name of a table alone says that none of its columns does",
+    )
+    p.add_argument(
         "--things",
-        nargs="*",
+        nargs="+",
         metavar="TABLE.COLUMN",
         help="columns that stand for things, such as shops, not for people. The answer goes along into copies and "
-        "joins of the table. The list replaces the one before",
+        "joins of the table, and adds to earlier ones. --people takes it back",
     )
     p.add_argument(
         "--keep-days", type=int, metavar="DAYS", help="how long to keep what assistants did (default: 90)"
@@ -2400,7 +2407,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.summary(args.run, add=args.add, parts=args.parts, comment=args.comment), 0
     if name == "assistants":
         chosen = {"send": args.send, "never": args.never, "keep_days": args.keep_days, "allow": args.allow}
-        chosen["things"] = args.things
+        chosen |= {"things": args.things, "people": args.people}
         found = project.assistants(**chosen)
         return (found if args.json else _assistant_words(found)), 0
     if name == "log":
