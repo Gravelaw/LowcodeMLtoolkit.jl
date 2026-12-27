@@ -1,5 +1,6 @@
 // Where a table is saved: what was changed since the import, the way back, and keeping a version of its own.
 import { blob, button, closer, copyText, dialog, facts, field, fold, form, get, h, input, list, notice, num, picks, plural, problem, save, select, size, table, tick, checkbox, toast, typeWords, url, when } from "./core.js";
+import { sentBy } from "./sources.js";
 import { brief } from "./columns.js";
 import { describeStep } from "./pages-clean.js";
 import { ruleWords, rulesList } from "./pages-rules.js";
@@ -115,7 +116,7 @@ export async function whereDialog(app, name, remove) {
   const path = (...parts) => [folder, ...parts].join(bit), place = (text, where) => [text, " ", h("code", null, where)], { any } = changesOf(info), made = source.inputs || source.copied;
   const { close } = dialog(`Where ${name} is saved`, [
     facts([
-      source.remote ? ["From a database", `${source.name}, ${source.remote.where || "all rows"}. Asked on ${when(source.remote.started)}. The app only reads there.`] : [made ? "Made from" : "Your file", made ? source.name : [info.place ? h("code", null, info.place.path) : source.name, ". The app reads it and never changes it."]],
+      source.live ? ["From databases", `${source.live.map((s) => `${s.table} of ${s.connection}`).join(" and ")}. Asked on ${when(source.live[0].time)}. The app only reads there.`] : source.remote ? ["From a database", `${source.name}, ${source.remote.where || "all rows"}. Asked on ${when(source.remote.started)}. The app only reads there.`] : [made ? "Made from" : "Your file", made ? source.name : [info.place ? h("code", null, info.place.path) : source.name, ". The app reads it and never changes it."]],
       ["The rows as imported", place(`Kept in the project, ${size(source.bytes)}, and never changed.`, path("data", info.id))],
       ["Your changes", any ? place("Saved each time you press Save, as a list that is applied to those rows.", path("project.toml")) : "None yet. They would be saved as a list that is applied to those rows."],
       ["The whole project", place("Tables, models, charts you kept and this list. Copy the folder to keep a backup.", folder)],
@@ -126,6 +127,7 @@ export async function whereDialog(app, name, remove) {
     })),
     source.copied?.steps.length > 0 && [h("h3", null, "Fixes that were already in it"), list(source.copied.steps.map((s) => describeStep(s)))],
     source.remote && fold("The query that the database got", h("pre", null, source.remote.query)),
+    source.live && sentBy(source.live),
     source.inputs && [h("h3", null, "Query"), h("pre", null, options.sql)],
     info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes)],
     h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),

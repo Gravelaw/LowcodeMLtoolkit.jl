@@ -67,7 +67,10 @@ def read_query(store: Store, text: str) -> dict:
         for test, why in _REASONS:
             if test(node):
                 raise _Beyond(why)
-        names = [known.get(n["table_name"].lower()) for n in _found(node, "BASE_TABLE")]
+        found = _found(node, "BASE_TABLE")
+        if any(sql.is_elsewhere(n) for n in found):
+            raise _Beyond("It reads a table of a database")
+        names = [known.get(n["table_name"].lower()) for n in found]
         if None in names:
             raise _Beyond("It names a table that is not there")
         kinds = _kinds(store, names)

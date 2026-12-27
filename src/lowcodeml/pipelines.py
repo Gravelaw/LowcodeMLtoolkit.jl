@@ -663,8 +663,12 @@ def _questions(draft: Draft, steps: list[str]) -> list[dict]:
 def _same(one: dict | None, other: dict | None) -> bool:
     """Whether two entries stand for the same rows and settings. When a file was last looked at does not count, nor
     whether a question about the test rows was answered."""
-    apart = {"place": None, "unsure": None}
-    return one is not None and other is not None and one | apart == other | apart
+
+    def plain(entry: dict) -> dict:
+        held = {k: v for k, v in (entry.get("locked") or {}).items() if k != "fine"}
+        return entry | {"place": None, "unsure": None, "locked": held}
+
+    return one is not None and other is not None and plain(one) == plain(other)
 
 
 def _marks(store: Store, draft: Draft, steps: list[str]) -> None:

@@ -133,7 +133,16 @@ def accept(store: Store, table: str, reason: str) -> dict:
     asked = question(store.manifest(), table)
     if not asked:
         raise PipelineError(f"Nothing is asked about the test rows of {table}.", "not_found")
-    store.update(lambda manifest: settle(manifest, asked["splits"]))
+
+    def change(manifest: dict) -> None:
+        settle(manifest, asked["splits"])
+        of = tables.locks(manifest)
+        for entry in manifest["tables"].values():  # whoever may learn from these rows may look at them, too
+            held = entry.get("locked") or {}
+            if held.get("ask") and {of.get(n) for n in held["ask"]} <= {*asked["splits"]}:
+                held["fine"] = True
+
+    store.update(change)
     reason = reason.strip()[:500]
     store.audit("rows accepted", table=table, missing=asked["missing"], of=asked["of"], reason=reason)
     return {"accepted": table, "reason": reason}

@@ -234,6 +234,14 @@ def listed() -> list[dict]:
     return [shown(c) for c in load().values()]
 
 
+def brief() -> list[dict]:
+    """What a page needs to list the connections of this user."""
+    return [
+        {"name": n, "label": KINDS[c["kind"]]["label"], "database": c.get("database")}
+        for n, c in load().items()
+    ]
+
+
 def names() -> list[dict]:
     """Names and kinds only, for assistants."""
     return [{"name": n, "kind": c["kind"]} for n, c in load().items()]

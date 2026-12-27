@@ -362,30 +362,52 @@ export function databases(app, { done, gone }) {
 }
 
 /**
- * Run a job that reads databases. What the app has to ask comes in a dialog: a password, the yes of this computer, or
- * many rows. After the answer the job goes on. Gives the result, undefined when it was cancelled or a question was left
- * open, and null when it failed, which is said.
+ * What the app has to ask before it reads a database: a password, the yes of this computer, or whether many rows are
+ * wanted. Resolves with the settings to go on with, null when the question was left open, and undefined when the error is
+ * no such question.
  */
-export async function asking(app, kind, params, title) {
+export async function answerTo(app, error, many = "Copy all the same") {
   const act = (action, given) => post(`projects/${url(app.id)}/actions/${action}`, given);
-  try {
-    return await app.run(kind, params, title, { always: true });
-  } catch (error) {
-    const asks = (heading, label, answer, ...body) => new Promise((go) => {
-      let given = null;
-      const { box } = dialog(heading, form(label, async () => {
-        given = await answer();
-        box.close();
-      }, body), [closer("Cancel")]);
-      box.addEventListener("close", () => go(given && asking(app, kind, { ...params, ...given }, title)));
-    }).then((result) => result ?? undefined);
-    const from = error.details?.[0]?.connection;
-    if (NEEDS.includes(error.code)) {
-      const box = input("", { type: "password", autocomplete: "off" });
-      return asks(`Password of ${from}`, "Go on", () => act("give_password", { connection: from, password: box.value }).then(() => ({})), h("p", null, error.message), field("Password", box));
+  const asks = (heading, label, answer, ...body) => new Promise((go) => {
+    let given = null;
+    const { box } = dialog(heading, form(label, async () => {
+      given = await answer();
+      box.close();
+    }, body), [closer("Cancel")]);
+    box.addEventListener("close", () => go(given));
+  });
+  const from = error.details?.[0]?.connection;
+  if (NEEDS.includes(error.code)) {
+    const box = input("", { type: "password", autocomplete: "off" });
+    return asks(`Password of ${from}`, "Go on", () => act("give_password", { connection: from, password: box.value }).then(() => ({})), h("p", null, error.message), field("Password", box));
+  }
+  if (error.code === "connection_consent") return asks("Read from a database?", "Yes, read it", () => act("allow_connection", { wanted: error.details }).then(() => ({})), h("p", null, error.message), h("small", null, "This project was not used with that connection on this computer yet. If somebody else gave it to you, look first at what it does."));
+  if (error.code === "large") return asks("Many rows", many, () => ({ large: true }), h("p", null, error.message));
+  return undefined;
+}
+
+/**
+ * Run a job that reads databases. What the app has to ask comes in a dialog, and after the answer the job goes on. Gives
+ * the result, and undefined when it was cancelled or a question was left open. Any other error is thrown.
+ */
+export async function askingFor(app, kind, params, title, { many, ...options } = {}) {
+  for (let given = params; ;) {
+    try {
+      return await app.run(kind, given, title, options);
+    } catch (error) {
+      const more = await answerTo(app, error, many);
+      if (more === undefined) throw error;
+      if (!more) return undefined;
+      given = { ...given, ...more };
     }
-    if (error.code === "connection_consent") return asks("Read from a database?", "Yes, read it", () => act("allow_connection", { wanted: error.details }).then(() => ({})), h("p", null, error.message), h("small", null, "This project was not used with that connection on this computer yet. If somebody else gave it to you, look first at what it does."));
-    if (error.code === "large") return asks("Many rows", "Copy all the same", () => ({ large: true }), h("p", null, error.message));
+  }
+}
+
+/** The same for a page that has no place of its own for an error. Then it is said, and the result is null. */
+export async function asking(app, kind, params, title) {
+  try {
+    return await askingFor(app, kind, params, title, { always: true });
+  } catch (error) {
     if (kind !== "refresh_pipeline" || ["locked", "stale"].includes(error.code)) toast(error.message, true); // else the page of the pipeline says it
     return null;
   }
@@ -393,7 +415,9 @@ export async function asking(app, kind, params, title) {
 
 /** Copy a table once more, with the rows that the database has now. */
 export async function updateCopy(app, name) {
-  const result = await asking(app, "update_copy", { table: name }, `Update ${name}`);
+  const { source, options } = app.view.tables[name];
+  const [kind, params] = source.live ? ["save_query", { sql: options.sql, name, fresh: true }] : ["update_copy", { table: name }];
+  const result = await asking(app, kind, params, `Update ${name}`);
   if (!result) return undefined;
   toast([`Updated ${name}. ${plural(result.rows, "row")} now.`, result.now_outdated?.length > 0 && `Now out of date: ${result.now_outdated.join(", ")}.`].filter(Boolean).join(" "));
   return app.reload();

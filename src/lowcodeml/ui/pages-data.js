@@ -127,7 +127,7 @@ function made(app, name, info, things, inShort) {
       info.options.in_time && h("p", null, info.options.in_time),
       differs.length > 0 && h("div", { class: "form", style: { flex: "1 0 100%" } }, h("h3", null, `Compared with ${info.compared.with}`), list(differs.slice(0, 3)), differs.length > 3 && fold(`${differs.length - 3} more`, list(differs.slice(3))),
         lost.length > 0 && h("small", null, `Changing the type of ${lost.length === 1 ? lost[0] : "these columns"} shows the values again.`)),
-      from.remote && !updated.length && button("Get the rows of now", () => updateCopy(app, name)),
+      (from.remote || from.live) && !updated.length && button("Get the rows of now", () => updateCopy(app, name)),
       from.without && notice("warn", `Made without the ${from.without.join(" and ")}. Its totals do not count them.`),
       info.outdated.length > 0 && notice("warn", `Changed since this table was made: ${info.outdated.join(", ")}.${said ? "" : info.options.sql ? " Run the query again and save it to update this table." : " Make it again from the new rows to update this table."}`, said && button("Update this table", update)),
       from.inputs && h("a", { href: app.address("data", { view: said ? "combine" : "sql", from: name }) }, shape ? "Change the shape" : said ? "Change the combination" : "Open the query"), kept, ...fromWhere(app, name, info, button("Details…", where, "text"))] },
