@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import polars as pl
-import scipy.stats
+import scipy  # its parts load when they are first used
 
 from . import links
 
