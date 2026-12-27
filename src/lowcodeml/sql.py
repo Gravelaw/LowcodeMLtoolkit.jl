@@ -769,6 +769,151 @@ def columns_read(
     return out
 
 
+def rows_behind(
+    sql: str, columns: list[str], tables: dict[str, list[str]]
+) -> dict[str, tuple[tuple[str, str] | None, list[tuple[str, str, set[str]]]]] | None:
+    """For the columns of a query that is one plain SELECT, from which rows of its `tables` the values come. First the
+    table and column that it was taken from as it is, also as another type, or None. Then each column that it was made
+    from, with its table and those columns of the result that belong to the same row, so that one of them can be its
+    date. For a total, those are the columns of GROUP BY. A window has none. None: the query is more than that."""
+    with duckdb.connect(":memory:") as parser:
+        parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+        totals = {
+            n
+            for (n,) in parser.execute(
+                "SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type = 'aggregate'"
+            ).fetchall()
+        }
+    if parsed["error"] or len(parsed["statements"]) != 1:
+        return None
+    query = parsed["statements"][0]["node"]
+    if query["type"] != "SELECT_NODE" or query["cte_map"]["map"]:
+        return None
+    named = {n.lower(): n for n in tables}
+    has = {n: {c.lower() for c in tables[n]} for n in tables}
+    of: dict[
+        str, str
+    ] = {}  # the table behind each name that the query uses for one. A table can be there twice
+    equal: list[set[tuple[str, str]]] = []  # columns that hold the same in each row, as a join asked for it
+
+    def found(ref: dict) -> list[tuple[str, str]]:
+        """The columns that a name stands for: several only if a join made them one."""
+        *before, name = (n.lower() for n in ref["column_names"])
+        among = before[-1:] if before and before[-1] in of else list(of)
+        return [(a, name) for a in among if name in has[of[a]]]
+
+    def same(*refs: tuple[str, str]) -> None:
+        touched = [e for e in equal if e & {*refs}]
+        equal[:] = [e for e in equal if e not in touched] + [{*refs}.union(*touched)]
+
+    def asked(condition: dict | None) -> None:
+        if condition and condition["type"] == "CONJUNCTION_AND":
+            for child in condition["children"]:
+                asked(child)
+        elif condition and condition["type"] == "COMPARE_EQUAL":
+            sides = [plain(condition[k]) for k in ("left", "right")]
+            if all(sides):
+                same(*sides)
+
+    def join(part: dict) -> bool:
+        if part["type"] == "BASE_TABLE" and part["table_name"].lower() in named:
+            of[(part["alias"] or part["table_name"]).lower()] = named[part["table_name"].lower()]
+            return True
+        if part["type"] != "JOIN" or not (join(part["left"]) and join(part["right"])):
+            return False
+        for column in part["using_columns"]:
+            same(*[(a, column.lower()) for a in of if column.lower() in has[of[a]]])
+        return True
+
+    def plain(item: dict) -> tuple[str, str] | None:
+        """The column that a value is, also as another type or as its day."""
+        while item["class"] == "CAST" or (
+            item["class"] == "FUNCTION"
+            and item["function_name"].lower() == "date_trunc"
+            and "'day'" in json.dumps(item["arguments"][0]).lower().replace('"', "'")
+        ):
+            item = item["child"] if item["class"] == "CAST" else item["arguments"][1].get("expression")
+        if item["class"] != "COLUMN_REF":
+            return None
+        if refs := found(item):
+            return refs[0]
+        return said[item["column_names"][-1].lower()][0] if item["column_names"][-1].lower() in said else None
+
+    def read(node, how: str = "row") -> list[tuple[str, str, str]]:
+        """The columns in an expression, each with whether a value of its own row, a total or a window reads it."""
+        if isinstance(node, list):
+            return [r for n in node for r in read(n, how)]
+        if not isinstance(node, dict):
+            return []
+        if node.get("class") == "COLUMN_REF":
+            if refs := found(node):
+                return [(*r, how) for r in refs[:1]]
+            made = said.get(node["column_names"][-1].lower(), (None, []))[1]
+            return [(a, c, max(h, how, key=order.index)) for a, c, h in made]
+        if node.get("class") == "WINDOW":
+            how = "window"
+        elif node.get("class") == "FUNCTION" and node["function_name"].lower() in totals:
+            how = max("total", how, key=order.index)
+        return [r for n in node.values() for r in read(n, how)]
+
+    order, said = ["row", "total", "window"], {}
+    if not join(query["from_table"]):
+        return None
+    conditions = [query["where_clause"]]
+    parts = [query["from_table"]]
+    while parts:
+        if (part := parts.pop())["type"] == "JOIN":
+            conditions.append(part["condition"])
+            parts += [part["left"], part["right"]]
+    for condition in conditions:
+        asked(condition)
+    out: dict[str, tuple] = {}
+    stars = []
+    for item in query["select_list"]:
+        if item["class"] == "STAR":
+            stars += [item["relation_name"].lower()] if item["relation_name"] else list(of)
+            continue
+        name = (item["alias"] or (item["column_names"][-1] if item["class"] == "COLUMN_REF" else "")).lower()
+        if name:
+            said[name] = out[name] = (plain(item), read(item))
+    for column in (c.lower() for c in columns):
+        if column not in out and (one := next(((a, column) for a in stars if column in has[of[a]]), None)):
+            out[column] = (one, [(*one, "row")])
+    keys = []
+    for key in query["group_expressions"]:
+        if key["class"] == "CONSTANT":  # the number of a column
+            place = str((key.get("literal") or {}).get("text") or (key.get("value") or {}).get("value"))
+            key = query["select_list"][int(place) - 1] if place.isdigit() else key
+        keys.append(plain(key))
+    if query["aggregate_handling"] == "FORCE_AGGREGATES":  # GROUP BY ALL
+        keys = [one for one, uses in out.values() if one and all(how == "row" for *_, how in uses)]
+
+    def alike(one: tuple[str, str]) -> set[tuple[str, str]]:
+        return next((e for e in equal if one in e), {one})
+
+    def beside(table: str, how: str) -> set[str]:
+        """The columns of the result that a value of this table has beside it, in its own row or in all of a total."""
+        return {
+            c
+            for c, (one, _) in out.items()
+            if one
+            and how != "window"
+            and any(a == table for a, _ in alike(one))
+            and (how == "row" or alike(one) & {k for k in keys if k})
+        }
+
+    written = {c.lower(): c for c in columns}
+    return {
+        c: (
+            one and (of[one[0]], one[1]),
+            [(of[a], n, {written[x] for x in beside(a, how) if x in written}) for a, n, how in uses],
+        )
+        for x, c in written.items()
+        for one, uses in [out.get(x, (None, None))]
+        if uses is not None
+    }
+
+
 def write(
     connection: duckdb.DuckDBPyConnection, sql: str, target: Path, limit: int | None, notes: list[str]
 ) -> Path:

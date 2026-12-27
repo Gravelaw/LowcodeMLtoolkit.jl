@@ -633,7 +633,7 @@ def test_the_answer_never_comes_from_the_same_moment(tmp_path, how, days):
     assert f"a value of the same {unit} is not used" in " ".join(found["warnings"])
     assert found["rules"]["y_w"].endswith(f"never from the same {unit}")
     if how == "latest":
-        assert "same" not in " ".join(p.combine("v", "w", **asked | {"columns": ["x"]})["warnings"])
+        assert "is not used" not in " ".join(p.combine("v", "w", **asked | {"columns": ["x"]})["warnings"])
 
 
 @pytest.mark.parametrize("days", [False, True])
@@ -1253,3 +1253,124 @@ def test_many_columns_are_compared_and_an_equal_one_changes_nothing(tmp_path):
     p.combine("v", "best", **ASKED, save="t")
     assert read(p, "t").equals(read(p, "before"))
     assert warned(p, "t", "y")[1] >= {"noise"}
+
+
+@pytest.mark.parametrize("how", ["latest", "nearest", "rows_back", "summary"])
+def test_several_rows_at_the_same_moment_are_named(tmp_path, how):
+    p = project(
+        tmp_path,
+        log={"who": [1, 2, 3, 4], "at": [at(5)] * 4},
+        lab={
+            "who": [1, 1, 2, 2, 3, 3, 9, 9],
+            "seen": [at(1), at(1), at(1), at(2), at(3), at(3), at(1), at(1)],
+            "x": [1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0],  # 3 has the same twice, and nobody asks for 9
+        },
+    )
+    more = {"measures": {"x": ["rows_back"]}} if how == "rows_back" else {}
+    more = {"measures": {"x": ["average"]}} if how == "summary" else more
+    way = {
+        "on": "who",
+        "known_by": "at",
+        "dated": "seen",
+        "repeats": "latest" if how == "latest" else "summary",
+    }
+    way["repeats"] = how if how == "nearest" else way["repeats"]
+    found = p.combine("log", "lab", **way, **more)
+    p.combine("log", "lab", save="t", **way, **more)
+    said = [w for w in found["warnings"] if "at the same moment" in w]
+    kept = [n for n in data.table_meta(p.store, "t")["notes"] if "at the same moment" in n]
+    if how == "summary":  # an average does not ask which one came last
+        assert not said and not kept
+        return
+    assert said == kept and said[0].startswith(
+        "1 value of who has several rows in lab at the same moment (seen)"
+    )
+    if how != "rows_back":
+        assert read(p, "t").sort("who")["x"].to_list() == [2.0, 4.0, 5.0, None]
+
+
+WRONG_DATE = {
+    "first": 'SELECT who, min("at") AS seen, arg_max(x, y) AS noise FROM v GROUP BY who',
+    "window": 'SELECT who, min("at") OVER (PARTITION BY who) AS seen, round(y + x) AS noise FROM v',
+    "best of all": 'SELECT who, "at" AS seen, max(y) OVER (PARTITION BY who) + x AS noise FROM v',
+    "next row": """SELECT a.who, a."at" AS seen, b.y + b.x AS noise FROM v a JOIN v b
+                   ON a.who = b.who AND b."at" > a."at" AND b."at" < a."at" + INTERVAL 7 HOUR""",
+    "best of the others": 'SELECT a.who, a."at" AS seen, max(b.y) AS noise FROM v a JOIN v b USING (who) GROUP BY ALL',
+    "month": """SELECT who, date_trunc('hour', "at") AS seen, avg(y) AS noise FROM v GROUP BY ALL""",
+}
+
+
+@pytest.mark.parametrize("how", ["latest", "summary", "nearest"])
+@pytest.mark.parametrize("way", WRONG_DATE)
+def test_a_figure_made_with_the_target_is_named_whatever_its_date(noisy, way, how):
+    p, _ = noisy
+    p.save_query(WRONG_DATE[way], "q")
+    more = {"measures": {"noise": ["average"]}} if how == "summary" else {}
+    asked = ASKED | {"repeats": how} | more
+    found = p.combine("v", "q", save=None, **asked)
+    p.combine("v", "q", save="t", **asked)
+    words = "noise of q was worked out with what the project wants to find out"
+    assert any(words in w for w in found["warnings"])
+    assert any(words in n for n in data.table_meta(p.store, "t")["notes"])
+    column = "average_noise" if how == "summary" else "noise"
+    p.roles("t", y="target", who="ignore", at="ignore")
+    assert any(f"'{column}'" in w for w in p.split("t")["warnings"])
+    assert column in {s["column"] for s in p.train("linear")["suspects"]}
+    assert p.origin("t", column)["reads_target"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        'SELECT who, "at" AS seen, avg(y) AS noise FROM v GROUP BY who, "at"',
+        'SELECT who, CAST("at" AS DATE) AS seen, avg(y) AS noise FROM v GROUP BY 1, 2',
+        'SELECT who, "at" AS seen, sum(y) AS noise FROM v GROUP BY ALL',
+        'SELECT who, "at" AS seen, y + x AS noise FROM v',
+        """SELECT who, date_trunc('day', "at") AS seen, avg(y) AS noise FROM v GROUP BY ALL""",
+        'SELECT a.who, a."at" AS seen, b.y + a.x AS noise FROM v a JOIN v b ON a.who = b.who AND a."at" = b."at"',
+        'SELECT a.who, b."at" AS seen, b.y + a.x AS noise FROM v a JOIN v b USING (who, "at")',
+        'SELECT a.who, b."at" AS seen, b.y AS noise FROM v a JOIN v b ON a.who = b.who AND b."at" > a."at"',
+        'SELECT who, min("at") AS seen, avg(x) AS noise FROM v GROUP BY who',
+    ],
+)
+def test_a_figure_of_its_own_moment_is_not_named(noisy, query):
+    p, _ = noisy
+    p.save_query(query, "q")
+    p.steps("q", [{"op": "rename", "names": {"seen": "day"}}])
+    found = p.combine("v", "q", save=None, **ASKED | {"dated": "day"})
+    p.combine("v", "q", save="t", **ASKED | {"dated": "day"})
+    assert not any("worked out with" in w for w in found["warnings"])
+    p.roles("t", y="target", who="ignore", at="ignore")
+    assert not any("'noise'" in w and "the target" in w for w in p.split("t")["warnings"])
+
+
+@pytest.mark.parametrize(
+    "first, second, named",
+    [
+        (
+            'SELECT who, "at", avg(y) AS noise FROM v GROUP BY ALL',
+            "SELECT s.who, s.at AS seen, s.noise FROM s",
+            False,
+        ),
+        (
+            'SELECT who, "at", avg(y) AS noise FROM v GROUP BY ALL',
+            "SELECT s.who, s.at AS seen, s.noise, v.x FROM s JOIN v ON s.who = v.who AND s.at = v.at",
+            False,
+        ),
+        (
+            "SELECT who, avg(y) AS noise FROM v GROUP BY who",
+            'SELECT v.who, v."at" AS seen, s.noise FROM v JOIN s USING (who)',
+            True,
+        ),
+        ('SELECT who, min("at") AS seen, avg(y) AS noise FROM v GROUP BY who', "SELECT * FROM s", True),
+    ],
+)
+def test_a_date_is_followed_through_two_queries(noisy, first, second, named):
+    p, _ = noisy
+    p.save_query(first, "s")
+    p.save_query(second, "q")
+    p.combine("v", "q", save="t", **ASKED)
+    found = p.combine("v", "q", **ASKED)
+    assert any("worked out with" in w for w in found["warnings"]) == named
+    p.roles("t", y="target", who="ignore", at="ignore")
+    assert any("'noise'" in w and "the target" in w for w in p.split("t")["warnings"]) == named

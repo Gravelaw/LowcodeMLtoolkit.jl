@@ -13,6 +13,7 @@ import re
 from typing import TYPE_CHECKING
 
 from .portable import PipelineError
+from .portable_sources import same_moment
 from .store_files import quoted
 
 if TYPE_CHECKING:
@@ -779,6 +780,7 @@ class InTime:
         for what in ("matched", "early", "old", "undated", "alone", "blank"):
             left[what] = counts.get(what, [0])[0]
         _, self.facts["older"], self.facts["ahead"] = counts.get("matched", [0, 0, 0])
+        self.facts["ties"] = self._ties()
         lost = f"count(*) - count({quoted(self.recipe['dated'])})"
         self.facts["undated"] = db.execute(f"SELECT {lost} FROM {link.from_other()}").fetchall()[0][0]
         if self.how in ("latest", "summary"):
@@ -825,6 +827,41 @@ class InTime:
             f"FROM (FROM __r SEMI JOIN (SELECT DISTINCT {', '.join(ks)} FROM __l) USING ({', '.join(ks)})) r "
             f"ASOF LEFT JOIN (FROM __l WHERE now IS NOT NULL) l ON {same} AND r.known {'<' if self.strict or self._alone() else '<='} l.now"
         ).fetchall()[0]
+
+    def _ties(self) -> str | None:
+        """What to know if one match has several rows at the same moment and they differ: only their order decides."""
+        link, columns = self.link, self.link.taken()
+        if self.how == "summary":
+            columns = list(dict.fromkeys(w[1] for w in link.wanted() if w[1] and ordered([w])))
+        columns = [c for c in columns if c != self.recipe["dated"]]
+        if not columns:
+            return None
+        keys, dated = link.keys(1), self._moment(quoted(self.recipe["dated"]))
+        ks = [f"k{i}" for i in range(len(keys))]
+        lines = [f"{k} AS {n}" for k, n in zip(keys, ks, strict=True)] + [f"{dated} AS __at"]
+        lines += [f"{quoted(c)} AS v{i}" for i, c in enumerate(columns)]
+        # Where the last value before goes on, a blank takes no place of a value.
+        differ = " OR ".join(
+            f"count(DISTINCT v{i}) > 1"
+            + ("" if c in self.gappy else f" OR count(v{i}) BETWEEN 1 AND count(*) - 1")
+            for i, c in enumerate(columns)
+        )
+        same, mine = ", ".join(ks), [f"{k} AS {n}" for k, n in zip(link.keys(0, "l."), ks, strict=True)]
+        moments, matches = (
+            link.db.execute(  # hardly any row has another beside it, so only those are compared
+                f"WITH __t AS (SELECT {', '.join(lines)} FROM {link.from_other()}), "
+                f"__few AS (SELECT {same}, __at FROM __t WHERE __at IS NOT NULL GROUP BY ALL HAVING count(*) > 1) "
+                f"SELECT count(*), count(DISTINCT struct_pack({', '.join(f'{k} := {k}' for k in ks)})) FROM (SELECT {same} FROM "
+                f"(FROM __t SEMI JOIN __few USING ({same}, __at)) SEMI JOIN (SELECT {', '.join(mine)} FROM "
+                f"{link.table.source} l) USING ({same}) GROUP BY {same}, __at HAVING {differ})"
+            ).fetchall()[0]
+        )
+        if not moments:
+            return None
+        on = [a for a, _ in self.recipe["on"] or []]
+        return same_moment(
+            matches if on else moments, on, link.other.label, self.recipe["dated"], self.how == "summary"
+        )
 
     def _overlaps(self) -> int:
         by, dated = ", ".join(self.link.keys(1)), quoted(self.recipe["dated"])
@@ -991,6 +1028,8 @@ class InTime:
             out.append(
                 f"{listed(days)} {'has' if len(days) == 1 else 'have'} no time of day, so days are compared. {then}"
             )
+        if facts.get("ties"):
+            out.append(facts["ties"])
         if facts["undated"]:
             out.append(f"{counted(facts['undated'])} of {other} have no {dated}, so they are left out.")
         if facts.get("unused"):
