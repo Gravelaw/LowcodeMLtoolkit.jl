@@ -15,6 +15,7 @@ from typing import Any
 import polars as pl
 
 from . import counted, data
+from .portable import PipelineError
 from .project import Store
 
 MASK = "(not sent)"
@@ -78,6 +79,7 @@ class Net:
         self.shared = shared
         self.store, self.columns, self.said, self.words, self.kept = store, columns, said, words, kept
         self.names = {c for found in columns.values() for c in found}
+        self.ends = _Ends(store, columns, said, kept)
         self.found = 0
         self._own: set[str] | None = None
 
@@ -148,7 +150,9 @@ class Net:
         return found
 
     def clean(self, node: Any) -> Any:
-        """The answer with a mask in place of everybody."""
+        """The answer with a mask in place of everybody, and without what only a few at an end have."""
+        node = self.ends.clean(node)
+        self.found += self.ends.found
         if not self.names:
             return node
         who = self._who(_texts(node))
@@ -161,6 +165,9 @@ class Net:
                 about = any(isinstance(node.get(k), str) and node[k] in self.names for k in _COLUMN)
                 out = {}
                 for k, v in node.items():
+                    if about and str(k) not in _NO_VALUE and self._is_code(v):
+                        self.found += 1
+                        continue
                     if (
                         key not in _COUNTED
                         and (str(k) in self.names or (about and k in _VALUES and v not in self.names))
@@ -183,6 +190,20 @@ class Net:
             return self._mask(node, who, whose)
 
         return walk(node)
+
+    def _is_code(self, number: Any) -> bool:
+        """Whether a number lies among the numbers of people. The middle one is a staff number too."""
+        if isinstance(number, bool) or not isinstance(number, int | float) or abs(number) < 1000:
+            return False
+        return any(low <= number <= high for low, high in self._codes())
+
+    def _codes(self) -> list[tuple[float, float]]:
+        out = []
+        for who in self._values():
+            numbers = who.cast(pl.Float64, strict=False).drop_nulls()
+            if numbers.len():
+                out.append((numbers.min(), numbers.max()))
+        return out
 
     def _is_label(self, text: str, a: int, b: int, whose: bool) -> bool:
         """Whether a name that a ward has too means the ward here, and not `nurse = Paris`."""
@@ -207,6 +228,141 @@ class Net:
             end = b
             self.found += 1
         return "".join([*out, text[end:]])
+
+
+# Numbers of these are settings, or say how many there are.
+_NO_VALUE = {
+    *_NAMED,
+    *("rows", "count", "counts", "n", "used", "total", "unique"),
+    *("different", "blank", "missing", "seed", "bytes", "seconds", "trees"),
+    *("p", "rows_before", "rows_after", "missing_by_column", "not_sent", "sizes", "size"),
+}
+# A point in a column: the number under such a key is the value of somebody, or lies between two.
+_POINTS = {
+    *("min", "max", "low", "high", "first", "last", "median"),
+    *("middle", "q1", "q3", "start", "end", "from", "to"),
+    *("middle_before", "middle_after", "typical", "usual"),
+    "value",
+}
+_OF_PERIODS = {"formula", "where", "filter", "label", "period", "code"}
+_POINT = re.compile(r"\d+(?:\.\d+)?%|p\d+")
+_NUMBER = re.compile(r"(?<![\w.,])[-−]?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?(?![\w]|[.,]\d)", re.I)
+_DAY = re.compile(
+    r"(?<![\w-])\d{4}-\d\d-\d\d(?!\d|-)(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:[+-]\d\d:\d\d|Z)?)?"
+)
+_LONG_DAY = "{0.day} {0:%B} {0.year}"
+
+
+class _Ends:
+    """The one place that every number and every date of an answer passes: nobody hears the lowest and the highest
+    values of a column, which are those of a few people. `counted.ends` says which ones they are."""
+
+    def __init__(self, store: Store, people: dict[str, set[str]], said: set[str], kept: dict):
+        self.people = people  # their codes are no amounts, and `Net` looks for them
+        self.store, self.said, self.kept, self.found = store, set(said), kept, 0
+
+    def _of(self, table: str) -> dict:
+        manifest = self.store.manifest()
+        state = json.dumps(
+            [manifest["tables"][table], manifest.get("active_split"), sorted(self.people.get(table, ()))],
+            sort_keys=True,
+            default=str,
+        )
+        if (key := ("ends", table, state)) not in self.kept:
+            try:
+                found = counted.ends(self.store, table)
+            except (PipelineError, OSError):
+                found = {}  # it cannot be read, so no number of it is in an answer either
+            found = {c: one for c, one in found.items() if c not in self.people.get(table, ())}
+            numbers = [v for _, _, far in found.values() if far.dtype.is_numeric() for v in far.to_list()]
+            days = [v for _, _, far in found.values() if far.dtype.is_temporal() for v in far.to_list()]
+            days = [d for d in days if hasattr(d, "year")]
+            self.kept[key] = (
+                {
+                    float(f"{v:.{n}g}")
+                    for v in numbers
+                    for n in range(4, 16)
+                    if _is_telling(float(f"{v:.{n}g}"))
+                },
+                {str(d)[:10] for d in days} | {_LONG_DAY.format(d) for d in days},
+                {c: tuple(map(float, one[:2])) for c, one in found.items() if one[2].dtype.is_numeric()},
+            )
+        return self.kept[key]
+
+    def clean(self, node: Any) -> Any:
+        tables = [self._of(t) for t in self.store.manifest()["tables"]]
+        self.numbers = set().union(*(n for n, _, _ in tables))
+        self.days = {
+            d for _, days, _ in tables for d in days if not {*re.findall(r"\w+", d.lower())} <= self.said
+        }
+        self.marks: dict[str, list[tuple]] = {}
+        for _, _, marks in tables:
+            for c, one in marks.items():
+                self.marks.setdefault(c, []).append(one)
+        long = "|".join(sorted((re.escape(d) for d in self.days if " " in d), key=len, reverse=True))
+        self.long = re.compile(rf"(?<!\d)(?:{long})(?!\d)") if long else None
+        return self._walk(node)
+
+    def _is_end(self, number: float) -> bool:
+        return number in self.numbers and f"{number:.15g}" not in self.said
+
+    def _walk(self, node: Any, key: str = "", column: str | None = None) -> Any:
+        """`column`: what the numbers here are about, if the answer says so."""
+        if isinstance(node, dict):
+            column = key if key in self.marks else column
+            named = [node[k] for k in _COLUMN if isinstance(node.get(k), str) and node[k] in self.marks]
+            column = named[0] if named else column
+            out = {}
+            for k, v in node.items():
+                out[k] = self._walk(v, str(k), column)
+                self.found += out[k] is None and v is not None
+            return out
+        if isinstance(node, list | tuple):
+            return [self._walk(v, key, column) for v in node]
+        if isinstance(node, bool) or node is None or key in _NO_VALUE:
+            return node
+        if isinstance(node, int | float):
+            beyond = column and (key in _POINTS or _POINT.fullmatch(key)) and self._is_beyond(column, node)
+            return None if beyond or self._is_end(float(node)) else node
+        if not isinstance(node, str):
+            return node
+        return self._text(node, key)
+
+    def _is_beyond(self, column: str, number: float) -> bool:
+        """Whether a point of a column lies where only a few people are."""
+        room = abs(number) * counted.ROUNDED
+        return all(number + room < low or number - room > high for low, high in self.marks[column])
+
+    def _text(self, text: str, key: str) -> str:
+        apart = [m.span() for m in _NOBODYS.finditer(text)]
+
+        def number(found: re.Match) -> str:
+            if any(a <= found.start() < b for a, b in apart):
+                return found[0]
+            plain = found[0].replace(",", "").replace("−", "-")
+            if not self._is_end(float(plain)) or plain.strip("-") in self.said:
+                return found[0]
+            self.found += 1
+            return MASK
+
+        def day(found: re.Match) -> str:
+            # The first of a month is where the month begins, in a filter for it or in its name.
+            if found[0][:10] not in self.days or (key in _OF_PERIODS and found[0][7:10] == "-01"):
+                return found[0]
+            self.found += 1
+            return MASK
+
+        text = _NUMBER.sub(number, text) if self.numbers else text
+        text = _DAY.sub(day, text) if self.days else text
+        if self.long:
+            text, times = self.long.subn(MASK, text)
+            self.found += times
+        return text
+
+
+def _is_telling(number: float) -> bool:
+    """Whether a number says so much that it is hardly another one by chance: four digits that count, or thousands."""
+    return abs(number) >= 1000 or len(f"{abs(number):.15g}".replace(".", "").strip("0")) >= 4
 
 
 def _plain(text: str) -> str:

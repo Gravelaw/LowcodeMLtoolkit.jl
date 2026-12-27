@@ -457,8 +457,9 @@ async def test_the_ends_of_a_bar_are_the_values_of_two_people(tmp_path, shape):
             ("score_by_group", {**P, "run": "0001", "column": c}),
         ]
     ends = re.compile(r"(?<![\w.])(?:4[12]\d,?\d{3}|-\d{2},?\d{3}|-7|11)(?![\w,:]|\.\d)")
+    clock = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+")  # when it was made, whatever second that was
     for (tool, _, text), (_, asked) in zip(await ask(server(tmp_path), calls), calls, strict=True):
-        assert not ends.search(text), (tool, asked, text[:2500])
+        assert not ends.search(clock.sub("", text)), (tool, asked, text[:2500])
         assert "Error executing" not in text, (tool, text)
         if tool == "value_spread" and asked == {**S, "column": "kids"}:
             assert "The highest bar, " in text and " to 11" not in text

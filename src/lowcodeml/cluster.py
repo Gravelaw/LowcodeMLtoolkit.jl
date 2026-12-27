@@ -71,6 +71,11 @@ def clustermap(
             raise PipelineError(f"Choose at most {MAX_COLUMNS} columns.")
         notes.append(f"The first {MAX_COLUMNS} of {len(chosen)} columns.")
         chosen = chosen[:MAX_COLUMNS]
+    if counted.least(store) is not None and (who := counted.names_people(store, table).intersection(chosen)):
+        if columns:
+            raise PipelineError(f"{', '.join(sorted(who))}: this says who a row is about, and is no amount.")
+        chosen = [c for c in chosen if c not in who]
+        notes.append(f"Left out, because they say who a row is about: {', '.join(sorted(who))}.")
     if thin := counted.thin(store, table, lf, chosen):
         notes.append(
             f"Left out, because too few people have a value: {', '.join(c for c in chosen if c in thin)}."

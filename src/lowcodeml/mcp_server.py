@@ -1064,17 +1064,21 @@ class Server:
         split = training.get_split(store) if store.manifest().get("active_split") else None
         return split if split and split["rows"]["test"] else None
 
-    def unclear(self, project: str, path: Path, *how: Any) -> bool:
-        """Whether the first row of a file can be one of data: it is all text, and no column here has such a name."""
-        if (names := data.text_heading(path, *how)) is None:
+    def unclear(self, project: str, path: Path, *how: Any, new: bool = True) -> bool:
+        """Whether the first row of a file can be one of data: it is all text, and no column here has such a name. If
+        the file is no `new` one, but must look like a table here, also a row with numbers above numbers, of which most
+        are no names here."""
+        found = data.first_row(path, *how)
+        if found is None or not found[2] or (new and not found[1]):
             return False
-        store = self.store(project)
+        store, names = self.store(project), [n.strip() for n in found[0]]
         known = {
             c
             for t in store.manifest()["tables"]
             for c in (*data.table_types(store, t), *data.table_meta(store, t)["types"])
         }
-        return not known.intersection(n.strip() for n in names)
+        strange = [n for n in names if n not in known]
+        return len(strange) == len(names) or (not found[1] and len(strange) * 2 > len(names))
 
     def next_file(self, project: str, folder: str, file: str, table: str | None = None) -> Path:
         """A file that must look like a table of the project. What it calls its columns is said when they differ."""
@@ -1083,7 +1087,7 @@ class Server:
             data.table_meta(store, table).get("options") or {} if table in store.manifest()["tables"] else {}
         )
         how = [known.get(k) for k in ("sheet", "separator", "encoding", "header_row")]
-        if assistants.settings(store)["send"] != "rows" and self.unclear(project, path, *how):
+        if assistants.settings(store)["send"] != "rows" and self.unclear(project, path, *how, new=False):
             raise PipelineError(
                 f"No column of this project is called like the first row of {path.name}, so that row can be one of data, "
                 "and it is not sent. A person can look at the file in the workbench.",

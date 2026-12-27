@@ -91,9 +91,12 @@ def _words(text: str) -> list[str]:
 
 
 _MOMENT = re.compile(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?([+-]\d\d:\d\d|Z)?")
+_QUARTER = re.compile(r"\bQ[1-4] \d{4}\b")
 _POWER = re.compile(r"\b\d+(\.\d+)?e[+-]?\d+\b", re.I)
 _HEX = re.compile(r"[0-9a-f]{12,64}")
-_OF_PROGRAM = {"made_from", "split", "id", "job", "sha256", "checksum"}  # keys whose value may be a checksum
+_OF_PROGRAM = {  # keys whose value may be a checksum
+    *("made_from", "made_of", "split", "id", "job", "sha256", "checksum", "input_sha256", "contract_sha256"),
+}
 # Under these keys stands a name of the program, also if a label in some column is spelled the same.
 _FIXED = {
     *("type", "types", "kind", "state", "model", "task", "strategy", "metric", "roles", "column", "method"),
@@ -379,6 +382,22 @@ _DRAWN_NOW = {"chart", "value_spread", "read_dashboard"}
 _BLANKS = {"missing", "blank", "blanks", "excluded"}  # how many rows have no value
 _HIGHEST = re.compile(r" ?The highest bar, [^:;]*? has [\d,]+ rows?\.")  # as a person sees it, with both ends
 _USED = re.compile(r"; ([\d,]+) rows used")
+_OF_BLANKS = re.compile(
+    r"(?<![\w.,])([\d,]*\d)(?: of [\d,]+ rows(?= (?:have|has|are|is|were))| rows(?= without a value| with a blank)"
+    r"|(?= for result \d))|(?<=blank in )([\d,]*\d) of [\d,]+ rows"
+)
+_OF_REST = re.compile(r"(?<![\w.,])([\d,]*\d)(?: (?:of [\d,]+ )?rows\b| used(?=\)))")
+_COUNTS_ROWS = re.compile(r"rows|missing|blank|used|left out")
+_WITH_VALUE = {
+    "rows",
+    "count",
+    "counts",
+    "used",
+    "n",
+    "supplied",
+    "complete",
+    "looked_at",
+}  # how many have one
 # Tools that say in sentences what is special about a column.
 _ABOUT_COLUMNS = {
     *("overview", "about_column", "relate_columns", "regression", "stands_out", "suggest_cleaning"),
@@ -392,10 +411,12 @@ _FIGURES_OF = {
     "explain_change": ("value",),
     "value_spread": ("column",),
     "compare_visits": ("outcome",),
+    **dict.fromkeys(("survival_curves", "survival_table", "survival_factors"), ("time",)),
     "regression": ("outcome",),
 }
 # Answers with one entry for each column or input, and the key that names it.
-_BY_COLUMN = {"try_row": "feature", "describe_groups": "name"}
+_REPORTS = ("add_to_report", "read_report", "update_report", "save_report", "test_again")
+_BY_COLUMN = {"try_row": "feature", "describe_groups": "name", **dict.fromkeys(_REPORTS, "name")}
 # Values that belong to one row. Quantiles at 5% and 95% stand beside them and stay.
 _ENDS = {
     *_SINGLE,
@@ -463,6 +484,7 @@ class Gate:
             self._marks(asked.get("table"), asked.get("steps"))
         if tool == "preview_table_step" and asked.get("table") in self.judge.tables:
             self._marks(asked["table"], [*self.judge.tables[asked["table"]]["steps"], asked.get("step")])
+            self._no_codes(asked["table"], asked.get("step"))
         if tool == "use_saved_fixes" and asked.get("table") in self.judge.tables:
             self._saved_steps(asked)
         for table in (asked.get("original_tables") or {}).values() if tool in OF_VALUES else ():
@@ -507,7 +529,10 @@ class Gate:
             if self._is_mark(table, column, asked.get("where")):
                 raise refusal(f"'{column}' marks fewer than {self.judge.smallest} rows or people.")
         if tool in OF_VALUES:
-            for where in dict.fromkeys([asked.get("where"), asked.get("before"), asked.get("after")]):
+            after = asked.get("after")
+            if _number(after):  # curves that begin at a moment, for the rows that got that far
+                after = f"[{asked.get('time')}] > {after}"
+            for where in dict.fromkeys([asked.get("where"), asked.get("before"), after]):
                 if few := self.judge.few(table, where):
                     raise PipelineError(
                         f"No numbers about {few} are sent in this project. "
@@ -552,6 +577,8 @@ class Gate:
 
     def _no_figures(self, tool: str, asked: dict) -> None:
         """Refuse amounts of a column that names people: the lowest staff number is that of somebody."""
+        if tool == "add_to_report" and isinstance(asked.get("arguments"), dict):
+            tool, asked = str(asked.get("tool")), asked["arguments"]
         table = asked.get("table")
         if tool not in _FIGURES_OF or table not in self.judge.tables:
             return
@@ -566,6 +593,14 @@ class Gate:
                 raise refusal(
                     f"'{column}' says who a row is about, so its values are not sent. Count them instead."
                 )
+
+    def _no_codes(self, table: str, step: Any) -> None:
+        """Refuse a look at what is worked out from a column that names people: `badge + 0` is a badge."""
+        if not _is_step(step) or step["op"] != "derive":
+            return
+        for column in self._people[table]:
+            if re.search(rf"(?<!\w){re.escape(column)}(?!\w)", str(step.get("formula"))):
+                raise refusal(f"'{column}' says who a row is about, so nothing worked out from it is shown.")
 
     def _steps(self, asked: dict) -> None:
         """The columns that people are counted by keep their values."""
@@ -820,46 +855,74 @@ class Gate:
 
     def _few_blanks(self, asked: dict, node: Any) -> Any:
         """The answer without the number of blanks of a few people: if a file of one person lacks a column, that is
-        the number of their rows."""
-        table = asked.get("table")
-        if table not in self.judge.tables:
-            return node
-        total, blanks = self.judge.blanks(
-            table, asked.get("where") if isinstance(asked.get("where"), str) else None
-        )
+        the number of their rows. The number of rows with a value says it too, beside that of all rows."""
+        own = asked.get("table") if asked.get("table") in self.judge.tables else None
+        where = asked.get("where") if isinstance(asked.get("where"), str) else None
+        blanks: set[str] = set()
+        amounts: set[int] = set()  # rows with a blank
+        rest: set[int] = set()  # rows with a value
+        for table in [own] if own else self.judge.tables:
+            try:
+                counts = [self.judge.blanks(table, w) for w in {where, None}]
+            except PipelineError:
+                if own:
+                    raise
+                continue  # a table that nobody may look at now is in no answer either
+            for total, found in counts:
+                blanks |= found.keys()
+                amounts |= {*found.values()}
+                rest |= {total - n for n in found.values()}
         if not blanks:
             return node
-        few = f"fewer than {self.judge.smallest}" + (" people" if self.judge.about(table)["people"] else "")
-        amounts = {*blanks.values()}
+        few = f"fewer than {self.judge.smallest}" + (
+            " people"
+            if any(self.judge.about(t)["people"] for t in ([own] if own else self.judge.tables))
+            else ""
+        )
+        # A call about such a column says its blanks for each group, too.
+        named_here = blanks.intersection(_strings(asked))
 
         def is_few(value: Any) -> bool:
             return _whole(value) and value in amounts
 
+        def is_rest(value: Any) -> bool:
+            return _whole(value) and value in rest
+
+        def text(node: str) -> str:
+            node = _USED.sub(lambda n: "" if is_rest(_int(n[1])) else n[0], node)
+            node = _OF_BLANKS.sub(lambda n: f"rows of {few}" if is_few(_int(n[1] or n[2])) else n[0], node)
+            return _OF_REST.sub(lambda n: "the rows with a value" if is_rest(_int(n[1])) else n[0], node)
+
         def walk(node: Any, key: str = "") -> Any:
             if isinstance(node, list | tuple):
-                return [walk(v, key) for v in node]
+                kept = [
+                    v for v in node if not (isinstance(v, dict) and _is_blank_line(v.get("name"), blanks))
+                ]
+                self.held += len(node) - len(kept)
+                return [walk(v, key) for v in kept]
             if isinstance(node, str):
-                return _USED.sub(
-                    lambda n: "" if total - int(n[1].replace(",", "")) in amounts else n[0], node
-                )
+                return text(node)
             if not isinstance(node, dict):
                 return node
             says = [node.get(k) for k in ("name", "column", "columns")]
             named = {c for one in says if isinstance(one, str | list) for c in _listed(one)}
-            about, out = bool(named & blanks.keys()), {}
+            said = node.get("said")  # a number of a result, as the text of a report can take it in
+            if isinstance(said, str) and _COUNTS_ROWS.search(str(node.get("name"))) and said[:1].isdigit():
+                many = _int(re.sub(r"\D", "", said) or "0")
+                if is_few(many) or is_rest(many) or (many and _of_blank(node["name"], blanks)):
+                    self.held += 1
+                    return {**node, "said": net.MASK}
+            about, out = bool(named & blanks), {}
             for k, v in node.items():
                 if (
-                    (k in _BLANKS and is_few(v))
+                    (k in _BLANKS and (is_few(v) or (named_here and _whole(v) and v)))
                     or (about and k == "rows" and is_few(v))
                     or (key == "missing_by_column" and k in blanks and is_few(v))
                 ):
                     out[k] = few
-                elif k == "rows_after" and _whole(v) and is_few(total - v):
+                elif k == "rows_after" and is_rest(v):
                     out[k] = f"without the rows of {few}"
-                elif not (
-                    (about and k in ("missing_pct", "share"))
-                    or (_whole(v) and k in ("count", "used") and is_few(total - v))
-                ):
+                elif not ((about and k in ("missing_pct", "share")) or (k in _WITH_VALUE and is_rest(v))):
                     out[k] = walk(v, str(k))
                     continue
                 self.held += 1
@@ -885,7 +948,7 @@ class Gate:
         """The answer without what it says about the numbers of people: that one stands far from the others, or goes
         with something. The code of a column that names people is no amount."""
         names = {c for columns in self._people.values() for c in columns}
-        if tool not in _ABOUT_COLUMNS or not names:
+        if not names or (tool not in _ABOUT_COLUMNS and tool not in _BY_COLUMN):
             return node
         about = re.compile(
             "|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in sorted(names, key=len, reverse=True))
@@ -893,7 +956,8 @@ class Gate:
 
         def says(text: Any) -> bool:
             return (
-                isinstance(text, str)
+                tool in _ABOUT_COLUMNS
+                and isinstance(text, str)
                 and bool(about.search(text))
                 and self._holds_number(about.sub(" ", text))
             )
@@ -904,7 +968,7 @@ class Gate:
             """Whether this is the line of a column of people, such as "emp_no, median (quartiles)"."""
             line = one.get(by) if by else None
             return isinstance(line, str) and any(
-                line == n or line.startswith((f"{n}, ", f"{n} = ")) for n in names
+                line == n or line.startswith((f"{n}, ", f"{n} = ")) or f" of {n}" in f"{line} " for n in names
             )
 
         def walk(node: Any, key: str = "") -> Any:
@@ -1392,7 +1456,7 @@ class Gate:
         )
         if any(n not in self.said and not known.fullmatch(n) for n in numbers):  # a number that is a label
             return False
-        text = known.sub(" ", _POWER.sub(" ", _MOMENT.sub(" ", text)))
+        text = known.sub(" ", _POWER.sub(" ", _QUARTER.sub(" ", _MOMENT.sub(" ", text))))
         return _all_known(text, self.said)
 
 
@@ -1433,12 +1497,28 @@ def _size(line: dict) -> int | None:
     return next((line[k] for k in COUNTS if isinstance(line.get(k), int)), None)
 
 
+def _int(text: str) -> int:
+    return int(text.replace(",", ""))
+
+
+def _of_blank(name: str, blanks: set[str]) -> bool:
+    return name.rpartition(", ")[2] in ("missing", "blank") or any(f"{c}, blank" in name for c in blanks)
+
+
+def _is_blank_line(name: Any, blanks: set[str]) -> bool:
+    """A line of a table that counts the blanks of a column."""
+    return isinstance(name, str) and any(name.startswith(f"{c}, blank") for c in blanks)
+
+
 def _without_highest(node: Any) -> Any:
-    """A result that a person kept says the lowest and the highest value as the ends of a bar."""
+    """A result that a person kept says the lowest and the highest value as the ends of a bar, or as days."""
     if isinstance(node, dict):
         return {k: _without_highest(v) for k, v in node.items()}
     if isinstance(node, list | tuple):
-        return [_without_highest(v) for v in node]
+        kept = [
+            v for v in node if not (isinstance(v, dict) and str(v.get("name")).endswith(", first to last"))
+        ]
+        return [_without_highest(v) for v in kept]
     return _HIGHEST.sub("", node) if isinstance(node, str) else node
 
 
@@ -1754,7 +1834,7 @@ def _profile(gate: Gate, asked: dict, result: dict) -> dict:
     def column(one: dict) -> dict:
         out = {k: v for k, v in one.items() if k in _PROFILE}
         gate.held += "min" in one or "max" in one
-        if one.get("name", asked.get("column")) in about["hidden"]:
+        if one.get("name", asked.get("column")) in about["hidden"] | gate._people[asked["table"]]:
             gate.held += "top" in out
             return {
                 k: v for k, v in out.items() if k not in ("top", "other", "mean", "sd", "skew", "quantiles")

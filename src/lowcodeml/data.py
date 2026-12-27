@@ -646,16 +646,23 @@ def _header_is_data(header: list, types: dict[str, str]) -> bool:
     return True
 
 
-def text_heading(
+def text_heading(path: Path, *how: Any) -> list[str] | None:
+    """The first row of a file in which every column holds text, by its beginning. Nothing tells then whether that row
+    has the names of the columns or is the first row of data. None for every other file. It may ask once too often: if
+    the beginning cannot be read, the row counts as one that nobody can tell. `how` it is read: see `first_row`."""
+    found = first_row(path, *how)
+    return found[0] if found and found[1] else None
+
+
+def first_row(
     path: Path,
     sheet: str | None = None,
     separator: str | None = None,
     encoding: str | None = None,
     header_row: int | None = None,
-) -> list[str] | None:
-    """The first row of a file in which every column holds text, by its beginning. Nothing tells then whether that row
-    has the names of the columns or is the first row of data. None for every other file. It may ask once too often: if
-    the beginning cannot be read, the row counts as one that nobody can tell."""
+) -> tuple[list[str], bool, bool] | None:
+    """What a file would call its columns, by its beginning, whether every column holds text, and whether the row can
+    be one of data: no word stands above numbers or dates. None if the file has names of its own, or none at all."""
     kind = path.suffix.lower()
     if kind not in (*TEXT_FILES, *EXCEL_FILES) or header_row == 0:
         return None  # it has names of its own, or none
@@ -673,8 +680,17 @@ def text_heading(
             lf = store_files.scan_source(source, meta["dialect"])
             types, _ = infer_types(lf, lf.select(pl.len()).collect().item())
         except (PipelineError, pl.exceptions.PolarsError, OSError, ValueError) as error:
-            return None if getattr(error, "code", "") in ("not_found", "empty") else []
-        return [str(n or "") for n in meta["header"]] if _all_text(types) else None
+            return None if getattr(error, "code", "") in ("not_found", "empty") else ([], True, True)
+        names = [str(n or "") for n in meta["header"]]
+        above = [n for n, kind in zip(names, types.values(), strict=False) if not _all_text({n: kind})]
+        return names, _all_text(types), all(map(is_like_data, above))
+
+
+def is_like_data(name: str) -> bool:
+    """Whether a name of a column is a number or a date, as in the first row of a file without names."""
+    kinds = ("number", "amount", "amount_comma", "date", "date_dmy", "date_mdy", "datetime")
+    one = pl.DataFrame({"n": [name]}, schema={"n": pl.String})
+    return any(one.select(core.cast_expr("n", k, pl.String()).is_not_null()).item() for k in kinds)
 
 
 def _all_text(types: dict[str, str]) -> bool:

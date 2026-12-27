@@ -779,7 +779,7 @@ def in_file(store: Store, columns: list[str]) -> list[str]:
             found |= now | {old for old, name in data.names_now(store, table).items() if name in now}
     if new := [c for c in columns if c not in known]:
         raise PipelineError(
-            f"Nobody said yet which columns of this file name people, and {listed(new[:5])} "
+            f"Nobody said yet which columns of this file name people: {len(new):,} of its {len(columns):,} columns "
             f"{'is' if len(new) == 1 else 'are'} in no table that a person answered for. Import the file first. Then "
             "ask the user: they answer once, under Project settings and log.",
             "not_sent",
@@ -871,6 +871,51 @@ def on_both_sides(
     ]
 
 
+def ends(store: Store, table: str) -> dict[str, tuple[Any, Any, pl.Series]]:
+    """For each column of numbers or dates: from where on enough people lie below, up to where enough lie above, and
+    the values outside of that. Each of those is known of one of the few people at an end."""
+    fewest = least(store) or 5
+    lf = data.scoped_scan(store, table, "all")[0]
+    schema = lf.collect_schema()
+    measured = [c for c, kind in schema.items() if c != ROW and (kind.is_numeric() or kind.is_temporal())]
+    if not measured:
+        return {}
+    values = [pl.col(c).fill_nan(None) if schema[c].is_float() else pl.col(c) for c in measured]
+    marks: dict[str, tuple[Any, Any]] = {}
+    few: set[str] = set()
+    for who_ in [[p] for p in people(store, table) if p in schema] or [[]]:
+        one = lf.select(*who_, *(v for c, v in zip(measured, values, strict=True) if c not in who_))
+        lows, highs = one, one
+        if who_:  # the lowest and the highest value of each person, and then those of the fifth
+            lows = one.group_by(who_).agg(pl.exclude(who_).min())
+            highs = one.group_by(who_).agg(pl.exclude(who_).max())
+        own = [c for c in measured if c not in who_]
+        if not own:
+            continue
+        low = lows.select(pl.col(c).drop_nulls().bottom_k(fewest).max() for c in own)
+        high = highs.select(pl.col(c).drop_nulls().top_k(fewest).min() for c in own)
+        low, high = (x.collect(engine="streaming").row(0, named=True) for x in (low, high))
+        behind = one.select(
+            different(who_, pl.col(c).is_not_null()).alias(c) if who_ else pl.col(c).count() for c in own
+        )
+        behind = behind.collect(engine="streaming").row(0, named=True)
+        for c in own:
+            if low[c] is None:
+                continue
+            if behind[c] < fewest:  # every value is that of one of a few
+                few.add(c)
+            old = marks.get(c, (low[c], high[c]))
+            marks[c] = (max(old[0], low[c]), min(old[1], high[c]))
+    out = {}
+    for c, (low, high) in marks.items():
+        value = pl.col(c)
+        far = lf.select(c).filter(pl.lit(True) if c in few else (value < low) | (value > high))
+        far = far.unique().head(MANY_ENDS)
+        out[c] = (low, high, far.collect(engine="streaming")[c].drop_nulls())
+    return out
+
+
+MANY_ENDS = 100_000
 ROUNDED = 5e-4  # four digits, as in "missing filled with 3070"
 
 
