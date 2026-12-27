@@ -432,6 +432,12 @@ def _another_table_under_its_name(p):
     p.save_query("SELECT number, size AS money, price FROM orders", "q1")
 
 
+def _another_table_with_its_names(p):
+    p.save_query("SELECT number, size, price, churn AS money FROM orders", "q1")
+    p.save_query("SELECT number, size, price, money FROM q1", "asked")
+    p.save_query("SELECT number, size, price, size * 2 AS money FROM orders", "q1")
+
+
 CHAINS = {
     "kept and renamed": _query_on("SELECT *, churn AS money FROM orders"),
     "kept and doubled": _query_on("SELECT *, churn * 2 AS money FROM orders"),
@@ -454,6 +460,7 @@ CHAINS = {
     "made by a fix": _made_by_a_fix,
     "a name that is gone": _renamed_since,
     "another table under its name": _another_table_under_its_name,
+    "another table with its names": _another_table_with_its_names,
 }
 
 

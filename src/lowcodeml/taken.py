@@ -36,6 +36,11 @@ class _Held:
     moved: bool = False  # values of the target can stand in other rows than their own
 
 
+def _made(source: dict) -> bool:
+    """Made from other tables, not read from a file."""
+    return any(k in source for k in ("inputs", "copied", "of_run", "origins"))
+
+
 class _Search:
     def __init__(self, store: Store, split: dict, targets: set[str], there: Callable | None):
         self.store, self.split, self.targets, self.there = store, split, targets, there
@@ -66,8 +71,10 @@ class _Search:
             exact = copied and copied["table"] == name
             out[name] = self.of(name, there, copied["steps"] if exact else self.known[name]["steps"])
             out[name].changed = changed
-            out[name].unknown |= changed and any(
-                s["op"] in ("rename", "derive", "python") for s in self.known[name]["steps"]
+            # Made again since: a query of the same name can give the same names to other columns.
+            again = _made(there["source"]) and there["imported"] >= meta["imported"]
+            out[name].unknown |= changed and (
+                again or any(s["op"] in ("rename", "derive", "python") for s in self.known[name]["steps"])
             )
         return out
 
@@ -85,7 +92,7 @@ class _Search:
     def raw(self, name: str, meta: dict) -> _Held:
         """The same by the names in its file, before any fix."""
         columns, source = set(meta["types"]), meta["source"]
-        made = any(k in source for k in ("inputs", "copied", "of_run", "origins"))
+        made = _made(source)
         mine = not made and tables.origins(meta).keys() & self.split.get("origins", {}).keys()
         if meta["id"] == self.split["snapshot"] or mine:
             now = core.names_after(self.split["steps"], meta["types"])
