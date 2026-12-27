@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import contextlib
 import re
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from . import data as tables
 from . import portable as core
-from . import renames
+from . import renames, store_files
 from .measures import LIMIT
 from .portable import ROW, PipelineError
 from .profile import describe, known_facts
@@ -115,7 +116,8 @@ def suggest(
 
     progress("Looking for repeated rows", 0.0)
     # A checksum per row keeps memory low, because the whole table is never held at once.
-    facts = known_facts(tables.scoped_file(store, table)[0])
+    file = tables.scoped_file(store, table)[0]
+    facts = known_facts(file)
     needed, beside = _needed_for(about, names, facts) if about else (set(names), set(names))
     if not about and (repeated := _copies(lf, names, facts, total)):
         found.append(
@@ -128,7 +130,7 @@ def suggest(
                 "steps": [{"op": "dedupe"}],
             }
         )
-    totals = _total_row(lf, schema, fixed) if not about or schema[about] == pl.String else []
+    totals = _total_row(file, lf, schema, fixed) if not about or schema[about] == pl.String else []
     found += totals
     for number, name in enumerate(names):
         progress(f"Looking at {name}", (number + 1) / (len(names) + 1))
@@ -270,17 +272,18 @@ def _says_total(values: pl.Series) -> pl.Series:
     return plain.is_in(list(TOTAL_WORDS)).fill_null(False)
 
 
-def _total_row(lf: pl.LazyFrame, schema: pl.Schema, fixed: list[str]) -> list[dict]:
+def _total_row(file: Path, lf: pl.LazyFrame, schema: pl.Schema, fixed: list[str]) -> list[dict]:
     """The last row, when it says "Total" and one of its numbers is the sum of all rows above. Both are needed: a
     customer can be called Total, and a last value can be as large as all others by chance."""
-    final = lf.filter(pl.col(ROW) == pl.col(ROW).max())
     labels = [c for c in schema if schema[c] == pl.String and c not in fixed]
-    last = final.select(labels).collect(engine="streaming")
-    label = next((c for c in labels if last.height and _says_total(last[c])[0]), None)
+    if not labels or (at := store_files.read(file, [ROW])[ROW].arg_max()) is None:
+        return []
+    last = store_files.at(file, pl.Series([at]), labels)
+    label = next((c for c in labels if _says_total(last[c])[0]), None)
     if label is None:
         return []
     word = last[label][0].strip()
-    last = final.collect(engine="streaming")
+    last = store_files.at(file, pl.Series([at]), list(schema))
     numbers = [c for c in schema if c != ROW and schema[c].is_numeric() and last[c][0]]
     here = f"lower(strip({_in_formula(label)}))"
     formula = f'is_missing({_in_formula(label)}) or {here} != "{word.lower()}"'
@@ -718,7 +721,7 @@ def _dates(lf: pl.LazyFrame, schema: pl.Schema, roles: dict, about: str | None =
         if schema[name].is_integer() or schema[name].is_float():
             found += _computer_time(lf, name) or _odd_date(lf, name, schema)
         elif schema[name] == pl.String:
-            first = lf.select(pl.col(name).drop_nulls().head(200)).collect()[name]
+            first = _first(lf, name, 200)[name]
             if first.len() and first.str.contains(CLOCK).all():
                 found += _time_of_day(lf, name, days, list(schema))
             elif about in (None, name) and first.len() and first.str.contains(r"\d{2}").all():
@@ -754,6 +757,11 @@ def _time_of_day(lf: pl.LazyFrame, name: str, days: list[str], order: list[str])
     )
 
 
+def _first(lf: pl.LazyFrame, name: str, rows: int) -> pl.DataFrame:
+    """The first values of a column. Written like this, reading stops as soon as they are there."""
+    return lf.select(name).filter(pl.col(name).is_not_null()).head(rows).collect(engine="streaming")
+
+
 def _computer_time(lf: pl.LazyFrame, name: str) -> list[dict]:
     words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).replace("_", " ").lower()  # createdAt as "created at"
     if not UNIX_NAMES.search(words):
@@ -787,9 +795,12 @@ def _computer_time(lf: pl.LazyFrame, name: str) -> list[dict]:
 
 def _odd_date(lf: pl.LazyFrame, name: str, schema: pl.Schema) -> list[dict]:
     """A column whose every value is a date in one of DATE_FORMS. Several forms can fit, such as 24.01.02."""
-    if schema[name].is_float() or lf.select(pl.col(name).drop_nulls().head(1)).collect().is_empty():
+    if schema[name].is_float():
         return []
-    one = lf.select(pl.col(name).drop_nulls().first().cast(pl.String).str.strip_chars()).collect().item()
+    first = _first(lf, name, 1)
+    if first.is_empty():
+        return []
+    one = first.select(pl.col(name).cast(pl.String).str.strip_chars()).item()
     if not (forms := [f for f in DATE_FORMS if re.fullmatch(_shape(f), one)]):
         return []
     values = lf.select(pl.col(name).drop_nulls().cast(pl.String).str.strip_chars().alias("v")).collect()

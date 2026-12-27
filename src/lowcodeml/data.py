@@ -158,8 +158,6 @@ def add_table(
         meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
         try:
             progress("Counting the rows")
-            if source.suffix in store_files.FORMS.values():
-                source = store_files.take(store, source, work / "source")
             lf = store_files.scan_source(source, meta["dialect"])
             meta["rows"] = lf.select(pl.len()).collect(engine="streaming").item()
             schema = lf.collect_schema()
@@ -219,9 +217,16 @@ def add_table(
             for k, v in meta["options"].items()
         }
         snapshot = digest([meta["source"]["sha256"], meta["dialect"], settings, *made_from])
-        meta["id"], meta["file"] = snapshot, source.name
+        meta["id"] = snapshot
         held = _held(store, name, meta, lf, progress)
         meta["notes"] += locked.words(name, held)
+        stored = store_files.find(store.path / "data" / snapshot / "source")
+        if (
+            source.suffix in store_files.FORMS.values() and not stored
+        ):  # everything above reads the given file
+            progress("Storing the rows")
+            source = store_files.take(store, source, work / "source")
+        meta["file"] = source.name
         write_json(work / "meta.json", meta)
         # Files and name appear under one lock, so a clean-up never sees the files as unused in between.
         store.update(
@@ -407,7 +412,7 @@ class _Before:
         else:
             typed = core.cast_table(lf, types)
             if fits:
-                typed.sink_parquet(view)
+                typed.sink_parquet(view, row_group_size=store_files.together(len(types) + 1))
                 typed, self.view_types = store_files.scan(view), types
         said: dict = {"with": self.table}
         try:
@@ -1592,7 +1597,8 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
             pl.col(f"{i}" if guesses[c] == "text" else f"{i}|typed").alias(c) for i, c in enumerate(names)
         ]
         part = view.with_suffix(".part")
-        plans.append(typed.select(ROW, *final).sink_parquet(part, lazy=True))
+        size = store_files.together(len(final) + 1)
+        plans.append(typed.select(ROW, *final).sink_parquet(part, row_group_size=size, lazy=True))
     try:
         found = pl.collect_all(plans, engine="streaming")[0].row(0, named=True)
     except (OSError, pl.exceptions.ComputeError):

@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import polars as pl
 import pytest
 
@@ -497,3 +498,20 @@ def test_a_file_that_another_program_holds_is_said_in_words(tmp_path, monkeypatc
     assert p.query("select a from one").item() == 1
     p.add(tmp_path / "2.parquet", "one")
     assert p.query("select a from one").item() == 2
+
+
+def test_a_file_in_other_pieces_is_not_written_twice(store, monkeypatch):
+    """DuckDB fills its pieces of 122,880 rows from pieces of 125,000 twice, and the file gets twice as large."""
+    n = 2 * files.BLOCK + 9_000
+    rng = np.random.default_rng(0)
+    rows = pl.DataFrame({f"x{i}": rng.normal(size=n) for i in range(4)}).with_row_index("i")
+    sizes = []
+    for pieces in (files.together(5), 100_000):
+        work = store.path / ".tmp" / f"{pieces}"
+        work.mkdir(parents=True)
+        rows.write_parquet(work / "given.parquet", row_group_size=pieces)
+        made = files._to_duckdb(work / "given.parquet", work)
+        assert files.read(made).equals(rows)
+        sizes.append(made.stat().st_size)
+        assert (work / "pieces.parquet").exists() == (pieces == 100_000)
+    assert sizes[1] < 1.1 * sizes[0]

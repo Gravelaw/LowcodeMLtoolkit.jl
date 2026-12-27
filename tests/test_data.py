@@ -754,3 +754,13 @@ def test_names_far_down_are_among_the_rows_shown():
     assert [r["row"] for r in shown] == list(range(16, 24)) and shown[5]["cells"] == ["id", "price"]
     # The first of these rows is row 11 of a sheet that was read from there.
     assert [r["row"] for r in data._first_rows(rows[10:], 21, 11)] == list(range(16, 24))
+
+
+def test_a_file_that_is_there_already_is_not_stored_again(tmp_path, monkeypatch):
+    """A name for the same rows needs no second copy, and in the form of DuckDB writing one takes the longest."""
+    pl.DataFrame({"a": [1, 2]}).write_parquet(tmp_path / "a.parquet")
+    p = lc.create(tmp_path / "p")
+    first = p.add(tmp_path / "a.parquet", "one")
+    monkeypatch.setattr(store_files, "take", lambda *_: pytest.fail("stored again"))
+    assert p.add(tmp_path / "a.parquet", "two")["id"] == first["id"]
+    assert p.query("select sum(a) from two").item() == 3

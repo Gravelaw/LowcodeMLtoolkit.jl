@@ -41,9 +41,11 @@ from .project import Store, file_lock, patiently, replace
 
 FORMS = {"duckdb": ".duckdb", "parquet": ".parquet"}
 BLOCK = 122_880  # rows that DuckDB keeps together
+FIRST = 10 * 2048  # rows that are read before all others
 STEP = 4 * BLOCK  # rows at a time when a DuckDB file is read bit by bit
 CELLS = 30_000_000  # values that are written together. More would not fit in the memory below for very wide tables
 MEMORY = 2**30  # what DuckDB may use while it writes
+MORE_MEMORY = 4 * MEMORY  # the same where the computer has it to spare. It halves the time for a large table
 _PLACE = "__place"
 SMALL = 500_000  # bytes. Below this a file gets small blocks, else 100 rows would take 0.8 MB
 
@@ -121,8 +123,10 @@ def scan(path: Path) -> pl.LazyFrame:
             return
         with _opened(now) as rows:
             wanted = rows.height if most is None else min(most, rows.height)
-            for start in range(0, max(wanted, 1), STEP):
-                part = rows.read(columns, start, min(start + STEP, wanted))
+            # Whoever only looks for the first value is done after a small piece.
+            ends = [min(FIRST, wanted), *range(STEP, wanted, STEP), wanted]
+            for start, end in itertools.pairwise([0, *dict.fromkeys(ends)] if wanted else [0, 0]):
+                part = rows.read(columns, start, end)
                 yield part if predicate is None else part.filter(predicate)
 
     return register_io_source(some, schema=schema(path), is_pure=True)
@@ -388,9 +392,9 @@ def write(store: Store, rows: pl.DataFrame | pl.LazyFrame, place: Path) -> Path:
         file = work / "rows.parquet"
         quick = "lz4" if form(store) == "duckdb" else "zstd"  # nobody keeps a file on its way into DuckDB
         if isinstance(rows, pl.DataFrame):
-            rows.write_parquet(file, compression=quick, row_group_size=_together(rows.width))
+            rows.write_parquet(file, compression=quick, row_group_size=together(rows.width))
         else:
-            rows.sink_parquet(file, compression=quick, row_group_size=_together(len(rows.collect_schema())))
+            rows.sink_parquet(file, compression=quick, row_group_size=together(len(rows.collect_schema())))
         return _keep(file, place, work, form(store))
 
 
@@ -418,7 +422,7 @@ def change(store: Store, file: Path) -> Path:
         made = work / f"rows{wanted.suffix}"
         if not wanted.exists():
             if wanted.suffix == FORMS["parquet"]:
-                scan(file).sink_parquet(made, row_group_size=_together(len(schema(file))))
+                scan(file).sink_parquet(made, row_group_size=together(len(schema(file))))
             elif found := _to_duckdb(file, work):
                 made = found
             else:
@@ -459,8 +463,8 @@ def _work(store: Store) -> Iterator[Path]:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _together(columns: int) -> int:
-    """How many rows are written together."""
+def together(columns: int) -> int:
+    """How many rows are written together, in either form."""
     return min(BLOCK, max(2048, CELLS // max(columns, 1) // 2048 * 2048))
 
 
@@ -484,7 +488,8 @@ def _to_duckdb(file: Path, work: Path) -> Path | None:
     types, height = schema(file), count(file)
     if not types:
         return None
-    for threads in (min(4, os.cpu_count() or 1), 1):  # one thread needs the least memory
+    file = _in_pieces(file, together(len(types)), work)
+    for threads in (min(8, os.cpu_count() or 1), 1):  # one thread needs the least memory
         made = work / f"rows-{threads}.duckdb"
         try:
             _fill(file, made, types, height, work, threads)
@@ -500,6 +505,20 @@ def _to_duckdb(file: Path, work: Path) -> Path | None:
     return None
 
 
+def _in_pieces(file: Path, size: int, work: Path) -> Path:
+    """The same rows in pieces as large as those of the DuckDB file. DuckDB fills its own pieces from other ones twice:
+    that takes more than twice the time and leaves a file of twice the size."""
+    with duckdb.connect(config=_settings()) as connection:
+        pieces = connection.execute(
+            f"SELECT DISTINCT row_group_id, row_group_num_rows FROM parquet_metadata({text(file)}) ORDER BY 1"
+        ).fetchall()
+    if all(rows == size for _, rows in pieces[:-1]):
+        return file
+    other = work / "pieces.parquet"
+    pl.scan_parquet(file, glob=False).sink_parquet(other, compression="lz4", row_group_size=size)
+    return other
+
+
 def is_full(error: BaseException) -> bool:
     """Whether something failed because the disk is full."""
     said = str(error).lower()
@@ -509,13 +528,16 @@ def is_full(error: BaseException) -> bool:
 
 
 def _fill(file: Path, made: Path, types: pl.Schema, height: int, work: Path, threads: int) -> None:
-    memory = min(MEMORY, psutil.virtual_memory().total // 2) // 2**20
+    from .folds import free_memory
+
+    least = min(MEMORY, psutil.virtual_memory().total // 2)
+    memory = int(max(least, min(MORE_MEMORY, free_memory() / 2))) // 2**20
     empty = io.BytesIO()
     pl.DataFrame(schema=types).write_ipc(empty)
     names = _inside(list(types))
     columns = ", ".join(f"#{i} AS {quoted(name)}" for i, name in enumerate(names, 1))
     # The older version of the format costs nothing, and DuckDB from 1.4 on can open the file.
-    options = [f"ROW_GROUP_SIZE {_together(len(types))}", "STORAGE_VERSION 'v1.4.0'"]
+    options = [f"ROW_GROUP_SIZE {together(len(types))}", "STORAGE_VERSION 'v1.4.0'"]
     if file.stat().st_size < SMALL:
         options.append("BLOCK_SIZE 16384")
     settings = _settings(memory_limit=f"{memory}MiB", threads=threads, temp_directory=str(work / "spill"))
