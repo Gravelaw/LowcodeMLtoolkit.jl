@@ -69,7 +69,7 @@ def stored(project, table: str) -> pl.DataFrame:
     )
 
 
-def ask_many(project, copied: dict, places: dict, **how) -> collections.Counter:
+def ask_many(project, copied: dict, places: dict, questions: int = QUESTIONS, **how) -> collections.Counter:
     """Random questions, answered twice: by DuckDB with whole copies, and with what the sources send. `copied` names the
     connection and the schema that each table of the project came from, `places` the names that questions may use."""
     whole = duckdb.connect()
@@ -86,7 +86,7 @@ def ask_many(project, copied: dict, places: dict, **how) -> collections.Counter:
             whole.register("rows_", rows)
             whole.execute(f"create table if not exists {place}.{table} as from rows_")
     asked, seen = Questions(int(os.environ.get("LOWCODEML_TEST_SEED", 5)), places), collections.Counter()
-    for number in range(QUESTIONS):
+    for number in range(questions):
         text = asked.one()
         if "positional" in text or "asof" in text:
             continue  # these also go by the order of rows, which a server does not promise

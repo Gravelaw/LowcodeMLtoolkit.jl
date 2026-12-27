@@ -97,7 +97,7 @@ jobs:
           LOWCODEML_NEED_BROWSER: "1"
           LOWCODEML_NEED_TORCH: "1"
 
-  # Reading from real databases. Everywhere else a stand-in answers (tests/standin.py).
+  # Reading from real databases. Everywhere else stand-ins answer (tests/standin*).
   databases:
     needs: changes
     if: needs.changes.outputs.code == 'true'

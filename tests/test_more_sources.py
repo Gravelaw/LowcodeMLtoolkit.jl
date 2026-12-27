@@ -1,5 +1,5 @@
-"""InfluxDB 3 and Oracle on real servers, and Delta Lake with real files. The servers are skipped unless they are named, as
-CI does on Linux:
+"""InfluxDB 3 and Oracle, and Delta Lake with real files. Stand-ins answer everywhere (standin_influx.py, standin_oracle).
+The same tests run with real servers, and some only there. Those are skipped unless they are named, as CI does on Linux:
 
 LOWCODEML_TEST_ORACLE=oracle://system:pw@127.0.0.1:1522/FREEPDB1
 LOWCODEML_TEST_INFLUXDB=influxdb://:token@127.0.0.1:8182/ithax_test
@@ -24,7 +24,10 @@ from pathlib import Path
 
 import polars as pl
 import pytest
-from test_across import ask_many
+from conftest import PATIENCE
+from standin_influx import InfluxStandIn
+from standin_oracle import oracledb
+from test_across import QUESTIONS, ask_many
 from test_connections import certificates
 from test_databases import _by_hand, home, project  # noqa: F401
 
@@ -56,6 +59,7 @@ class Source:
         self.kind, self.password, self.place = kind, password, place
         self.connection = {"kind": kind, "name": "shop", "keep": "ask", "encryption": "off", **connection}
         self.all = {"column": period, "from": "1700-01-01"} if period else None
+        self.server: InfluxStandIn | None = None
 
     def connect(self, **more) -> None:
         connections.save({**self.connection, **more}, self.password)
@@ -127,11 +131,22 @@ def oracle(oracle_server) -> Source:
     return Source("oracle", connection, PASSWORD, {"schema": "ITHAX_TEST", "name": "ODD"})
 
 
+@pytest.fixture
+def oracle_standin(tmp_path_factory, monkeypatch) -> Source:
+    folder = tmp_path_factory.mktemp("oracle")
+    oracledb.made(folder, PASSWORD, 1521, "PDB")
+    monkeypatch.setenv(oracledb.VARIABLE, str(folder))
+    before = [os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else []
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(oracledb.__file__).parent), *before]))
+    place = {"address": "127.0.0.1", "port": 1521, "database": "PDB", "user": "reader"}
+    return Source("oracle", place, PASSWORD, {"schema": "ITHAX_TEST", "name": "ODD"})
+
+
 # ---- InfluxDB
 
 
 @pytest.fixture(scope="module")
-def influx() -> Source:
+def influx_server() -> Source:
     found, token = _named("influxdb")
 
     def send(path: str, body: str, method: str = "POST") -> int:
@@ -170,6 +185,20 @@ def influx() -> Source:
         )
     send(f"/api/v3/write_lp?db={db}&precision=second", "\n".join(events))
     return Source("influxdb", found, token, {"schema": "iox", "name": "odd"}, "time")
+
+
+@pytest.fixture(scope="module")
+def influx_standin():
+    made = InfluxStandIn(PASSWORD, "ithax_test")
+    source = Source("influxdb", made.connection(), PASSWORD, {"schema": "iox", "name": "odd"}, "time")
+    source.server = made
+    yield source
+    made.close()
+
+
+@pytest.fixture(params=["influx_server", "influx_standin"])
+def influx(request) -> Source:
+    return request.getfixturevalue(request.param)
 
 
 # ---- Delta Lake
@@ -224,7 +253,7 @@ def delta(lake) -> Source:
     return Source("delta", {"folder": str(lake)}, None, {"schema": "main", "name": "odd"})
 
 
-@pytest.fixture(params=["oracle", "influx", "delta"])
+@pytest.fixture(params=["oracle", "oracle_standin", "influx_server", "influx_standin", "delta"])
 def source(request) -> Source:
     return request.getfixturevalue(request.param)
 
@@ -504,7 +533,7 @@ def test_random_questions_over_influx_and_delta(influx, orders_lake, project):  
         "mill.orders": "orders",
         "orders": "orders",
     }
-    ask_many(project, copied, places, large=True)
+    ask_many(project, copied, places, questions=QUESTIONS // 4 if influx.server else QUESTIONS, large=True)
 
 
 def test_a_pipeline_brings_it_up_to_date(source, project):  # noqa: F811
@@ -788,7 +817,7 @@ def test_oracle_an_account_that_may_change_a_table(oracle_server, oracle):
         do("grant read on ithax_test.odd to ithax_test_reader")
 
 
-@pytest.mark.parametrize("kind", ["oracle", "influx"])
+@pytest.mark.parametrize("kind", ["oracle", "oracle_standin", "influx_server", "influx_standin"])
 def test_what_goes_wrong_is_said_in_words(kind, request, project):  # noqa: F811
     source = request.getfixturevalue(kind)
     secret = "wrong-secret-9f2"
@@ -840,7 +869,7 @@ def _encrypted(folder: Path, port: int):
         ear.close()
 
 
-@pytest.mark.parametrize("kind", ["oracle", "influx"])
+@pytest.mark.parametrize("kind", ["oracle", "influx_server", "influx_standin"])
 def test_the_server_has_to_prove_who_it_is(kind, request, tmp_path, project):  # noqa: F811
     source = request.getfixturevalue(kind)
     with _encrypted(tmp_path, source.connection["port"]) as port:
@@ -885,6 +914,33 @@ def test_oracle_stops_on_the_server(oracle_server, oracle, project):  # noqa: F8
     thread.join(30)
     assert failed and failed[0].code == "stopped" and time.monotonic() - begun < 15
     assert remote.list_columns("shop", oracle.table)["columns"]  # and the next question is answered
+
+
+@pytest.mark.parametrize("kind", ["oracle_standin", "influx_standin"])
+def test_a_stop_reaches_the_stand_ins(kind, request, project):  # noqa: F811
+    source = request.getfixturevalue(kind)
+    source.connect()
+    failed: list[PipelineError] = []
+    more = {"since": source.all} if source.all else {}
+
+    def work() -> None:
+        try:
+            place = {"schema": source.place["schema"], "name": "slow" if source.all else "SLOW"}
+            remote.copy_table(project.store, "shop", place, "slow", large=True, **more)
+        except PipelineError as error:
+            failed.append(error)
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    if source.all:
+        assert source.server.waiting.wait(PATIENCE)
+    else:
+        time.sleep(1.5)  # any moment will do: a stop holds for whatever comes next
+    remote.stop("shop")
+    thread.join(PATIENCE)
+    assert failed and failed[0].code == "stopped"
+    assert not source.all or source.server.left.wait(PATIENCE)
+    assert remote.list_columns("shop", source.table)["columns"]
 
 
 def test_no_secret_is_written_anywhere(source, project, tmp_path):  # noqa: F811
