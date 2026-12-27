@@ -2557,14 +2557,18 @@ def _password(connection: str) -> None:
 def _run_refresh_all(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     """One after another. The first that fails stops the rest, and the message says what was done before it."""
     done: list[dict] = []
-    for name in dict.fromkeys(args.names):
+    names = list(dict.fromkeys(args.names))
+    for number, name in enumerate(names):
         try:
             done.append(_run_refresh(project, name, args))
         except PipelineError as error:
             if not done:
                 raise
             before = " ".join(d.get("said") or d.get("says") or f"Updated {d['table']}." for d in done)
-            raise PipelineError(f"{error} Before it: {before}", error.code, error.details) from error
+            left = f" Not started: {', '.join(names[number + 1 :])}." if names[number + 1 :] else ""
+            raise PipelineError(
+                f"{name}: {error} Already done, and it stays: {before}{left}", error.code, error.details
+            ) from error
     return done[0] if len(done) == 1 else done
 
 
