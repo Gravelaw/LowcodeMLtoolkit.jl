@@ -599,9 +599,12 @@ def columns_of_people(store: Store, table: str) -> list[str]:
     )
     if not is_imported(store, table) or _answered(store, table) is not None:
         return []
-    found = [
-        c for c, kind in types.items() if kind in NUMERIC_TYPES and _LIKE_A_NAME.search(c) and c not in shut
-    ]
+    return called_like_people(c for c, kind in types.items() if kind in NUMERIC_TYPES and c not in shut)
+
+
+def called_like_people(columns: Iterable[str]) -> list[str]:
+    """The names of columns that are those of people, if there are several and most of them can be nothing else."""
+    found = [c for c in columns if _LIKE_A_NAME.search(c)]
     told = [c for c in found if not any(_is_thing(w) or _MEASURES.search(_plain(w)) for w in c.split())]
     return found if len(found) >= 3 and len(told) > len(found) / 2 else []
 

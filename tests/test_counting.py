@@ -27,6 +27,7 @@ WITH_COUNTS = {"groups_of", "_load_rows"}
 FILES = {
     "it prepares, joins or cleans rows, or reads them for a model; what it answers is about the whole table": {
         *(
+            "alone",
             "clean",
             "codes",
             "combine",
@@ -38,6 +39,7 @@ FILES = {
             "portable",
             "portable_forecast",
         ),
+        *("matches", "parts", "statfiles"),
         *("profile", "queries", "related", "reshape", "samples", "sql_words", "training"),
     },
     "it is the counting itself, or looks at answers after they were made": {

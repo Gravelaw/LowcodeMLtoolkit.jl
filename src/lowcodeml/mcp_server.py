@@ -788,7 +788,7 @@ def _outcome(what: str) -> None:
 # Where the names stand that a call may have missed. For all others that is describe_project.
 NEXT = {
     **dict.fromkeys(("create_project", "list_files"), "list_projects"),
-    "import_file": "list_files",
+    **dict.fromkeys(("import_file", "import_together", "look_at_file"), "list_files"),
     **dict.fromkeys(("train_model", "preview_preparation", "add_metric"), "model_options"),
     **dict.fromkeys(("check_network", "save_network"), "network_options"),
     **dict.fromkeys(("read_dashboard", "add_to_dashboard"), "list_dashboards"),
@@ -802,6 +802,9 @@ _TOOL_OF = {
     "profile": "profile_table",
     "preview_step": "preview_table_step",
     "combine": "try_combine",
+    "look": "look_at_file",
+    "refresh": "refresh_table",
+    "save_alone": "save_unmatched",
 }
 
 
@@ -994,7 +997,7 @@ class Server:
             text = advice.mistakes(cause.errors(include_url=False), self.inputs(call.tool))
         else:
             if isinstance(cause, PipelineError) and call.gate:
-                cause = advice.helped(call.gate.judge.store, cause, call.asked)
+                cause = call.gate.plainly(advice.helped(call.gate.judge.store, cause, call.asked))
             text = _words(cause) if isinstance(cause, PipelineError) else str(error)
             text = text.removeprefix(f"Error executing tool {call.tool}: ")
         if call.gate and getattr(cause, "code", "") not in ("not_sent", "closed"):
@@ -1348,6 +1351,17 @@ def _projects_and_data(app: Server) -> None:
         options = {"sheet": sheet, "header_row": header_row, "name_rows": name_rows, "separator": separator}
         return await app.job(ctx, project, "look", path=path, **options, encoding=encoding, types=types)
 
+    def heading(name: str, header_row: int | None, name_rows: int | None) -> str | None:
+        """What to ask before an assistant says where the names stand: a row of data would be sent as names."""
+        if not header_row and name_rows != 2:
+            return None
+        first = header_row or 1
+        rows = f"rows {first} and {first + 1}" if name_rows == 2 else f"row {first}"
+        return (
+            f"Take the names of the columns of {name} from {rows}? The assistant receives the names, so say no if "
+            f"{rows} {'hold' if name_rows == 2 else 'holds'} data."
+        )
+
     def may_import(
         project: str,
         folder: str,
@@ -1356,6 +1370,7 @@ def _projects_and_data(app: Server) -> None:
         replace: bool,
         ctx: Context,
         header_row: int | None = None,
+        name_rows: int | None = None,
     ) -> Approval | Elicit[Approval]:
         try:
             path, split = app.file(project, folder, file), app.locked(project)
@@ -1363,13 +1378,8 @@ def _projects_and_data(app: Server) -> None:
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         asked = app.replacing(project, table, replace, ctx)
-        if header_row and careful:  # a row of data as heading would send that row as names of columns
-            question = (
-                f"Take the names of the columns of {path.name} from row {header_row}? The assistant receives the "
-                f"names, so say no if row {header_row} holds data."
-            )
-            if asked is not ALREADY:
-                question = f"{asked.message} {question}"
+        if careful and (named := heading(path.name, header_row, name_rows)):
+            question = named if asked is ALREADY else f"{asked.message} {named}"
             return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
         if split is None or asked is not ALREADY:
             return asked
@@ -1437,11 +1447,19 @@ def _projects_and_data(app: Server) -> None:
         )
 
     def may_import_together(
-        project: str, folder: str, path: str, table: str, replace: bool, ctx: Context
+        project: str,
+        folder: str,
+        path: str,
+        table: str,
+        replace: bool,
+        ctx: Context,
+        header_row: int | None = None,
+        name_rows: int | None = None,
     ) -> Approval | Elicit[Approval]:
         """As for one file: a source of locked test rows is only read again when the user agrees."""
         try:
             sources, split = app.sources(project, folder, path, None), app.locked(project)
+            careful = assistants.settings(app.store(project))["send"] != "rows"
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         for one in sources["sources"] if split else []:
@@ -1453,7 +1471,11 @@ def _projects_and_data(app: Server) -> None:
                     "last check."
                 )
                 return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
-        return app.replacing(project, table, replace, ctx)
+        asked = app.replacing(project, table, replace, ctx)
+        if careful and (named := heading(sources["source"], header_row, name_rows)):
+            question = named if asked is ALREADY else f"{asked.message} {named}"
+            return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
+        return asked
 
     @app.tool("Import several files or sheets as one table", risky=True)
     async def import_together(
