@@ -14,7 +14,7 @@ from . import codes, explore, links, overview
 from . import data as tables
 from .links import _codes
 from .portable import PipelineError
-from .profile import profile
+from .profile import column_facts
 from .project import Progress, Store, silent
 from .stats import show
 
@@ -58,7 +58,7 @@ def stands_out(
         if waits and value == target:
             raise PipelineError(f"Set test rows aside, then see what stands out for {value}.", "no_split")
     progress("Finding the columns to look inside")
-    facts = profile(store, table, progress=progress)["columns"]
+    facts = column_facts(store, table, progress)
     usable, _ = overview._comparable(store, table, facts, {value, *([target] if waits else [])} - {None})
     sides = [f["name"] for f in facts if f["name"] in usable and _makes_groups(store, table, f)][:LOOK]
     person = tables.person_of(store, table, lf)

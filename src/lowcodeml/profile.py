@@ -41,12 +41,7 @@ def profile(
     lf = store_files.scan(rows).drop(set(hidden) - {ROW})
     schema = lf.collect_schema()
     names = columns or [c for c in schema if c != ROW]
-    unknown = [c for c in names if c not in schema]
-    if unknown:
-        raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
-    types = tables.table_types(store, table)
-    measured = _measure(rows, lf, names, progress)
-    facts = [{"name": n, "type": types.get(n, "derived"), **measured[n]} for n in names]
+    facts = _facts(store, table, rows, lf, names, progress)
     roles = store.table_entry(table)["roles"]
     target = next((c for c, r in roles.items() if r == "target"), None)
     task = store.manifest()["task"]
@@ -67,6 +62,24 @@ def profile(
     out["likely_targets"] = _likely_targets(facts, task)
     out["maybe_codes"] = _maybe_codes(facts, roles)
     return out
+
+
+def column_facts(store: Store, table: str, progress: Progress = silent) -> list[dict]:
+    """Only the facts of each column in scope, for whoever needs no comparison with the target and no warnings."""
+    progress("Reading the table")
+    rows, hidden, _ = tables.scoped_file(store, table)
+    lf = store_files.scan(rows).drop(set(hidden) - {ROW})
+    return _facts(store, table, rows, lf, [c for c in lf.collect_schema() if c != ROW], progress)
+
+
+def _facts(
+    store: Store, table: str, rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress
+) -> list[dict]:
+    schema = lf.collect_schema()
+    if unknown := [c for c in names if c not in schema]:
+        raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
+    types, measured = tables.table_types(store, table), _measure(rows, lf, names, progress)
+    return [{"name": n, "type": types.get(n, "derived"), **measured[n]} for n in names]
 
 
 def _unfit_target(fact: dict, task: str) -> str | None:
@@ -329,7 +342,10 @@ def _relations(
     df = _sampled(lf, [*both, *names], total).drop_nulls(both)
     if df.height < links.FEWEST:
         return []
-    ready = [links.values_of(df[c]) for c in names]
+    ready = {c: links.values_of(df[c]) for c in names}
+    # A text with thousands of values is closer to a name. A table with a column for each would fill the memory.
+    names = [c for c, (values, number) in ready.items() if number or values.max(initial=0) < links.LABELS]
+    ready = [ready[c] for c in names]
     table = links.Table([v for v, _ in ready], [number for _, number in ready], names=names)
     if len(both) == 2 and core._is_numeric(df[target].dtype):
         value = tables.likely_event(tables.event_values(df[event]))
@@ -341,8 +357,8 @@ def _relations(
         found = links.with_target(table, df[target])
     out = [
         {"column": name, "strength": abs(link.strength), "form": link.form}
-        for name, (values, number), link in zip(names, ready, found, strict=True)
-        if (number or values.max(initial=0) < links.LABELS) and not np.isnan(link.strength)
+        for name, link in zip(names, found, strict=True)
+        if not np.isnan(link.strength)
     ]
     return sorted(out, key=lambda r: -r["strength"])
 
