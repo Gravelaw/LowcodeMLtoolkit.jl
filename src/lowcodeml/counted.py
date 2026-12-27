@@ -59,6 +59,13 @@ _OF_KINDS = re.compile(
     r"language|currency|gender|sex|arm|cohort|label|reason)[ _.-]*id$",
     re.I,
 )
+# Amounts, such as number_of_patients, n_customers, patient_count and days_since_staff. A count is not a person.
+_AMOUNTS = re.compile(
+    r"(?:^|[^a-z])(?:number|count|total|share|percent|rate|amount|sum|average|mean|seconds?|minutes?|hours?|days?|weeks?|"
+    r"months?|years?|time)s?[ _.-]+(?:of|since|per|before|after|until|between|with|from)(?:[^a-z]|$)"
+    r"|^(?:n|nr|num|no|count|total|avg|average|mean|sum|share|percent)[ _.-].*s$|[^a-z](?:count|total|share|rate|percent)$",
+    re.I,
+)
 _FEW_NAMES, _FEW_NUMBERS = 5, 10  # fewer different ones in a column without "id" are kinds, not people
 
 
@@ -137,11 +144,14 @@ def guessed(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set
         or (
             (like(c, _BY_CODE.search) or like(c, _BY_WORD.search) or like(c, data.names_rows))
             and not like(c, _OF_KINDS.search)
+            and not (schema[c].is_numeric() and all(map(_AMOUNTS.search, called[c])))
         )
     ]
     if not names:
         return set()
+    numbers = [c for c in names if schema[c].is_numeric()]
     counts = lf.select(
+        *((pl.col(c) <= 0).any().alias(f"{i} none") for i, c in enumerate(names) if c in numbers),
         *(pl.col(c).count().alias(f"{i}") for i, c in enumerate(names)),
         *(pl.col(c).drop_nulls().n_unique().alias(f"{i} different") for i, c in enumerate(names)),
     )
@@ -156,7 +166,9 @@ def guessed(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set
         elif like(name, data.names_rows):
             others.add(name)
         elif schema[name].is_numeric():
-            if different >= _FEW_NUMBERS and not data.counts_things(lf, name):
+            # Beside a column that says who, one with zeros says how many: nobody is number 0.
+            amount = data.counts_things(lf, name) or (said and counts[f"{i} none"])
+            if different >= _FEW_NUMBERS and not amount:
                 found.add(name)
         elif different >= _FEW_NAMES and not data.names_kinds(lf, name):
             found.add(name)

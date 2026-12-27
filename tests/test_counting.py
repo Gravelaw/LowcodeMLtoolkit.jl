@@ -34,6 +34,7 @@ FILES = {
             "features",
             "folds",
             "in_time",
+            "originals",
             "portable",
             "portable_forecast",
         ),
@@ -68,6 +69,9 @@ ELSEWHERE = {
             "versus._labelled",
         ),
         *("visits._design", "visits._look", "patterns._label_shares"),
+    },
+    "it is kept for a person, and `weak._of_enough` leaves the small groups out for an assistant": {
+        "weak.codes"
     },
     "an assistant gets no chart of this kind": {
         *("amounts.matrix", "charts.density", "charts._hexagons", "shapes._largest"),

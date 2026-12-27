@@ -15,7 +15,7 @@ import pytest
 from test_gate import anyio_backend, ask, server  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import counted, data, gate, sent
+from lowcodeml import counted, data, gate, sent, training, weak
 from lowcodeml.project import ACTOR
 
 OWN = {
@@ -168,6 +168,7 @@ TESTED = [
     ),
     ("read_report", P),
 ]
+INCOMES = {"table": "staff", "value": "income", "by": ["ward"], "how": "mean"}
 FEATURES = ["income", "rare_lab", "rare_flag", "weight", "age"]
 MODELS = [
     ("find_groups", {**T, "features": FEATURES}),
@@ -189,10 +190,19 @@ MODELS = [
     ("try_row", {**P, "run": "4", "values": {}}),
     *(("column_effect", {**P, "run": "4", "column": c}) for c in ("rare_lab", "rare_flag", "income", "ward")),
     *(("score_by_group", {**P, "run": "4", "column": c}) for c in ("ward", "arm", "age")),
+    ("find_weak_spots", {**P, "run": "4", "smallest": 10}),
+    ("find_weak_spots", {**P, "run": "4", "smallest": 10, "columns": ["ward", "arm", "day", "rare_flag"]}),
     ("score_table", {**T, "run": "4", "out": "scores.csv"}),
     ("register_model", {**P, "run": "4", "name": "leaver"}),
+    ("register_model", {**P, "run": "5", "name": "leaver"}),
     ("check_model", {**P, "name": "leaver", "version": 1}),
+    ("model_card", {**P, "model": "leaver@1"}),
+    ("origin_of_predictions", {**P, "file": "scores.csv"}),
+    ("compare_versions", {**P, "first": "leaver@1", "second": "leaver@2", "source": "old"}),
     ("draft_contract", T),
+    ("add_to_report", {**P, "title": "", "tool": "summarize", "arguments": INCOMES}),
+    ("look_at_new_file", {**T, "folder": "shared", "file": "next.csv"}),
+    ("do_again", {**T, "folder": "shared", "file": "next.csv", "same_report": True}),
     ("describe_project", P),
 ]
 CALLS = {"look": LOOK, "groups": GROUPED, "tests": TESTED, "models": MODELS}
@@ -205,7 +215,9 @@ OTHERWISE = {
         *("set_columns", "name_outcomes", "save_result", "set_question", "name_groups"),
         *("compare_unusual", "add_outcomes", "try_reshape"),
     },
-    "a person has to say yes first, or a model must be in use": {"final_evaluation", "check_drift"},
+    "a person has to say yes first, or a model must be in use": {
+        *("final_evaluation", "check_drift", "train_again"),
+    },
     "it takes one row for each patient and visit, so nobody has more rows than others": {"compare_visits"},
 }
 
@@ -236,6 +248,8 @@ async def test_a_value_of_one_person_never_leaves(table, tmp_path, part, use):
     p.add(table / "old.csv", "old")
     for name in ("staff", "old"):
         p.roles(name, left="target", patient=use)
+    rows = pl.read_csv(table / "staff.csv").with_columns(pl.col("weight") + 1)
+    rows.write_csv(tmp_path / "shared" / "next.csv")
     found = await ask(server(tmp_path), CALLS[part])
     for (tool, _, text), (_, asked) in zip(found, CALLS[part], strict=True):
         seen = [text[max(m.start() - 80, 0) : m.end() + 20] for m in SEEN.finditer(text)]
@@ -304,6 +318,33 @@ def test_a_wrong_tool_that_is_listed_gives_nobody_away(careful, monkeypatch, wro
     assert not SEEN.search(said), said
     if way == sent.ALL:
         assert re.search(r'"mean": \d|"\d\d": \d', said), "groups of enough people are still said"
+
+
+def test_weak_spots_are_groups_of_enough_people(table, tmp_path, monkeypatch):
+    """What was found for a person is kept, and an assistant that asks later hears less of it."""
+    p = lc.create(tmp_path / "p", task="classification")
+    p.add(table / "staff.csv", "staff")
+    p.roles("staff", left="target", patient="group")
+    p.split("staff", test_size=0)
+    run = p.train("logistic")["id"]
+
+    def spot(column, value):
+        return {"column": column, "value": value, "rows": 20, "sentence": f"{column} = {value}"}
+
+    spots = [spot("ward", "Lone-ward"), spot("ward", "North"), spot("income", ""), spot("arm", "C")]
+    kept = {"run": run, "asked": {"smallest": 10, "seed": 42, "columns": None}, "rows": 1213, "columns": []}
+    kept |= {"weak": spots[:3], "harder": spots[3:], "sentence": "3 groups could be predicted better."}
+    names = weak._Rows(p.store, training.get_model_run(p.store, run), 42).codes("income")[1]
+    spots[2]["value"] = names[1]
+    monkeypatch.setattr(weak, "_weak_spots", lambda *args, **options: kept)
+    assert weak.weak_spots(p.store, run) == kept
+    who = ACTOR.set("an assistant")
+    try:
+        found = weak.weak_spots(p.store, run)
+    finally:
+        ACTOR.reset(who)
+    assert [g["value"] for g in found["weak"]] == ["North", names[1]] and found["harder"] == []
+    assert found["sentence"] == "2 groups could be predicted better."
 
 
 @pytest.mark.anyio

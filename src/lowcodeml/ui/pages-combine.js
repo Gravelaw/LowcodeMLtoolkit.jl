@@ -328,7 +328,7 @@ export function combinePage(app) {
   /** One button per added table, with what it adds, so that none seems to be gone when the next one is ticked. */
   function drawTurns() {
     const many = (l, info) => {
-      if (l.repeats === "summary") return 1 + Object.values(l.measures ?? {}).flat().reduce((n, m) => n + (m === "rows_back" ? l.rows_back : 1), 0) + (l.rows_back && l.age ? l.rows_back : 0);
+      if (l.repeats === "summary") return (info.picked ? 0 : 1) + Object.values(l.measures ?? {}).flat().reduce((n, m) => n + (m === "rows_back" ? l.rows_back : 1), 0) + (l.rows_back && l.age && !info.picked ? l.rows_back : 0);
       return (l.columns ?? Object.keys(info.options.right).filter((c) => !l.on.some(([, b]) => b === c))).length;
     };
     const lines = state.how === "columns" && state.links.length > 1 && found?.links ? state.links : [];
@@ -446,7 +446,7 @@ export function combinePage(app) {
         !before && h("div", { class: "form" }, h("small", null, "A limit for one column, where values stay true for longer or shorter:"),
           limits.map(([c, v]) => field(c, input(v, { onchange: (e) => limit(c, span(e.target.value)) }), facts?.gaps_of?.[c] && `Usually ${facts.gaps_of[c].words[0]} apart.`)),
           rest.length > 0 && select([["", "Add a column…"], ...rest], "", (c) => c && limit(c, facts?.gaps_of?.[c]?.suggest ?? now.back ?? usual ?? (facts?.dates ? "1 day" : 1)), { "aria-label": "Add a limit for a column" }))),
-      !before && tick("Add a column with its age", checkbox(now.age, { onchange: (e) => relink({ age: e.target.checked }) })));
+      !before && !info.picked && tick("Add a column with its age", checkbox(now.age, { onchange: (e) => relink({ age: e.target.checked }) })));
   }
 
   /** `working`: a new result is on its way. */
@@ -581,8 +581,8 @@ export function combinePage(app) {
       };
       // As many as are typed, within what is possible.
       const many = input(now.rows_back ?? 20, { type: "number", min: 1, max: 100, onchange: () => relink({ rows_back: number() }) }), number = () => (many.value = Math.min(100, Math.max(1, Math.round(Number(many.value)) || 20)), Number(many.value));
-      const several = h("div", { class: "row", hidden: !side() }, field("How many side by side", many, "The last one is number 1. Up to 100."), tick("Add how long ago each one was", checkbox(now.age, { onchange: (e) => relink({ age: e.target.checked }) })));
-      adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column. The number of rows is always added.${byTime(now) ? ' "The last ones" puts the last rows before each row side by side, so that a network can read them in order.' : ""}`)),
+      const several = h("div", { class: "row", hidden: !side() }, field("How many side by side", many, "The last one is number 1. Up to 100."), !info.picked && tick("Add how long ago each one was", checkbox(now.age, { onchange: (e) => relink({ age: e.target.checked }) })));
+      adding.replaceChildren(section(`How to summarize ${other}`, null, h("p", null, h("small", null, `Each tick becomes one new column.${info.picked ? "" : " The number of rows is always added."}${byTime(now) ? ' "The last ones" puts the last rows before each row side by side, so that a network can read them in order.' : ""}`)),
         several,
         table([{ key: "column", label: "Column" }, ...all.map((m) => ({ key: m, label: WORDS[m], render: (r) => fits[r.column].includes(m) ? checkbox(measures[r.column]?.includes(m), { "aria-label": `${WORDS[m]} of ${r.column}`, onchange: (e) => toggle(r.column, m, e.target.checked) }) : h("i", { "aria-hidden": "true" }, "–") }))], columns.map((column) => ({ column })), { label: `How to summarize ${other}` })));
     } else {

@@ -12,6 +12,8 @@ from conftest import people
 from lowcodeml import PipelineError
 from lowcodeml import registry as reg
 
+SAID = {"meant_for": "planning", "not_meant_for": "single people", "contact": "Ada"}  # for the card
+
 WHO = {"by": "dana", "reason": "test"}
 
 
@@ -22,7 +24,7 @@ def how_many():
 
 @pytest.fixture
 def model(split):
-    split.register(split.train("logistic"), "churn")
+    split.register(split.train("logistic"), "churn", **SAID)
     return split
 
 
@@ -61,7 +63,8 @@ def test_a_version_that_comes_back_still_says_what_was_set_aside(model):
     detail = next(
         g["detail"] for g in reg.gates(model.store, "churn", 2) if g["gate"].startswith("not worse")
     )
-    assert re.fullmatch(r"Log loss: version 1 0\.\d{1,4}, version 2 0\.\d{1,4}", detail)
+    said = r"churn@2 is clearly worse than churn@1: log loss higher by 0\.\d+, between 0\.\d+ and 0\.\d+, on 1,600 rows\."
+    assert re.fullmatch(said, detail)
     model.promote("churn", 2, waive=True, **WHO)
     model.rollback("churn", **WHO)
     live = model.models()[0]["live_since"]

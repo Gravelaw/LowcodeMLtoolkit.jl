@@ -1191,6 +1191,21 @@ def _tried(gate: Gate, asked: dict, result: dict) -> dict:
     return result
 
 
+def _card(gate: Gate, asked: dict, result: dict) -> dict:
+    """The card of a model line by line, so that one line with a name in it does not take the others along."""
+    return {**result, "text": [line for line in result["text"].splitlines() if line.strip()]}
+
+
+def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
+    """What was made again. A person may have put results into the report that an assistant does not get, so the
+    sentences and the lines with their old and new numbers stay here. `read_report` looks at each result by itself."""
+    results = []
+    for one in result.get("results") or []:
+        gate.held += bool(one.get("lines") or one.get("text"))
+        results.append({k: v for k, v in one.items() if k not in ("lines", "text", "was")})
+    return _count(gate, asked, {**result, "results": results})
+
+
 def _fixes(gate: Gate, asked: dict, result: dict) -> dict:
     """What saved fixes would do, without the rows that show it, or the steps of the table with them."""
     if "rows" in result:
@@ -1587,8 +1602,23 @@ def _names_few(gate: Gate, table: str, where: str | None = None) -> Callable[[An
     return lambda text: isinstance(text, str) and bool(known.search(text))
 
 
+def _since(gate: Gate, asked: dict, result: dict) -> dict:
+    """What is new, gone or changed in an overview. Which labels few people shared before is not known any more, so the
+    old sentences stay out, and so do the counts of then and now, whose difference can be one person."""
+    few, lines = _names_few(gate, asked["table"], result.get("where")), []
+    for line in result["since"]:
+        if few(line.get("now")):
+            gate.held += 1
+            continue
+        kept = ("id", "now") if line.get("now") else ()
+        lines.append({k: line[k] for k in ("kind", "columns", "status", *kept) if k in line})
+    return {**{k: v for k, v in result.items() if k != "choice"}, "since": lines}
+
+
 def _findings(gate: Gate, asked: dict, result: dict) -> dict:
     """An overview without the findings that name a group of a few people."""
+    if isinstance(result.get("since"), list):
+        return _since(gate, asked, result)
     if not isinstance(result.get("findings"), list):
         return result
     few = _names_few(gate, asked["table"], result.get("where"))
@@ -1996,6 +2026,9 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "preview_table_step": _tried,
     "suggest_cleaning": _count,
     "import_file": _count,
+    "look_at_new_file": _count,
+    "do_again": _made_again,
+    "model_card": _card,
     "save_query": _count,
     "save_combine": _count,
     "save_result": _count,

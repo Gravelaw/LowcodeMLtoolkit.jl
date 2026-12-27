@@ -181,13 +181,18 @@ RIGHT = [
     ("score_table", {**T, "run": "3", "out": "s.csv"}),
     ("export_run", {**P, "run": "3"}),
     ("register_model", {**P, "run": "3", "name": "churn"}),
+    ("find_weak_spots", {**P, "run": "3"}),
+    ("model_card", {**P, "model": "churn@1"}),
+    ("origin_of_predictions", P),
+    ("origin_of_predictions", {**P, "file": "s.csv"}),
     ("check_model", {**P, "name": "churn", "version": 1}),
     ("final_evaluation", {**P, "run": "3"}),
     ("promote_model", {**P, "name": "churn", "version": 1, "reason": "to try it", "waive": True}),
-    ("model_in_use", {**P, "model": "churn"}),
     ("check_drift", {**P, "model": "churn@1", "table": "staff"}),
     ("add_outcomes", {**P, "model": "churn", "table": "staff", "key": "id", "actual": "left"}),
     ("outcomes_arrive", {**P, "model": "churn", "arrive": "all", "silence": "no", "after": 30}),
+    ("train_again", {**P, "model": "churn@1", "table": "staff", "actual": "left"}),
+    ("compare_versions", {**P, "first": "churn@1", "second": "churn@1"}),
     ("model_in_use", {**P, "model": "churn"}),
     ("rollback_model", {**P, "name": "churn", "reason": "to try it"}),
     ("draft_contract", T),
@@ -199,6 +204,8 @@ RIGHT = [
     ("read_report", {**P, "methods": True}),
     ("update_report", {**P, "results": [1]}),
     ("save_report", P),
+    ("look_at_new_file", {**T, "folder": "shared", "file": "staff.csv"}),
+    ("do_again", {**T, "folder": "shared", "file": "staff.csv"}),
     ("remove_table", {**P, "table": "most"}),
     ("free_disk_space", {**P, "items": ["data:nothing"]}),
 ]
@@ -257,6 +264,11 @@ WRONG = [
     ("update_report", {**P, "results": [9]}),
     ("get_network", {**P, "network": "smal"}),
     ("read_dashboard", {**P, "name": "d2"}),
+    ("get_network", {**P, "name": "none"}),
+    ("look_at_new_file", {**T, "folder": "shared", "file": "stff.csv"}),
+    ("do_again", {**T, "folder": "shared", "file": "stff.csv"}),
+    ("train_again", {**P, "model": "chrn", "table": "staff"}),
+    ("compare_versions", {**P, "first": "chrn@1"}),
     ("wait_for_job", {**P, "job": "abc"}),
     ("finish_job", {**P, "job": "abc"}),
     ("cancel_job", {**P, "job": "abc"}),
@@ -375,6 +387,8 @@ async def test_no_answer_holds_a_planted_text(answers):
             "add_outcomes",
             "describe_groups",
             "name_outcomes",
+            "train_again",
+            "compare_versions",
             "compare_tables",
         ),
     }
@@ -1100,6 +1114,28 @@ async def test_a_column_of_people_keeps_its_name_without_a_yes(tmp_path):
     assert "k" in counted.people(p.store, "staff"), "it still names people under its new name"
 
 
+def test_how_many_people_there_were_is_no_person(tmp_path):
+    """A count beside the people blocks nothing. A new name does not turn people into a count."""
+    rows = [
+        {
+            **{
+                "patient": f"P{i // 4}",
+                "number_of_patients": max(0, i % 40 - 25),
+                "days_since_staff": i % 33,
+            },
+            **{"visitors": max(0, i % 50 - 30), "patient_no": 1000 + i // 4, "score": i % 7},
+        }
+        for i in range(400)
+    ]
+    pl.DataFrame(rows).write_csv(tmp_path / "visits.csv")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "visits.csv", "visits")
+    p.roles("visits", patient="group")
+    assert counted.people(p.store, "visits", unknown=True) == ["patient", "patient_no"]
+    p.rename("visits", {"patient_no": "n_patients"})
+    assert "n_patients" in counted.people(p.store, "visits", unknown=True)
+
+
 def test_a_column_of_which_nobody_knows_counts_as_people(tmp_path):
     """Codes, addresses and names that come back could be people, whatever the column is called. Kinds are not."""
     rows = [
@@ -1476,3 +1512,18 @@ async def test_a_group_that_moved_is_named_only_when_many_are_in_it(p, tmp_path)
     found = json.loads(text)
     assert all(x["label"] != "Zanzibarville" for x in [*found["moved"], *found["largest"]])
     assert found["sentences"]
+
+
+async def test_what_changed_since_the_last_overview_names_no_few(p, tmp_path):
+    app = server(tmp_path)
+    [_, (_, error, text)] = await ask(app, [("overview", T), ("overview", {**T, "since_last": True})])
+    assert not error and "There is no overview" in text
+    rows = staff().with_columns(income=pl.when(pl.col("id") % 3 > 0).then("income"))
+    rows.write_csv(tmp_path / "staff.csv")
+    p.add(tmp_path / "staff.csv", "staff")
+    [(_, error, text)] = await ask(app, [("overview", {**T, "since_last": True})])
+    assert not error, text
+    lines = json.loads(text)["since"]
+    assert any(line["columns"] == ["income"] and line["status"] == "new" for line in lines), text
+    assert not any({"was", "why", "strength"} & set(line) for line in lines)
+    assert "Zanzibarville" not in text and "planted" not in text

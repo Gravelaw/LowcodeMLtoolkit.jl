@@ -1148,6 +1148,7 @@ def _put_together(
     ]
     result = {
         "table": table,
+        "rules": RULES,
         "made": now(),
         "split": _split(store, table),
         "locked": _locked(store, table),
