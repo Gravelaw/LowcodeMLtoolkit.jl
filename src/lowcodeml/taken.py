@@ -46,6 +46,12 @@ def _made(source: dict) -> bool:
     return any(k in source for k in ("inputs", "copied", "of_run", "origins"))
 
 
+def in_prepared(meta: dict, targets: set[str]) -> set[str]:
+    """The columns of a table that a model got which hold the target, or something that was worked out from it."""
+    found = meta["source"].get("found", {})
+    return {c for c in meta["types"] if targets & {c, *found.get(c, ())}}
+
+
 class _Search:
     def __init__(self, store: Store, split: dict, targets: set[str], there: Callable | None):
         self.store, self.split, self.targets, self.there = store, split, targets, there
@@ -97,6 +103,9 @@ class _Search:
     def raw(self, name: str, meta: dict) -> Held:
         """The same by the names in its file, before any fix."""
         columns, source = set(meta["types"]), meta["source"]
+        if "prepared" in source:  # its rows are found by their number
+            found = self.there(name, meta) if self.there else in_prepared(meta, self.targets)
+            return Held(found or set(), columns)
         made = _made(source)
         mine = not made and tables.origins(meta).keys() & self.split.get("origins", {}).keys()
         if meta["id"] == self.split["snapshot"] or mine:

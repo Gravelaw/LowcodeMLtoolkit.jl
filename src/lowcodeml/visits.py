@@ -321,6 +321,7 @@ def compare_visits(
         + stats._doubt(at["interval"], at["p"]),
         "visits": rows,
         "averages": averages,
+        "averages_note": _held(others, held),
         "arms": list(arm_said.values()),
         "main_visit": visit_said[main],
         "references": codes.say_labels(known, held),
@@ -330,11 +331,24 @@ def compare_visits(
         "n": n,
         "scope": scope,
         "checks": checks,
-        "code": _code(store, table, outcome, patient, arm, visit, base, visits, others, where),
+        "code": _code(store, table, outcome, patient, arm, visit, base, visits, others, bool(held), where),
     }
     variables = {"outcome": outcome, "patient": patient, "arm": arm, "visit": visit, "main_visit": main}
     variables |= {"reference": base, "baseline": baseline, "factors": factors or None, "where": where}
     return testlog.record(store, table, result, variables, family)
+
+
+def _held(others: list[str], labels: dict) -> str:
+    """What the averages of the arms stand for."""
+    if not others:
+        return ""
+    text = "Other factors are held at their average in this table."
+    if labels:
+        text += (
+            " R's emmeans weighs each label the same, so its averages can differ; the differences between the arms "
+            "do not."
+        )
+    return text
 
 
 def _name(value) -> str:
@@ -434,12 +448,13 @@ def _look(
     return checks
 
 
-def _code(store, table, outcome, patient, arm, visit, base, visits, others, where) -> str:
+def _code(store, table, outcome, patient, arm, visit, base, visits, others, labels, where) -> str:
     """The same model in R, where the package mmrm fits it."""
     names = [outcome, patient, arm, visit, *others]
     q = lambda c: c if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]*", c) else f"`{c}`"  # noqa: E731
     right = " + ".join([*map(q, others), f"{q(arm)} * {q(visit)}", f"us({q(visit)} | {q(patient)})"])
     listed = ", ".join(json.dumps(v, ensure_ascii=False) for v in visits)
+    weights = ', weights = "proportional"' if labels else ""  # each label by its share of the rows, as here
     lines = [
         "# In Python, in the folder that holds the project: write the rows to a file.",
         "import lowcodeml",
@@ -461,7 +476,7 @@ def _code(store, table, outcome, patient, arm, visit, base, visits, others, wher
         f"d[[{json.dumps(arm)}]] <- relevel(factor(d[[{json.dumps(arm)}]]), ref = {json.dumps(base, ensure_ascii=False)})",
         f"d[[{json.dumps(visit)}]] <- factor(d[[{json.dumps(visit)}]], levels = c({listed}))",
         f"fit <- mmrm({q(outcome)} ~ {right}, data = d)",
-        f"emmeans::emmeans(fit, trt.vs.ctrl ~ {q(arm)} | {q(visit)})",
+        f"emmeans::emmeans(fit, trt.vs.ctrl ~ {q(arm)} | {q(visit)}{weights})",
     ]
     return "\n".join(lines) + "\n"
 

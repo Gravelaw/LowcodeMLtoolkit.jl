@@ -612,6 +612,7 @@ On the command line: `ithax-ml describe patients age sex --by arm`, with `--one-
 
 - Choose the visit that counts before you look; the last one is used if you do not. Its p-value goes into the log. The ranges of the other visits are not adjusted.
 - "Method, checks and code" gives the same model for the R package mmrm.
+- With other factors, such as sex, the average of each arm holds them at their average in your table, so it describes the patients that you have. R's emmeans weighs each label the same unless you ask for `weights = "proportional"`, so its averages can differ. The differences between the arms do not.
 - The model needs 10 patients per arm. If it does not settle on an answer, the app says so and never changes to a simpler model by itself.
 
 On the command line: `ithax-ml test visits trial pressure --patient patient --arm arm --visit week --baseline before`.
@@ -782,7 +783,7 @@ Finding groups and unusual rows takes `outliers`, `transform` and `bins`; the ot
 
 Everything is learned again in every fold, so the scores stay honest. With few rows, selection can drop a weak but real column: compare with a run that keeps all of them.
 
-**The table the model gets.** On a run, open "How the columns were prepared" and choose "The table the model gets" under "Show". You see the first 100 learning rows as the model got them, and for each column which input it was made from and what was done. "Save as CSV" and "Save as Parquet" write all learning rows with their row number, fold and target, to the last digit. Test rows are never in it. The preparation was learned from all of these rows together, so own folds made from the file give scores that are too good. Also `ithax-ml prepared 3 --out table.csv`, or `p.prepared(run)` in Python.
+**The table the model gets.** On a run, open "How the columns were prepared" and choose "The table the model gets" under "Show". You see the first 100 learning rows as the model got them, and for each column which input it was made from and what was done. "Save as CSV" and "Save as Parquet" write all learning rows with their row number, fold and target, to the last digit. Test rows are never in it. The preparation was learned from all of these rows together, so own folds made from the file give scores that are too good. You can add the file to the same project as a table. As long as nobody changed it, the app recognises it: test rows that you set aside later stay locked in it, and in what you make from it a person is asked where they cannot be told. A file that was changed, or that is added to another project, is a new table to the app and can show them. So is one that was written before this version. Also `ithax-ml prepared 3 --out table.csv`, or `p.save_prepared(run, "table.csv")` in Python. `p.prepared(run)` gives the rows as a data frame; a file that you write from it yourself is not recognised.
 
 **Check for leakage.** `ithax-ml profile passengers --scoring-table new` warns about columns that nearly equal the target, single values that always go with one outcome (every row that says "Withdrawn" is a non-responder), numbers that alone tell a yes from a no, ids that go with the target, and labels that only exist in the new rows. Nothing is removed for you.
 

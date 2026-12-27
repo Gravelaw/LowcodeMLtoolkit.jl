@@ -155,6 +155,7 @@ def add_table(
         work = Path(folder) / "table"
         work.mkdir()
         source, meta = fetch(work)
+        _known_again(store, meta)
         meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
         try:
             progress("Counting the rows")
@@ -247,6 +248,23 @@ def add_table(
         meta["notes"] = [*meta["notes"], *counted.take_over(store, name)]
     more = {"replaced": replaced, "now_outdated": now_outdated(store, name)}
     return {"table": name, **meta, **more}
+
+
+def _known_again(store: Store, meta: dict) -> None:
+    """Give a table its origin back when its file is one that the app wrote: what a model got in a run."""
+    from . import counted
+
+    source = meta["source"]
+    if not source.keys() & {"inputs", "copied", "of_run", "origins"}:
+        if known := locked.known_file(store, source["sha256"]):
+            source |= known
+            run, table = known["of_run"]["run"], known["of_run"]["table"]
+            meta["notes"].append(
+                f"This is the table that the model of run {run} got, made from {table}. Test rows of {table} stay "
+                "locked in it too."
+            )
+    elif locked.came_prepared(store, counted.behind(meta)):
+        source["after_prepared"] = True
 
 
 def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progress) -> dict | None:
