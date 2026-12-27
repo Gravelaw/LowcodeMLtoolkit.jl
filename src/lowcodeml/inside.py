@@ -7,7 +7,6 @@ the note only says that they differ."""
 
 from __future__ import annotations
 
-import itertools
 from dataclasses import dataclass
 
 import numpy as np
@@ -23,6 +22,7 @@ WAYS = 40  # columns to look inside of
 PIECES = 10  # equal parts of a date
 MOST_ROWS = 0.8  # of the rows must lie in groups that are large enough
 HALF, FELL = 0.5, 0.1
+OUTSIDE = 0.05  # of the rows may lie in the wrong piece of a column cut into ranges
 
 
 @dataclass
@@ -118,9 +118,21 @@ def _cuts(way: Way, side: _Side) -> bool:
     if side.values.shape[1] > 1 or keep.sum() < links.FEWEST:
         return False
     group, value = links._codes(way.group[keep]), side.values[keep, 0]
-    ends = [np.quantile(value[group == g], (0.01, 0.99)) for g in range(group.max() + 1)]
-    ends.sort(key=lambda e: e[0] + e[1])
-    return len(ends) > 1 and all(a[1] < b[0] for a, b in itertools.pairwise(ends))
+    if group.max() < 1:
+        return False
+    order = np.argsort([np.median(value[group == g]) for g in range(group.max() + 1)])
+    place = np.argsort(order)[group]
+    outside = np.zeros(len(value), dtype=bool)
+    for at in range(group.max()):  # the best cut between two neighbours, and who lies on its wrong side
+        pair = place >= at, place <= at + 1
+        near = np.flatnonzero(pair[0] & pair[1])
+        near = near[np.argsort(value[near], kind="stable")]
+        upper = place[near] > at
+        wrong = np.r_[0, np.cumsum(upper)] + np.r_[np.cumsum((~upper)[::-1])[::-1], 0]
+        ends = np.r_[True, np.diff(value[near]) > 0, True]  # equal values stay together
+        cut = np.flatnonzero(ends)[np.argmin(wrong[ends])]
+        outside[near[:cut][upper[:cut]]] = outside[near[cut:][~upper[cut:]]] = True
+    return bool(outside.mean() <= OUTSIDE)
 
 
 @dataclass

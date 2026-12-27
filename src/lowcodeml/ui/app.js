@@ -76,6 +76,7 @@ app.act = async (action, params) => {
     return await act(action, params);
   } catch (error) {
     if (error.code === "open_times" && error.details[0] && (await askUntil(error))) return act(action, params);
+    if (error.code === "unsure" && (await mayExplore(error))) return act(action, params);
     throw error;
   }
 };
@@ -112,7 +113,7 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
   } catch (error) {
     if (always || mine === turn) {
       const fits = error.code === "misfits" && (await askToFit(error, params.name));
-      if (fits) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
+      if (fits || (error.code === "unsure" && (await mayExplore(error)))) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
       throw error;
     }
     toast(`Failed: ${title}. ${error.message}`, true);
@@ -151,8 +152,23 @@ function askUntil(error) {
     box.addEventListener("close", () => done(yes));
   });
 }
-// Several parts of a page can need the same file at once: they share one question. A "not now" holds until the next page.
+// Several parts of a page can need the same file or table at once: they share one question. A "not now" holds until the next page.
 const asked = new Map();
+/** A table can show locked test rows and nobody can tell which. Resolves with true once the person says that it may be explored. */
+const mayExplore = (error) => {
+  const { table, of } = error.details[0], key = `${app.id}/${table}`, whose = of.join(" and ");
+  if (!asked.has(key)) asked.set(key, new Promise((done) => {
+    let yes = false;
+    const { box, close } = dialog(`May ${table} be explored with test rows of ${whose}?`, form("Yes, explore it", async () => {
+      await act("may_explore", { table });
+      yes = true;
+      close();
+    }, h("p", null, `${table} was made before test rows of ${whose} were set aside, and nobody can tell which of its rows they are. What you see here would spoil the last check of a model.`),
+    h("p", null, `Best make ${table} again: then it comes without them.`)), [closer("Not now")]);
+    box.addEventListener("close", () => done(yes));
+  }));
+  return asked.get(key);
+};
 window.addEventListener("hashchange", () => asked.clear());
 /** Show a Python file of the project and ask whether it may run on this computer. */
 permission.ask = (project, { file, sha256 }) => {

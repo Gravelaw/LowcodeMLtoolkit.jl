@@ -2371,7 +2371,9 @@ def save_file(store: Store, table: str, name: str, progress: Progress = silent) 
         temporary.unlink(missing_ok=True)
     rows = lf.select(pl.len()).collect().item()
     store.audit("table written to a file", table=table, file=name, rows=rows)
-    return {"file": name, "path": str(out), "rows": rows, "bytes": out.stat().st_size}
+    held = can_show(store, table)
+    note = {"note": f"{table} has every row{held}."} if held else {}
+    return {"file": name, "path": str(out), "rows": rows, "bytes": out.stat().st_size, **note}
 
 
 def fills_ahead(steps: list[dict], task: str, *, now: bool = False) -> list[dict]:
@@ -2723,6 +2725,27 @@ def unsure(store: Store, table: str) -> list[str]:
     return [] if table in locks(store.manifest()) or held.get("fine") else held.get("ask", [])
 
 
+def wait_for_yes(store: Store, table: str) -> None:
+    """Nothing on Explore uses a table that can show locked test rows, until a person says that it is fine."""
+    if sources := unsure(store, table):
+        whose = " and ".join(sources)
+        raise PipelineError(
+            f"{table} can show test rows of {whose}, and nobody can tell which rows they are. Best make {table} again: "
+            "then it comes without them. Or a person says in its overview that it may be explored.",
+            "unsure",
+            [{"table": table, "of": sources}],
+        )
+
+
+def can_show(store: Store, table: str) -> str:
+    """What stands beside every result of a table that can hold test rows of others, also after a person allowed it."""
+    held = store.table_entry(table).get("locked") or {}
+    others = dict.fromkeys(held.get("ask", []) if table not in locks(store.manifest()) else [])
+    if not lock_of(store, table):
+        others |= dict.fromkeys(shares_locked(store, table))
+    return f". Test rows that are locked in {' and '.join(others)} can be among them" if others else ""
+
+
 def set_fine(store: Store, table: str, revision: int | None = None) -> dict:
     """A person says that a table may be explored, though it can show test rows of the table it was made from."""
     if sources := unsure(store, table):
@@ -2829,7 +2852,7 @@ def _whole_file(store: Store, table: str, scope: str) -> tuple[Path, list[str], 
         if split["stale"] or split["table"] != table or _of_other_splits(store, table):
             path, apart, found = _changed_since(store, table, split)
             hidden, said = hidden_columns(store, table)
-            note = found["note"] + _of_others(store, table) + said
+            note = found["note"] + _of_others(store, table) + can_show(store, table) + said
             return path, apart + hidden, found | {"note": note}
         note = f"{split['rows']['dev']:,} rows; the {split['rows']['test']:,} test rows are left out"
         found = {"scope": "development rows", "total": split["rows"]["dev"], "note": note}
@@ -2839,8 +2862,8 @@ def _whole_file(store: Store, table: str, scope: str) -> tuple[Path, list[str], 
     note = f"all {rows:,} rows"
     if without := table_meta(store, table)["source"].get("without"):
         note += f", made without the {' and '.join(without)}"
-    if scope == "auto" and (others := shares_locked(store, table)):
-        note += f". Test rows that are locked in {' and '.join(others)} can be among them"
+    if scope == "auto":
+        note += can_show(store, table)
     hidden, said = hidden_columns(store, table) if scope == "auto" else ([], "")
     note += said
     return path, [ROW, *hidden], {"scope": "all rows", "total": rows, "note": note}
