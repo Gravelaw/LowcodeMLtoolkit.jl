@@ -167,17 +167,116 @@ def test_the_browser_reads_files_only_from_approved_folders(store, folder, tmp_p
     assert rows(moved, "ready").height == 5
 
 
-def test_a_changed_test_row_is_said_and_does_not_stop_the_run(store, folder):
+NUMBERED = [(n, "ab"[n % 2], float(n)) for n in range(120)]
+
+
+@pytest.fixture
+def aside(tmp_path, monkeypatch):
+    """A pipeline from a folder to a finished table, whose test rows were set aside. `write` replaces the rows."""
     from lowcodeml.actions import set_task
 
-    write(folder, "1.csv", [(s, float(i)) for i, s in enumerate("ab" * 60)])
-    pipelines.refresh(store, "daily")
-    set_task(store, "regression")
-    data.set_roles(store, "ready", {"amount": "target"})
-    split = lc.open(store.path).split("ready")
-    write(folder, "1.csv", [(s, i + 0.5) for i, s in enumerate("ab" * 60)])
-    said = pipelines.refresh(store, "daily")
-    assert said["result"] == "done" and rows(store, "ready").height == 122
-    assert any(
-        f"of the {split['rows']['test']} test rows in ready were not recognised" in n for n in said["news"]
+    def write(rows, name="1.csv"):
+        (tmp_path / "orders").mkdir(exist_ok=True)
+        frame = pl.DataFrame(rows, schema=["nr", "shop", "amount"], orient="row")
+        frame.write_csv(tmp_path / "orders" / name)
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(tmp_path / "home"))
+    (tmp_path / "shops.csv").write_text("shop,town\na,Oslo\nb,Bergen\n")
+    write(NUMBERED)
+    project = lc.create(tmp_path / "p", task="regression")
+    project.add(tmp_path / "orders", "orders", as_one=True, files="*.csv")
+    project.add(tmp_path / "shops.csv", "shops")
+    combine.save(
+        project.store, "ready", base="orders", tables=["shops"], how="columns", on=[["shop", "shop"]]
     )
+    set_task(project.store, "regression")
+    data.set_roles(project.store, "ready", {"amount": "target"})
+    pipelines.save(project.store, "daily", "ready")
+    return project, project.split("ready"), write
+
+
+def corrected(rows):
+    return [(n, s, a + 0.5) for n, s, a in rows]
+
+
+def test_a_corrected_test_row_is_found_by_its_id(aside):
+    project, split, write = aside
+    for table in ("orders", "ready"):
+        data.set_roles(project.store, table, {"nr": "id"})
+    write([*corrected(NUMBERED), (120, "a", 7.0)])
+    said = pipelines.refresh(project.store, "daily")
+    assert said["result"] == "done" and not said["question"]
+    test = pl.read_parquet(project.store.path / "splits" / split["id"] / "test.parquet")
+    for table in ("orders", "ready"):
+        shown = data.scoped_scan(project.store, table)[0].collect()
+        assert shown.height == 121 - test.height and not {*shown["nr"]} & {*test["nr"]}
+
+
+def test_a_test_row_whose_id_is_gone_is_no_question(aside):
+    project, split, write = aside
+    for table in ("orders", "ready"):
+        data.set_roles(project.store, table, {"nr": "id"})
+    test = {
+        *pl.read_parquet(project.store.path / "splits" / split["id"] / "test.parquet")["nr"].to_list()[:4]
+    }
+    write([r for r in corrected(NUMBERED) if r[0] not in test])
+    assert not pipelines.refresh(project.store, "daily")["question"]
+    assert data.scoped_scan(project.store, "ready")[1]["total"] == 120 - split["rows"]["test"]
+
+
+def test_an_id_that_is_there_twice_names_no_row(aside):
+    project, _, write = aside
+    for table in ("orders", "ready"):
+        data.set_roles(project.store, table, {"nr": "id"})
+    write([*corrected(NUMBERED), (3, "a", 7.0)])
+    assert pipelines.refresh(project.store, "daily")["question"]
+
+
+def test_nothing_learns_from_a_table_with_lost_test_rows_until_a_person_answers(aside):
+    project, split, write = aside
+    store, of = project.store, split["rows"]["test"]
+    write(corrected(NUMBERED))
+    said = pipelines.refresh(store, "daily")
+    assert said["result"] == "done" and rows(store, "ready")["amount"].min() == 0.5
+    assert len(said["question"]) == 2 and f"{of} of the {of} test rows set aside in" in said["question"][0]
+    assert "question about the test rows in orders and ready" in said["says"]
+    assert pipelines.history(store, "daily")[0]["question"] == said["question"]
+    assert pipelines.brief(store)[0]["trouble"] == "question"
+    assert pipelines.status(store, "daily")["versions"][0]["in_use"]
+    with pytest.raises(PipelineError, match="until a person") as caught:
+        project.find_groups("ready", 2)
+    assert caught.value.code == "test_rows_unsure"
+    # A copy asks the same, and so does the next night.
+    project.save_copy("ready", "mine")
+    with pytest.raises(PipelineError, match="until a person"):
+        project.find_groups("mine", 2)
+    write([*corrected(NUMBERED), (120, "a", 7.0)])
+    assert pipelines.refresh(store, "daily")["question"]
+    # What learned before goes on, and so do charts and the overview, without the target.
+    assert not project.store.table_entry(split["table"]).get("unsure")
+    assert project.overview("ready")["asleep"]
+    with pytest.raises(PipelineError, match="Write why"):
+        project.accept_rows("ready", " ")
+    project.accept_rows("ready", "prices were rounded")
+    assert '"prices were rounded"' in (store.path / "audit.jsonl").read_text()
+    project.find_groups("ready", 2)
+    project.find_groups("mine", 2)
+    found = pipelines.status(store, "daily")
+    assert not found["question"] and found["versions"][0]["in_use"]
+    assert pipelines.refresh(store, "daily")["result"] == "nothing new"
+    with pytest.raises(PipelineError, match="Nothing is asked"):
+        project.accept_rows("ready", "again")
+
+
+def test_the_question_goes_when_the_rows_come_back_or_new_ones_are_set_aside(aside):
+    project, _, write = aside
+    store = project.store
+    write(corrected(NUMBERED))
+    assert pipelines.refresh(store, "daily")["question"]
+    write([*NUMBERED, (120, "a", 7.0)])
+    assert not pipelines.refresh(store, "daily")["question"], "all test rows are there again"
+    write(corrected(NUMBERED))
+    assert pipelines.refresh(store, "daily")["question"]
+    split = project.split("ready")
+    assert split["table"] != "ready" and not pipelines.status(store, "daily")["question"]
+    project.train("baseline")

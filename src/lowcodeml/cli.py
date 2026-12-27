@@ -835,6 +835,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--at", type=float, help="a moment to read the curves at")
     p.add_argument("--where", help="only rows where this formula holds")
 
+    p = command(
+        "accept-rows", "Use a table although some of its old test rows were not found again, and say why"
+    )
+    p.add_argument("table")
+    p.add_argument("reason", help="why its rows can be used; it is kept in the log of the project")
+
     p = command("split", "Set test rows aside and make validation folds")
     p.add_argument("table")
     p.add_argument("--strategy", choices=STRATEGIES)
@@ -1675,6 +1681,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.suggest_fills(args.table), 0
     if name == "profile":
         return project.profile(args.table, scoring_table=args.scoring_table), 0
+    if name == "accept-rows":
+        done = project.accept_rows(args.table, args.reason)
+        return f"Models can learn from {done['accepted']} again. The reason is kept in the log.", 0
     if name == "split":
         names = ("folds", "test_size", "seed", "positive", "horizon", "every", "combine", "gaps", "season")
         names += ("move_fills",)
@@ -2614,6 +2623,7 @@ def show_refreshed(result: dict) -> str:
     lines += [f"  {t}: {b:,} rows, {a:,} before" for t, (a, b) in result.get("rows", {}).items()]
     lines += [f"warning: {w['table']}: {w['rule']} ({w['says']})" for w in result.get("warnings", [])]
     lines += [f"note: {n}" for n in result.get("news", [])]
+    lines += [f"question: {q}" for q in result.get("question", [])]
     if late := result.get("now_outdated"):
         lines.append(f"Now out of date: {', '.join(late)}.")
     return "\n".join(lines)
@@ -2627,7 +2637,8 @@ def _local(time: str | None) -> str:
 
 def show_past_run(run: dict) -> str:
     said = run.get("says") or run.get("error") or ""
-    return f"{_local(run['started'])}  {run['result']}  by {run['who']}" + (f"  {said}" if said else "")
+    asks = ", with a question" if run.get("question") else ""
+    return f"{_local(run['started'])}  {run['result']}{asks}  by {run['who']}" + (f"  {said}" if said else "")
 
 
 def show_schedule(found: dict) -> str:
@@ -2637,11 +2648,19 @@ def show_schedule(found: dict) -> str:
 
 def show_pipeline(found: dict) -> str:
     late = ", LATE" if found["late"] else ""
-    lines = [f"{found['name']}: {found['table']}, last good run {_local(found['last_good'])}{late}"]
+    lines = [
+        f"{found['name']}: {found['table']}, last good run {_local(found['last_good'])}{late}"
+        + (", with a question about its test rows" if found["question"] else "")
+    ]
     if found["last"]:
         lines.append(f"Last run: {show_past_run(found['last'])}")
     if found["waits"]:
         lines.append("An earlier version is in use. A schedule waits until you run it by hand.")
+    lines += [
+        f"Question: {q['says']} Nothing learns from {q['table']} until you set test rows aside again, or run: "
+        f'ithax-ml accept-rows {q["table"]} "REASON"'
+        for q in found["question"]
+    ]
     if found.get("broken"):
         lines.append(found["broken"])
     if "schedule" in found:

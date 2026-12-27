@@ -1,5 +1,9 @@
 """Test rows that stand in another table too: a newer version of the file, a joined table, a filtered copy or a saved
-query. They are found by their values and stay out there as well. Row numbers of what is found are kept, never values."""
+query. They are found by the columns that name a row and by their values, and stay out there as well. Row numbers of what
+is found are kept, never values.
+
+A pipeline goes on when some are not found any more. Its table then has a question, `unsure` in the manifest: they may be
+among its rows, so nothing learns from it until a person sets test rows aside again or says why the rows can be used."""
 
 from __future__ import annotations
 
@@ -11,12 +15,13 @@ import polars as pl
 from . import data as tables
 from . import portable as core
 from . import renames
-from .portable import FOLD, ROW
-from .project import Store, digest, read_json, replace
+from .portable import FOLD, ROW, PipelineError
+from .project import Store, digest, now, read_json, replace
 
 ENOUGH = 0.5  # of the test rows, before a file counts as a newer version
 TOO_MANY = 2  # times as many rows as expected: then rows cannot be told apart by their values
 KEY = "__test_row"
+UNSURE = "test_rows_unsure"  # the code of what a table with an open question refuses
 
 
 def candidates(manifest: dict, table: str, also: dict[str, str] | None = None) -> dict[str, str]:
@@ -40,15 +45,144 @@ def lost(manifest: dict, table: str, snapshot: str, held: dict | None, of: dict[
     now, unclear = (held or {}).get("from", {}), {*(held or {}).get("unclear", ())}
     for name, was in before.items():
         known = was["found"] if isinstance(was, dict) else of[was]
-        seen = 0 if name in unclear else now.get(name, {}).get("found", 0)
+        seen = 0 if name in unclear else _accounted(now.get(name), known)
         if seen < known:
             return {"table": name, "missing": known - seen, "of": known}
     return None
 
 
-def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str]) -> dict | None:
-    """Which rows of an imported table are test rows of these splits. `rows` are as imported, with row numbers."""
+def _accounted(found: dict | None, known: int) -> int:
+    """Of so many `known` test rows, how many are found or are gone for certain. An id that names each row says so: a test
+    row whose id did not come is not among the rows."""
+    if not found or found.get("unclear"):
+        return 0
+    return known if found.get("by_id") else found["found"]
+
+
+def doubts(manifest: dict, table: str, entry: dict) -> dict | None:
+    """The test rows that were in a table and are not found among the rows of its new `entry`, by the table they were set
+    aside in. What was open before stays open until they are all there again. None when nothing is in doubt."""
+    before, out = manifest["tables"].get(table, {}), {}
+    if before.get("snapshot") == entry["snapshot"]:
+        return before.get("unsure")
+    was = {
+        n: {"split": f["split"], "of": f["found"]}
+        for n, f in before.get("locked", {}).get("from", {}).items()
+    }
+    was |= before.get("unsure", {}).get("from", {})
+    held = entry.get("locked", {})
+    for name, known in was.items():
+        seen = (
+            0 if name in held.get("unclear", ()) else _accounted(held.get("from", {}).get(name), known["of"])
+        )
+        if seen < known["of"]:
+            out[name] = {"split": known["split"], "missing": known["of"] - seen, "of": known["of"]}
+    return {"since": before.get("unsure", {}).get("since") or now(), "from": out} if out else None
+
+
+def question(manifest: dict, table: str) -> dict | None:
+    """What is not known about the test rows in a table, with one sentence for a person. Test rows that nobody keeps
+    aside any more are no question."""
+    kept, found = {*tables.locks(manifest).values()}, manifest["tables"].get(table, {}).get("unsure")
+    if not found or not (of := {n: f for n, f in found["from"].items() if f["split"] in kept}):
+        return None
+    name, most = max(of.items(), key=lambda one: one[1]["missing"])
+    n = most["missing"]
+    return {
+        "table": table,
+        "since": found["since"],
+        "missing": n,
+        "of": most["of"],
+        "aside_in": name,
+        "splits": [f["split"] for f in of.values()],
+        "says": f"{n:,} of the {most['of']:,} test rows set aside in {name} {'was' if n == 1 else 'were'} not found among the "
+        f"new rows of {table}. They are gone, or a value in them changed, and then they are among these rows.",
+    }
+
+
+def sure(store: Store, table: str) -> None:
+    """Refuse to learn from a table that may show test rows."""
+    if asked := question(store.manifest(), table):
+        raise PipelineError(
+            f"{asked['says']} So nothing learns from {table} until a person sets test rows aside again or says why these "
+            f'rows can be used. On the command line: ithax-ml split {table}, or ithax-ml accept-rows {table} "REASON".',
+            UNSURE,
+            [asked],
+        )
+
+
+def accept(store: Store, table: str, reason: str) -> dict:
+    """A person says why the rows of a table can be used although test rows may be among them. That is kept in the log,
+    and holds for every table with the same question."""
+    if not reason.strip():
+        raise PipelineError(
+            "Write why these rows can be used. It is kept in the log of the project.", "usage"
+        )
+    asked = question(store.manifest(), table)
+    if not asked:
+        raise PipelineError(f"Nothing is asked about the test rows of {table}.", "not_found")
+    store.update(lambda manifest: settle(manifest, asked["splits"]))
+    reason = reason.strip()[:500]
+    store.audit("rows accepted", table=table, missing=asked["missing"], of=asked["of"], reason=reason)
+    return {"accepted": table, "reason": reason}
+
+
+def settle(manifest: dict, splits: list[str]) -> None:
+    """Close the question about the test rows of these splits, in every table."""
+    for entry in manifest["tables"].values():
+        if "unsure" in entry:
+            left = {n: f for n, f in entry["unsure"]["from"].items() if f["split"] not in splits}
+            if left:
+                entry["unsure"]["from"] = left
+            else:
+                entry.pop("unsure")
+
+
+def carried(manifest: dict, table: str, source: dict) -> dict | None:
+    """The question that a new table has from the start: that of the table it replaces, and of those it is made from."""
+    made_of = [*source.get("inputs", {}), *source.get("made_from", {})]
+    made_of += [source["copied"]["table"]] if "copied" in source else []
+    found = [f for n in (*made_of, table) if (f := manifest["tables"].get(n, {}).get("unsure"))]
+    if not found:
+        return None
+    return {
+        "since": min(f["since"] for f in found),
+        "from": {n: v for f in found for n, v in f["from"].items()},
+    }
+
+
+def _named_by(store: Store, table: str, meta: dict) -> list[list[str]]:
+    """The columns that name a row of a table, as somebody or its database said, under the names of the file."""
+    manifest = store.manifest()
+    entry, out = manifest["tables"].get(table, {}), []
+    for pipeline in manifest.get("pipelines", {}).values():
+        if how := pipeline.get("changed_only", {}).get(table):
+            out.append(how["id"])
+    if key := meta["source"].get("remote", {}).get("key"):
+        out.append(key)
+    if entry:
+        in_file = {n: c for c, n in core.names_after(entry["steps"], meta["columns"]).items()}
+        said = [[c for c, r in entry["roles"].items() if r == "id"]]
+        said += [
+            rule["unique"] for rule in entry.get("rules", []) if rule.get("unique") and not rule.get("when")
+        ]
+        out += [[in_file.get(c, c) for c in columns] for columns in said if columns]
+    return [list(c) for c in dict.fromkeys(tuple(c) for c in out) if {*c} <= {*meta["columns"]}]
+
+
+def _one_each(rows: pl.LazyFrame, columns: list[str]) -> bool:
+    """Whether these columns are never blank and name each row once."""
+    blank = pl.any_horizontal(pl.col(columns).is_null()).any()
+    found = rows.select(pl.len(), pl.struct(columns).n_unique().alias("n"), blank=blank)
+    count, different, empty = found.collect(engine="streaming").row(0)
+    return count == different and not empty
+
+
+def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str], table: str) -> dict | None:
+    """Which rows of an imported table are test rows of these splits. `rows` are as imported, with row numbers. `table` is
+    the name that it has or gets."""
     parts, facts, hidden, unclear = [], {}, set(), []
+    named_by = [c for c in _named_by(store, table, meta) if _one_each(rows, c)] if splits else []
     for name, split_id in splits.items():
         folder = store.path / "splits" / split_id
         if not (folder / "split.json").is_file() or not (folder / "test.parquet").is_file():
@@ -58,10 +192,10 @@ def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str]) -
             continue  # the very same rows: they are locked by their number
         own = tables.origins(meta)
         related = any(split_id not in own[sha] for sha in own.keys() & split.get("origins", {}).keys())
-        found = _match(store, rows, split, related)
+        found = _match(store, rows, split, related, named_by)
         if found is None:
             continue
-        here, seen, target = found
+        here, seen, target, by_id = found
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
         share = here.len() / max(meta["rows"], 1)
         if related:
@@ -79,6 +213,8 @@ def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str]) -
             continue
         parts.append(here)
         facts[name] = {"split": split_id, "found": seen, "of": of, "related": related}
+        if by_id:
+            facts[name]["by_id"] = True
     if not facts and not hidden:
         return None
     rows_ = pl.concat(parts).unique().sort() if parts else pl.Series(ROW, [], pl.UInt32)
@@ -91,33 +227,47 @@ def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str]) -
     }
 
 
-def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> tuple[pl.Series, int, str] | None:
-    """Row numbers of the test rows in `rows`, how many different test rows they are, and what the target is called
-    there. None if the two tables cannot hold the same rows."""
+def _match(
+    store: Store, rows: pl.LazyFrame, split: dict, related: bool, named_by: list[list[str]]
+) -> tuple[pl.Series, int, str, bool] | None:
+    """Row numbers of the test rows in `rows`, how many different test rows they are, what the target is called there, and
+    whether an id was there to find them by. None if the two tables cannot hold the same rows. A row with the same id as a test row is that row, also when
+    a value in it was corrected. `named_by` are ids that name each of `rows` once."""
     columns = [c for c in rows.collect_schema() if c != ROW]
-    here, seen, called = [], [], None
-    for variant, target in _variants(store, split, related):
+    here, seen, called, by_id = [], [], None, False
+    for whole, target in _variants(store, split, related):
+        variant = _only_test(store, split, whole)
         theirs = [c for c in variant.collect_schema() if c != ROW]
         common = [c for c in columns if c in theirs]
         if target not in common or not _same_kind(columns, theirs, common, related):
             continue
         called = target
         one, two = _comparable(rows, variant.rename({ROW: KEY}), common)
-        here.append(_rows_of(one.join(two, on=common, how="semi", nulls_equal=True), ROW))
-        seen.append(_rows_of(two.join(one, on=common, how="semi", nulls_equal=True), KEY))
-    return (pl.concat(here).unique(), pl.concat(seen).n_unique(), called) if called else None
+        ids = next((c for c in named_by if {*c} <= {*common} and _one_each(whole, c)), None)
+        by_id = by_id or ids is not None
+        for by in (common, ids) if ids and ids != common else (common,):
+            here.append(_rows_of(one.join(two, on=by, how="semi", nulls_equal=True), ROW))
+            seen.append(_rows_of(two.join(one, on=by, how="semi", nulls_equal=True), KEY))
+    return (pl.concat(here).unique(), pl.concat(seen).n_unique(), called, by_id) if called else None
 
 
 def _variants(store: Store, split: dict, related: bool) -> list[tuple[pl.LazyFrame, str]]:
-    """The test rows as another table can hold them, each with the name of the target: as they were in the file, and
+    """The rows of a split as another table can hold them, each with the name of the target: as they were in the file, and
     after the cleaning. A fix can have given columns new names, before the split or since."""
-    test = pl.scan_parquet(store.path / "splits" / split["id"] / "test.parquet", glob=False)
-    test, target = test.drop(FOLD, strict=False), split["target"]
+    test, target = (
+        pl.concat(
+            pl.scan_parquet(store.path / "splits" / split["id"] / f"{part}.parquet", glob=False).drop(
+                FOLD, strict=False
+            )
+            for part in ("dev", "test")
+        ),
+        split["target"],
+    )
     columns = tables.snapshot_meta(store, split["snapshot"])["columns"]
     then = core.names_after(split["steps"], columns)
     out = []
     if (imported := _imported(store, split)) is not None:
-        rows = imported.join(test.select(ROW), on=ROW, how="semi")
+        rows = imported
         out.append((rows, {n: c for c, n in then.items()}.get(target, target)))
         if any(c != n for c, n in then.items()):
             out.append((rows.rename(then), target))
@@ -136,6 +286,11 @@ def _variants(store: Store, split: dict, related: bool) -> list[tuple[pl.LazyFra
             names = {a: b for a, b in since.items() if a in there}
             out.append((test.rename(names), since.get(target, target)))
     return out
+
+
+def _only_test(store: Store, split: dict, rows: pl.LazyFrame) -> pl.LazyFrame:
+    test = pl.scan_parquet(store.path / "splits" / split["id"] / "test.parquet", glob=False)
+    return rows.join(test.select(ROW), on=ROW, how="semi")
 
 
 def _same_kind(ours: list[str], theirs: list[str], common: list[str], related: bool) -> bool:
@@ -201,7 +356,7 @@ def words(name: str, found: dict | None) -> list[str]:
         elif not f["related"]:
             said.append(
                 f"This looks like a newer version of {whose}. {f['found']:,} of its {f['of']:,} test rows were found "
-                "and are locked. Rows with changed values are not recognised."
+                "and are locked. Rows with changed values are only recognised by an id."
             )
     return said
 
@@ -219,5 +374,5 @@ def for_others(store: Store, table: str, split_id: str) -> dict[str, dict | None
         if not (store.path / "data" / meta["id"] / meta["file"]).is_file():
             continue
         rows = core.cast_table(tables.source_scan(store, name), meta["types"])
-        out[name] = find(store, meta, rows, candidates(after, name))
+        out[name] = find(store, meta, rows, candidates(after, name), name)
     return out

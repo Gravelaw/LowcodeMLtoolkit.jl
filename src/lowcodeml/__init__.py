@@ -742,6 +742,13 @@ class Project:
 
         return make_split(self.store, table, strategy, **options)
 
+    def accept_rows(self, table: str, reason: str) -> dict:
+        """Let models learn from a table although a pipeline did not find all of its old test rows again. `reason` says why
+        that is all right, and is kept in the log of the project."""
+        from .locked import accept
+
+        return accept(self.store, table, reason)
+
     def preview_prep(self, model: str, prep: dict | str | None = "auto", **options: Any) -> dict:
         """What preparation settings would do to each column. Nothing is trained or stored."""
         from .features import preview

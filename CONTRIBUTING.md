@@ -118,6 +118,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
 | `ui/pages-connect.js` | "Add data" from a database: connections, tables, columns and rows |
 | `ui/pages-pipelines.js` | pipelines on the Data page: how the table is made, runs, rules that stopped a run, settings |
+| `ui/test-rows.js` | the question about test rows that a pipeline did not find again |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/pages-charts.js` | one function per kind of chart, from its numbers to the page |
 | `ui/pages-codes.js` | the dialogs that give codes a name; `codes.py` has the one function that puts names into rows, and all calculations keep the code |

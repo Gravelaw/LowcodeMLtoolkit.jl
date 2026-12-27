@@ -1,6 +1,7 @@
 // Pipelines, on the Data page: all that leads to a finished table, how its last run went, and running it again.
 import { blob, button, closer, copyText, dialog, empty, field, fold, form, h, input, list, more, notice, num, plural, post, s, save, section, select, table, tick, checkbox, toast, url, when } from "./core.js";
 import { asking } from "./pages-connect.js";
+import { testRowsQuestion } from "./test-rows.js";
 
 const act = (app, name, params = {}) => post(`projects/${url(app.id)}/actions/${name}`, params);
 export const address = (app, name) => app.address("data", { view: "pipelines", name });
@@ -21,6 +22,7 @@ function state(p) {
   if (failed) return ["stopped", "bad", [ago(p.last.started), from].filter(Boolean).join(". ")];
   if (p.waits) return ["out of use", "", "An earlier version is in use"];
   if (p.late) return ["late", "warn", p.last_good ? `Last good run ${ago(p.last_good)}` : "It did not run yet"];
+  if (p.question.length) return ["up to date, with a question", "warn", ago(p.last_good)];
   return p.last_good ? ["up to date", "", ago(p.last_good)] : ["not run yet", "", ""];
 }
 export function stateLine(p) {
@@ -49,7 +51,7 @@ export async function pipelinesPage(app) {
     title: one.name,
     about: stateLine(one),
     actions: [pipelines.length > 1 && h("a", { href: app.address("data", { view: "pipelines" }) }, "All pipelines"), update, more(button("Update by itself…", () => byItself(app, one)), button("Settings…", () => settings(app, one)), Object.keys(one.changed_only).length > 0 && button("Copy everything now", () => refresh(app, one, { everything: true })), one.versions.length > 1 && button("Use an earlier version…", () => goBack(app, one)), button("Remove pipeline…", () => remove(app, one)))].filter(Boolean),
-    body: [...[trouble(app, one, runs)].flat(), one.broken ? notice("bad", one.broken) : h("section", null, h("h2", null, "How the table is made"), picture(app, one), h("h3", null, "As text"), h("ol", null, one.steps.map((t) => h("li", null, t))), says, one.answers?.file && h("p", null, `Answers of ${one.answers.model}: `, button(`Download ${one.answers.file}`, async () => save(await blob(`${app.home()}/exports/${url(one.answers.file)}`), one.answers.file), "text"))), past(one, runs)].filter(Boolean),
+    body: [...one.question.map((q) => testRowsQuestion(app, q)), ...[trouble(app, one, runs)].flat(), one.broken ? notice("bad", one.broken) : h("section", null, h("h2", null, "How the table is made"), picture(app, one), h("h3", null, "As text"), h("ol", null, one.steps.map((t) => h("li", null, t))), says, one.answers?.file && h("p", null, `Answers of ${one.answers.model}: `, button(`Download ${one.answers.file}`, async () => save(await blob(`${app.home()}/exports/${url(one.answers.file)}`), one.answers.file), "text"))), past(one, runs)].filter(Boolean),
   };
 }
 
@@ -112,7 +114,7 @@ function past(p, runs) {
   const moved = (r) => h("div", null, Object.entries(r.copied ?? {}).map(([t, c]) => h("div", null, c.said ?? `${t}: ${c.added == null ? "" : `${num(c.added)} new, ${num(c.changed)} changed, ${num(c.removed)} gone. `}Read ${plural(c.read, "row")}${c.way === "changed" ? ", only what changed" : ""}`)));
   const said = (r) => [r.error, r.reason && `Used anyway: ${r.reason}`, r.tries && `Tried ${r.tries.length + 1} times.`].filter(Boolean).join(" ");
   return section("Runs", null, table([
-    { key: "started", label: "When", render: (r) => h("span", { title: when(r.started) }, ago(r.started)) }, { key: "result", label: "Result", render: (r) => RESULT[r.result] ?? r.result },
+    { key: "started", label: "When", render: (r) => h("span", { title: when(r.started) }, ago(r.started)) }, { key: "result", label: "Result", render: (r) => `${RESULT[r.result] ?? r.result}${r.question ? ", with a question" : ""}` },
     { key: "who", label: "Started by", render: (r) => WHO[r.who] ?? r.who }, { key: "rows", label: `Rows of ${p.table}`, sort: false, render: rows },
     runs.some((r) => r.copied) && { key: "copied", label: "Copied", wrap: true, sort: false, render: moved },
     { key: "seconds", label: "Took", num: true, render: long },

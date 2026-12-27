@@ -71,6 +71,7 @@ from . import (
     visits,
     watch,
 )
+from . import locked as test_rows
 from . import rules as table_rules
 from .portable import PipelineError
 from .profile import profile
@@ -174,6 +175,7 @@ def set_task(store: Store, task: str) -> dict:
             if task == "analysis":
                 for entry in manifest["tables"].values():
                     entry.pop("locked", None)
+                    entry.pop("unsure", None)
 
     store.update(change)
     if before != task:
@@ -452,6 +454,7 @@ IMMEDIATE: dict[str, Callable] = {
         (found := schedule.standing(store, name)) | {"says": schedule.in_words(found)}
     ),
     "pipeline_back": pipelines.back,
+    "accept_rows": test_rows.accept,
     "remove_pipeline": pipelines.remove,
     "allow_connection": connections.consent,
     "stop_remote": lambda store, connection: remote.stop(connection),

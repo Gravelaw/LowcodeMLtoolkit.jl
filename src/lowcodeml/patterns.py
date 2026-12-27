@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import networks, own_code, portable_network, sql
+from . import locked, networks, own_code, portable_network, sql
 from . import portable as core
 from . import rules as table_rules
 from .folds import usable_cores
@@ -325,6 +325,7 @@ def _find(
         raise PipelineError(
             "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
         )
+    locked.sure(store, table)
     source = _source(store, table)
     lf, scope = tables.scoped_scan(store, table)
     made_from = {table: tables.fingerprint(store, table)}

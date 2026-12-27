@@ -148,3 +148,30 @@ def test_only_what_changed_and_the_text_for_every_night(shop, workbench, page, t
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     box.get_by_role("button", name="Copy", exact=True).click()
     assert "Register-ScheduledTask" in page.evaluate("navigator.clipboard.readText()")
+
+
+def test_a_question_about_the_test_rows_is_asked_and_answered(shop, page, workbench, tmp_path):  # noqa: F811
+    from lowcodeml import data, pipelines
+    from lowcodeml.actions import set_task
+
+    project = lc.create(tmp_path / "projects" / "demo", task="regression")
+    project.add("shop:shop.orders", "orders", columns=["day", "amount", "state"])
+    set_task(project.store, "regression")
+    data.set_roles(project.store, "orders", {"amount": "target"})
+    pipelines.save(project.store, "daily", "orders")
+    project.split("orders")
+    shop.changed = lambda df: df.with_columns(pl.col("amount") + 1000) if "amount" in df.columns else df
+    assert project.pipeline("daily").refresh()["question"]
+    open_at(page, workbench, "view=pipelines&name=daily")
+    expect(page.locator(".state-line")).to_contain_text("Up to date, with a question")
+    said = page.locator(".notice.warn").filter(has_text="Which rows of orders may models learn from?")
+    expect(said).to_contain_text("test rows set aside in orders")
+    page.get_by_role("link", name=re.compile("^Copied from shop")).click()
+    step(page, "Target and test rows")
+    expect(said).to_be_visible()
+    said.get_by_role("button", name="Use these rows anyway…").click()
+    box = page.locator("dialog")
+    box.get_by_label("Why can they be used?").fill("Prices were corrected")
+    box.get_by_role("button", name="Use these rows").click()
+    expect(said).to_be_hidden()
+    assert not pipelines.status(project.store, "daily")["question"]

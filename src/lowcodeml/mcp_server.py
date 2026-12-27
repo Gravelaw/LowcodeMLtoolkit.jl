@@ -48,6 +48,7 @@ from . import (
     connections,
     data,
     formulas,
+    locked,
     made_up,
     notes,
     origin,
@@ -768,6 +769,10 @@ class Server:
         """Start slow work in its own process and wait a while for it."""
         store = self.store(project)
         chosen = {k: v for k, v in params.items() if v is not None}
+        if (
+            kind == "split"
+        ):  # for a person this answers the question about old test rows, which no assistant can
+            locked.sure(store, params["table"])
         job = self.runner.submit(store, kind, chosen)["id"]
         self.started.append((store, job))
         try:

@@ -333,6 +333,10 @@ def make_split(
 
     def lock(manifest: dict) -> None:
         manifest["tables"][table].pop("locked", None)  # these are its own test rows now
+        if "unsure" in manifest["tables"][table]:  # setting test rows aside again answers it
+            locked.settle(
+                manifest, [f["split"] for f in manifest["tables"][table]["unsure"]["from"].values()]
+            )
         for name, found in held.items():
             if name in manifest["tables"]:
                 manifest["tables"][name].pop("locked", None)

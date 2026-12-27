@@ -873,7 +873,7 @@ async def test_a_file_is_looked_at_and_its_parts_become_one_table(home):
     assert not list((home / "work" / "demo" / ".tmp").glob("*"))
 
 
-async def test_a_table_is_read_again_from_its_file(home):
+async def test_a_table_is_read_again_from_its_file(home, monkeypatch):
     """An unchanged file changes nothing; a longer one replaces the rows, and only after the user agreed."""
     path = home / "shared" / "towns.csv"
     path.write_text("id,town\n1,Quito\n2,Lima\n")
@@ -894,5 +894,9 @@ async def test_a_table_is_read_again_from_its_file(home):
         path.write_text("id,town\n1,Quito\n2,Lima\n3,Cusco\n4,Piura\n")
         assert (await call("refresh_pipeline", project="demo", name="nightly"))["result"] == "done"
         store = lc.Project(home / "work" / "demo").store
+        # What to do about lost test rows is for a person to say.
+        with monkeypatch.context() as m:
+            m.setattr("lowcodeml.locked.question", lambda manifest, table: {"says": "Some are lost."})
+            assert "until a person" in await call.refused("split_data", project="demo", table="towns")
         store.update(lambda m: m["tables"]["towns"]["place"].update(path=str(home / "elsewhere.csv")))
         assert "outside the folders" in await call.refused("refresh_pipeline", project="demo", name="nightly")

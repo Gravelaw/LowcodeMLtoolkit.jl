@@ -33,6 +33,7 @@ from . import (
     alerts,
     combine,
     connections,
+    locked,
     new_rows,
     passwords,
     registry,
@@ -580,13 +581,9 @@ def _run(
             line["rows"][table] = [before[table], done[table]]
         progress("Checking the finished table")
         _check(draft, name, rest, before, done, info["least"], accepted, base, line)
-    for t in steps:
-        was, still = _locked(store, t), _locked(draft, t)
-        if still < was:
-            line.setdefault("news", []).append(
-                f"{was - still:,} of the {was:,} test rows in {t} were not recognised among its new rows: they changed or "
-                "are gone. The copy with your test rows stays as it is. A changed one counts as a new row here."
-            )
+    asked = _questions(draft, steps)
+    if asked:
+        line["question"] = [q["says"] for q in asked]
     if all(_same(draft.now["tables"][t], base["tables"][t]) for t in steps):
         _marks(store, draft, steps)
         (folder / "stopped.json").unlink(missing_ok=True)
@@ -603,6 +600,8 @@ def _run(
     line["version"] = version
     says = f"{table} has {done.get(table, before[table]):,} rows now, {before[table]:,} before."
     says += _answer(store, name, info, folder, progress, line)
+    if asked:
+        says += f" There is a question about the test rows in {_and([q['table'] for q in asked])}."
     return {
         "pipeline": name,
         "table": table,
@@ -612,19 +611,30 @@ def _run(
         "rows": line["rows"],
         "warnings": line.get("warnings", []),
         "news": line.get("news", []),
+        "question": line.get("question", []),
         "now_outdated": [t for t in tables.now_outdated(store, table) if t not in steps],
     }
 
 
-def _locked(store: Store, table: str) -> int:
-    """How many rows of a table are test rows that were set aside in another one."""
-    split = tables.lock_of(store, table)
-    return tables.test_count(store, table, training.get_split(store, split)) if split else 0
+def _questions(draft: Draft, steps: list[str]) -> list[dict]:
+    """Mark each new table that may show test rows, because some that were in the old one are not found any more."""
+
+    def change(manifest: dict) -> None:
+        for t in steps:
+            entry = manifest["tables"][t]
+            entry.pop("unsure", None)
+            if found := locked.doubts(draft.start, t, entry):
+                entry["unsure"] = found
+
+    draft.update(change)
+    return [q for t in steps if (q := locked.question(draft.now, t))]
 
 
 def _same(one: dict | None, other: dict | None) -> bool:
-    """Whether two entries stand for the same rows and settings. When a file was last looked at does not count."""
-    return one is not None and other is not None and one | {"place": None} == other | {"place": None}
+    """Whether two entries stand for the same rows and settings. When a file was last looked at does not count, nor
+    whether a question about the test rows was answered."""
+    apart = {"place": None, "unsure": None}
+    return one is not None and other is not None and one | apart == other | apart
 
 
 def _marks(store: Store, draft: Draft, steps: list[str]) -> None:
@@ -1063,8 +1073,12 @@ def status(store: Store, name: str) -> dict:
         "last_good": good["started"] if good else None,
         "versions": [],
         "stopped": None,
+        "question": [],
         "late": False,
     }
+    with contextlib.suppress(PipelineError):  # a table behind it is gone, which is said below
+        manifest = store.manifest()
+        out["question"] = [q for t in chain(store, info["table"]) if (q := locked.question(manifest, t))]
     for number in reversed(info["versions"]):
         with contextlib.suppress(OSError, ValueError):
             kept = read_json(folder / "versions" / f"{number}.json")
@@ -1109,7 +1123,9 @@ def tell(store: Store, name: str, command: str) -> dict:
     found, path = status(store, name), _folder(store, find(store, name)) / "told.json"
     last, before = found["last"] or {}, read_json(path) if path.is_file() else {}
     bad = last.get("result") in ("stopped", "failed", "cut off")
-    trouble = last["result"] if bad else "late" if found["late"] else None
+    trouble = (
+        last["result"] if bad else "late" if found["late"] else "question" if found["question"] else None
+    )
     if bool(trouble) == bool(before.get("trouble")):
         return {"told": None, "problem": None}
     message = {
@@ -1117,7 +1133,12 @@ def tell(store: Store, name: str, command: str) -> dict:
         "pipeline": found["name"],
         "table": found["table"],
         "state": trouble or "well again",
-        "says": last.get("error") if bad else "No good run for too long." if trouble else last.get("says"),
+        "says": last.get("error")
+        if bad
+        else {
+            "late": "No good run for too long.",
+            "question": " ".join(q["says"] for q in found["question"]),
+        }.get(trouble or "", last.get("says")),
         "last_good": found["last_good"],
         "since": before.get("time") or last.get("started"),
     }
@@ -1138,7 +1159,15 @@ def brief(store: Store) -> list[dict]:
     for name in names(store):
         found = status(store, name)
         failed = (found["last"] or {}).get("result") in ("stopped", "failed", "cut off")
-        word = "stopped" if failed and not found["running"] else "late" if found["late"] else None
+        word = (
+            "stopped"
+            if failed and not found["running"]
+            else "late"
+            if found["late"]
+            else "question"
+            if found["question"]
+            else None
+        )
         tables_ = [b["table"] for b in found["boxes"]]
         out.append(
             {k: found[k] for k in ("name", "table", "last_good")} | {"tables": tables_, "trouble": word}

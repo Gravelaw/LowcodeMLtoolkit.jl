@@ -6,7 +6,7 @@ Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
-- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are not recognised." If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. Totals and averages that were made before the split can still include test rows, and the result says so.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are only recognised by an id." So give the column that names each row the use "id", when there is one. If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. Totals and averages that were made before the split can still include test rows, and the result says so.
 
 | Page | What you do there |
 | --- | --- |
@@ -1468,6 +1468,12 @@ A pipeline copies its tables from the database again, reads its files and folder
 3. Press **Update** on the page of the pipeline whenever you want the rows of now.
 
 A run stops when a rule with the level *stop* is broken, or when fewer than half of the last rows come. The page names the rule and shows the rows. **Use these rows anyway…** needs a reason, which stays in the list of runs. The last three versions are kept, and **Use an earlier version…** takes all tables of the pipeline back together. Models and their test rows stay as they were made, because the test rows are set aside in a copy of the table. The finished table itself always has every row.
+
+**When test rows change at the source.** The app finds your test rows again among the new rows by the column that names each row: one with the use "id", with the rule that it is not repeated, or the key of the database. A corrected value then stays a test row. Without such a column, a changed test row looks like a new one. The run still replaces the table, and charts, reports and predictions go on. But the page of the pipeline and the table say how many test rows were not found, and no model learns from the table until you decide: **Set test rows aside again…**, or **Use these rows anyway…** with a reason, which is kept in the log of the project. An assistant or a schedule can't decide this.
+
+```
+ithax-ml accept-rows orders_ready "Prices were rounded, nothing else changed"
+```
 
 ```
 ithax-ml pipeline make orders_ready --name "daily orders"

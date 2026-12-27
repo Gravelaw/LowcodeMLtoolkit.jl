@@ -454,7 +454,7 @@ def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progr
     if not (splits := locked.candidates(manifest, name, {name: own} if own else None)):
         return None
     progress("Looking for locked test rows")
-    return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits)
+    return locked.find(store, meta, core.cast_table(lf, meta["types"]), splits, name)
 
 
 def _all_locked(store: Store, name: str, snapshot: str, held: dict | None) -> None:
@@ -811,6 +811,8 @@ def _name_table(
         entry["titles"] = {**entry.get("titles", {}), **{now[c]: t for c, t in titles.items()}}
     if held:
         entry["locked"] = held
+    if unsure := locked.carried(manifest, name, meta["source"]):
+        entry["unsure"] = unsure
     if place:
         entry["place"] = place
     manifest["tables"][name] = entry
