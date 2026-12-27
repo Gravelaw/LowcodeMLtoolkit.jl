@@ -84,6 +84,7 @@ def test_codes_in_a_family_of_answers_are_one_finding(tmp_path):
     }
     data |= {f"temp_{k}": [-9 if i % 10 == 0 else 20 + i % 3 for i in rows] for k in range(1, 5)}
     data |= {"points": [-9 if i % 20 == 0 else i % 5 for i in rows]}
+    data |= {"dose": [i * 0.5 for i in rows]}  # no row is a copy
     data |= {f"vas_{k}": [999 if (i + k) % 50 == 0 else i % 100 for i in rows] for k in range(1, 4)}
     pl.DataFrame(data).write_csv(tmp_path / "t.csv")
     p = lc.create(tmp_path / "p")

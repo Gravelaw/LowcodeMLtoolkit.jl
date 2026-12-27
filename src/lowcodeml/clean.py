@@ -20,6 +20,8 @@ from .measures import LIMIT
 from .portable import ROW, PipelineError
 from .profile import describe, known_facts
 from .project import Store
+from .related import alike_by_chance
+from .words import listed
 
 # Words and numbers that people type when they do not know a value. The import already blanks "NA" and "null".
 UNKNOWN_WORDS = {
@@ -79,6 +81,7 @@ DATE_FORMS = [
         for day in ("dd/mm/yyyy", "mm/dd/yyyy", "dd.mm.yyyy", "dd-mm-yyyy", "yyyy/mm/dd", "dd mmm yyyy")
     ),
 ]
+QUARTER = r"(?:\d{4}[ /.-]?[Qq][1-4]|[Qq][1-4][ /.-]?\d{4})"
 CLOCK = r"^\s*\d{1,2}:\d{2}(:\d{2})?(\s*[AaPp][Mm])?\s*$"
 UNIX_NAMES = re.compile(
     r"(^|[^a-z])(at|on|ts|time|date|stamp|timestamp|epoch|unix|created|updated)([^a-z]|$)"
@@ -119,15 +122,19 @@ def suggest(
     file = tables.scoped_file(store, table)[0]
     facts = known_facts(file)
     needed, beside = _needed_for(about, names, facts) if about else (set(names), set(names))
-    if not about and (repeated := _copies(lf, names, facts, total)):
+    apart = [c for c in tables.beside_rows(store, table) if c in schema]
+    compared = [c for c in names if c not in apart]
+    repeated = _copies(lf, compared, facts, total) if compared and not about else 0
+    if repeated and not (apart and alike_by_chance(store, table, repeated)):
         found.append(
             {
                 "kind": "repeated rows",
                 "columns": [],
                 "rows": repeated,
-                "text": f"{repeated:,} rows are exact copies of another row",
+                "text": f"{repeated:,} rows are exact copies of another row"
+                + (f", apart from {listed(apart)}" if apart else ""),
                 "why": "Copies count twice in every total, and a model may be tested on rows it has seen.",
-                "steps": [{"op": "dedupe"}],
+                "steps": [{"op": "dedupe", **({"columns": compared} if apart else {})}],
             }
         )
     totals = _total_row(file, lf, schema, fixed) if not about or schema[about] == pl.String else []
@@ -801,6 +808,8 @@ def _odd_date(lf: pl.LazyFrame, name: str, schema: pl.Schema) -> list[dict]:
     if first.is_empty():
         return []
     one = first.select(pl.col(name).cast(pl.String).str.strip_chars()).item()
+    if quarter := re.fullmatch(QUARTER, one):
+        return _quarters(lf, name, quarter)
     if not (forms := [f for f in DATE_FORMS if re.fullmatch(_shape(f), one)]):
         return []
     values = lf.select(pl.col(name).drop_nulls().cast(pl.String).str.strip_chars().alias("v")).collect()
@@ -840,6 +849,24 @@ def _odd_date(lf: pl.LazyFrame, name: str, schema: pl.Schema) -> list[dict]:
         choices.append({"label": f"{read.day} {read:%B %Y}", "form": form, "steps": [step]})
     why = f"Which day is {one}? Only you know. The fix makes a new column with the date."
     return [{"kind": "dates", "columns": [name], "rows": rows, "text": text, "why": why, "choices": choices}]
+
+
+def _quarters(lf: pl.LazyFrame, name: str, first: re.Match) -> list[dict]:
+    """1998 Q1 or Q1/1998: the first day of the quarter."""
+    held = pl.col(name).str.strip_chars()
+    fits, rows = lf.select(held.str.contains(f"^{QUARTER}$").all(), rows=held.count()).collect().row(0)
+    if not fits:
+        return []
+    column = _in_formula(name)
+    month = rf'text(whole(number(extract({column}, "[Qq]([1-4])")) * 3 - 2))'
+    return _as_date(
+        [name],
+        rows,
+        f'{name} holds quarters, such as "{first[0]}"',
+        "Like this they have no order in time and cannot be used for a forecast.",
+        f"{name}_as_date",
+        rf'read_date(concat(extract({column}, "(\d{{4}})"), "-", {month}), "yyyy-mm")',
+    )
 
 
 def _shape(form: str) -> str:

@@ -55,7 +55,7 @@ from .portable import (
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
 from .watched import UNITS
-from .words import plural
+from .words import listed, plural
 
 EXIT = {
     "usage": 2,
@@ -3433,6 +3433,11 @@ def show(result: Any) -> str:
         points = [(p["value"], p["prediction"]) for p in result["points"]]
         points += [("(missing)", result["missing"])] if result["missing"] is not None else []
         lines = [f"  {value!s:24} {prediction:.4g}" for value, prediction in points]
+        if beside := result.get("linked"):
+            lines.append(
+                f"note: {listed(beside)} move together with {result['column']} and keep their values here, so the line can "
+                f"look flatter than {result['column']} matters."
+            )
         return "\n".join(
             [f"Average {what} for each {result['column']}, over {result['rows']:,} rows", *lines]
         )
@@ -3868,8 +3873,9 @@ def show_split(split: dict) -> str:
         lines.append(f'  yes: ithax-ml roles "{split["table"]}" "{yes}", then split again')
         lines.append(f'  no:  ithax-ml roles "{split["table"]}" {no}')
     if copies := found.get("copies"):
+        beside = found.get("beside")
         lines.append(
-            f"note: {copies:,} {'row is an exact copy' if copies == 1 else 'rows are exact copies'} of another row. See: ithax-ml clean"
+            f"note: {copies:,} {'row is an exact copy' if copies == 1 else 'rows are exact copies'} of another row{f', apart from {listed(beside)}' if beside else ''}. See: ithax-ml clean"
         )
     return "\n".join(lines)
 

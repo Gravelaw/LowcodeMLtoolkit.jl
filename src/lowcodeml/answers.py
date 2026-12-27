@@ -33,8 +33,8 @@ class Answers:
         return [self._together(list(values)) for values in zip(*said, strict=True)]
 
     def _changed(self, part: _Part, usual: np.ndarray, columns: list[pl.DataFrame]) -> list[np.ndarray]:
-        places, entries, others = part.touched(set(columns[0].columns))
-        if not places:
+        places, entries, others, mixed = part.touched(set(columns[0].columns))
+        if not places and not mixed:
             return [usual] * len(columns)
         height, out = len(part.x), []
         at_once = max(1, BLOCK_CELLS // max(part.x.size, 1))
@@ -43,7 +43,10 @@ class Answers:
             block = np.concatenate([part.x] * len(some))
             for k, table in enumerate(some):
                 table = table.with_columns(self.rows[c] for c in others)
-                block[k * height : (k + 1) * height, places] = core.apply_prep(table, entries)[0]
+                here = slice(k * height, (k + 1) * height)
+                block[here, places] = core.apply_prep(table, entries)[0]
+                for place, entry in mixed:
+                    block[here, place] = part.component(entry, table)
             out += np.split(self._said(part, block), len(some))
         return out
 
@@ -70,7 +73,8 @@ class _Part:
     """One model, its prepared rows, and which columns of the matrix come from which input."""
 
     def __init__(self, fitted: dict, rows: pl.DataFrame):
-        self.model, self.prep = fitted["model"], fitted["prep"]
+        self.model, self.prep, self.rows = fitted["model"], fitted["prep"], rows
+        self.standard: dict[tuple, np.ndarray] = {}  # numbers in the form in which components add them up
         self.x = core.apply_prep(rows, self.prep)[0]
         self.places = core.matrix_columns(self.prep)
         self.used = np.ones(self.x.shape[1], dtype=bool)
@@ -83,7 +87,8 @@ class _Part:
 
     def touched(self, columns: set[str]) -> tuple[list[int], list[dict], list[str]]:
         """Matrix columns that depend on these inputs, the entries of the preparation that make them, and the
-        other inputs those need. Nothing when the model never looks at them."""
+        other inputs those need. Components stand apart, with their places. Nothing when the model never looks at
+        them."""
         numbers = {s["name"]: s for s in self.prep if s["kind"] == "number"}
         reads = [_reads(s, numbers) for s in self.prep]
         hit = [
@@ -92,7 +97,15 @@ class _Part:
         ]
         places = [j for h, at in zip(hit, self.places, strict=True) if h for j in at]
         if not self.used[places].any():
-            return [], [], []
+            return [], [], [], []
+        apart = [
+            (at[0], s)
+            for h, at, s in zip(hit, self.places, self.prep, strict=True)
+            if h and s["kind"] == "component" and not any(numbers[c].get("estimate") for c in s["of"])
+        ]
+        away = {place for place, _ in apart}
+        hit = [h and not (at and at[0] in away) for h, at in zip(hit, self.places, strict=True)]
+        places = [j for j in places if j not in away]
         mixed = [_inputs(s) for h, s in zip(hit, self.prep, strict=True) if h and "of" in s]
         mixes = set().union(*mixed)
         entries = [
@@ -101,7 +114,27 @@ class _Part:
             if h or (s["kind"] == "number" and s["name"] in mixes)
         ]
         needed = set().union(*(_reads(s, numbers) for s in entries)) - columns
-        return places, entries, sorted(needed)
+        return places, entries, sorted(needed), apart
+
+    def component(self, entry: dict, table: pl.DataFrame) -> np.ndarray:
+        """A component when only the columns of `table` have other values. Those that stay are worked out once, or a
+        table with many columns would be prepared again for each of them."""
+        total, items = (
+            np.zeros(table.height),
+            {s["name"]: s for s in self.prep if s["kind"] == "number"},
+        )
+        for i, (name, weight) in enumerate(zip(entry["of"], entry["weights"], strict=True)):
+            key = name, entry["centers"][i], entry["spreads"][i]
+            if name in table.columns or key not in self.standard:
+                rows = table if name in table.columns else self.rows
+                values = (core._numbers(rows[name], items[name]) - key[1]) / key[2]
+                values = np.nan_to_num(values)
+                if name not in table.columns:
+                    self.standard[key] = values
+            else:
+                values = self.standard[key]
+            total += values * weight
+        return total
 
 
 def columns_read(fitted: dict) -> set[str]:

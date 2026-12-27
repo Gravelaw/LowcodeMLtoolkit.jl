@@ -286,8 +286,26 @@ def make_split(
             warnings.append(f"{int(late.sum()):,} rows after the last known value are not used.")
             used = used.scatter(used.arg_true().filter(pl.Series(late)), False)
             df, folds_of_rows = df.filter(pl.Series(~late)), folds_of_rows[~late]
+        numbers = forecasting.pf.period_numbers(df[by_role["time"]], settings)
+        periods = pl.DataFrame({"__period": numbers, "__test": folds_of_rows == TEST})
+        if "group" in by_role:
+            periods = periods.with_columns(df[by_role["group"]])
+        periods = periods.unique()
+        if combine and periods.height < df.height:
+            tested = int(periods["__test"].sum())
+            warnings.append(
+                f"Several rows are joined into one period: {df.height:,} rows make {periods.height:,} periods, and "
+                f"{tested:,} of them are test periods."
+            )
     else:
         folds_of_rows = core.assign_folds(df, settings, event["column"] if event else target)
+        test = folds_of_rows == TEST
+        if rows_apart["copies"] and test.any():
+            copied = related.copied_tests(store, table, used, test)
+            if copied >= related.COPIED * test.sum() and not related.alike_by_chance(
+                store, table, rows_apart["copies"]
+            ):
+                warnings.append(related.copied_words(copied, int(test.sum())))
     outcome_rows = per_class = None
     if classes:
         warnings += _missing_classes(df[target], classes, folds_of_rows, settings, labels)
@@ -312,6 +330,13 @@ def make_split(
     )
     known = tables.known_before(store, table, target)
     warnings += [text for column, text in given_away.items() if column not in known]
+    if within := [c for c in _made_from(entry["steps"], target, inputs) if c not in known]:
+        one = len(within) == 1
+        warnings.append(
+            f"'{target}' is worked out from {_few(within)}, so {'this column gives' if one else 'these columns give'} the "
+            f"answer away. Give {'it' if one else 'them'} the use Not used, unless you know {'it' if one else 'them'} before "
+            f"{target}."
+        )
     if chosen := {c: said for c, said in chosen.items() if c not in known}:
         warnings.append(origin.chosen_by_target(chosen))
     split_id = digest(
@@ -424,6 +449,21 @@ def _how_watched(store: Store, table: str, view: Path, dev: pl.DataFrame, target
     if older := older_note(store, table, target):
         found |= {"notes": [older, *found["notes"]], "older": older}
     return found
+
+
+def _made_from(steps: list[dict], target: str, inputs: list[str]) -> list[str]:
+    """The inputs that a formula of the table makes the target from, also over other formulas."""
+    then, read = (
+        {c: c for c in [*inputs, target]},
+        {target},
+    )  # what each was called before the steps from here on
+    for step in reversed(steps):
+        if step["op"] == "rename":
+            back = {new: old for old, new in step["names"].items()}
+            then, read = {c: back.get(n, n) for c, n in then.items()}, {back.get(n, n) for n in read}
+        elif step["op"] == "derive" and step["name"] in read and not step.get("watched"):
+            read |= core.formula_columns(step["formula"])
+    return [c for c in inputs if then[c] in read]
 
 
 def _few(columns: list[str]) -> str:
@@ -627,7 +667,10 @@ def get_split(store: Store, split_id: str | None = None) -> dict:
     if split_id is None:
         active = store.manifest().get("active_split")
         if not active:
-            raise PipelineError("Split the data first.", "no_split")
+            raise PipelineError(
+                "Split the data first. Models and what is said about them come from the rows that are left to learn from.",
+                "no_split",
+            )
         split_id = active["id"]
     path = store.path / "splits" / split_id
     if not (path / "split.json").is_file():
@@ -722,18 +765,25 @@ def feature_choice(
         role = roles.get(column)
         if column == split.get("weight"):
             continue
-        parts = role == "time" and how.get("columns", {}).get(column, {}).get("dates") == "parts"
+        own = how.get("columns", {}).get(column, {}).get("dates")
+        parts = role == "time" and own == "parts"
         if (
             parts and column not in answers
         ):  # it orders the rows, and its hours and weekdays are an input all the same
             chosen.append(column)
             continue
+        if role == "time" and own is None and how.get("dates") == "parts" and prep != "auto":
+            notes.append(
+                f"'{column}' puts the rows in order, so its hours and weekdays were left out. To use them, set dates to "
+                f"parts for this column itself."
+            )
         if column in answers or role in ("id", "ignore", "group", "time", "target", "event", "weight"):
             continue
         if why := unusual.get(column):
             words = {
                 "names rows": "it only names the rows, and new rows have other names",
                 "empty": "it has no value in any row",
+                "table name": "it says which table a row came from, and a file with new rows does not",
                 "row number": "it only says where a row stood in the file",
                 "same rows": f"it was worked out from the same rows as '{split['target']}', and new rows have neither",
             }[why]
@@ -1585,7 +1635,8 @@ def train(
     if isinstance(link, further.Picked):
         notes = link.note(metric, best["scores"]) + notes
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
-    if model != "baseline" and (said := never_answered(spec, best["actual"][used], best["oof"][used])):
+    each = int(df.height * (1 - 1 / len(best["scores"])))  # the rows that a model of one fold learns from
+    if model != "baseline" and (said := never_answered(spec, best["actual"][used], best["oof"][used], each)):
         notes.append(said)
     if model != "baseline" and not _beats(summary, baseline, metric, spec):
         notes.append(_no_better(metric, spec, summary, fitted["model"].get("trees")))
@@ -1663,7 +1714,12 @@ def train(
                     store,
                     split["table"],
                     chosen,
-                    suspects(df, [target, *([event["column"]] if event else [])], chosen),
+                    suspects(
+                        df,
+                        [target, *([event["column"]] if event else [])],
+                        chosen,
+                        next(iter(_group_column(split)), None),
+                    ),
                 ),
                 "left_out": unticked,
                 "curves": _curves(*held, spec, own, much),
@@ -1925,7 +1981,12 @@ def _weight_notes(spec: dict, plain: dict, summary: dict, weight: np.ndarray | N
     return notes
 
 
-def never_answered(spec: dict, actual: np.ndarray, predicted: np.ndarray) -> str | None:
+TREES_NEED = 100  # rows to learn from, or the usual leaves of 20 rows leave no room for splits
+
+
+def never_answered(
+    spec: dict, actual: np.ndarray, predicted: np.ndarray, learned: int | None = None
+) -> str | None:
     """A note that names the outcomes that occur in the validation rows, but that the model never gives as its
     answer. A good score can hide this when an outcome is rare."""
     if spec["task"] != "classification":
@@ -1940,6 +2001,13 @@ def never_answered(spec: dict, actual: np.ndarray, predicted: np.ndarray) -> str
     ]
     if not lost:
         return None
+    if learned is not None and learned < TREES_NEED and "min_child_samples" in spec["params"]:
+        least = spec["params"]["min_child_samples"]
+        return (
+            f"On the validation rows the model never answers {', '.join(lost[:10])}, though it occurs there. There are only "
+            f"{learned:,} rows to learn from, and each leaf of a tree needs {least} of them, so the trees can hardly split. "
+            "Set the rows per leaf (min_child_samples) to about 5, or use logistic regression."
+        )
     said = ", ".join(lost[:10]) + (f" and {len(lost) - 10} more" if len(lost) > 10 else "")
     way = (
         "Look at the chances, or choose another threshold."
@@ -3884,7 +3952,10 @@ def range_words(run: dict, found: dict) -> str:
     if found["verdict"] == "unclear":
         said += "Whether the model is better is unclear."
     elif found["verdict"] == "passed":
-        said += "Clearly better." if clear else "Better."
+        # Without a range nobody can tell it from luck.
+        stretch = "one stretch of time" if run["task"] == "forecasting" else "one set of rows"
+        side = "Higher" if core.higher_is_better(metric, spec) else "Lower"
+        said += "Clearly better." if clear else f"{side} on this {stretch}, which can be luck."
     else:
         said += "Not better."
     if found.get("far"):

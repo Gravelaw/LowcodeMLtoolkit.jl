@@ -20,6 +20,7 @@ SAMPLE = 50_000  # rows that the comparison within values looks at; the rows of 
 STEADY = 0.9  # of the spread of a column that lies between the values, not within them
 MOST_NAMES, MOST_COLUMNS = 20, 60  # columns that are looked at when no name says what a row is about
 FEWEST_MOMENTS = 10
+COPIED = 0.01  # from this share of the test rows on, copies of rows to learn from are told
 _THINGS = re.compile(
     r"^(patient|subject|person|player|customer|client|user|member|student|employee|household|participant)"
     r"([ _.-]?(no|nr|num|number|name|code|key))?$",
@@ -30,7 +31,7 @@ _BIRTH = re.compile(r"birth|born|dob([^a-z]|$)", re.IGNORECASE)
 
 def related_rows(store: Store, table: str, progress=lambda stage, share=None: None) -> dict:
     """What may put rows that belong together on both sides of a split: `questions` in the order to answer them, and
-    `copies`, the number of rows that repeat another one exactly. Only the first question needs an answer now: "Yes"
+    `copies`, the number of rows that repeat another one in all but the columns `beside`. Only the first question needs an answer now: "Yes"
     is a use for the column (`use`), "No" is `set_independent`."""
     entry = store.table_entry(table)
     roles, said = entry["roles"], entry.get("independent", [])
@@ -41,15 +42,66 @@ def related_rows(store: Store, table: str, progress=lambda stage, share=None: No
         progress("Looking for rows that belong together", 0.0)
         questions += _repeats(store, table, lf, roles, said)
         progress("Looking for an order in time", 0.6)
-        questions += _later(store, table, lf, roles, said)
+        questions += _later(store, table, lf, roles, said, [q["column"] for q in questions])
     progress("Looking for repeated rows", 0.8)
-    checksums = lf.select(pl.struct(pl.exclude(ROW)).hash().alias("h")).collect(engine="streaming")["h"]
-    return {
-        "table": table,
-        "questions": questions,
-        "independent": said,
-        "copies": len(checksums) - checksums.n_unique(),
-    }
+    sums = _checksums(store, table)
+    out = {"table": table, "questions": questions, "independent": said}
+    out["copies"] = 0 if sums is None else len(sums) - sums.n_unique()
+    if out["copies"] and tables.beside_rows(store, table) and alike_by_chance(store, table, out["copies"]):
+        out["copies"] = 0
+    there = lf.collect_schema()
+    beside = [c for c in tables.beside_rows(store, table) if c in there]
+    return out | ({"beside": beside} if beside and out["copies"] else {})
+
+
+def _checksums(store: Store, table: str) -> pl.Series | None:
+    """One number per row, the same for rows that are copies."""
+    lf = store_files.scan(tables.view_path(store, table))
+    beside = tables.beside_rows(store, table)
+    columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
+    if not columns:
+        return None
+    return lf.select(pl.struct(columns).hash().alias("h")).collect(engine="streaming")["h"]
+
+
+def alike_by_chance(store: Store, table: str, repeated: int) -> bool:
+    """Whether about so many rows can be the same by chance, as in a survey with three questions: then they are other
+    people with the same answers, and no copies."""
+    lf = store_files.scan(tables.view_path(store, table))
+    beside = tables.beside_rows(store, table)
+    columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
+    rows = lf.select(pl.len()).collect().item()
+    some = lf.select(columns).gather_every(rows // SAMPLE + 1).collect(engine="streaming")
+    same = 1.0
+    for c in columns:
+        counts = some.group_by(c).len()["len"].cast(pl.Float64)
+        same *= float((counts * (counts - 1)).sum()) / max(some.height * (some.height - 1), 1)
+        if not same:
+            return False
+    return repeated <= 3 * rows * -np.expm1(-same * rows)
+
+
+def copied_tests(store: Store, table: str, used: pl.Series, test: np.ndarray) -> int:
+    """How many test rows are copies of a row that models learn from. `used` says which rows of the table have a target,
+    and `test` which of those are test rows."""
+    sums = _checksums(store, table)
+    if sums is None:
+        return 0
+    sums = sums.filter(used)
+    held = pl.Series(test)
+    return int(sums.filter(held).is_in(sums.filter(~held).unique().implode()).sum())
+
+
+def told_copies(warnings: list[str]) -> list[str]:
+    """What the warnings of a split say of copies among its test rows."""
+    return [w for w in warnings if "test rows are the same as a row that models learn from" in w]
+
+
+def copied_words(copied: int, tested: int) -> str:
+    return (
+        f"{copied:,} of {tested:,} test rows are the same as a row that models learn from, so scores can look too good. "
+        "Remove repeated rows on the Data page and split again, unless different things can really have the same values."
+    )
 
 
 def set_independent(
@@ -100,18 +152,25 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
             (tables.names_rows(c) or _THINGS.match(c)) and roles.get(c) is None and kinds.get(c) != "category"
         )
     ]
-    words = [c for c in usable if c not in named and schema[c] == pl.String and roles.get(c) != "ignore"]
-    counts = _partners(lf, [*named, *words[:MOST_NAMES]])
+    rest = [c for c in usable if c not in named and roles.get(c) != "ignore"]
+    words = [c for c in rest if schema[c] == pl.String]
+    # A number can name a school as well. Its size then says nothing, which `_names` checks.
+    numbers = [c for c in rest if kinds.get(c) == "integer"]
+    counts = _partners(lf, [*named, *words[:MOST_NAMES], *([] if named else numbers[:MOST_NAMES])])
     if not counts:
         return []
     others = [c for c in usable if c not in counts and roles.get(c) != "ignore"][:MOST_COLUMNS]
     found = []
     for column, seen in counts.items():
-        found.append({"column": column, **seen, "steady": _steady(lf, column, others, schema)})
+        # Among numbers, those that repeat may be what holds still, such as how many go to a school.
+        held = [*others, *(c for c in counts if c != column)] if column in numbers else others
+        found.append({"column": column, **seen, "steady": _steady(lf, column, held, schema)})
+        if column in numbers and len(found[-1]["steady"]) >= 2:
+            found[-1]["steady"] = _names(lf, column, found[-1]["steady"], schema)
     by_name = [f for f in found if f["column"] in named]
     by_name.sort(key=lambda f: (roles.get(f["column"]) != "id", -len(f["steady"]), -f["different"]))
-    alike = [f for f in found if f["column"] in words and len(f["steady"]) >= 2]
-    alike.sort(key=lambda f: (-len(f["steady"]), -f["different"]))
+    alike = [f for f in found if f["column"] not in named and len(f["steady"]) >= 2]
+    alike.sort(key=lambda f: (f["column"] in numbers, -len(f["steady"]), -f["different"]))
     return [_ask(f) for f in [*by_name, *(alike[:1] if not by_name else [])] if f["column"] not in said]
 
 
@@ -193,8 +252,32 @@ def _steady(lf: pl.LazyFrame, column: str, others: list[str], schema: pl.Schema)
     return out
 
 
-def _later(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list[str]) -> list[dict]:
-    """Whether a model will be used on later rows, when a date or a number says which rows are later."""
+def _names(lf: pl.LazyFrame, column: str, steady: list[str], schema: pl.Schema) -> list[str]:
+    """The steady columns that do not follow the size of a number. Age and year of birth go together because both are
+    amounts; the size of a school has nothing to do with its number."""
+    first = lf.filter(pl.col(column).is_not_null()).group_by(column).agg(pl.col(steady).drop_nulls().first())
+    each = first.sort(column).collect(engine="streaming")
+    out = []
+    for other in steady:
+        values = each[other].drop_nulls()
+        if len(values) < FEWEST_VALUES:
+            continue
+        if schema[other] == pl.String:  # how often neighbours differ, beside any two
+            shares = values.value_counts()["count"].to_numpy() / len(values)
+            near, any_ = float((values != values.shift())[1:].mean()), 1 - float(shares @ shares)
+        else:
+            x = values.to_physical().cast(pl.Float64).rank().to_numpy()
+            near, any_ = float(np.abs(np.diff(x)).mean()), (len(x) + 1) / 3
+        if near > 0.5 * any_:
+            out.append(other)
+    return out
+
+
+def _later(
+    store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list[str], things: list[str]
+) -> list[dict]:
+    """Whether a model will be used on later rows, when a date or a number says which rows are later. `things` are
+    columns that name what a row is about: a file can be sorted by them, and that is no order in time."""
     schema = lf.collect_schema()
     usable = [c for c in schema if c != ROW and roles.get(c) in (None, "feature")]
     days = [c for c in usable if schema[c].is_temporal() and schema[c] != pl.Time and not _BIRTH.search(c)]
@@ -209,7 +292,7 @@ def _later(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list[s
         days = [c for c in days if many[c] >= FEWEST_MOMENTS]
     if days:
         return [_when(days[0], days, f"{days[0]} says when each row happened.")]
-    left = tables.left_out(store, table)
+    left = {*tables.left_out(store, table), *things}
     numbers = [c for c in usable if schema[c].is_numeric() and c not in left]
     if not numbers:
         return []
