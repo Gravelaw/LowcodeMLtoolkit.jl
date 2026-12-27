@@ -6,7 +6,7 @@ import { builder, fresh } from "./builder.js";
 import { queryChart } from "./drawings.js";
 import { diagram } from "./diagram.js";
 import { pad } from "./pad.js";
-import { askingFor } from "./pages-connect.js";
+import { answerTo, askingFor } from "./pages-connect.js";
 import { sentBy } from "./sources.js";
 import { columnsOf, placeColumn, placeTable, quoted, tablesIn, tidy } from "./sql-text.js";
 
@@ -296,11 +296,19 @@ function draw(app) {
   const later = (words, load) => {
     const inside = h("div"), details = h("details", { ontoggle: async () => {
       if (!details.open || inside.childElementCount) return;
-      inside.append(h("small", { role: "status" }, "Asking the database…"));
-      try {
-        inside.replaceChildren(...[await load()].flat());
-      } catch (error) {
-        inside.replaceChildren(problem(error));
+      for (;;) {
+        inside.replaceChildren(h("small", { role: "status" }, "Asking the database…"));
+        try {
+          return void inside.replaceChildren(...[await load()].flat());
+        } catch (error) {
+          const more = await answerTo(app, error);
+          if (more === undefined) return void inside.replaceChildren(problem(error));
+          if (!more) {
+            inside.replaceChildren();
+            details.open = false;
+            return;
+          }
+        }
       }
     } }, h("summary", null, words), inside);
     return details;
@@ -322,7 +330,7 @@ function draw(app) {
   });
   const outside = h("div", { class: "form" });
   if (app.view.connections?.length) outside.append(h("h3", null, "Databases"), h("small", null, "They can stand beside your own tables in one query. Only the rows and columns that it needs are read, when you press Run."), ...app.view.connections.map(ofConnection));
-  const all = h("div", { class: "part", hidden: true }, h("small", null, "Click a name, and it lands where it belongs in the query. While you type, the pad suggests names too."), search, lists, outside,
+  const all = h("div", { class: "part", hidden: true }, h("small", null, "Click a name, and it lands where it belongs in the query. While you type, the pad suggests names too."), names.length > 0 && search, lists, outside,
     h("small", null, "The SQL is DuckDB's. Tables show their steps already applied. Once test rows are set aside, they are left out here too."));
   const tabs = [["choices", "Choose"], ["names", "Tables and columns"]].map(([k, label]) => h("button", { type: "button", "aria-pressed": "false", onclick: () => side(k) }, label));
   const chosen = h("div", { class: "query-choices" }, choices.parts);
@@ -335,7 +343,7 @@ function draw(app) {
   // ---- right: the tools of the pad
 
   const tools = [
-    button("Examples…", () => examples(app, start, use), "text"),
+    names.length > 0 && button("Examples…", () => examples(app, start, use), "text"),
     button("Saved and recent…", () => library(app, (sql) => {
       makeSafe(app.id, sql);
       open(sql);
@@ -349,19 +357,19 @@ function draw(app) {
     }, "text", { title: "One part per line, keywords in capitals. The query stays the same." }),
     button("Copy", () => copyText(paper.text), "text"),
   ];
-  const help = h("small", { id: "query-help" }, "Type here or choose on the left. Ctrl+Enter runs it, Ctrl+Space suggests. A query only reads: your tables cannot be changed from here.");
+  const help = h("small", { id: "query-help" }, names.length ? "Type here or choose on the left. " : "Type here or click a table on the left. ", "Ctrl+Enter runs it, Ctrl+Space suggests. A query only reads: your tables cannot be changed from here.");
 
-  side("choices");
+  side(names.length ? "choices" : "names"); // the choices are for tables of the project
   (known ? Promise.resolve(known) : app.act("query_words").then((w) => (known = w))).then((w) => {
     reserved = new Set(w.reserved);
     functions = w.functions;
     choices.allow(w.fits);
     const text = drafts.get(key) ?? (from ? tables[from].options.sql : null);
-    const first = `SELECT *\nFROM ${quoted(start, reserved)}`;
+    const first = names.length ? `SELECT *\nFROM ${quoted(start, reserved)}` : "";
     if (!text || from) makeSafe(app.id, from ? tables[from].options.sql : first);
-    open(text ?? first);
+    if (text || first) open(text ?? first);
   }).catch((error) => answer.replaceChildren(problem(error)));
-  return split([h("div", { class: "part" }, h("div", { class: "switch", role: "group", "aria-label": "Left side" }, tabs)), chosen, all], [
+  return split([h("div", { class: "part" }, names.length > 0 && h("div", { class: "switch", role: "group", "aria-label": "Left side" }, tabs)), chosen, all], [
     section("Query", tools, paper.node, help, h("div", { class: "row go" }, go, missing, stage)), lines, answer,
   ]);
 }

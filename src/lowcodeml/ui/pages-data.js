@@ -22,7 +22,9 @@ export async function dataPage(app) {
   const names = Object.keys(app.view.tables), add = (kind) => button([icon("plus"), "Add data…"], () => addData(app), kind);
   if (app.query.view === "space") return { title: "Disk space", about: "Files that no table uses any more, and what would be lost without them.", actions: h("a", { href: app.address("data") }, "Back to the tables"), body: await spacePage(app) };
   if (app.query.view === "pipelines") return pipelinesPage(app);
-  if (!names.length) return { title: "Data", body: empty("Add your first table", h("p", null, "CSV, Excel, JSON, Parquet, SQLite or DuckDB files, one or several at once, or a table of a database. They are copied into the project, so the originals are never changed."), add("main")) };
+  const databases = app.view.connections?.length > 0;
+  if (!names.length && databases && app.query.view === "sql") return { title: "Query with SQL", about: "Ask your databases anything. A query only reads, so it cannot change them.", body: sqlPage(app) };
+  if (!names.length) return { title: "Data", actions: databases && h("a", { href: app.address("data", { view: "sql" }) }, [icon("sql"), "Query with SQL"]), body: empty("Add your first table", h("p", null, "CSV, Excel, JSON, Parquet, SQLite or DuckDB files, one or several at once, or a table of a database. They are copied into the project, so the originals are never changed."), add("main")) };
   const name = names.includes(app.query.table) ? app.query.table : app.view.split?.table ?? names[0];
   const info = app.view.tables[name], view = app.query.view === "rows" ? "rows" : "columns";
   const to = (query, text, on) => h("a", { href: app.address("data", query), "aria-current": on ? "true" : null }, text);
