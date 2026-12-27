@@ -68,6 +68,7 @@ from . import (
     sql,
     standout,
     stats,
+    storage,
     summary,
     survival,
     target,
@@ -213,7 +214,7 @@ def score(
     example = None
     if contract:
         meta = data.table_meta(store, contract)
-        example = store.path / "data" / meta["id"] / meta["file"]
+        example = data.source_file(store, meta["id"])
     recorder = None
     if live and (run or not model):
         raise PipelineError("Only a registered model has a record of its use.", "usage")
@@ -457,6 +458,8 @@ BACKGROUND: dict[str, Callable] = {
     "read_list": checklist.read_list,
     "save_copy": data.save_copy,
     "save_file": data.save_file,
+    "save_tables": storage.save_tables,
+    "convert_storage": storage.convert_storage,
     "prepared": prepared.prepared,
     "save_prepared": prepared.export_prepared,
     "final_evaluation": training.final_evaluation,
@@ -512,6 +515,8 @@ IMMEDIATE: dict[str, Callable] = {
     "find_values": clean.find_values,
     "remove_table": remove_table,
     "disk_space": space.disk_space,
+    "storage": storage.storage,
+    "set_storage": storage.set_storage,
     "summarize": explore.summarize,
     "scatter": explore.scatter,
     "histogram": charts.histogram,

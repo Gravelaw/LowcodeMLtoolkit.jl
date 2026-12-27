@@ -14,6 +14,7 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import store_files
 from .portable import PipelineError
 from .project import Store
 
@@ -91,7 +92,7 @@ def _column(store: Store, table: str) -> tuple[str, pl.Series]:
     target = target_of(store, table)
     if target is None:
         raise PipelineError("Choose the target column first: the column you want to predict.", "no_target")
-    column = pl.read_parquet(tables.view_path(store, table), columns=[target], glob=False)[target]
+    column = store_files.read(tables.view_path(store, table), [target])[target]
     if column.dtype == pl.Boolean:
         raise PipelineError(f"'{target}' holds yes and no, so there is nothing to rename or join.")
     return target, column

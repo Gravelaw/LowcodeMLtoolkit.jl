@@ -13,7 +13,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import ElicitResult
 
 import lowcodeml as lc
-from lowcodeml import assistants, mcp_server, networks, report, report_page
+from lowcodeml import assistants, mcp_server, networks, report, report_page, store_files
 from lowcodeml.actions import run_action
 from lowcodeml.api import Workspace
 from lowcodeml.cli import main
@@ -245,6 +245,7 @@ async def test_nothing_risky_happens_without_a_yes(home, mode, reply, words):
             "rollback_model": {"name": "churn", "reason": "I like it"},
             "remove_table": {"table": "people"},
             "free_disk_space": {"items": [unused["id"]]},
+            "change_storage": {"form": "duckdb"},
             "import_file": {"folder": "shared", "file": "people.csv", "table": "people", "replace": True},
             "set_project_task": {"task": "analysis"},
             "split_data": {"table": "people", "seed": 7},
@@ -304,6 +305,20 @@ async def test_disk_space_is_freed_after_a_yes(home):
         assert (await call("free_disk_space", project="demo", items=[item["id"]]))["freed"] > 0
         assert "for good? people (" in asked[0]
     assert p.disk_space()["items"] == []
+
+
+async def test_tables_are_moved_to_the_other_form_after_a_yes(home):
+    p = lc.create(home / "work" / "demo")
+    p.add(home / "shared" / "people.csv", "people")
+    rows, other = p.frame("people"), {"parquet": "duckdb", "duckdb": "parquet"}[p.storage()["form"]]
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        call = Assistant(client, asked)
+        done = await call("change_storage", project="demo", form=other)
+        assert done["converted"] == 1 and "Keep the tables of the project 'demo' as" in asked[0]
+        assert ("can never open the project again" in asked[0]) == (other == "duckdb")
+        assert (await call("storage", project="demo"))["other_form"] == 0
+    assert p.frame("people").equals(rows)
 
 
 async def test_the_user_reads_what_they_accept_with_a_new_file(home):
@@ -387,7 +402,8 @@ async def test_locked_test_rows_cannot_be_reached_by_a_detour(home, split):
     async with client:
         call = Assistant(client, asked)
         take = {"project": "demo", "table": "again", "folder": root}
-        for inside in (f"demo/splits/{active}/test.parquet", "demo/data"):
+        locked = store_files.find(split.store.path / "splits" / active / "test").name
+        for inside in (f"demo/splits/{active}/{locked}", "demo/data"):
             await call.refused("import_file", **take, file=inside)
         assert asked == []
         assert "said no" in await call.refused("import_file", **take, file="people.csv")

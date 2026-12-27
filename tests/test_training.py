@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, folds, portable, training
+from lowcodeml import PipelineError, folds, portable, store_files, training
 from lowcodeml.project import read_json
 
 
@@ -119,9 +119,9 @@ def test_final_evaluation_scores_the_untouched_rows(split):
     run = split.train("logistic", threshold=0.4)
     result = split.final_evaluation(run)
     folder = split.store.path / "splits" / run["split"]
-    pl.read_parquet(folder / "test.parquet").drop("left", "__row").write_csv(folder / "rows.csv")
+    store_files.read(folder / "test").drop("left", "__row").write_csv(folder / "rows.csv")
     split.predict(run, folder / "rows.csv", folder / "out.csv", output="both")
-    truth = pl.read_parquet(folder / "test.parquet")["left"]
+    truth = store_files.read(folder / "test")["left"]
     out = pl.read_csv(folder / "out.csv")
     assert result["rows"] == 80
     assert result["scores"]["accuracy"] == pytest.approx(((out["left"] == "yes") == truth).mean())

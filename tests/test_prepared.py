@@ -8,7 +8,7 @@ import pytest
 from conftest import people
 
 import lowcodeml as lc
-from lowcodeml import networks, prepared
+from lowcodeml import networks, prepared, store_files
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.portable import FOLD, ROW, PipelineError
@@ -46,7 +46,7 @@ def same(p, run, given, tmp_path, member=None):
     learned = [x.copy() for x in given]
     for out in outs:
         made = p.save_prepared(run, out, member)
-    dev = pl.read_parquet(p.store.path / "splits" / run["split"] / "dev.parquet")
+    dev = store_files.read(p.store.path / "splits" / run["split"] / "dev")
     for table in (pl.read_csv(outs[0], infer_schema_length=None), pl.read_parquet(outs[1])):
         assert table.columns[:2] == ["row number", "fold"] and table.height == made["rows"] == dev.height
         assert table["row number"].to_list() == (dev[ROW] + 1).to_list()
@@ -110,7 +110,7 @@ def test_groups_and_unusual_rows(tmp_path):
         folder = p.store.path / "runs" / run["id"]
         fitted = json.loads((folder / "model.json").read_text())
         x = table[:, 1:].to_numpy()
-        answers = pl.read_parquet(folder / "rows.parquet")
+        answers = store_files.read(folder / "rows")
         assert table["row number"].to_list() == (answers[ROW] + 1).to_list()
         said = core.predict_patterns(fitted["model"], x)
         said = said.argmax(axis=1) + 1 if said.ndim == 2 else said
@@ -128,7 +128,7 @@ def test_words_refusals_and_every_door(tmp_path, capsys):
     assert "too good" in seen["notes"][0]
     out = tmp_path / "x.csv"
     assert main(["prepared", run["id"], "--out", str(out), "-p", str(p.store.path)]) == 0
-    test = pl.read_parquet(p.store.path / "splits" / run["split"] / "test.parquet")
+    test = store_files.read(p.store.path / "splits" / run["split"] / "test")
     assert not set(pl.read_csv(out)["row number"]) & set((test[ROW] + 1).to_list())
     for call, words in (
         (lambda: p.save_prepared(run, out), "exists already"),

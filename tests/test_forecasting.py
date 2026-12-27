@@ -12,7 +12,7 @@ from conftest import PATIENCE
 from fastapi.testclient import TestClient
 
 import lowcodeml as lc
-from lowcodeml import forecasting, registry
+from lowcodeml import forecasting, registry, store_files
 from lowcodeml import portable_forecast as pf
 from lowcodeml.actions import set_task
 from lowcodeml.cli import main
@@ -110,7 +110,7 @@ def test_rows_of_one_period_need_a_decision(tmp_path):
 
 def test_windows_are_the_last_periods_and_the_test_comes_last(sales):
     split = sales.store.path / "splits" / sales.store.manifest()["active_split"]["id"]
-    dev, test = (pl.read_parquet(split / f"{n}.parquet") for n in ("dev", "test"))
+    dev, test = (store_files.read(split / n) for n in ("dev", "test"))
     assert test["month"].unique().sort().to_list() == [date(2023, m, 1) for m in (9, 10, 11, 12)]
     last = dev.filter(pl.col("__fold") == 3)["month"]
     assert (last.min(), last.max()) == (date(2023, 5, 1), date(2023, 8, 1))
@@ -143,7 +143,7 @@ def test_a_forecast_never_depends_on_later_values(sales, model):
 
 def test_training_never_opens_the_test_rows(sales):
     folder = sales.store.path / "splits" / sales.store.manifest()["active_split"]["id"]
-    (folder / "test.parquet").unlink()
+    store_files.find(folder / "test").unlink()
     run = sales.train("ridge")
     sales.backtest(run)
     sales.time_pattern("sales", "sales", "month")
