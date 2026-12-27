@@ -44,7 +44,7 @@ from .portable import PipelineError
 ACTOR: contextvars.ContextVar[str | None] = contextvars.ContextVar("ACTOR", default=None)
 
 FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1 only
-STORAGE = "parquet"  # how a new project keeps its tables, see store_files.py
+STORAGE = "duckdb"  # how a new project keeps its tables, see store_files.py
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
 ROLES = ("target", "event", "id", "feature", "ignore", "group", "time", "weight")
 KNOWN_WHEN = (

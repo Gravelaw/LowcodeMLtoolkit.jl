@@ -55,7 +55,7 @@ def people(rows: int = 400, seed: int = 0) -> pl.DataFrame:
 
 @pytest.fixture(autouse=True, scope="session")
 def storage():
-    """ITHAX_TEST_STORAGE=duckdb runs every test with new projects that keep their tables in that form."""
+    """ITHAX_TEST_STORAGE=parquet runs every test with new projects that keep their tables in that form."""
     if form := os.environ.get("ITHAX_TEST_STORAGE"):
         folders.STORAGE = form
     return folders.STORAGE

@@ -16,10 +16,11 @@ jobs:
     outputs:
       code: ${{ steps.look.outputs.code }}
       # A pull request runs both systems and both versions once, and main all four combinations after the merge.
+      # The tests keep their tables as DuckDB files, as new projects do, on one system and as Parquet files on the other.
       machines: >-
         ${{ github.event_name == 'push'
-        && '[{"os": "ubuntu-latest", "python": "3.11"}, {"os": "ubuntu-latest", "python": "3.13"}, {"os": "windows-latest", "python": "3.11"}, {"os": "windows-latest", "python": "3.13"}]'
-        || '[{"os": "ubuntu-latest", "python": "3.13"}, {"os": "windows-latest", "python": "3.11"}]' }}
+        && '[{"os": "ubuntu-latest", "python": "3.11", "storage": "duckdb"}, {"os": "ubuntu-latest", "python": "3.13", "storage": "parquet"}, {"os": "windows-latest", "python": "3.11", "storage": "duckdb"}, {"os": "windows-latest", "python": "3.13", "storage": "parquet"}]'
+        || '[{"os": "ubuntu-latest", "python": "3.13", "storage": "parquet"}, {"os": "windows-latest", "python": "3.11", "storage": "duckdb"}]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,6 +97,7 @@ jobs:
           PYTHONPATH: .github
           LOWCODEML_NEED_BROWSER: "1"
           LOWCODEML_NEED_TORCH: "1"
+          ITHAX_TEST_STORAGE: ${{ matrix.machine.storage }}
 
   # The result under one name for each system. It is green only if every part on every system is.
   test:
