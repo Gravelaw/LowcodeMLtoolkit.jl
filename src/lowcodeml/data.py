@@ -155,7 +155,7 @@ def add_table(
         work = Path(folder) / "table"
         work.mkdir()
         source, meta = fetch(work)
-        _known_again(store, meta)
+        _known_again(store, meta, was)
         meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
         try:
             progress("Counting the rows")
@@ -250,7 +250,7 @@ def add_table(
     return {"table": name, **meta, **more}
 
 
-def _known_again(store: Store, meta: dict) -> None:
+def _known_again(store: Store, meta: dict, was: dict | None) -> None:
     """Give a table its origin back when its file is one that the app wrote: what a model got in a run."""
     from . import counted
 
@@ -262,6 +262,13 @@ def _known_again(store: Store, meta: dict) -> None:
             meta["notes"].append(
                 f"This is the table that the model of run {run} got, made from {table}. Test rows of {table} stay "
                 "locked in it too."
+            )
+        elif was and "prepared" in was["source"]:
+            run, table = was["source"]["of_run"]["run"], was["source"]["of_run"]["table"]
+            meta["notes"].append(
+                f"This file isn't recognised as the table that the model of run {run} got, because it was changed. "
+                f"Test rows of {table} in it are no longer hidden. To hide them, save the table of the run again and "
+                "add that file."
             )
     elif locked.came_prepared(store, counted.behind(meta)):
         source["after_prepared"] = True

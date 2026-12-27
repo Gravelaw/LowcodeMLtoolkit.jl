@@ -781,3 +781,15 @@ def test_a_split_of_the_prepared_table_locks_the_table_behind_it(project, tmp_pa
     assert "churn" in data.scoped_scan(p.store, "orders")[0].collect_schema()
     assert shown(p, "orders") == set(range(1000)) - first - second
     assert "got" in data.unsure(p.store, "joined")
+
+
+def test_a_changed_file_in_place_of_a_prepared_table_is_named(project, tmp_path):
+    project.split("orders", seed=1)
+    prepared_again(project, tmp_path)
+    assert not any("isn't recognised" in n for n in data.table_meta(project.store, "got")["notes"])
+    pl.read_csv(tmp_path / "got.csv").head(500).write_csv(tmp_path / "part.csv")
+    made = project.add(tmp_path / "part.csv", name="got")
+    assert any("isn't recognised" in n and "orders" in n and "no longer hidden" in n for n in made["notes"])
+    again = project.add(tmp_path / "got.csv", name="got")  # the right file brings the origin back
+    assert "prepared" in data.table_meta(project.store, "got")["source"]
+    assert not any("isn't recognised" in n for n in again["notes"])
