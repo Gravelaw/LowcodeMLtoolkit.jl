@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -500,7 +500,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     draw();
   }
   const notes = info.notes.filter((n) => !info.compared?.says.includes(n)); // those stand under step 1
-  return [h("header", null, tabs, status, top), notes.length > 0 && fold(`${plural(notes.length, "note")} from the import`, list(notes)), grid, bar];
+  return [h("header", null, tabs, status, top), notes.length > 0 && fold(`${plural(notes.length, "note")} from the import`, list(notes.map(inWords))), grid, bar];
 }
 
 /** The values of one column: a chart, and its facts beside it. `p`: the profile it comes from. */

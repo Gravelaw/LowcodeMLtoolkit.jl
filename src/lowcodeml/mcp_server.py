@@ -1442,6 +1442,25 @@ def _projects_and_data(app: Server) -> None:
             f"{rows} {'hold' if name_rows == 2 else 'holds'} data."
         )
 
+    def two_ways(name: str, types: dict[str, str] | None) -> str | None:
+        """What to ask before an assistant says how a date or a dot is meant: a wrong answer changes every value."""
+        means = {
+            "date_dmy": "as dates with the day first",
+            "date_mdy": "as dates with the month first",
+            "amount_comma": "with a dot between thousands and a decimal comma",
+            "number": "with the dot as the decimal mark",
+        }
+        said = (
+            [
+                f"{', '.join(c for c, t in types.items() if t == kind)} {how}"
+                for kind, how in means.items()
+                if kind in types.values()
+            ]
+            if types
+            else []
+        )
+        return f"Read these columns of {name} so: {'; '.join(said)}?" if said else None
+
     def may_import(
         project: str,
         folder: str,
@@ -1454,6 +1473,7 @@ def _projects_and_data(app: Server) -> None:
         separator: str | None = None,
         encoding: str | None = None,
         name_rows: int | None = None,
+        types: dict[str, str] | None = None,
     ) -> Approval | Elicit[Approval]:
         try:
             path, split = app.file(project, folder, file), app.locked(project)
@@ -1470,8 +1490,9 @@ def _projects_and_data(app: Server) -> None:
             and app.unclear(project, path, sheet, separator, encoding)
         ):
             named = f"{heading(path.name, 1, None)} {ALL_TEXT}"
-        if careful and named:
-            question = named if asked is ALREADY else f"{asked.message} {named}"
+        more = [named if careful else None, two_ways(path.name, types)]
+        if said := " ".join(m for m in more if m):
+            question = said if asked is ALREADY else f"{asked.message} {said}"
             return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
         if split is None or asked is not ALREADY:
             return asked
@@ -1549,6 +1570,7 @@ def _projects_and_data(app: Server) -> None:
         name_rows: int | None = None,
         files: str | None = None,
         parts: list[str] | None = None,
+        types: dict[str, str] | None = None,
     ) -> Approval | Elicit[Approval]:
         """As for one file: a source of locked test rows is only read again when the user agrees."""
         try:
@@ -1566,11 +1588,13 @@ def _projects_and_data(app: Server) -> None:
                 )
                 return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
         asked = app.replacing(project, table, replace, ctx)
-        named = heading(sources["source"], header_row, name_rows)
+        name = sources["source"]
+        named = heading(name, header_row, name_rows)
         if not named and header_row is None and careful and app.unclear_parts(project, sources, parts):
-            named = f"{heading(sources['source'], 1, None)} {ALL_TEXT}"
-        if careful and named:
-            question = named if asked is ALREADY else f"{asked.message} {named}"
+            named = f"{heading(name, 1, None)} {ALL_TEXT}"
+        more = [named if careful else None, two_ways(name, types)]
+        if said := " ".join(m for m in more if m):
+            question = said if asked is ALREADY else f"{asked.message} {said}"
             return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
         return asked
 
@@ -1599,6 +1623,7 @@ def _projects_and_data(app: Server) -> None:
         ] = None,
         header_row: HeaderRow = None,
         name_rows: NameRows = None,
+        types: FileTypes = None,
         like: str | None = None,
         replace: Replace = False,
         accept_blanks: Accept = None,
@@ -1613,6 +1638,7 @@ def _projects_and_data(app: Server) -> None:
                 raise PipelineError("`parts` are inside one file. For a folder use `files`.", "usage")
             found["sources"] = [{**found["sources"][0], "sheet": p} for p in parts]
         options = {"like": like, "same": same or None, "differ": differ, "header_row": header_row}
+        options["types"] = types or None
         options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(
             ctx, project, "import_together", name=table, **found, **options, name_rows=name_rows

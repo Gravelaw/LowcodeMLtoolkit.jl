@@ -11,6 +11,7 @@ import lowcodeml as lc
 from lowcodeml import alone, similar
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
+from lowcodeml.project import ACTOR
 
 NAMES = ["Acme Ltd."] * 5 + ["Trondhiem AS"] * 5 + ["Berg"] * 10 + ["Zugspitze"] * 9 + [None]
 PAIRS = {"Acme Ltd.": "Acme Ltd", "Trondhiem AS": "Trondheim AS"}
@@ -184,3 +185,20 @@ def test_two_ticks_on_the_page(page, workbench, shop):  # noqa: F811
     dialog.get_by_role("button", name="Keep as a table").click()
     expect(dialog).to_have_count(0)
     assert shop.frame("sales_without_match").height == 10
+
+
+def test_a_name_that_no_table_has_is_told(shop):
+    found = shop.combine("sales", "customers", on="customer", same={**PAIRS, "Zugspitze": "No such"})
+    said = [w for w in found["warnings"] if "No such" in w]
+    assert said == [
+        "customer of customers has no 'No such'. Names that should count as this one find no match."
+    ]
+    assert not any(
+        "has no '" in w for w in shop.combine("sales", "customers", on="customer", same=PAIRS)["warnings"]
+    )
+    token = ACTOR.set("assistant")  # who is in a table is not for an assistant
+    try:
+        found = shop.combine("sales", "customers", on="customer", same={"Zugspitze": "No such"})
+        assert not any("No such" in w for w in found["warnings"])
+    finally:
+        ACTOR.reset(token)

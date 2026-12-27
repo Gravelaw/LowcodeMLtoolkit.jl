@@ -222,6 +222,14 @@ def test_test_rows_have_to_be_found_again(tmp_path):
     with pytest.raises(PipelineError, match="test rows of people were not found") as caught:
         p.refresh("people")
     assert caught.value.code == "test_rows" and p.store.table_entry("people") == before
+    # A column with another name is the reason that people can do something about, so it is named.
+    write(tmp_path / "a.csv", "id,amount,bought\n" + "\n".join(more) + "\n")
+    with pytest.raises(
+        PipelineError, match=r"no longer has the column x, but it has amount, which people"
+    ) as caught:
+        p.refresh("people")
+    assert "give it the old one in the file" in str(caught.value) and "They are gone" not in str(caught.value)
+    assert caught.value.code == "test_rows" and p.store.table_entry("people") == before
 
 
 def test_update_on_the_page(page, workbench, shop, tmp_path):  # noqa: F811

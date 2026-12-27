@@ -21,7 +21,7 @@ import polars as pl
 from . import data, in_time, matches, origin, renames, sql
 from .explore import doubts
 from .portable import PipelineError
-from .project import Store
+from .project import ACTOR, Store
 from .similar import same_column
 from .sql import quoted
 
@@ -2101,6 +2101,7 @@ class _Link:
                 out.append(
                     f"{a} is {self.left[a]} in {self.base}, and {b} is {self.right[b]} in {other}. {compared}"
                 )
+        out += self._names_nowhere()
         if facts["would_match"]:
             out.append(
                 f"{_count(facts['would_match'], 'more row')} would match if capitals and spaces were ignored."
@@ -2123,6 +2124,29 @@ class _Link:
         if left["blank"]:
             out.append(f"{_count(left['blank'])} of {self.base} have no {key}, so they cannot match.")
         return out + self.disagree
+
+    def _names_nowhere(self) -> list[str]:
+        """Names that `same` points to and that the other table does not have. An assistant is not told, because that
+        would say who is in the table."""
+        out: list[str] = []
+        for a, b in [] if ACTOR.get() else self.recipe["on"]:
+            if not (names := self.recipe.get("same", {}).get(a)):
+                continue
+            kinds, there = ("text", "text"), list(dict.fromkeys(names.values()))
+            given = ", ".join(f"({n}, {_words(name)})" for n, name in enumerate(there))
+            lost = self.db.execute(
+                f"SELECT n FROM (VALUES {given}) AS g(n, name) WHERE {self._comparable('name', kinds)} NOT IN (SELECT "
+                f"{self._comparable(quoted(b), kinds)} FROM {self.from_other()} WHERE {quoted(b)} IS NOT NULL) ORDER BY n"
+            ).fetchall()
+            lost = [there[n] for (n,) in lost]
+            if lost:
+                more = f" and {len(lost) - 3} more" if len(lost) > 3 else ""
+                shown = ", ".join(f"'{n}'" for n in lost[:3])
+                out.append(
+                    f"{b} of {self.other.label} has no {shown}{more}. Names that should count as "
+                    f"{'this one' if len(lost) == 1 else 'these'} find no match."
+                )
+        return out
 
     def _fill_words(self) -> list[str]:
         out, other = [], self.other.label
