@@ -39,7 +39,7 @@ from typing import Any
 
 import tomli_w
 
-from .portable import EXACT_TYPES, SIZES, PipelineError
+from .portable import FIRST_TYPES, PipelineError
 
 # Who does what happens now, when it is not a person: "an assistant". The logs of the project say so.
 ACTOR: contextvars.ContextVar[str | None] = contextvars.ContextVar("ACTOR", default=None)
@@ -53,7 +53,9 @@ class Threads(ThreadPoolExecutor):
 
 
 FORMATS = {"parquet": 1, "duckdb": 2}  # older versions of the app read format 1 only
-EXACT_FORMAT = 3  # also exact decimals and sizes of numbers, which older versions would refuse one by one
+EXACT_FORMAT = (
+    3  # also exact decimals, sizes of numbers and time zones, which older versions would refuse one by one
+)
 READABLE = {*FORMATS.values(), EXACT_FORMAT}
 STORAGE = "duckdb"  # how a new project keeps its tables, see store_files.py
 TASKS = ("classification", "regression", "survival", "forecasting", "analysis")
@@ -395,9 +397,7 @@ class Store:
             if revision is not None and revision != manifest["revision"]:
                 raise PipelineError("The project changed since you loaded it. Reload and try again.", "stale")
             change(manifest)
-            if any(
-                (EXACT_TYPES | SIZES) & {*t.get("types", {}).values()} for t in manifest["tables"].values()
-            ):
+            if any({*t.get("types", {}).values()} - FIRST_TYPES for t in manifest["tables"].values()):
                 manifest["format_version"] = EXACT_FORMAT
             manifest["revision"] += 1
             write_atomic(self.path / "project.toml", tomli_w.dumps(manifest))

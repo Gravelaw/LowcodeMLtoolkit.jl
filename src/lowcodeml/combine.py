@@ -584,7 +584,7 @@ def _defaults(store: Store, found: dict) -> dict:
     types, roles, codes = {}, {}, {}
     for column, (table, source) in found["came_from"].items():
         kind = data.table_types(store, table).get(source)
-        if kind in core.WORD_TYPES:
+        if kind in core.WORD_TYPES or kind in core.LENGTHS or core.zone_of(kind or ""):
             types[column] = kind
         role = store.table_entry(table)["roles"].get(source)
         if role and table == found["main"] and not (role == "id" and found["multiplied"]):

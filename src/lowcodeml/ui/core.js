@@ -150,30 +150,44 @@ export const rowsGone = (run) => run.rows_deleted && notice("warn", "The rows be
 let families = {}, kinds = {};
 /** The families of the column types, as the server lists them. */
 export const learnTypes = (known, named) => ([families, kinds] = [known, named]);
+const ZONED = "datetime:"; // and a time zone behind it
+/** The time zone of a type, or nothing. */
+export const zoneOf = (type) => (type?.startsWith(ZONED) ? type.slice(ZONED.length) : "");
+/** Date and time in this zone, or without one. */
+export const inZone = (zone) => (zone ? ZONED + zone : "datetime");
+/** Every zone that the browser knows, by continent, with the one of this computer first. */
+export const zoneGroups = (now) => {
+  const all = Intl.supportedValuesOf?.("timeZone") ?? [], first = [...new Set([now, Intl.DateTimeFormat().resolvedOptions().timeZone].filter(Boolean))], groups = new Map();
+  for (const zone of all) groups.set(zone.split("/")[0], [...(groups.get(zone.split("/")[0]) ?? []), zone]);
+  return [["Nearest", first], ...groups].map(([group, zones]) => ({ group, options: zones.filter((z) => group === "Nearest" || !first.includes(z)).map((z) => [z, z.replaceAll("_", " ")]) }));
+};
+const plainType = (type) => (zoneOf(type) ? "datetime" : type);
 /** Whether a column type belongs to one of these families: whole, decimal, yes or no, date, moment, label, text. */
-export const isType = (type, ...wanted) => wanted.includes(families[type]);
+export const isType = (type, ...wanted) => wanted.includes(families[plainType(type)]);
 /** The type of a column in words, with the way it is written when that is not the usual one. */
 export const typeWords = (type) => {
-  const kind = kinds[type];
+  const kind = kinds[plainType(type)];
+  if (zoneOf(type)) return `${kind.called.toLowerCase()} in ${zoneOf(type).replaceAll("_", " ")}`;
   return !kind ? type : `${kind.called.toLowerCase()}${kind.base === type ? "" : ` such as ${kind.example}`}`;
 };
 /** What a type is stored as: `base` without its way of writing, `native` in Polars and `sql` in DuckDB. */
-export const kindOfType = (type) => kinds[type];
-const GROUPS = [["Numbers", "whole", "decimal"], ["Yes or no", "yes or no"], ["Time", "date", "moment"], ["Words", "label", "text"]];
+export const kindOfType = (type) => (zoneOf(type) ? { ...kinds.datetime, base: type, native: `Datetime("us", "${zoneOf(type)}")`, sql: "TIMESTAMP WITH TIME ZONE" } : kinds[type]);
+const GROUPS = [["Numbers", "whole", "decimal"], ["Yes or no", "yes or no"], ["Time", "date", "moment", "of time"], ["Words", "label", "text"]];
 const EXACT = "decimal_2"; // stands for every number of places in the list
 /** The type in the list that a type belongs to, without its way of writing and its places. */
-export const inList = (type) => (kinds[type].places == null ? kinds[type].base : EXACT);
+export const inList = (type) => (zoneOf(type) ? "datetime" : kinds[type].places == null ? kinds[type].base : EXACT);
 /** The types that a person can choose, in groups, each with its name in Polars. */
 export const typeGroups = () => {
   const listed = Object.keys(kinds).filter((k) => inList(k) === k);
   const named = (k) => { const { called, native, places } = kinds[k]; return [k, places != null ? "Exact decimal (Decimal)" : called === native ? called : `${called} (${native})`]; };
-  return [...GROUPS.map(([group, ...wanted]) => ({ group, options: listed.filter((k) => isType(k, ...wanted) && !kinds[k].size).map(named) })), { group: "Other sizes, for other programs", options: listed.filter((k) => kinds[k].size).map(named) }];
+  const family = (k) => (kinds[k].length || k === "time" ? "of time" : families[k]); // numbers for a chart, but time for whoever chooses
+  return [...GROUPS.map(([group, ...wanted]) => ({ group, options: listed.filter((k) => wanted.includes(family(k)) && !kinds[k].size).map(named) })), { group: "Other sizes, for other programs", options: listed.filter((k) => kinds[k].size).map(named) }];
 };
 /** An exact decimal with another number of places, written in the same way. */
 export const withPlaces = (type, places) => type.replace(/\d$/, places);
 /** The ways to write a type, as choices, or none when there is only one. */
 export const writtenAs = (type) => {
-  const ways = Object.keys(kinds).filter((k) => kinds[k].base === kinds[type].base);
+  const ways = Object.keys(kinds).filter((k) => kinds[k].base === kinds[type]?.base);
   return ways.length > 1 ? ways.map((k) => [k, kinds[k].example]) : [];
 };
 export const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;

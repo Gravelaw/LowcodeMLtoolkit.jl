@@ -147,6 +147,7 @@ def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
         "query": query,
         "first": first,
         "columns": meta["columns"],
+        **({"zone": meta["source"]["zone"]} if meta["source"].get("zone") else {}),
         "tables": parts,
         "spare": {},
     }

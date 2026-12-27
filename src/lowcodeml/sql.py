@@ -27,10 +27,11 @@ import polars as pl
 import psutil
 
 from . import data as tables
+from . import portable as core
 from . import renames, store_files
 from .portable import PipelineError
 from .portable_sources import as_text as _text
-from .portable_sources import plain_types, quoted
+from .portable_sources import plain_types, quoted, usual_times
 from .project import ACTOR, Store, check_name
 from .sql_words import explained, unreadable
 
@@ -50,7 +51,7 @@ def query(store: Store, sql: str, limit: int = 200) -> dict:
     limit = min(max(limit, 1), MAX_ROWS)
     with workspace(store) as folder:
         result, notes, scope, names = _run(store, sql, Path(folder), limit + 1)
-        df = store_files.read(result, exact=True)
+        df = _there(store, names, store_files.read(result, exact=True))
     return {
         "columns": df.columns,
         "rows": tables.json_rows(df.head(limit)),
@@ -114,7 +115,7 @@ def quick(
 
     with workspace(store) as folder:
         result, notes, scope, names = _run(store, sql, Path(folder), limit + 1, watched)
-        df = pl.read_parquet(result, glob=False, memory_map=False)
+        df = _there(store, names, pl.read_parquet(result, glob=False, memory_map=False))
     return {
         "columns": df.columns,
         "rows": tables.json_rows(df.head(limit)),
@@ -131,6 +132,23 @@ def _old_notes(store: Store, names: list[str]) -> list[str]:
     return [note for name in names for note in tables.outdated_note(store, name)]
 
 
+def zones(store: Store, names: list[str]) -> dict[str, list[str]]:
+    """The time zones of the columns in these tables, the most common first, each with its columns."""
+    found: dict[str, list[str]] = {}
+    for name in names:
+        for column, kind in tables.table_types(store, name).items():
+            if zone := core.zone_of(kind):
+                found.setdefault(zone, []).append(f"{name}.{column}")
+    return dict(sorted(found.items(), key=lambda z: -len(z[1])))
+
+
+def _there(store: Store, names: list[str], df: pl.DataFrame) -> pl.DataFrame:
+    """Moments of a result in the zone of its tables. A written result always has them in UTC."""
+    zone = next(iter(zones(store, names)), None)
+    moments = [c for c, t in df.schema.items() if zone and isinstance(t, pl.Datetime) and t.time_zone]
+    return df.with_columns(pl.col(moments).dt.convert_time_zone(zone)) if moments else df
+
+
 def _count(connection: duckdb.DuckDBPyConnection, sql: str) -> int:
     return connection.sql(_bare(sql)).count("*").fetchall()[0][0]
 
@@ -138,7 +156,8 @@ def _count(connection: duckdb.DuckDBPyConnection, sql: str) -> int:
 def frame(store: Store, sql: str) -> pl.DataFrame:
     """The whole result as a polars DataFrame."""
     with workspace(store) as folder:
-        return pl.read_parquet(_run(store, sql, Path(folder))[0], glob=False, memory_map=False)
+        result, _, _, names = _run(store, sql, Path(folder))
+        return _there(store, names, pl.read_parquet(result, glob=False, memory_map=False))
 
 
 def save_query(
@@ -211,6 +230,8 @@ def keep_result(
         meta = tables.new_meta(label or f"SQL on {', '.join(names) or 'no table'}", sha, size, {}, notes)
         meta["source"]["inputs"] = inputs
         meta["source"]["origins"] = _origins(store, names)
+        if zone := next(iter(zones(store, names)), None):
+            meta["source"]["zone"] = zone
         if made:
             meta["source"]["made"] = made
         if without := _without(store, names):
@@ -408,12 +429,14 @@ def session(
         raise PipelineError(
             f"SQL cannot tell these tables apart: {', '.join(names)}. Import one under another name."
         )
-    notes, scopes, views, closed = [], [], {}, _closed(store)
+    notes, scopes, views, times, closed = [], [], {}, {}, _closed(store)
     for name in names:
         if ACTOR.get():
             tables.wait_for_yes(store, name)
         path, hidden, scope = tables.scoped_file(store, name)
-        columns = [*store_files.scan(path).collect_schema()]
+        schema = store_files.scan(path, exact=True).collect_schema()
+        columns = [*schema]
+        times[name] = usual_times({c: t for c, t in schema.items() if c not in hidden and c not in closed})
         views[name] = (path, [*hidden, *(c for c in columns if c in closed and c not in hidden)])
         scopes.append(f"{name}: {scope['note']}")
         columns = [c.lower() for c in columns]
@@ -422,9 +445,19 @@ def session(
                 f"'{name}' has column names that differ only in capitals. SQL adds _1 to the second one."
             )
     notes += _test_row_notes(store, names)
+    known = zones(store, names)
+    if len(known) > 1:
+        zone, *others = known
+        notes.append(
+            f"Days and hours are those in {zone}. For those of another zone write, for example, "
+            f"timezone('{others[0]}', {quoted(known[others[0]][0].rpartition('.')[2])})."
+        )
     with _connect(folder, [path for path, _ in views.values()]) as connection:
+        if known:
+            connection.execute(f"SET TimeZone = '{next(iter(known))}'")
         for name, (path, hidden) in views.items():
             rows = store_files.query_of(connection, path, hidden)
+            rows = f"SELECT *{times[name]} FROM ({rows})" if times[name] else rows
             connection.execute(f"CREATE VIEW {quoted(name)} AS {rows}")
         _lock(connection)
         try:

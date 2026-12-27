@@ -295,7 +295,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "tasks": TASKS,
             "types": TYPES,
             "families": {
-                name: "decimal" if t.family == "exact" else t.family for name, t in REGISTER.items()
+                name: "decimal" if t.family in ("exact", "clock", "length") else t.family
+                for name, t in REGISTER.items()
             },
             "kinds": {
                 name: {
@@ -305,6 +306,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                     "native": core.native(name),
                     "sql": t.duckdb,
                     "size": name in core.SIZES,
+                    "length": name in core.LENGTHS,
                     "places": getattr(t.polars, "scale", None),
                 }
                 for name, t in REGISTER.items()
@@ -873,6 +875,7 @@ def _table(store: Store, name: str) -> dict:
         "newer": reuse.newer(store, name),
         "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
+        "offsets": [c for c in data.no_zone_yet(store, name) if c not in hidden],
         "outdated": data.outdated(store, name),
     }
 

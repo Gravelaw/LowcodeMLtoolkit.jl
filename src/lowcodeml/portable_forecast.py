@@ -405,6 +405,20 @@ def period_settings(column: pl.Series, every: str | None) -> dict:
 # ---------------------------------------------------------------- from rows to a panel
 
 
+def _hour_twice(rows: pl.DataFrame, zone: str) -> tuple[pl.DataFrame, int]:
+    """When the clocks go back, the same hour comes twice and shows the same times. The two values of a series are
+    averaged, and only there: other rows of the same moment are a question for the user."""
+    moment = pl.col(TIME).cast(pl.Datetime("us"))
+    unsure = moment.dt.replace_time_zone(zone, ambiguous="null", non_existent="null").is_null()
+    unsure &= core.there(moment, zone).is_not_null()  # so it is not a time that was left out in spring
+    late = rows.with_columns(__late=unsure & pl.struct(SERIES, "at").is_duplicated())
+    some = late.filter("__late").drop("__late")
+    if not some.height or (some.group_by(SERIES, TIME).len()["len"] > 2).any():
+        return rows, 0
+    one = some.group_by(SERIES, "at", maintain_order=True).agg(pl.col(TIME).first(), pl.col("value").mean())
+    return pl.concat([late.filter(~pl.col("__late")).drop("__late"), one.select(rows.columns)]), some.height
+
+
 def build_panel(df: pl.DataFrame, settings: dict, target: str) -> dict:
     """Rows as a matrix of series by periods. `first` is the number of the first period."""
     time, group = settings["time"], settings.get("group")
@@ -420,6 +434,9 @@ def build_panel(df: pl.DataFrame, settings: dict, target: str) -> dict:
     if not rows.height:
         raise PipelineError("There are no rows with a value to learn from.", "empty")
     rows = rows.with_columns(pl.Series("at", period_numbers(rows[TIME], settings)))
+    again = 0
+    if settings.get("zone") and not settings["combine"]:
+        rows, again = _hour_twice(rows, settings["zone"])
     if settings["combine"]:
         value = pl.col("value")
         how = {"sum": value.sum(), "mean": value.mean(), "last": value.sort_by(TIME).last()}
@@ -454,7 +471,7 @@ def build_panel(df: pl.DataFrame, settings: dict, target: str) -> dict:
     y = np.full((len(names), last - first + 1), np.nan)
     codes = rows[SERIES].replace_strict(names, list(range(len(names))), return_dtype=pl.Int64)
     y[codes.to_numpy(), rows["at"].to_numpy() - first] = rows["value"].to_numpy()
-    panel = {"names": names, "first": first, "y": y, "blank": unknown}
+    panel = {"names": names, "first": first, "y": y, "blank": unknown, "twice": again}
     if settings.get("known"):
         panel["known"] = _known_values(others, panel, settings)
     if settings.get("levels"):

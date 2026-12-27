@@ -13,7 +13,7 @@ from lowcodeml import portable as core
 
 OLD = Path(__file__).parent / "assets" / "old-project"
 SOURCE = Path(core.__file__).parent
-FAMILIES = {"exact", "whole", "decimal", "yes or no", "date", "moment", "label", "text"}
+FAMILIES = {"exact", "clock", "length", "whole", "decimal", "yes or no", "date", "moment", "label", "text"}
 # Names that only column types have. "number", "date" and "text" are also words for other things.
 OWN_NAMES = {"integer", "amount", "amount_comma", "boolean", "date_dmy", "date_mdy", "category", "datetime"}
 # What may still ask for a name, because the way of writing matters there or the word means something else.
@@ -38,7 +38,7 @@ def old(tmp_path):
 
 def test_an_old_project_and_its_models_give_the_same_answers(old, tmp_path):
     known = pl.read_csv(OLD / "answers.csv")
-    newer = {n for n, about in core.REGISTER.items() if about.family == "exact" or n in core.SIZES}
+    newer = {n for n, about in core.REGISTER.items() if n not in core.FIRST_TYPES}
     assert set(old.types("trees").values()) == set(core.TYPES) - newer
     for number, model in enumerate(known.columns, 1):
         old.predict(f"{number:04}", OLD / "new.csv", tmp_path / f"{model}.csv")
@@ -61,7 +61,13 @@ def test_each_type_has_a_family_and_reads_into_what_the_register_says():
     assert {t.family for t in core.REGISTER.values()} == FAMILIES
     raw = pl.DataFrame({"x": ["1", None]})
     for name, about in core.REGISTER.items():
-        kept = pl.Int64 if about.read_as == "integer" else pl.Float64 if name in core.SIZES else about.polars
+        kept = (
+            pl.Int64
+            if about.read_as == "integer"
+            else pl.Float64
+            if name in core.SIZES | {*core.LENGTHS}
+            else about.polars
+        )
         assert raw.select(core.cast_expr("x", name, pl.String(), exact=True)).schema["x"] == kept, name
         assert about.words and about.duckdb
 
@@ -70,6 +76,11 @@ def test_the_names_in_duckdb_are_those_of_the_same_columns():
     import duckdb
 
     for name, about in core.REGISTER.items():
+        if about.family in (
+            "length",
+            "clock",
+        ):  # a number of hours, and a TIME that DuckDB would call TIME_NS
+            continue
         frame = pl.DataFrame({"x": pl.Series([None], dtype=about.polars)})  # noqa: F841, DuckDB reads it
         assert str(duckdb.sql("SELECT x FROM frame").types[0]) == about.duckdb, name
 

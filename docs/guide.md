@@ -171,6 +171,15 @@ p.profile("passengers")
 
 **Types of columns.** Data lists for each column how it is kept, with the name in Polars: whole number (Int64), decimal number (Float64), true or false, date, date and time, label and text. How the file writes the values is a question of its own. When you choose "Date" or "Decimal number", the app tries every way of writing on all values and takes the one that fits, such as 31/12/2024 or € 1.200,50. If two ways fit and read the values differently, as with 01/02/2024, it says so and you choose. Open the column to see or change "Written as", and what it is called in Polars and in SQL. In Python and on the command line the names are `integer`, `number`, `amount`, `amount_comma`, `boolean`, `date`, `date_dmy`, `date_mdy`, `datetime`, `category` and `text`, as before.
 
+**Time zones, times of day and lengths of time.** Some files write moments with an offset, such as `2024-07-01T22:30:00Z` or `+02:00`. That is an exact moment, but not a place, so the app counts days in UTC and asks. Press "Choose the time zone" beside the column, and 22:30 UTC on 1 July becomes 00:30 on 2 July in Europe/Berlin: on the page, in charts, in SQL and in models and forecasts. A Parquet file that names its zone keeps it.
+
+- Times without an offset are taken as what the clocks in the zone showed. A time that was left out in spring does not fit, and one that came twice in autumn counts as the first.
+- Tables are matched by the moment, also when they are in two zones. A query counts days in the zone of its tables. With two zones it says which one, and how to write the other.
+- In a forecast of hours the hour that comes twice in autumn is averaged, and the one that is missing in spring stays blank. `hours_between` counts by the clock, so it can be an hour off across those two nights.
+- "Time of day" reads 16:55, 16:55:52 and 4:55 PM. Charts, models and formulas use hours since midnight, so `start > 22` works, and `with_time(day, start)` still makes a moment.
+- "Length of time" reads 36:15 or a plain number, in the unit that you choose: seconds, minutes, hours or days. It can be the time in a survival model. A written Parquet file holds a Duration.
+- The names are `datetime:Europe/Berlin` with any zone, `time`, `duration_s`, `duration_min`, `duration_h` and `duration_days`.
+
 **Money and other exact decimals.** A usual decimal number keeps about 15 digits, and ten times 0.10 is 0.9999999999999999 in it. In a new table a column with a currency sign becomes an exact decimal, `Decimal(18, 2)` in Polars and `DECIMAL(18,2)` in SQL, so sums are right to the cent. It gets more places when the file has more, up to 9, and holds up to 18 digits in all. For another column choose "Exact decimal", and open the column to see or change "Places". A value with more places than that is never cut off: it counts as one that does not fit.
 
 - Tables, SQL and files keep the exact values. Models, tests and charts read them as usual decimal numbers, so their results are the same as before.

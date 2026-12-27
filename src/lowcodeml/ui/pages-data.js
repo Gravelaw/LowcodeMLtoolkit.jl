@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeGroups, inList, withPlaces, kindOfType, writtenAs, url, when, isType } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeGroups, inList, inZone, zoneGroups, zoneOf, withPlaces, kindOfType, writtenAs, url, when, isType } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -374,6 +374,8 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   /** The way of writing, when it is not the usual one, or the question when two ways fit. */
   const written = (c) => {
     const { type } = now(c), { base, example } = kindOfType(type), ways = unsure.has(c.column);
+    if (type === "datetime" && info.offsets.includes(c.column)) return h("div", null, h("small", null, "Days are counted in UTC: "), button("Choose the time zone", () => { open.add(c.column); again(c); }, "text", { "aria-label": `Choose the time zone of ${c.column}` }));
+    if (zoneOf(type)) return h("div", null, h("small", null, zoneOf(type).replaceAll("_", " ")));
     return ways ? h("div", null, h("small", null, "Fits more than one way of writing: "), button("Choose", () => { open.add(c.column); again(c); }, "text", { "aria-label": `Choose how ${c.column} is written` })) : base !== type && h("div", null, h("small", null, `written ${example}`));
   };
   /** Another type. How the file writes it is found from the values, and asked when two ways fit. */
@@ -548,7 +550,8 @@ function detail(app, p, f, warnings = [], c, edit, draw, info, how) {
     warnings.map((w) => notice("warn", `${FINDING(w)}. ${w.evidence}`, app.view.task !== "analysis" && !unused && FINDINGS[w.kind] && button("Do not use this column", () => { edit(c, { role: "ignore" }); draw(); }, "text"))),
     h("div", { class: "row" }, button(`Clean ${f.name}`, () => openClean(app, p.table, [f.name])), mayName(app, p.table, f) && button(`What ${f.name} means`, () => openNames(app, p.table, f.name))),
     how && writtenAs(how.type).length > 0 && h("div", { class: "row" }, field("Written as", select(writtenAs(how.type), how.type, how.write), "How the file writes these values. It does not change how they are kept."), kept.places != null && field("Places", select(Array.from({ length: 9 }, (_, i) => [String(i + 1), String(i + 1)]), String(kept.places), (n) => how.write(withPlaces(how.type, n))), "Places after the point. A value with more places does not fit.")),
-    columnPicture(app, p, f), how && h("p", null, h("small", null, `Kept as ${kept.native} in Polars and as ${kept.sql} in SQL.${kept.places != null ? " Sums are exact. Models read it as a usual decimal number." : kept.size ? " Written files have this size. The app calculates with the usual one, so nothing overflows." : ""}`)), whereFrom(app, p.table, c.column));
+    how && isType(how.type, "moment") && h("div", { class: "row" }, field("Time zone", select([["", "None: as the file writes them"], ...zoneGroups(zoneOf(how.type))], zoneOf(how.type), (zone) => how.write(inZone(zone))), "Days, weeks and hours are counted there. Times with an offset such as +02:00 are converted, others are what the clocks there showed.")),
+    columnPicture(app, p, f), how && h("p", null, h("small", null, `Kept as ${kept.native} in Polars and as ${kept.sql} in SQL.${kept.places != null ? " Sums are exact. Models read it as a usual decimal number." : kept.length ? " The rows hold the number, and written files have a Duration." : how.type === "time" ? " Charts and models read it as hours since midnight." : kept.size ? " Written files have this size. The app calculates with the usual one, so nothing overflows." : ""}`)), whereFrom(app, p.table, c.column));
 }
 
 /** Where a column comes from, in one sentence, and what uses it. */

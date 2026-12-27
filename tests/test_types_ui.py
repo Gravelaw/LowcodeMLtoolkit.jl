@@ -69,3 +69,30 @@ def test_an_exact_decimal_gets_the_places_that_its_values_need(page, workbench, 
     expect(page.get_by_text("Saved in t.")).to_be_visible()
     assert p.types("t")["rate"] == "decimal_4"
     assert not problems
+
+
+def test_a_file_with_offsets_asks_for_its_zone_on_the_page(page, workbench, tmp_path):  # noqa: F811
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "t.csv").write_text("sent,start\n2024-07-01T22:30:00Z,22:30\n2024-07-03T10:00:00Z,6:05\n")
+    p = lc.create(tmp_path / "projects" / "demo", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("link", name=re.compile("^t")).first.click()
+    page.get_by_role("button", name="Choose the time zone of sent").click()
+    page.get_by_label("Time zone", exact=True).select_option("Europe/Berlin")
+    expect(page.get_by_text("in Polars and as TIMESTAMP WITH TIME ZONE in SQL.")).to_be_visible()
+    page.get_by_label("Type of start", exact=True).select_option("time")
+    page.screenshot(path=tmp_path / "zone.png")
+    page.get_by_role("button", name=re.compile("^Save")).click()
+    expect(page.get_by_text("Saved in t.")).to_be_visible()
+    assert p.types("t") == {"sent": "datetime:Europe/Berlin", "start": "time"}
+    page.reload()
+    expect(page.get_by_role("button", name="Choose the time zone of sent")).to_have_count(0)
+    expect(page.locator("td small", has_text="Europe/Berlin")).to_be_visible()
+    page.get_by_role("link", name="Rows", exact=True).click()
+    page.wait_for_timeout(800)
+    page.screenshot(path=tmp_path / "rows.png")
+    assert not problems

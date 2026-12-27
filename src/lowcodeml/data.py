@@ -179,8 +179,16 @@ def add_table(
             fits = source.stat().st_size < free_memory()  # Polars holds rows that the disk is too slow for
             meta["signs"] = {}
             meta["types"], notes = infer_types(
-                lf, meta["rows"], prefer_comma=comma, view=view if fits else None, signs=meta["signs"]
+                lf,
+                meta["rows"],
+                prefer_comma=comma,
+                view=view if fits else None,
+                signs=meta["signs"],
+                zone=meta["source"].get("zone"),
             )
+            if offsets := _offsets(lf, meta["types"]):
+                meta["offsets"] = offsets
+                notes += [_NO_ZONE.format(c) for c in offsets]
             header = meta.pop("header", None)
             if ask and header and _header_is_data(header, meta["types"]):
                 raise _ask_names(header)
@@ -1434,12 +1442,14 @@ def infer_types(
     prefer_comma: bool = False,
     view: Path | None = None,
     signs: dict | None = None,
+    zone: str | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Pick the narrowest type that fits every value in the file, not just the first rows.
 
     `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways. When all types of a large file are
     clear at once, the typed rows are also written to `view`, because they have been read anyway. `signs` is filled
-    with the currency and percent signs of each column that may hold amounts.
+    with the currency and percent signs of each column that may hold amounts. `zone` is where moments that are stored
+    in UTC belong, when that is known.
     """
     schema = lf.collect_schema()
     types, notes, to_check = {}, [], {}
@@ -1457,11 +1467,16 @@ def infer_types(
                 types[column] = _exact_in_file(lf, column, dtype, notes)
         elif dtype == pl.Boolean:
             types[column] = "boolean"
-        elif dtype == pl.Time:  # as it is in other files: with_time() puts it together with a day
-            types[column] = "text"
-        elif dtype.is_temporal() and dtype != pl.Duration:
-            types[column] = "date" if dtype == pl.Date else "datetime"
-        elif dtype.is_nested() or dtype in (pl.Duration, pl.Binary, pl.Object):
+        elif dtype == pl.Time:
+            types[column] = "time"
+        elif dtype == pl.Duration:
+            types[column] = _length_in(lf, column)
+        elif dtype.is_temporal():
+            there = getattr(dtype, "time_zone", None)
+            there = zone if there in _UTC else there
+            there = f"{core.ZONED}{there}" if core.zone_of(f"{core.ZONED}{there}") else "datetime"
+            types[column] = "date" if dtype == pl.Date else there
+        elif dtype.is_nested() or dtype in (pl.Binary, pl.Object):
             raise PipelineError(f"Column '{column}' has type {dtype}, which is not supported.", "unsupported")
         else:
             types[column] = "text"
@@ -1598,6 +1613,37 @@ def infer_types(
             bad = present - full[f"{i}|{nearly[0]}"]
             notes.append(f"'{column}' looks like {nearly[0]}, but {bad:,} value(s) do not fit. Kept as text.")
     return _in_order(types, schema), notes
+
+
+_UTC = ("UTC", "Etc/UTC", "Z", "+00:00")
+_OFFSET = r"\d[ T]\d\d:\d\d.*(Z|[+-]\d\d:?\d\d)$"
+_NO_ZONE = (
+    "'{}' has times with an offset such as +02:00, but not the time zone. Days and hours are counted in UTC until you "
+    "choose the zone. Open the column to do so."
+)
+
+
+def _offsets(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
+    """Columns with exact moments of which nobody said yet in which time zone their days begin."""
+    schema = lf.collect_schema()
+    moments = [c for c, t in types.items() if core.no_zone(t)]
+    sure = [c for c in moments if getattr(schema[c], "time_zone", None)]
+    texts = [c for c in moments if schema[c] == pl.String]
+    if texts:
+        ask = (core.clean_text(c).str.contains(_OFFSET).any().alias(c) for c in texts)
+        found = lf.select(texts).head(5000).select(ask).collect().row(0, named=True)
+        sure += [c for c in texts if found[c]]
+    return [c for c in moments if c in sure]
+
+
+def _length_in(lf: pl.LazyFrame, column: str) -> str:
+    """The unit in which most lengths of time in a column are easy to read."""
+    usual = (
+        lf.select(pl.col(column).dt.total_microseconds().abs().median()).collect(engine="streaming").item()
+        or 0
+    )
+    fits = [kind for kind, unit in core.LENGTHS.items() if usual >= unit]
+    return fits[-1] if fits else next(iter(core.LENGTHS))
 
 
 def _exact_in_file(lf: pl.LazyFrame, column: str, dtype: pl.Decimal, notes: list[str]) -> str:
@@ -1884,7 +1930,11 @@ def _empty(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     """Columns without any value. Only those that start with blanks are read to the end."""
 
     def filled(names: list[str], rows: pl.LazyFrame) -> dict[str, bool]:
-        ask = (core.clean_text(c).is_not_null().any().alias(c) for c in names)
+        schema = rows.collect_schema()
+        ask = (
+            (pl.col(c) if schema[c] == pl.Duration else core.clean_text(c)).is_not_null().any().alias(c)
+            for c in names
+        )
         return rows.select(ask).collect(engine="streaming").row(0, named=True) if names else {}
 
     maybe = [c for c, some in filled(list(types), lf.head(1000)).items() if not some]
@@ -2744,6 +2794,16 @@ def numbers_excel(title: str, columns: list[dict], rows: list[dict], about: list
             pl.DataFrame(cells).lazy(), path, [("Title", title), *said, ("Written", now())], "Numbers"
         )
         return path.read_bytes()
+
+
+def no_zone_yet(store: Store, table: str) -> list[str]:
+    """The columns, by their names of today, whose moments have an offset and still wait for a time zone."""
+    types, now = file_types(store, table), names_now(store, table)
+    return [
+        now[c]
+        for c in table_meta(store, table).get("offsets", [])
+        if c in now and core.no_zone(types.get(c, ""))
+    ]
 
 
 def write_file(store: Store, table: str, out: Path, progress: Progress = silent) -> tuple[int, list[str]]:

@@ -1,0 +1,163 @@
+"""Time zones, times of day and lengths of time: moments stay exact, and days are the days of the zone."""
+
+import datetime as dt
+
+import polars as pl
+import pytest
+
+import lowcodeml as lc
+from lowcodeml import data, sql, store_files
+from lowcodeml import portable as core
+
+BERLIN = "datetime:Europe/Berlin"
+
+
+def stored(p, table):
+    return store_files.read(data.view_path(p.store, table), exact=True)
+
+
+@pytest.fixture
+def berlin(tmp_path):
+    lines = [
+        "2024-07-01T22:30:00Z,1",
+        "2024-07-01T21:30:00+00:00,2",
+        "2024-10-27T00:30:00Z,3",
+        "2024-10-27T01:30:00Z,4",
+    ]
+    (tmp_path / "t.csv").write_text("when,n\n" + "\n".join(lines) + "\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    return p
+
+
+def test_a_file_with_offsets_asks_for_the_zone_and_counts_in_utc_until_then(berlin):
+    assert berlin.types("t")["when"] == "datetime" and data.no_zone_yet(berlin.store, "t") == ["when"]
+    assert any("not the time zone" in n for n in data.table_meta(berlin.store, "t")["notes"])
+    assert berlin.frame("t")["when"].dt.day().to_list() == [1, 1, 27, 27]
+    berlin.types("t", when=BERLIN)
+    assert data.no_zone_yet(berlin.store, "t") == []
+
+
+def test_half_past_ten_in_utc_is_the_next_day_in_berlin(berlin):
+    berlin.types("t", when=BERLIN)
+    assert stored(berlin, "t").schema["when"] == pl.Datetime("us", "Europe/Berlin")
+    assert stored(berlin, "t")["when"].dt.epoch("s").to_list()[2:] == [
+        1729989000,
+        1729992600,
+    ]  # an hour apart
+    assert [str(d) for d in berlin.frame("t")["when"].dt.date()][:2] == ["2024-07-02", "2024-07-01"]
+    found = berlin.query('SELECT CAST("when" AS DATE) AS day, count(*) AS n FROM t GROUP BY 1 ORDER BY 1')
+    assert [(str(d), n) for d, n in found.rows()] == [("2024-07-01", 1), ("2024-07-02", 1), ("2024-10-27", 2)]
+    berlin.steps(
+        "t", [{"op": "derive", "name": "of", "formula": "day(when)"}, {"op": "filter", "formula": "n > 1"}]
+    )
+    assert berlin.frame("t")["of"].to_list() == [1, 27, 27]
+    assert stored(berlin, "t")["when"].dt.epoch("s").to_list()[1:] == [1729989000, 1729992600]
+
+
+def test_a_result_and_a_file_keep_the_zone(berlin, tmp_path):
+    berlin.types("t", when=BERLIN)
+    berlin.save_query('SELECT "when", n FROM t WHERE n < 3', "some")
+    assert berlin.types("some")["when"] == BERLIN
+    assert stored(berlin, "some")["when"].dt.epoch("s")[0] == 1719873000
+    data.write_file(berlin.store, "t", tmp_path / "out.parquet")
+    assert pl.read_parquet_schema(tmp_path / "out.parquet")["when"] == pl.Datetime("us", "Europe/Berlin")
+    berlin.add(tmp_path / "out.parquet", "back")
+    assert berlin.types("back")["when"] == BERLIN
+    shown = sql.query(berlin.store, 'SELECT "when" FROM t ORDER BY n LIMIT 1')["rows"][0]["when"]
+    assert shown.startswith("2024-07-02 00:30") and shown.endswith("+02:00")
+
+
+def test_times_of_the_clock_are_read_in_the_zone(tmp_path):
+    (tmp_path / "t.csv").write_text("when\n2024-07-02 00:30\n2024-10-27 02:30\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    assert data.no_zone_yet(p.store, "t") == []
+    p.types("t", when=BERLIN)
+    assert stored(p, "t")["when"].dt.epoch("s").to_list() == [1719873000, 1729989000]
+    (tmp_path / "gap.csv").write_text("when\n2024-03-31 02:30\n2024-04-01 02:30\n")
+    p.add(tmp_path / "gap.csv", "gap")
+    with pytest.raises(lc.PipelineError, match="1 value"):  # the clocks went from 2 to 3
+        p.types("gap", when=BERLIN)
+    with pytest.raises(lc.PipelineError, match="Unknown type"):
+        p.types("t", when="datetime:Europe/Atlantis")
+
+
+def test_two_zones_match_by_the_moment(tmp_path):
+    p = lc.create(tmp_path / "p", task="analysis")
+    (tmp_path / "a.csv").write_text("when,a\n2024-07-02T00:30:00+02:00,1\n2024-07-02T01:30:00+02:00,2\n")
+    (tmp_path / "b.csv").write_text("at,b\n2024-07-01T18:30:00-04:00,5\n")
+    p.add(tmp_path / "a.csv", "a")
+    p.add(tmp_path / "b.csv", "b")
+    p.types("a", when=BERLIN)
+    p.types("b", at="datetime:America/New_York")
+    found = sql.query(p.store, 'SELECT a, b FROM a JOIN b ON a."when" = b."at"')
+    assert found["rows"] == [{"a": 1, "b": 5}] and any("timezone(" in n for n in found["notes"])
+
+
+def test_a_time_of_day_and_a_length_of_time(tmp_path):
+    (tmp_path / "t.csv").write_text(
+        "day,start,took,wait\n2024-07-01,22:30,36:15,90\n2024-07-02,6:05 AM,0:30:36,\n"
+    )
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", start="time", took="duration_h", wait="duration_min")
+    assert stored(p, "t")["start"].to_list() == [dt.time(22, 30), dt.time(6, 5)]
+    assert p.frame("t")["start"].to_list() == [22.5, pytest.approx(6 + 5 / 60)]
+    assert p.frame("t")["took"].to_list() == [36.25, 0.51] and p.frame("t")["wait"].to_list() == [90, None]
+    assert p.query("SELECT hour(start) AS h, took FROM t ORDER BY h").rows() == [(6, 0.51), (22, 36.25)]
+    p.steps("t", [{"op": "derive", "name": "at", "formula": "with_time(day, start)"}])
+    assert p.frame("t")["at"].to_list() == [dt.datetime(2024, 7, 1, 22, 30), dt.datetime(2024, 7, 2, 6, 5)]
+    assert stored(p, "t").schema["start"] == pl.Time
+    data.write_file(p.store, "t", tmp_path / "out.parquet")
+    kept = pl.read_parquet(tmp_path / "out.parquet")
+    assert kept["took"].to_list()[0] == dt.timedelta(hours=36, minutes=15) and kept.schema["start"] == pl.Time
+    p.add(tmp_path / "out.parquet", "back")
+    assert (p.types("back")["start"], p.types("back")["took"]) == ("time", "duration_h")
+    assert core.TYPES["duration_h"] == "lengths of time, in hours"
+
+
+def test_a_forecast_counts_the_days_of_the_zone_and_the_hour_that_comes_twice_once(tmp_path):
+    start = dt.datetime(2024, 9, 1, tzinfo=dt.UTC)
+    hours = [start + dt.timedelta(hours=h) for h in range(24 * 70)]
+    berlin = pl.Series(hours).dt.convert_time_zone("Europe/Berlin").dt.hour().to_list()
+    rows = "".join(
+        f"{h:%Y-%m-%dT%H:%M:%SZ},{100 + 50 * (8 <= b < 20)}\n" for h, b in zip(hours, berlin, strict=True)
+    )
+    (tmp_path / "t.csv").write_text("when,load\n" + rows)
+    errors = {}
+    for kind in ("datetime", BERLIN):
+        p = lc.create(tmp_path / f"p{len(errors)}", task="forecasting")
+        p.add(tmp_path / "t.csv", "t")
+        p.types("t", when=kind)
+        p.roles("t", load="target", when="time")
+        split = p.split("t", every="hour", horizon=48, folds=5, step=120)
+        assert any("an hour comes twice" in w for w in split["warnings"]) == (kind == BERLIN)
+        run = p.train("season_average")
+        errors[kind] = run["summary"]["mae"]["mean"]
+        made = p.forecast(run, tmp_path / "t.csv")
+    assert errors[BERLIN] < errors["datetime"]  # the day begins at the same hour in summer and in winter
+    assert made.height == 48
+
+
+def test_a_model_reads_new_rows_in_the_zone(tmp_path):
+    start = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)
+    hours = [start + dt.timedelta(hours=7 * h) for h in range(900)]
+    berlin = pl.Series(hours).dt.convert_time_zone("Europe/Berlin")
+    late = berlin.dt.hour().to_list()
+    rows = "".join(f"{h:%Y-%m-%dT%H:%M:%SZ},{n}\n" for h, n in zip(hours, late, strict=True))
+    (tmp_path / "t.csv").write_text("when,y\n" + rows)
+    p = lc.create(tmp_path / "p", task="regression")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", when=BERLIN)
+    p.steps("t", [{"op": "derive", "name": "of", "formula": "hour(when)"}])
+    p.roles("t", y="target", when="ignore")
+    p.split("t")
+    for model in ("linear", "lightgbm", "neural_network"):
+        run = p.train(model)
+        assert run["spec"]["inputs"]["when"] == BERLIN
+        with (tmp_path / "new.csv").open("w") as f:
+            f.write("when\n2024-07-01T22:30:00Z\n2024-07-02T00:30:00+02:00\n2024-07-02 00:30\n")
+        p.predict(run, tmp_path / "new.csv", tmp_path / "out.csv")
+        found = pl.read_csv(tmp_path / "out.csv")
+        assert found.select(pl.last().n_unique()).item() == 1, model

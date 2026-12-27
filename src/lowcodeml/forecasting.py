@@ -85,6 +85,8 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
         "gaps": options["gaps"],
         "seed": options["seed"],
     }
+    if zone := options.get("zone"):
+        settings["zone"] = zone
     season, longer = read_seasons(options["season"], settings["every"])
     settings["season"] = season
     if known := options.get("known"):
@@ -155,6 +157,11 @@ def split_settings(df: pl.DataFrame, roles: dict[str, str], options: dict) -> tu
         settings["rare"] = [few, len(y)]
     notes = pf.partial_period(df, settings) + pf.blank_values(panel, settings)
     notes += _known_warnings(df, panel, settings)
+    if panel.get("twice"):
+        notes.append(
+            f"The clocks in {settings['zone'].replace('_', ' ')} go back in autumn, so an hour comes twice. Its "
+            "values are averaged. The hour that is left out in spring stays blank."
+        )
     if levels:
         notes += _adding_up(panel)
     if season > 1 and history < 2 * season:

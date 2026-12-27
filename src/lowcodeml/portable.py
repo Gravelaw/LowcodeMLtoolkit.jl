@@ -29,7 +29,7 @@ import warnings
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple
@@ -65,8 +65,60 @@ class Type(NamedTuple):
     read_as: str = ""  # the type that models and tests see in its place
 
 
+ZONED = "datetime:"  # and the name of a time zone behind it, such as datetime:Europe/Berlin
+
+
+@lru_cache(maxsize=1000)
+def zone_of(kind: str) -> str | None:
+    """The time zone in the name of a type, if there is such a zone. Polars has a list of its own, also on Windows."""
+    zone = kind.removeprefix(ZONED) if isinstance(kind, str) and kind.startswith(ZONED) else None
+    if not zone or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_+/-]*", zone):
+        return None
+    try:
+        pl.select(pl.lit(0).cast(pl.Datetime("us", "UTC")).dt.convert_time_zone(zone))
+    except pl.exceptions.PolarsError:
+        return None
+    return zone
+
+
+def no_zone(kind: str) -> bool:
+    """Whether a type is a date and time of which nobody said where it was."""
+    return kind == ZONED[:-1]
+
+
+class _Named(dict):
+    """What is known by the name of a type. The types with a time zone are not listed, because there are hundreds."""
+
+    def __init__(self, known: dict, make: Callable[[str], Any]):
+        super().__init__(known)
+        self.make = make
+
+    def __contains__(self, kind: object) -> bool:
+        return super().__contains__(kind) or zone_of(kind) is not None
+
+    def __missing__(self, kind: str) -> Any:
+        if zone := zone_of(kind):
+            return self.make(zone)
+        raise KeyError(kind)
+
+
+class _Kinds(frozenset):
+    """Some types. One with a time zone is in it when `datetime` is."""
+
+    def __contains__(self, kind: object) -> bool:
+        return super().__contains__(kind) or (super().__contains__("datetime") and zone_of(kind) is not None)
+
+
+def _in_zone(zone: str) -> Type:
+    return Type(
+        f"date and time in {zone}",
+        *("moment", pl.Datetime("us", zone), "TIMESTAMP WITH TIME ZONE"),
+        called=f"Date and time in {zone}",
+    )
+
+
 # The one list of types. Code that asks what a type can do asks the sets below it, so a new type needs one line here.
-REGISTER = {
+REGISTER: dict[str, Type] = {
     "integer": Type("whole numbers", "whole", pl.Int64(), "BIGINT", called="Whole number"),
     "number": Type(
         "decimal numbers", "decimal", pl.Float64(), "DOUBLE", called="Decimal number", example="1200.50"
@@ -153,13 +205,43 @@ REGISTER["float32"] = Type(
     read_as="number",
 )
 SIZES = frozenset(n for n, t in REGISTER.items() if t.read_as and t.family != "exact")
-TYPES = {name: t.words for name, t in REGISTER.items()}
+REGISTER["time"] = Type(
+    "times of day, such as 16:55",
+    *("clock", pl.Time(), "TIME"),
+    called="Time of day",
+    example="16:55",
+)
+# How long something took. The name says in what the app counts: the rows hold that number, and a written file has a
+# Duration, which DuckDB would read as a whole number without a word about its unit.
+LENGTHS = {
+    "duration_s": 1e6,
+    "duration_min": 6e7,
+    "duration_h": 3.6e9,
+    "duration_days": 8.64e10,
+}  # microseconds
+for _name, _unit in zip(LENGTHS, ("seconds", "minutes", "hours", "days"), strict=True):
+    REGISTER[_name] = Type(
+        f"lengths of time, in {_unit}",
+        *("length", pl.Duration("us"), "DOUBLE"),
+        called=f"Length of time in {_unit}",
+        example="36:15",
+    )
+REGISTER = _Named(REGISTER, _in_zone)
+TYPES = _Named({name: t.words for name, t in REGISTER.items()}, lambda zone: _in_zone(zone).words)
+
+
+FIRST_TYPES = frozenset(
+    {
+        *("integer", "number", "amount", "amount_comma", "boolean"),
+        *("date", "date_dmy", "date_mdy", "datetime", "category", "text"),
+    }
+)  # the ones that every version of the app knows
 
 
 def names_of_types() -> str:
     """All names in one line, the exact decimals with 2 places standing for the others."""
     return ", ".join(n for n, t in REGISTER.items() if t.family != "exact" or n.endswith("_2")) + (
-        f" (exact with {PLACES[0]} to {PLACES[-1]} places)"
+        f" (exact with {PLACES[0]} to {PLACES[-1]} places), datetime:Europe/Berlin (or another time zone)"
     )
 
 
@@ -169,24 +251,29 @@ def read_as(kind: str) -> str:
 
 
 def types_of(*families: str) -> frozenset[str]:
-    return frozenset(name for name, t in REGISTER.items() if t.family in families)
+    return _Kinds(name for name, t in REGISTER.items() if t.family in families)
 
 
 def ways_of(kind: str) -> list[str]:
     """The types that are stored like this one. The first is what people choose, the others are ways to write it."""
     own = REGISTER[kind]
+    if own.family == "length" or zone_of(kind):
+        return [kind]
     return [name for name, t in REGISTER.items() if (t.family, t.polars) == (own.family, own.polars)]
 
 
 def native(kind: str) -> str:
     """The name of a type in Polars."""
     dtype = REGISTER[kind].polars
+    if zone := zone_of(kind):
+        return f'Datetime("us", "{zone}")'
     return f"Decimal({dtype.precision}, {dtype.scale})" if kind in EXACT_TYPES else type(dtype).__name__
 
 
 WHOLE_TYPES = types_of("whole")
 EXACT_TYPES = types_of("exact")
-NUMERIC_TYPES = types_of("whole", "decimal", "exact")
+CLOCK_TYPES = types_of("clock")
+NUMERIC_TYPES = types_of("whole", "decimal", "exact", "clock", "length")  # calculated with as numbers
 SIGNED_TYPES = frozenset(
     n for n in NUMERIC_TYPES if REGISTER[n].written
 )  # may have a currency or percent sign
@@ -294,19 +381,34 @@ def _parse_dates(value: pl.Expr, formats: list[str]) -> pl.Expr:
     return _first_fit(value, [partial(as_date, f) for f in formats], pl.Date)
 
 
-def _parse_moments(value: pl.Expr) -> pl.Expr:
-    def plain(form: str, v: pl.Expr) -> pl.Expr:
+def there(value: pl.Expr, zone: str) -> pl.Expr:
+    """What the clocks in a zone showed, as moments. An hour that came twice in autumn counts as the first one, and a
+    time that was left out in spring is no moment."""
+    return value.dt.replace_time_zone(zone, ambiguous="earliest", non_existent="null")
+
+
+def _parse_moments(value: pl.Expr, zone: str | None = None) -> pl.Expr:
+    """Without an offset such as +02:00 a time is what the clocks showed, in the `zone` if there is one."""
+
+    def read(form: str, v: pl.Expr) -> pl.Expr:
         return v.str.to_datetime(form, strict=False, time_unit="us")
 
+    def plain(form: str, v: pl.Expr) -> pl.Expr:
+        return there(read(form, v), zone) if zone else read(form, v)
+
     def zoned(form: str, v: pl.Expr) -> pl.Expr:
-        moment = plain(form, v.str.replace(r"Z$", "+0000"))
-        return moment.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+        moment = read(form, v.str.replace(r"Z$", "+0000"))
+        return (
+            moment.dt.convert_time_zone(zone)
+            if zone
+            else moment.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+        )
 
     forms = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"]
     attempts = [partial(plain, f) for f in forms]
     attempts += [partial(zoned, f) for f in ("%Y-%m-%dT%H:%M:%S%.f%z", "%Y-%m-%d %H:%M:%S%.f%z")]
-    attempts.append(lambda v: v.str.to_date("%Y-%m-%d", strict=False).cast(pl.Datetime("us")))
-    return _first_fit(value, attempts, pl.Datetime("us"))
+    attempts.append(partial(plain, "%Y-%m-%d"))
+    return _first_fit(value, attempts, pl.Datetime("us", zone))
 
 
 def _exact(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
@@ -328,10 +430,36 @@ def _exact(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
     return pl.when(fits).then(value.str.replace(rf"(\.\d{{{to.scale}}})0+$", "$1").cast(to, strict=False))
 
 
-def as_kept(df: pl.DataFrame, types: dict[str, str]) -> pl.DataFrame:
+def as_kept(df: pl.DataFrame, types: dict[str, str], before: pl.DataFrame | None = None) -> pl.DataFrame:
     """Rows after the table steps, which calculate in Float64, with their exact decimals again. A column that got more
-    places than its type has, such as an average in place of a blank, stays as it is: rounding would change it."""
+    places than its type has, such as an average in place of a blank, stays as it is: rounding would change it.
+
+    Moments in a zone come back too. `before` has them under the names of today, for the hour that came twice."""
     for column, kind in types.items():
+        if (zone := zone_of(kind)) and column in df.columns and df.schema[column] == pl.Datetime("us"):
+            moment = there(pl.col(column), zone)
+            source = df.select(pl.col(ROW, column) if ROW in df.columns else column)
+            if (
+                ROW in df.columns
+                and before is not None
+                and column in before.columns
+                and ROW in before.columns
+            ):
+                source = source.join(
+                    before.select(ROW, was=column), on=ROW, how="left", maintain_order="left"
+                )
+                moment = (
+                    pl.when(pl.col("was").dt.replace_time_zone(None) == pl.col(column))
+                    .then("was")
+                    .otherwise(moment)
+                )
+            found = source.select(moment.alias(column))[column]
+            if found.null_count() == df[column].null_count():
+                df = df.with_columns(found)
+        if kind in CLOCK_TYPES and column in df.columns and df.schema[column] == pl.Float64:
+            found = df.select(_clock(column, pl.Float64()).alias(column))
+            if found.select(pl.col(column).cast(pl.Int64) / 3.6e12)[column].equals(df[column]):
+                df = df.with_columns(found[column])
         if kind in EXACT_TYPES and column in df.columns and df[column].dtype.is_float():
             exact = df.select(_exact(column, kind, df[column].dtype).alias(column))[column]
             if exact.null_count() == df[column].null_count():
@@ -346,13 +474,25 @@ def steps_done(
     if not steps:
         return df, []
     out, log = apply_steps(widened(df), steps, **options)
-    return as_kept(out, {now: types[c] for c, now in names_after(steps, types).items()}), log
+    now = names_after(steps, types)
+    before = df.select(
+        pl.col(c).alias(now.get(c, c)) for c in df.columns if c == ROW or zone_of(types.get(c, ""))
+    )
+    return as_kept(out, {now[c]: types[c] for c in now}, before), log
 
 
 def widened(lf: Any) -> Any:
-    """Rows to calculate with: exact decimals as Float64. That is the same number that reading the text gives."""
-    exact = [c for c, dtype in lf.lazy().collect_schema().items() if isinstance(dtype, pl.Decimal)]
-    return lf.with_columns(pl.col(exact).cast(pl.Float64)) if exact else lf
+    """Rows to calculate with: exact decimals as Float64, which is the number that reading the text gives, moments as
+    the clocks in their zone show them, so that a day is a day there, and times of day in hours."""
+    change = []
+    for column, dtype in lf.lazy().collect_schema().items():
+        if isinstance(dtype, pl.Decimal):
+            change.append(pl.col(column).cast(pl.Float64))
+        elif isinstance(dtype, pl.Datetime) and dtype.time_zone:
+            change.append(pl.col(column).dt.replace_time_zone(None))
+        elif dtype == pl.Time:
+            change.append(pl.col(column).cast(pl.Int64) / 3.6e12)
+    return lf.with_columns(change) if change else lf
 
 
 def in_size(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
@@ -364,22 +504,79 @@ def in_size(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
         for c, t in types.items()
         if t in SIZES and c in schema and schema[c].is_numeric()
     }
+    long = [c for c, t in types.items() if t in LENGTHS and c in schema and schema[c].is_numeric()]
     whole = {c: to for c, to in small.items() if to.is_integer()}
     if whole:
         fits = lf.select((pl.col(c).cast(to, strict=False) == pl.col(c)).all() for c, to in whole.items())
         good = fits.collect(engine="streaming").row(0, named=True)
         small = {c: to for c, to in small.items() if good.get(c, True)}
-    return lf.with_columns(pl.col(c).cast(to) for c, to in small.items()) if small else lf
+    return lf.with_columns(
+        *(pl.col(c).cast(to) for c, to in small.items()),
+        *((pl.col(c) * LENGTHS[types[c]]).round().cast(pl.Int64).cast(pl.Duration("us")) for c in long),
+    )
+
+
+def _in_the_zone(name: str, zone: str, dtype: pl.DataType) -> pl.Expr:
+    source = pl.col(name)
+    if dtype == pl.Date or (isinstance(dtype, pl.Datetime) and not dtype.time_zone):
+        return there(source.cast(pl.Datetime("us")), zone)
+    if isinstance(dtype, pl.Datetime):
+        return source.dt.convert_time_zone(zone).dt.cast_time_unit("us")
+    return _parse_moments(clean_text(name), zone)
+
+
+def _clock(name: str, dtype: pl.DataType) -> pl.Expr:
+    """A time of day, from text such as 16:55, 16:55:52 or 4:55 PM, or from a number of hours."""
+    source = pl.col(name)
+    if dtype == pl.Time:
+        return source
+    if isinstance(dtype, pl.Datetime):
+        return (source.dt.replace_time_zone(None) if dtype.time_zone else source).dt.time()
+    if dtype.is_numeric():
+        hours = source.cast(pl.Float64)
+        whole = (hours * 3.6e9).round().cast(pl.Int64, strict=False)
+        return (
+            pl.when(hours.is_between(0, 24, closed="left") & (whole < 86_400_000_000))
+            .then(whole * 1000)
+            .cast(pl.Time)
+        )
+    value = clean_text(name).str.to_uppercase()
+    return pl.coalesce(value.str.to_time(form, strict=False) for form in (*TIMES, "%H:%M:%S%.f"))
+
+
+def _length(name: str, unit: float, dtype: pl.DataType) -> pl.Expr:
+    """How long something took, as a number of these units: from 36:15 or 1:30:05 in hours, or a number as it is."""
+    source = pl.col(name)
+    if isinstance(dtype, pl.Duration):
+        return source.dt.total_microseconds() / unit
+    if dtype.is_numeric():
+        value = source.cast(pl.Float64, strict=False)
+        return pl.when(value.is_finite()).then(value)
+    value = clean_text(name)
+    parts = value.str.extract_groups(r"^(-?)(\d+):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$")
+    hours, minutes, seconds = (parts.struct.field(str(i)).cast(pl.Float64, strict=False) for i in (2, 3, 4))
+    clock = (hours * 3600 + minutes * 60 + seconds.fill_null(0)) * 1e6 / unit
+    sign = pl.when(parts.struct.field("1") == "-").then(-1.0).otherwise(1.0)
+    number = value.cast(pl.Float64, strict=False)
+    return pl.coalesce(clock * sign, pl.when(number.is_finite()).then(number))
 
 
 def cast_expr(name: str, kind: str, dtype: pl.DataType, *, exact: bool = False) -> pl.Expr:
     """Turn a source column into `kind`. Values that do not fit become null; `cast_failures` counts them. Exact
     decimals come as Float64 to calculate with, unless `exact` asks for them as they are kept."""
     if kind not in TYPES:
-        raise PipelineError(f"Unknown type '{kind}' for column '{name}'. Use one of: {', '.join(TYPES)}.")
+        raise PipelineError(f"Unknown type '{kind}' for column '{name}'. Use one of: {names_of_types()}.")
     if kind in EXACT_TYPES:
         value = _exact(name, kind, dtype)
         return (value if exact else value.cast(pl.Float64)).alias(name)
+    if zone := zone_of(kind):
+        value = _in_the_zone(name, zone, dtype)
+        return (value if exact else value.dt.replace_time_zone(None)).alias(name)
+    if kind in CLOCK_TYPES:
+        value = _clock(name, dtype)
+        return (value if exact else value.cast(pl.Int64) / 3.6e12).alias(name)
+    if kind in LENGTHS:
+        return _length(name, LENGTHS[kind], dtype).alias(name)
     if kind in SIZES:
         value, to = cast_expr(name, read_as(kind), dtype), REGISTER[kind].polars
         return pl.when(value.cast(to, strict=False).is_finite()).then(value).alias(name)
@@ -683,7 +880,11 @@ def _read_date(value: pl.Expr, form: str) -> pl.Expr:
 def _with_time(day: pl.Expr, time: pl.Expr) -> pl.Expr:
     """`with_time(day, time)`: a date and a time of day such as 16:55:52 or 4:55 PM, as one moment."""
     clock = _text(time).str.strip_chars().str.to_uppercase()
-    read = pl.coalesce(clock.str.to_time(form, strict=False) for form in TIMES)
+    hours = clock.cast(pl.Float64, strict=False)  # a column with the type of its own
+    of_day = pl.when(hours.is_between(0, 24, closed="left")).then(
+        (hours * 3.6e6).round().cast(pl.Int64) * 1_000_000
+    )
+    read = pl.coalesce(*(clock.str.to_time(form, strict=False) for form in TIMES), of_day.cast(pl.Time))
     return day.cast(pl.Date).dt.combine(read, time_unit="us")
 
 
