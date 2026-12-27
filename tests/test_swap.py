@@ -699,7 +699,7 @@ def test_another_method_for_groups(visits, tmp_path):
     assert not any(g.get("name") for g in new["result"]["groups"])
     visits.name_groups(new, offered=True)
 
-    visits.register(old, "kinds")
+    visits.register(old, "kinds", meant_for="planning", not_meant_for="prices", contact="Ada")
     visits.promote("kinds", 1, by="Ada", reason="first")
     visits.register(new, "kinds")
     before = everywhere(visits, old, tmp_path / "old", "kinds@1")

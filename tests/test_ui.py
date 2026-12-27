@@ -2262,7 +2262,7 @@ def test_whether_the_chances_of_a_model_of_time_were_right(page, tmp_path, workb
     p.split("old")
     run = p.train("cox", at=180)
     p.final_evaluation(run)
-    p.register(run, "leavers")
+    p.register(run, "leavers", meant_for="planning", not_meant_for="prices", contact="Ada")
     p.promote("leavers", 1, by="Test", reason="first")
     p.add(in_use(p, tmp_path, monkeypatch, "a"), "gone_by_now")
     page.goto(workbench)
