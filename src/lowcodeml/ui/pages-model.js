@@ -668,7 +668,7 @@ function detail(app, run) {
     verdict(app, run),
     rowsGone(run),
     notesOf(run, app),
-    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning),
+    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on ${num(mine.rows)} test rows, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this on new rows of the same kind, with the same columns known at that moment."}`), mine.warning && notice("warn", mine.warning), rows.open && notice("info", rows.open),
       table([{ key: "m", label: "Score", head: true }, { key: "test", label: "Test rows", num: true, render: (r) => num(r.test) }, mine.simple && { key: "simple", label: "Simple guess, test rows", num: true, render: (r) => num(r.simple) }, { key: "validation", label: "Validation", num: true, render: (r) => num(r.validation) }].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })), { label: "Scores on the test rows" })),
     run.beside?.length > 0 && besideParts(app, run, keep),
     allScores(run, run.task === "survival" ? "The same curve for all" : run.simple_guess ? "Simple guess" : "Always the average"),

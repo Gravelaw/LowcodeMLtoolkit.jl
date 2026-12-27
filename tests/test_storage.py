@@ -13,6 +13,7 @@ from pathlib import Path
 import duckdb
 import polars as pl
 import pytest
+import xlsxwriter
 from conftest import people
 from test_store_files import every_kind, leave_a_log
 
@@ -430,6 +431,102 @@ def test_another_file_in_the_place_of_an_original_is_never_used(tmp_path, ending
     after = p.predict(run, "people", tmp_path / "after.csv")
     assert (tmp_path / "after.csv").read_bytes() == (tmp_path / "before.csv").read_bytes()
     assert after["rows"] == before["rows"] == 300
+
+
+def in_parts(rows: pl.DataFrame, folder: Path) -> Path:
+    folder.mkdir(exist_ok=True)
+    rows[:100].write_parquet(folder / "1.parquet")
+    rows[100:].write_parquet(folder / "2.parquet")
+    return folder
+
+
+@pytest.mark.parametrize("form", ["duckdb", "parquet"])
+@pytest.mark.parametrize("made", ["query", "copy", "files"])
+@pytest.mark.parametrize("damage", ["cut", "empty", "another"])
+def test_a_damaged_table_that_the_app_wrote_is_noticed_and_made_again(
+    tmp_path, monkeypatch, form, made, damage
+):
+    monkeypatch.setattr(storage, "GRACE", 0)
+    monkeypatch.setattr(project, "STORAGE", {"duckdb": "parquet", "parquet": "duckdb"}[form])
+    p = lc.create(tmp_path / "project", task="classification")
+    p.add(as_file(people(300), tmp_path / "people.csv"), "people")
+
+    def make(name="made"):
+        if made == "query":
+            p.save_query("SELECT * FROM people", "made")
+        elif made == "copy":
+            p.save_copy("people", name)
+        else:
+            p.add(in_parts(people(300), tmp_path / "parts"), "made")
+
+    make()
+    p.storage(form, convert=True)  # the file is another one now, with the same rows
+    kept = original(p, "made")
+    assert kept.suffix == f".{form}"
+    p.roles("made", left="target")
+    p.split("made")
+    run = p.train("logistic")["id"]
+    p.predict(run, "made", tmp_path / "before.csv")
+    rows, whole = files.read(kept), kept.read_bytes()
+    kept.unlink()
+    if damage == "another":
+        assert files.write(p.store, rows.reverse(), kept.with_suffix("")) == kept
+    else:
+        kept.write_bytes(whole[: len(whole) // 2] if damage == "cut" else b"")
+    again = {
+        "query": "Make it again",
+        "copy": "Make a copy of 'people' again",
+        "files": "Import the same files",
+    }
+    for read in (
+        lambda: p.predict(run, "made", tmp_path / "after.csv"),
+        lambda: p.export(run, tmp_path / "script"),
+    ):
+        with pytest.raises(PipelineError, match=f"is damaged.*{again[made]}"):
+            read()
+    p.storage(
+        {"duckdb": "parquet", "parquet": "duckdb"}[form]
+    )  # and the project may want the other form by now
+    make("another" if made == "copy" else "made")
+    assert files.read(original(p, "made")).equals(rows)
+    assert len([f for f in kept.parent.iterdir() if f.stem == "source"]) == 1
+    p.predict(run, "made", tmp_path / "after.csv")
+    assert (tmp_path / "after.csv").read_bytes() == (tmp_path / "before.csv").read_bytes()
+
+
+def test_a_damaged_table_of_several_sheets_is_repaired_by_the_same_file(tmp_path):
+    with xlsxwriter.Workbook(tmp_path / "book.xlsx") as book:
+        for sheet, seed in (("north", 1), ("south", 2)):
+            people(80, seed=seed).write_excel(book, worksheet=sheet)
+    p = lc.create(tmp_path / "project")
+
+    def add():
+        p.add(tmp_path / "book.xlsx", "both", parts=["north", "south"], as_one=True)
+
+    add()
+    kept = original(p, "both")
+    rows = files.read(kept)
+    kept.unlink()
+    kept.write_bytes(b"")
+    with pytest.raises(PipelineError, match=r"copy of several files is damaged.*Import the same files again"):
+        data.source_scan(p.store, "both")
+    add()
+    assert files.read(original(p, "both")).equals(rows)
+
+
+def test_a_damaged_saved_result_says_how_to_get_it_back(tmp_path):
+    p = lc.create(tmp_path / "project", task="analysis")
+    p.add(as_file(people(300), tmp_path / "people.csv"), "people")
+    run = p.find_groups("people", 3)
+    p.save_result(run, "groups")
+    kept = original(p, "groups")
+    rows = files.read(kept)
+    kept.unlink()
+    kept.write_bytes(b"")
+    with pytest.raises(PipelineError, match=r"is damaged.*Save this result again, under another name"):
+        data.source_scan(p.store, "groups")
+    p.save_result(run, "again")
+    assert files.read(original(p, "groups")).equals(rows)
 
 
 def test_a_text_file_from_before_its_checksum_was_noted_works_and_gets_one(tmp_path):
