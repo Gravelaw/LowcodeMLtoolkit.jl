@@ -247,7 +247,7 @@ def _listed(name: str, place: dict) -> dict:
     for column in found["columns"]:
         column["personal"] = looks_personal(column["name"])
         column["usable"] = bool(column["target"])
-    known = {k: found.pop(k, None) for k in ("whose", "behind", "place")}
+    known = {k: found.pop(k, None) for k in ("whose", "behind", "parts", "place")}
     known_as = connections.places(connections.get(name), place, known)
     return {"connection": name, "table": place, **found, "places": known_as}
 

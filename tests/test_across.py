@@ -485,10 +485,11 @@ def test_test_rows_are_known_in_a_partition_and_in_the_whole_table(project, serv
         project.roles("copy", answer="target")
         project.split("copy")
         for other in others:
-            with pytest.raises(PipelineError, match="could show them"):
+            with pytest.raises(PipelineError, match=r"All partitions of a table .* could show them"):
                 asked(project, f"select * from shop.{other} join copy using (answer)")
             done = asked(project, f"select * from shop.{other}", limit=1000)
-            assert any("This answer counts them" in n for n in done["notes"]), other
+            [said] = [n for n in done["notes"] if "This answer counts them" in n]
+            assert "All partitions of a table count as the same rows" in said, other
         if copied == "parted":
             left = project.query("select id from copy")["id"]
             assert {*project.query("select id from shop.parted")["id"]} == {*left}

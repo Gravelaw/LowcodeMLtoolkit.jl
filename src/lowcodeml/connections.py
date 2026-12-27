@@ -111,7 +111,7 @@ def on_this_computer(address: str) -> bool:
         return False
 
 
-def places(connection: dict, table: dict, found: dict) -> dict[str, list[str]]:
+def places(connection: dict, table: dict, found: dict) -> dict:
     """What a table of a server is recognised by, whoever reads it and by whichever way: `own` is the table itself, and
     `all` also those whose rows it shows, see `behind` in `source_helper`. No name of a server or table stands in it."""
     kind, address = connection["kind"], connection.get("address") or ""
@@ -132,7 +132,8 @@ def places(connection: dict, table: dict, found: dict) -> dict[str, list[str]]:
     more = [k for t in behind or [] for k in keys(*t)] + [
         f"{data.SERVER}{s}/*" for s in servers if behind is None
     ]
-    return {"own": own, "all": list(dict.fromkeys([*own, *more]))}
+    parts = {"parts": True} if found.get("parts") else {}
+    return {"own": own, "all": list(dict.fromkeys([*own, *more])), **parts}
 
 
 def checked(connection: dict) -> dict:
