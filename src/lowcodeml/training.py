@@ -274,7 +274,7 @@ def make_split(
 
     if strategy == "horizon":
         wanted = {**ahead, "known": known, "folds": folds, "test_size": test_size, "seed": seed}
-        wanted["zone"] = core.zone_of(tables.table_types(store, table).get(by_role["time"], ""))
+        wanted["zone"] = core.zone_of(tables.table_types(store, table).get(by_role.get("time"), ""))
         settings, found = forecasting.split_settings(df, by_role, wanted)
         warnings += found
         folds_of_rows = forecasting.pf.assign_windows(df, settings)

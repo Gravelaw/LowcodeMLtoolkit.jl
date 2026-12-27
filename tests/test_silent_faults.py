@@ -371,11 +371,13 @@ def test_excel_times_errors_and_formulas(tmp_path):
     assert p.frame("b")["when"][1] == dt.datetime(2024, 1, 2, 8, 1)
 
 
-def test_times_in_parquet_are_read_as_text(tmp_path):
+def test_times_in_parquet_stay_times(tmp_path):
     pl.DataFrame({"at": [dt.time(8, 1), dt.time(9)], "x": [1, 2]}).write_parquet(tmp_path / "t.parquet")
     p = lc.create(tmp_path / "p")
-    assert p.add(tmp_path / "t.parquet")["types"]["at"] == "text"
-    assert p.frame("t")["at"].to_list() == ["08:01:00", "09:00:00"]
+    assert p.add(tmp_path / "t.parquet")["types"]["at"] == "time"
+    assert p.frame("t")["at"].to_list() == [8 + 1 / 60, 9.0]  # in hours, to calculate with
+    exact = store_files.read(data.view_path(p.store, "t"), exact=True)["at"]
+    assert exact.to_list() == [dt.time(8, 1), dt.time(9)]
 
 
 # ---- 4. combining: rows that disagree

@@ -5436,7 +5436,7 @@ def test_codes_get_names(page, workbench, tmp_path):
     page.get_by_role("button", name="Name them").click()
     box = page.get_by_role("dialog")
     box.get_by_text("Paste a list").click()
-    box.get_by_label("One code with its name in each line").fill("1, First\n2 = Second look\n9 Nothing")
+    box.get_by_label("One value with its name in each line").fill("1, First\n2 = Second look\n9 Nothing")
     box.get_by_role("button", name="Fill in the names").click()
     expect(box.get_by_text("2 names filled in. Not understood: 9 Nothing.")).to_be_visible()
     box.get_by_label("Name of 3").fill("Phase III")
