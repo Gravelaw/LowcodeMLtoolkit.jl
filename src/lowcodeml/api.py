@@ -539,8 +539,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         keep_days: int | None = Body(None),
         allow: list[str] | None = Body(None),
         things: list[str] | None = Body(None),
+        people: list[str] | None = Body(None),
     ) -> dict:
-        return assistants.choose(workspace.store(project), send, never, keep_days, allow, things)
+        return assistants.choose(workspace.store(project), send, never, keep_days, allow, things, people)
 
     # ---- changing a project
 

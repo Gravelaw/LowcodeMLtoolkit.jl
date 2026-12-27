@@ -178,6 +178,7 @@ def careful(tmp_path):
     pl.DataFrame(rows).write_csv(tmp_path / "staff.csv")
     p = lc.create(tmp_path / "p")
     p.add(tmp_path / "staff.csv", "staff")
+    counted.as_it_looks(p.store)
     return p.store
 
 

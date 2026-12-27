@@ -265,6 +265,7 @@ async def test_a_value_of_one_person_never_leaves(table, tmp_path, part, use):
 def careful(table, tmp_path):
     p = lc.create(tmp_path / "p")
     p.add(table / "staff.csv", "staff")
+    counted.as_it_looks(p.store)
     return p.store
 
 
@@ -349,6 +350,7 @@ def test_weak_spots_are_groups_of_enough_people(table, tmp_path, monkeypatch):
     """What was found for a person is kept, and an assistant that asks later hears less of it."""
     p = lc.create(tmp_path / "p", task="classification")
     p.add(table / "staff.csv", "staff")
+    counted.as_it_looks(p.store)
     p.roles("staff", left="target", patient="group")
     p.split("staff", test_size=0)
     run = p.train("logistic")["id"]
@@ -386,6 +388,7 @@ async def test_a_table_that_is_mostly_one_person_gives_no_number(tmp_path):
     pl.DataFrame(rows).write_csv(tmp_path / "staff.csv")
     p = lc.create(tmp_path / "work" / "demo")
     p.add(tmp_path / "staff.csv", "staff")
+    counted.as_it_looks(p.store)
     p.roles("staff", patient="group")
     calls = [
         ("profile_table", T),

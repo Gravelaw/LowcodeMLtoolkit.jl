@@ -690,8 +690,10 @@ def test_a_small_wide_table_with_many_blanks(torch, tmp_path):
 async def test_an_assistant_draws_checks_and_trains(torch, drawn):
     from test_mcp import Assistant, connect
 
+    from lowcodeml.counted import as_it_looks
     from lowcodeml.mcp_server import Server, Workspace
 
+    as_it_looks(drawn.store)
     client, asked = connect(Server(Workspace(drawn.store.path.parent)).mcp)
     async with client:
         call = Assistant(client, asked)

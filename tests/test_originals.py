@@ -528,6 +528,7 @@ def test_drift_and_an_assistant(clinic, tmp_path):
     from test_mcp import Assistant, connect
 
     from lowcodeml.api import Workspace
+    from lowcodeml.counted import as_it_looks
     from lowcodeml.mcp_server import Server
 
     run = combined(clinic).train("logistic")
@@ -541,6 +542,7 @@ def test_drift_and_an_assistant(clinic, tmp_path):
     clinic.add(files["patients"], "patients new")
     clinic.add(files["visits"], "visits new")
     clinic.predict(run, files, tmp_path / "a.csv", with_ids=True)
+    as_it_looks(clinic.store)
 
     async def ask():
         client, asked = connect(Server(Workspace(tmp_path / "work", [])).mcp)
