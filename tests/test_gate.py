@@ -664,6 +664,24 @@ async def test_ordinary_calls_send_no_single_value(p, tmp_path):
     assert "h" in p.store.manifest()["tables"]
 
 
+async def test_a_rare_label_of_a_formula_is_no_way_to_one_person(p, tmp_path):
+    """Neither directly nor as what is left of a total."""
+    who = {"op": "derive", "name": "who", "formula": 'if_else(id == 40, "alpha", "beta")'}
+    mark = {"op": "derive", "name": "mark", "formula": "if_else(id == 40, 1, 0)"}
+    p.steps("staff", [who, mark])
+    calls = [
+        ("stands_out", {**T, "value": "income"}),
+        ("regression", {**T, "outcome": "income", "factors": ["who"]}),
+        ("regression", {**T, "outcome": "income", "factors": ["mark", "age"]}),
+        ("summarize", {**T, "by": ["who"], "value": "income", "how": "sum"}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert not [x for x in json.loads(found[0][2])["largest"] if x["column"] == "who"]
+    for _, error, text in found[1:3]:
+        assert error and "marks fewer than 5" in text, text
+    assert json.loads(found[3][2])["rows"] == []
+
+
 async def test_another_project_keeps_what_was_closed(p, tmp_path):
     p.assistants(never=["income"])
     second = {"project": "second", "table": "again"}

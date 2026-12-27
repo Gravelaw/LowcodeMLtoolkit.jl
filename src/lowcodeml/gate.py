@@ -141,6 +141,12 @@ class Judge:
                 if said and value is not None and (name := codes.name_of(said, value)) != _text(value):
                     forms = (*forms, name)
                 (shared if n >= self.smallest else rare).update(forms)
+        # The labels that a formula made. Only the rare ones: a formula can also copy free text.
+        for column in set(schema) & set(data.derived_columns(self.store, table)) - set(types) - self.closed:
+            if schema[column] in (pl.String, pl.Boolean):
+                counts = lf.group_by(column).agg(n=size).filter(pl.col("n") < self.smallest)
+                for value, _ in counts.head(MANY).collect(engine="streaming").iter_rows():
+                    rare.update(_forms(value) if value is not None else ())
         # A table that a query made could repeat a rare label until it looks common.
         meta = data.table_meta(self.store, table)
         inputs = meta["source"].get("inputs") or {}
@@ -343,6 +349,9 @@ class Gate:
             bare = column if column in types else column.rpartition(":")[0]
             if bare in about["hidden"]:
                 raise refusal(f"Groups of '{bare}' would name single rows or people.")
+        for column in _listed(asked.get("factors")):
+            if self._is_mark(table, column, asked.get("where")):
+                raise refusal(f"'{column}' marks fewer than {self.judge.smallest} rows or people.")
         if tool in OF_VALUES:
             for where in dict.fromkeys([asked.get("where"), asked.get("before"), asked.get("after")]):
                 if few := self.judge.few(table, where):
@@ -467,6 +476,15 @@ class Gate:
                     "Fill within the column that says who a row is about."
                 )
         return None
+
+    def _is_mark(self, table: str, column: str, where: str | None) -> bool:
+        """Whether a column has two values, one of them for a few people. As a factor it would give their average."""
+        lf, _ = filtered(self.judge.store, table, where)
+        if column not in lf.collect_schema():
+            return False
+        lf = lf.filter(pl.col(column).is_not_null())
+        found = lf.group_by(column).agg(n=self.judge.size(table)).head(3).collect(engine="streaming")
+        return found.height == 2 and found["n"].min() < self.judge.smallest
 
     def _series(self, asked: dict) -> None:
         """One series is one person where the series are people, or a few of them."""
@@ -1293,6 +1311,13 @@ def _moved(gate: Gate, asked: dict, result: dict) -> dict:
             for c in {x["column"] for x in lines}
         }
         kept = gate._lines("stands_out", asked, [x for x in lines if x["label"] not in small[x["column"]]])
+        for column in {x["column"] for x in kept}:  # what the others add up to must not be about a few either
+            same = [x for x in kept if x["column"] == column and x.get("of_rows")]
+            if same and small[column] | gate.judge.about(asked["table"])["rare"]:
+                rest = round(same[0]["rows"] / same[0]["of_rows"]) - sum(x["rows"] for x in same)
+                if 0 < rest < gate.judge.smallest:
+                    least_of = min(same, key=lambda x: x["rows"])
+                    kept = [x for x in kept if x is not least_of]
         left = {(x["column"], x["label"]) for x in kept}
         gone |= {x["label"] for x in lines if (x["column"], x["label"]) not in left}
         gate.held += len(lines) - len(kept)
