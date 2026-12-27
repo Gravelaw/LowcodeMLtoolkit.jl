@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import data, scores, training
+from . import data, forecasting, scores, training
 from .portable import (
     PATTERN_TASKS,
     PipelineError,
@@ -40,10 +40,11 @@ _KNOW = re.compile(
     r"left out: |was left out\b|^Used the preparation saved|^Ended by hand|^Stopped \d|^Best of [\d,]+ trials|"
     r"^Weak trials were not stopped|^The search (ended|was ended)|^Not tried, because|trials stopped after their first|"
     r"^All in all this took|^The time was up before|^Trained on the CPU|^You asked for the|^The largest number tried|"
-    r"^Forecasts use past values|rows are flagged, more than asked|^The answer is yes from a chance|counts? the same\b|"
+    r"^Forecasts use past values|from the latest part of the history only|^Not used: |^This model does not use |^In this average, |^Left out of the average: |values to learn from lay more than|rows are flagged, more than asked|"
+    r"^The answer is yes from a chance|counts? the same\b|"
     r"^Left out, because another|^No two columns say|^Every .+ has the same number of rows|^All weights in|"
     r"^The trials learned with one seed|^The best model is not a boosted tree|^The first fold learned from|"
-    r"^Used [\d,]+ trees, the usual|Its chances were corrected afterwards|^With a direction, each split|^Learned .+ The answers stand for the average|"
+    r"^Used [\d,]+ trees, the usual|^Used [\d,]+ steps and not|^A stack gives each model its share by|Its chances were corrected afterwards|^With a direction, each split|^Learned .+ The answers stand for the average|"
     r"^Each row counts by|^Each '.+' counts once|^Every row counted the same\. |^The model keeps [\d,]+ averages"
 )
 
@@ -51,15 +52,17 @@ _KNOW = re.compile(
 # ---- one sentence
 
 
-def simplest(task: str) -> str:
+def simplest(run: dict) -> str:
     """The simplest answer, which every model has to beat."""
-    ways = {"forecasting": "repeating the last season", "survival": "giving every row the same curve"}
-    return ways.get(task, "always predicting the average")
+    if run["task"] == "forecasting":
+        return forecasting.guess_of(run)["label"]
+    return "giving every row the same curve" if run["task"] == "survival" else "always predicting the average"
 
 
 def beats_simple(run: dict) -> bool:
     metric, base = run["metric"], run.get("baseline")
-    if run["model"] == "baseline" or not base or metric not in run["summary"] or metric not in base:
+    itself = forecasting.is_guess(run) if run["task"] == "forecasting" else run["model"] == "baseline"
+    if itself or not base or metric not in run["summary"] or metric not in base:
         return True
     return mean_loss(metric, run["summary"], run["spec"]) < mean_loss(metric, base, run["spec"])
 
@@ -81,10 +84,12 @@ def in_plain_words(run: dict) -> str:
         ) + (f" {known_words(run['known'])}" if run.get("known") else "")
     target = spec["target"]
     if task == "forecasting":
-        return (
-            f"On average the forecast of {target} is {num(summary['mae']['mean'], 3)} off. Repeating the last season "
-            f"is {num(base['mae']['mean'], 3)} off."
-        )
+        text = f"On average the forecast of {target} is {num(summary['mae']['mean'], 3)} off."
+        if forecasting.is_guess(run):
+            return f"{text} It is the best of the simple guesses, which every model has to beat."
+        simple = simplest(run)
+        text += f" {simple[0].upper()}{simple[1:]} is {num(base['mae']['mean'], 3)} off."
+        return f"{text} {forecasting.verdict_words(run)}".strip()
     if task == "survival":
         return _survival_words(run)
     if task == "regression":
@@ -147,7 +152,7 @@ def verdict(run: dict) -> dict:
     plain, around = in_plain_words(run), range_words(run)
     if beats_simple(run):
         return {"better": True, "lead": plain, "more": around}
-    lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run['task'])}."
+    lead = f"By {scores.in_words(run['metric'])}, this model is not better than {simplest(run)}."
     x = _confusion(run.get("curves") or {})
     if x and (said := x["true_positive"] + x["false_positive"]):
         share = pct(said / (said + x["false_negative"] + x["true_negative"]), 0)
@@ -243,7 +248,7 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
         "scores": _scores(run, tested),
         "runs": _other_runs(store, run) if "runs" in wanted else None,
         "columns": _relied_on(run),
-        "needs": {"text": f"{', '.join(read_inputs(run['spec']))}."},
+        "needs": {"text": _needs(run)},
     }
     more = [{"key": p, "title": PARTS[p], **made[p]} for p in wanted if made[p]]
     checksum = sha256_file(store.path / "runs" / run["id"] / "model.json")
@@ -260,6 +265,13 @@ def summary(store: Store, run_id: str | int, parts: list[str] | None = None) -> 
         "saved": {"split": run["split"], "model_sha256": checksum, "compared": compared},
         "request": {"action": "summary", "params": {"run": run["id"], "parts": wanted}},
     }
+
+
+def _needs(run: dict) -> str:
+    text = f"{', '.join(read_inputs(run['spec']))}."
+    if run["task"] == "forecasting" and (plan := forecasting.pf.used_ahead(run["spec"])):
+        text += f" For the periods to forecast, rows with {', '.join(plan)} filled in and {run['spec']['target']} blank."
+    return text
 
 
 def _tested(run: dict, split: dict | None) -> dict | None:
@@ -334,7 +346,7 @@ def _scores(run: dict, tested: dict | None) -> dict:
     if run["metric"] == "bias":
         note = f"Bias: {about}."
     if run["task"] not in PATTERN_TASKS:
-        note += f" The simple guess is {simplest(run['task'])}."
+        note += f" The simple guess is {simplest(run)}."
     return {"text": _range_words(tested.get("range")), "note": note, "columns": columns, "rows": rows}
 
 

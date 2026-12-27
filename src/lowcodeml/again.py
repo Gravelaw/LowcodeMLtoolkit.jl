@@ -265,7 +265,7 @@ def go_on(
     if trials is not None and (isinstance(trials, bool) or not isinstance(trials, int) or trials < 1):
         raise PipelineError("trials says how many more to try: a whole number from 1.", "usage")
     earlier.trials = [
-        t for t in earlier.trials if t.get("model") != "stack"
+        t for t in earlier.trials if t.get("model") not in ("stack", "average")
     ]  # it is put together again at the end
     done = len(earlier.trials)
     if not any(t["mean"] is not None for t in earlier.trials):

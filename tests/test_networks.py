@@ -26,7 +26,7 @@ def node(key, kind, /, **settings):
 
 
 # The one for readings over time needs columns that hold some: see test_sequences.py.
-READY = [name for name in networks.TEMPLATES if name != "over_time"]
+READY = [t["name"] for t in networks.templates("regression") if t["name"] != "over_time"]
 
 
 def chain(*nodes, more=()):
@@ -86,7 +86,7 @@ def problem(graph, inputs=INPUTS):
 
 
 def test_every_ready_made_network_fits_a_table(drawn):
-    for one in networks.templates():
+    for one in networks.templates("regression"):
         said = drawn.check_network(one["graph"])
         if one["name"] == "over_time":  # this table has no readings, and it says where they come from
             assert not said["ready"] and "Combine tables" in said["problems"][0]["text"]
@@ -343,6 +343,7 @@ def test_the_example_leaves_no_setting_out():
     never |= {("attention", "order")} | {
         (kind, k) for kind in ("readings", "recurrent", "window") for k in pn.BLOCKS[kind]["settings"]
     }  # in test_sequences.py
+    never |= {(kind, k) for kind in ("per_step", "cut", "neighbours") for k in pn.BLOCKS[kind]["settings"]}
     never |= {("tokens", "ranges")}  # it takes the place of waves, see `ranged`
     never |= {("output", k) for k in [*pn._LOSS, "members"]}  # these have tests of their own
     assert seen == every - never

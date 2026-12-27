@@ -338,3 +338,18 @@ def test_a_trial_keeps_the_average_that_its_run_asked_for(split):
     one = split.train(from_trial=(run["id"], run["best_trial"]))
     assert one["averaged"] == run["averaged"] and one["summary"] == run["summary"]
     assert any("An average of 3 models" in n for n in one["notes"])
+
+
+def test_forecasts_put_together_go_on_too(tmp_path, monkeypatch):
+    p = start_forecast(tmp_path, shops())
+    p.split("sales", horizon=4, folds=3)
+    limits = {"trials": 8, "models": ["ets", "last_value", "lightgbm"], "stack": True}
+    whole = p.tune(**limits)
+    assert whole["trials"][-1]["model"] == "average"
+    add = cut_after(monkeypatch, 5)
+    with pytest.raises(Cut):
+        p.tune(**limits)
+    monkeypatch.setattr(kept.Kept, "add", add)
+    assert tried(p.train(continue_from=unfinished(p))) == tried(whole)
+    more = p.train(continue_from=whole["id"], search={"trials": 2})
+    assert sum(t["model"] == "average" for t in more["trials"]) == 1

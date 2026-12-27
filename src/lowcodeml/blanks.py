@@ -185,6 +185,7 @@ def patterns(store: Store, table: str, progress=lambda stage, share=None: None) 
     from . import clean
     from .profile import profile
 
+    tables.wait_for_yes(store, table)
     progress("Reading the table")
     facts = profile(store, table, progress=progress)
     progress("Looking for blanks")

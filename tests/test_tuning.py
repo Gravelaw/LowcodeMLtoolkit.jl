@@ -237,10 +237,13 @@ def test_a_forecast_is_searched_too(tmp_path):
     assert run["model"] in ("last_value", "ridge", "lightgbm")
     scored = [t["mean"] for t in run["trials"] if t["mean"] is not None]
     assert run["trials"][run["best_trial"] - 1]["mean"] == min(scored)
+    # Smoothing has no settings to try. When it leads, the search goes on with the others.
+    more = p.tune(trials=8, models=["last_value", "ets", "arima", "ridge", "lightgbm"])
+    assert (more["model"], len(more["trials"])) == ("ets", 8)
     one = p.tune("ridge", trials=5)
     assert one["trials"][0]["params"] == {} or "alpha" in one["spec"]["params"]
-    with pytest.raises(PipelineError, match="cannot be stacked"):
-        p.tune(trials=8, stack=True)
+    both = p.tune(trials=6, models=["last_value", "ets", "ridge"], stack=True)
+    assert both["tuning"]["asked"]["stack"]
     with pytest.raises(PipelineError, match="no preparation"):
         p.tune("ridge", trials=8, space={"prep.bins": [0, 4]})
 

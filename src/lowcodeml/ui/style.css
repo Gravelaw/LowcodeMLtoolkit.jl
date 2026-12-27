@@ -1417,6 +1417,10 @@ section,
 .fold {
   background: var(--tint);
 }
+.strip-bar > .test {
+  min-width: max-content; /* its word stays whole, also when few rows are locked */
+  padding-right: var(--space-10);
+}
 .test {
   margin-left: var(--space-6);
   background: var(--gold);
@@ -1971,7 +1975,22 @@ form > [role="alert"]:empty,
   min-width: 0;
 }
 .dashboard > .part.full,
-.dashboard > /* Report: headings and own text between the results, and the place where one is added. */
+.dashboard > .empty {
+  grid-column: 1 / -1;
+}
+/* The number of a tile is its largest word, so the sentence below it is plain text. */
+.dashboard .big {
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+/* The other tools of a chart are there in full screen, and its keys work in the tile too. */
+.dashboard .chart-box:not(:fullscreen) .chart-tools > :not(.larger) {
+  display: none;
+}
+.dashboard.aged {
+  opacity: 0.55;
+}
+/* Report: headings and own text between the results, and the place where one is added. */
 .own-heading > header > :is(h2, h3) {
   font-size: var(--text-large);
 }
@@ -1997,21 +2016,6 @@ form > [role="alert"]:empty,
   margin: 0;
   padding: 0;
   list-style: none;
-}
-.empty {
-  grid-column: 1 / -1;
-}
-/* The number of a tile is its largest word, so the sentence below it is plain text. */
-.dashboard .big {
-  font-size: var(--text-title);
-  font-weight: 600;
-}
-/* The other tools of a chart are there in full screen, and its keys work in the tile too. */
-.dashboard .chart-box:not(:fullscreen) .chart-tools > :not(.larger) {
-  display: none;
-}
-.dashboard.aged {
-  opacity: 0.55;
 }
 .filter-sheet {
   width: 280px;

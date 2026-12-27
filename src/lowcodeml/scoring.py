@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import each_row, own_code, portable_network
+from . import each_row, own_code, portable_network, pretrained
 from . import portable as core
 from . import portable_forecast as pf
 from .each_row import Each, in_one
@@ -47,6 +47,8 @@ class Scorer:
             raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]
+        if pretrained.used_by(self.fitted["model"]):
+            pretrained.look_here(self.folder)
         self.names_sha256 = None
         if (names := self.folder / "names.json").is_file():
             self.spec["group_names"] = {k: str(v["name"]) for k, v in read_json(names).items()}
@@ -61,6 +63,21 @@ class Scorer:
         numbered = self.folder.name if self.folder.name.isdigit() else None
         self.run = self.manifest.get("run", numbered)
         self.version = int(numbered) if self.manifest and numbered else None
+
+    def ask(self, since: str | None, ahead: float | None = None) -> Scorer:
+        """The same model, asked about rows that have been there for a while. `since` is the column with that time."""
+        if since:
+            self.fitted = core.ask_under_way(self.fitted, since, ahead)
+            self.spec = self.fitted["spec"]
+        elif ahead is not None:
+            raise PipelineError(
+                "Say in `since` which column holds how long each row has been there.", "usage"
+            )
+        return self
+
+    @property
+    def under_way(self) -> dict | None:
+        return self.spec.get("under_way")
 
     @cached_property
     def learned(self) -> each_row.Learned | None:
@@ -86,7 +103,7 @@ class Scorer:
     def values(self, frame: pl.DataFrame) -> np.ndarray:
         """Plain predictions, to compare with known answers."""
         if self.forecasts:
-            return pf.forecast_rows(self.fitted, frame)[0][self.spec["target"]].to_numpy()
+            return pf.forecast_rows(self.fitted, frame, whole=False)[0][self.spec["target"]].to_numpy()
         return core.predict_pipeline(self.fitted, frame)[0]
 
     def frame(self, lf: pl.LazyFrame, from_rows: bool = True, refuse_unread: bool = True) -> pl.DataFrame:
@@ -107,10 +124,11 @@ class Scorer:
         output: str = "label",
         unseen_total: Counter | None = None,
         from_rows: bool = True,
+        plan: dict | None = None,
     ) -> tuple[pl.DataFrame, list[str]]:
         """Predictions and notes. `unseen_total` adds up values that were never seen in training, by column, blanks
         where there were none, as "column, blank", and answers that are missing or far too large. `from_rows` tells
-        how the frame was made."""
+        how the frame was made. `plan` is for a forecast: another value for columns that are known in advance."""
         if output not in core.OUTPUTS:
             raise PipelineError(f"output must be one of: {', '.join(core.OUTPUTS)}.")
         if output == "range" and self.spec["task"] not in ("regression", "forecasting"):
@@ -118,8 +136,10 @@ class Scorer:
                 "Only a predicted number has a range. Ask for the probability instead.", "usage"
             )
         if self.forecasts:
-            result, _, notes = pf.forecast_rows(self.fitted, frame)
+            result, _, notes = pf.forecast_rows(self.fitted, frame, plan)
             return result, notes
+        if plan:
+            raise PipelineError("Only a forecast can be made for another plan.", "usage")
         result, unseen = core.predictions_table(self.fitted, frame, output)
         if unseen_total is not None:
             unseen_total.update(unseen)
@@ -140,12 +160,39 @@ class Scorer:
             unseen_total.update({f"{c}, blank": n for c, n in (left | blanks).items()})
             unseen_total.update({f"{target}, {k}": n for k, n in ((NO_ANSWER, endless), (FAR, far)) if n})
         notes += left_notes(left) + blank_notes(blanks, frame.height)
+        if self.under_way:
+            notes = [*self._from_here(frame, result), *notes]
         outside = each_row.far_rows(frame, self.learned or {})
         if unseen_total is not None:
             unseen_total.update({f"{c}, {OUTSIDE}": int(rows.sum()) for c, rows in outside.items()})
         notes += each_row.far_words(frame, self.learned or {}, outside)
         notes += self._beyond(frame, outside) + core.rule_notes(self.spec, frame)
         return result, notes + reach_notes(target, endless, far, self.fitted.get("largest"))
+
+    def _from_here(self, frame: pl.DataFrame, result: pl.DataFrame) -> list[str]:
+        """What the chance of rows already under way is about, and which rows have none."""
+        since, ahead = self.under_way["since"], self.under_way["ahead"]
+        so_far, longest = frame[since].cast(pl.Float64).fill_nan(None), core.longest_watched(self.fitted)
+        notes = [
+            f"The chance is about the next {ahead:g}, counted from the {since} that each row has reached. The other columns "
+            "must say how the row was at its start."
+        ]
+        unknown, far = int((so_far.is_null() | (so_far < 0)).sum()), so_far.filter(so_far + ahead > longest)
+        if unknown:
+            notes.append(f"{unknown:,} row(s) have no usable '{since}', so their chance is blank.")
+        if len(far):
+            notes.append(
+                f"{len(far):,} row(s) have no chance: nothing is known about {far.min() + ahead:g} or later, because no "
+                f"training row was watched longer than {longest:g}."
+            )
+        return notes
+
+    def plan_sha256(self, frame: pl.DataFrame, plan: dict | None = None) -> str | None:
+        """A checksum of the plan that a forecast was made for. None for models that use no plan."""
+        if not self.forecasts or not pf.used_ahead(self.spec):
+            return None
+        panel = pf.build_panel(frame, self.spec["split"], self.spec["target"])
+        return pf.plan_checksum(pf.change_plan(panel, self.spec, plan or {}), self.spec)
 
     def _beyond(self, frame: pl.DataFrame, said: Container[str] = ()) -> list[str]:
         """Notes on values that no range of a network has seen, see `networks.ranges_read`, unless it is said."""
@@ -438,6 +485,8 @@ def _check_model(model: dict, width: int | None) -> None:
             raise ValueError("the last layer does not fit the answer")
     elif kind == "graph":
         portable_network.check(model, width, len(seen) if many else 1)
+        for other in model.get("others", []):
+            portable_network.check(other, model["width"], 1)
     elif kind == "random_forest":
         count = len(seen) if many else 1
         if not isinstance(model["trees"], int) or model["trees"] < 1 or len(model["texts"]) != count:
@@ -445,9 +494,34 @@ def _check_model(model: dict, width: int | None) -> None:
         for name in ("prior", "center"):
             if model.get(name) is not None:
                 _finite(model[name], (count,))
+    elif kind == "steps":
+        steps, codes = model["steps"], model["codes"]
+        if (
+            not isinstance(steps, int)
+            or not 1 <= steps <= 1000
+            or 1 not in codes
+            or codes != sorted({0, *codes})
+        ):
+            raise ValueError("the steps of time do not fit the outcomes")
+        _check_model(model["inside"], width + 1)
+        _finite(model["shifts"], (steps, len(codes) - 1))
+        if _finite(model["slope"], ()) < 0 or model["outcomes"] < codes[-1]:
+            raise ValueError("the correction of the chances is wrong")
+        if max(model["curve"]["hazard"]) > steps:
+            raise ValueError("the curve goes beyond the last step")
     elif kind in ("lightgbm", "xgboost"):
         if not isinstance(model["text"], str):
             raise ValueError("the trees are missing")
+    elif kind == "pretrained":
+        config = model["config"]
+        sizes = [
+            config[k] for k in ("patch", "width", "heads", "head_size", "layers", "usual_lines", "usual_rows")
+        ]
+        if not all(isinstance(n, int) and 0 < n <= 100_000 for n in [*sizes, model["lags"]]):
+            raise ValueError("the settings of the pretrained model are wrong")
+        levels = _finite(config["levels"], (None,))
+        if 0.5 not in config["levels"] or (np.diff(levels) <= 0).any():
+            raise ValueError("the levels of the pretrained model are wrong")
     elif kind == "rebuilt":
         portable_network.check(model["network"], width, width)
         _finite(model["usual"], (width,))
@@ -592,6 +666,9 @@ def score_file(
     recorder: Recorder | None = None,
     with_ids: bool = False,
     known_rows: Callable[[str], list[str]] | None = None,
+    plan: dict | None = None,
+    since: str | None = None,
+    ahead: float | None = None,
     rejects: str | Path | None = None,
     rename: dict[str, str] | Callable[[list[str]], dict[str, str]] | None = None,
 ) -> dict:
@@ -601,11 +678,14 @@ def score_file(
     repeating the same request returns the earlier result instead of scoring again. `reasons` adds that many
     columns with what pushed each prediction most. A `recorder` counts the rows as live use of the model.
     `with_ids` puts the columns that name the rows in front, for a model without an id column. `known_rows` gets the
-    checksum of the input and returns notes when the model has learned from these rows. One value that does not fit
-    refuses the file; with `rejects`, a .csv file, such rows go there with their number and the reason, and the others
-    are scored. `rename` says which columns the model knows under another name: {name in the file: name of the model},
-    or a function that gets the columns.
+    checksum of the input and returns notes when the model has learned from these rows. `plan` gives columns that a
+    forecast knows in advance another value. `since` is for a model of the time until something happens: the column with
+    how long each row has been there already. The answer is then the chance that it happens within the next `ahead`.
+    One value that does not fit refuses the file; with `rejects`, a .csv file, such rows go there with their number and
+    the reason, and the others are scored. `rename` says which columns the model knows under another name: {name in the
+    file: name of the model}, or a function that gets the columns.
     """
+    scorer.ask(since, ahead)
     source, out = Path(source), Path(out)
     if out.suffix.lower() not in (".csv", ".parquet"):
         raise PipelineError("Write predictions to a .csv or .parquet file.")
@@ -634,6 +714,10 @@ def score_file(
             request["read_as"] = rename
         if scorer.names_sha256:  # other names are another answer
             request["names_sha256"] = scorer.names_sha256
+        if plan:
+            request["plan"] = plan
+        if scorer.under_way:
+            request["under_way"] = scorer.under_way
         if run_key and out.is_file() and manifest_path.is_file():
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
@@ -649,7 +733,13 @@ def score_file(
         if rejects:
             lf, refused = _set_apart(lf, core.read_inputs(scorer.spec))
         frame = scorer.frame(lf)
-        result, notes = scorer.table(frame, output)
+        result, notes = scorer.table(frame, output, plan=plan)
+        highest = None
+        if scorer.under_way:
+            chance = result[core.survival_columns(scorer.spec)["chance"]]
+            highest = chance.arg_sort(descending=True, nulls_last=True)
+        if (sha := scorer.plan_sha256(frame, plan)) is not None:
+            request["plan_sha256"] = sha
         if scorer.manifest and scorer.learned is None and not scorer.forecasts:
             notes.append(NOT_KNOWN)
         if refused is not None and refused.height:
@@ -724,7 +814,8 @@ def score_file(
     write_json(manifest_path, manifest)
     if recorder:  # only now, so a file that was not written does not count
         recorder.add(*live)
-    first = tables.json_rows(result.head(FIRST_ROWS)) if with_ids else None
+    shown = result if highest is None else result[highest.head(FIRST_ROWS)]  # who is most likely to be next
+    first = tables.json_rows(shown.head(FIRST_ROWS)) if with_ids else None
     return {**manifest, "path": str(out), "unchanged": False, "replaced": replaced, "first": first}
 
 

@@ -910,6 +910,12 @@ def _split(store: Store, table: str) -> str | None:
     return active["id"] if active and active["table"] == table else None
 
 
+def _locked(store: Store, table: str) -> str | None:
+    """Which rows of the table are test rows of other tables. A person's yes changes nothing about that."""
+    held = {k: v for k, v in (store.table_entry(table).get("locked") or {}).items() if k != "fine"}
+    return tables.digest([tables.lock_of(store, table), held]) if held else tables.lock_of(store, table)
+
+
 def _place(store: Store, table: str, understand: str | None, where: str | None = None):
     return samples.folder(store) / f"{table}-{_key(store, table, understand, where)}.json"
 
@@ -1119,6 +1125,7 @@ def _put_together(
         "table": table,
         "made": now(),
         "split": _split(store, table),
+        "locked": _locked(store, table),
         "made_of": tables.fingerprint(store, table),
         "understand": understand,
         "target": target,
@@ -1166,8 +1173,8 @@ def kept_overview(
     same = [
         e
         for e in earlier
-        if (e["table"], e["understand"], e.get("where"), e["split"])
-        == (table, understand, where, _split(store, table))
+        if (e["table"], e["understand"], e.get("where"), e["split"], e.get("locked"))
+        == (table, understand, where, _split(store, table), _locked(store, table))
     ]
     return _shown(store, max(same, key=lambda e: e["made"])) | {"old": True} if same else None
 

@@ -28,7 +28,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
   const limit = () => ({ ...(rest && !trials.value.trim() ? {} : { trials: number(trials, "Trials") }), ...(minutes.value.trim() ? { minutes: number(minutes, "Minutes") } : {}), ...(each.value.trim() ? { trial_seconds: number(each, "Seconds for one trial") } : {}) });
   if (auto && more) return { node: h("div", { class: "form" }, limits), read: limit };
   if (auto) {
-    const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network"].includes(key)), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity) && (key !== "xgboost" || info.xgboost));
+    const known = kinds.filter(([key]) => !["baseline", "stack", "custom_network", "average", "pretrained"].includes(key)), usual = info.auto[task].filter((key) => rows <= (info.auto_rows[key] ?? Infinity) && (key !== "xgboost" || info.xgboost));
     const mix = checks("Kinds of models to try", known, usual, "All start with their usual settings. The weaker half drops out after each stage, so most of the time goes to the ones that suit your data."), stack = checkbox(false);
     const all = task === "forecasting" ? app.info.forecasters : app.info.models, each = Object.fromEntries(known.filter(([key]) => Object.keys(spaces[key] ?? {}).length).map(([key, label]) => [key, kindForm(label.split(" (")[0], spaces[key], { ...all[key].params, ...all[key].also?.[task] }, names, number)]));
     const aim = aims(all, task, () => mix.chosen), card = checkbox(false), onCard = h("div", { hidden: true }, tick("Use the graphics card for XGBoost", card), rows < info.card_rows && h("small", null, `With fewer than ${num(info.card_rows)} rows the processor is faster, so it is used anyway.`));
@@ -51,7 +51,7 @@ export function searchForm(app, { task, model, rows, kinds, boxes = {}, names = 
     });
     show();
     return {
-      node: h("div", { class: "form" }, limits, kindsFold, task !== "forecasting" && tick("Also try the best ones together (a stack). This needs much of the time", stack)),
+      node: h("div", { class: "form" }, limits, kindsFold, tick(task === "forecasting" ? "Also try the average of the best ones" : "Also try the best ones together (a stack). This needs much of the time", stack)),
       read() {
         if (!mix.chosen.length) throw new Error("Choose at least one kind of model to try.");
         const space = {}, params = { ...aim.read(), ...(card.checked && !onCard.hidden ? { "xgboost.device": "auto" } : {}) };
@@ -184,7 +184,7 @@ export function searchResult(run, keep, { label, setting, pick }) {
       note: `${better} is better. When the line has long been flat, more trials would hardly help.` })]);
   }
   if (several) {
-    const title = "Score by kind of model", lanes = [...tuning.kinds.map((k) => k.model), ...(done.some((t) => t.model === "stack") ? ["stack"] : [])].map((m) => ({ label: label(m), points: done.filter((t) => t.model === m).map((t) => ({ x: t.mean, tone: t === best ? "--c2" : "--c1", tip: tipOf(t) })) })).filter((l) => l.points.length);
+    const title = "Score by kind of model", lanes = [...tuning.kinds.map((k) => k.model), ...["stack", "average"].filter((m) => done.some((t) => t.model === m))].map((m) => ({ label: label(m), points: done.filter((t) => t.model === m).map((t) => ({ x: t.mean, tone: t === best ? "--c2" : "--c1", tip: tipOf(t) })) })).filter((l) => l.points.length);
     const left = tuning.kinds.filter((k) => k.left_after != null);
     if (lanes.length) parts.push([title, chart({ title, keep: keep(title, "Every trial on the same folds."), legend: legendOf([["A trial", "--c1"], ["The best trial", "--c2"]]), svg: swarm(title, lanes, name, { zero: false }), data: { columns: [{ key: "model", label: "Model" }, { key: "trials", label: "Trials", num: true }, { key: "best", label: `Best ${name}`, num: true }], rows: lanes.map((l) => { const mine = done.filter((t) => label(t.model) === l.label).sort((a, b) => cost(a) - cost(b)); return { model: l.label, trials: mine.length, best: mine[0].mean }; }) },
       note: `${better} is better.${left.length ? ` Dropped on the way, because others did better: ${left.map((k) => `${label(k.model)} after ${plural(k.left_after, "trial")}`).join(", ")}.` : ""}` })]);
@@ -223,7 +223,7 @@ export function searchResult(run, keep, { label, setting, pick }) {
       failed > 0 && h("small", null, `${plural(failed, "trial")} could not be trained.`),
       table([pick.column, several && { key: "model", label: "Model", render: (t) => label(t.model) },
         ...(one ?? []).map((k) => ({ key: k, label: setting(k), num: true, render: (t) => words(t.all[k]) })),
-        several && { key: "settings", label: "Settings", wrap: true, render: (t) => (t.trial <= usual ? "the usual ones" : tried(t.model).map((k) => `${setting(k).toLowerCase()} ${words(t.all[k])}`).join(", ") || (t.model === "stack" ? t.params.models.map(label).join(" + ") : "")) },
+        several && { key: "settings", label: "Settings", wrap: true, render: (t) => (t.trial <= usual ? "the usual ones" : tried(t.model).map((k) => `${setting(k).toLowerCase()} ${words(t.all[k])}`).join(", ") || (["stack", "average"].includes(t.model) ? t.params.models.map(label).join(" + ") : "")) },
         { key: "mean", label: name, num: true, render: (t) => (t.mean != null ? scoreText(run.metric, t.mean) : t.slow ? "too slow" : t.problem ? h("span", { class: "bad", title: t.problem }, "failed") : `stopped at ${num(t.first_fold)}`) },
         { key: "sd", label: "±", num: true, render: (t) => (t.sd == null ? "" : num(t.sd)) }, { key: "seconds", label: "Seconds", num: true, render: (t) => num(t.seconds, 1) }].filter(Boolean), order, { label: "All trials", picked: (t) => t.trial === run.best_trial })));
 }
