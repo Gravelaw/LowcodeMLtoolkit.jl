@@ -36,6 +36,7 @@ from .project import (
     check_name,
     digest,
     fill_folder,
+    no_room,
     now,
     read_json,
     read_kept,
@@ -356,7 +357,11 @@ def add_table(
                 with contextlib.suppress(OSError):
                     replace(view, kept)
                     write_json(kept.with_suffix(".json"), [])
-        except pl.exceptions.PolarsError as error:
+        except (pl.exceptions.PolarsError, OSError) as error:
+            if full := no_room(store.path):
+                raise full from error
+            if isinstance(error, OSError):
+                raise
             message = f"The file could not be read: {_first_line(error)}."
             raise _title_rows(message, meta) or PipelineError(message, "unreadable") from error
         del meta["likely_header"], meta["first_rows"]

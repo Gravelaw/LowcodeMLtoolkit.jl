@@ -129,7 +129,7 @@ export function splitForm(app, name, info, done) {
   return form("Set aside", async (say) => {
     const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: positive.value || null, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
     if (made) done();
-  }, fillsNote(name, info), field("Test rows (%)", test), field("Method", strategy), which,
+  }, fillsNote(name, info), info.aside_before && notice("warn", `${plural(info.aside_before.rows, "row")} of ${name} ${info.aside_before.rows === 1 ? "is a test row" : "are test rows"} already, set aside in ${info.aside_before.in.join(" and ")}. New ones are chosen here, and new models will learn from most of the old ones. So a new model can only be scored on the new test rows.`), field("Test rows (%)", test), field("Method", strategy), which,
   fold("More", h("div", { class: "two" }, field("Folds", folds, "Parts that take turns as the check while a model is chosen."), field("Seed", seed, "The same seed gives the same rows."))),
   app.view.split && h("small", null, "Runs on different splits cannot be ranked against each other."));
 }

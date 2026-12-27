@@ -100,6 +100,17 @@ def question(manifest: dict, table: str) -> dict | None:
     }
 
 
+def aside(store: Store, table: str) -> dict | None:
+    """How many rows of a table without test rows of its own are test rows elsewhere, for whoever sets some aside here."""
+    found = tables.locks(store.manifest())
+    if table in found or not (split_id := tables.lock_of(store, table)):
+        return None
+    held = tables.held_rows(store, table)
+    split = read_json(store.path / "splits" / split_id / "split.json")
+    rows = tables.test_count(store, table, split)
+    return {"rows": rows, "in": list(held["from"]) if held else [split["table"]]} if rows else None
+
+
 def sure(store: Store, table: str) -> None:
     """Refuse to learn from a table that may show test rows."""
     if asked := question(store.manifest(), table):
@@ -190,8 +201,7 @@ def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str], t
         split = read_json(folder / "split.json")
         if split["snapshot"] == meta["id"] or not split["rows"]["test"]:
             continue  # the very same rows: they are locked by their number
-        own = tables.origins(meta)
-        related = any(split_id not in own[sha] for sha in own.keys() & split.get("origins", {}).keys())
+        related = _related(meta, split)
         found = _match(store, rows, split, related, named_by)
         if found is None:
             continue
@@ -225,6 +235,27 @@ def find(store: Store, meta: dict, rows: pl.LazyFrame, splits: dict[str, str], t
         **({"hidden": sorted(hidden)} if hidden else {}),
         **({"unclear": unclear} if unclear else {}),
     }
+
+
+def _related(meta: dict, split: dict) -> bool:
+    """Whether a table was made from a file of this split, and not from rows that left its test rows out."""
+    own = tables.origins(meta)
+    return any(split["id"] not in own[sha] for sha in own.keys() & split.get("origins", {}).keys())
+
+
+def seen_before(store: Store, table: str, splits: list[dict]) -> dict[str, pl.Series]:
+    """The rows of a table that are test rows of these splits, by split. A pipeline copies its sources each time, so no
+    file says that a table holds rows of an older one."""
+    meta = tables.table_meta(store, table)
+    rows = core.cast_table(tables.source_scan(store, table), meta["types"])
+    named_by = [c for c in _named_by(store, table, meta) if _one_each(rows, c)] if splits else []
+    out = {}
+    for split in splits:
+        if (store.path / "splits" / split["id"] / "test.parquet").is_file() and split["rows"]["test"]:
+            found = _match(store, rows, split, _related(meta, split), named_by)
+            if found and found[0].len():
+                out[split["id"]] = found[0]
+    return out
 
 
 def _match(

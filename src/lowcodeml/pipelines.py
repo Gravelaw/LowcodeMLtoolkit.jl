@@ -57,6 +57,7 @@ from .project import (
     digest,
     file_lock,
     held,
+    no_room,
     now,
     read_json,
     read_lines,
@@ -269,6 +270,7 @@ def save(
     once: dict[str, list[str]] | None = None,
     changed_only: dict[str, dict | None] | None = None,
     answers: str | None = None,
+    settle: int | None = None,
 ) -> dict:
     """Keep a pipeline, or change its settings. `once` adds the rule "not repeated" to tables, `expected` is the age at
     which its rows count as late, such as "1 day", and "" takes it away.
@@ -276,6 +278,9 @@ def save(
     `changed_only` says for copied tables how to ask for no more than what changed: {"orders": {"changed": "updated_at",
     "id": ["id"], "back": 1, "full": 7}}. `id` names each row, `back` is how many days to look back, `full` after how many days everything is
     copied again. None copies everything each time.
+
+    `settle` is how many seconds a file has to rest before a run reads it. A program that writes with longer pauses needs
+    more than the usual 10.
 
     `answers` is a registered model that scores the finished table after each run, or forecasts from it. Its version in
     production is used, or a fixed one such as "churn@3". "" takes that away."""
@@ -294,6 +299,8 @@ def save(
         info["keep"] = _number(keep, 1, 1000, "The number of versions to keep")
     if least is not None:
         info["least"] = _number(least, 0, 100, "The share of rows that has to come")
+    if settle is not None:
+        info["settle"] = _number(settle, 0, 3600, "The seconds that a file has to rest")
     if expected is not None:
         info.pop("expected", None)
         if expected.strip():
@@ -325,7 +332,9 @@ def save(
 
     store.update(change)
     settings = {
-        k: v for k, v in info.items() if k in ("keep", "least", "expected", "changed_only", "answers")
+        k: v
+        for k, v in info.items()
+        if k in ("keep", "least", "expected", "changed_only", "answers", "settle")
     }
     store.audit("pipeline changed" if old else "pipeline made", pipeline=name, table=table, **settings)
     return status(store, name)
@@ -510,7 +519,12 @@ def refresh(
         write_json(folder / "running.json", {"started": now(), "who": who, "pid": os.getpid()})
         line: dict[str, Any] = {"started": now(), "who": who}
         try:
-            result = _run(store, name, info, who, anyway, large, everything, progress, line)
+            try:
+                result = _run(store, name, info, who, anyway, large, everything, progress, line)
+            except Exception as error:
+                if not isinstance(error, Stopped) and (full := no_room(store.path)):
+                    raise full from error
+                raise
         except PipelineError as error:
             said = {"code": error.code, "error": str(error)}
             line |= {"result": "stopped" if isinstance(error, Stopped) else "failed", **said}
@@ -690,7 +704,7 @@ class _Copier:
     ):
         self.draft, self.progress, self.line, self.everything = draft, progress, line, everything
         self.large, self.ways = large or info.get("large", False), info.get("changed_only", {})
-        self.reach = folder / "reach.json"
+        self.reach, self.settle = folder / "reach.json", info.get("settle")
 
     def known(self) -> dict[str, dict]:
         return read_json(self.reach) if self.reach.is_file() else {}
@@ -802,7 +816,9 @@ def _read_files(copier: _Copier, which: list[str], who: str, alone: int) -> None
         place = copier.draft.table_entry(t)["place"]
         for wait in (*(WAITS if who == "schedule" else ()), None):
             try:
-                done = by_file.refresh(copier.draft, t, keep_test_rows=False, progress=copier.progress)
+                done = by_file.refresh(
+                    copier.draft, t, keep_test_rows=False, settle=copier.settle, progress=copier.progress
+                )
             except PipelineError as error:
                 if place["kind"] != "folder" and error.code == by_file.AWAY:
                     away.append(str(error))  # often a list that somebody added once
@@ -1065,6 +1081,7 @@ def status(store: Store, name: str) -> dict:
         "keep": info["keep"],
         "least": info["least"],
         "expected": info.get("expected"),
+        "settle": info.get("settle", by_file.SETTLE),
         "changed_only": info.get("changed_only", {}),
         "answers": _answers_of(store, name, info),
         "waits": info.get("waits", False),

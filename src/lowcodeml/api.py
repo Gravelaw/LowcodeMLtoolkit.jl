@@ -692,6 +692,7 @@ def _table(store: Store, name: str) -> dict:
         "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
+        "aside_before": locked.aside(store, name),
         "question": locked.question(store.manifest(), name),
         "refreshable": pipelines.refreshable(store, name),
     }

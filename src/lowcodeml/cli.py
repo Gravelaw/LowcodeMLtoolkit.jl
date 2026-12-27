@@ -371,6 +371,12 @@ def build_parser() -> argparse.ArgumentParser:
             help='late when no good run is younger, such as "1 day"; "" for never',
         )
         p.add_argument(
+            "--settle",
+            type=int,
+            metavar="SECONDS",
+            help="how long a file has to rest before a run reads it (default: 10); more for a program that writes with pauses",
+        )
+        p.add_argument(
             "--answers",
             metavar="MODEL",
             help='let a registered model answer for the finished table after each run, such as "churn"; "" for none',
@@ -2362,7 +2368,7 @@ class _Noted:
 def _run_pipeline(store: Store, args: argparse.Namespace) -> tuple[Any, int]:
     from . import pipelines
 
-    settings = {k: getattr(args, k, None) for k in ("keep", "least", "expected", "answers")}
+    settings = {k: getattr(args, k, None) for k in ("keep", "least", "expected", "answers", "settle")}
     if args.action in ("make", "change"):
         settings["changed_only"] = _changed_only(args)
     if args.action == "schedule":

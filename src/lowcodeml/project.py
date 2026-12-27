@@ -65,6 +65,21 @@ def check_name(name: str, what: str = "name") -> str:
     return name
 
 
+NO_ROOM = 50_000_000  # bytes of free space below which a disk counts as full
+
+
+def no_room(path: Path) -> PipelineError | None:
+    """What to say when something failed and the disk is full. The programs that write often do not say so: what they wrote
+    is cut off, and whoever reads it back takes it for a wrong file."""
+    with contextlib.suppress(OSError):
+        if shutil.disk_usage(path).free < NO_ROOM:
+            return PipelineError(
+                "There is not enough free space on this disk, so nothing was changed. Free some space and try again.",
+                "disk",
+            )
+    return None
+
+
 def digest(value: Any, length: int = 12) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:length]
 

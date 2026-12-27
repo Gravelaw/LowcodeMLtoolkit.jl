@@ -145,15 +145,17 @@ const ages = (now) => (now && !AGES.some(([a]) => a === now) ? [...AGES, [now, `
 async function settings(app, p) {
   const found = await act(app, "pipeline_choices", { name: p.name });
   const keep = input(p.keep, { type: "number", min: 1, max: 1000 }), least = input(p.least, { type: "number", min: 0, max: 100 }), expected = select(ages(p.expected), p.expected ?? "");
+  const settle = p.boxes.some((b) => b.way === "watched") && input(p.settle, { type: "number", min: 0, max: 3600 });
   const models = [["", "No model"], ...found.models.map((m) => [m, m])];
   if (p.answers && !found.models.includes(p.answers.model)) models.push([p.answers.model, p.answers.model]);
   const answers = select(models, p.answers?.model ?? "");
   const sources = found.sources.map((one) => rowsOf(one, p.changed_only[one.table]));
   const { box } = dialog(`Settings of ${p.name}`, form("Save", async () => {
-    await app.run("save_pipeline", { name: p.name, keep: Number(keep.value), least: Number(least.value), expected: expected.value, answers: answers.value, changed_only: Object.fromEntries(sources.map((one) => [one.table, one.value()])) }, `Settings of ${p.name}`, { always: true });
+    await app.run("save_pipeline", { name: p.name, keep: Number(keep.value), least: Number(least.value), expected: expected.value, ...(settle && { settle: Number(settle.value) }), answers: answers.value, changed_only: Object.fromEntries(sources.map((one) => [one.table, one.value()])) }, `Settings of ${p.name}`, { always: true });
     box.close();
     app.reload();
   }, field("Versions to keep", keep, "Older ones are deleted, except rows that a model or a split still uses."), field("Stop when fewer rows come than this percentage of last time", least, "0 takes this check away."), field("Say that it is late when the last good run is", expected),
+  settle && field("Seconds a file has to rest before it is read", settle, "Until then it counts as still being written. Choose more for a program that writes with long pauses."),
   sources.map((one) => one.node),
   found.models.length > 0 && field(`Model that answers for ${p.table} after each run`, answers, "Its version in production is used. The answers go to a file that you can download here.")), [closer("Cancel")]);
 }

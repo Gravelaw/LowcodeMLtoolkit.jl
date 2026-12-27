@@ -1471,6 +1471,8 @@ A run stops when a rule with the level *stop* is broken, or when fewer than half
 
 **When test rows change at the source.** The app finds your test rows again among the new rows by the column that names each row: one with the use "id", with the rule that it is not repeated, or the key of the database. A corrected value then stays a test row. Without such a column, a changed test row looks like a new one. The run still replaces the table, and charts, reports and predictions go on. But the page of the pipeline and the table say how many test rows were not found, and no model learns from the table until you decide: **Set test rows aside again…**, or **Use these rows anyway…** with a reason, which is kept in the log of the project. An assistant or a schedule can't decide this.
 
+New test rows are chosen from all rows, so a new model learns from most of the old ones. The dialog says so before, and the split says how many. Score a new model on the new test rows only, and an older one on its own. The app remembers across runs which test rows were already looked at.
+
 ```
 ithax-ml accept-rows orders_ready "Prices were rounded, nothing else changed"
 ```
@@ -1482,7 +1484,7 @@ ithax-ml pipeline status "daily orders"
 ithax-ml pipeline back "daily orders"
 ```
 
-**A folder that fills up.** Add the folder as one table, and make a pipeline for the finished table. Each run looks for new and changed files, by their content, and the list of runs names them. A new file is watched for three seconds. While a program still writes it, the run changes nothing: a schedule tries again after 1, 5 and 15 minutes, and you can press **Update** later. A single file that is gone, such as a list you added once, keeps its rows, and the run says so. A folder that is gone stops the run.
+**A folder that fills up.** Add the folder as one table, and make a pipeline for the finished table. Each run looks for new and changed files, by their content, and the list of runs names them. A file is read once it has rested for 10 seconds. While a program still writes it, the run changes nothing: a schedule tries again after 1, 5 and 15 minutes, and you can press **Update** later. If a program pauses for longer between two lines, choose more under **Settings…**, or `ithax-ml pipeline change "daily orders" --settle 120`. Better still, let it write under another name and rename the file when it is complete. A single file that is gone, such as a list you added once, keeps its rows, and the run says so. A folder that is gone stops the run.
 
 **Copy only what changed.** For a large table, open **Settings…** and choose the column that says when a row last changed, and the column that names each row. Each run then asks for the rows of the last day before the newest one, and compares the list of ids. So rows that came late or whose time went back are found, and rows that were deleted go here, too. Everything is copied again once a week, because a value that changed while its time stayed the same can't be seen in any other way. If no column names each row, copy everything each time. **Copy everything now** does it at once.
 

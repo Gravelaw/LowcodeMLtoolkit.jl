@@ -66,6 +66,7 @@ def files_are_complete(monkeypatch):
     from lowcodeml import refresh
 
     monkeypatch.setattr(refresh, "QUIET", 0.01)
+    monkeypatch.setattr(refresh, "SETTLE", 0.01)
 
 
 @pytest.fixture

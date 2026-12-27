@@ -94,6 +94,45 @@ def test_a_file_that_is_still_written_waits(store, folder, monkeypatch):
     assert rows(store, "days").height == 4 + pl.read_csv(path).height
 
 
+def test_a_file_rests_as_long_as_it_was_said(store, folder, monkeypatch):
+    """A program can write a line and pause for longer than anybody watches: so the last change counts, too."""
+    slept, start = [], time.time()
+    monkeypatch.setattr(refresh, "QUIET", 3)
+    monkeypatch.setattr(refresh, "SETTLE", 10)
+    monkeypatch.setattr(time, "time", lambda: start)
+    monkeypatch.setattr(time, "sleep", slept.append)
+
+    def run(age):
+        write(folder, "3.csv", [("a", float(age))])
+        for name in ("1.csv", "2.csv"):
+            os.utime(folder / name, (1, 1))
+        os.utime(folder / "3.csv", (start - age, start - age))
+        slept.clear()
+        pipelines.refresh(store, "daily")
+        return [round(s) for s in slept]
+
+    assert [run(0), run(4), run(9), run(3600)] == [[10], [6], [3], []]
+    pipelines.save(store, "daily", settle=120)
+    assert [run(1), run(90), run(-5000), run(121)] == [[119], [30], [120], []], "a clock may be ahead"
+    with pytest.raises(PipelineError, match="whole number from 0 to 3600"):
+        pipelines.save(store, "daily", settle=-1)
+
+
+def test_a_disk_that_fills_up_on_the_way_is_said_in_plain_words(store, folder, monkeypatch):
+    """What was written is cut off then, and the program that reads it back only says that the file is wrong."""
+    write(folder, "3.csv", [("a", 5.0)])
+    before = store.manifest()["tables"]
+
+    def full(*_, **__):
+        monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**9, 10**9, 0))
+        raise pl.exceptions.ComputeError("parquet: File out of specification")
+
+    monkeypatch.setattr(combine, "save", full)
+    with pytest.raises(PipelineError, match="not enough free space on this disk") as caught:
+        pipelines.refresh(store, "daily")
+    assert caught.value.code == "disk" and store.manifest()["tables"] == before
+
+
 def test_a_list_that_is_gone_stays_as_it_was_and_a_folder_that_is_gone_stops(store, folder, tmp_path):
     (tmp_path / "shops.csv").unlink()
     write(folder, "3.csv", [("a", 5.0)])
@@ -280,3 +319,25 @@ def test_the_question_goes_when_the_rows_come_back_or_new_ones_are_set_aside(asi
     split = project.split("ready")
     assert split["table"] != "ready" and not pipelines.status(store, "daily")["question"]
     project.train("baseline")
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_new_split_says_which_old_test_rows_it_learns_from(aside, named):
+    """Each run copies the source again, so no file says that a new split has rows of an older one."""
+    project, first, write = aside
+    if named:
+        for table in ("orders", "ready"):
+            data.set_roles(project.store, table, {"nr": "id"})
+    old = pl.read_parquet(project.store.path / "splits" / first["id"] / "test.parquet")
+    project.final_evaluation(project.train("baseline"))
+    write([*NUMBERED, *((n, "ab"[n % 2], float(n)) for n in range(120, 160))])
+    pipelines.refresh(project.store, "daily")
+    second = project.split("ready", seed=7)
+    learned = pl.read_parquet(project.store.path / "splits" / second["id"] / "dev.parquet")
+    many = len({*learned["nr"]} & {*old["nr"]})
+    said = (
+        f"{many} of the {old.height} test rows set aside in {first['table']} are now among the rows to learn"
+    )
+    assert many and any(said in w for w in second["warnings"])
+    looked = project.final_evaluation(project.train("baseline"))
+    assert looked["number"] == 2 and "already used 1 time(s)" in looked["warning"]

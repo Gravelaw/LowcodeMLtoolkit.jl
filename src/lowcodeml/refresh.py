@@ -14,7 +14,8 @@ from .project import Store, digest, held
 
 Progress = data.Progress
 AWAY = "not_reached"  # the code when a file, a folder or a server is not there
-QUIET = 3  # seconds in which a new file may not change, before it counts as complete
+SETTLE = 10  # seconds that a file has to rest before it counts as complete
+QUIET = 3  # seconds to watch it at least: the clock of a drive elsewhere can be wrong
 OLD = 60  # seconds after which nobody has to watch it
 
 
@@ -25,19 +26,24 @@ def refresh(
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
     keep_test_rows: bool = True,
+    settle: float | None = None,
     progress: Progress = data.silent,
 ) -> dict:
     """The table from its file as that is today. The answer says whether it is `fresh`, and in a sentence what is new.
 
     A question that the first import would ask is asked here too, and then the table stays as it is. So it does when its
     test rows cannot be found in the new rows: they would be shown. A pipeline sets `keep_test_rows` to false, because its
-    test rows are in a copy that stays, and says itself how many were not found."""
+    test rows are in a copy that stays, and says itself how many were not found.
+
+    A file that changed in the last `settle` seconds, 10 unless said, is watched until it rested that long."""
     place = place_of(store, table)
     fits = {"accept_blanks": accept_blanks, "own_types": own_types, "keep_test_rows": keep_test_rows}
     lock = store.path / f".refresh-{digest(table)}.lock"
     with held(lock, f"'{table}' is being updated already. Wait for that to end."):
         try:
-            done = KINDS[place["kind"]](store, table, place, fits, progress)
+            done = KINDS[place["kind"]](
+                store, table, place, fits, SETTLE if settle is None else settle, progress
+            )
         except PermissionError as error:
             name = Path(error.filename or place.get("path", "")).name
             raise PipelineError(
@@ -82,17 +88,18 @@ def _there(paths: list[Path]) -> None:
             raise PipelineError(f"{path.name} is not in {path.parent} any more, or the drive is away.", AWAY)
 
 
-def _complete(paths: list[Path], progress: Progress) -> None:
+def _complete(paths: list[Path], settle: float, progress: Progress) -> None:
     """Refuse files that another program is still writing. Nothing marks such a file, but it grows while one looks."""
 
     def seen() -> dict[Path, tuple[int, int]]:
         return {p: (about.st_size, about.st_mtime_ns) for p in paths for about in [p.stat()]}
 
     before = seen()
-    if all(time.time() - changed / 1e9 > OLD for _, changed in before.values()):
+    last = max(changed for _, changed in before.values()) / 1e9
+    if time.time() - last > max(OLD, settle):
         return
     progress("Looking whether the files are complete")
-    time.sleep(QUIET)
+    time.sleep(min(max(settle - (time.time() - last), QUIET), max(settle, QUIET)))
     if growing := [p.name for p, about in seen().items() if about != before[p]]:
         raise PipelineError(
             f"{_few(growing)} {'is' if len(growing) == 1 else 'are'} still being written. Try again when that is done.",
@@ -121,12 +128,12 @@ def _done(table: str, made: dict, before: str, name: str, more: str = "") -> dic
     }
 
 
-def _file(store: Store, table: str, place: dict, fits: dict, progress: Progress) -> dict:
+def _file(store: Store, table: str, place: dict, fits: dict, settle: float, progress: Progress) -> dict:
     path, files = Path(place["path"]), paths_of(place)
     _there(files)
     if (now := places.mark(files)) == place["mark"]:
         return _nothing(store, table, path.name)
-    _complete(files, progress)
+    _complete(files, settle, progress)
     now = places.mark(files)
     meta = data.table_meta(store, table)
     if len(files) == 1:
@@ -146,11 +153,11 @@ def _in_folder(place: dict) -> list[Path]:
     return parts.files_in(folder, place.get("files"))
 
 
-def _folder(store: Store, table: str, place: dict, fits: dict, progress: Progress) -> dict:
+def _folder(store: Store, table: str, place: dict, fits: dict, settle: float, progress: Progress) -> dict:
     folder, files = Path(place["path"]), _in_folder(place)
     if (now := places.mark(files)) == place["mark"]:
         return _nothing(store, table, folder.name)
-    _complete(files, progress)
+    _complete(files, settle, progress)
     now = places.mark(files)
     meta = data.table_meta(store, table)
     progress("Checking the files")
@@ -173,13 +180,13 @@ def _folder(store: Store, table: str, place: dict, fits: dict, progress: Progres
     return _done(table, made, meta["id"], folder.name, more) | news
 
 
-def _files(store: Store, table: str, place: dict, fits: dict, progress: Progress) -> dict:
+def _files(store: Store, table: str, place: dict, fits: dict, settle: float, progress: Progress) -> dict:
     files, meta = paths_of(place), data.table_meta(store, table)
     _there(files)
     name = files[0].name if len(files) == 1 else f"{len(files)} files"
     if (now := places.mark(files)) == place["mark"]:
         return _nothing(store, table, name)
-    _complete(files, progress)
+    _complete(files, settle, progress)
     now = places.mark(files)
     progress("Checking the files")
     old = {f["file"]: f["sha256"] for f in meta["source"]["files"]}
@@ -204,7 +211,7 @@ def _few(names: list[str]) -> str:
     return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
 
 
-KINDS: dict[str, Callable[[Store, str, dict, dict, Progress], dict]] = {
+KINDS: dict[str, Callable[[Store, str, dict, dict, float, Progress], dict]] = {
     "file": _file,
     "files": _files,
     "folder": _folder,

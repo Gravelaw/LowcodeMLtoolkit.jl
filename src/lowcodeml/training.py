@@ -254,6 +254,8 @@ def make_split(
     ):
         warnings.append(said)
     checksum = core.folds_checksum(df[ROW].to_numpy(), folds_of_rows)
+    shares, said = _seen_before(store, table, df[ROW], folds_of_rows)
+    warnings += said
     entry = store.table_entry(table)
     unused = {target, *(c for c, r in entry["roles"].items() if r in ("ignore", "id", "event", "weight"))}
     inputs = [c for c in tables.table_types(store, table) if c not in unused]
@@ -302,6 +304,7 @@ def make_split(
         "outcome_rows": outcome_rows,
         "related": rows_apart,
         "came_from": came_from,
+        **({"shares": shares} if shares else {}),
         **({"class_rows": per_class} if classes else {}),
         "excluded": before - df.height,
         "warnings": warnings,
@@ -579,9 +582,32 @@ def _counts_rows_as_before(store: Store, split: dict, entry: dict) -> bool:
     return split.get("weight") == next((c for c, r in entry["roles"].items() if r == "weight"), None)
 
 
+def _seen_before(store: Store, table: str, rows: pl.Series, folds: np.ndarray) -> tuple[list[str], list[str]]:
+    """The older splits whose test rows are among those of a new one, although they came with another copy of the source,
+    and what a person has to know about those that a model now learns from."""
+    snapshot = store.table_entry(table)["snapshot"]
+    kept = {*tables.locks(store.manifest()).values(), *(e["split"] for e in _evaluations(store))}
+    files = [store.path / "splits" / split_id / "split.json" for split_id in sorted(kept)]
+    older = [read_json(path) for path in files if path.is_file()]
+    older = [split for split in older if split["snapshot"] != snapshot]
+    found, said = locked.seen_before(store, table, older), []
+    for split in older:
+        if (at := found.get(split["id"])) is not None:
+            learned = int((rows.is_in(at.implode()).to_numpy() & (folds != TEST)).sum())
+            if learned:
+                of = f"{learned:,} of the {split['rows']['test']:,} test rows set aside in {split['table']}"
+                said.append(
+                    f"{of} are now among the rows to learn from. A new model can only be scored on the new test "
+                    "rows, and an older one only on its own."
+                )
+    return list(found), said
+
+
 def _same_rows(look: dict, split: dict) -> bool:
-    """Whether a look at test rows can have shown rows of this split: they share an imported file, and the
-    split was not made from rows that left those test rows out."""
+    """Whether a look at test rows can have shown rows of this split: they share an imported file, or rows that came
+    with two copies of one source, and the split was not made from rows that left those test rows out."""
+    if look["split"] in split.get("shares", ()) or split["id"] in look.get("shares", ()):
+        return True
     mine = split.get("origins", {split["source_sha256"]: []})
     theirs = look.get("origins", [look["source_sha256"]])
     return any(sha in mine and look["split"] not in mine[sha] for sha in theirs)
@@ -2958,6 +2984,7 @@ def final_evaluation(store: Store, run_id: str | int, by: str = "") -> dict:
             tables.split_file(store, run["split"], part)
         entry = {"run": run["id"], "split": run["split"], "source_sha256": split["source_sha256"]}
         entry["origins"] = list(split.get("origins", [split["source_sha256"]]))
+        entry |= {"shares": split["shares"]} if split.get("shares") else {}
         entry |= {"time": now(), "by": by, "number": len(earlier) + 1}
         store.audit("test rows opened", run=run["id"], split=run["split"], by=by, number=entry["number"])
         write_json(path, [*_evaluations(store), entry])
