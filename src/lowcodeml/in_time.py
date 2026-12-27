@@ -350,6 +350,10 @@ class InTime:
         """Whether no row of the same moment may be found."""
         return self.how in ONE and self.chosen and not self._all_earlier()
 
+    def waits(self) -> bool:
+        """Whether rows of the same moment are left out because the target chose which there are."""
+        return self.chosen and (self._alone() or self.told)
+
     @property
     def strict(self) -> bool:
         """Whether moments are compared and the same one does not count."""
@@ -948,17 +952,12 @@ class InTime:
                 f"A row of {other} counts from {dated}. If that is when a sample was taken and the result came later, say "
                 "how much later. Otherwise rows get a value that nobody knew yet."
             )
-        waits, hidden = self.chosen and (self._alone() or self.told), self.link.picked
-        if waits or hidden:
-            so = [f"no row of the same {'day' if self.by_day else 'moment'} counts"] if waits else []
-            so += (
-                ["no age and no number of rows is added, because they can tell a model the answer"]
-                if hidden
-                else []
-            )
-            out.append(
-                f"Which rows {other} has depends on what the project wants to find out. So {', and '.join(so)}."
-            )
+        if self.waits():
+            if not self.link.picked:  # `told_by_rows` says it otherwise
+                out.append(
+                    f"Which rows {other} has depends on what the project wants to find out. So no row of the same "
+                    f"{'day' if self.by_day else 'moment'} counts."
+                )
         elif apart := [c for c in self.link.taken() if c in self.apart()]:
             one = len(apart) == 1
             out.append(

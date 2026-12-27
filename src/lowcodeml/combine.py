@@ -240,7 +240,8 @@ def save(
         options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)} | timed,
         warnings=[sql.TOTALS] if summary else [],
         later=found.get("later", [])
-        + [w for x in found.get("links", []) for w in (x["time"] or x).get("almost", [])],
+        + [w for x in found.get("links", []) for w in (x["time"] or x).get("almost", [])]
+        + [x["picked"] for x in found.get("links", []) if x["picked"]],
         defaults=_defaults(store, found),
         came_from=found["came_from"],
         made=found["made"],
@@ -958,6 +959,8 @@ class _Table:
                     self.made[name]["earlier"] = "before"
                 elif column in link.answers:
                     self.answers.add(name)
+                if link.picked:
+                    self.answers.add(name)
             for column in link.recipe["fill"] or []:
                 own, more = self.made[column], link.other.made[link.fills[column]]
                 self.made[column] = own | {"from": [*own["from"], *more["from"]], "filled": True}
@@ -1318,23 +1321,32 @@ class _Link:
             facts["almost"] = self._tells_the_target()
         self.disagree = [] if self.time else [*self._several(), *self._different()]
 
+    def told_by_rows(self) -> str | None:
+        """What to know if the target chose the rows of the other table. Then whether a row finds one at all, and so
+        whether a new column is blank, goes with the answer, however far apart the two rows are."""
+        if not self.picked:
+            return None
+        each, waits = self.recipe["repeats"] == "each", self.time and self.time.waits()
+        so = [f"no row of the same {'day' if self.time.by_day else 'moment'} counts"] if waits else []
+        if not each:
+            so.append(f"{'no age and ' if self.time else ''}no number of rows is added")
+        return (
+            f"Which rows {self.other.label} has depends on what the project wants to find out. "
+            + (f"So {', and '.join(so)}. " if so else "")
+            + f"Each of its columns can {'' if each else 'still '}tell a model the answer, also by a blank"
+            + (" or by the number of rows" if each else "")
+            + ". Leave them out unless they are known by then."
+        )
+
     def _tells_the_target(self) -> list[str]:
         """Columns that would hand a model the answer, in a match without time. The user knows if they come in time."""
-        if not self.targets or not self.recipe["on"]:
+        if not self.targets or not self.recipe["on"] or self.picked:  # `told_by_rows` speaks for all of them
             return []
         other, columns = (
             self.other.label,
             list(dict.fromkeys(c for _, c, _ in self.wanted() if c is not None)),
         )
         made, out = [c for c in columns if c in self.answers], []
-        if self.picked:
-            summary = self.recipe["repeats"] == "summary"
-            return [
-                f"Which rows {other} has depends on what the project wants to find out. So each of its columns, "
-                + ("also a blank," if summary else "a blank and the number of rows")
-                + " can tell a model the answer. Leave them out unless they are known by then."
-                + (" The number of rows is not added." if summary else "")
-            ]
         same, almost = in_time.like_a_target(self, [c for c in columns if c not in made])
         if made := [c for c in columns if c in made or c in same]:
             one = len(made) == 1
@@ -1588,7 +1600,7 @@ class _Link:
             else None,
             "fills": list(self.fills),
             "suggested": self.suggested,
-            "picked": self.picked,
+            "picked": self.told_by_rows(),
             "linked": bool(self.facts),
             "repeated": self.repeated,
         }
@@ -2028,6 +2040,7 @@ class _Columns:
         else:
             sentence = f"The result has {size}. {base} has {_count(own)}."
         warnings = [w for i in sorted(self.found) for w in self.found[i].warnings()]
+        warnings += [w for i in sorted(self.found) if (w := self.found[i].told_by_rows())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].later())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].lost())]
         warnings += [w for i in sorted(self.found) if (w := self.found[i].twice_summed())]

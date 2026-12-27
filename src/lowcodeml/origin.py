@@ -42,6 +42,9 @@ class _Trail:
         default_factory=set
     )  # the same, but only what was known before the row
     computed: set[tuple[str, str]] = field(default_factory=set)  # what a typed query may have used for it
+    chosen: set[tuple[str, str]] = field(
+        default_factory=set
+    )  # what chose the rows of the table that "Combine tables" took it from. Then also a blank tells about it
     unknown: list[str] = field(default_factory=list)  # why the trail ends
     made: str | None = None  # the last thing that gave it its values, if it did not come out of a file
     rule: str | None = None  # how "Combine tables" made it
@@ -54,6 +57,7 @@ class _Trail:
             reads={*self.reads},
             earlier={*self.earlier},
             computed={*self.computed},
+            chosen={*self.chosen},
             unknown=[*self.unknown],
         )
 
@@ -64,6 +68,7 @@ class _Trail:
         self.reads |= other.reads
         self.earlier |= other.earlier
         self.computed |= other.computed
+        self.chosen |= other.chosen
 
     def then(self, table: str, words: str, kind: str) -> None:
         _add(self.path, [{"table": table, "words": words, "kind": kind}])
@@ -109,14 +114,19 @@ class Origins:
             for column in columns:
                 out[column] = self._made(table, column, made.get(column), rules.get(column))
             recipe = meta["options"].get("combine") or {}
-            for link in recipe.get("links", [recipe] if recipe.get("how") == "columns" else []):
+            links = recipe.get("links", [recipe] if recipe.get("how") == "columns" else [])
+            chose = [self._chose(table, link, recipe.get("named") or {}) for link in links]
+            for link, by in zip(links, chose, strict=True):
                 if link["keep"] == "matching":  # which rows are left, the other table has decided
-                    keys = {b for _, b in link["on"] or []} | {link.get("dated")}
-                    for name in link["tables"]:
-                        before = self._before(table, name) or {}
-                        chose = set().union(*(before[c].computed for c in keys & before.keys()))
-                        for trail in out.values():
-                            trail.computed |= chose
+                    for trail in out.values():
+                        trail.computed |= by
+            for link, by in zip(links, chose, strict=True):
+                behind = set(link["tables"])  # and what is linked to these tables
+                for _ in links:
+                    behind |= {t for x in links if x.get("to") in behind for t in x["tables"]}
+                for column, trail in out.items():
+                    if by and any(source in behind for source, _ in (made.get(column) or {}).get("from", [])):
+                        trail.chosen |= by
         elif "inputs" in source:
             reads = _said(list(source["inputs"])) if source["inputs"] else "no table"
             why = f"{table} was made with a typed query on {reads}, which cannot be followed column by column"
@@ -141,6 +151,16 @@ class Origins:
                 out[column].then(table, words, "found")
         for column, trail in out.items():
             trail.reads.add((table, column))
+        return out
+
+    def _chose(self, table: str, link: dict, named: dict) -> set[tuple[str, str]]:
+        """What the rows of a linked table were chosen by. A condition counts for every column, so also for the ones
+        that say what belongs together, which can have new names since. `named` says what they stood for."""
+        keys, out = {b for _, b in link["on"] or []} | {link.get("dated")}, set()
+        for name in link["tables"]:
+            before = self._before(table, name) or {}
+            called = renames.since(self.store, name, named.get(name)) if before else {}
+            out = out.union(*(before[c].computed for c in {called.get(k, k) for k in keys} & before.keys()))
         return out
 
     def _computed(
@@ -282,6 +302,7 @@ class Origins:
                         now[column].reads |= now[helper].reads
                         now[column].earlier |= now[helper].earlier
                         now[column].computed |= now[helper].computed
+                        now[column].chosen |= now[helper].chosen
                         _add(now[column].unknown, now[helper].unknown)
                     now[column].then(table, step_said(core.only_for(step, {column})), "fix")
         return now
@@ -344,7 +365,7 @@ def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict]:
     out = {
         name: {
             c for c, trail in all_.of(name).items()
-            if c in mine or c in all_.target_of(name) or (trail.reads | trail.computed) & (answers | all_.answers(name))
+            if c in mine or c in all_.target_of(name) or (trail.reads | trail.computed | trail.chosen) & (answers | all_.answers(name))
         }
         for name in names if name != base
     }  # fmt: skip
@@ -354,6 +375,10 @@ def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict]:
 def origins(store: Store, table: str) -> dict[str, dict]:
     """In one sentence for each column of a table, where it comes from."""
     return _origins(Origins(store), table)
+
+
+def _target_said(read: set[tuple[str, str]]) -> str | None:
+    return _said([f"{c} of {t}" for t, c in sorted(read)]) if read else None
 
 
 def _origins(all_: Origins, table: str) -> dict[str, dict]:
@@ -373,15 +398,18 @@ def _origins(all_: Origins, table: str) -> dict[str, dict]:
             "path": trail.path,
             "rule": trail.rule,
             "unknown": trail.unknown,
-            "reads_target": _said([f"{c} of {t}" for t, c in read]) if read else None,
+            "reads_target": _target_said(set(read)),
             "only_earlier": bool(read) and not now,
+            "rows_chosen_by": _target_said(trail.chosen & answers) if column not in mine else None,
         }
     return out
 
 
-def for_inputs(store: Store, table: str, inputs: list[str]) -> tuple[dict[str, str], dict[str, str]]:
-    """How the inputs of a model were made before they were in its table, for whoever prepares new rows, and warnings
-    about those that hold the answer. The fixes of the table itself go along with the model."""
+def for_inputs(
+    store: Store, table: str, inputs: list[str]
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """How the inputs of a model were made before they were in its table, for whoever prepares new rows, warnings
+    about those that hold the answer, and those from a table whose rows a target chose, with that target. The fixes of the table itself go along with the model."""
     all_ = Origins(store)
     called = tables.names_now(store, table)
     raw = {called.get(c, c): t for c, t in all_._raw(table).items()}
@@ -395,6 +423,11 @@ def for_inputs(store: Store, table: str, inputs: list[str]) -> tuple[dict[str, s
         if c in raw and (raw[c].rule or raw[c].made or any(p["kind"] == "fix" for p in raw[c].path))
     }
     now, mine, warnings = all_.of(table), all_.target_of(table), {}
+    chosen = {
+        c: said
+        for c in inputs
+        if c in now and c not in mine and (said := _target_said(now[c].chosen & answers))
+    }
     for column in inputs:
         if (
             column in now
@@ -406,7 +439,26 @@ def for_inputs(store: Store, table: str, inputs: list[str]) -> tuple[dict[str, s
                 f"'{column}' was made from the target ({said}), so it can give the answer away. Give it the use Not used, "
                 "or make it only from what was known by then."
             )
-    return made, warnings
+    return made, warnings, {c: said for c, said in chosen.items() if c not in warnings}
+
+
+def chosen_by_target(columns: dict[str, str]) -> str:
+    """The warning about inputs from a table whose rows a target chose."""
+    names, one = _said([f"'{c}'" for c in columns]), len(columns) == 1
+    return (
+        f"{names} {'comes' if one else 'come'} from a table whose rows were chosen by the target "
+        f"({_said(list(columns.values()))}), so {'it' if one else 'they'} can give the answer away, also by a blank. Give "
+        f"{'it' if one else 'them'} the use Not used, unless {'it is' if one else 'they are'} known by then."
+    )
+
+
+def with_chosen(store: Store, table: str, inputs: list[str], suspects: list[dict]) -> list[dict]:
+    """The inputs of a model that may give the answer away, also those from a table whose rows the target chose."""
+    if table not in store.manifest()["tables"]:
+        return suspects
+    found = for_inputs(store, table, [c for c in inputs if c not in {s["column"] for s in suspects}])[2]
+    why = "It comes from a table whose rows were chosen by the target ({}), so also a blank can tell the answer."
+    return suspects + [{"column": c, "evidence": why.format(said)} for c, said in found.items()]
 
 
 def origin(store: Store, table: str, column: str) -> dict:
