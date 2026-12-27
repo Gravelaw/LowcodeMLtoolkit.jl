@@ -345,3 +345,51 @@ def test_a_few_rows_come_in_the_order_they_are_asked_for(store, form):
     assert files.at(file, pl.Series(places), ["RowId", "rowid", "c0"]).equals(
         large.select("RowId", "rowid", "c0")[places]
     )
+
+
+SECRET = "the rows of somebody else"
+BY_OTHERS = {
+    "a view": [
+        "ALTER TABLE table_rows RENAME TO t",
+        "CREATE VIEW table_rows AS SELECT content AS x FROM read_text({0})",
+    ],
+    "a view for the names": [
+        "ALTER TABLE ithax_rows RENAME TO i",
+        "CREATE VIEW ithax_rows AS SELECT * FROM i",
+    ],
+    "a view beside them": ["CREATE VIEW v AS SELECT * FROM read_text({0})"],
+    "one more table": ["CREATE TABLE more (x INTEGER)"],
+    "a formula": ["DROP TABLE table_rows", "CREATE TABLE table_rows (y VARCHAR, x AS (upper(y)))"],
+    "a wrong number of rows": ["UPDATE ithax_rows SET height = 1000000000000000"],
+    "wrong names": ["UPDATE ithax_rows SET names = '[\"y\"]'"],
+    "no names": ["DELETE FROM ithax_rows"],
+}
+
+
+@pytest.mark.parametrize("change", BY_OTHERS)
+def test_a_changed_duckdb_file_is_not_read(store, tmp_path, change):
+    """A project can come from somebody else. A view in its files could read any file of the user."""
+    (tmp_path / "secret.txt").write_text(SECRET)
+    file = stored(store, "duckdb", pl.DataFrame({"x": ["a", "b"]}))
+    assert files.ours(file)
+    with duckdb.connect(str(file)) as connection:
+        for command in BY_OTHERS[change]:
+            connection.execute(command.format(files.text(tmp_path / "secret.txt")))
+    assert not files.ours(file)
+    for read in (files.read, files.schema, files.count, files.rows_sha256, lambda f: files.scan(f).collect()):
+        with pytest.raises(PipelineError, match="no file that this app wrote"):
+            read(file)
+    with duckdb.connect() as connection, pytest.raises(PipelineError):
+        files.query_of(connection, file)
+
+
+def test_a_view_in_a_file_that_somebody_adds_reads_nothing(tmp_path):
+    (tmp_path / "secret.txt").write_text(SECRET)
+    p = lowcodeml.create(tmp_path / "p")
+    gift = stored(p.store, "duckdb", pl.DataFrame({"x": ["a"]}), "gift")
+    with duckdb.connect(str(gift)) as connection:
+        for command in ["DROP TABLE ithax_rows", *BY_OTHERS["a view"], "DROP TABLE t"]:
+            connection.execute(command.format(files.text(tmp_path / "secret.txt")))
+    with pytest.raises(PipelineError) as refused:
+        p.add(gift, "gift")
+    assert SECRET not in str(refused.value) and not p.store.manifest()["tables"]

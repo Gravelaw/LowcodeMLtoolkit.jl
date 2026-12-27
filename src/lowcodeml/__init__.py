@@ -362,9 +362,9 @@ class Project:
         `convert` also move the tables that are stored already."""
         from . import storage
 
-        if form:
-            storage.set_storage(self.store, form)
-        return storage.convert_storage(self.store) if convert else storage.storage(self.store)
+        if convert:
+            return storage.convert_storage(self.store, form=form)
+        return storage.set_storage(self.store, form) if form else storage.storage(self.store)
 
     def assistants(
         self,

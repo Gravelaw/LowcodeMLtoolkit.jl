@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import itertools
 import shutil
+import time
+from collections import deque
 from pathlib import Path
 
 import duckdb
@@ -13,10 +15,11 @@ from . import data
 from . import store_files as files
 from .jobs import busy_elsewhere
 from .portable import PipelineError
-from .project import FORMATS, Progress, Store, held, silent
+from .project import FORMATS, Progress, Store, held, silent, size_words
 
 NAMES = {"duckdb": "DuckDB files", "parquet": "Parquet files"}
 KINDS = ("parquet", "csv", "duckdb")
+GRACE = 2.0  # seconds that an old file stays beside the new one, for whoever has looked it up but not opened it yet
 FOLDERS = ("data", "splits", "locked")  # a finished run never changes, so its few rows stay as they are
 
 
@@ -31,13 +34,16 @@ def storage(store: Store) -> dict:
         "bytes": sum(map(_size, every)),
         "other_form": len(other),
         "other_bytes": sum(map(_size, other)),
+        "needs": max(map(_needs, every), default=0),  # free space that moving them takes, for a while
+        "disk_free": shutil.disk_usage(store.path).free,
+        "older_apps": store.manifest()["format_version"]
+        < FORMATS["duckdb"],  # whether they can open the project
     }
 
 
 def set_storage(store: Store, form: str) -> dict:
     """Choose the form of new rows. What is stored stays readable, and `convert_storage` moves it over."""
-    if form not in NAMES:
-        raise PipelineError(f"Unknown storage '{form}'. Use one of: {', '.join(NAMES)}.", "usage")
+    _known(form)
     before = files.form(store)
 
     def change(manifest: dict) -> None:
@@ -51,10 +57,13 @@ def set_storage(store: Store, form: str) -> dict:
     return storage(store)
 
 
-def convert_storage(store: Store, progress: Progress = silent) -> dict:
+def convert_storage(store: Store, progress: Progress = silent, form: str | None = None) -> dict:
     """Move the tables and splits of a project to its form, one file at a time. Ids, splits, runs and row numbers stay.
+    With `form`, choose that form first; when the project is busy, nothing is chosen either.
 
     It can be stopped at any moment: every table stays readable, and the next call goes on."""
+    if form:
+        _known(form)
     if job := busy_elsewhere(store):
         raise PipelineError(
             f"Something is still running in this project ({job['kind'].replace('_', ' ')}). "
@@ -64,7 +73,22 @@ def convert_storage(store: Store, progress: Progress = silent) -> dict:
     with held(
         store.path / ".pipeline.lock", "A pipeline is running in this project. Try again when it is done."
     ):
+        wanted = files.FORMS[form or files.form(store)]
+        needs = max((_needs(f) for f in _stored(store) if f.suffix != wanted), default=0)
+        if (free := shutil.disk_usage(store.path).free) < needs:
+            raise PipelineError(
+                f"There is not enough free disk space: this takes {size_words(needs)} for a while, and "
+                f"{size_words(free)} are free. Nothing was changed.",
+                "disk",
+            )
+        if form:
+            set_storage(store, form)
         return _convert(store, progress)
+
+
+def _known(form: str) -> None:
+    if form not in NAMES:
+        raise PipelineError(f"Unknown storage '{form}'. Use one of: {', '.join(NAMES)}.", "usage")
 
 
 def _convert(store: Store, progress: Progress) -> dict:
@@ -72,37 +96,45 @@ def _convert(store: Store, progress: Progress) -> dict:
     wanted = files.FORMS[form]
     todo = sorted((f for f in _stored(store) if f.suffix != wanted), key=_size)  # small ones first
     whole, done, moved, stay, open_, failed = sum(map(_size, todo)) or 1, 0, 0, [], [], []
+    replaced: deque[tuple[float, Path]] = deque()  # old files with a new one beside them, and since when
+
+    def let_go(wait: bool = False) -> None:
+        while replaced and (wait or time.monotonic() - replaced[0][0] >= GRACE):
+            since, file = replaced.popleft()
+            time.sleep(max(0.0, GRACE - (time.monotonic() - since)))
+            if not files.let_go(store, file):
+                open_.append(_title(store, file))
+
     for file in todo:
         title, size = _title(store, file), _size(file)
         progress(f"Storing {title} as {NAMES[form].removesuffix('s')}", done / whole)
-        if (
-            shutil.disk_usage(store.path).free < 3 * size
-        ):  # the new file, and a temporary one while it is made
-            raise PipelineError(
-                f"There is not enough free disk space for {title}. {moved} of {len(todo)} files are done and all "
-                "tables can be used. Free some space, then go on.",
-                "disk",
-            )
+        let_go(wait=shutil.disk_usage(store.path).free < _needs(file))
         try:
-            now = files.change(store, file)
-            if now == file:
+            if files.change(store, file) == file:
                 stay.append(title)
             else:
                 moved += 1
-                if file.exists():
-                    open_.append(title)
+                replaced.append((time.monotonic(), file))
         except FileNotFoundError:  # deleted meanwhile, to free disk space
             pass
-        except (pl.exceptions.PolarsError, duckdb.Error, OSError, PipelineError):
+        except (pl.exceptions.PolarsError, duckdb.Error, OSError, PipelineError) as error:
+            if files.is_full(error):
+                let_go(wait=True)
+                raise PipelineError(
+                    f"The disk is full, at {title}. {moved} of {len(todo)} files are done and all tables can be "
+                    "used. Free some space, then go on.",
+                    "disk",
+                ) from None
             failed.append(title)  # without the reason, which can hold a value from the data
         done += size
+    let_go(wait=True)
     after = storage(store)
     if moved:
         store.audit("tables converted", form=form, files=moved, failed=failed)
     return {
         **after,
         "converted": moved,
-        "freed": before["bytes"] - after["bytes"],
+        "before": before["bytes"],
         "cannot": stay,  # DuckDB has no exact place for them, so they stay Parquet files
         "still_open": open_,
         "failed": failed,
@@ -121,20 +153,32 @@ def save_tables(store: Store, kind: str = "parquet", progress: Progress = silent
     folder = next(exports / n for n in names if not (exports / n).exists())
     folder.mkdir(parents=True)
     saved = []
-    for at, table in enumerate(tables):
-        progress(f"Writing {table}", at / len(tables))
-        out = folder / f"{table}.{kind}"
-        saved.append({"table": table, "file": out.name, "rows": data.write_file(store, table, out)})
+    try:
+        for at, table in enumerate(tables):
+            progress(f"Writing {table}", at / len(tables))
+            out = folder / f"{table}.{kind}"
+            saved.append({"table": table, "file": out.name, "rows": data.write_file(store, table, out)})
+    except Exception as error:  # some of the tables would pass for all of them
+        shutil.rmtree(folder, ignore_errors=True)
+        if files.is_full(error):
+            raise PipelineError(
+                "The disk is full, so nothing was saved. Free some space, then try again.", "disk"
+            ) from None
+        raise
     store.audit("tables written to files", folder=folder.name, tables=tables, kind=kind)
     return {"folder": str(folder), "files": saved, "bytes": sum(_size(folder / f["file"]) for f in saved)}
 
 
 def _stored(store: Store) -> list[Path]:
-    endings = set(files.FORMS.values())
-    found = (
-        f for name in FOLDERS for f in (store.path / name).rglob("*") if f.suffix in endings and f.is_file()
-    )
-    return sorted(found)
+    """The stored files of the project. What a link leads to outside its folder belongs to somebody else."""
+    endings, home = set(files.FORMS.values()), store.path.resolve()
+    found = (f for name in FOLDERS for f in (store.path / name).rglob("*") if f.suffix in endings)
+    return sorted(f for f in found if f.is_file() and f.resolve().is_relative_to(home))
+
+
+def _needs(file: Path) -> int:
+    """Free space for making the other form of a file: about as much again, and more for a small one."""
+    return 2 * _size(file) + 50 * 2**20
 
 
 def _title(store: Store, file: Path) -> str:

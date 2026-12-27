@@ -1,13 +1,18 @@
 """Which form a project uses for its tables, and moving them to the other one."""
 
+import errno
 import random
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
+import duckdb
 import polars as pl
 import pytest
+from conftest import people
 from test_store_files import every_kind
 
 import lowcodeml as lc
@@ -22,6 +27,7 @@ from lowcodeml.project import Store, held
 def store(tmp_path, monkeypatch):
     """A project with two tables, a typed copy and a split, as Parquet files."""
     monkeypatch.setattr(project, "STORAGE", "parquet")
+    monkeypatch.setattr(storage, "GRACE", 0)
     store = Store.create(tmp_path / "project")
     for place, rows in {
         "data/aa/source": every_kind(),
@@ -93,6 +99,109 @@ def test_it_waits_for_a_pipeline(store):
         storage.convert_storage(store)
 
 
+def test_a_refusal_changes_nothing(store, monkeypatch):
+    free = shutil.disk_usage(store.path)._replace(free=2**20)
+    with monkeypatch.context() as patch:
+        patch.setattr(storage.shutil, "disk_usage", lambda _: free)
+        with pytest.raises(PipelineError, match=r"not enough free disk space.*1\.0 MB are free. Nothing"):
+            storage.convert_storage(store, form="duckdb")
+    with held(store.path / ".pipeline.lock", "busy"), pytest.raises(PipelineError):
+        storage.convert_storage(store, form="duckdb")
+    told = storage.storage(store)
+    assert (told["form"], told["other_form"], told["older_apps"]) == ("parquet", 0, True)
+    assert storage.convert_storage(store, form="duckdb")["older_apps"] is False
+
+
+def test_a_disk_that_fills_up_is_named(store, monkeypatch):
+    before, fill, full = content(store), files._fill, "Could not write file: No space left on device"
+
+    def later(file, *rest):
+        if pl.read_parquet_schema(file).keys() == {"x"}:
+            raise duckdb.IOException(full)
+        fill(file, *rest)
+
+    monkeypatch.setattr(files, "_fill", later)
+    with pytest.raises(
+        PipelineError, match=r"The disk is full, at table|The disk is full, at earlier rows"
+    ) as e:
+        storage.convert_storage(store, form="duckdb")
+    assert e.value.code == "disk" and same(content(store), before)
+
+    def refuse(*_):
+        raise OSError(errno.ENOSPC, "full")
+
+    store.update(lambda m: m["tables"].update(t={"snapshot": "aa"}))
+    monkeypatch.setattr(storage.data, "write_file", refuse)
+    with pytest.raises(PipelineError, match="disk is full"):
+        storage.save_tables(store)
+    assert not (store.path / "exports" / "tables").exists()
+
+
+def test_a_folder_of_somebody_else_is_left_alone(store, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    pl.DataFrame({"x": [1]}).write_parquet(outside / "theirs.parquet")
+    try:
+        (store.path / "data" / "linked").symlink_to(outside, target_is_directory=True)
+        (store.path / "locked").rmdir() if (store.path / "locked").exists() else None
+        (store.path / "locked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this computer allows no links")
+    assert storage.convert_storage(store, form="duckdb")["converted"] == 5
+    assert [f.name for f in outside.iterdir()] == ["theirs.parquet"]
+
+
+def test_reading_goes_on_while_a_project_is_converted(store, monkeypatch):
+    """Every way of reading finds the rows, also when it looks up the file just before the old one goes."""
+    monkeypatch.setattr(storage, "GRACE", 0.3)
+    place, wrong, ended = store.path / "data" / "bb" / "source", [], threading.Event()
+
+    def look():
+        while not ended.is_set():
+            try:
+                file = files.find(place)
+                with duckdb.connect() as connection:
+                    query = files.query_of(connection, file)
+                    found = connection.execute(f"SELECT sum(x) FROM ({query})").fetchone()[0]
+                sums = {
+                    found,
+                    files.read(file)["x"].sum(),
+                    files.scan(files.find(place)).sum().collect().item(),
+                }
+                if (
+                    sums != {1_799_970_000}
+                    or files.count(place) != 60_000
+                    or list(files.schema(place)) != ["x"]
+                ):
+                    wrong.append(sums)
+            except Exception as error:
+                wrong.append(error)
+
+    readers = [threading.Thread(target=look) for _ in range(3)]
+    for reader in readers:
+        reader.start()
+    for turn in range(8):
+        assert storage.convert_storage(store, form=("duckdb", "parquet")[turn % 2])["converted"] == 5
+    ended.set()
+    for reader in readers:
+        reader.join()
+    assert wrong == []
+
+
+def test_the_same_split_keeps_its_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(project, "STORAGE", "parquet")
+    people(300).write_csv(tmp_path / "people.csv")
+    p = lc.create(tmp_path / "p", "classification")
+    p.add(tmp_path / "people.csv")
+    p.roles("people", left="target", id="id")
+    first = p.split("people")["id"]
+    p.train("logistic")
+    p.storage("duckdb", convert=True)
+    assert p.split("people")["id"] == first
+    p.train("logistic")
+    assert p.compare(1, 2)["comparable"]
+
+
 def test_a_stop_at_any_moment_leaves_every_table_readable(store):
     before = content(store)
     code = f"""
@@ -153,6 +262,15 @@ def test_the_command_line(tmp_path, capsys):
     place = ["--project", str(p.store.path)]
     assert main(["storage", "duckdb", "--convert", *place]) == 0
     assert p.storage()["form"] == "duckdb" and p.storage()["other_form"] == 0
+    said = capsys.readouterr().out
+    assert "New tables are stored as DuckDB files." in said and "files converted. Before: " in said
+    assert "cannot open this project" in said
+    file = next((p.store.path / "data").rglob("*.duckdb"))
+    whole = file.read_bytes()
+    file.write_bytes(whole[:3000])
+    assert main(["storage", "parquet", "--convert", *place]) == 1
+    assert "NOT converted" in capsys.readouterr().out
+    file.write_bytes(whole)
     assert main(["save-all", "--kind", "csv", *place]) == 0
     assert (p.store.path / "exports" / "tables" / "a.csv").is_file()
     assert capsys.readouterr().out

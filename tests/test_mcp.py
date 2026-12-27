@@ -309,6 +309,7 @@ async def test_tables_are_moved_to_the_other_form_after_a_yes(home):
         call = Assistant(client, asked)
         done = await call("change_storage", project="demo", form=other)
         assert done["converted"] == 1 and "Keep the tables of the project 'demo' as" in asked[0]
+        assert ("can never open the project again" in asked[0]) == (other == "duckdb")
         assert (await call("storage", project="demo"))["other_form"] == 0
     assert p.frame("people").equals(rows)
 

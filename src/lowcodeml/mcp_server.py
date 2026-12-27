@@ -1774,6 +1774,8 @@ def _projects_and_data(app: Server) -> None:
             f"Keep the tables of the project '{project}' as {names[form]}? All stored tables are moved over "
             f"({now['files']} files, {size_words(now['bytes'])}). Rows, splits and models stay the same."
         )
+        if form == "duckdb" and now["older_apps"]:
+            question += " Older versions of Ithax-ML can never open the project again, also after going back."
         return ask(ctx, question, "do it under Project settings and log in the workbench (ithax-ml ui).")
 
     @app.tool("Change how tables are stored", risky=True)
@@ -1786,8 +1788,7 @@ def _projects_and_data(app: Server) -> None:
         """Keep all tables of a project as DuckDB or as Parquet files, also those that are stored already. The user is
         asked first."""
         approved(answer)
-        app.act(project, "set_storage", form=form)
-        return await app.job(ctx, project, "convert_storage")
+        return await app.job(ctx, project, "convert_storage", form=form)
 
     def may_free(project: str, items: list[str], ctx: Context) -> Elicit[Approval]:
         store = app.store(project)

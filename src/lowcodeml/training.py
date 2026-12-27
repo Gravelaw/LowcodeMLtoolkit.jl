@@ -308,7 +308,7 @@ def make_split(
     split_id = digest(
         [
             checksum,
-            view.name,
+            f"{view.stem}.parquet",  # in either form, so that the same split keeps its id
             entry["snapshot"],
             settings,
             target,

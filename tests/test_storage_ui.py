@@ -28,10 +28,18 @@ def test_tables_can_be_moved_and_saved(page, workbench, tmp_path, monkeypatch): 
     page.get_by_text("Stored tables").click()
     page.get_by_role("button", name="Change how tables are stored").click()
     expect(page.get_by_role("radio", name=re.compile("Parquet files"))).to_be_checked()
+    warning = page.get_by_text("older versions of Ithax-ML can never open this project again")
+    expect(warning).to_be_hidden()
     page.get_by_role("radio", name=re.compile("DuckDB files")).check()
+    expect(warning).to_be_visible()
+    expect(page.get_by_text(re.compile(r"The tables take .* now.* needs .* of free space"))).to_be_visible()
     expect(page.get_by_role("checkbox", name=re.compile("Also convert the 1 file"))).to_be_checked()
     page.get_by_role("dialog").get_by_role("button", name="Save", exact=True).click()
-    expect(page.get_by_text("Tables are stored as DuckDB files. 1 file converted.")).to_be_visible()
+    expect(
+        page.get_by_text(
+            re.compile(r"Tables are stored as DuckDB files\. 1 file converted, .* before and .* now\.")
+        )
+    ).to_be_visible()
     assert p.storage()["other_form"] == 0 and p.storage()["form"] == "duckdb"
     page.get_by_text("Stored tables").click()
     page.get_by_role("button", name="Save all tables as files").click()

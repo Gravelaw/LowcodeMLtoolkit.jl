@@ -158,18 +158,25 @@ export function storedTables(app, stored) {
 
 function storageDialog(app, stored, names) {
   const move = checkbox(true), line = h("div"), left = (form) => (form === stored.form ? stored.other_form : stored.files - stored.other_form);
-  const show = (form) => line.replaceChildren(...(left(form) ? [tick(`Also convert the ${plural(left(form), "file")} stored so far. You can stop at any time and go on later.`, move)] : []));
+  const show = (form) => line.replaceChildren(
+    ...(left(form) ? [tick(`Also convert the ${plural(left(form), "file")} stored so far. You can stop at any time and go on later.`, move),
+      h("p", { class: "soft" }, `The tables take ${size(stored.bytes)} now, and about as much afterwards; small ones take more as DuckDB files. Converting needs ${size(stored.needs)} of free space for a while. ${size(stored.disk_free)} are free.`)] : []),
+    ...(form === "duckdb" && stored.older_apps ? [h("p", { class: "warn" }, h("b", null, "For good: "), "older versions of Ithax-ML can never open this project again, also when you go back to Parquet files.")] : []));
   const chosen = picks("Store tables as", "storage", [
-    ["duckdb", names.duckdb, "One database file for each table. Programs that use DuckDB can open them."],
-    ["parquet", names.parquet, "Most other data tools can open them. Adding and changing large tables is somewhat faster."],
+    ["duckdb", names.duckdb, "One database file for each table. Programs that use DuckDB 1.4 or newer can open them."],
+    ["parquet", names.parquet, "Most other data tools can open them. Adding, changing and splitting large tables is faster."],
   ], stored.form, show);
   const { close } = dialog("How tables are stored", form("Save", async (say) => {
     const { value } = chosen, moves = left(value) > 0 && move.checked;
-    await app.act("set_storage", { form: value });
-    const done = moves && (await app.run("convert_storage", {}, "Convert the stored tables", { say, at: app.address("project") }));
+    // The job chooses the form itself: when the project is busy, nothing is changed.
+    const done = moves ? await app.run("convert_storage", { form: value }, "Convert the stored tables", { say, at: app.address("project") }) : void (await app.act("set_storage", { form: value }));
+    if (moves && !done) return;
     close();
-    const open = done ? [...done.still_open, ...done.failed] : [];
-    toast(`Tables are stored as ${names[value]}.${done ? ` ${plural(done.converted, "file")} converted.` : ""}${open.length ? ` Not finished, try again later: ${open.join(", ")}.` : ""}`, open.length > 0);
+    toast([`Tables are stored as ${names[value]}.`, ...(done ? [
+      `${plural(done.converted, "file")} converted, ${size(done.before)} before and ${size(done.bytes)} now.`,
+      done.cannot.length && `Still Parquet, because a DuckDB file cannot hold it exactly: ${done.cannot.join(", ")}.`,
+      done.still_open.length && `Another program has the old file open, so it goes next time: ${done.still_open.join(", ")}.`,
+      done.failed.length && `Not converted, because its file cannot be read or written: ${done.failed.join(", ")}.`] : [])].filter(Boolean).join(" "), done?.failed.length > 0);
     app.reload();
   }, h("p", null, "Rows, splits and models are the same in both forms."), chosen.node, line), [closer("Cancel")]);
   show(stored.form);
