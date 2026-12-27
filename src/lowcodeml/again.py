@@ -52,14 +52,24 @@ _PERIOD = re.compile(
     r"""^(?P<column>.+?) >= (?P<q>["'])(?P<start>[\d-]{10})(?P=q) and (?P=column) < (?P=q)(?P<end>[\d-]{10})(?P=q)$"""
 )
 _DAY = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-# A date or a part of one that a formula or a query names: '2026-02-01', '2026-02', month(day) = 2, 2 = month(day).
-_PARTS, _SIGN = r"(?:month|year|quarter|week)", r"(?:==?|!=|<>|<=?|>=?|\bin\b|\bbetween\b)"
+# A date or a part of one that a formula or a query names: '2026-02-01', '2026/02', month(day) = 2, 2 = month(day),
+# monthname(day) = 'February', strftime(day, '%m') = '02', make_date(2026, 2, 1).
+_PARTS = r"(?:year|isoyear|yearweek|quarter|month|monthname|week|weekofyear|dayofyear)"
+_SIGN = r"(?:==?|!=|<>|<=?|>=?|\b(?:not\s+)?in\b|\bbetween\b|\bi?like\b)"
 _OF = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
-_PART = rf"(?:\b{_PARTS}\s*{_OF}|\bextract\s*\(\s*{_PARTS}\b(?:[^()]|{_OF})*\)|\bdate_part\s*\(\s*'{_PARTS}'(?:[^()]|{_OF})*\))"
-_VALUE = r"(?:\([^()]*\)|\d+(?:\s+and\s+\d+)?)"
-_FIXED = re.compile(
-    rf"{_PART}\s*{_SIGN}\s*{_VALUE}|\b\d+\s*{_SIGN}\s*{_PART}|\b\d{{4}}-\d{{2}}(?:-\d{{2}})?\b", re.IGNORECASE
+_PART = (
+    rf"(?:\b{_PARTS}\s*{_OF}|\bextract\s*\(\s*'?{_PARTS}\b(?:[^()]|{_OF})*\)"
+    rf"|\bdate_?part\s*\(\s*'{_PARTS}'(?:[^()]|{_OF})*\)"
+    rf"|\bstrftime\s*\((?:[^()']|{_OF})*'[^']*%-?[YyGmbBjUWV][^']*'(?:[^()']|{_OF})*\))"
 )
+_ONE = r"(?:\d+|'(?!\d{4}-\d{2})[^']*')"  # a whole date in quotes is found by itself
+_VALUE = rf"(?:\([^()]*\)|{_ONE}(?:\s+and\s+{_ONE})?)"
+_FIXED = re.compile(
+    rf"{_PART}\s*{_SIGN}\s*{_VALUE}|{_ONE}\s*{_SIGN}\s*{_PART}|\bmake_(?:date|timestamp)\s*\(\s*\d[\d\s,.]*\)"
+    r"|\b\d{4}([-/])\d{2}(?:\1\d{2})?\b",
+    re.IGNORECASE,
+)
+_MORE = 1.2  # a fifth more rows for each match are asked about. Months differ by less without a fault
 NEW_COLUMNS = ("fold", "leave")
 
 
@@ -377,6 +387,27 @@ def _plain(warning: str) -> str:
     return re.sub(r"\d[\d,.]*", "0", warning)
 
 
+def _times(found: dict) -> list[float]:
+    """How often each table that was added repeats a row that it matches, on average."""
+    return [link["times"] if link.get("repeated") else 1.0 for link in found.get("links") or []]
+
+
+def _repeats(warnings: list[str]) -> list[str]:
+    return [w for w in warnings if w.startswith("Rows of ") and " are repeated: " in w]
+
+
+def _grown(before: dict, now_: dict) -> list[str]:
+    """Where rows were repeated before and are now repeated clearly more often, so that totals grow by themselves."""
+    was, is_ = _times(before), _times(now_)
+    if len(was) != len(is_):
+        return []
+    return [
+        f"A row with a match is there {num(b, 3)} times on average now, and {num(a, 3)} times with the rows from before."
+        for a, b in zip(was, is_, strict=True)
+        if b > _MORE * a
+    ]
+
+
 def _news(found: dict, before: Callable[[], dict]) -> list[str]:
     """The warnings about a table that it did not have with the rows from before."""
     if not found["warnings"]:
@@ -396,12 +427,20 @@ def _renew(draft: Draft, old: Store, table: str, fits: dict, answers: dict, prog
         recipe = {k: v for k, v in (combine.saved(draft, table) or {}).items() if k != "named"}
         combine.save(draft, table, progress, **fits, tell=seen.append, **recipe)
         was = {k: v for k, v in (combine.saved(old, table) or {}).items() if k != "named"}
-        news = _news(seen[0], lambda: combine.check(old, **was))
-        repeats = [w for w in news if w.startswith("Rows of ") and " are repeated: " in w]
+        before: dict = {}
+        with contextlib.suppress(PipelineError):
+            before = combine.check(old, **was)
+        news = _news(seen[0], lambda: before)
+        repeats = _repeats(news)
+        if repeats:
+            repeats.append("With the rows from before, none was repeated.")
+        elif more := _grown(before, seen[0]):
+            repeats = _repeats(seen[0]["warnings"]) + more
+            news += repeats
         if repeats and not answers["accept_repeats"]:
             raise PipelineError(
-                f"{' '.join(repeats)} With the rows from before, none was repeated. If this is right, say so with "
-                "accept_repeats. Otherwise take the repeated rows out of the file.",
+                f"{' '.join(repeats)} If this is right, say so with accept_repeats. Otherwise take the repeated rows "
+                "out of the file.",
                 "repeats",
             )
         return news

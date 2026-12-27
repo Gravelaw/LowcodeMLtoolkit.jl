@@ -343,6 +343,28 @@ def test_a_join_that_begins_to_repeat_rows_asks_first(tmp_path):
     assert not any("are repeated" in s for t in out["tables"] for s in t["says"])
 
 
+def test_a_join_that_repeats_much_more_asks_too(tmp_path):
+    p = lc.create(tmp_path / "p", task="analysis")
+    pl.concat([people(), people().head(1)]).write_csv(tmp_path / "t.csv")  # one person is there twice
+    pl.DataFrame({"person": range(60), "budget": [100] * 60}).write_csv(tmp_path / "budget.csv")
+    p.add(tmp_path / "t.csv")
+    p.add(tmp_path / "budget.csv")
+    p.combine("budget", "t", save="joined", on="person", repeats="each")
+    pl.concat([people(last=3), people(last=3).head(3)]).write_csv(tmp_path / "next.csv")
+    out = p.again("t", tmp_path / "next.csv")  # a little more is no question
+    assert not any("are repeated" in s for t in out["tables"] for s in t["says"])
+    people(each=2).write_csv(tmp_path / "twice.csv")
+    manifest = p.store.manifest()
+    with pytest.raises(
+        PipelineError, match=r"2 times on average now, and 1\.05 times.*accept_repeats"
+    ) as error:
+        p.again("t", tmp_path / "twice.csv")
+    assert error.value.code == "repeats" and p.store.manifest() == manifest
+    out = p.again("t", tmp_path / "twice.csv", accept_repeats=True)
+    [joined] = [t for t in out["tables"] if t["table"] == "joined"]
+    assert joined["rows"] == 120 and any("2 times on average" in s for s in joined["says"])
+
+
 def test_a_new_visit_is_asked_about(tmp_path):
     def visits(count):
         return pl.DataFrame({"person": range(80), **{f"visit_{i}": [i] * 80 for i in range(1, count + 1)}})
@@ -377,6 +399,16 @@ def test_a_new_visit_is_asked_about(tmp_path):
         ("strftime(day, '%Y-%m') = '2026-02'", ["2026-02"]),
         ("month(day) == month(other)", []),
         ("SELECT month(day) AS month, sum(x) FROM t GROUP BY month", []),
+        ("strftime(day,'%m')='02'", ["strftime(day,'%m')='02'"]),
+        ("strftime(day, '%a') = 'Mon'", []),
+        ("day >= make_date(2026, 2, 1)", ["make_date(2026, 2, 1)"]),
+        ("make_date(year(day), 2, 1)", []),
+        ("monthname(day) = 'February'", ["monthname(day) = 'February'"]),
+        ("'February' = monthname(day)", ["'February' = monthname(day)"]),
+        ("monthname(day) NOT IN ('May', 'June')", ["monthname(day) NOT IN ('May', 'June')"]),
+        ("datepart('month', day) = 2", ["datepart('month', day) = 2"]),
+        ("weekofyear(day) BETWEEN 5 AND 8", ["weekofyear(day) BETWEEN 5 AND 8"]),
+        ("day >= '2026/02/01'", ["2026/02/01"]),
         ("phone = '555-1234'", []),
     ],
 )

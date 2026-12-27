@@ -291,6 +291,29 @@ async def test_disk_space_is_freed_after_a_yes(home):
     assert p.disk_space()["items"] == []
 
 
+async def test_the_user_reads_what_they_accept_with_a_new_file(home):
+    at = {"project": "demo", "table": "people"}
+    client, asked = connect(server(home).mcp, NO)
+    async with client:
+        call = Assistant(client, asked)
+        await load(call)
+        await call.refused("do_again", **at)
+        assert "repeat rows" not in asked[-1] and "visit_4" not in asked[-1]
+        await call.refused("do_again", **at, accept_repeats=True, new_columns="fold")
+        assert (
+            "let combinations repeat rows, so that totals can count the same row more than once" in asked[-1]
+        )
+        assert "make rows of new numbered columns" in asked[-1]
+        await call.refused("do_again", **at, new_columns="leave")
+        assert "leave new numbered columns" in asked[-1] and "repeat rows" not in asked[-1]
+    client, asked = connect(server(home).mcp)  # an app that cannot ask names the whole command
+    async with client:
+        said = await Assistant(client, asked).refused(
+            "do_again", **at, accept_repeats=True, new_columns="fold"
+        )
+        assert "again people --accept-repeats --new-columns fold -p" in said
+
+
 async def test_the_model_cannot_answer_for_the_user(home):
     """The answer is not an argument, so sending one along changes nothing."""
     p = lc.create(home / "work" / "demo")

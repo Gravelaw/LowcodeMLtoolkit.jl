@@ -1478,6 +1478,7 @@ class _Link:
             "fills": list(self.fills),
             "suggested": self.suggested,
             "linked": bool(self.facts),
+            "repeated": self.repeated,
         }
         return out | self.facts | ({"sentence": self.sentence()} if self.facts else {})
 
@@ -1525,9 +1526,10 @@ class _Link:
                 "examples": [" / ".join(e) for e in examples],
             }
         out["most_per_key"] = out["right"]["most"]
-        out["most_matched"] = self.db.execute(
-            f"SELECT coalesce(max(n), 0) FROM __r SEMI JOIN __l USING ({ks})"
-        ).fetchall()[0][0]
+        out["most_matched"], out["times"] = self.db.execute(
+            f"SELECT coalesce(max(__r.n), 0), coalesce(sum(__l.n * __r.n) / sum(__l.n), 1)::DOUBLE "
+            f"FROM __r JOIN __l USING ({ks})"
+        ).fetchall()[0]
         self.db.execute(f"CREATE TEMP TABLE {self.counts()} AS SELECT {ks}, n FROM __r WHERE {known}")
         out["would_match"] = self._would_match()
         return out

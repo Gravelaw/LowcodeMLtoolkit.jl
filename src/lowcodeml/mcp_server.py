@@ -2900,6 +2900,8 @@ def _operations(app: Server) -> None:
         file: str | None,
         runs: bool,
         same_report: bool,
+        accept_repeats: bool,
+        new_columns: str | None,
         ctx: Context,
     ) -> Approval | Elicit[Approval]:
         """New rows in the place of the old ones, and all that hangs on them. A person says yes once for the whole."""
@@ -2913,13 +2915,23 @@ def _operations(app: Server) -> None:
             parts.append("set new test rows aside")
         if runs and hangs["runs"]:
             parts.append(f"train {plural(len(hangs['runs']), 'model')} again")
+        if accept_repeats:
+            parts.append("let combinations repeat rows, so that totals can count the same row more than once")
+        if new_columns:
+            fold = "make rows of new numbered columns such as visit_4"
+            parts.append(
+                fold if new_columns == "fold" else "leave new numbered columns such as visit_4 as columns"
+            )
         first = (
             f"Put '{file}' in the place of the rows of '{table}'"
             if file
             else f"Bring what was made from '{table}' up to date"
         )
         question = f"{first} in the project '{project}'{', and ' + listed(parts) if parts else ''}? Earlier runs keep their results."
-        command = f'run: ithax-ml again {table}{" FILE" if file else ""} -p "{store.path}"'
+        also = (" --accept-repeats" if accept_repeats else "") + (
+            f" --new-columns {new_columns}" if new_columns else ""
+        )
+        command = f'run: ithax-ml again {table}{" FILE" if file else ""}{also} -p "{store.path}"'
         return ask(ctx, question, command)
 
     @app.tool("Look at a new file for a table", reads=True)
