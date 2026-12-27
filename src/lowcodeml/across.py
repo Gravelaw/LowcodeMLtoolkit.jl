@@ -292,9 +292,9 @@ def _reusable(store: Store, table: _Known, columns: list[str], where: list[dict]
     """Rows that were fetched before and hold all that is needed now."""
     targets = {c["name"]: c["target"] for c in table.columns}
     for one in kept(store):
-        if (one["server"], one["place"]) != (table.server, table.place) or not {*columns} <= {
-            *one["columns"]
-        }:
+        if (one["server"], one["place"], one["table"]) != (table.server, table.place, table.columns):
+            continue  # with the columns, because a table made anew can have others
+        if not {*columns} <= {*one["columns"]}:
             continue
         if one["limit"]:
             if limit and one["limit"] >= limit and one["where"] == where:
@@ -338,12 +338,18 @@ def _keep(store: Store, made: Path, about: dict) -> None:
                 _forget(one["file"])
                 total -= one["bytes"]
             same.add(what)
+        for path in folder.glob("*.parquet"):  # one that Windows did not let go, see `_forget`
+            with contextlib.suppress(OSError):
+                if not path.with_suffix(".json").exists() and time.time() - path.stat().st_mtime > 3600:
+                    path.unlink()
 
 
 def _forget(path: Path) -> None:
-    with contextlib.suppress(OSError):  # Windows keeps a file that is being read; it goes next time
-        path.unlink(missing_ok=True)
+    with contextlib.suppress(
+        OSError
+    ):  # Windows keeps a file that is being read, but without this nobody finds it
         path.with_suffix(".json").unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
 
 
 def forget(store: Store, connection: str | None = None) -> dict:
@@ -438,6 +444,12 @@ def _gathered(store, sql, folder, paths, shown, large, fresh, consent, ask, prog
     if not fresh:
         for name in dict.fromkeys(one.table.connection for one in wanted):
             _use_kept(store, [one for one in wanted if one.table.connection == name])
+    else:
+        # Whoever asks anew wants none of the older rows back, not even in a wider question or through a view.
+        older = [(k["file"], (k.get("places") or {}).get("all", [])) for k in kept(store)]
+        for one in wanted:
+            mine = one.table.places["all"]
+            one.older = [f for f, places in older if not places or tables.meet(places, mine)]
     missing = [one for one in wanted if not one.about]
     if missing and not ask:
         raise _not_yet(missing[0].table.path)
@@ -557,6 +569,7 @@ class _Wanted:
     about: dict = field(default_factory=dict)
     told: list[str] = field(default_factory=list)
     partly: bool = False
+    older: list[Path] = field(default_factory=list)  # kept rows that go when the new ones have arrived
 
 
 def _wanted(plan, of_part, apart, shown) -> list[_Wanted]:
@@ -604,12 +617,23 @@ def _several_moments(wanted: list[_Wanted]) -> list[str]:
     times: dict[str, int] = {}
     for one in wanted:
         times[one.table.connection] = times.get(one.table.connection, 0) + (not one.about.get("fixed"))
-    return [
-        f"{name} was read {n} times for this question, one after the other. Rows that changed there meanwhile can be "
-        "counted twice or not at all."
+    meanwhile = "Rows that changed there meanwhile can be counted twice or not at all."
+    out = [
+        f"{name} was read {n} times for this question, one after the other. {meanwhile}"
         for name, n in times.items()
         if n > 1
     ]
+    by_server: dict[str, list[str]] = {}
+    for one in wanted:
+        for key in one.table.places["own"]:
+            names = by_server.setdefault(key.partition("/")[0], [])
+            if one.table.connection not in names:
+                names.append(one.table.connection)
+    for names in dict.fromkeys(tuple(sorted(n)) for n in by_server.values() if len(n) > 1):
+        out.append(
+            f"{' and '.join(names)} lead to the same server and were read at different moments. {meanwhile}"
+        )
+    return out
 
 
 # ---- fetching
@@ -774,6 +798,8 @@ def _fetch_one(
         "reused": False,
     }
     say(f"{name} sent {done['arrived']:,} rows of {table}")
+    for file in one.older:
+        _forget(file)
     _keep(
         store,
         one.file,

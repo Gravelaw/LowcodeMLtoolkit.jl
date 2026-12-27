@@ -283,8 +283,9 @@ class Postgres:
         )[0][0]
 
     def behind(self, table: dict) -> list[list[str]] | None:
-        """The tables whose rows this one shows: those of a view, through other views, and the parts of a table. None
-        when that can't be told: the view uses a function that somebody wrote, or the rows lie on another server."""
+        """The tables whose rows this one shows: those of a view, through other views, and the parts of a table. For a
+        partition also the whole table, which stands for all of them. None when that can't be told: the view uses a
+        function that somebody wrote, or the rows lie on another server."""
         place = f"{_pg_text(table['schema'])}, {_pg_text(table['name'])}"
         found = self.ask(
             f"""with recursive t(oid) as (select c.oid from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -293,7 +294,9 @@ class Postgres:
                 on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_class'::regclass
                 where r.ev_class = t.oid
                 union all select inhrelid from pg_inherits i join pg_class c on c.oid = i.inhrelid
-                where i.inhparent = t.oid and not c.relispartition) x)
+                where i.inhparent = t.oid and (not c.relispartition or c.relkind in ('f', 'p'))
+                union all select inhparent from pg_inherits i join pg_class c on c.oid = i.inhrelid
+                where i.inhrelid = t.oid and c.relispartition) x)
             select n.nspname, c.relname, c.relkind::text, exists(select from pg_rewrite r join pg_depend d
               on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_proc'::regclass
               where r.ev_class = c.oid) as calls

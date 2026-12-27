@@ -168,6 +168,37 @@ def test_the_same_question_twice_does_not_ask_the_server_twice(project, monkeypa
     ]
 
 
+def test_asking_again_leaves_no_older_rows(project, servers):
+    """Not for a wider question, not through a view, and not when the table was made anew with another type."""
+    shop = servers["shop"]
+    fill = [
+        "drop table if exists ithax_test.again cascade",
+        "create table ithax_test.again as select i as x, 1 as y from generate_series(1, 1000) i",
+        "create view ithax_test.seen_again as select * from ithax_test.again",
+        "grant select on ithax_test.again, ithax_test.seen_again to ithax_test_reader",
+        "analyze ithax_test.again",
+    ]
+    shop.do(*fill)
+    total = lambda table, where="true", **how: asked(  # noqa: E731
+        project, f"select sum(y)::int n, min(x) m from shop.{table} where {where}", **how
+    )["rows"][0]["n"]
+    try:
+        assert total("again") == total("seen_again") == 1000
+        shop.do("update ithax_test.again set y = 3")
+        assert total("again", "x < 6") == 5, "nobody asked anew"
+        assert total("again", "x < 5", fresh=True) == 12
+        assert total("again", "x < 6") == 15 and total("again") == total("seen_again") == 3000
+        asked(project, "select * from shop.free")
+        assert total("again", fresh=True) == 3000
+        assert asked(project, "select * from shop.free")["sources"][0]["reused"], "another table stays"
+        # Rows of the old type fit no question about the new one, however the table is written.
+        shop.do(*fill[:1], *(line.replace("select i as x", "select 'a' || i as x") for line in fill[1:]))
+        assert total("again", "x = 'a7'", fresh=True) == 1
+        assert total("again", "x = 'a8'") == total("ithax_test.again", "x = 'a9'") == 1
+    finally:
+        shop.do(fill[0])
+
+
 def test_kept_rows_can_be_deleted_and_are_limited(project, monkeypatch):
     asked(project, "select * from shop.orders")
     [item] = [i for i in project.disk_space()["items"] if i["kind"] == "fetched"]
@@ -424,6 +455,47 @@ def test_test_rows_are_known_by_every_way_to_a_table(keyed, servers):
         shop.do("drop function ithax_test.told() cascade", "drop view ithax_test.seen cascade")
 
 
+@pytest.mark.parametrize(
+    "copied, others",
+    [
+        ("parted", ("parted_seen", "parted_low_seen")),
+        (
+            "parted_lowest",
+            ("parted", "parted_seen", "parted_low_seen"),
+        ),  # not in the list, but it can be named
+    ],
+)
+def test_test_rows_are_known_in_a_partition_and_in_the_whole_table(project, servers, copied, others):
+    shop = servers["shop"]
+    shop.do(
+        "drop table if exists ithax_test.parted cascade",
+        "create table ithax_test.parted (id int primary key, answer text) partition by range (id)",
+        "create table ithax_test.parted_low partition of ithax_test.parted for values from (0) to (200) "
+        "partition by range (id)",
+        "create table ithax_test.parted_lowest partition of ithax_test.parted_low for values from (0) to (100)",
+        "create table ithax_test.parted_lower partition of ithax_test.parted_low for values from (100) to (200)",
+        "create table ithax_test.parted_high partition of ithax_test.parted for values from (200) to (1000)",
+        "insert into ithax_test.parted select i, case when i % 3 = 0 then 'yes' else 'no' end from generate_series(1, 400) i",
+        "create view ithax_test.parted_seen as select * from ithax_test.parted_lowest",
+        "create view ithax_test.parted_low_seen as select * from ithax_test.parted_low",
+        "grant select on all tables in schema ithax_test to ithax_test_reader",
+    )
+    try:
+        remote.copy_table(project.store, "shop", {"schema": "ithax_test", "name": copied}, "copy")
+        project.roles("copy", answer="target")
+        project.split("copy")
+        for other in others:
+            with pytest.raises(PipelineError, match="could show them"):
+                asked(project, f"select * from shop.{other} join copy using (answer)")
+            done = asked(project, f"select * from shop.{other}", limit=1000)
+            assert any("This answer counts them" in n for n in done["notes"]), other
+        if copied == "parted":
+            left = project.query("select id from copy")["id"]
+            assert {*project.query("select id from shop.parted")["id"]} == {*left}
+    finally:
+        shop.do("drop table ithax_test.parted cascade")
+
+
 def test_two_tables_whose_names_differ_in_capitals(project, servers):
     servers["shop"].do(
         'create table if not exists ithax_test."Case" as select 1 as upper',
@@ -509,6 +581,15 @@ def test_times_with_billionths_of_a_second(project, servers):
             assert here == there and here, (op, time)
     joined = project.query("select count(*) n from fine f join mill.fine m on f.t = m.t and f.id = m.id")
     assert joined["n"].item() == 59
+
+
+def test_two_connections_to_one_server_say_that_they_are_two_moments(project, servers):
+    shop = servers["shop"]
+    connections.save({**shop.reader(), "name": "other", "address": "localhost"}, PASSWORD)
+    done = asked(project, "select count(*) n from shop.free a, other.free b")
+    assert any("other and shop lead to the same server" in n for n in done["notes"])
+    done = asked(project, "select count(*) n from shop.free a, mill.events b")
+    assert not any("the same server" in n for n in done["notes"])
 
 
 def test_conditions_on_columns_with_rules_of_their_own(project, servers):
