@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import forecasting, insight, own_code, patterns, rare, related, renames, scores
+from . import forecasting, insight, own_code, patterns, pretrained, rare, related, renames, scores
 from . import portable as core
 from .described import shared_labels
 from .notes import in_words
@@ -60,10 +60,11 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         own_code.require(source / "steps.py")  # before the copy, so that the question names a file that stays
     (store.path / "models" / name).mkdir(parents=True, exist_ok=True)
     with store.new_folder(f"models/{name}") as work:
-        engines = ("portable.py", "portable_forecast.py", "portable_network.py")
+        engines = ("portable.py", "portable_forecast.py", "portable_network.py", "portable_chronos.py")
         for file in ("model.json", *engines, "steps.py", GROUP_NAMES):
             if (source / file).is_file():
                 shutil.copyfile(source / file, work / file)
+        pretrained.pack(read_json(work / "model.json")["model"], work)  # so that a version works anywhere
         scorer = Scorer(work, name)
         dev = None
         if pattern:
@@ -114,9 +115,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "event": _event(scorer.spec),
             **({"codes": run["codes"]} if run.get("codes") else {}),
             "threshold": scorer.spec["threshold"],
-            "forecast": {k: scorer.spec["split"][k] for k in ("horizon", "every", "time", "group")}
-            if scorer.forecasts
-            else None,
+            "forecast": _forecast_facts(scorer.spec) if scorer.forecasts else None,
             **({"weights": _weights(run, evaluation)} if "weights" in run else {}),
             "metric": run["metric"],
             "validation": {m: v["mean"] for m, v in run["summary"].items()},
@@ -177,7 +176,8 @@ def _event(spec: dict) -> dict | None:
     """For survival: what may happen, and the time that the chance is about."""
     if not core.is_survival(spec):
         return None
-    return {**{k: spec["event"][k] for k in ("column", "value")}, "at": spec["times"][0]}
+    kept = {k: spec["event"][k] for k in ("column", "value", "ended_by") if k in spec["event"]}
+    return kept if core.no_chances(spec) else {**kept, "at": spec["times"][0]}
 
 
 def _same_kind(store: Store, name: str, run: dict) -> None:
@@ -208,6 +208,17 @@ def _names(answers: pl.Series, task: str) -> pl.Series:
     return answers.cast(pl.String) if task == "clustering" else answers
 
 
+def _forecast_facts(spec: dict) -> dict:
+    """What somebody has to know to ask for a forecast: how far it goes, and which columns need a plan."""
+    settings = spec["split"]
+    facts = {k: settings[k] for k in ("horizon", "every", "time", "group")}
+    if settings.get("delay"):
+        facts["delay"] = settings["delay"]
+    if known := {c: use for c, use in settings.get("known", {}).items() if use in forecasting.pf.reads(spec)}:
+        facts["known"] = known
+    return facts
+
+
 def _golden(scorer: Scorer, raw: pl.DataFrame, dev: pl.DataFrame | None) -> dict:
     """Input rows with known answers, to prove that a bundle predicts the same on another machine.
 
@@ -216,13 +227,24 @@ def _golden(scorer: Scorer, raw: pl.DataFrame, dev: pl.DataFrame | None) -> dict
     rng = np.random.default_rng(0)
     if scorer.forecasts:  # a history needs its dates in place, so only the other columns are shuffled
         settings = scorer.spec["split"]
-        raw = forecasting.known_rows(raw, dev, settings)
+        raw = forecasting.known_rows(raw, dev, scorer.fitted)
         fixed = {settings["time"], settings["group"]}
         mixed = [
             raw[c] if c in fixed else raw[c][rng.permutation(raw.height)].alias(c)
             for c in raw.columns
             if c != ROW
         ]
+        # The last periods become the plan, so that the columns known in advance are proven too.
+        if forecasting.pf.used_ahead(scorer.spec) and (target := scorer.spec["target"]) in raw.columns:
+            when = raw.select(ROW).join(
+                dev.select(ROW, settings["time"]), on=ROW, how="left", maintain_order="left"
+            )
+            at = forecasting.pf.period_numbers(when[settings["time"]], settings)
+            plan = pl.Series(at > at.max() - forecasting.pf.reach_of(settings))
+            mixed = [
+                pl.select(pl.when(~plan).then(m)).to_series().alias(target) if m.name == target else m
+                for m in mixed
+            ]
     else:
         mixed = [raw[c][rng.integers(0, raw.height, GOLDEN_ROWS)].alias(c) for c in raw.columns if c != ROW]
     rows = tables.json_rows(pl.DataFrame(mixed))
@@ -310,13 +332,21 @@ def _card(
             facts.append(f"- Columns that say much the same, so they share importance: {linked}")
         if event := manifest["event"]:
             facts.append(
-                f"- Answers with the risk (1 is usual, 2 is twice as fast), the chance of {event['column']} = "
+                f"- Answers with the risk (1 is usual, 2 is twice as fast) of {event['column']} = {event['value']}. No "
+                f"chances, because {' or '.join(event['ended_by'])} ended many rows first"
+                if "at" not in event
+                else f"- Answers with the risk (1 is usual, 2 is twice as fast), the chance of {event['column']} = "
                 f"{event['value']} by {event['at']:g}, and the time by which that chance is one half"
             )
         if ahead := manifest["forecast"]:
             facts.append(
                 f"- Forecasts {ahead['horizon']} periods ({ahead['every']}) from the rows it is given"
             )
+            if plan := [c for c, use in ahead.get("known", {}).items() if use == "ahead"]:
+                facts.append(
+                    f"- Needs a plan: rows for the periods to forecast, with {', '.join(plan)} filled in and "
+                    f"{manifest['target']} blank"
+                )
         warnings = split["warnings"]
         intro = f"{run['label']} predicting **{manifest['target']}** ({run['task']})."
     said = verdict(run)
@@ -387,7 +417,10 @@ def verify(folder: str | Path, *, allow_code: bool = False) -> dict:
     golden = read_json(folder / "golden.json")
     frame, _ = _records(scorer, golden["rows"])
     predicted = scorer.values(frame)
-    gap = float(np.max(np.abs(predicted - np.array(golden["predicted"])) / np.maximum(1, np.abs(predicted))))
+    known = np.array(golden["predicted"], dtype=np.float64)
+    gaps = np.abs(predicted - known) / np.maximum(1, np.abs(predicted))
+    gaps[np.isnan(predicted) & np.isnan(known)] = 0.0  # a model that only ranks has no chances, then as now
+    gap = float(np.max(gaps))
     if not gap <= 1e-9:  # also when it is not a number
         raise PipelineError(
             f"The known rows get different predictions here (largest gap {gap:.2g}).", "integrity"
@@ -606,8 +639,14 @@ def gates(store: Store, name: str, version: int) -> list[dict]:
     named = score_words(metric, run["spec"])
     named = named[0].upper() + named[1:]
     better = _beats(run["summary"], run["baseline"], metric, run["spec"])
-    simple = simplest(run["task"])
-    check(f"better than {simple}", better, f"{named} {manifest['validation'][metric]:.4g}")
+    simple = simplest(run)
+    detail = f"{named} {manifest['validation'][metric]:.4g}"
+    if run["task"] == "forecasting" and (said := forecasting.verdict_words(run)):
+        detail += f". {said}"
+    check(f"better than {simple}", better, detail)
+    if totals := ((mine or {}).get("totals") or run.get("totals")):
+        fits = not forecasting.off_in_total(totals)
+        check("adds up to about what came", fits, forecasting.total_words(totals))
     if found := rare.all_the_same(run):
         check("the answers are not nearly all the same", not found[0], found[1])
     if mine is not None:

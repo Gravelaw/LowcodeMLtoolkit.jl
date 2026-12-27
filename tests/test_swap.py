@@ -16,13 +16,21 @@ from fastapi.testclient import TestClient
 from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import actions, networks, registry, training, watch
+from lowcodeml import actions, networks, pretrained, registry, training, watch
 from lowcodeml import portable as core
+from lowcodeml import portable_forecast as pf
 from lowcodeml.scoring import Scorer, score_file
 from lowcodeml.serve import create_app
 from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
 TREE = "xgboost" if importlib.util.find_spec("xgboost") else "lightgbm"
+
+
+def here(models) -> list[str]:
+    """Those that can be trained on this computer. XGBoost is an extra."""
+    return [m for m in models if "xgboost" not in m or importlib.util.find_spec("xgboost")]
+
+
 SWAPS = ["custom_network", "neural_network"]
 TARGETS = {
     "numbers": ("regression", "amount"),
@@ -454,6 +462,126 @@ def test_what_a_drawn_network_cannot_do_is_said_in_words(torch, tmp_path):
             shop.train(model, params=params_of(model), seeds=5)
     with pytest.raises(core.PipelineError, match="custom_network"):
         shop.train("stack", params={"models": ["ridge", "custom_network"]})
+
+
+def sold(shops=2, days=140, plan=7):
+    """Made-up daily sales of shops with a promotion. The last days are a plan."""
+    rng, t = np.random.default_rng(0), np.arange(days + plan)
+    parts = []
+    for i in range(shops):
+        promo = (rng.random(len(t)) < 0.15).astype(int)
+        value = (
+            100 * (i + 1) * (1 + 0.2 * np.sin(2 * np.pi * t / 7) + 0.4 * promo) * rng.normal(1, 0.05, len(t))
+        )
+        day = [dt.date(2024, 1, 1) + dt.timedelta(days=int(d)) for d in t]
+        known = [round(v, 1) if d < days else None for d, v in enumerate(value.tolist())]
+        parts.append(
+            pl.DataFrame({"day": day, "shop": f"s{i}", "area": "Coast", "promo": promo, "sales": known})
+        )
+    return pl.concat(parts)  # fmt: skip
+
+
+def walk_forecast(shop, model, folder):
+    """Every step around a forecast. Gives what must not depend on the model."""
+    params = {"n_estimators": 20} if "n_estimators" in pf.FORECASTERS[model]["params"] else {}
+    if model == "custom_network":
+        shop.save_network("mine", shop.network("simple"))
+        params = {"network": "mine", "max_epochs": 5}
+    run = shop.train(model, params=params)
+    shop.note(run, "Tried in place of another.", favourite=True)
+    shop.compare(run, shop.train("last_value"))
+    seen = {"result": shop.summary(run, add=True)["text"] != ""}
+    seen["out of fold"] = shop.out_of_fold(run).columns
+    seen["test rows"] = shop.final_evaluation(run, "Ada")["rows"]
+    said = shop.forecast(run, folder / "sold.csv")
+    seen["answers"] = said.columns, said.height, said["sales"].null_count()
+    shop.register(run, "demand")
+    shop.predict(run, folder / "sold.csv", folder / "said.csv")
+    shop.drift("demand@1", folder / "sold.csv")
+    shop.export(run, folder / "exported", score_table="sold")
+    assert shop.report(folder / "report.html")["results"]
+    return seen
+
+
+def test_every_forecaster_keeps_the_steps_around_it_working(tmp_path, torch, made_up_weights):
+    """Season, holidays, a column known ahead, ranges and totals: set once, whatever model comes next."""
+    walked = {}
+    pretrained.add_file(made_up_weights)
+    for model in here(pf.FORECASTERS):
+        folder = tmp_path / model
+        folder.mkdir()
+        sold(days=200).write_csv(folder / "sold.csv")  # long enough for a network over the whole past
+        shop = lc.create(folder / "shop", task="forecasting")
+        shop.add(folder / "sold.csv")
+        shop.roles("sold", sales="target", day="time", shop="group", promo="ahead")
+        shop.split("sold", horizon=7, folds=3, events={"2024-03-31": "Easter"}, levels=["area"])
+        walked[model] = walk_forecast(shop, model, folder)
+    assert all(seen == walked["baseline"] for seen in walked.values())
+
+
+def test_every_model_of_time_keeps_the_steps_around_it_working(tmp_path):
+    """Dates become the time and the event once; the curve, the split and rows under way do not mind the model."""
+    rng, first = np.random.default_rng(0), dt.date(2015, 1, 1)
+    start, size = rng.integers(0, 3000, 500), rng.normal(size=500).round(2)
+    end = start + 1500 * rng.weibull(2, 500) * np.exp(-0.3 * size)
+    day = lambda d: str(first + dt.timedelta(days=int(d)))  # noqa: E731
+    rows = {
+        "built": [day(d) for d in start],
+        "failed": [day(d) if d < 3650 else None for d in end],
+        "size": size,
+    }
+    pl.DataFrame(rows, strict=False).write_csv(tmp_path / "parts.csv")
+    pl.DataFrame({"built": ["2020-01-01"] * 3, "size": [0.1] * 3, "age": [0.5, 3, 5]}).write_csv(
+        tmp_path / "now.csv"
+    )
+    shop = lc.create(tmp_path / "wear", task="survival")
+    shop.add(tmp_path / "parts.csv")
+    shop.watched("parts", "built", "failed", day(3650), unit="years")
+    shop.split("parts")
+    walked = {}
+    for model in here(core.SURVIVAL_MODELS):
+        folder = tmp_path / model
+        run = shop.train(model, at=2)
+        shop.compare(run, shop.train("cox", at=2))
+        seen = {
+            "result": shop.summary(run, add=True)["text"] != "",
+            "test rows": shop.final_evaluation(run)["rows"],
+        }
+        for name, options in (("start", {"output": "both"}), ("under way", {"since": "age", "ahead": 2})):
+            shop.predict(run, tmp_path / "now.csv", folder / "said.csv", **options)
+            seen[name] = pl.read_csv(folder / "said.csv").columns
+        shop.register(run, model)
+        shop.drift(f"{model}@1", tmp_path / "now.csv", min_rows=1)
+        shop.export(run, folder / "exported", score_table="parts")
+        with TestClient(
+            create_app(registry.resolve(shop.store, f"{model}@1"), watch=folder / "use")
+        ) as client:
+            rows = [{"built": "2020-01-01", "size": s} for s in (0.1, -1)]
+            said = client.post("/v1/predict", json={"rows": rows})
+            ids = said.json()["prediction_ids"]
+            told = [{"id": i, "actual": True, "after": 1.5} for i in ids]
+            seen["matched"] = client.post("/v1/outcomes", json={"outcomes": told}).json()["matched"]
+        shop.collect_live_use(f"{model}@1", folder / "use")
+        shop.outcomes_arrive(model, complete=str(dt.date.today() - dt.timedelta(days=1)))
+        live = shop.live_use(f"{model}@1")
+        seen["in use"] = [live["known"], live["chances"]["unit"], live["waiting"]["why"]]
+        walked[model] = seen
+    assert walked["cox"]["matched"] == 2 and walked["cox"]["in use"] == [2, "years", "still"]
+    assert shop.report(tmp_path / "report.html")["results"]
+    assert walked["cox"]["under way"] == ["has_failed_within_2"]
+    assert all(seen == walked["cox"] for seen in walked.values())
+
+
+@pytest.mark.parametrize("model", ["custom_network", "neural_network"])
+def test_where_there_is_no_network_yet_it_is_said_in_words(tmp_path, model):
+    shop, lasts = lc.create(tmp_path / "p", task="survival"), np.arange(1, 201)
+    pl.DataFrame({"days": lasts, "over": ["yes", "no"] * 100, "x": lasts % 7}).write_csv(tmp_path / "t.csv")
+    shop.add(tmp_path / "t.csv")
+    shop.roles("t", days="target", over="event")
+    shop.split("t")
+    with pytest.raises(core.PipelineError) as said:
+        shop.train(model)
+    assert "lightgbm" in str(said.value)
 
 
 # ---- without a target: another method for groups or unusual rows

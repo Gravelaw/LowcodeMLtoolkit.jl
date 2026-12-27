@@ -32,7 +32,7 @@ def test_what_stands_out_and_where_it_leads(page, workbench, tmp_path):  # noqa:
     first = cards.first.bounding_box()
     assert first["y"] + first["height"] < 844  # seen without scrolling
     questions = page.get_by_role("navigation", name="Ask a question").locator("li")
-    expect(questions).to_have_count(17)
+    expect(questions).to_have_count(18)
     assert all(questions.nth(i).bounding_box()["y"] < 840 for i in range(17))
 
     page.get_by_label("What do you want to understand?").select_option("churned")
@@ -288,6 +288,11 @@ def test_one_question_before_a_table_with_test_rows_is_explored(page, workbench,
     expect(question).to_have_count(1)
     question.get_by_role("button", name="Not now").click()
     expect(page.get_by_text("asked can show test rows of customers").first).to_be_visible()
+    # A "not now" holds for the whole visit: another chart only gives the reason.
+    page.evaluate("location.hash = location.hash.replace('across=twice', 'across=gone')")
+    expect(page.get_by_label("Across")).to_have_value("gone")
+    expect(page.get_by_text("asked can show test rows of customers").first).to_be_visible()
+    expect(question).to_have_count(0)
     page.reload()
     question.get_by_role("button", name="Yes, explore it").click()
     expect(page.locator("svg.chart, .chart svg").first).to_be_visible()
