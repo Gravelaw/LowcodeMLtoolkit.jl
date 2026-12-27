@@ -6,6 +6,7 @@ import pytest
 
 import lowcodeml
 from lowcodeml import actions, blanks, data, overview, store_files
+from lowcodeml.portable import PipelineError
 
 
 def orders(first=0, last=1000, seed=3):
@@ -144,6 +145,39 @@ def test_what_was_made_before_the_split(project, tmp_path):
     assert shown(p, "early") == set(range(1300)) - test
     assert len(p.query("FROM counted")) > 70
     assert "locked in orders can be among them" in data.scoped_file(p.store, "counted")[2]["note"]
+
+
+@pytest.mark.parametrize("kind", ["csv", "parquet"])
+@pytest.mark.parametrize("damage", ["cut", "empty", "another"])
+@pytest.mark.parametrize(("name", "more"), [("orders", {}), ("next", {}), ("next", {"like": "orders"})])
+def test_a_damaged_original_is_repaired_before_a_newer_file_comes_in(tmp_path, kind, damage, name, more):
+    """Without the original nobody can tell which rows of the newer file are test rows, so they would be shown."""
+
+    def write(rows, called):
+        rows.write_csv(tmp_path / called) if kind == "csv" else rows.write_parquet(tmp_path / called)
+        return tmp_path / called
+
+    p = lowcodeml.create(tmp_path / "p", task="regression")
+    first = write(orders(), f"orders.{kind}")
+    p.add(first, "orders")
+    p.roles("orders", churn="target", number="id")
+    p.split("orders")
+    test = test_rows(p)
+    stored = data.source_file(p.store, data.table_meta(p.store, "orders")["id"])
+    whole = stored.read_bytes()
+    other = write(orders(seed=8), f"other.{kind}").read_bytes()
+    stored.write_bytes({"cut": whole[: len(whole) // 2], "empty": b"", "another": other}[damage])
+    newer = write(orders(0, 1300), f"newer.{kind}")
+    before = p.store.manifest()
+    with pytest.raises(
+        PipelineError, match=rf"copy of orders\.{kind} is damaged.*Import orders\.{kind} again"
+    ):
+        p.add(newer, name, **more)
+    assert p.store.manifest() == before
+    p.add(first, "orders")
+    assert stored.read_bytes() == whole and test_rows(p) == test
+    p.add(newer, name, **more)
+    assert shown(p, name) == set(range(1300)) - test
 
 
 def test_a_split_of_the_joined_table_locks_its_parent(project):

@@ -1452,6 +1452,13 @@ ithax-ml score --model survival@production --in new.csv --out scored.csv --run-k
 
 A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. `--with-ids` puts columns that name the rows, such as `customer_id`, in front; the workbench always does. A note says when the model has learned from these very rows, and when a column is blank that never was in training: the answer there is a guess. Repeating the same `--run-key` does no work twice. One value that does not fit its type refuses the file. With `--rejects rejected.csv` such rows go there with their number and the reason, and the others are scored. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
 
+**Fixes of the new table.** A table of the project is predicted as the Data page shows it, with its own fixes. That holds for scoring, forecasts, reasons, drift, comparing versions and what really happened. The answer says when own fixes counted.
+
+- A fix that the model makes itself is made once, even when the new table has it too.
+- Rows that a filter of the new table leaves out get no answer, and you are told how many. A filter that the training table had as well leaves out nothing: each new row gets an answer.
+- Sometimes a fix of the new table depends on one that the model makes itself, or a copy already holds fixes that would change it again. Then nothing is predicted, and the message names the fixes.
+- A file is always read as it is.
+
 **A column with another name.** When the new rows have `Income` and the model needs `income`, Deploy shows the column that may be the same one, and says whether its values look like those in training. "Yes, use it as income" is one press, and "Change" takes it back. Nothing is matched without your answer, and a column with values that cannot fit is refused. The answer is kept with the version of the model, for files with the same columns. Elsewhere, name it: `ithax-ml score ... --rename Income=income`, the same with `drift`, or `p.predict(run, "new.csv", "out.csv", rename={"Income": "income"})`. Over HTTP and in streams, send the names that the model learned.
 
 **Serve over HTTP.**
