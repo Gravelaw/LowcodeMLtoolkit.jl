@@ -345,6 +345,8 @@ def add_table(
                 signs=meta["signs"],
                 doubts=doubts,
             )
+            doubts += (of_parts := meta.pop("doubts", []))
+            notes += [d["note"] for d in of_parts]
             settled = {d["note"] for d in doubts if d["column"] in (types or {})}  # somebody has answered
             notes = [n for n in notes if n not in settled]
             if ACTOR.get() and "inputs" not in meta["source"] and not keep_test_rows:
@@ -490,7 +492,8 @@ def _person_says(store: Store, model: str, doubts: list[dict]) -> None:
         ("day_or_month", "date_dmy if the day comes first, date_mdy if the month does, or text"),
         ("thousands", "number if the dot is the decimal mark, or amount_comma if it separates thousands"),
     ):
-        if columns := [d["column"] for d in doubts if d["code"] == code and d["column"] not in known]:
+        columns = [d["column"] for d in doubts if d["code"] == code and d["column"] not in known]
+        if columns := list(dict.fromkeys(columns)):
             asks.append((columns, f"{', '.join(columns)}: {words}"))
     if asks:
         raise PipelineError(

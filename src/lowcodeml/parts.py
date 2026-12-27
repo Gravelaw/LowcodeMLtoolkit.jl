@@ -385,6 +385,7 @@ class _Read(NamedTuple):
     meta: dict
     types: dict[str, str]
     count: int
+    doubts: list[dict]
 
 
 def _read_all(parts: list[Part], place: Path, settings: dict, progress: Progress) -> list[_Read]:
@@ -404,7 +405,8 @@ def _read_all(parts: list[Part], place: Path, settings: dict, progress: Progress
             if not first.height:
                 raise PipelineError("it has no data rows.", "empty")
             comma = meta["dialect"].get("separator") == ";"
-            types, _ = data.infer_types(first.lazy(), first.height, prefer_comma=comma)
+            doubts: list[dict] = []
+            types, _ = data.infer_types(first.lazy(), first.height, prefer_comma=comma, doubts=doubts)
             if "header_row" not in own and meta.get("header") and data._header_is_data(meta["header"], types):
                 raise data._ask_names(meta["header"])
             count = rows.select(pl.len()).collect(engine="streaming").item()
@@ -414,7 +416,7 @@ def _read_all(parts: list[Part], place: Path, settings: dict, progress: Progress
             raise PipelineError(
                 f"{part.label} could not be read: {data._first_line(error)}.", "unreadable"
             ) from error
-        out.append(_Read(part, rows, meta, types, count))
+        out.append(_Read(part, rows, meta, types, count, doubts))
     return out
 
 
@@ -558,6 +560,13 @@ def _under_each_other(
                 told.setdefault(same.get(column, column), []).append(what)
         if agreed := {c: w[0] for c, w in told.items() if all(one == w[0] for one in w)}:
             meta["source"][kind] = agreed
+    # Whether 1.500 is one and a half can only be asked of the part. Dates are looked at in all rows together.
+    meta["doubts"] = [
+        {**d, "column": same.get(d["column"], d["column"]), "note": f"{r.part.label}: {d['note']}"}
+        for r in read
+        for d in r.doubts
+        if d["code"] == "thousands"
+    ]
     if marks["comma"]:
         meta["comma"] = marks["comma"]
     return work / "source.parquet", meta, marks["answered"]
