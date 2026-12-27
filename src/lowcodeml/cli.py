@@ -40,7 +40,18 @@ from . import (
 from . import portable as core
 from .data import table_name
 from .jobs import limited
-from .portable import ANSWERS, AUTO_PREP, CALIBRATE, MODELS, PATTERNS, SCALES, STRATEGIES, PipelineError
+from .portable import (
+    ANSWERS,
+    AUTO_PREP,
+    CALIBRATE,
+    MODELS,
+    OUTPUTS,
+    PATTERNS,
+    SCALES,
+    STRATEGIES,
+    WIDTHS,
+    PipelineError,
+)
 from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
 from .watched import UNITS
@@ -288,7 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow",
         nargs="*",
         metavar="TABLE",
-        help="tables that an assistant made with SQL and whose numbers it may receive. The list replaces the one before",
+        help="tables that do not show how many people are behind them, and whose numbers may be sent. The list replaces the one before",
     )
     p.add_argument(
         "--things",
@@ -875,7 +886,12 @@ def build_parser() -> argparse.ArgumentParser:
     command("target", "Show a target of numbers as it is and on other scales, and whether one may help")
 
     p = command("train", "Train a model, or find good settings with --search or --grid")
-    p.add_argument("model", choices=list(dict.fromkeys([*MODELS, *FORECASTERS, "auto"])))
+    p.add_argument("model", nargs="?", choices=list(dict.fromkeys([*MODELS, *FORECASTERS, "auto"])))
+    p.add_argument(
+        "--from-trial",
+        metavar="RUN:TRIAL",
+        help="train one trial of an earlier run as a model of its own, such as 12:7; everything else stays as it was",
+    )
     p.add_argument("--param", action="append", default=[], type=_pair, metavar="name=value")
     p.add_argument(
         "--grid",
@@ -900,6 +916,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     hunt = p.add_argument_group("search", "try settings that the app picks, and learn from each trial")
     hunt.add_argument("--search", action="store_true", help="search; the options below and `auto` do so too")
+    hunt.add_argument(
+        "--continue",
+        dest="continue_from",
+        metavar="RUN",
+        help="go on with the search of a run, or with a file that `runs` names after a search was cut off; --trials "
+        "(default: what was left, or 20) and --minutes say how much more, --range tries other values",
+    )
     hunt.add_argument("--trials", type=int, help="at most this many (default: 40, or 60 with auto)")
     hunt.add_argument(
         "--minutes", type=float, help="when the model has to be ready; trials that still run are stopped"
@@ -932,6 +955,16 @@ def build_parser() -> argparse.ArgumentParser:
         choices=SCALES,
         help="learn a target of numbers on another scale: log for a long tail above 0, both_sides with zeros or values "
         "below 0, share between 0 and 1. --grid target.scale=none,log tries both",
+    )
+    p.add_argument(
+        "--answer-range",
+        metavar="PERCENT",
+        help="how many of the real values should lie in the range around a predicted number: 50 to 99, or off (80)",
+    )
+    p.add_argument(
+        "--answer-range-width",
+        choices=WIDTHS,
+        help="row: rows that are hard to predict get a wider range (usual); same: all get the same",
     )
     p.add_argument(
         "--answer",
@@ -1320,7 +1353,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--score-table")
     under_way_options(p)
     p.add_argument("--contract")
-    p.add_argument("--output", choices=["label", "probability", "both"], default="label")
+    p.add_argument(
+        "--output",
+        choices=OUTPUTS,
+        default="label",
+        help="range adds the two ends of the range around a predicted number",
+    )
 
     p = command("score", "Score a file with a run, a registered model or a bundle")
     source = p.add_mutually_exclusive_group(required=True)
@@ -1343,7 +1381,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --inbox: how long the files of a folder must stay the same before they are read (default 10)",
     )
     p.add_argument("--out", required=True, help=".csv or .parquet file")
-    p.add_argument("--output", choices=["label", "probability", "both"], default="label")
+    p.add_argument(
+        "--output",
+        choices=OUTPUTS,
+        default="label",
+        help="range adds the two ends of the range around a predicted number",
+    )
     p.add_argument("--contract", help="example of the expected output file")
     p.add_argument("--reasons", type=int, default=0, help="add this many columns with the largest pushes")
     under_way_options(p)
@@ -1965,33 +2008,37 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.look_at_target(), 0
     if name == "train":
         grid = {k: [_value(v) for v in text.split(",")] for k, text in args.grid}
-        result = training.train(
-            store,
-            args.model,
-            params={k: _value(v) for k, v in args.param},
-            grid=grid or None,
-            prep=_prep(args),
-            features=args.features,
-            metric=args.metric,
-            log_target=args.log_target,
-            target_scale=_target_scale(args),
-            threshold=args.threshold,
-            handle=args.handle,
-            calibrate=args.calibrate,
-            learn_weight=False if args.no_weight else True if args.with_weight else None,
-            smote=_smote(args),
-            directions=_directions(args.direction),
-            seeds=args.seeds,
-            seed=args.seed,
-            threads=args.threads,
-            label=args.label,
-            stop_weak=args.stop_weak,
-            search=_search(args),
-            at=args.at,
-            within=args.within,
-            beside=args.beside,
-            progress=_say,
-        )
+        with _patiently(bool(grid or args.continue_from or _search(args))) as progress:
+            result = training.train(
+                store,
+                args.model,
+                params={k: _value(v) for k, v in args.param},
+                grid=grid or None,
+                prep=_prep(args),
+                features=args.features,
+                metric=args.metric,
+                log_target=args.log_target,
+                target_scale=_target_scale(args),
+                threshold=args.threshold,
+                handle=args.handle,
+                calibrate=args.calibrate,
+                learn_weight=False if args.no_weight else True if args.with_weight else None,
+                smote=_smote(args),
+                directions=_directions(args.direction),
+                seeds=args.seeds,
+                range=_range(args),
+                seed=args.seed,
+                threads=args.threads,
+                label=args.label,
+                stop_weak=args.stop_weak,
+                search=_search(args),
+                at=args.at,
+                within=args.within,
+                beside=args.beside,
+                from_trial=args.from_trial,
+                continue_from=args.continue_from,
+                progress=progress,
+            )
         if result.get("beside"):
             result["compared"] = beside.show(store, result["id"])
         return result, 0
@@ -2963,6 +3010,12 @@ def _add_files(project: Project, args: argparse.Namespace) -> dict | list[dict]:
     return added
 
 
+def _range(args: argparse.Namespace) -> dict | str | None:
+    if args.answer_range_width and args.answer_range != "off":
+        return {"share": args.answer_range or 0.8, "width": args.answer_range_width}
+    return args.answer_range
+
+
 def _target_scale(args: argparse.Namespace) -> dict | None:
     asked = {"scale": args.target_scale, "answer": args.answer}
     return {k: v for k, v in asked.items() if v} or None
@@ -3199,6 +3252,8 @@ def show(result: Any) -> str:
             f"question: is {s['column']} known before {result['spec']['target']}? {s['evidence']}"
             for s in result.get("suspects") or []
         ]
+        if around := summary.range_words(result):
+            notes.append(f"range: {around}")
         if asked := result.get("relies"):
             goal = result["spec"]["target"]
             notes.append(
@@ -3419,6 +3474,7 @@ def show(result: Any) -> str:
         lines = [result["message"]] if result["message"] else []
         for r in result["runs"]:
             score = f"{r['score']['mean']:.4g} ± {r['score']['sd']:.2g}" if r["score"] else "n/a"
+            score += f", expect {r['expected']:.4g} without luck" if "expected" in r else ""
             extra = (
                 f"  difference {r['difference']:+.4g}, better in {r['better_folds']}"
                 if "difference" in r
@@ -3539,6 +3595,7 @@ def show_again(result: dict) -> str:
     lines += [f"note: {r['note']}" for r in result["runs"] if r["note"]]
     lines += [f"warning: {f}" for f in result["fixed"]]
     lines += [f"warning: {k['table']} stayed as it was. {k['why']}" for k in result["kept"]]
+    lines += [f"warning: {t['table']}: {t['says']}" for t in result["beside"]]
     lines += [f"warning: {r['title']} stayed as it was. {r['why']}" for r in result["left"]]
     lines += [
         f"warning: run {f['run']} could not be trained again. {f['why']}" for f in result["runs_failed"]
@@ -4047,6 +4104,12 @@ def show_live(result: dict) -> str:
             f"({accuracy['low']:.4g} to {accuracy['high']:.4g}) from {accuracy['known']:,} outcomes"
             + (f"; {result['expected']:.4g} in validation" if result["expected"] is not None else "")
         )
+    if held := [p for p in result["periods"] if "inside" in p]:
+        last = held[-1]
+        lines.append(
+            f"{last['inside']:.0%} of the outcomes since {last['from']} lay inside the range of their answer; "
+            f"{last['promised']:.0%} were promised."
+        )
     lines += [result[k]["words"] for k in ("waiting", "question") if result[k]]
     if result["question"]:
         lines.append("Say what that means: --silence no (it did not happen) or --silence unknown.")
@@ -4193,6 +4256,45 @@ def show_line(item: Any) -> str:
     return "  ".join(f"{k}={v}" for k, v in item.items())
 
 
+def _tell(stage: str, share: float | None = None) -> None:
+    print(stage, file=sys.stderr)
+
+
+class _Patient:
+    """Tells how a search goes. The first Ctrl+C ends it after the trials that are going and keeps the best one, the
+    second one stops at once."""
+
+    def __init__(self) -> None:
+        self.asked = False
+
+    def __call__(self, stage: str, share: float | None = None) -> None:
+        _tell(stage)
+
+    def enough(self) -> bool:
+        return self.asked
+
+    def __enter__(self) -> _Patient:
+        self.before = signal.signal(signal.SIGINT, self._stop)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        signal.signal(signal.SIGINT, self.before)
+
+    def _stop(self, *_: object) -> None:
+        if self.asked:
+            raise KeyboardInterrupt
+        self.asked = True
+        _tell(
+            "Ending after the trials that are going, to keep the best one. Press Ctrl+C again to stop at once."
+        )
+
+
+def _patiently(several: bool) -> contextlib.AbstractContextManager:
+    """What to call with news. A handler for Ctrl+C is only allowed in the main thread."""
+    main = threading.current_thread() is threading.main_thread()
+    return _Patient() if several and main else contextlib.nullcontext(_tell)
+
+
 def _tell_unfinished(folder: str) -> None:
     """Tunings that were cut off, on the way that notes take, so that the output stays the same."""
     for one in kept.unfinished(Store(folder)):
@@ -4203,7 +4305,12 @@ def _tell_unfinished(folder: str) -> None:
         )
         print(
             f"A tuning was cut off. {one['said']}\n  Its settings: {shown_}\n  All of them: {one['file']} "
-            "(delete this file when you do not need it)",
+            "(delete this file when you do not need it)"
+            + (
+                f"\n  To go on: ithax-ml train --continue {Path(one['file']).name}"
+                if one.get("goes_on")
+                else ""
+            ),
             file=sys.stderr,
         )
 

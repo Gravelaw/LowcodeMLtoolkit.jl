@@ -47,7 +47,7 @@ function connect({ connect: whole, seen, groups, tested }, home) {
 function receives(app, found, home) {
   const send = picks("What may be sent", "send", SEND, found.send);
   const never = columnPicker("Columns that are never sent", [...new Set([...found.columns, ...found.never])], found.never, { hint: "For an assistant they do not exist, not even their names." });
-  const allow = found.unsure.length > 0 && checks("Tables whose numbers may be sent", found.unsure.map((t) => [t, t]), found.allowed, "An assistant made these with SQL. Nobody can tell how many people are behind their numbers, so it only gets the columns and the number of rows until you allow more. A new version of the table asks again.");
+  const allow = found.unsure.length > 0 && checks("Tables whose numbers may be sent", found.unsure.map((t) => [t, t]), found.allowed, "These were made with SQL, or without the column that says who a row is about. Nobody can tell how many people are behind their numbers, so it only gets the columns and the number of rows until you allow more. A new version of the table asks again.");
   const things = found.about.length > 0 && checks("Columns that stand for things, not people", found.about.map((c) => [c, c]), found.things, "The program counts people by these columns, written as table.column. Tick those that name shops, machines or products. Their values are then sent like any other label. Leave those that name people.");
   const days = input(String(found.keep_days), { type: "number", min: 30, max: 3650, required: true });
   return section("What an assistant may receive", null,

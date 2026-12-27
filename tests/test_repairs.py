@@ -416,7 +416,9 @@ def test_finished_trials_are_told_when_a_tuning_is_stopped(split):
     assert found["state"] == "cancelled"
     assert found["kept"]["trials"] >= 2
     lines = [json.loads(line) for line in path.read_text().splitlines()][1:]
-    assert found["kept"]["best"]["mean"] == min(t["mean"] for t in lines)
+    assert found["kept"]["best"]["mean"] == min(
+        t["mean"] for t in lines if "mean" in t
+    )  # not of one cut short
     assert "Log loss" in found["kept"]["said"] or "log loss" in found["kept"]["said"].lower()
     assert jobs.list_jobs(split.store)[0]["kept"] == found["kept"]
     best = found["kept"]["best"]
@@ -463,6 +465,12 @@ def test_a_stopped_command_tells_where_its_trials_are(split, capsys):
     process = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     until(lambda: kept.unfinished(split.store) or process.poll() is not None, "a file of the search")
     assert process.poll() is None
+    process.send_signal(
+        signal.SIGINT
+    )  # the first one asks for the best so far, the second one ends it at once
+    first = process.stderr.readline()
+    while first and "Press Ctrl+C again" not in first:
+        first = process.stderr.readline()
     process.send_signal(signal.SIGINT)
     _, said = process.communicate(timeout=PATIENCE)
     assert process.returncode == 130

@@ -15,6 +15,7 @@ import math
 import os
 import pickle
 import platform
+import signal
 import subprocess
 import sys
 import threading
@@ -22,7 +23,7 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from queue import SimpleQueue
@@ -131,6 +132,11 @@ def run_folds(
     tried: set[str] = set()
     alone = full = False
 
+    def seen(trial: int, found: dict) -> None:
+        nonlocal full
+        if _on_gpu(specs[trial]) and found.get("device") == "cpu":  # one that is full once stays full
+            full = True
+
     def more() -> bool:
         if not todo and feed:
             todo.extend(feed())
@@ -154,10 +160,10 @@ def run_folds(
                     *(ahead()[1] if ahead else []),
                 ]
                 room = int(free_memory() // max(memory_for(first, coming, peak, columns), 1))
-                workers = 1 if any(_on_gpu(ready(t)) for t in range(len(specs))) else min(cores, room)
+                workers = 1 if all(_on_gpu(one) for one in [ready(trial), *coming]) else min(cores, room)
                 if room >= 1:
                     yield from _side_by_side(
-                        path, df, folds, workers, cores, todo, more, ready, took, forgive, limit
+                        path, df, folds, workers, cores, todo, more, ready, took, forgive, limit, seen
                     )
                 alone = True
                 continue
@@ -179,27 +185,29 @@ def run_folds(
         if "problem" in found:
             yield found
             continue
-        if not _used_gpu(found):  # a graphics card that is full once stays full
-            full = True
+        found["device"] = _device_used(found)
+        seen(trial, found)
         workers = 1
         # Another preparation can take much longer than the one before, so each one is asked anew. So is every trial of
-        # a search, whose next ones are not known yet.
-        if (
-            not alone
-            and (key not in tried or ahead)
-            and not any(_on_gpu(ready(t)) for t in range(len(specs)))
-        ):
+        # a search, whose next ones are not known yet. What runs on a graphics card says nothing about the others, and
+        # waits for its turn there.
+        if not alone and (key not in tried or ahead) and not _on_gpu(spec):
             tried.add(key)
             left, largest = ahead() if ahead else (0, [])
-            coming = [spec, *(specs[t] for t in dict.fromkeys(t for t, _ in todo)), *largest]
+            waiting = [t for t, _ in todo if not _on_gpu(ready(t))]
+            largest = [one for one in largest if not _on_gpu(one)]
+            coming = [specs[t] for t in dict.fromkeys(waiting)] + largest
             columns = len(core.prep_names(found["prep"]))
-            need = memory_for(spec, coming[1:], memory.peak, columns)
-            workers = _workers(left + len(todo), took[-1], used / max(took[-1], 1e-9), cores, need)
+            need = memory_for(spec, coming, memory.peak, columns)
+            still = left if largest or not left else 0
+            workers = _workers(still + len(waiting), took[-1], used / max(took[-1], 1e-9), cores, need)
         if limit and not limit.measured:
             limit.measured = memory.peak, len(core.prep_names(found["prep"])), spec
         yield found
         if workers > 1:
-            yield from _side_by_side(path, df, folds, workers, cores, todo, more, ready, took, forgive, limit)
+            yield from _side_by_side(
+                path, df, folds, workers, cores, todo, more, ready, took, forgive, limit, seen
+            )
             # If the workers could not go on, the rest runs here: one at a time needs the least memory.
             alone = True
 
@@ -216,20 +224,27 @@ def _side_by_side(
     took: list[float],
     forgive: bool,
     limit: Limit | None = None,
+    seen: Callable[[int, dict], None] = lambda trial, found: None,
 ) -> Iterator[dict]:
-    """The results of `todo` from worker processes. What is still in `todo` afterwards has not been done."""
+    """The results of `todo` from worker processes. What is still in `todo` afterwards has not been done.
+
+    Trials on a graphics card have one worker for all of them, so that no two fits share its memory."""
     inner, helpers, idle = max(1, cores // workers), [], SimpleQueue()
     given = str(path), df.columns, folds, forgive
     lock, busy = threading.Lock(), {}  # which trial each helper works on
+    card: SimpleQueue = SimpleQueue()  # the one helper that uses the graphics card
+    card.put(None)
+    own_card: dict[str, _Helper] = {}
 
-    def one(place: tuple[int, int]) -> tuple[dict, float]:
+    def one(place: tuple[int, int], home: SimpleQueue = idle) -> tuple[dict, float]:
         trial, number = place
-        spec = ready(trial)
-        helper = idle.get()
+        helper, spec = home.get(), ready(trial)
         with lock:
             if limit and trial in limit.ended:
-                idle.put(helper)
+                home.put(helper)
                 return limit.problem(), 0.0
+            if helper is None:
+                helper = own_card["helper"] = start()
             helper.began, busy[helper] = None, trial
         try:
             found, seconds = helper.ask(({**spec, "threads": min(inner, spec["threads"])}, number))
@@ -240,15 +255,21 @@ def _side_by_side(
         finally:
             with lock:
                 del busy[helper]
-                if helper.ended is None:
+                if home is card:
+                    card.put(None if helper.ended is not None else helper)
+                elif helper.ended is None:
                     idle.put(helper)
+        seen(trial, found)
         if limit:
             limit.spend(trial, seconds)
         return found, seconds
 
-    def begin() -> None:
+    def start() -> _Helper:
         helpers.append(_Helper(inner, given))
-        idle.put(helpers[-1])
+        return helpers[-1]
+
+    def begin() -> None:
+        idle.put(start())
 
     def end_slow_trials() -> None:
         """End the workers of trials that took too long, and start others in their place."""
@@ -264,16 +285,20 @@ def _side_by_side(
                     helper.ended = now - helper.began if helper.began else 0.0
                     limit.spend(trial, helper.ended)
                     kill_tree(helper.process.pid)
-                    gone += 1
+                    gone += helper is not own_card.get("helper")
         for _ in range(gone):
             begin()
 
-    with ThreadPoolExecutor(workers) as threads:  # these only wait, each for one worker
+    def hand_out(place: tuple[int, int]) -> Future:
+        return cards.submit(one, place, card) if _on_gpu(ready(place[0])) else threads.submit(one, place)
+
+    # These only wait, each for one worker.
+    with ThreadPoolExecutor(workers) as threads, ThreadPoolExecutor(1) as cards:
         try:
             for _ in range(workers):
                 begin()
             while more():
-                asked = deque(threads.submit(one, place) for place in todo)
+                asked = deque(hand_out(place) for place in todo)
                 while asked:  # a finished result is let go of as soon as it is used
                     while not asked[0].done():
                         wait(list(asked)[:1], timeout=0.1)
@@ -290,10 +315,12 @@ def _side_by_side(
         except _LostError:
             pass
         finally:
-            threads.shutdown(wait=False, cancel_futures=True)
+            for pool in (threads, cards):
+                pool.shutdown(wait=False, cancel_futures=True)
             for helper in helpers:
                 kill_tree(helper.process.pid)
-            threads.shutdown()  # the pipes ended, so nobody waits any longer
+            for pool in (threads, cards):
+                pool.shutdown()  # the pipes ended, so nobody waits any longer
             for helper in helpers:
                 helper.close()
 
@@ -463,10 +490,11 @@ def _on_gpu(spec: dict) -> bool:
     return any(k.endswith("device") and v != "cpu" for k, v in spec["params"].items())
 
 
-def _used_gpu(found: dict) -> bool:
+def _device_used(found: dict) -> str:
     model = found["fitted"]["model"]
     models = [model, *(member["model"] for member in model.get("members", []))]
-    return any(m.get("device", {}).get("actual", "cpu") != "cpu" for m in models)
+    used = [m.get("device", {}).get("actual", "cpu") for m in models]
+    return next((device for device in used if device != "cpu"), "cpu")
 
 
 def _without_gpu(spec: dict) -> dict:
@@ -525,6 +553,9 @@ def _load_lightgbm() -> None:
 
 def _work() -> None:
     """Answer one fold after the other, until the process that asks closes the pipe or ends."""
+    signal.signal(
+        signal.SIGINT, signal.SIG_IGN
+    )  # Ctrl+C is for the process that asks: it may want to finish first
     source, out, asked = os.fdopen(os.dup(0), "rb"), os.fdopen(os.dup(1), "wb"), SimpleQueue()
     os.dup2(2, 1)  # what a library prints must not end up between the answers
     # On Windows, a library that looks at its standard input would wait for the thread that reads it below.
@@ -556,6 +587,7 @@ def _work() -> None:
             found = _fit(rows, spec, number, learned.get(key), took, forgive)
             if "problem" not in found:
                 learned[key] = found["prep"]
+                found["device"] = _device_used(found)
             if number < folds - 1:  # only the last fold is explained, and a forest is large to send
                 found["fitted"] = None
             answer = pickle.dumps((found, took[0]), protocol=5)

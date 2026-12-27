@@ -58,6 +58,8 @@ LINE = {
     "t": pl.Float64,
     "a": pl.String,
     "w": pl.Float64,  # what the row counts
+    "l": pl.Float64,  # the two ends of the range around a number
+    "u": pl.Float64,
     # For the time until something happens, where `a` of an outcome is that time:
     "e": pl.Float64,  # what ended it: 1 is the event of the model, 0 nothing yet
     "h": pl.Float64,  # how far ahead the chance of a row already under way looks
@@ -266,6 +268,9 @@ class Recorder:
             found = found.filter(pl.col("a").is_not_null())
         if core.WEIGHT in rows.columns:
             found, more = found.with_columns(w=rows[core.WEIGHT]), [*more, "w"]
+        if "around" in self.scorer.fitted:
+            low, high = (result[c] for c in core.range_columns(spec))
+            found, more = found.with_columns(l=low, u=high), [*more, "l", "u"]
         found = found.filter(pl.col("k").is_not_null())
         return found.select(
             pl.Series("k", _digests(found["k"]), dtype=pl.String), "at", pl.lit(stamp).alias("t"), "a", *more
@@ -1012,6 +1017,12 @@ def _accuracy(
         return out
     some = known[core.some_rows(known.height, SCORED_ROWS, 0)]
     said, real, weight = _said(some, spec), some["real"].cast(pl.Float64).to_numpy(), _counts(some)
+    if around := scorer.fitted.get("around"):
+        whole = some.filter(pl.col("l").is_not_null() & pl.col("u").is_not_null())
+        if whole.height >= MIN_KNOWN:
+            happened, much = whole["real"].cast(pl.Float64), whole["w"].fill_null(1.0)
+            held = ((happened >= whole["l"]) & (happened <= whole["u"])).cast(pl.Float64)
+            out |= {"inside": float((held * much).sum() / much.sum()), "promised": around["share"]}
     if said.ndim == 1:
         out |= {
             "average_answer": float(np.average(said, weights=weight)),

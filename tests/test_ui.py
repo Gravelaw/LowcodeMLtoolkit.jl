@@ -4068,9 +4068,19 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     page.get_by_text("Kinds of models", exact=True).click()
     for kind in ("XGBoost", "Random forest", "Support vector machine", "Neural network"):
         page.get_by_role("checkbox", name=re.compile(kind)).uncheck()
+    page.get_by_text("LightGBM", exact=True).last.click()
+    page.get_by_label("LightGBM, Leaves per tree: to").fill("20")
+    page.get_by_label("LightGBM, Share of rows per tree", exact=True).select_option("usual")
+    page.get_by_label("LightGBM, Size of a step", exact=True).select_option("fix")
+    page.get_by_label("LightGBM, Size of a step: value").fill("0.1")
+    page.get_by_label("How much outcomes count, for all of them").select_option("balanced")
     page.get_by_role("button", name="Train", exact=True).click()
     expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
     expect(page.get_by_role("heading", name="What the search found in 14 trials")).to_be_visible()
+    found = p.runs()[-1]["tuning"]
+    assert found["space"]["lightgbm"]["num_leaves"] == {"from": 4, "to": 20}
+    assert found["fixed"]["lightgbm"] == {"class_weight": "balanced", "learning_rate": 0.1, "subsample": 1}
+    assert found["fixed"]["logistic"] == {"class_weight": "balanced"}
     for name in ("How the search went", "Score by kind of model"):
         expect(page.get_by_role("figure", name=name)).to_be_visible()
     page.get_by_text("All 14 trials, best first").click()
@@ -4099,6 +4109,26 @@ def test_the_app_finds_the_model_and_its_settings(page, workbench, tmp_path):
     expect(page.get_by_role("heading", name="Run 0003")).to_be_visible()
     assert p.runs()[-1]["tuning"]["ended"] == "stopped"
     expect(page.get_by_text("The search was ended by hand").first).to_be_visible()
+
+    # One trial as a model of its own, and a search that goes on.
+    page.get_by_role("region", name="Runs", exact=True).get_by_role("link", name="0002").click()
+    expect(page.get_by_role("heading", name="Run 0002")).to_be_visible()
+    page.get_by_text("All 10 trials, best first").click()
+    other = next(
+        t["trial"] for t in run["trials"] if t["mean"] is not None and t["trial"] != run["best_trial"]
+    )
+    page.get_by_role("button", name=f"Choose trial {other}", exact=True).click()
+    page.get_by_role("button", name=f"Train trial {other}", exact=True).last.click()
+    expect(page.get_by_role("heading", name="Run 0004")).to_be_visible()
+    assert p.runs()[-1]["picked"] == {"run": "0002", "trial": other, "of": 10}
+    page.get_by_role("region", name="Runs", exact=True).get_by_role("link", name="0002").click()
+    page.get_by_role("button", name="Continue this search…").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_label("More trials")).to_have_value("20")
+    dialog.get_by_label("More trials").fill("2")
+    dialog.get_by_role("button", name="Continue", exact=True).click()
+    expect(page.get_by_role("heading", name="What the search found in 12 trials")).to_be_visible()
+    assert p.runs()[-1]["continues"] == {"run": "0002", "trials": 10, "more": 2, "left_out": 0}
     assert not problems, problems
 
 
@@ -5582,6 +5612,42 @@ def test_cells_with_several_answers_and_dates_are_asked_about(page, workbench, t
     assert not problems, problems
 
 
+def test_a_predicted_number_has_a_range_on_every_page(page, workbench, tmp_path):
+    """Chosen under More, said on the run, beside a row that is tried, and as two columns in the file."""
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    rng = np.random.default_rng(2)
+    size = rng.normal(size=400)
+    homes = pl.DataFrame(
+        {"home": range(400), "size": size, "price": 100 + 20 * size + rng.normal(size=400) * 9}
+    )
+    homes.write_csv(tmp_path / "homes.csv")
+    homes[:30].drop("price").write_csv(tmp_path / "new.csv")
+    p = lc.create(tmp_path / "projects" / "ranges", task="regression")
+    p.add(tmp_path / "homes.csv")
+    p.add(tmp_path / "new.csv")
+    p.roles("homes", price="target", home="id")
+    p.split("homes")
+    page.goto(workbench)
+    page.get_by_role("link", name="ranges").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    page.get_by_text("More", exact=True).click()
+    page.get_by_label("Range around each answer").select_option("off")
+    expect(page.get_by_label("Width of the range")).to_be_hidden()
+    page.get_by_label("Range around each answer").select_option("0.9")
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible()
+    expect(page.get_by_text("should hold 90% of the real values")).to_be_visible()
+    assert p.runs()[-1]["spec"]["range"] == {"share": 0.9, "width": "row"}
+    page.get_by_role("link", name="Predict new rows").first.click()
+    expect(page.get_by_label("Write", exact=True)).to_have_value("range")
+    page.get_by_role("combobox", name="Rows").select_option("new")
+    page.get_by_role("button", name="Predict", exact=True).click()
+    for name in ("price_low", "price_high"):
+        expect(page.get_by_role("columnheader", name=name)).to_be_visible()
+    assert not problems
+
+
 def test_totals_beside_the_series(page, workbench, tmp_path):
     """Choose what to add up by, see how good the totals are, and forecast one."""
     problems = []
@@ -5856,3 +5922,19 @@ def test_a_table_for_a_paper_goes_into_the_report(page, workbench, tmp_path):
     page.get_by_role("navigation").get_by_role("link", name="Report").click()
     expect(page.locator("#main")).to_contain_text("Adjusted (95% range)")
     assert not problems, problems
+
+
+def test_the_word_test_is_whole_in_the_row_strip(page, workbench, tmp_path):
+    p = lc.create(tmp_path / "projects" / "whole", task="regression")
+    long_tail(500).drop("w").write_csv(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", price="target")
+    p.split("t", folds=10, test_size=0.05)
+    page.set_viewport_size({"width": 1360, "height": 900})
+    page.goto(workbench)
+    page.evaluate("location.hash = '#/whole/model'")
+    mark = page.locator(".strip-bar > .test")
+    expect(mark).to_be_visible()
+    assert mark.evaluate("(n) => [n, n.lastElementChild].every((one) => one.scrollWidth <= one.clientWidth)")
+    if folder := os.environ.get("LOWCODEML_SHOTS"):
+        page.locator(".strip").screenshot(path=f"{folder}/strip.png")

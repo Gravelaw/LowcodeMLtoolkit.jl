@@ -1423,6 +1423,10 @@ section,
 .fold {
   background: var(--tint);
 }
+.strip-bar > .test {
+  min-width: max-content; /* its word stays whole, also when few rows are locked */
+  padding-right: var(--space-10);
+}
 .test {
   margin-left: var(--space-6);
   background: var(--gold);

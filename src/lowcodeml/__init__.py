@@ -418,8 +418,8 @@ class Project:
         things: list[str] | None = None,
     ) -> dict:
         """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
-        "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that an
-        assistant made with SQL and whose numbers it may receive. `things` names columns that stand for
+        "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that do
+        not show how many people are behind them, and whose numbers may be sent. `things` names columns that stand for
         things, such as shops, and not for people, each as "table.column"."""
         from . import assistants
 
@@ -795,18 +795,20 @@ class Project:
 
         return look(self.store, split)
 
-    def train(self, model: str, **options: Any) -> dict:
-        """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target, target_scale,
-        threshold, handle, calibrate, learn_weight, smote, directions, seeds, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
+    def train(self, model: str | None = None, *, from_trial: Any = None, **options: Any) -> dict:
+        """Train on the folds and score on validation rows. `from_trial=(12, 7)` trains trial 7 of run 12 as a model of
+        its own, with everything else as it was there. Options: params, grid, prep, features, metric, log_target, target_scale,
+        threshold, handle, calibrate, learn_weight, smote, directions, seeds, range, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 
-        return train(self.store, model, **options)
+        return train(self.store, model, from_trial=from_trial, **options)
 
     def tune(
         self,
-        model: str = "auto",
+        model: str | None = None,
         grid: dict[str, list] | None = None,
         *,
+        continue_from: Any = None,
         trials: int | None = None,
         minutes: float | None = None,
         trial_seconds: float | None = None,
@@ -823,6 +825,9 @@ class Project:
         `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
         The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
         `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
+
+        `continue_from=12` goes on with the search of run 12, or with one that was cut off, by the name of its file in
+        the folder `searches`. Then `trials` and `minutes` say how much more, and `space` may try other values.
         """
         from .training import train
 
@@ -835,6 +840,11 @@ class Project:
             "stack": stack or None,
         }
         wanted = {k: v for k, v in wanted.items() if v is not None}
+        if continue_from is not None:
+            return train(
+                self.store, model, grid=grid, search=wanted, continue_from=_run_id(continue_from), **options
+            )
+        model = model or "auto"
         if grid is None:
             return train(self.store, model, search=wanted, **options)
         if wanted:
@@ -1133,8 +1143,8 @@ class Project:
         out: str | Path,
         **options: Any,
     ) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key, plan, rejects, and rename for
-        columns that the model knows under another name: {"Income": "income"}. A run that learned from
+        """Score a file or an imported table. Options: output ("range" adds the range around a predicted
+        number), contract, reasons, run_key, plan, rejects, and rename for columns that the model knows under another name: {"Income": "income"}. A run that learned from
         tables that were put together also takes new files of those tables: {"patients": "new.csv", "visits":
         "visits.csv"}. A table that is left out is the one in the project. For a model of the time until something happens also since, the column with how
         long each row has been there, and ahead."""

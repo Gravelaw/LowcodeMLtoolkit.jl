@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 from scipy import stats
 
-from . import codes, samples, sql, store_files
+from . import codes, locked, samples, sql, store_files
 from . import data as tables
 from . import portable as core
 from .links import _codes
@@ -570,6 +570,8 @@ def keep(store: Store, table: str, other: str, which: str, name: str, by: list[s
         meta["source"]["origins"] = sql._origins(store, [table, other])
         if without := sql._without(store, [table, other]):
             meta["source"]["without"] = without
+        if locked.came_prepared(store, [table, other]):
+            meta["source"]["after_prepared"] = True
         return file, meta
 
     entry, types = store.table_entry(source), tables.table_types(store, source)

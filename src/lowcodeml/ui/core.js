@@ -137,6 +137,8 @@ export function num(value, digits = 4) {
   if (size >= 1000) return value.toLocaleString("en-US", { maximumFractionDigits: size >= 1e5 ? 0 : 1 });
   return value.toLocaleString("en-US", { maximumSignificantDigits: digits });
 }
+/** A share in words, such as 8 in 10. */
+export const inTen = (share) => (Math.abs(share * 10 - Math.round(share * 10)) < 1e-9 ? `${Math.round(share * 10)} in 10` : `${Math.round(share * 100)} in 100`);
 export const pct = (share, digits = 1) => (share == null ? "–" : `${(100 * share).toFixed(digits)}%`);
 export const pText = (p) => (p == null ? "–" : p < 0.0001 ? "< 0.0001" : p.toFixed(4));
 export const range = (pair) => (pair ? `${num(pair[0])} to ${num(pair[1])}` : "–");
@@ -953,7 +955,7 @@ export function save(content, name) {
 export const QUIET = new Set(["profile", "suggest_cleaning", "related_rows", "overview", "about"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 /** Whether a job tries several settings, so that it can end early with the best so far. */
-const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.model === "auto");
+const triesMany = ({ kind, params }) => kind === "train" && Boolean(params?.search || params?.grid || params?.continue_from || params?.model === "auto");
 /** Jobs that are still going, by id. The top bar draws them; `changed` and `words`, the name of a kind of job, are set by app.js. */
 export const jobs = { going: new Map(), changed: () => {}, again: () => null, words: (kind) => kind };
 /** One job runs at a time. The title of the one that `job` waits for, which may have been started in another tab. */

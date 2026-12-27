@@ -155,6 +155,7 @@ def add_table(
         work = Path(folder) / "table"
         work.mkdir()
         source, meta = fetch(work)
+        _known_again(store, meta)
         meta |= {"imported": now(), "options": {k: v for k, v in options.items() if v is not None}}
         try:
             progress("Counting the rows")
@@ -257,6 +258,23 @@ def add_table(
         meta["notes"] = [*meta["notes"], *counted.take_over(store, name)]
     more = {"replaced": replaced, "now_outdated": now_outdated(store, name)}
     return {"table": name, **meta, **more}
+
+
+def _known_again(store: Store, meta: dict) -> None:
+    """Give a table its origin back when its file is one that the app wrote: what a model got in a run."""
+    from . import counted
+
+    source = meta["source"]
+    if not source.keys() & {"inputs", "copied", "of_run", "origins"}:
+        if known := locked.known_file(store, source["sha256"]):
+            source |= known
+            run, table = known["of_run"]["run"], known["of_run"]["table"]
+            meta["notes"].append(
+                f"This is the table that the model of run {run} got, made from {table}. Test rows of {table} stay "
+                "locked in it too."
+            )
+    elif locked.came_prepared(store, counted.behind(meta)):
+        source["after_prepared"] = True
 
 
 def _held(store: Store, name: str, meta: dict, lf: pl.LazyFrame, progress: Progress) -> dict | None:
@@ -711,8 +729,13 @@ def new_meta(name: str, sha: str, size: int, dialect: dict, notes: list[str]) ->
 def given(meta: dict) -> bool:
     """Whether the stored rows of a snapshot are a Parquet file just as somebody imported it. Such a file is never
     written again, also not in another form. What the app made, or put together from several files, says so."""
+    source = meta["source"]
     made = {"files", "inputs", "origins", "copied", "collected", "rows_sha256"}
-    return meta["source"]["name"].lower().endswith(".parquet") and not made & meta["source"].keys()
+    if (
+        "prepared" in source
+    ):  # a file of ours that came back, which knows its origins, see `locked.known_file`
+        made.remove("origins")
+    return source["name"].lower().endswith(".parquet") and not made & source.keys()
 
 
 def _copy(source: Path, target: Path, progress: Progress) -> tuple[str, int]:
@@ -2331,6 +2354,26 @@ def step_kind(step: dict) -> str:
         "dedupe": lambda: "remove repeated rows" + (f" (same {columns})" if columns else ""),
         "python": lambda: f"run {step['function']}() from steps.py",
     }[op]()
+
+
+def steps_meant(store: Store, table: Any, steps: Any) -> Any:
+    """The steps with those of now in place of `{"step": 2}`. An assistant does not see every value in them, so it names
+    those that stay by their number."""
+    if table not in store.manifest()["tables"] or not isinstance(steps, list):
+        return steps
+    from .words import plural
+
+    now_, out = store.table_entry(table)["steps"], []
+    for step in steps:
+        number = step.get("step") if isinstance(step, dict) and "op" not in step else None
+        if number is not None:
+            if not isinstance(number, int) or not 1 <= number <= len(now_):
+                raise PipelineError(
+                    f"There is no step {number}. {table} has {plural(len(now_), 'step')}.", "usage"
+                )
+            step = now_[number - 1]
+        out.append(step)
+    return out
 
 
 def step_log(store: Store, table: str) -> list[dict] | None:

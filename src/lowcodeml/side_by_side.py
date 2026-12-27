@@ -293,6 +293,8 @@ def _learning(one: dict, other: dict, add: Any) -> None:
         add("Chances for the time", a["times"][0], b["times"][0], _value)
     if one["task"] == "regression":
         add("Learn the target as", scale(a), scale(b))
+        if a.get("range") or b.get("range"):
+            add("Range around an answer", a.get("range"), b.get("range"), _around)
     if one["task"] == "classification":
         ways = {"auto": "automatic", "yes": "always", "no": "never"}
         add("Correct the chances", *(ways[s.get("calibrate", "no")] for s in (a, b)))
@@ -309,6 +311,14 @@ def _learning(one: dict, other: dict, add: Any) -> None:
     if a.get("seeds", 1) != 1 or b.get("seeds", 1) != 1:
         add("Models averaged", a.get("seeds", 1), b.get("seeds", 1))
     add("Seed", a["seed"], b["seed"])
+
+
+def _around(asked: dict | None) -> str:
+    if not asked:
+        return "none"
+    return f"{asked['share']:.0%} of the real values, " + (
+        "wider for hard rows" if asked["width"] == "row" else "the same width for every row"
+    )
 
 
 def _made_up(smote: dict | None) -> str:

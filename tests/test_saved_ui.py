@@ -156,3 +156,46 @@ def test_saved_preparations_are_compared_in_one_run(page, workbench, two):  # no
     expect(page.get_by_role("heading", name="Score")).to_be_visible(timeout=60_000)
     run = training.get_run(second.store, training.list_runs(second.store)[-1]["id"])
     assert len(run["trials"]) == 2
+
+
+def test_values_for_each_kind_of_model_are_kept_and_used(page, workbench, two):  # noqa: F811
+    _, second = two
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def leaves(end):
+        return page.get_by_label(f"LightGBM, Leaves per tree: {end}")
+
+    def form():
+        take(page, "Model", "Find the best model")
+        page.get_by_text("Kinds of models", exact=True).click()
+        page.get_by_text("LightGBM", exact=True).last.click()
+
+    given = {
+        "search": {
+            "trials": 3,
+            "models": ["lightgbm", "logistic"],
+            "space": {"lightgbm.num_leaves": {"from": 4, "to": 9}},
+        },
+        "params": {"class_weight": "balanced", "lightgbm.learning_rate": 0.2},
+    }
+    second.save_for_all("search", "few kinds", model="auto", **given)
+    at(page, workbench, "second/model")
+    form()
+    leaves("to").fill("77")
+    button("Saved…").first.click()
+    button("Use few kinds").click()
+    expect(page.get_by_text("From few kinds, version 1.")).to_be_visible()
+    expect(leaves("to")).to_have_value("9")
+    expect(page.get_by_label("LightGBM, Size of a step: value")).to_have_value("0.2")
+    expect(page.get_by_label("LightGBM, Share of rows per tree", exact=True)).to_have_value("usual")
+    expect(page.get_by_label("How much outcomes count, for all of them")).to_have_value("balanced")
+    expect(page.get_by_role("checkbox", name=re.compile("Random forest"))).not_to_be_checked()
+    button("Train").click()
+    expect(page.get_by_role("heading", name="Run 0001")).to_be_visible(timeout=60_000)
+    run = training.get_run(second.store, training.list_runs(second.store)[-1]["id"])
+    assert run["tuning"]["saved"] == library.stamp(library.get("search", "few kinds"))
+    assert run["tuning"]["space"]["lightgbm"] == {"num_leaves": {"from": 4, "to": 9}}
+    assert run["tuning"]["fixed"]["logistic"] == {"class_weight": "balanced"}
+    assert run["tuning"]["fixed"]["lightgbm"]["learning_rate"] == 0.2
