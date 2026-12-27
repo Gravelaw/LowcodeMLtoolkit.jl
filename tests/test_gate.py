@@ -112,6 +112,16 @@ RIGHT = [
     ("describe_groups", {**T, "columns": ["income", "city", "left"], "group": "left"}),
     ("describe_groups", {**T, "columns": ["note", "patient", "email"]}),
     ("compare_groups", {**T, "value": "income", "group": "city"}),
+    ("name_codes", {**T, "names": {"city": {"Oslo": "Capital"}}}),
+    ("name_codes", {**T, "names": {"city": None}}),
+    ("about_column", {**T, "column": "income"}),
+    ("about_column", {**T, "column": "city"}),
+    ("about_column", {**T, "column": "note"}),
+    ("about_column", {**T, "column": "age", "second": "income"}),
+    ("stands_out", {**T, "value": "income"}),
+    ("stands_out", {**T, "value": "income", "how": "mean"}),
+    ("compare_tables", {**T, "other": "most"}),
+    ("compare_tables", {**P, "table": "most", "other": "staff", "by": ["id"]}),
     ("relate_columns", {**T, "first": "age", "second": "income"}),
     ("relate_columns", {**T, "first": "city", "second": "left"}),
     ("regression", {**T, "outcome": "income", "factors": ["age", "city"]}),
@@ -120,6 +130,10 @@ RIGHT = [
     ("survival_table", {**T, "time": "days", "event": "left", "group": "city"}),
     ("time_from_dates", {**T, "start": "start", "end": "start", "until": "2025-06-01", "save": False}),
     ("test_log", P),
+    ("test_again", {**P, "number": 1}),
+    ("test_again", {**P, "number": 3}),
+    ("compare_groups", {**T, "value": "income", "group": "left", "family": "pay"}),
+    ("set_question", {**P, "name": "pay", "closed": True}),
     ("clustermap", T),
     ("time_pattern", {**T, "time": "start", "value": "income"}),
     ("find_groups", T),
@@ -235,6 +249,12 @@ WRONG = [
     ("compare_forecast", {**P, "forecast": "0001", "table": "staff"}),
     ("add_metric", {**P, "name": "own", "kind": "guess"}),
     ("sumarize", T),
+    ("name_codes", {**T, "names": {"cty": {"a": "b"}}}),
+    ("about_column", {**T, "column": "incom"}),
+    ("stands_out", {**T, "value": "incom"}),
+    ("compare_tables", {**T, "other": "mots"}),
+    ("test_again", {**P, "number": 99}),
+    ("set_question", {**P, "name": "pya", "closed": True}),
 ]
 
 
@@ -321,6 +341,7 @@ async def test_no_answer_holds_a_planted_text(answers):
             "add_outcomes",
             "describe_groups",
             "name_outcomes",
+            "compare_tables",
         ),
     }
     assert next(e for t, e, _ in right if t == "chart") is False
@@ -799,3 +820,75 @@ async def test_the_same_tools_answer_for_every_kind_of_model(p, tmp_path, kind):
     [(_, error, text)] = await ask(server(tmp_path), [("largest_errors", run)])
     assert error
     assert ALLOW in text
+
+
+async def test_two_tables_are_compared_without_their_rows(p, tmp_path):
+    """No example, no first and last date, no label of a few people, and no small number of rows."""
+    later = staff().with_columns(
+        age=pl.col("age") + 15, city=pl.when(pl.col("id") < 3).then(pl.lit("Zanzibarville")).otherwise("city")
+    )
+    later.filter(pl.col("id") >= 2).write_csv(tmp_path / "later.csv")
+    p.add(tmp_path / "later.csv", "later")
+    asked = {**P, "table": "later", "other": "staff", "by": ["id"]}
+    [(_, error, text)] = await ask(server(tmp_path), [("compare_tables", asked)])
+    assert not error and not PLANTED.search(text), text
+    found = json.loads(text)
+    assert "examples" not in found["rows"] and found["rows"]["gone"] == "fewer than 5"
+    assert found["rows"]["changed"] == 398 and "Rows by" not in found["text"]
+    by_name = {c["column"]: c for c in found["columns"]}
+    assert by_name["age"]["status"] == "changed" and "text" not in by_name["start"]
+    pl.DataFrame({"id": [1, 2], "age": [30, 40]}).write_csv(tmp_path / "tiny.csv")
+    p.add(tmp_path / "tiny.csv", "tiny")
+    [(_, error, text)] = await ask(server(tmp_path), [("compare_tables", {**asked, "other": "tiny"})])
+    assert error and "fewer than 5" in text
+
+
+async def test_the_name_of_a_rare_code_is_not_sent(p, tmp_path):
+    """Labels are judged by the names that an answer says, and a test that is done again by the rules of the first."""
+    coded = staff().with_columns(
+        phase=pl.when(pl.col("id").is_in([50, 51])).then(9).otherwise(pl.col("id") % 3)
+    )
+    coded.write_csv(tmp_path / "coded.csv")
+    p.add(tmp_path / "coded.csv", "coded")
+    p.names("coded", phase={0: "Quiet", 1: "Loud", 9: "Zanzibar"})
+    where = {**P, "table": "coded"}
+    p.compare_groups("coded", "age", "phase")
+    p.relate("coded", "phase", "left")
+    calls = [
+        ("name_codes", where),
+        ("averages", {**where, "value": "age", "by": "phase"}),
+        ("summarize", {**where, "by": ["phase"]}),
+        ("chart", {**where, "across": "phase"}),
+        ("describe_groups", {**where, "columns": ["age", "phase"]}),
+        ("test_again", {**P, "number": 1}),
+        ("test_again", {**P, "number": 2}),
+        ("stands_out", {**where, "value": "age"}),
+        ("about_column", {**where, "column": "phase"}),
+    ]
+    found = await ask(server(tmp_path), calls)
+    assert [t for t, _, text in found if PLANTED.search(text)] == []
+    assert [t for t, error, _ in found if error] == []
+    said = {t: text for t, _, text in found}
+    assert "Quiet" in said["averages"] and "Quiet" in said["summarize"]
+
+
+async def test_a_group_that_moved_is_named_only_when_many_are_in_it(p, tmp_path):
+    """Twenty rows of one patient move the total. The patient's town is theirs alone, so it is not said."""
+    days = [dt.date(2024, 1 + i % 6, 1 + i % 28) for i in range(600)]
+    rows = pl.DataFrame(
+        {
+            "patient": [f"pt{i % 100}k" for i in range(600)],
+            "city": ["Zanzibarville" if i % 100 == 7 else ["Oslo", "Rome"][i % 2] for i in range(600)],
+            "spend": [100.0 + (i % 7) + (90 if i % 2 and days[i].month > 3 else 0) for i in range(600)],
+            "start": days,
+        }
+    )
+    rows.write_csv(tmp_path / "spend.csv")
+    p.add(tmp_path / "spend.csv", "spend")
+    p.roles("spend", patient="group")
+    asked = {**P, "table": "spend", "value": "spend", "months": 3}
+    [(_, error, text)] = await ask(server(tmp_path), [("stands_out", asked)])
+    assert not error and not PLANTED.search(text), text
+    found = json.loads(text)
+    assert all(x["label"] != "Zanzibarville" for x in [*found["moved"], *found["largest"]])
+    assert found["sentences"]

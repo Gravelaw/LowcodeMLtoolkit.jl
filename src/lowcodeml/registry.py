@@ -113,6 +113,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
+            **({"codes": run["codes"]} if run.get("codes") else {}),
             "threshold": scorer.spec["threshold"],
             "forecast": _forecast_facts(scorer.spec) if scorer.forecasts else None,
             **({"weights": _weights(run, evaluation)} if "weights" in run else {}),

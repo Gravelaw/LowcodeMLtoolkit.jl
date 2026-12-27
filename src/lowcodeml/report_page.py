@@ -461,7 +461,7 @@ def _how(store: Store, findings: list[dict], chosen: dict, paper: bool, deep: in
 
 
 def _about_the_data(store: Store, findings: list[dict], chosen: dict, paper: bool, deep: int = 2) -> str:
-    from .stats import test_log
+    from .testlog import test_log
 
     say = captions.p_paper if paper else p_text
     tables, earlier = [], _earlier_files(store, findings)
@@ -488,7 +488,9 @@ def _about_the_data(store: Store, findings: list[dict], chosen: dict, paper: boo
             **{k: t[k] for k in ("number", "table", "method")},
             "asked": ", ".join(f"{k}: {v}" for k, v in t["variables"].items() if v is not None),
             "p": say(t["p"]),
-            "p_holm": say(t["p_holm"]),
+            "p_adjusted": say(t["p_adjusted"]),
+            "question": t["family"],
+            "how": t["adjusted_by"],
         }
         for t in test_log(store)
         if t["repeat_of"] is None
@@ -500,13 +502,19 @@ def _about_the_data(store: Store, findings: list[dict], chosen: dict, paper: boo
             "including any not shown above. About 1 in 20 tests looks unusual by chance alone. The adjusted p allows "
             "for how many were run (Holm)."
         )
+    if named := [t for t in asked if t["question"]]:
+        said += (
+            " A test that belongs to a question is adjusted together with the other tests of that question."
+        )
+        if milder := {t["question"]: None for t in named if t["how"] != "Holm"}:
+            said += f" By the false discovery rate instead of Holm: {', '.join(milder)}."
     heads = {"name": "Table", "file": "Made from", "before": "Rows at first", "rows": "Rows after steps"}
     heads |= {"steps": "Steps", "sha256": "SHA-256 starts with"} | (
         {"used": "In the project"} if earlier else {}
     )
     tests = {"number": "Test", "table": "Table", "method": "Method", "asked": "Columns", "p": "p"}
-    tests |= {"p_holm": "p, adjusted"}
-    numbers = ("before", "rows", "number", "p", "p_holm")
+    tests |= {"p_adjusted": "p, adjusted"} | ({"question": "Question"} if named else {})
+    numbers = ("before", "rows", "number", "p", "p_adjusted")
 
     def columns(names: dict) -> list[dict]:
         return [{"key": k, "label": v, "num": k in numbers} for k, v in names.items()]

@@ -16,13 +16,16 @@ from typing import Any
 import polars as pl
 
 from . import (
+    about,
     beside,
+    blanks,
     chartmaker,
     charts,
     check,
     checklist,
     clean,
     cluster,
+    codes,
     combine,
     corrections,
     dashboards,
@@ -34,6 +37,7 @@ from . import (
     forecasting,
     formulas,
     insight,
+    measures,
     networks,
     notes,
     origin,
@@ -53,12 +57,15 @@ from . import (
     similar,
     space,
     sql,
+    standout,
     stats,
     summary,
     survival,
     target,
+    testlog,
     training,
     tryrow,
+    versus,
     visits,
     watch,
     watched,
@@ -102,6 +109,9 @@ def set_task(store: Store, task: str) -> dict:
                 released = {*manifest.get("released", []), *locked.values()}
                 manifest["released"] = sorted(released)
                 manifest.pop("locks", None)
+            if task == "analysis":
+                for entry in manifest["tables"].values():
+                    entry.pop("locked", None)
 
     store.update(change)
     if before != task:
@@ -340,6 +350,11 @@ BACKGROUND: dict[str, Callable] = {
     "profile": profile,
     "suggest_cleaning": clean.suggest,
     "overview": overview.overview,
+    "about": about.about,
+    "stands_out": standout.stands_out,
+    "blank_patterns": blanks.patterns,
+    "compare_tables": versus.compare,
+    "keep_differences": versus.keep,
     "preview_step": clean.preview_step,
     "check_rules": table_rules.check_table,
     "similar": similar.similar,
@@ -377,6 +392,10 @@ IMMEDIATE: dict[str, Callable] = {
     "lists": checklist.lists,
     "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
+    "codes": codes.to_name,
+    "name_codes": codes.set_names,
+    "names_from_file": codes.from_upload,
+    "measures": measures.set_measures,
     "independent": related.set_independent,
     "count_once": data.set_counts_once,
     "rows_per_id": data.rows_per_id,
@@ -435,6 +454,7 @@ IMMEDIATE: dict[str, Callable] = {
     "kept_overview": overview.kept_overview,
     "first_look": overview.first_look,
     "set_aside": overview.set_aside,
+    "may_explore": data.set_fine,
     "explain_change": explore.explain_change,
     "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
@@ -446,7 +466,11 @@ IMMEDIATE: dict[str, Callable] = {
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
     "survival_table": survival.survival_table,
-    "test_log": stats.test_log,
+    "test_log": testlog.test_log,
+    "test_questions": testlog.test_questions,
+    "set_question": testlog.set_question,
+    "logged_test": testlog.logged_test,
+    "test_again": testlog.test_again,
     "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
     "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
     "missing_columns": missing_columns,
@@ -521,6 +545,7 @@ _STATISTICS = {
     "survival_curves",
     "survival_factors",
     "survival_table",
+    "test_again",
     "test_log",
     "time_pattern",
 }

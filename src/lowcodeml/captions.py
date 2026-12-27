@@ -248,7 +248,7 @@ def paper_table(columns: list[dict], rows: list[dict]) -> tuple[list[dict], list
         ranged = names["low"].startswith("95%") or names["low"] in ("from", "low", "From")
         merge("low", "high", "95% range" if ranged else f"{names['low']} to {names['high']}", _span)
     for c in heads:
-        if c["key"] in ("p", "p_holm"):
+        if c["key"] in ("p", "p_holm", "p_adjusted"):
             for r in rows:
                 if isinstance(r.get(c["key"]), int | float):
                     r[c["key"]] = p_paper(r[c["key"]])

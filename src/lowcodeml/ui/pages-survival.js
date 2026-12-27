@@ -1,5 +1,6 @@
 // Time until something happens: the two questions on Explore, and what a survival model says and is worth on Model.
 import { ApiError, chain, field, fold, form, h, input, num, pct, pText, range, section, select, table } from "./core.js";
+import { belongs, listed, put } from "./test-log.js";
 import { columnPicker } from "./columns.js";
 import { datesLink, madeOf } from "./pages-watched.js";
 import { bars, chart, curve, legendOf, lines, padded, steps } from "./charts.js";
@@ -23,7 +24,7 @@ export function endings(app, name, label, chosen = null) {
         node.replaceChildren(single);
         return;
       }
-      const known = chosen?.column === column ? { happened: chosen.value, ended_by: chosen.ended_by ?? [], open: chosen.others } : said ?? {};
+      const known = chosen?.column === column ? { happened: chosen.value ?? said?.happened, ended_by: chosen.ended_by ?? said?.ended_by ?? [], open: chosen.others ?? said?.open } : said ?? {};
       const means = (v) => (v === known.happened ? "happened" : known.ended_by?.includes(v) ? "ended" : known.open?.includes(v) || (!known.happened && (open.includes(v) || (likely != null && v !== likely))) ? "open" : "");
       many = values.toReversed().map((v) => [v, select(MEANINGS, means(v))]);
       node.replaceChildren(h("p", null, `What does each value of ${column} mean?`), h("div", { class: "two" }, many.map(([v, box]) => field(WORDS[v] ?? v, box))), h("small", null, "Something else ended it: after that it can no longer happen, such as death before a relapse."));
@@ -44,38 +45,41 @@ const EVENT_NAMES = /event|status|died|dead|death|censor|progress|relapse|churn|
 export const likelyEvent = (columns, few) => columns.find((c) => EVENT_NAMES.test(c) && few(c));
 
 /** Fields for the time, the event and the value that means it happened, shared by both questions. */
-function timeFields({ app, name, columns }) {
+function timeFields({ app, name, columns, was = {} }) {
   const info = app.view.tables[name], { roles } = info, by = (role) => Object.keys(roles).find((c) => roles[c] === role);
   const known = app.view.task === "survival" ? by("target") : null;
   const time = select(columns.numbers, known ?? madeOf(info, "time") ?? columns.numbers.find((c) => /time|days|months|weeks|duration|tenure|survival/i.test(c)) ?? columns.numbers[0]);
   const likely = columns.labels.filter((c) => c !== time.value);
-  const event = select(columns.all, by("event") ?? madeOf(info, "event") ?? likelyEvent(likely, () => true) ?? likely[0]), means = endings(app, name, "The value that means it happened");
+  const event = select(columns.all, by("event") ?? madeOf(info, "event") ?? likelyEvent(likely, () => true) ?? likely[0]), means = endings(app, name, "The value that means it happened", was.event ? { column: was.event, value: was.happened, ended_by: was.ended_by && listed(was.ended_by) } : null);
+  put(time, was.time);
+  put(event, was.event);
   const again = () => means.show(event.value).catch((error) => means.node.replaceChildren(h("p", null, error.message)));
   event.addEventListener("change", again);
-  again();
   const came = madeOf(info, "entry"), entry = select([["", "Every row was there from the start"], ...columns.numbers], came ?? "");
+  put(entry, was.entry);
   return {
-    time, event,
+    time, event, ready: again(),
     read: () => ({ table: name, time: time.value, event: event.value, ...means.read(), entry: entry.value || (came ? "" : null) }),
     late: field("Rows count only from", entry, "The time at which a row came into view, when some were there before the records begin."),
     nodes: [field("How long each row was watched", time, "Until it happened, or until nobody looked any more."), field("Column that says if it had happened", event), means.node, datesLink(app, name, () => app.reload())],
   };
 }
-const whereField = () => {
-  const box = input("", { class: "mono", placeholder: 'country == "NO" and age > 18' });
+const whereField = (was = {}) => {
+  const box = input(was.where ?? "", { class: "mono", placeholder: 'country == "NO" and age > 18' });
   return [() => box.value.trim() || null, field("Only rows where", box)];
 };
 const inside = (options, start, hint) => chain("Compare", options, start, { none: "All rows together", words: (c) => `Only rows with the same ${c}`, then: "And the same", hint });
 
 /** How long until it happens? Curves, by group if asked. `answer` is the shared layout of Explore. */
 export function curvesForm(context, answer) {
-  const { app, columns } = context, asked = timeFields(context), group = select([["", "All rows together"], ...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], ""), within = inside(columns.labels, [], "When groups are mixed differently over places or studies, compare inside each one."), at = input("", { type: "number", min: 0, step: "any", placeholder: "Halfway" }), after = input("", { type: "number", min: 0, step: "any", placeholder: "The start" }), upto = input("", { type: "number", min: 0, step: "any", placeholder: "As far as all groups go" }), smooth = select([["", "No"], ["best", "The one that fits better"], ["weibull", "Weibull"], ["lognormal", "Log-normal"]], "");
-  const [where, whereBox] = whereField();
-  const show = () => (within.node.hidden = !group.value);
+  const { app, columns, was = {} } = context, asked = timeFields(context), [family, familyBox] = belongs(app, was), group = select([["", "All rows together"], ...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], ""), within = inside(columns.labels, listed(was.within), "When groups are mixed differently over places or studies, compare inside each one."), only = input(listed(was.groups).join(", ")), at = input(was.at ?? "", { type: "number", min: 0, step: "any", placeholder: "Halfway" }), after = input(was.after ?? "", { type: "number", min: 0, step: "any", placeholder: "The start" }), upto = input(was.upto ?? "", { type: "number", min: 0, step: "any", placeholder: "As far as all groups go" }), smooth = select([["", "No"], ["best", "The one that fits better"], ["weibull", "Weibull"], ["lognormal", "Log-normal"]], was.smooth ?? "");
+  const [where, whereBox] = whereField(was), onlyField = field("Only these groups", only, "Separate with commas.");
+  put(group, was.group);
+  const show = () => (within.node.hidden = onlyField.hidden = !group.value);
   group.addEventListener("change", show);
   show();
-  return form("Show curves", async () => {
-    const r = await app.act("survival_curves", { ...asked.read(), group: group.value || null, within: group.value && within.chosen.length ? within.chosen : null, at: at.value ? Number(at.value) : null, after: after.value ? Number(after.value) : null, upto: upto.value ? Number(upto.value) : null, smooth: smooth.value || null, where: where() });
+  return Object.assign(form("Show curves", async () => {
+    const r = await app.act("survival_curves", { ...asked.read(), group: group.value || null, groups: group.value && only.value.trim() ? only.value.split(",").map((g) => g.trim()) : null, within: group.value && within.chosen.length ? within.chosen : null, at: at.value ? Number(at.value) : null, after: after.value ? Number(after.value) : null, upto: upto.value ? Number(upto.value) : null, smooth: smooth.value || null, where: where(), family: family() });
     const params = { ...asked.read(), group: group.value || null, after: after.value ? Number(after.value) : null };
     const unit = asked.time.value, drawn = drawAnswer("survival_curves", r, params), { data } = drawn, moment = momentOf(r);
     const watched = table([{ key: "group", label: group.value || "Rows", head: true }, ...r.moments.map((m, i) => ({ key: `m${i}`, label: num(m), num: true }))], r.curves.map((c) => ({ group: c.group ?? "All rows", ...Object.fromEntries(c.watched.map((n, i) => [`m${i}`, n])) })), { label: "Rows still watched" });
@@ -84,7 +88,7 @@ export function curvesForm(context, answer) {
     section("Rows still watched", null, r.usual_watch != null && h("p", null, `Watched for ${num(r.usual_watch)} (${unit}) in the middle case.`), watched, h("small", null, `From left to right: after so many ${unit}. Where few rows are left, a curve says little.`)),
     section("In numbers", null, table(data.columns, data.rows, { label: "In numbers" }), r.upto != null && h("small", null, `The average time counts every row as if nobody was watched beyond ${num(r.upto)}, because later few are left.`)),
     ...(r.pairs ? [section("Which groups differ", null, table([{ key: "pair", label: "Groups", head: true }, { key: "longer", label: `The second takes longer by, up to ${num(r.upto)} (95% range)` }, { key: "p", label: "p, for all pairs", num: true }], r.pairs.map((q) => ({ pair: `${q.first} and ${q.second}`, longer: q.value == null ? "" : `${num(q.value)} (${range(q.interval)})`, p: pText(q.adjusted) })), { label: "Which groups differ" }), h("small", null, "Among many pairs one seems to differ by chance alone, so p is adjusted for how many there are (Holm)."))] : []));
-  }, asked.nodes, field("Compare groups of", group), within.node, fold("Options", field("Read the curve at", at, `In the unit of the time column.`), field("With a smooth curve", smooth, "To read off when 10% have failed, or to look a little beyond the time watched."), field("Count the average time up to", upto, "The last moment that every group reaches, unless you choose one."), field("Begin the curves at", after, "Later when few rows were watched at the beginning. The curves are then about rows that got that far."), asked.late, whereBox));
+  }, asked.nodes, field("Compare groups of", group), within.node, fold("Options", field("Read the curve at", at, `In the unit of the time column.`), field("With a smooth curve", smooth, "To read off when 10% have failed, or to look a little beyond the time watched."), field("Count the average time up to", upto, "The last moment that every group reaches, unless you choose one."), field("Begin the curves at", after, "Later when few rows were watched at the beginning. The curves are then about rows that got that far."), onlyField, asked.late, familyBox, whereBox)), { ready: asked.ready });
 }
 
 /** The share of each outcome by one moment, for each group. */
@@ -96,29 +100,30 @@ function outcomeTable(r, group, moment) {
 
 /** One row per group with what papers show. Every figure is the one of the two other questions. */
 export function paperForm(context, answer) {
-  const { app, columns } = context, asked = timeFields(context), group = select([...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], columns.labels.find((c) => c !== asked.event.value) ?? ""), moments = input("", { placeholder: "12, 24, 36" }), adjust = columnPicker("Held equal in a second ratio", columns.all, []), within = inside(columns.labels, [], "Each kind of row then has a curve of its own."), [where, whereBox] = whereField();
+  const { app, columns, was = {} } = context, asked = timeFields(context), [family, familyBox] = belongs(app, was), group = select([...columns.labels, ...columns.numbers.filter((c) => !columns.labels.includes(c))], columns.labels.find((c) => c !== asked.event.value) ?? ""), moments = input(listed(was.moments).join(", "), { placeholder: "12, 24, 36" }), adjust = columnPicker("Held equal in a second ratio", columns.all, listed(was.adjust)), within = inside(columns.labels, listed(was.within), "Each kind of row then has a curve of its own."), [where, whereBox] = whereField(was);
+  put(group, was.group);
   const without = () => adjust.leaveOut(asked.time.value, asked.event.value, group.value);
   for (const box of [asked.time, asked.event, group]) box.addEventListener("change", without);
   without();
-  return form("Make the table", async () => {
+  return Object.assign(form("Make the table", async () => {
     const times = moments.value.split(",").map((v) => v.trim()).filter(Boolean).map(Number);
     if (times.some(Number.isNaN)) throw new ApiError({ title: "Write the moments as numbers, such as 12, 24, 36.", control: moments });
-    const r = await app.act("survival_table", { ...asked.read(), group: group.value, moments: times.length ? times : null, adjust: adjust.chosen, within: within.chosen.length ? within.chosen : null, where: where() });
+    const r = await app.act("survival_table", { ...asked.read(), group: group.value, groups: group.value === was.group ? was.groups : null, moments: times.length ? times : null, adjust: adjust.chosen, within: within.chosen.length ? within.chosen : null, where: where(), family: family() });
     const drawn = drawAnswer("survival_table", r, { ...asked.read(), group: group.value }), { data } = drawn;
     answer(context, r, drawn, section("The table", null, table(data.columns, data.rows, { label: "Table for a paper" }), h("small", null, `Hazard ratios are against ${r.reference}: 2 means twice as often at any moment.${r.adjust.length ? ` Adjusted for ${r.adjust.join(", ")}.` : ""} "Watched for" is the middle case.${r.p == null ? "" : ` Log-rank test: p ${r.p < 0.0001 ? "" : "= "}${pText(r.p)}.`}`)));
-  }, asked.nodes, field("A row for each", group), field("Shares by these moments", moments, "Up to three, in the unit of the time column. Empty: one, halfway."), adjust, fold("Options", within.node, asked.late, whereBox));
+  }, asked.nodes, field("A row for each", group), field("Shares by these moments", moments, "Up to three, in the unit of the time column. Empty: one, halfway."), adjust, fold("Options", within.node, asked.late, familyBox, whereBox)), { ready: asked.ready });
 }
 
 /** What makes it happen sooner, all else equal? Hazard ratios from a Cox model. */
 export function soonerForm(context, answer) {
-  const { app, columns } = context, asked = timeFields(context), factors = columnPicker("Factors", columns.all, []), within = inside(columns.labels, [], "Each group then has a curve of its own."), [where, whereBox] = whereField();
+  const { app, columns, was = {} } = context, asked = timeFields(context), factors = columnPicker("Factors", columns.all, listed(was.factors)), within = inside(columns.labels, listed(was.within), "Each group then has a curve of its own."), [where, whereBox] = whereField(was), [family, familyBox] = belongs(app, was);
   const without = () => factors.leaveOut(asked.time.value, asked.event.value);
   for (const box of [asked.time, asked.event]) box.addEventListener("change", without);
   without();
-  return form("Estimate", async () => {
-    const r = await app.act("survival_factors", { ...asked.read(), factors: factors.chosen, within: within.chosen.length ? within.chosen : null, where: where() });
+  return Object.assign(form("Estimate", async () => {
+    const r = await app.act("survival_factors", { ...asked.read(), factors: factors.chosen, within: within.chosen.length ? within.chosen : null, references: Object.fromEntries(Object.entries(was.references ?? {}).filter(([f]) => factors.chosen.includes(f))), where: where(), family: family() });
     answer(context, r, drawAnswer("survival_factors", r));
-  }, asked.nodes, factors, fold("Options", within.node, asked.late, whereBox));
+  }, asked.nodes, factors, fold("Options", within.node, asked.late, familyBox, whereBox)), { ready: asked.ready });
 }
 
 // ---- Model page

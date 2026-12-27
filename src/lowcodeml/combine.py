@@ -129,6 +129,8 @@ def check(
             plan = _plan(store, connection, recipe)
             found = plan.look(say)
             found["warnings"] += notes + [w for t in _added_tables(recipe) for w in _twice(store, t)]
+            if how == "rows":
+                found["warnings"] += _names_under(store, plan.names)[1]
             if how == "columns":
                 found["warnings"] += _there_already(store, plan.recipe) + _doubtful(store, plan.recipe)
             if how == "columns" and found["ready"]:
@@ -203,7 +205,8 @@ def save(
     )
     if before and not {"alike", "links"} & before.keys() and before["tables"] == recipe.get("tables"):
         recipe["alike"] = True  # made when tables of different kinds could still be added at once
-    found = check(store, **recipe, progress=progress)
+    with data.made_again(name):
+        found = check(store, **recipe, progress=progress)
     if not found["ready"]:
         raise PipelineError(found["sentence"], "no_match")
     if found["rows"] > TOO_MANY and found["rows"] > 2 * found["largest"]:
@@ -233,7 +236,8 @@ def save(
         label=label,
         options={"combine": recipe} | {k: found[k] for k in ("rules", "copied") if found.get(k)} | timed,
         warnings=[sql.TOTALS] if summary else [],
-        later=found.get("later", []),
+        later=found.get("later", [])
+        + [w for x in found.get("links", []) for w in (x["time"] or {}).get("almost", [])],
         defaults=_defaults(store, found),
         came_from=found["came_from"],
         made=found["made"],
@@ -540,13 +544,40 @@ def _kinds(connection: duckdb.DuckDBPyConnection, names: list[str]) -> list[list
     return groups
 
 
+def _names_under(store: Store, names: list[str]) -> tuple[dict[str, dict], list[str]]:
+    """The names for codes of tables under each other, and a warning for each column where they contradict."""
+    held: dict[str, list[tuple[str, dict]]] = {}
+    for table in names:
+        for column, entry in store.table_entry(table).get("codes", {}).items():
+            held.setdefault(column.lower(), []).append((table, entry))
+    out, warnings = {}, []
+    for column, entries in held.items():
+        joined: dict[str, str] = {}
+        first = entries[0]
+        for table, entry in entries:
+            for code, said in entry["names"].items():
+                if joined.setdefault(code, said) != said:
+                    warnings.append(
+                        f"{code} of {column} is '{joined[code]}' in {first[0]} and '{said}' in {table}, so the new "
+                        "table gets no names for these codes. Check that they mean the same."
+                    )
+                    break
+            else:
+                continue
+            break
+        else:
+            if len(set(joined.values())) == len(joined):
+                out[column] = {**first[1], "names": joined}
+    return out, warnings
+
+
 def _defaults(store: Store, found: dict) -> dict:
-    """Types and roles that the new table takes over from its sources.
+    """Types, roles and names for codes that the new table takes over from its sources.
 
     A column that was made a category stays one, even if its labels look like numbers. Roles come from the
     first table, except an identifier that is no longer different on every row.
     """
-    types, roles = {}, {}
+    types, roles, codes = {}, {}, {}
     for column, (table, source) in found["came_from"].items():
         kind = data.table_types(store, table).get(source)
         if kind in ("category", "text"):
@@ -554,7 +585,12 @@ def _defaults(store: Store, found: dict) -> dict:
         role = store.table_entry(table)["roles"].get(source)
         if role and table == found["main"] and not (role == "id" and found["multiplied"]):
             roles[column] = role
-    return {"types": types, "roles": roles}
+        if names := store.table_entry(table).get("codes", {}).get(source):
+            codes[column] = names
+    if found["recipe"]["how"] == "rows":
+        together, _ = _names_under(store, found["recipe"]["tables"])
+        codes = {c: together[c.lower()] for c in found["came_from"] if c.lower() in together}
+    return {"types": types, "roles": roles, "codes": codes}
 
 
 def _twice(store: Store, names: list[str]) -> list[str]:
@@ -1164,10 +1200,10 @@ class _Link:
             self.recipe["on"] = [pair]
             left, right = self.keys(0)[0], self.keys(1)[0]
             a, a_rows, b, b_rows, both = self.db.execute(
-                f"WITH l AS (SELECT {left} AS k, count(*) AS n FROM {self.table.source} WHERE k IS NOT NULL GROUP BY k), "
-                f"r AS (SELECT {right} AS k, count(*) AS n FROM {self.from_other()} WHERE k IS NOT NULL GROUP BY k) "
-                "SELECT (SELECT count(*) FROM l), (SELECT sum(n) FROM l), (SELECT count(*) FROM r), "
-                "(SELECT sum(n) FROM r), (SELECT count(*) FROM l SEMI JOIN r USING (k))"
+                f"WITH __l AS (SELECT {left} AS k, count(*) AS n FROM {self.table.source} WHERE k IS NOT NULL GROUP BY k), "
+                f"__r AS (SELECT {right} AS k, count(*) AS n FROM {self.from_other()} WHERE k IS NOT NULL GROUP BY k) "
+                "SELECT (SELECT count(*) FROM __l), (SELECT sum(n) FROM __l), (SELECT count(*) FROM __r), "
+                "(SELECT sum(n) FROM __r), (SELECT count(*) FROM __l SEMI JOIN __r USING (k))"
             ).fetchall()[0]
             if both:
                 one = a == a_rows or b == b_rows
@@ -1579,9 +1615,9 @@ class _Link:
         if self.time:
             before = {k: recipe[k] for k in ("columns", "fill")}
             recipe |= {"columns": twice, "fill": None}
-            found = '"a"'
+            found = '"__a"'
             rows = (
-                f"WITH {', '.join(self.time.parts('a'))} SELECT %s FROM {self.table.source} l "
+                f"WITH {', '.join(self.time.parts('__a'))} SELECT %s FROM {self.table.source} l "
                 f"{self.time.join('l', found)} WHERE {self.time.reached('l', found)}"
             )
             values = {c: self.time.value(c, "l", found) for c in twice}

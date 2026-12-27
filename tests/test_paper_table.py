@@ -5,6 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
+from lowcodeml import codes, testlog
 from lowcodeml.cli import main
 from lowcodeml.portable import PipelineError
 
@@ -101,3 +102,38 @@ def test_the_code_and_the_command_line(trial, monkeypatch, capsys):
         "| Group | Rows | Events |" in said and "By 24 (95% range)" in said and "Adjusted for stage" in said
     )
     assert main(["survival", "patients", "months", "worse", "-p", "p", "--table"]) == 2
+
+
+def test_codes_have_their_names_and_it_can_be_done_again(tmp_path):
+    """Outcomes and groups kept as numbers: the answer says their names, the work is done with the codes."""
+    rng = np.random.default_rng(4)
+    arm, months = rng.integers(1, 4, 900), rng.exponential(10, 900).round(1) + 0.1
+    df = pl.DataFrame({"arm": arm, "months": months, "end": rng.integers(0, 3, 900)})
+    df.write_csv(tmp_path / "coded.csv")
+    p = lc.create(tmp_path / "p")
+    p.add(tmp_path / "coded.csv", "coded")
+    asked = ("coded", "months", "end")
+    plain = p.survival_table(*asked, "arm", happened="1", ended_by="2", moments=[5])
+    names = {
+        "arm": {"names": {"1": "dose A", "2": "dose B", "3": "placebo"}, "kind": "labels"},
+        "end": {"names": {"0": "open", "1": "relapse", "2": "died"}, "kind": "labels"},
+    }
+    codes.set_names(p.store, "coded", names)
+    named = p.survival_table(*asked, "arm", happened="relapse", ended_by=["died"], moments=[5])
+    assert [r["group"] for r in named["rows"]] == ["dose A", "dose B", "placebo"]
+    assert named["happened"] == "relapse" and named["reference"] == "dose A"
+    for old, new in zip(plain["rows"], named["rows"], strict=True):
+        assert {k: v for k, v in old.items() if k != "group"} == {
+            k: v for k, v in new.items() if k != "group"
+        }
+    alone = p.survival_table(
+        *asked, "arm", happened="relapse", ended_by=["died"], groups=["placebo", "dose B"]
+    )
+    assert {r["group"] for r in alone["rows"]} == {"placebo", "dose B"}
+    curves = p.survival_curves(*asked, happened="relapse", ended_by="died")
+    assert curves["outcomes"] == ["relapse", "died"]
+    again = testlog.test_again(p.store, named["number"])
+    assert again["rows"] == named["rows"] and again["earlier"]["same"]
+    assert (
+        len(testlog.entries(p.store)) == 5
+    )  # the curves and ratios inside a table are no tests of their own

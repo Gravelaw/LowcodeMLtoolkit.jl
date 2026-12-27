@@ -804,7 +804,7 @@ def group_names(finding: dict) -> list[str]:
 
 def holds(store: Store, findings: list[dict] | None = None) -> dict:
     """What the file of the report would hold beside totals and larger groups, and what was chosen about it."""
-    from . import report, stats
+    from . import report, testlog
 
     words = report.words(store)
     chosen = settings_of(words)
@@ -831,7 +831,7 @@ def holds(store: Store, findings: list[dict] | None = None) -> dict:
         "steps": chosen["steps"],
         "sql": chosen["sql"],
         "entries": entries,
-        "tests": sum(t["repeat_of"] is None for t in stats.test_log(store)),
+        "tests": sum(t["repeat_of"] is None for t in testlog.test_log(store)),
         "with_steps": steps,
         "with_sql": sum(bool(f.get("query") and f.get("code")) for f in used),
         "undecided": [e["id"] for e in entries if None in e["choice"].values()],

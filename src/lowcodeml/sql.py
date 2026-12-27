@@ -214,6 +214,9 @@ def keep_result(
     if name in known and "inputs" not in tables.table_meta(store, name)["source"]:
         raise PipelineError(f"'{name}' was imported from a file. Choose another name.", "exists")
 
+    if defaults is None:
+        defaults = {"types": {}, "roles": {}}
+
     def fetch(work: Path) -> tuple[Path, dict]:
         result, notes, _, names = _run(store, sql, work)
         if name in names:
@@ -231,6 +234,8 @@ def keep_result(
             meta["source"]["without"] = without
         kept = pl.scan_parquet(result, glob=False).collect_schema().names()
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
+        if came_from is None:
+            defaults["codes"] = _codes(store, names, result, kept)
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if made_up := _guessed(store, names, kept, came_from or {}):
@@ -262,9 +267,10 @@ def keep_result(
                     for link in options["copied"]
                 ]
     options = {"sql": sql.strip(), **options}
-    result = tables.add_table(
-        store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
-    )
+    with tables.made_again(name):
+        result = tables.add_table(
+            store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
+        )
     if kind and "named" in options[kind]:
         tables.keep_named(store, name, kind, options[kind]["named"])
     if names:
@@ -332,11 +338,23 @@ def _percent_notes(
     return list(out.values())
 
 
-def _no_new_values(before: Path, after: Path, column: str) -> bool:
+def _codes(store: Store, names: list[str], result: Path, kept: list[str]) -> dict[str, dict]:
+    """The names for codes of columns that came through unchanged. Two tables that name a column differently say
+    nothing about it."""
+    out: dict[str, dict] = {}
+    for table in names:
+        for column, entry in store.table_entry(table).get("codes", {}).items():
+            if column in kept and _no_new_values(tables.scoped_file(store, table)[0], result, column, False):
+                out[column] = entry if out.get(column, entry) == entry else {}
+    return {c: e for c, e in out.items() if e}
+
+
+def _no_new_values(before: Path, after: Path, column: str, numbers: bool = True) -> bool:
     was, now = (pl.scan_parquet(p, glob=False) for p in (before, after))
-    if column not in was.collect_schema() or not now.collect_schema()[column].is_numeric():
+    if column not in was.collect_schema() or (numbers and not now.collect_schema()[column].is_numeric()):
         return False
-    was, now = (f.select(pl.col(column).cast(pl.Float64)).drop_nulls().unique() for f in (was, now))
+    kind = pl.Float64 if now.collect_schema()[column].is_numeric() else pl.String
+    was, now = (f.select(pl.col(column).cast(kind)).drop_nulls().unique() for f in (was, now))
     return now.join(was, on=column, how="anti").select(pl.len()).collect(engine="streaming").item() == 0
 
 
@@ -471,9 +489,9 @@ def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
     """The imported files behind these tables, each with the splits whose test rows were left out."""
     found: dict[str, set[str]] = {}
     for name in names:
-        lock = tables.lock_of(store, name)
+        locks = set(tables.splits_of(store, name))
         for sha, left_out in tables.origins(tables.table_meta(store, name)).items():
-            splits = set(left_out) | ({lock} if lock else set())
+            splits = set(left_out) | locks
             found[sha] = found[sha] & splits if sha in found else splits
     return {sha: sorted(splits) for sha, splits in found.items()}
 
@@ -486,7 +504,9 @@ def _without(store: Store, names: list[str]) -> list[str]:
     found = []
     for name in names:
         found += tables.table_meta(store, name)["source"].get("without", [])
-        if (lock := tables.lock_of(store, name)) and (test := get_split(store, lock)["rows"]["test"]):
+        if (lock := tables.lock_of(store, name)) and (
+            test := tables.test_count(store, name, get_split(store, lock))
+        ):
             found.append(f"{test:,} test rows of {name}")
     return list(dict.fromkeys(found))
 
@@ -602,6 +622,77 @@ def _check(sql: str, careful: bool = False) -> set[str]:
 
     walk(parsed["statements"])
     return names
+
+
+def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set[str]]:
+    """For the columns of a query, the names of the columns that they were computed from, in small letters. `known`
+    are those of the tables that it reads. A column that cannot be followed is left out, and so are all of them if the
+    query is more than one plain SELECT."""
+    with duckdb.connect(":memory:") as parser:
+        parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+    if parsed["error"] or len(parsed["statements"]) != 1:
+        return {}
+    query = parsed["statements"][0]["node"]
+
+    def found(node) -> list[dict]:
+        nodes = node if isinstance(node, list) else list(node.values()) if isinstance(node, dict) else []
+        own = [node] if isinstance(node, dict) and "type" in node else []
+        return own + [f for item in nodes for f in found(item)]
+
+    parts = found(query)
+    hard = {"SUBQUERY", "TABLE_FUNCTION", "PIVOT", "EXPRESSION_LIST", "SHOW_REF"}
+    if (
+        query["type"] != "SELECT_NODE"
+        or query["cte_map"]["map"]
+        or any(n["type"] in hard or n.get("column_name_alias") for n in parts)
+    ):
+        return {}
+
+    def names(node) -> set[str] | None:
+        """None: something in it cannot be told."""
+        out: set[str] = set()
+        counts = [n for n in found(node) if n.get("function_name") in ("count", "count_star")]
+        rows = [id(star) for n in counts for star in found(n["arguments"]) if star.get("class") == "STAR"]
+        for part in found(node):
+            kind = part.get("class")
+            if kind in ("STAR", "POSITIONAL_REFERENCE", "LAMBDA") and id(part) not in rows:
+                return None
+            if kind == "COLUMN_REF":
+                name = next(
+                    (n.lower() for n in part["column_names"][::-1] if n.lower() in {*known, *said}), None
+                )
+                if name is None:
+                    return None
+                out |= said.get(name, set()) | ({name} & known)
+        return out
+
+    said: dict[str, set[str]] = {}  # new names, which a later column of the same query can use
+    # Which rows are there can give away as much as a value, so a computed column also reads the conditions.
+    beside = names({k: v for k, v in query.items() if k not in ("select_list", "modifiers", "from_table")})
+    every, plain = False, {}
+    for item in query["select_list"]:
+        if item["class"] == "STAR":
+            if item.get("columns") or item.get("replace_list") or item.get("rename_list") or item.get("expr"):
+                return {}
+            every = True
+            continue
+        name = (item["alias"] or (item["column_names"][-1] if item["class"] == "COLUMN_REF" else "")).lower()
+        read = names(item)
+        if read is None or not name:
+            continue
+        if item["class"] != "COLUMN_REF":
+            if beside is None:
+                continue
+            read = read | beside
+        said[name] = plain[name] = read | said.get(name, set())
+    out = {}
+    for column in columns:
+        name = column.lower()
+        if name in plain:
+            out[column] = plain[name] | ({name} if every and name in known else set())
+        elif every and name in known:
+            out[column] = {name}
+    return out
 
 
 def write(
