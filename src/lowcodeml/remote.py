@@ -476,6 +476,8 @@ def copy_table(
             many = "a column that looks" if len(left_out) == 1 else f"{len(left_out)} columns that look"
             notes = [*notes, f"Left out: {many} personal by name: {', '.join(left_out[:20])}."]
         meta = tables.new_meta(f"{connection}: {full}", files.rows_sha256(to), to.stat().st_size, {}, notes)
+        # A table can be called "sales.parquet". This says that the checksum is one of rows, not of a file somebody gave.
+        meta["source"]["rows_sha256"] = meta["source"]["sha256"]
         meta["source"]["remote"] = {
             "connection": connection,
             "kind": server["kind"],
