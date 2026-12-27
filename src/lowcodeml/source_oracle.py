@@ -50,7 +50,7 @@ class Oracle:
         more: dict[str, Any] = {}
         if how != "off":
             more = {"protocol": "tcps", "ssl_context": _context(how, trusted, called or c["address"])}
-            more["ssl_server_dn_match"] = how == "checked"
+            more["ssl_server_dn_match"] = False  # `_Context` does it, with the right name
         try:
             socket.getaddrinfo(c["address"], c["port"])
             made = self.driver.connect(
@@ -250,9 +250,20 @@ class Oracle:
 
 
 class _Context(ssl.SSLContext):
-    """Checks the name `called` on the certificate, which is another one than the address behind a tunnel."""
+    """Checks the name `called` on the certificate, which is another one than the address behind a tunnel.
 
-    called = ""
+    The driver only checks the address, or else switches the check of the name off. So `strict` keeps it on here."""
+
+    called, strict = "", False
+
+    @property
+    def check_hostname(self) -> bool:
+        return super().check_hostname
+
+    @check_hostname.setter
+    def check_hostname(self, wanted: bool) -> None:
+        if wanted or not self.strict:
+            ssl.SSLContext.check_hostname.__set__(self, wanted)
 
     def wrap_socket(self, sock, *args: Any, **more: Any):
         return super().wrap_socket(sock, *args, **{**more, "server_hostname": self.called})
@@ -263,6 +274,7 @@ def _context(how: str, trusted: str, called: str) -> ssl.SSLContext:
     made.called = called
     if how == "checked":
         made.load_verify_locations(cafile=trusted)
+        made.check_hostname = made.strict = True
     else:
         made.check_hostname, made.verify_mode = False, ssl.CERT_NONE
     return made

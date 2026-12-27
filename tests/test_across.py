@@ -63,32 +63,27 @@ def project(tmp_path, servers, home):  # noqa: F811
 def stored(project, table: str) -> pl.DataFrame:
     """The rows as they were copied, with times as the project shows them: in UTC."""
     rows = pl.read_parquet(data.source_file(project.store, project.store.table_entry(table)["snapshot"]))
-    return rows.with_columns(pl.col(pl.Datetime("us", "UTC")).dt.replace_time_zone(None))
+    return rows.with_columns(
+        pl.col(pl.Datetime("us", "UTC"), pl.Datetime("ns", "UTC")).dt.replace_time_zone(None)
+    )
 
 
-def test_random_questions_give_the_same_answers_as_copying_everything_first(project):
-    """The issue's own words. The other side of the comparison is DuckDB with whole copies under the same names."""
-    remote.copy_table(project.store, "shop", "ithax_test.orders", "orders")
-    remote.copy_table(project.store, "mill", "ithax_test.events", "events")
+def ask_many(project, copied: dict, places: dict, **how) -> collections.Counter:
+    """Random questions, answered twice: by DuckDB with whole copies, and with what the sources send. `copied` names the
+    connection and the schema that each table of the project came from, `places` the names that questions may use."""
     whole = duckdb.connect()
-    whole.execute("set timezone = 'UTC'; attach ':memory:' as shop; attach ':memory:' as mill")
-    whole.execute("create schema shop.ithax_test; create schema mill.ithax_test")
-    for table, name in (("orders", "shop"), ("events", "mill")):
+    whole.execute("set timezone = 'UTC'")
+    for table, (name, schema) in copied.items():
+        whole.execute(
+            f"attach if not exists ':memory:' as {name}; create schema if not exists {name}.{schema}"
+        )
         for place, rows in (
             (f"{name}.main", stored(project, table)),
-            (f"{name}.ithax_test", stored(project, table)),
+            (f"{name}.{schema}", stored(project, table)),
             ("memory.main", project.query(f"select * from {table}")),
         ):
             whole.register("rows_", rows)
-            whole.execute(f"create table {place}.{table} as from rows_")
-    places = {
-        "shop.ithax_test.orders": "orders",
-        "mill.events": "events",
-        "mill.ithax_test.events": "events",
-        "shop.orders": "orders",
-        "orders": "orders",
-        "events": "events",
-    }
+            whole.execute(f"create table if not exists {place}.{table} as from rows_")
     asked, seen = Questions(int(os.environ.get("LOWCODEML_TEST_SEED", 5)), places), collections.Counter()
     for number in range(QUESTIONS):
         text = asked.one()
@@ -102,7 +97,7 @@ def test_random_questions_give_the_same_answers_as_copying_everything_first(proj
             except duckdb.Error:
                 seen["no valid question"] += 1
                 continue
-            live = across.gather(project.store, text, work, consent=True, fresh=number % 3 == 0)
+            live = across.gather(project.store, text, work, consent=True, fresh=number % 3 == 0, **how)
             got, *_ = sql._run(project.store, text, work, live=live)
             got, want = (pl.read_parquet(f, memory_map=False) for f in (got, want))
         assert [n.lower() for n in got.columns] == [n.lower() for n in want.columns], text
@@ -113,6 +108,22 @@ def test_random_questions_give_the_same_answers_as_copying_everything_first(proj
             seen["with conditions"] += bool(one["sent"])
     print(dict(seen))
     assert seen["right"] > QUESTIONS / 2 and seen["kept"] and seen["with conditions"], seen
+    return seen
+
+
+def test_random_questions_give_the_same_answers_as_copying_everything_first(project):
+    """The issue's own words. The other side of the comparison is DuckDB with whole copies under the same names."""
+    remote.copy_table(project.store, "shop", "ithax_test.orders", "orders")
+    remote.copy_table(project.store, "mill", "ithax_test.events", "events")
+    places = {
+        "shop.ithax_test.orders": "orders",
+        "mill.events": "events",
+        "mill.ithax_test.events": "events",
+        "shop.orders": "orders",
+        "orders": "orders",
+        "events": "events",
+    }
+    ask_many(project, {"orders": ("shop", "ithax_test"), "events": ("mill", "ithax_test")}, places)
 
 
 # ---- what is asked, what is kept, and what is refused

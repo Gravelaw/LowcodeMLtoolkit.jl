@@ -7,12 +7,14 @@ LOWCODEML_TEST_INFLUXDB=influxdb://:token@127.0.0.1:8182/ithax_test
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import http.client
 import itertools
 import json
 import os
 import shutil
+import socket
 import threading
 import time
 import urllib.parse
@@ -21,6 +23,8 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from test_across import ask_many
+from test_connections import certificates
 from test_databases import _by_hand, home, project  # noqa: F401
 
 from lowcodeml import connections, data, passwords, pipelines, remote
@@ -152,6 +156,14 @@ def influx() -> Source:
     send(f"/api/v3/write_lp?db={db}&precision=nanosecond", "\n".join(lines).replace("\\'", "'"))
     many = "\n".join(f"many,room=r{i % 7} value={i}.5,n={i}i {1_700_000_000 + i}" for i in range(60_000))
     send(f"/api/v3/write_lp?db={db}&precision=second", many)
+    events = []
+    for i in range(50):
+        kind = ["kind=buy", "kind=see", None, "kind=N"][i % 4]
+        fields = [f"id={i % 30}i", f"v={i % 8}", *([f"customer={i % 11}i"] if i % 5 else [])]
+        events.append(
+            f"{','.join(filter(None, ['events', kind]))} {','.join(fields)} {1743285600 + 50_000 * i}"
+        )
+    send(f"/api/v3/write_lp?db={db}&precision=second", "\n".join(events))
     return Source("influxdb", found, token, {"schema": "iox", "name": "odd"}, "time")
 
 
@@ -406,6 +418,89 @@ def test_one_query_over_the_source_and_the_project(source, project, tmp_path):  
     assert (sent["rows"], len(sent["columns"])) == (3, 3 if source.all else 2) or sent["rows"] == 3
 
 
+WORDS = [None, "N", "S", "", "a'b", "a\n(id = 1)\nb", "ä", "Nord"]
+START = dt.datetime(2025, 3, 29, 22, tzinfo=dt.UTC)
+
+
+def _orders() -> pl.DataFrame:
+    return pl.DataFrame(
+        [
+            {
+                "id": i % 40,
+                "customer": None if i % 7 == 0 else i % 9,
+                "region": WORDS[i % 8],
+                "amount": Decimal(i * 37 % 100) / 4,
+                "d": [float("nan"), None, *[i / 3] * 4][i % 6],
+                "ts": START + i * dt.timedelta(hours=5),
+                "x=1 AND y": i % 3,
+                "Paid": [True, False, None][i % 3],
+            }
+            for i in range(60)
+        ],
+        schema_overrides={"amount": pl.Decimal(12, 2), "ts": pl.Datetime("us", "UTC")},
+    )
+
+
+@pytest.fixture
+def orders_lake(tmp_path) -> dict:
+    folder = tmp_path / "lake"
+    folder.mkdir()
+    for i in range(4):  # several files, so that some of them can be left out
+        _orders().slice(15 * i, 15).write_delta(folder / "orders", mode="append")
+    return {"kind": "delta", "folder": str(folder)}
+
+
+def test_random_questions_over_oracle_and_delta(oracle_server, orders_lake, project):  # noqa: F811
+    do, oracle = oracle_server
+    do("drop table ithax_test.orders", "drop table ithax_test.events", missing_ok=True)
+    do(
+        """create table ithax_test.orders ("id" number(18), "customer" number(9), "region" varchar2(20), "amount" number(12, 2),
+        "d" binary_double, "ts" timestamp with time zone, "x=1 AND y" int, "Paid" boolean)""",
+        """insert into ithax_test.orders select mod(i, 40), case when mod(i, 7) = 0 then null else mod(i, 9) end,
+        case mod(i, 8) when 1 then 'N' when 2 then 'S' when 4 then 'a''b' when 5 then 'a' || chr(10) || '(id = 1)' || chr(10) || 'b'
+        when 6 then 'ä' when 7 then 'Nord' end, mod(i * 37, 100) / 4, case mod(i, 6) when 0 then binary_double_nan
+        when 1 then null else to_binary_double(i) / 3 end, timestamp '2025-03-29 22:00:00 +00:00' + numtodsinterval(i * 5, 'HOUR'),
+        mod(i, 3), case mod(i, 3) when 0 then true when 1 then false end from (select level - 1 i from dual connect by level < 61)""",
+        """create table ithax_test.events ("id" number(18), "customer" number(9), "kind" varchar2(9), "v" binary_double, "ts" date)""",
+        """insert into ithax_test.events select mod(i, 30), case when mod(i, 5) = 0 then null else mod(i, 11) end,
+        case mod(i, 4) when 0 then 'buy' when 1 then 'see' when 3 then 'N' end, mod(i, 8), date '2025-03-29' + mod(i, 9)
+        from (select level - 1 i from dual connect by level < 51)""",
+        "grant read on ithax_test.orders to ithax_test_reader",
+        "grant read on ithax_test.events to ithax_test_reader",
+        "begin dbms_stats.gather_schema_stats('ITHAX_TEST'); end;",
+    )
+    connections.save({**oracle, "name": "shop", "encryption": "off", "keep": "ask"}, PASSWORD)
+    connections.save({**orders_lake, "name": "mill"})
+    remote.copy_table(project.store, "shop", "ITHAX_TEST.EVENTS", "events")
+    remote.copy_table(project.store, "mill", "orders", "orders")
+    copied = {"events": ("shop", "ithax_test"), "orders": ("mill", "main")}
+    places = {
+        "shop.ithax_test.events": "events",
+        "shop.events": "events",
+        "mill.orders": "orders",
+        "events": "events",
+    }
+    ask_many(project, copied, places)
+    remote.copy_table(project.store, "shop", "ITHAX_TEST.ORDERS", "orders")
+    copied["orders"] = ("shop", "ithax_test")
+    ask_many(project, copied, {"shop.orders": "orders", "shop.events": "events", "orders": "orders"})
+
+
+def test_random_questions_over_influx_and_delta(influx, orders_lake, project):  # noqa: F811
+    influx.connect(name="shop")
+    connections.save({**orders_lake, "name": "mill"})
+    remote.copy_table(project.store, "shop", "iox.events", "events", since={**influx.all})
+    remote.copy_table(project.store, "mill", "orders", "orders")
+    copied = {"events": ("shop", "iox"), "orders": ("mill", "main")}
+    places = {
+        "shop.iox.events": "events",
+        "shop.events": "events",
+        "mill.orders": "orders",
+        "orders": "orders",
+    }
+    ask_many(project, copied, places, large=True)
+
+
 def test_a_pipeline_brings_it_up_to_date(source, project):  # noqa: F811
     source.connect()
     df, _ = _copied(project, source)
@@ -551,6 +646,60 @@ def test_what_goes_wrong_is_said_in_words(kind, request, project):  # noqa: F811
     source.connect()
     with pytest.raises(PipelineError, match="no such table"):
         remote.list_columns("shop", {"schema": source.place["schema"], "name": "nothing"})
+
+
+@contextlib.contextmanager
+def _encrypted(folder: Path, port: int):
+    """An encrypted way to the server, as a load balancer gives it. The test servers themselves speak without."""
+    context = certificates(folder)
+    ear = socket.create_server(("127.0.0.1", 0))
+
+    def pump(one: socket.socket, other: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            while said := one.recv(65536):
+                other.sendall(said)
+        for end in (one, other):
+            with contextlib.suppress(OSError):
+                end.shutdown(socket.SHUT_RDWR)
+
+    def serve() -> None:
+        with contextlib.suppress(OSError):
+            while True:
+                near, _ = ear.accept()
+                try:
+                    near = context.wrap_socket(near, server_side=True)
+                except OSError:
+                    continue
+                far = socket.create_connection(("127.0.0.1", port))
+                for pair in ((near, far), (far, near)):
+                    threading.Thread(target=pump, args=pair, daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield ear.getsockname()[1]
+    finally:
+        ear.close()
+
+
+@pytest.mark.parametrize("kind", ["oracle", "influx"])
+def test_the_server_has_to_prove_who_it_is(kind, request, tmp_path, project):  # noqa: F811
+    source = request.getfixturevalue(kind)
+    with _encrypted(tmp_path, source.connection["port"]) as port:
+        ours = {**source.connection, "address": "127.0.0.1", "port": port, "encryption": "checked"}
+        with pytest.raises(PipelineError, match="certificate is not known"):
+            remote.test(ours, source.password)
+        ours = connections.from_page(ours | {"certificate_text": (tmp_path / "ca.pem").read_text()})
+        with pytest.raises(PipelineError, match="another address"):
+            remote.test(ours, source.password)
+        ours["certificate_name"] = "db.test"
+        assert remote.test(ours, source.password)["tables"] >= 1
+        connections.save(ours, source.password)
+        assert _copied(project, source)[0].height == 5
+        assert remote.test({**source.connection, "port": port, "encryption": "unchecked"}, source.password)[
+            "tables"
+        ]
+    with pytest.raises(PipelineError):  # an answer without encryption is no answer
+        remote.test({**ours, "port": source.connection["port"]}, source.password)
 
 
 def test_oracle_stops_on_the_server(oracle_server, oracle, project):  # noqa: F811
