@@ -1438,7 +1438,10 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     calls += [("read_report", P), ("read_dashboard", {**P, "name": "d"}), ("chart", {**P, "saved": "c"})]
     found = await ask(server(tmp_path), calls)
     for tool, _, text in found:
-        assert not (m := re.search(r".{0,90}(8,?420,?27|Zanzibar|2019-03|Mar 2019).{0,30}", text)), (tool, m[0])
+        assert not (m := re.search(r".{0,90}(8,?420,?27|Zanzibar|2019-03|Mar 2019).{0,30}", text)), (
+            tool,
+            m[0],
+        )
     assert not [(t, text) for t, error, text in found if error]
     assert "fill blanks in income with …" in found[0][2] and "fill blanks in income with …" in found[5][2]
     chart, board = json.loads(found[-1][2]), json.loads(found[-2][2])["charts"][0]
