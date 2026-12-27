@@ -1,5 +1,5 @@
 // Deploy, "Watch": what a watched model was asked and answered over time, how right it was, and how outcomes arrive.
-import { bars, chart, heatmap, legendOf, timeline } from "./charts.js";
+import { bars, chart, curve, heatmap, legendOf, timeline } from "./charts.js";
 import { button, field, fold, form, h, input, notice, num, pct, plural, section, select, table, toast } from "./core.js";
 import { metricName } from "./pages-model.js";
 
@@ -45,7 +45,7 @@ function liveResult(app, model, r, redraw) {
   const at = (get) => r.periods.map((p, i) => [i, get(p) ?? null]), over = { x: forecast ? `The ${r.every} the forecast is for` : `One ${r.every} each, in UTC` };
   const first = { key: "from", label: { day: "Day", week: "Week from", month: "Month" }[r.every], render: (p) => (r.every === "month" ? p.from.slice(0, 7) : p.from) };
   const rows = { key: "rows", label: forecast ? "Values" : "Rows", num: true, sort: true, render: (p) => num(p.rows) };
-  return [stateLine(r), verdicts(r), r.question && asked(app, model, r, redraw),
+  return [stateLine(r), verdicts(r), chancesChart(r, keep), r.question && asked(app, model, r, redraw),
     r.missed > 0 && notice("warn", `${plural(r.missed, "row")} came in faster than they could be recorded and are not counted.`),
     r.left_out > 0 && h("p", null, h("small", null, `Only the last ${r.periods.length} periods are shown.`)),
     accuracyChart(r, names, at, over, [first, rows], keep), averageChart(r, names, at, over, [first, rows], keep),
@@ -63,9 +63,20 @@ const titled = (title, drawing) => h("div", { class: "form" }, h("h3", null, tit
 function verdicts(r) {
   const drift = r.drift && { ok: "The newest rows look like the training rows.", warning: "Some columns of the newest rows changed.", alert: "The newest rows clearly differ from the training rows. Check before you trust the answers." }[r.drift.status];
   const most = r.drift && r.drift.status !== "ok" && r.columns.filter((c) => c.psi != null).sort((a, b) => b.psi - a.psi)[0];
-  const right = r.accuracy && { ok: r.expected == null ? "Outcomes are known." : "Where outcomes are known, the model is about as good as in validation.", warning: "The newest answers with a known outcome were worse than in validation.", alert: "The model has been worse than in validation for two periods in a row. Train again on newer rows." }[r.accuracy.status];
+  const right = r.accuracy && !r.chances && { ok: r.expected == null ? "Outcomes are known." : "Where outcomes are known, the model is about as good as in validation.", warning: "The newest answers with a known outcome were worse than in validation.", alert: "The model has been worse than in validation for two periods in a row. Train again on newer rows." }[r.accuracy.status];
   const waits = [!r.drift && r.task !== "forecasting" && `No verdict on drift yet: that takes ${num(r.limits.rows)} rows in one ${r.every}.`, r.waiting?.words].filter(Boolean);
-  return [r.unit && notice("warn", r.unit), right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
+  const off = r.chances?.words && [h("p", { class: `lead ${TONE[r.chances.verdict] ?? ""}` }, { ok: "The chances were right, as far as this many outcomes can tell. ", warning: "The chances were off. ", alert: "The chances were clearly off. Train again on newer rows. " }[r.chances.verdict], r.chances.words)];
+  return [r.unit && notice("warn", r.unit), off, right && h("p", { class: `lead ${TONE[r.accuracy.status] ?? ""}` }, right), r.handled && h("p", null, r.handled.words), drift && h("p", { class: `lead ${TONE[r.drift.status] ?? ""}` }, drift, most && ` ${most.column} moved most: a shift of ${most.psi.toFixed(2)}, where an alert starts at ${r.limits.alert}.`), waits.length > 0 && h("p", null, waits.join(" "))];
+}
+
+/** For the time until something happens: what was said beside what happened, in three groups by risk. */
+function chancesChart(r, keep) {
+  const c = r.chances;
+  if (!c?.groups.length) return null;
+  const when = `${c.ahead ? "within" : "by"} ${num(c.by)}${c.unit ? ` ${c.unit}` : ""}`, title = "What was said, and what happened", names = ["Lowest risk", "Middle", "Highest risk"];
+  const note = `On the dashed line, a chance of 30% happens 30% of the time. ${r.arrival.arrive === "all" ? `Rows without news count as still going until ${c.complete}.` : "Only rows with a known outcome."}`;
+  return titled(title, { title, keep: keep(title, note), svg: curve(title, c.groups.map((g, i) => ({ x: g.said, y: g.happened, tip: `${names[i]}\nsaid ${pct(g.said)}\nhappened ${pct(g.happened)}, ${pct(g.low)} to ${pct(g.high)}` })), { x: `Said: chance ${when}`, y: `Happened ${when}` }), note,
+    data: { columns: [{ key: "name", label: "Rows by risk", head: true }, { key: "rows", label: "Rows", num: true, render: (g) => num(g.rows) }, ...[["said", "Said"], ["happened", "Happened"], ["low", "From"], ["high", "To"]].map(([key, label]) => ({ key, label, num: true, render: (g) => pct(g[key]) }))], rows: [...c.groups.map((g, i) => ({ ...g, name: names[i] })), { ...c.all, name: "All rows" }] } });
 }
 
 /** The periods with a score that can still change, because outcomes are missing. */
@@ -111,26 +122,32 @@ function columnMap(r, names, keep) {
 }
 
 function outcomeForm(app, model, r, redraw) {
-  const tables = Object.keys(app.view.tables), forecast = r.task === "forecasting", holder = h("div", { class: "form" });
-  let key, actual;
+  const tables = Object.keys(app.view.tables), forecast = r.task === "forecasting", holder = h("div", { class: "form" }), lasts = Boolean(r.outcome.time);
+  const until = input(r.arrival?.complete ?? "", { type: "date" }), unit = select([["", "Choose…"], ...UNITS], "");
+  let key, actual, time;
   const show = (name) => {
     const columns = Object.keys(app.view.tables[name].types);
     key = select(columns, columns.includes(r.outcome.key) ? r.outcome.key : columns.includes("prediction_id") ? "prediction_id" : columns[0]);
     actual = select(columns, columns.includes(r.outcome.actual) ? r.outcome.actual : columns.at(-1));
-    holder.replaceChildren(...(forecast ? [] : [field("Column with the id", key, r.outcome.key ? `Holds the same ids as ${r.outcome.key} in the scored rows.` : "The prediction id that came with each answer over HTTP or on a stream."), field("Column with what happened", actual)]));
+    time = select(columns, columns.includes(r.outcome.time) ? r.outcome.time : columns[0]);
+    holder.replaceChildren(...(forecast ? [] : [field("Column with the id", key, r.outcome.key ? `Holds the same ids as ${r.outcome.key} in the scored rows.` : "The prediction id that came with each answer over HTTP or on a stream."), field("Column with what happened", actual), lasts && field("Column with how long it took", time, `In the unit of ${r.outcome.time}, from the start of each row. Rows where nothing happened yet can be left out.`), lasts && field("Complete until", until, HINT_DAY), lasts && !r.chances?.unit && field("The time is counted in", unit)].filter(Boolean)));
   };
   const rows = select(tables, tables.at(-1), show);
   show(rows.value);
   const nameless = !forecast && !r.outcome.key && h("p", null, "This model has no column that names each row. So outcomes can only be added for rows that were asked over HTTP or on a stream, where every answer comes with a prediction id. Rows predicted from a table are counted, but cannot be matched. To match them, use a column as Identifier on the Data page and train again.");
   return fold("Add what really happened", nameless || null, form("Add outcomes", async (say) => {
-    const done = await app.run("add_outcomes", { model, source: rows.value, ...(forecast ? {} : { key: key.value, actual: actual.value }) }, `Add outcomes for ${model}`, { say });
+    const done = await app.run("add_outcomes", { model, source: rows.value, ...(forecast ? {} : { key: key.value, actual: actual.value, ...(lasts ? { time: time.value } : {}) }) }, `Add outcomes for ${model}`, { say });
     if (!done) return;
+    if (until.value || unit.value) await app.act("outcomes_arrive", { model, ...(until.value ? { complete: until.value } : {}), ...(unit.value ? { unit: unit.value } : {}) });
     toast(`${num(done.added)} matched${done.not_answered ? `, ${num(done.not_answered)} ${done.not_answered === 1 ? "belongs" : "belong"} to no answer` : ""}.${done.note ? ` ${done.note}` : ""}`, Boolean(done.note));
     redraw();
   }, field(forecast ? "The history with the new periods" : "Table with the outcomes", rows, "Import the file on the Data page first. Sending a row again replaces its outcome."), holder));
 }
 
 // ---- how outcomes arrive
+
+const UNITS = ["hours", "days", "weeks", "months", "years"].map((u) => [u, u]);
+const HINT_DAY = "Everything that happened up to this day is in the outcomes. Rows without news count as still going until then. Without the day there is no verdict.";
 
 const ARRIVE = [["all", "For all rows, sooner or later"], ["random", "Only for rows that were picked at random"], ["some", "Only for some rows, such as those that were checked"]];
 const HINTS = {
@@ -150,6 +167,7 @@ function asked(app, model, r, redraw) {
 }
 
 function arrivalForm(app, model, r, redraw) {
+  if (r.outcome.time) return completeForm(app, model, r, redraw);
   const { arrive, silence, after, can_be_silent: canBeSilent, no } = r.arrival, days = input(after, { type: "number", min: 1, max: 730, required: true });
   const hint = h("p", null), quiet = h("div", { class: "form" });
   const how = select(ARRIVE, arrive, () => show()), means = select([["ask", "Ask me"], ["no", `It did not happen (${no})`], ["unknown", "Not known"]], silence);
@@ -165,4 +183,21 @@ function arrivalForm(app, model, r, redraw) {
     toast("Saved for all versions of this model.");
     await redraw();
   }, field("How do outcomes arrive?", how), hint, quiet));
+}
+
+/** The same question for the time until something happens. There, the day matters up to which nothing is missing. */
+function completeForm(app, model, r, redraw) {
+  const { arrive, complete, unit } = r.arrival, known = unit ?? r.chances?.unit, until = input(complete ?? "", { type: "date" }), counted = select(known ? UNITS : [["", "Choose…"], ...UNITS], known ?? "");
+  const hint = h("p", null), day = field("Complete until", until, HINT_DAY), how = select(ARRIVE, arrive, () => show());
+  const show = () => {
+    hint.textContent = { all: "", random: HINTS.random, some: "What was said and what happened are shown only for those rows, so there is no verdict." }[how.value];
+    day.hidden = how.value !== "all";
+  };
+  show();
+  const now = ARRIVE.find(([key]) => key === arrive)[1], heard = arrive === "all" && complete ? `, complete until ${complete}` : "";
+  return fold(`How do outcomes arrive? ${now}${heard}`, form("Save", async () => {
+    await app.act("outcomes_arrive", { model, arrive: how.value, ...(!day.hidden && until.value ? { complete: until.value } : {}), ...(counted.value ? { unit: counted.value } : {}) });
+    toast("Saved for all versions of this model.");
+    await redraw();
+  }, field("How do outcomes arrive?", how), hint, day, field("The time is counted in", counted)));
 }

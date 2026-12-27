@@ -5,7 +5,7 @@ import { forecastDetail, forecastSplitForm, forecastTrainForm } from "./pages-fo
 import { bars, chart, curve, heatmap, legendOf, line, lines, moments, padded, rangeMark, scatterPlot, shareMark, swarm } from "./charts.js";
 import { handleField, limitPart, rareWords, shareOf } from "./limit.js";
 import { fillsNote, inputsOf, leakQuestions, vouched } from "./pages-target.js";
-import { eventValues, eventWords, hazardPart, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
+import { endings, eventWords, hazardPart, riskOnly, rowCurve, survivalChoices, survivalParts } from "./pages-survival.js";
 import { waiting } from "./pages-data.js";
 import { TRAINING, TRAINING_CHOICE, drawingDiffers, networkPage, networkPart, networkSection, networkSetting } from "./pages-network.js";
 import { prepForm, prepResult, prepTries } from "./prep.js";
@@ -19,14 +19,14 @@ import { GOAL, aboutMetric, allScores, byThreshold, chooseBy, costOf, direction,
 const CHOICE = {
   cpu: "CPU", auto: "GPU for large tables, else CPU", cuda: "GPU", rbf: "Curved (rbf)", linear: "Straight (linear)", weighted: "Learned shares", average: "Every model counts the same", poisson: "Counts", tweedie: "Amounts with many zeros", smote: "Made-up rows (SMOTE)", ...TRAINING_CHOICE, ...GOAL,
 };
-/** Whether a run does better than always the average, or than repeating the last season. `r`: a run, or its line in the list of runs. */
+/** Whether a run does better than always the average, or than the simple guess of a forecast. `r`: a run, or its line in the list of runs. */
 export const beatsSimple = (r) => {
   const m = r.metric, mine = r.summary[m], simple = r.baseline?.[m], own = r.own?.[m] ?? r.spec?.metrics?.[m];
   return mine == null || simple == null || costOf(m, mine, own) < costOf(m, simple, own);
 };
 /** How a training ended, in one sentence. */
 export const trained = (run) => {
-  return `${run.label} is trained. ${metricName(run.metric)} ${scoreText(run.metric, run.summary[run.metric]?.mean)}${run.model === "baseline" ? "" : `, ${beatsSimple(run) ? "better" : "not better"} than ${simplest(run.task)}`}.`;
+  return `${run.label} is trained. ${metricName(run.metric)} ${scoreText(run.metric, run.summary[run.metric]?.mean)}${run.model === "baseline" ? "" : `, ${beatsSimple(run) ? "better" : "not better"} than ${simplest(run)}`}.`;
 };
 /** Whether a run loses by its chances although it puts the rows in a useful order. `_no_better` in training.py says the same. */
 export const tooBold = (r) => ["log_loss", "brier"].includes(r.metric) && !beatsSimple(r) && r.summary.roc_auc != null && r.summary.roc_auc.mean - 2 * (r.summary.roc_auc.sd ?? 0) > 0.5;
@@ -69,8 +69,8 @@ export async function modelPage(app) {
   const open = waiting(app, name);
   if (open) left.unshift(notice("warn", `${plural(open, "change")} in ${name} ${open === 1 ? "is" : "are"} not saved, so models do not use ${open === 1 ? "it" : "them"} yet. `, h("a", { href: app.address("data", { table: name }) }, "Go to the columns")));
   const about = `${{ forecasting: "Forecasting", survival: "Predicting how long until" }[view.task] ?? "Predicting"} ${(now?.event?.column ?? (view.task === "survival" && Object.keys(view.tables[name].roles).find((c) => view.tables[name].roles[c] === "event"))) || (now?.target ?? target(name))} in ${name}`;
-  if (["classification", "regression"].includes(view.task)) page.actions = [h("a", { href: app.address("model", { view: "network" }) }, "Build a neural network")];
-  return { ...page, about, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : empty(now ? "Train your first model" : "First, set test rows aside", h("p", null, now ? `No runs yet. Start with the simplest model; ${{ forecasting: "repeating the last season", survival: "one curve for all rows" }[view.task] ?? "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`))) };
+  if (["classification", "regression", "forecasting"].includes(view.task)) page.actions = [h("a", { href: app.address("model", { view: "network" }) }, "Build a neural network")];
+  return { ...page, about, table: name, body: split(left, runs.length ? await ranking(app, runs, now, chosen) : empty(now ? "Train your first model" : "First, set test rows aside", h("p", null, now ? `No runs yet. Start with the simplest model; ${{ forecasting: "a simple guess", survival: "one curve for all rows" }[view.task] ?? "the average"} is always scored next to it.` : `The test rows stay locked until you have chosen a model for "${target(name)}". Models are compared on the other rows.`))) };
 }
 
 /** A tuning that was stopped or cut off made no run. Its best trial, in the form that settings are copied from. */
@@ -118,16 +118,16 @@ export function splitForm(app, name, info, done) {
     ...(has("group") ? [["group", "Keep groups together"]] : []), ...(has("time") ? [["time", "Learn from earlier rows, check on later rows"]] : []),
   ], "");
   const folds = input(5, { type: "number", min: 2, max: 50 }), test = input(20, { type: "number", min: 0, max: 80 }), seed = input(42, { type: "number" });
-  const positive = select([["", "The last one in alphabetical order"]], ""), event = task === "survival" && Object.keys(info.roles).find((c) => info.roles[c] === "event"), which = field(event ? `Value of ${event} that means it happened` : "Outcome to predict", positive, event ? "The others count as not happened yet." : "The model gives the chance of this one.");
+  const positive = select([["", "The last one in alphabetical order"]], ""), event = task === "survival" && Object.keys(info.roles).find((c) => info.roles[c] === "event"), now = app.view.split?.table === name ? app.view.split.event : null, means = event && endings(app, name, `Value of ${event} that means it happened`, now), which = means?.node ?? field("Outcome to predict", positive, "The model gives the chance of this one.");
   which.hidden = true;
   if (task === "classification") outcomes(app, name, info, positive).then((two) => (which.hidden = !two), () => {});
-  const now = app.view.split?.table === name ? app.view.split.event : null;
   if (event) {
     which.hidden = false;
-    eventValues(app, name, event, positive, now?.column === event ? now.value : null).catch((error) => which.replaceWith(problem(error)));
+    means.show(event).catch((error) => which.replaceWith(problem(error)));
   }
   return form("Set aside", async (say) => {
-    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: positive.value || null, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
+    const said = means ? means.read() : { happened: positive.value || null, ended_by: null };
+    const made = await app.run("split", { table: name, strategy: strategy.value || null, folds: Number(folds.value), test_size: Number(test.value) / 100, seed: Number(seed.value), positive: said.happened, ended_by: said.ended_by, move_fills: info.fills_ahead.length > 0 }, "Set test rows aside", { say });
     if (made) done();
   }, fillsNote(name, info), field("Test rows (%)", test), field("Method", strategy), which,
   fold("More", h("div", { class: "two" }, field("Folds", folds, "Parts that take turns as the check while a model is chosen."), field("Seed", seed, "The same seed gives the same rows."))),
@@ -157,7 +157,7 @@ export const SETTINGS = {
 };
 
 const WHY = {
-  cox: "Says how much each column speeds it up or slows it down. A good first model.", linear: "A straight line through the data.", ridge: "A straight line that copes with many columns. A good first model.", logistic: "Simple and fast. A good first model.",
+  step_trees: "When something matters more early than late, such as early failures beside wear. Slower than the others.", cox: "Says how much each column speeds it up or slows it down. A good first model.", linear: "A straight line through the data.", ridge: "A straight line that copes with many columns. A good first model.", logistic: "Simple and fast. A good first model.",
   random_forest: "Many small trees that vote.", svm: "For smaller tables with curved patterns.", neural_network: "For many rows and curved patterns.", custom_network: "You put the layers together, or begin with a ready-made one.", lightgbm: "Often the strongest on tables.", glm: "For counts and amounts that are never below 0.", quantile: "Predicts a low or high level instead of the average.", stack: "Combines the models you pick.",
 };
 
@@ -395,9 +395,20 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
   const say = task === "classification" && !several && field("Say yes", threshold, "With two outcomes, the model gives a chance. This is where yes begins.");
   const purer = button("Choose by PR AUC", () => metric.use("pr_auc"), "text", { title: "It asks how pure the top of the list is." });
   const first = app.query.network ? "custom_network" : spec && app.info.models[spec.model] ? spec.model : { classification: "logistic", survival: "cox" }[task] ?? "ridge";
-  const model = choice("Model", withAuto(models.map((m) => modelPick(m, WHY))), first, show);
+  const model = choice("Model", withAuto(models.map((m) => modelPick(m, WHY))), first, (key) => {
+    show(key);
+    if (survival) chances();
+  });
   show(first);
   metric.refresh();
+  // Where something else ends many rows, only a model that learns every outcome gives chances, so only it has scores of them.
+  const chances = () => {
+    const none = survival.about(model.value);
+    for (const option of metric.node.querySelectorAll('option[value*="_time"], option[value="brier_integrated"]')) {
+      option.disabled = none;
+      if (none && metric.value === option.value) metric.use("concordance");
+    }
+  };
   // The score within groups needs groups, and is what somebody who chose them wants.
   const grouped = () => {
     const option = metric.node.querySelector('option[value="concordance_within"]'), on = survival.within.chosen.length > 0;
@@ -405,6 +416,7 @@ function trainForm(app, now, info, old, { calmer, advised }, done) {
     if (on ? metric.value === "concordance" : metric.value === "concordance_within") metric.use(on ? "concordance_within" : "concordance");
   };
   if (survival) {
+    chances();
     survival.within.node.addEventListener("change", grouped);
     grouped();
   }
@@ -528,7 +540,7 @@ async function ranking(app, all, now, chosen) {
   };
   /** A distance from the simple guess, with its direction in words, because lower is better for some scores only. */
   const simplest = costOf(metric, ranked[0].baseline[metric], own), apart = (r, far) => (cost(r) === simplest ? "the same" : h("span", { class: cost(r) < simplest ? "" : "warn" }, `${far} ${cost(r) < simplest ? "better" : "worse"}`));
-  const ahead = here[0].strategy === "horizon", simple = ahead ? "repeating the last season" : here[0].task === "survival" ? "the same curve for all" : "always the average";
+  const ahead = here[0].strategy === "horizon", simple = ahead ? ranked[0].guess.label : here[0].task === "survival" ? "the same curve for all" : "always the average";
   const rows = [...ranked, { id: "–", label: simple[0].toUpperCase() + simple.slice(1), baseline: true, summary: ranked[0].baseline }];
   const mark = () => ({ key: "star", label: h("span", { class: "unseen" }, "Favourite"), render: (r) => (r.baseline === true ? "" : star(app, r, () => sift())) });
   const inList = table([
@@ -542,7 +554,7 @@ async function ranking(app, all, now, chosen) {
       if (r === against) return h("i", null, "compared with this one");
       return c?.interval ? h("span", { class: "row", title: `${num(c.difference, 3)} (${range(c.interval)}), better in ${c.better_folds} folds` }, rangeMark(c.difference, c.interval, ends), h("span", { class: c.clear ? (verdict(c) === "clearly worse" ? "bad" : "") : "soft" }, verdict(c))) : c?.difference != null ? num(c.difference, 3) : "";
     } },
-    { key: "gain", label: ahead ? "Against the last season" : here[0].task === "survival" ? "Against one curve for all" : "Against the average", num: true, render: (r) => (r.baseline === true || base == null ? "" : metric !== "bias" && sign > 0 && base > 0 ? apart(r, `${Math.abs(100 * (score(r) / base - 1)).toFixed(1)}%`) : apart(r, num(Math.abs(cost(r) - simplest), 3))) },
+    { key: "gain", label: ahead ? "Against the simple guess" : here[0].task === "survival" ? "Against one curve for all" : "Against the average", num: true, render: (r) => (r.baseline === true || base == null ? "" : metric !== "bias" && sign > 0 && base > 0 ? apart(r, `${Math.abs(100 * (score(r) / base - 1)).toFixed(1)}%`) : apart(r, num(Math.abs(cost(r) - simplest), 3))) },
     tested.size > 0 && { key: "test", label: "Test rows", num: true, render: (r) => num(tested.get(r.id)) },
     { key: "seconds", label: "Time", num: true, render: (r) => (r.seconds == null ? "" : `${num(r.seconds, 3)} s`) },
   ], rows, { label: "Runs", picked: (r) => r.id === current.id });
@@ -793,7 +805,7 @@ function stackParts(run, keep) {
 const plain = (v) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumSignificantDigits: 6 }) : String(v));
 
 /** How the training of a drawn network went: a verdict, one thing to try next, and its curves. Runs from before the verdict have only the first curve. */
-function howItLearned(app, run, keep) {
+export function howItLearned(app, run, keep) {
   const { learning, training_advice: advice } = run, tried = Object.entries(advice?.change ?? {}).map(([p, v]) => `Try ${SETTINGS[p].split(",")[0].toLowerCase()} ${plain(v)} instead of ${plain(advice.now[p])}`).join(", "), [title, what] = learningPart(learning, (name, text, ...more) => keep(name, [advice?.said, tried && `${tried}.`, text].filter(Boolean).join(" "), ...more)), change = Object.entries(advice?.change ?? {});
   const detail = (name, key, y, about) => {
     const points = learning[key].map((v, i) => ({ x: i + 1, y: v }));
@@ -835,9 +847,9 @@ export function learningPart(learning, keep) {
 
 const said = (run, v) => (run.task === "classification" ? pct(v) : run.task === "survival" ? `${num(v, 3)} times the usual risk` : num(v));
 /** The same for one column followed over its values, and for the largest errors: for survival these are chances by the chosen time. */
-const saidBy = (run, v) => (run.task === "survival" ? pct(v) : said(run, v));
+const saidBy = (run, v) => (run.task === "survival" && !riskOnly(run.spec) ? pct(v) : said(run, v));
 const answerName = (run, outcome = (run.spec.labels ?? run.spec.classes)?.[1]) => (run.task === "classification" ? `Chance of "${nameOf(run, run.spec.target, outcome)}"` : run.task === "survival" ? "Risk" : `Predicted ${run.spec.target}`);
-const answerBy = (run, outcome) => (run.task === "survival" ? `Chance that it has happened by ${num(run.spec.times[0])}` : answerName(run, outcome));
+const answerBy = (run, outcome) => (run.task === "survival" && !riskOnly(run.spec) ? `Chance that it has happened by ${num(run.spec.times[0])}` : answerName(run, outcome));
 const several = (run) => run.spec.classes?.length > 2;
 
 const unitOf = (run, scale) => ({ "log-odds": "log-odds", chance: "chance", score: "score", log: "logarithm", both_sides: `${run.spec.target} on a scale for both sides of 0`, share: `log-odds of ${run.spec.target}`, risk: "logarithm of the risk", target: run.spec.target })[scale];

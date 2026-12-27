@@ -9,7 +9,7 @@ from pathlib import Path
 from . import data as tables
 from . import portable as core
 from . import portable_network as pn
-from . import renames
+from . import pretrained, renames
 from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
@@ -71,6 +71,9 @@ table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
 )
 SCORE_AGAIN = """\
 if plan["score"]:
+    if asked := plan["score"].get("under_way"):  # rows that have been there for a while
+        fitted = pipeline.ask_under_way(fitted, asked["since"], asked["ahead"])
+        spec = fitted["spec"]
     new_rows = pipeline.load_for_scoring(HERE / "data" / plan["score"]["file"], plan["score"]["dialect"], spec, code)
     predictions, _ = pipeline.predictions_table(fitted, new_rows, plan["score"]["output"])
     for note in pipeline.rule_notes(spec, new_rows):
@@ -233,8 +236,11 @@ def export_run(
     score_table: str | None = None,
     output="label",
     contract: str | Path | None = None,
+    since: str | None = None,
+    ahead: float | None = None,
 ) -> dict:
-    """Write the project folder. With `score_table`, it also reproduces the predictions for that table.
+    """Write the project folder. With `score_table`, it also reproduces the predictions for that table, with
+    `since` and `ahead` for rows already under way.
 
     Without `out` the folder is exports/run-0001, then run-0001-2 and so on. It appears only when complete.
     """
@@ -248,7 +254,7 @@ def export_run(
         final = store.path / "exports" / f"run-{run['id']}"
     work = (final.parent if out else store.path / ".tmp") / f".export-{uuid.uuid4().hex}"
     try:
-        result = _build(store, run, work, score_table, output, contract)
+        result = _build(store, run, work, score_table, output, contract, since, ahead)
         if out and final.exists():
             final.rmdir()  # empty, checked above
         copy, base = 1, final.name
@@ -263,7 +269,9 @@ def export_run(
     return {"run": run["id"], "path": str(final), "files": result}
 
 
-def _build(store: Store, run: dict, out: Path, score_table: str | None, output: str, contract) -> list[str]:
+def _build(
+    store: Store, run: dict, out: Path, score_table: str | None, output: str, contract, since=None, ahead=None
+) -> list[str]:
     pattern = run["task"] in core.PATTERN_TASKS
     split = run if pattern else get_split(store, run["split"])
     source = store.path / "runs" / run["id"]
@@ -305,7 +313,14 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
         )
         scorer = Scorer(source, f"run {run['id']}")
         result = score_table_file(
-            store, scorer, score_table, out / "predictions.csv", output=output, contract=contract
+            store,
+            scorer,
+            score_table,
+            out / "predictions.csv",
+            output=output,
+            contract=contract,
+            since=since,
+            ahead=ahead,
         )
         (out / "predictions.csv.manifest.json").unlink()
         dialect = score_meta["dialect"]
@@ -319,6 +334,7 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
             "file": score_name,
             "dialect": dialect,
             "output": output,
+            **({"under_way": scorer.under_way} if scorer.under_way else {}),
             "columns": {"rename": result["renamed"], "order": result["columns"]},
         }
         plan["expected"]["predictions_sha256"] = result["output_sha256"]
@@ -328,6 +344,8 @@ def _build(store: Store, run: dict, out: Path, score_table: str | None, output: 
     engine = ["portable.py", *([Path(pf.__file__).name] if forecasts else [])]
     if core.needs_torch(run["spec"]):
         engine.append(Path(pn.__file__).name)
+    if pretrained.pack(read_json(source / "model.json")["model"], out):
+        engine.append("portable_chronos.py")
     for name in (*engine, "steps.py", "metrics.py"):
         if name in engine or (source / name).is_file():
             shutil.copyfile(source / name, out / name)
@@ -358,6 +376,9 @@ def score_table_file(
     run_key=None,
     recorder=None,
     with_ids=False,
+    plan=None,
+    since=None,
+    ahead=None,
     rejects=None,
     rename=None,
 ) -> dict:
@@ -372,6 +393,9 @@ def score_table_file(
         "run_key": run_key,
         "recorder": recorder,
         "with_ids": with_ids,
+        "plan": plan,
+        "since": since,
+        "ahead": ahead,
         "rejects": rejects,
         "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
         "rename": renames.for_model(store, table, core.read_inputs(scorer.spec), rename),

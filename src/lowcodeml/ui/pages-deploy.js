@@ -2,6 +2,7 @@
 import { ApiError, blob, button, checkbox, closer, copyText, dialog, empty, field, fold, form, h, input, list, notice, num, pct, plural, save, section, select, split, table, tick, toast, url, when } from "./core.js";
 import { brief } from "./columns.js";
 import { accuracyResult, futureChart } from "./pages-forecast.js";
+import { correctionsSection } from "./pages-corrections.js";
 import { liveSection } from "./pages-live.js";
 import { tryParts } from "./pages-try.js";
 import { metricName, person, remember } from "./pages-model.js";
@@ -22,8 +23,8 @@ function usePart(app, versions) {
   const options = [...versions, ...inSight.toReversed().map((r) => [`run:${r.id}`, `Run ${r.id}, ${r.label} (not registered)`])];
   if (!options.length) return empty("No model to use yet", h("p", null, "Train a model on the ", h("a", { href: app.address("model") }, "Model page"), ", or find groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), ", first. Then it can answer for new rows here, on a schedule, as a service or in a stream."));
   const model = options.some(([k]) => k === app.query.model) ? app.query.model : options[0][0], ahead = taskOf(app, model) === "forecasting";
-  const result = h("div", { class: "says" }, h("p", null, "The answers come here, with what to know before you use them."));
-  return split(useForm(app, options, model, result, ahead), [result, elsewhere(app, model, ahead)]);
+  const result = h("div", { class: "says" }, h("p", null, "The answers come here, with what to know before you use them.")), byHand = ahead && correctionsSection(app, model.startsWith("run:") ? { run: model.slice(4) } : { model });
+  return split(useForm(app, options, model, result, ahead, byHand), [result, byHand && byHand.node, elsewhere(app, model, ahead)]);
 }
 
 const nothing = (app, why) => empty("No registered model yet", h("p", null, why, " Register one from a run on the ", h("a", { href: app.address("model") }, "Model page"), ", or from groups or unusual rows on ", h("a", { href: app.address("explore") }, "Explore"), "."));
@@ -40,7 +41,7 @@ const versionsPart = (app) => (app.view.models.length ? h("div", { class: "says"
 
 const BY_HAND = "by/hand"; // no table can have this name
 
-function useForm(app, options, model, result, ahead) {
+function useForm(app, options, model, result, ahead, kept) {
   const { tables } = app.view, names = Object.keys(tables), isRun = model.startsWith("run:"), { run, inputs } = sourceOf(app, model), learned = run?.table ?? app.view.split?.table;
   // A model keeps the names it learned. Those of the file count, and all that the table gave its columns since.
   const named = (n) => new Set([...Object.keys(tables[n].original.types), ...Object.keys(tables[n].types), ...tables[n].steps.flatMap((s) => (s.op === "rename" ? Object.values(s.names) : []))]);
@@ -73,7 +74,7 @@ function useForm(app, options, model, result, ahead) {
   const jobs = { predict: predictForm, drift: driftForm };
   const holder = h("div"), typing = h("div");
   const show = (job) => {
-    holder.replaceChildren(jobs[job](app, model, rows, result, ahead));
+    holder.replaceChildren(jobs[job](app, model, rows, result, ahead, kept));
     fit();
   };
   // A row that is typed has no file, so what is asked for a table goes out of sight.
@@ -143,7 +144,7 @@ function versionOf(app, model) {
   return versions.find((v) => v.version === Number(version ?? production));
 }
 
-function predictForm(app, model, rows, result, ahead) {
+function predictForm(app, model, rows, result, ahead, kept) {
   const names = Object.keys(app.view.tables), contract = select([["", "Standard columns"], ...names.map((n) => [n, `Same as "${n}"`])], ""), file = input("", { required: true });
   // The name says what is in the file, so that the next one does not take its place. It follows the choice of rows until somebody types one.
   let typed = false;
@@ -154,21 +155,28 @@ function predictForm(app, model, rows, result, ahead) {
   suggest();
   const task = taskOf(app, model), found = { clustering: "How well it fits", anomaly: "The score" }[task], choice = found ?? ({ classification: "The chance", survival: "The chances over time" })[task];
   const output = select([["label", task === "survival" ? "The risk" : "The answer"], ["probability", choice], ["both", "Both"]], found ? "both" : "label"), live = !model.startsWith("run:") && checkbox(false), reasons = select([["0", "No"], ["3", "The 3 strongest"], ["5", "The 5 strongest"]], "0");
+  const survival = task === "survival", unit = survival && sourceOf(app, model).run?.target, bare = survival && sourceOf(app, model).run?.risk_only, since = select([["", "No, they start now"]], ""), within = input("", { type: "number", min: 0, step: "any", placeholder: "The time of the model" });
+  const written = choice && !bare && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ." || survival && "A risk of 2 is twice the usual one. The chances say how likely it has happened by each time.");
+  since.addEventListener("change", () => (written.hidden = since.value !== "")); // the answer is then this chance
+  const suggested = () => since.replaceChildren(...[["", "No, they start now"], ...Object.entries(app.view.tables[rows.value]?.types ?? {}).filter(([, kind]) => ["integer", "number"].includes(kind)).map(([c]) => [c, `Yes, for its ${c}`])].map(([value, words]) => h("option", { value }, words)));
+  suggested();
+  rows.onchange = () => { suggest(); suggested(); };
+  const under = survival && !bare && h("div", { class: "form" }, field("Have the new rows already been running for a while?", since, "Choose the column with how long each one has been there."), field(`How far ahead${unit ? ` (${unit})` : ""}`, within, "The answer is then the chance that it happens within this time from now, for a row that got this far. The other columns must say how the row was at its start."));
   const others = !ahead && checkbox(false);
   return form(ahead ? "Forecast" : "Predict", async (say) => {
     if (!rows.value) throw new ApiError({ title: "Choose the table with the rows first." });
     const source = model.startsWith("run:") ? { run: model.slice(4) } : { model };
-    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}), ...(rows.same ? { rename: rows.same } : {}), ...(others ? { skip_bad: others.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
+    const r = await app.run("score", { ...source, source: rows.value, name: file.value, contract: contract.value || null, ...(ahead ? {} : { reasons: Number(reasons.value) }), ...(choice ? { output: output.value } : {}), ...(live ? { live: live.checked } : {}), ...(survival && since.value ? { since: since.value, ahead: Number(within.value) || null } : {}), ...(rows.same ? { rename: rows.same } : {}), ...(others ? { skip_bad: others.checked } : {}) }, `${ahead ? "Forecast from" : "Predict"} ${rows.value}`, { say });
     if (!r) return;
     if (live && live.checked) app.lookForAlerts();
     const last = (path) => path.split(/[\\/]/).at(-1), fetched = (path) => async () => save(await blob(`${app.home()}/exports/${url(last(path))}`), last(path));
     const chart = ahead ? await futureChart(app, source, rows.value) : null;
     result.replaceChildren(section(ahead ? `${num(r.rows)} forecast values from ${rows.value}` : `${num(r.rows)} predictions for ${rows.value}`, [r.rejected > 0 && button("Download the rows left out", fetched(r.rejects)), button("Download", fetched(r.path), "main")],
       !chart && r.notes.length > 0 && notice("warn", "Read before you use them:", list(r.notes)),
-      h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name.", live && live.checked && [" They count as use of the model, see ", h("a", { href: app.address("deploy", { tab: "watch", model }) }, "Watch"), "."]), chart,
-      !chart && r.first && r.rows > r.first.length && h("p", null, `The first ${r.first.length} of ${num(r.rows)} rows. All of them are in the file.`),
+      h("p", null, "Written to ", h("code", null, r.path), ahead ? ", with a manifest beside it." : ", in the original order, with a manifest beside it.", r.replaced && " It took the place of an earlier file with this name.", live && live.checked && [" They count as use of the model, see ", h("a", { href: app.address("deploy", { tab: "watch", model }) }, "Watch"), "."]), chart, kept && h("p", null, button("Correct by hand", () => kept.keep(rows.value)), " ", h("small", null, "Put your own numbers beside it, and see later which were closer.")),
+      !chart && r.first && r.rows > r.first.length && h("p", null, `The ${r.under_way ? "highest" : "first"} ${r.first.length} of ${num(r.rows)} rows. All of them are in the file${r.under_way ? ", in the original order" : ""}.`),
       !chart && r.first && table(r.columns.map((key) => ({ key, num: typeof r.first[0]?.[key] === "number", sort: r.rows === r.first.length, ...(r.first.every((x) => Number.isInteger(x[key])) ? { render: (x) => String(x[key]) } : {}) })), r.first, { label: r.rows > r.first.length ? `The first ${r.first.length} of ${num(r.rows)} rows` : "All rows" })));
-  }, choice && field("Write", output, task === "clustering" ? "Every row gets a group, also one that is far from all of them." : task === "anomaly" && "The limit is the one learned from the first rows, so the share that is flagged can differ." || task === "survival" && "A risk of 2 is twice the usual one. The chances say how likely it has happened by each time."), task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file), others && tick("Leave out rows with a value that does not fit, and answer the others", others)));
+  }, under, written, task !== "clustering" && !ahead && field("Reasons for each row", reasons, task === "anomaly" ? "The columns that make the row stand out, with their usual value." : "The columns that pushed the prediction most (SHAP)."), live && tick("Count these rows as real use of the model", live), fold(ahead ? "File name" : "Layout and file name", !ahead && field("Columns", contract, "For a file that must match an example, such as a submission."), field("File name", file), others && tick("Leave out rows with a value that does not fit, and answer the others", others)));
 }
 
 function driftForm(app, model, rows, result, ahead) {

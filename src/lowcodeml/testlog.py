@@ -23,6 +23,7 @@ HOLM, FDR = "holm", "fdr"
 SAID = {HOLM: "Holm", FDR: "false discovery rate"}
 _TESTS: dict[str, Callable] = {}
 _asked: ContextVar[dict | None] = ContextVar("asked", default=None)
+PART_OF_ANOTHER: ContextVar[bool] = ContextVar("part_of_another", default=False)
 
 
 def logged(test: Callable) -> Callable:
@@ -110,7 +111,10 @@ def _earlier(store: Store, log: list[dict], entry: dict) -> dict | None:
 
 
 def record(store: Store, table: str, result: dict, variables: dict, family: str) -> dict:
-    """Add the test to tests.jsonl, so a report can say how many tests were run."""
+    """Add the test to tests.jsonl, so a report can say how many tests were run. An answer that only fills cells of
+    another one is not a test of its own: the other one is written down."""
+    if PART_OF_ANOTHER.get():
+        return result
     from . import overview  # it uses this file
     from .stats import _check
 
@@ -356,6 +360,7 @@ _COLUMNS = {
     "references",
 }
 _COLUMNS |= {"time", "event", "within", "columns", "visit_column", "segments", "patient", "arm", "baseline"}
+_COLUMNS |= {"entry", "adjust"}
 
 
 def _named(value, names: dict[str, str]):
@@ -379,7 +384,7 @@ def _by_new_names(asked: dict, names: dict[str, str]) -> dict:
     for k, v in out.items():
         if k in _COLUMNS or (k == "visit" and asked["test"] == "compare_visits"):
             out[k] = _named(v, names)
-        elif k in ("where", "before", "after") and v:
+        elif k in ("where", "before", "after") and isinstance(v, str) and v:
             out[k] = rename_in_formula(v, names)
     return asked | {"settings": out}
 
