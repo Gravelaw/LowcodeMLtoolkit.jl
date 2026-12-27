@@ -316,10 +316,10 @@ OTHER_FILES = {
     "corrections.py": 4,  # a forecast that is kept, and what happened, as small files that never join a table
     "data.py": 8,  # many files of the user as one, their first rows, and typed rows on their way into the project
     "look.py": 1,  # how many rows a file of the user has, before it is added
-    "originals.py": 8,  # rows for one trial of the query behind a table, which goes along with models
+    "originals.py": 9,  # rows for one trial of the query behind a table, which goes along with models
     "parts.py": 1,  # several files of the user as one
     "portable.py": 1,  # goes along with saved models, so it knows no project
-    "portable_sources.py": 10,  # goes along too
+    "portable_sources.py": 12,  # goes along too
     "prepared.py": 1,  # a file that somebody takes away
     "reshape.py": 1,  # a preview
     "samples.py": 3,  # rows for a quick first look, which can be made again at any time
