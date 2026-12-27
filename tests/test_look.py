@@ -179,12 +179,15 @@ def test_ordinary_files_raise_no_question(tmp_path):
         if not any(any(row) for row in frame.rows()):
             continue
         seen = look(path)
-        # A few numbers of 3 decimals between semicolons can be thousands, unless another column has a clear decimal.
+        # Numbers of 3 decimals between semicolons can be thousands, unless another column has a clear decimal.
         numbers = [
-            [v for v in frame[c] if v] for c in frame.columns if frame[c].str.contains(r"^-?\d+\.\d+$").all()
+            [v for v in frame[c] if "." in v]
+            for c in frame.columns
+            if frame[c].str.contains(r"^-?\d+(\.\d+)?$").all()
+            and frame[c].str.contains(".", literal=True).any()
         ]
         both = [all(re.fullmatch(r"-?[1-9]\d*\.\d{3}", v) for v in values) for values in numbers]
-        doubt = separator == ";" and rows > 2 and bool(both) and all(both)
+        doubt = separator == ";" and bool(both) and all(both)
         # So can a few dates in which no day is above 12.
         days = [
             [v.split("/") for v in frame[c]]
@@ -432,3 +435,18 @@ def test_a_large_table_is_read_in_the_same_way(tmp_path, monkeypatch):
     kinds, notes = data.infer_types(lf, n)
     assert kinds == {"land": "category", "late": "boolean", "swiss": "category", "word": "category"}
     assert len(notes) == 1 and notes[0].startswith("'swiss'")
+
+
+@pytest.mark.parametrize(
+    "values", [["250", "1.234", "12.500", "980", "3.750", "15"], ["1.001"], ["1.001", "2.500"]]
+)
+def test_whole_amounts_with_dots_are_a_question(tmp_path, values):
+    path = tmp_path / "t.csv"
+    path.write_text("k;umsatz\n" + "".join(f"a{i};{v}\n" for i, v in enumerate(values)), encoding="utf-8")
+    seen = look(path)
+    assert asked(seen) == ["thousands"] and "." in seen["questions"][0]["details"][0]["value"]
+    right = look(path, types={"umsatz": "amount_comma"})
+    assert [r["umsatz"] for r in right["rows"]] == [float(v.replace(".", "")) for v in values]
+    assert not right["questions"] and not right["misfits"]
+    path.write_text(path.read_text(encoding="utf-8").replace("1.", "1.5"), encoding="utf-8")
+    assert asked(look(path)) == []

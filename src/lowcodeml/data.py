@@ -2197,7 +2197,10 @@ def infer_types(
             value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
             value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
             value.str.contains(",", literal=True).any().alias(f"{i}|commas"),
-            value.str.contains(r"^[+-]?[1-9]\d{0,2}(\.\d{3})+$").all().alias(f"{i}|dots"),
+            (
+                value.str.contains(r"^[+-]?(\d+|[1-9]\d{0,2}(\.\d{3})+)$").all()
+                & value.str.contains(".", literal=True).any()
+            ).alias(f"{i}|dots"),  # each dot may separate thousands: 250, 1.234, 12.500
             value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short_years"),
             value.str.contains(r"^[+-]?\d+\.\d+$").any().alias(f"{i}|points"),
             value.str.ends_with("%").mean().alias(f"{i}|percent"),
@@ -2261,9 +2264,7 @@ def infer_types(
                     f"'{column}': the dot is read as the decimal mark, so 1.500 is one and a half. If it separates "
                     "thousands, choose amount_comma."
                 )
-                if (
-                    present > 2 and not points
-                ):  # one or two values say little, and are most often just decimals
+                if not points:
                     two = {"code": "thousands", "types": ["number", "amount_comma"]}
                     doubts.append({**two, "column": column, "note": notes[-1]})
             if fitting[0] in ("date_dmy", "date_mdy") and full[f"{i}|short_years"]:

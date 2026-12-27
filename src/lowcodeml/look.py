@@ -182,7 +182,7 @@ def _type_questions(
                 parts = value.str.extract_groups(r"^(\d+)\D+(\d+)").struct
                 value = pl.coalesce(value.filter(parts[0] != parts[1]).first(), value.drop_nulls().first())
             else:
-                value = value.drop_nulls().first()
+                value = value.filter(value.str.contains(".", literal=True)).first()
             shown = frame.select(value).item()
             now = found[one["column"]]
             details.append({"column": one["column"], "value": shown, "types": one["types"], "now": now})
