@@ -1,5 +1,6 @@
 """Next month's file in the place of the old one, on the page: what differs, what is made again, and what came out."""
 
+import re
 import shutil
 
 import polars as pl
@@ -47,7 +48,7 @@ def test_next_month_on_the_page(page, opened, files):  # noqa: F811
     p = moved(files, "months")
     page.on("dialog", lambda d: d.accept())
     main = opened("months", "data?table=sales")
-    main.get_by_role("button", name="File").click()
+    main.get_by_role("button", name=re.compile("^File")).click()
     main.get_by_role("button", name="Do it again with a new file…").click()
     box = page.get_by_role("dialog")
     box.get_by_role("button", name="Look at the file").click()
@@ -103,7 +104,7 @@ def test_values_that_do_not_fit_are_asked_about(page, opened, files):  # noqa: F
     )
     odd.write_csv(files / "odd.csv")
     main = opened("months", "data?table=sales")
-    main.get_by_role("button", name="File").click()
+    main.get_by_role("button", name=re.compile("^File")).click()
     main.get_by_role("button", name="Do it again with a new file…").click()
     box = page.get_by_role("dialog").first
     box.locator("input[type=file]").set_input_files(files / "odd.csv")
@@ -131,7 +132,7 @@ def test_a_new_visit_and_repeated_rows_are_asked_about(page, opened, files):  # 
     wider = wide.with_columns(visit_3=pl.lit(3))
     pl.concat([wider, wider]).write_csv(files / "wider.csv")
     main = opened("visits", "data?table=wide")
-    main.get_by_role("button", name="File").click()
+    main.get_by_role("button", name=re.compile("^File")).click()
     main.get_by_role("button", name="Do it again with a new file…").click()
     box = page.get_by_role("dialog")
     box.locator("input[type=file]").set_input_files(files / "wider.csv")

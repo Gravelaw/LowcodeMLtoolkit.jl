@@ -379,7 +379,7 @@ def test_a_copy_keeps_the_fixes_and_the_first_table_can_go_back(messy, tmp_path)
     assert entry["steps"] == [] and entry["roles"] == {"made": "target", "id": "id", "late": "ignore"}
     assert entry["prep"]["numeric_missing"] == "mean"
     source = data.table_meta(store, "t cleaned")["source"]
-    assert source["copied"] == {"table": "t", "steps": FIXES}
+    assert source["copied"] == {"table": "t", "steps": FIXES, "types": {"speed": "number"}}
     assert source["origins"] == data.origins(data.table_meta(store, "t"))  # still known to be the same rows
 
     first = store.table_entry("t")
