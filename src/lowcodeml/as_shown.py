@@ -20,6 +20,7 @@ from . import portable as core
 from . import renames, store_files
 from .portable import ROW, PipelineError
 from .project import digest
+from .words import listed
 
 if TYPE_CHECKING:
     from .project import Store
@@ -109,21 +110,28 @@ def rows(
     places = _places(stay, theirs)
     both = [p for p in stay if id(p) in places]
     extra = [p for p in stay if id(p) not in places]
-    matter = [p for p in extra if not p.column or p.column in wanted or p.key in repeated]
-    loose = _loose(stay, places, wanted)
+    reached = {*wanted, *(p.column for p in theirs if p.column)}  # also what the model makes by a formula
+    matter = [p for p in extra if not p.column or p.column in reached]
+    lost = _lost(stay, places, theirs)
+    loose = _loose(stay, places, reached) | lost
     if not (matter or read or before or loose):
         return plain
     whole = _without(own, mine, stay)
+    if any(p.column == "" for p in extra):  # own code can write such a column as well
+        shows = {of_model(c) for c in store_files.scan(tables._view(store, table, whole)).collect_schema()}
+        named = {of_model(c) for c in [*schema, *(p.column for p in mine if p.column)]}
+        lost |= {p.column for p in theirs if p.column and p.column not in p.reads} & (shows - named)
+        loose |= lost
     said = _Seen(store, table, names, whole, [p.column for p in [*mine, *before]])
     ways = [whole] if before or not both else [_without(own, mine, extra), whole]
     for way in ways:
         try:
             lf, called = _made(store, table, way, names, read)
-            if both or before:
+            if both or before or lost:
                 copied_too = {p.key for p in before}
                 made = {*places.values(), *(i for i, p in enumerate(theirs) if p.key in copied_too)}
                 model = _Model(inputs, steps, theirs, made, list(unread), code)
-                again = {p.column for p in both + before} if way is whole else None
+                again = {*(p.column for p in both + before), *lost} if way is whole else None
                 if not said.stays(lf.rename(called), model, loose, again):
                     continue
         except PipelineError:
@@ -141,6 +149,14 @@ def rows(
             f"{table} is a copy of {source_name} and has fixes in its rows that the model makes itself: "
             f"{_words(copied, before)}. Made twice they give other values. Predict from {source_name} instead, or train "
             "a model on the copy.",
+            "twice",
+        )
+    if not both:
+        gone = [p for p in extra if p.column in lost]
+        raise PipelineError(
+            f"{table} gives {listed(sorted(lost))} other values than the model, which works {'it' if len(lost) == 1 else 'them'} "
+            f"out itself: {_words(own, gone)}. The model would not see these. Undo them in {table}, or make them in the table "
+            "that the model learns from and train again.",
             "twice",
         )
     said = f"{table} has fixes that the model makes itself: {_words(own, both)}. "
@@ -238,6 +254,21 @@ def _places(own: list[_Part], model: list[_Part]) -> dict[int, int]:
             left[part.key] -= 1
             free.setdefault(part.key, []).append(i)
     return {id(p): free[p.key].pop() for p in reversed(own) if p.column is not None and free.get(p.key)}
+
+
+def _lost(own: list[_Part], places: dict[int, int], model: list[_Part]) -> set[str]:
+    """The columns that the model works out by a formula, whatever stood there before, and to which the table then gives
+    values of its own."""
+    first = {p.column: p for p in reversed(model) if p.column}
+    out: set[str] = set()
+    for part in own:
+        if not part.column or part.column not in first or part.column in first[part.column].reads:
+            continue
+        if id(part) not in places:
+            out.add(part.column)
+        elif part.column not in part.reads:  # the formula of the model comes later in the table as well
+            out.discard(part.column)
+    return out
 
 
 def _loose(own: list[_Part], places: dict[int, int], wanted: Iterable[str]) -> set[str | None]:
