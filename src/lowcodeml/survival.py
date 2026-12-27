@@ -14,10 +14,9 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import codes
+from . import codes, store_files
 from . import data as tables
 from . import portable as core
-from . import store_files
 from .explore import filtered
 from .portable import PipelineError
 from .project import Store

@@ -139,6 +139,8 @@ def _stored(store: Store) -> list[Path]:
 
 def _title(store: Store, file: Path) -> str:
     folder, kind = file.parent.name, file.parent.parent.name
+    if folder == "locked":
+        return "numbers of locked test rows"
     if kind == "splits":
         return f"the {'test' if file.stem == 'test' else 'training'} rows of split {folder[:8]}"
     names = [t for t, e in store.manifest()["tables"].items() if e["snapshot"] == folder]

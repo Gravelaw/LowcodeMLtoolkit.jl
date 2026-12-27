@@ -2697,9 +2697,7 @@ def test_count(store: Store, table: str, split: dict) -> int:
 
 
 def _locked_rows(files: list[Path]) -> pl.LazyFrame:
-    return pl.concat(
-        [pl.scan_parquet(f, glob=False).select(pl.col(ROW).cast(pl.UInt32)) for f in files]
-    ).unique()
+    return pl.concat([store_files.scan(f).select(pl.col(ROW).cast(pl.UInt32)) for f in files]).unique()
 
 
 def unsure(store: Store, table: str) -> list[str]:
@@ -2764,34 +2762,27 @@ def only_of(store: Store, table: str, path: Path) -> str:
 def _only_file(store: Store, table: str, where: str, whole: tuple[Path, list[str], dict]) -> tuple:
     """The rows to explore of which a formula is true, kept beside the samples like a table of their own."""
     path, hidden, found = whole
-    lf = pl.scan_parquet(path, glob=False).drop(set(hidden) - {ROW})
+    lf = store_files.scan(path).drop(set(hidden) - {ROW})
     folder = store.path / "overviews" / "only"
-    place = folder / f"{only_of(store, table, path)}{digest(where)}.parquet"
-    if not place.is_file():
-        rows = core.filter_rows(lf, where)
+    begins = only_of(store, table, path)
+    place = folder / f"{begins}{digest(where)}"
+    file = store_files.find(place)
+    if not file:
         folder.mkdir(parents=True, exist_ok=True)
         write_atomic(folder.parent / ".gitignore", "*\n")
-        temporary = folder / f"{uuid.uuid4().hex}.tmp"
-        try:
-            rows.sink_parquet(temporary)
-            replace(temporary, place)
-        except PermissionError:  # Windows: another process finished the same file and reads it
-            if not place.exists():
-                raise
-        finally:
-            temporary.unlink(missing_ok=True)
-        mine = sorted(folder.glob(f"{only_of(store, table, path)}*.parquet"), key=lambda p: p.stat().st_mtime)
-        for old in mine[:-ONLY_KEPT]:
-            for file in folder.glob(f"{old.stem}*"):
+        file = store_files.write(store, core.filter_rows(lf, where), place)
+        mine = [p for p in folder.glob(f"{begins}*") if p.suffix in store_files.FORMS.values()]
+        for old in sorted(mine, key=lambda p: p.stat().st_mtime)[:-ONLY_KEPT]:
+            for part in folder.glob(f"{old.stem}*"):
                 with contextlib.suppress(OSError):  # Windows: still being read
-                    file.unlink()
-    kept = pl.scan_parquet(place, glob=False).select(pl.len()).collect().item()
+                    part.unlink()
+    kept = store_files.count(file)
     if not kept:
         raise PipelineError("No rows match the filter.", "empty")
     _, _, left_out = found["note"].partition("; ")
     note = f"{kept:,} of {found['total']:,} rows, where {where}"
     note = f"{note}; {left_out}" if left_out else note
-    return place, [ROW], found | {"filter": where, "of": found["total"], "total": kept, "note": note}
+    return file, [ROW], found | {"filter": where, "of": found["total"], "total": kept, "note": note}
 
 
 def scoped_file(store: Store, table: str, scope: str = "auto") -> tuple[Path, list[str], dict]:
@@ -2837,7 +2828,7 @@ def hidden_columns(store: Store, table: str) -> tuple[list[str], str]:
     held = held_rows(store, table) or {}
     if not held.get("hidden"):
         return [], ""
-    there = pl.scan_parquet(view_path(store, table), glob=False).collect_schema()
+    there = store_files.scan(view_path(store, table)).collect_schema()
     now = names_now(store, table)  # what is kept has the names of the file
     hidden = [now.get(c, c) for c in held["hidden"] if now.get(c, c) in there]
     said = (

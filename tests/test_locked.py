@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import actions, data, overview
+from lowcodeml import actions, data, overview, store_files
 
 
 def orders(first=0, last=1000, seed=3):
@@ -38,7 +38,7 @@ def project(tmp_path):
 
 def test_rows(p, split=None):
     split = split or data.locks(p.store.manifest())["orders"]
-    return set(pl.read_parquet(p.store.path / "splits" / split / "test.parquet")["number"].to_list())
+    return set(store_files.read(p.store.path / "splits" / split / "test")["number"].to_list())
 
 
 test_rows.__test__ = False
@@ -371,3 +371,20 @@ def test_a_split_of_a_copy_opens_nothing(project):
     both = test_rows(p) | test_rows(p, data.locks(p.store.manifest())["copy"])
     assert len(both) > 200
     assert shown(p, "copy") == shown(p, "orders") == set(range(1000)) - both
+
+
+def test_moving_the_project_to_the_other_storage_opens_nothing(project, tmp_path):
+    p = project
+    p.split("orders")
+    test = test_rows(p)
+    add(p, tmp_path, orders(0, 1300), "next")
+    for form in ("duckdb", "parquet"):
+        told = p.storage(form, convert=True)
+        assert (told["other_form"], told["failed"]) == (0, [])
+        assert {f.suffix for f in (p.store.path / "locked").iterdir()} == {store_files.FORMS[form]}
+        assert shown(p, "next") == set(range(1300)) - test
+        # A file that comes after the move is compared with the moved test rows.
+        add(p, tmp_path, orders(0, 1200), f"later {form}")
+        assert set(data.scoped_scan(p.store, f"later {form}")[0].collect()["number"]) == (
+            set(range(1200)) - test
+        )
