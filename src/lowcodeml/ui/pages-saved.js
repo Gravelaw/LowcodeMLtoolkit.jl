@@ -184,12 +184,12 @@ function storageDialog(app, stored, names) {
     const done = moves ? await app.run("convert_storage", { form: value }, "Convert the stored tables", { say, at: app.address("project") }) : void (await app.act("set_storage", { form: value }));
     if (moves && !done) return;
     close();
+    await app.reload(); // the message comes when the page shows the change
     toast([`Tables are stored as ${names[value]}.`, ...(done ? [
       `${plural(done.converted, "file")} converted, ${size(done.before)} before and ${size(done.bytes)} now.`,
       done.cannot.length && `Still Parquet, because a DuckDB file cannot hold it exactly: ${done.cannot.join(", ")}.`,
       done.still_open.length && `Another program has the old file open, so it goes next time: ${done.still_open.join(", ")}.`,
       done.failed.length && `Not converted, because its file cannot be read or written: ${done.failed.join(", ")}.`] : [])].filter(Boolean).join(" "), done?.failed.length > 0);
-    app.reload();
   }, h("p", null, "Rows, splits and models are the same in both forms. Imported files stay as they were given."), chosen.node, line), [closer("Cancel")]);
   show(stored.form);
 }
