@@ -469,8 +469,10 @@ def test_old_versions_of_a_row_stay_there(clickhouse, project):
 
 SLOW = {
     "postgresql": "create or replace view ithax_test.slow as select i as a, pg_sleep(60)::text as b from generate_series(1, 9) i",
-    "clickhouse": "create or replace view ithax_test.slow as select a.number as a, b.number as b from numbers(1000000) a "
-    "cross join numbers(100000) b where sipHash64(a.number, b.number) = 1",
+    # A query that ClickHouse works out in one thread, such as a cross join, goes on when nobody waits for it any more. The
+    # server looks for that only in the others. A stop ends both.
+    "clickhouse": "create or replace view ithax_test.slow as select number as a, number + 1 as b "
+    "from numbers(1000000000000) where sipHash64(number) = 1",
 }
 
 
