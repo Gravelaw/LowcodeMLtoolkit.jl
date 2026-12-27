@@ -150,6 +150,8 @@ def test_nothing_filled_in_is_lost_while_the_window_changes(clinic, page):  # no
             resize(page, width, height)
 
     page.goto(f"{clinic}/data?view=sql")
+    # The first query is written by the page once it knows the words of SQL.
+    expect(page.get_by_role("region", name="Result of the query")).to_be_visible()
     query = page.locator("textarea").first
     query.fill("SELECT age FROM people WHERE age > 40")
     there_and_back()
