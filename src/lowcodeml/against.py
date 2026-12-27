@@ -68,7 +68,7 @@ def compare_versions(
         rows = _test_rows(store, new)
     else:
         progress(f"Reading {source}", None)
-        with registry.open_rows(store, source, options, _wanted(new, key, actual)) as lf:
+        with registry.open_rows(store, source, options, _wanted(new, key, actual), new) as lf:
             rows = _given_rows(store, new, lf, source, key, actual)
     total = rows["row"].len()
     keep, counts, unknown = np.ones(total, dtype=bool), {}, None

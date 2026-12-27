@@ -200,8 +200,7 @@ def _origin(store: Store, scorer: Scorer, name: str) -> tuple[dict, dict]:
 
 def _learned_rows(store: Store, split: dict) -> pl.LazyFrame:
     """All rows of the table behind a version as they were imported, in the types they had then."""
-    meta = data.snapshot_meta(store, split["snapshot"])
-    lf = store_files.scan_source(data.source_file(store, split["snapshot"]), meta["dialect"])
+    lf = data.source_rows(store, split["snapshot"])
     schema, types = lf.collect_schema(), split["types"]
     return lf.select(ROW, *(_as_kept(c, k, schema[c]) for c, k in types.items()))
 

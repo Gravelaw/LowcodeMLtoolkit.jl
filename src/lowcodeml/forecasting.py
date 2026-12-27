@@ -22,6 +22,7 @@ import numpy as np
 import polars as pl
 
 from . import (
+    as_shown,
     counted,
     further,
     kept,
@@ -30,7 +31,6 @@ from . import (
     own_code,
     portable_network,
     pretrained,
-    renames,
     scores,
     store_files,
     tuning,
@@ -1701,11 +1701,10 @@ def forecast_view(
     if not scorer.forecasts:
         raise PipelineError("This model does not forecast.", "usage")
     settings = scorer.spec["split"]
-    lf = tables.source_scan(store, source).rename(
-        renames.for_model(store, source, core.read_inputs(scorer.spec))
-    )
-    frame = scorer.frame(lf)
+    shown = as_shown.for_scorer(store, scorer, source)
+    frame = scorer.frame(shown.named)
     out, panel, notes = pf.forecast_rows(scorer.fitted, frame)
+    notes = [*shown.notes, *notes]
     other = pf.forecast_rows(scorer.fitted, frame, plan)[0] if plan else None
     if plan:
         notes.append(

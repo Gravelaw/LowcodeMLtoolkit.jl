@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 
-from scipy.stats import norm, t
+import scipy  # its parts load when they are first used
 
 from . import data as tables
 from . import overview, samples
@@ -84,7 +84,7 @@ def _chance(was: dict, now_: dict) -> float:
     apart = abs(now_["strength"] - was["strength"])
     if apart < 0.005:
         return 1.0  # both read the same, however sure the rows are
-    return float(2 * norm.sf(apart / error)) if error else float(apart == 0)
+    return float(2 * scipy.stats.norm.sf(apart / error)) if error else float(apart == 0)
 
 
 def _too_weak(link: dict, rows: int) -> dict:
@@ -146,7 +146,7 @@ def _chance_of_counts(
     # The limit of a far value comes from the rows themselves, so its count moves more than a plain one.
     wider = _OWN_LIMIT if kind == "far values" else 1.0
     error = wider * math.sqrt(share * (1 - share) * (1 / m + 1 / n))
-    return float(2 * t.sf(apart / error, alike[2]))
+    return float(2 * scipy.stats.t.sf(apart / error, alike[2]))
 
 
 def _chance_of_clues(was: dict | None, now_: dict | None, before: int, after: int) -> float:
