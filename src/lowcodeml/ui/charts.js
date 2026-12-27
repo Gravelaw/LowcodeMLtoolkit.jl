@@ -278,7 +278,7 @@ function merged(edges, counts, by) {
 export function histogram(title, given, name, small = false, from = Infinity) {
   if (small) {
     const { counts } = given, wide = 120 / counts.length, top = Math.max(...counts, 1);
-    return s("svg", { class: "plot", viewBox: "0 0 120 34", style: { width: "120px" }, "aria-hidden": "true" },
+    return s("svg", { class: "plot", viewBox: "0 0 120 34", style: { width: "var(--shape-width, 120px)" }, "aria-hidden": "true" },
       counts.map((c, i) => c > 0 && s("rect", { x: i * wide + 0.5, y: 33 - (c / top) * 32, width: Math.max(wide - 1, 0.6), height: Math.max((c / top) * 32, 1), style: color("--c1") })));
   }
   return plot("Histogram", title, (view) => {
