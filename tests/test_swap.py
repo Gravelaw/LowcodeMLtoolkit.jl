@@ -181,6 +181,7 @@ NO_SETUP = {
     "from_trial": "in test_networks.py, for a drawing that was deleted since",
     "continue_from": "in test_networks.py, for a drawing that was deleted since",
     "link": "set by the two above",
+    "settings_from": "set when a run is trained again",
 }
 GOALS = ["absolute", "percentage", "quantile", "poisson", "tweedie"]
 

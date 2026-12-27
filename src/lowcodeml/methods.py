@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 from datetime import datetime
 
-from . import __version__, data, overview, report, scores, summary, training
+from . import __version__, data, further, overview, report, scores, summary, training
 from . import portable as core
 from .portable import PipelineError
 from .project import Store, file_lock
@@ -540,6 +540,8 @@ def _aims(run: dict) -> list[str]:
 
 def _tuned(run: dict) -> list[str]:
     trials = [t for t in run.get("trials") or [] if t.get("mean") is not None]
+    if len(trials) < 2 and (came := further.chosen_in(run)):
+        return [further.chosen_words(came)]
     if len(trials) < 2:
         return ["Its settings were not searched for." if run["model"] != "baseline" else ""][
             : run["model"] != "baseline"

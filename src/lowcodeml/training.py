@@ -1008,6 +1008,7 @@ def train(
     from_trial: Any = None,
     continue_from: str | int | None = None,
     link: further.Picked | further.Earlier | None = None,
+    settings_from: dict | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Cross-validate one setting, every combination in `grid`, or the trials of a `search`, then refit the best on
@@ -1065,7 +1066,8 @@ def train(
 
     `from_trial` trains one trial of an earlier run as a model of its own, such as (12, 7) or "12:7". `continue_from`
     goes on with the search of a run, or with one that was cut off. Both keep everything else as it was. For a search,
-    `search` may say how many more `trials` and `minutes`, and other values to try as `space`. `link` is set by these two.
+    `search` may say how many more `trials` and `minutes`, and other values to try as `space`. `link` is set by these two, and
+    `settings_from` where a run is trained again whose settings came out of a search.
     """
     request = further.settings(train, dict(locals()))
     if from_trial is not None or continue_from is not None:
@@ -1197,7 +1199,11 @@ def train(
             )
         options = {"metric": metric, "log_target": log_target, "seed": seed, "threads": threads}
         options |= {"plan": plan, "label": label, "graphs": graphs}
-        options |= {"link": link, "asked": {**request, "metric": metric, "split_id": split["id"]}}
+        options |= {
+            "link": link,
+            "settings_from": settings_from,
+            "asked": {**request, "metric": metric, "split_id": split["id"]},
+        }
         options["progress"] = _Rounds(progress)
         for one in _with_ends(plan, trials_params) if graphs else ():
             networks.check_trial({k: v for k, v in one.items() if k != "lags"}, graphs, "regression")
@@ -1571,6 +1577,8 @@ def train(
         luck = _luck(df, split, best, trials, keep, own, hunt.search if plan else None, summary)
         up = "higher" if core.higher_is_better(metric, spec) else "lower"
         notes.append(honest.said_of_best(luck, total, summary[metric]["mean"], score_words(metric, spec), up))
+    if settings_from:
+        notes = [further.chosen_words(settings_from), *notes]
     if isinstance(link, further.Picked):
         notes = link.note(metric, best["scores"]) + notes
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
@@ -1625,6 +1633,7 @@ def train(
                 **({"path": hunt.path} if plan else {}),
                 **({"drawings": graphs} if graphs else {}),
                 **further.linked(link, len(trials)),
+                **({"settings_from": settings_from} if settings_from else {}),
                 "beside": linked,
                 "tuning": against(
                     hunt.search, best["number"], hunt.tests, spec, split["settings"]["strategy"], luck

@@ -12,7 +12,7 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
-from . import data, figures, holds, report, training
+from . import data, figures, further, holds, report, training
 from . import portable as core
 from .portable import PipelineError
 from .portable_network import installed
@@ -313,6 +313,7 @@ def training_again(store: Store, run: dict, progress: Progress = silent, split: 
 def _forecast_again(store: Store, run: dict, split: dict, progress: Progress) -> str:
     spec = run["spec"]
     how = {"metric": run["metric"], "log_target": spec["log_target"], "seed": spec["seed"]}
+    how["settings_from"] = further.chosen_in(run)
     made = training.train(
         store, run["model"], params=spec["params"], split_id=split["id"], progress=progress, **how
     )
