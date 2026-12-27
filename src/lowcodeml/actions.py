@@ -283,7 +283,7 @@ def score(
     example = None
     if contract:
         meta = data.table_meta(store, contract)
-        example = data.source_file(store, meta["id"])
+        example = data.checked_source(store, meta["id"])
     recorder = None
     if live and (run or not model):
         raise PipelineError("Only a registered model has a record of its use.", "usage")

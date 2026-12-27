@@ -1,6 +1,6 @@
 // The first view of Explore: what stands out in a table, every column at a glance, and all questions in sight.
 // The server finds and words everything (overview.py). Here it is only shown, and each finding leads on.
-import { button, empty, fold, h, input, more, notice, num, plural, problem, progress, s, section, select, table, tell, toast } from "./core.js";
+import { button, empty, fold, h, input, more, notice, num, plural, room, problem, progress, s, section, select, table, tell, toast } from "./core.js";
 import { blankBar, valuesOf } from "./column-list.js";
 import { short } from "./chart-plot.js";
 import { mayName, namesOf, openNames, saidOf, titleOf } from "./pages-codes.js";
@@ -36,9 +36,9 @@ function questionList(app, name, dates) {
     key === "overview" ? h("a", { href: app.address("explore", { table: name }), "aria-current": "page" }, words) : key === "blanks" ? h("a", { href: app.address("data", { table: name, view: "clean", show: "blanks" }) }, words) : h("a", { href: app.address("explore", { table: name, q: key, ...settings }) }, words),
     tested && h("small", { title: "Its p-value is written to the test log" }, "test"), DATED.has(key) && !dates.length && h("small", null, "needs a date column"));
   // On a small screen the list would push the findings out of sight, so there it opens on a tap.
-  const wide = matchMedia("(width >= 1000px)"), count = STATIONS.reduce((n, [, all]) => n + all.length, 0);
-  const folded = h("details", { open: wide.matches }, h("summary", null, "Ask a question ", h("small", null, `${count} to choose from`)), STATIONS.map(([station, all]) => [h("h2", null, station), h("ul", null, all.map(one))]));
-  wide.addEventListener("change", () => (folded.open = wide.matches));
+  const count = STATIONS.reduce((n, [, all]) => n + all.length, 0);
+  const folded = h("details", { open: room(800).matches }, h("summary", null, "Ask a question ", h("small", null, `${count} to choose from`)), STATIONS.map(([station, all]) => [h("h2", null, station), h("ul", null, all.map(one))]));
+  room(800, folded, (wide) => (folded.open = wide));
   return h("nav", { class: "stations", "aria-label": "Ask a question" }, folded);
 }
 

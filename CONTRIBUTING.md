@@ -53,6 +53,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `networks.py` | saved networks and their versions, ready-made ones, blocks of one's own, checks against a table, PyTorch code |
 | `library.py` | what a person keeps for all projects: kinds, versions, checksums, files for another computer |
 | `reuse.py` | saved fixes, preparations and values to try in a project: what fits, other column names, newer versions |
+| `as_shown.py` | a table of the project for a model: its own fixes, without making those of the model twice. Read a table for a model only through it |
 | `prepared.py` | the table a model gets: the learning rows after the preparation, to look at and to save |
 | `project.py` | the project folder, its manifest and the audit log |
 | `store_files.py` | the stored rows of a project, in Parquet or DuckDB files: reading, writing, what makes two tables the same |
