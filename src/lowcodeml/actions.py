@@ -19,6 +19,7 @@ from . import (
     about,
     again,
     against,
+    as_shown,
     beside,
     blanks,
     chartmaker,
@@ -408,7 +409,7 @@ def drift_check(
             return registry.drift(scorer, baseline, lf, **limits, unusual=said["unusual"])
     rows = registry.rows_for(store, scorer, source, options, rename)
     with rows as lf:
-        return registry.drift(scorer, baseline, lf, **limits)
+        return registry.drift(scorer, baseline, lf, **limits) | as_shown.said_of(store, source)
 
 
 def _a_table(store: Store, source: str) -> str:

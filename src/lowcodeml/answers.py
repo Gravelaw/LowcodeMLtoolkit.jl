@@ -85,7 +85,7 @@ class _Part:
             [trees] = core.load_boosters(self.model["inside"], self.x.shape[1] + 1)
             self.used = trees.feature_importance("split")[:-1] > 0
 
-    def touched(self, columns: set[str]) -> tuple[list[int], list[dict], list[str]]:
+    def touched(self, columns: set[str]) -> tuple[list[int], list[dict], list[str], list[tuple[int, dict]]]:
         """Matrix columns that depend on these inputs, the entries of the preparation that make them, and the
         other inputs those need. Components stand apart, with their places. Nothing when the model never looks at
         them."""

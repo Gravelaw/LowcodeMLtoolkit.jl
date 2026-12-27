@@ -234,8 +234,9 @@ def test_every_door(project, new, tmp_path):
     assert pl.read_csv(done["path"])[:, -1].to_list() == want and "own fixes" in " ".join(done["notes"])
     # watching: the same as for a file with the shown rows
     project.add(tmp_path / "shown.csv", "flat")
-    drifts = [project.drift("stay@1", t, min_rows=20)["columns"] for t in ("new", "flat")]
-    assert drifts[0] == drifts[1]
+    drifts = [project.drift("stay@1", t, min_rows=20) for t in ("new", "flat")]
+    assert drifts[0]["columns"] == drifts[1]["columns"]
+    assert "with its own fixes" in drifts[0]["read"] and "read" not in drifts[1]
     # reasons for one row and for many
     one = [insight.explain_row(store, run["id"], table=t, row=3) for t in ("new", "flat")]
     assert one[0]["prediction"] == pytest.approx(one[1]["prediction"])

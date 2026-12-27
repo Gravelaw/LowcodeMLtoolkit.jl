@@ -3497,6 +3497,7 @@ def show(result: Any) -> str:
         return "\n".join(
             [
                 f"{result['status'].upper()}: {result['rows']:,} rows",
+                *([result["read"]] if "read" in result else []),
                 *(
                     f"  {c['status']:8} {c['column']:24} PSI {c['psi'] if c['psi'] is None else round(c['psi'], 3)}  missing {'-' if c['missing_now'] is None else format(c['missing_now'], '.1%')}"
                     + (f"  {c['note']}" if c.get("note") else "")

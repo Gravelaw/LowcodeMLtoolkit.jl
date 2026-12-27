@@ -25,6 +25,8 @@ if TYPE_CHECKING:
     from .project import Store
     from .scoring import Scorer
 
+AS_SHOWN = "{} was read with its own fixes, as the Data page shows it."
+
 
 @dataclass
 class Shown:
@@ -382,8 +384,16 @@ def _alike(one: pl.Series, two: pl.Series) -> bool:
     return one.equals(two)
 
 
+def said_of(store: Store, table: str) -> dict[str, str]:
+    """`read`, a sentence for results that have no notes, when a table came with fixes of its own."""
+    if table not in store.manifest()["tables"]:
+        return {}
+    entry = store.table_entry(table)
+    return {"read": AS_SHOWN.format(table)} if entry["steps"] or entry["types"] else {}
+
+
 def _notes(table: str, count: int, lf: pl.LazyFrame, answered: bool) -> list[str]:
-    said = f"{table} was read with its own fixes, as the Data page shows it."
+    said = AS_SHOWN.format(table)
     if not answered:
         return [said]
     left = count - lf.select(pl.len()).collect().item()
