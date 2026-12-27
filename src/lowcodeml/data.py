@@ -28,6 +28,7 @@ from . import portable as core
 from .folds import free_memory
 from .portable import ROW, PipelineError
 from .project import (
+    ACTOR,
     ROLES,
     Progress,
     Store,
@@ -239,6 +240,8 @@ def add_table(
         **({"rows_before": replaced} if was else {}),
         **({"made_blank": blank} if blank else {}),
     )
+    if ACTOR.get() and "inputs" not in meta["source"] and "copied" not in meta["source"]:
+        meta["notes"] = [*meta["notes"], *counted.take_over(store, name)]
     more = {"replaced": replaced, "now_outdated": now_outdated(store, name)}
     return {"table": name, **meta, **more}
 
@@ -2182,6 +2185,8 @@ def rows_per_id(store: Store, table: str) -> dict | None:
 
 def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> list[dict]:
     """Replace the table steps after proving that they run. Returns row counts before and after each."""
+    from . import counted
+
     entry, columns = store.table_entry(table), table_meta(store, table)["columns"]
     steps = [{k: v for k, v in step.items() if v is not None} for step in steps]  # TOML has no empty value
     steps = renames.settled(entry["steps"], steps, columns)
@@ -2195,9 +2200,17 @@ def set_steps(store: Store, table: str, steps: list[dict], revision=None) -> lis
             raise PipelineError(
                 f"Step {number}: No column named {', '.join(done['absent'])}.", "column_missing"
             )
+
+    def change(manifest: dict) -> None:
+        changed = manifest["tables"][table]
+        counted.renamed(
+            manifest, core.names_after(changed["steps"], columns), core.names_after(steps, columns)
+        )
+        changed.update(renames.follow(changed, steps, columns), steps=steps)
+
     # Read again under the lock: a use that was given meanwhile follows too.
     store.update(
-        lambda m: m["tables"][table].update(renames.follow(m["tables"][table], steps, columns), steps=steps),
+        change,
         revision,
     )
     renames.charts_follow(store, table, entry["steps"], steps, columns)

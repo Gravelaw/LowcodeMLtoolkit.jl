@@ -43,6 +43,20 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     assert line in assistants.how_to_connect(p.store.path.parent)
 
 
+def test_a_person_says_that_a_column_stands_for_things(page, workbench, tmp_path):
+    people(50).write_csv(tmp_path / "people.csv")
+    p = lc.create(tmp_path / "projects" / "team")
+    p.add(tmp_path / "people.csv", "people")
+    p.roles("people", age="group")
+    open_settings(page, workbench)
+    group = page.get_by_role("group", name="Columns that stand for things, not people")
+    group.get_by_role("checkbox", name="age").check()
+    assert faults(page, '"#main"') == []
+    page.get_by_role("button", name="Save the choice").click()
+    expect(page.get_by_text("Saved. It holds from the next question on.")).to_be_visible()
+    assert p.assistants()["things"] == ["age"]
+
+
 def test_the_choice_and_the_record(page, workbench, tmp_path):
     people(50).write_csv(tmp_path / "people.csv")
     p = lc.create(tmp_path / "projects" / "team")

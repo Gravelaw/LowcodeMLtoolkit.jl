@@ -43,7 +43,10 @@ def test_a_heading_and_a_text_with_a_number(page, workbench, team):
     page.get_by_role("button", name="Heading", exact=True).click()
     page.get_by_label("Heading", exact=True).fill("What we <b>found</b>")
     page.get_by_role("button", name="Add", exact=True).click()
-    expect(page.get_by_role("heading", name="What we <b>found</b>")).to_be_visible()
+    chapter = page.get_by_role("heading", name="What we <b>found</b>")
+    expect(chapter).to_be_visible()
+    size = "(e) => parseFloat(getComputedStyle(e).fontSize)"
+    assert chapter.evaluate(size) > page.get_by_role("heading", name="Cities").evaluate(size)
 
     page.get_by_role("button", name="Add after Cities").click()
     page.get_by_role("button", name="Text", exact=True).click()
