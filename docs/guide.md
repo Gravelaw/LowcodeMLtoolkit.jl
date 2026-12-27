@@ -802,7 +802,7 @@ Everything is learned again in every fold, so the scores stay honest. With few r
 
 **Combine before you split.** Make the training table with "Combine tables" or `p.save_query`, then set roles and split that table. Do not calculate averages or ranks of the target over several rows in SQL: the test rows would be part of them. New rows to score need the same: `p.combine(..., like="the training table")` does it for new tables, or give the model the original tables.
 
-**Predict from the original tables.** A model that learned from tables that were put together can do that part itself. On Deploy, choose "I have the original tables" under "Rows", and one table for each. Every row of the first table gets an answer. A table that rarely changes can stay the one in the project. Each table gets the types and fixes it had, except that no row of the first one is removed.
+**Predict from the original tables.** A model that learned from tables that were put together can do that part itself. On Deploy, choose "I have the original tables" under "Rows", and one table for each. Every row of the first table gets an answer. A table that rarely changes can stay the one in the project. A table with earlier rows, such as the visits or payments before each new row, has to reach up to the newest new row. If it ends sooner or begins too late for the time that is looked back, the figures from it can be too low, and the answer says so. Gaps that were usual at training, such as a weekend or a month between results, are no reason for a note. Each table gets the types and fixes it had, except that no row of the first one is removed.
 
 ```python
 p.predict(run, {"patients": "patients_may.csv", "visits": "visits_may.csv"}, "may.csv")

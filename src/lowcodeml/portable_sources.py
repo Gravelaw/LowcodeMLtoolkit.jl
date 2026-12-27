@@ -7,6 +7,7 @@ duckdb, and `portable.py` beside it.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -24,6 +25,20 @@ EQUAL = (
     "one of them."
 )
 TIED = "<same place>"  # as in one_row.py
+MONTHS = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+]
 KEPT_TYPES = {
     "boolean",
     "tinyint",
@@ -211,7 +226,91 @@ def unmatched(recipe: dict, files: dict[str, Path], together: Path, rows: int) -
     return out
 
 
-def match_words(recipe: dict, now: dict[str, int], rows: int) -> dict[str, str]:
+# ---- tables that were matched by time
+
+
+def _moments(files: dict[str, Path], names: list[str], column: str, open_end: bool = False) -> pl.Series:
+    """When the rows of tables under each other are from, in order: seconds since 1970 beside dates, else the numbers.
+    With `open_end`, a blank is an end that has not come yet."""
+    found = []
+    for name in names:
+        values = pl.read_parquet(files[name], columns=[column], glob=False, memory_map=False)[column]
+        if values.dtype.is_temporal():
+            values = values.cast(pl.Datetime("us")).dt.epoch("us") / 1e6
+        values = values.cast(pl.Float64)
+        found.append((values.fill_null(float("inf")) if open_end else values).rename("at"))
+    return pl.concat(found).drop_nulls().drop_nans().sort()
+
+
+def quiet(moments: pl.Series) -> float | None:
+    """The longest stretch without a row that is usual for a table: up to three that are more than five times as long as
+    the next one are holes, which must not hide that a new file ends early."""
+    between = moments.unique().sort().diff().drop_nulls().sort(descending=True).head(4).to_list()
+    holes = [at for at in range(1, len(between)) if between[at - 1] > 5 * between[at]]
+    return between[holes[-1] if holes else 0] if between else None
+
+
+def learn_times(times: list[dict], files: dict[str, Path]) -> list[dict]:
+    """What new files are compared with: where each table began at training, and its longest usual quiet stretch."""
+    out = []
+    for time in times:
+        there = _moments(files, time["tables"], time["dated"])
+        stretch = quiet(there)
+        if stretch is not None:
+            out.append({**time, "quiet": stretch, "begins": there[0]})
+    return out
+
+
+def _when(at: float, dates: bool) -> str:
+    if not dates:
+        return f"{at:,.10g}"
+    moment = datetime(1970, 1, 1) + timedelta(seconds=at)
+    clock = f", {moment:%H:%M}" if at % 86400 else ""
+    return f"{moment.day} {MONTHS[moment.month - 1]} {moment.year}{clock}"
+
+
+def late_words(recipe: dict, files: dict[str, Path]) -> dict[str, str]:
+    """A sentence for each table that was matched by time and does not reach from the oldest to the newest new row. Rows
+    then find something, but not all that there is."""
+    out: dict[str, list[str]] = {}
+    for time in recipe.get("times", []):
+        there = _moments(files, time["tables"], time["dated"])
+        now = _moments(files, [time["to"]], time["known_by"])
+        if there.is_empty() or now.is_empty():
+            continue
+        name, to, dates = " and ".join(time["tables"]), time["to"], time["dates"]
+        ends = _moments(files, time["tables"], time["until"], open_end=True) if time.get("until") else there
+        end, summary = max(ends[-1], there[-1]), time["repeats"] == "summary"
+        result = "their figures may be too low" if summary else "what they get may be out of date"
+        if now[-1] - time["delay"] - end > time["quiet"]:
+            count, rows = int((now - time["delay"] > end).sum()), len(now)
+            many = f"All {rows:,} rows" if count == rows else f"{count:,} of {rows:,} rows"
+            many = f"The row of {to} is" if rows == 1 else f"{many} of {to} are"
+            out.setdefault(time["tables"][0], []).append(
+                f"{name} ends on {_when(end, dates)}. {many} later, so {result}. Give a file of {name} that reaches up "
+                "to the newest row."
+            )
+        back = time["back"]
+        # The last value needs only one earlier row. A summary needs all of them.
+        needed = (
+            now[0] - (back or 0) if back is not None or not summary or time["rows_back"] else time["begins"]
+        )
+        needed = max(needed, time["begins"])
+        if there[0] - needed > time["quiet"]:
+            why = (
+                f"rows from {_when(needed, dates)} on are needed"
+                if summary
+                else f"some rows of {to} are older"
+            )
+            out.setdefault(time["tables"][0], []).append(
+                f"{name} begins on {_when(there[0], dates)}, but {why}, so {'some figures may be too low' if summary else 'they may get nothing'}."
+            )
+    return {name: " ".join(dict.fromkeys(words)) for name, words in out.items()}
+
+
+def match_words(
+    recipe: dict, now: dict[str, int], rows: int, late: dict[str, str] | None = None
+) -> dict[str, str]:
     """A sentence for each table in which clearly more rows find nothing than at training. Refuses when none finds
     anything and that cannot be chance: the columns that connect the tables are then written in another way."""
     out, first = {}, recipe["first"]
@@ -221,6 +320,8 @@ def match_words(recipe: dict, now: dict[str, int], rows: int) -> dict[str, str]:
             continue
         usual, share = (before + 1) / (of + 2), count / rows
         if count >= rows and usual**rows < 0.01:
+            if late and name in late:
+                raise PipelineError(f"No row of {first} finds anything in {name}. {late[name]}", "sources")
             raise PipelineError(
                 f"No row of {first} finds anything in {name}. At training {1 - before / of:.0%} of them did. Look whether "
                 "the columns that connect the two are written in the same way: 12 is not 0000012.",
@@ -272,5 +373,8 @@ def put_together(
     if said is not None:
         if column := equal_places(recipe, files, folder):
             raise PipelineError(EQUAL.format(column), "sources")
-        said |= match_words(recipe, unmatched(recipe, files, out, rows), rows)
+        late = late_words(recipe, files)
+        for name, words in match_words(recipe, unmatched(recipe, files, out, rows), rows, late).items():
+            late[name] = f"{late[name]} {words}" if name in late else words
+        said |= late
     return out
