@@ -14,12 +14,12 @@ uv run ruff check
 uv run pytest
 ```
 
-CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: the package is built. A test that reads a document belongs in that job, in `.github/workflows/ci.yml`.
+CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. The tests on Windows keep their tables as DuckDB files, as new projects do, and those on Linux as Parquet files (`ITHAX_TEST_STORAGE`). After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: the package is built. A test that reads a document belongs in that job, in `.github/workflows/ci.yml`.
 
 ## Rules that protect the results
 
 - **`portable.py`, `portable_forecast.py`, `portable_network.py` and `portable_sources.py` import nothing else from lowcodeml.** They are copied into the runs and exports that need them. A change there must keep old exports meaningful, because each run keeps its own copy.
-- **Nothing before the final evaluation may open `test.parquet`.** `tests/test_leakage.py` proves this by deleting the file.
+- **Nothing before the final evaluation may open the stored test rows (`test.duckdb` or `test.parquet`).** `tests/test_leakage.py` proves this by deleting the file.
 - **Preparation learns from training rows only.** Table steps learn nothing from the data. `fill` with an average is the one exception, and only a project without models may use it.
 - **SQL only reads.** Every query goes through `sql._check`. Add to its lists only what cannot write a file, open one or run hidden SQL.
 - **An assistant never says yes for the user.** An MCP tool that cannot be undone asks through `ask`, and gets no argument that skips it. A new action for the workbench usually needs a tool too.
@@ -57,6 +57,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `project.py` | the project folder, its manifest and the audit log |
 | `store_files.py` | the stored rows of a project, in Parquet or DuckDB files: reading, writing, what makes two tables the same |
 | `data.py`, `check.py` | import, types, roles, table steps, data contracts |
+| `storage.py` | the choice between Parquet and DuckDB files, moving a project from one to the other, saving all tables as files |
 | `space.py` | what can be deleted to free disk space, and what would be lost |
 | `clean.py` | what may need cleaning in a table, and what a step would change |
 | `sql.py` | SQL over the project's tables, and what a query may do |

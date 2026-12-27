@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 import lowcodeml as lc
 from lowcodeml import data as tables
 from lowcodeml import portable_forecast as pf
-from lowcodeml import pretrained
+from lowcodeml import pretrained, store_files
 from lowcodeml.actions import set_task
 from lowcodeml.cli import main
 from lowcodeml.forecasting import _panel, forecast_view, read_events
@@ -75,8 +75,8 @@ def test_a_promotion_known_in_advance_halves_the_error(tmp_path):
         p.roles("sales", promo=use)
         split = p.split("sales", horizon=14, folds=5)
         run = p.train("lightgbm")
-        oof = pl.read_parquet(p.store.path / "runs" / run["id"] / "oof.parquet")
-        dev = pl.read_parquet(tables.split_file(p.store, split["id"], "dev"))
+        oof = store_files.read(p.store.path / "runs" / run["id"] / "oof")
+        dev = store_files.read(tables.split_file(p.store, split["id"], "dev"))
         oof = oof.join(dev, left_on=["series", "time"], right_on=["shop", "day"])
         for days, part in (("all", oof), ("promotion", oof.filter(pl.col("promo") == 1))):
             gap = (part["predicted"] - part["actual"]).abs().sum()
@@ -132,7 +132,7 @@ def test_forecasts_from_late_data_belong_to_their_days(tmp_path, model, torch):
         p.split("sales", horizon=7, folds=3, delay=2)
         most = 0.23
     run = p.train(model, params=params.get(model, {}))
-    oof = pl.read_parquet(p.store.path / "runs" / run["id"] / "oof.parquet")
+    oof = store_files.read(p.store.path / "runs" / run["id"] / "oof")
     usual = pl.read_csv(tmp_path / "sales.csv").group_by("shop").agg(usual=pl.col("sales").median())
     oof = oof.join(usual, left_on="series", right_on="shop")
     # Half of the values, so that a few promotions decide nothing.
@@ -326,9 +326,7 @@ def test_a_model_learns_what_a_holiday_does(tmp_path):
     after = p.train("ridge")
     missed = []
     for run in (before, after):
-        oof = pl.read_parquet(p.store.path / "runs" / run["id"] / "oof.parquet").filter(
-            pl.col("time").is_in(closed)
-        )
+        oof = store_files.read(p.store.path / "runs" / run["id"] / "oof").filter(pl.col("time").is_in(closed))
         missed.append((oof["predicted"] - oof["actual"]).abs().mean())
     assert missed[0] > 60 and missed[1] < 15
     assert "holidays and events" in [r["feature"] for r in after["explanation"]["permutation"]]

@@ -6,11 +6,15 @@ rows get a new place.
 
 A DuckDB file holds the rows in `table_rows`, and in `ithax_rows` the exact names and types. DuckDB has no word for
 some types, such as labels in a fixed order, and tells no column `x` from `X`.
+
+A project can come from somebody else, so its files are not trusted: a view in a DuckDB file could read any file of
+the user. `_about` lets only a file through that holds these two plain tables.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import hashlib
 import io
@@ -20,7 +24,7 @@ import os
 import shutil
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -31,13 +35,18 @@ import polars as pl
 import psutil
 from polars.io.plugins import register_io_source
 
-from .project import Store, patiently
+from . import portable as core
+from .portable import PipelineError
+from .project import Store, file_lock, patiently, replace
 
 FORMS = {"duckdb": ".duckdb", "parquet": ".parquet"}
 BLOCK = 122_880  # rows that DuckDB keeps together
+FIRST = 10 * 2048  # rows that are read before all others
 STEP = 4 * BLOCK  # rows at a time when a DuckDB file is read bit by bit
 CELLS = 30_000_000  # values that are written together. More would not fit in the memory below for very wide tables
 MEMORY = 2**30  # what DuckDB may use while it writes
+MORE_MEMORY = 4 * MEMORY  # the same where the computer has it to spare. It halves the time for a large table
+_PLACE = "__place"
 SMALL = 500_000  # bytes. Below this a file gets small blocks, else 100 rows would take 0.8 MB
 
 
@@ -49,12 +58,36 @@ def form(store: Store) -> str:
     return store.manifest().get("storage", "parquet")
 
 
+def is_changed(file: Path, sha256: str) -> bool:
+    """Whether a file is another one than its checksum says. Read once, and again only when it was written since."""
+    return _sum(*_state(file)) != sha256
+
+
+@functools.lru_cache(maxsize=256)
+def _sum(path: str, _changed: int, _size: int) -> str:
+    return core.sha256_file(path)
+
+
 def find(place: Path) -> Path | None:
-    """The file with the rows of a place, in either form. Takes the place, or a file name with one of the endings."""
+    """The file with the rows of a place, in either form. Takes the place, or a file name with one of the endings.
+
+    While a project is converted there can be two. The older one goes soon, so this gives the newer one."""
     if place.suffix in FORMS.values():
         place = place.with_suffix("")
-    files = (place.with_name(place.name + ending) for ending in FORMS.values())
-    return next((f for f in files if f.is_file()), None)
+    files = [f for ending in FORMS.values() if (f := place.with_name(place.name + ending)).is_file()]
+    return max(files, key=_written) if len(files) > 1 else next(iter(files), None)
+
+
+def _written(file: Path) -> int:
+    try:
+        return file.stat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+
+
+def _there(path: Path) -> Path:
+    """The file of a place, also when it was moved to the other form since somebody looked."""
+    return path if path.is_file() else find(path) or path
 
 
 def _is_duckdb(path: Path) -> bool:
@@ -62,49 +95,102 @@ def _is_duckdb(path: Path) -> bool:
         return handle.read(12)[8:] == b"DUCK"
 
 
+def ours(path: Path) -> bool:
+    """Whether a DuckDB file holds the rows of one table, written here, and nothing else."""
+    try:
+        return bool(_about(*_state(path)))
+    except (duckdb.Error, PipelineError):
+        return False
+
+
+def _again(work: Callable) -> Callable:
+    """Look once more when the file is gone that was found: a conversion has just put the other form there."""
+
+    @functools.wraps(work)
+    def twice(*given: Any, **more: Any) -> Any:
+        try:
+            return work(*given, **more)
+        except (OSError, duckdb.Error, pl.exceptions.PolarsError):
+            return work(*given, **more)
+
+    return twice
+
+
 # ---- reading
 
 
 def scan(path: Path) -> pl.LazyFrame:
     """The rows of a stored file, read when they are needed."""
-    if not _is_duckdb(path):
+    if not _is_duckdb(path := _there(path)):
         return pl.scan_parquet(path, glob=False)
 
     def some(
         columns: list[str] | None, predicate: pl.Expr | None, most: int | None, _size: int | None
     ) -> Iterator[pl.DataFrame]:
-        with _opened(path) as rows:
+        if not _is_duckdb(now := _there(path)):  # converted since
+            part = read(now, columns).head(most)
+            yield part if predicate is None else part.filter(predicate)
+            return
+        with _opened(now) as rows:
             wanted = rows.height if most is None else min(most, rows.height)
-            for start in range(0, max(wanted, 1), STEP):
-                part = rows.read(columns, start, min(start + STEP, wanted))
+            # Whoever only looks for the first value is done after a small piece.
+            ends = [min(FIRST, wanted), *range(STEP, wanted, STEP), wanted]
+            for start, end in itertools.pairwise([0, *dict.fromkeys(ends)] if wanted else [0, 0]):
+                part = rows.read(columns, start, end)
                 yield part if predicate is None else part.filter(predicate)
 
     return register_io_source(some, schema=schema(path), is_pure=True)
 
 
+def scan_source(path: Path, dialect: dict | None = None) -> pl.LazyFrame:
+    """The rows of an imported file, numbered from 0. It is a text file or a stored file."""
+    if path.suffix != FORMS["duckdb"]:
+        return core.scan(path, dialect)
+    return scan(path).with_row_index(core.ROW).with_columns(pl.col(core.ROW).cast(pl.Int64))
+
+
+@_again
 def read(path: Path, columns: list[str] | None = None) -> pl.DataFrame:
     """The rows of a stored file at once."""
-    if not _is_duckdb(path):
+    if not _is_duckdb(path := _there(path)):
         return pl.read_parquet(path, columns=columns, glob=False)
     with _opened(path) as rows:
         return rows.read(columns).rechunk()  # in one piece, so that sums agree to the last digit
 
 
+@_again
+def at(rows: Path | pl.LazyFrame, places: pl.Series, columns: list[str]) -> pl.DataFrame:
+    """A few rows by their places, counted from 0, in the order of `places`. From a DuckDB file only the parts around
+    them are read. Everything else is read whole."""
+    order = pl.DataFrame({_PLACE: places.cast(pl.Int64)})
+    if isinstance(rows, Path) and _is_duckdb(path := _there(rows)):
+        with _opened(path) as opened:
+            found = opened.at(places, columns)
+    else:
+        lf = scan(rows) if isinstance(rows, Path) else rows
+        lf = lf.select(columns).with_row_index(_PLACE).with_columns(pl.col(_PLACE).cast(pl.Int64))
+        found = lf.filter(pl.col(_PLACE).is_in(order[_PLACE].implode())).collect(engine="streaming")
+    return order.join(found, on=_PLACE, how="left", maintain_order="left").drop(_PLACE)
+
+
+@_again
 def schema(path: Path) -> pl.Schema:
     """Names and types of the columns."""
-    if not _is_duckdb(path):
+    if not _is_duckdb(path := _there(path)):
         return pl.scan_parquet(path, glob=False).collect_schema()  # brackets in a name are no pattern
     return pl.Schema(_about(*_state(path))[0])
 
 
+@_again
 def count(path: Path) -> int:
     """The number of rows."""
-    if not _is_duckdb(path):
+    if not _is_duckdb(path := _there(path)):
         return pl.scan_parquet(path, glob=False).select(pl.len()).collect().item()
     return _about(*_state(path))[2]
 
 
 def _state(path: Path) -> tuple[str, int, int]:
+    refuse_log(path)
     found = path.stat()
     return str(path), found.st_mtime_ns, found.st_size
 
@@ -113,11 +199,43 @@ def _state(path: Path) -> tuple[str, int, int]:
 def _about(path: str, _changed: int, _size: int) -> tuple[pl.Schema, dict[str, str], int]:
     """The true names and types, the name of each column inside the file, and the number of rows."""
     with _attached(Path(path)) as (connection, name):
-        blob, names, height = connection.execute(
-            f"SELECT types, names, height FROM {name}.ithax_rows"
-        ).fetchall()[0]
-    types = pl.read_ipc(io.BytesIO(blob)).schema
-    return types, dict(zip(types, json.loads(names), strict=True)), height
+        try:
+            inside = _columns(connection, name)
+            blob, names, height = connection.execute(
+                f"SELECT types, names, height FROM {name}.main.ithax_rows"
+            ).fetchone()
+            types, names = pl.read_ipc(io.BytesIO(blob)).schema, json.loads(names)
+            found = connection.execute(f"SELECT count(*) FROM {name}.main.table_rows").fetchone()[0]
+            if (names, height) != (inside, found) or len(types) != len(names):
+                raise ValueError
+        except (
+            *(TypeError, ValueError, OSError, RecursionError),
+            *(pl.exceptions.PolarsError, pl.exceptions.PanicException),
+        ) as error:
+            raise PipelineError(
+                f"{Path(path).name} is no file that this app wrote, or somebody changed it. It is not read, because "
+                "a database file can hold commands that read other files.",
+                "integrity",
+            ) from error
+    return types, dict(zip(types, names, strict=True)), height
+
+
+def _columns(connection: duckdb.DuckDBPyConnection, name: str) -> list[str]:
+    """The columns of `table_rows` in a file with just the two tables that `_fill` makes. Anything that does work when
+    it is read, a view or a column with a formula, is refused before it is touched. Other things in a file, such as
+    its own functions, are never called."""
+    ask = f"SELECT %s FROM %s WHERE database_name = '{name}'"
+    if connection.execute(ask % ("1", "duckdb_views()") + " AND NOT internal").fetchall():
+        raise ValueError
+    tables = connection.execute(ask % ("schema_name, table_name", "duckdb_tables()")).fetchall()
+    if sorted(tables) != [("main", "ithax_rows"), ("main", "table_rows")]:
+        raise ValueError
+    columns = connection.execute(
+        ask % ("table_name, column_name, is_generated", "duckdb_columns()") + " ORDER BY column_index"
+    ).fetchall()
+    if any(worked_out for *_, worked_out in columns):
+        raise ValueError
+    return [column for table, column, _ in columns if table == "table_rows"]
 
 
 class _Rows:
@@ -125,7 +243,7 @@ class _Rows:
 
     def __init__(self, path: Path, connection: duckdb.DuckDBPyConnection, name: str):
         self.types, self.names, self.height = _about(*_state(path))
-        self.connection, self.table = connection, f"{name}.table_rows"
+        self.connection, self.table = connection, f"{name}.main.table_rows"
 
     def read(self, columns: list[str] | None = None, start: int = 0, end: int | None = None) -> pl.DataFrame:
         columns = list(self.types) if columns is None else list(dict.fromkeys(columns))
@@ -134,9 +252,25 @@ class _Rows:
         end = self.height if end is None else end
         if not columns:
             return pl.DataFrame(height=end - start)
-        asked = ", ".join(f"{quoted(self.names[c])} AS c{i}" for i, c in enumerate(columns))
         where = "" if (start, end) == (0, self.height) else f" WHERE rowid >= {start} AND rowid < {end}"
-        df = pl.DataFrame(self.connection.sql(f"SELECT {asked} FROM {self.table}{where}"))
+        asked = ", ".join(self._asked(columns))
+        return self._typed(
+            pl.DataFrame(self.connection.sql(f"SELECT {asked} FROM {self.table}{where}")), columns
+        )
+
+    def at(self, places: pl.Series, columns: list[str]) -> pl.DataFrame:
+        """The rows at these places in any order, with their place in front."""
+        asked = ", ".join(["rowid", *self._asked(columns)])
+        # A list inside IN (...) makes DuckDB read far more than a list that is joined.
+        wanted = f"SELECT unnest([{', '.join(map(str, places))}]::BIGINT[])"
+        df = pl.DataFrame(self.connection.sql(f"SELECT {asked} FROM {self.table} WHERE rowid IN ({wanted})"))
+        return self._typed(df[:, 1:], columns).insert_column(0, df.to_series(0).alias(_PLACE))
+
+    def _asked(self, columns: list[str]) -> list[str]:
+        return [f"{quoted(self.names[c])} AS c{i}" for i, c in enumerate(columns)]
+
+    def _typed(self, df: pl.DataFrame, columns: list[str]) -> pl.DataFrame:
+        """With the true names and types."""
         df.columns = columns
         changed = {c: t for c, t in zip(columns, df.dtypes, strict=True) if t != self.types[c]}
         return df.with_columns(_as_was(c, t, self.types[c]) for c, t in changed.items()) if changed else df
@@ -172,11 +306,32 @@ def _settings(**more: Any) -> dict[str, Any]:
     return {"autoinstall_known_extensions": False, "autoload_known_extensions": False, **more}
 
 
+def _attach(connection: duckdb.DuckDBPyConnection, path: Path, name: str) -> None:
+    refuse_log(path)
+    connection.execute(f"ATTACH {text(path)} AS {name} (READ_ONLY)")
+
+
+def change_log(path: Path) -> Path | None:
+    """The changes that another program made to a DuckDB file and has not put into it yet. DuckDB carries them out when
+    it opens the file, before anybody can look at them."""
+    return next((f for f in path.parent.iterdir() if f.name.startswith(f"{path.name}.wal")), None)
+
+
+def refuse_log(path: Path) -> None:
+    """The app closes its files completely, so changes beside a stored file are never its own."""
+    if path.suffix == FORMS["duckdb"] and (log := change_log(path)):
+        raise PipelineError(
+            f"{path.name} has changes beside it that this app did not make, in {log.name}, so it is not read. If you "
+            "know that they are not needed, move that file away.",
+            "integrity",
+        )
+
+
 @contextlib.contextmanager
 def _attached(path: Path) -> Iterator[tuple[duckdb.DuckDBPyConnection, str]]:
     connection, name = _engine(), f"file_{next(_numbers)}"
     try:
-        connection.execute(f"ATTACH {text(path)} AS {name} (READ_ONLY)")
+        _attach(connection, path, name)
         try:
             yield connection, name
         finally:
@@ -185,25 +340,47 @@ def _attached(path: Path) -> Iterator[tuple[duckdb.DuckDBPyConnection, str]]:
         connection.close()
 
 
+def save_as(rows: pl.LazyFrame, out: Path) -> None:
+    """Write rows to a file that somebody takes away: .csv, .parquet or .duckdb."""
+    if out.suffix == ".csv":
+        rows.sink_csv(out, include_bom=True)  # without the mark, Excel misreads letters such as ø
+    elif out.suffix == ".parquet":
+        rows.sink_parquet(out)
+    else:
+        work = out.with_name(f"{out.name}-{uuid.uuid4().hex}")
+        work.mkdir()
+        try:
+            rows.sink_parquet(work / "rows.parquet", compression="lz4")
+            made = _to_duckdb(work / "rows.parquet", work)
+            if made is None:
+                raise PipelineError(
+                    "A DuckDB file cannot hold this table exactly. Save it as Parquet.", "unsupported"
+                )
+            made.replace(out)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 # ---- SQL
 
 
+@_again
 def query_of(connection: duckdb.DuckDBPyConnection, path: Path, hidden: list[str] = ()) -> str:
     """A query for all rows of a stored file without the `hidden` columns, for a view in this connection. Call it
     before the connection is locked: a DuckDB file is opened here, for reading."""
-    if not _is_duckdb(path):
+    if not _is_duckdb(path := _there(path)):
         without = f" EXCLUDE ({', '.join(map(quoted, hidden))})" if hidden else ""
         return f"SELECT *{without} FROM read_parquet({text(path)})"
-    name = f"file_{uuid.uuid4().hex}"
-    connection.execute(f"ATTACH {text(path)} AS {name} (READ_ONLY)")
     inside = _about(*_state(path))[1]
+    name = f"file_{uuid.uuid4().hex}"
+    _attach(connection, path, name)
     taken = {inside[c].lower() for c in inside if c.lower() != "rowid"}
     columns = [
         f"{quoted(kept)} AS {quoted(c)}" if c.lower() == "rowid" and c.lower() not in taken else quoted(kept)
         for c, kept in inside.items()
         if c not in hidden
     ]
-    return f"SELECT {', '.join(columns)} FROM {name}.table_rows"
+    return f"SELECT {', '.join(columns)} FROM {name}.main.table_rows"
 
 
 def quoted(name: str) -> str:
@@ -223,10 +400,11 @@ def write(store: Store, rows: pl.DataFrame | pl.LazyFrame, place: Path) -> Path:
     When another program was faster with the same place, its file stays and this one is thrown away."""
     with _work(store) as work:
         file = work / "rows.parquet"
+        quick = "lz4" if form(store) == "duckdb" else "zstd"  # nobody keeps a file on its way into DuckDB
         if isinstance(rows, pl.DataFrame):
-            rows.write_parquet(file, row_group_size=_together(rows.width))
+            rows.write_parquet(file, compression=quick, row_group_size=together(rows.width))
         else:
-            rows.sink_parquet(file, row_group_size=_together(len(rows.collect_schema())))
+            rows.sink_parquet(file, compression=quick, row_group_size=together(len(rows.collect_schema())))
         return _keep(file, place, work, form(store))
 
 
@@ -234,10 +412,55 @@ def take(store: Store, file: Path, place: Path) -> Path:
     """Make a finished Parquet or DuckDB file of ours the stored rows of a place, in the form that the project uses.
     The file is moved, and may already lie at the place."""
     with _work(store) as work:
-        file = Path(shutil.move(file, work / f"given{file.suffix}"))
-        if not _is_duckdb(file):
-            return _keep(file, place, work, form(store))
-        return _name_it(file, place, "duckdb") if form(store) == "duckdb" else write(store, scan(file), place)
+        given = work / f"given{file.suffix}"
+        replace(file, given)
+        if not _is_duckdb(given):
+            return _keep(given, place, work, form(store))
+        return (
+            _name_it(given, place, "duckdb") if form(store) == "duckdb" else write(store, scan(given), place)
+        )
+
+
+def change(store: Store, file: Path) -> Path:
+    """Put the rows of a stored file into the form that the project uses, beside the old file, which `let_go` removes.
+    Gives the file that holds the rows from now on: still the old one, when a DuckDB file cannot hold them."""
+    wanted = file.with_suffix(FORMS[form(store)])
+    if file == wanted:
+        return file
+    refuse_log(wanted)
+    with _work(store) as work:
+        made = work / f"rows{wanted.suffix}"
+        if not wanted.exists():
+            if wanted.suffix == FORMS["parquet"]:
+                scan(file).sink_parquet(made, row_group_size=together(len(schema(file))))
+            elif found := _to_duckdb(file, work):
+                made = found
+            else:
+                return file
+            if rows_sha256(made) != rows_sha256(file):
+                raise PipelineError(
+                    "The rows did not come back as they were, so the old file stays.", "storage"
+                )
+            with open(made, "r+b") as handle:  # on the disk before the old file goes, in case the power fails
+                os.fsync(handle.fileno())
+        with file_lock(store.path / ".lock"):  # nobody frees disk space meanwhile
+            if not file.exists():
+                raise FileNotFoundError(file)
+            if wanted.exists():
+                os.utime(wanted)  # from now on it is the newer one, see `find`
+            else:
+                give_name(made, wanted)
+    return wanted
+
+
+def let_go(store: Store, file: Path) -> bool:
+    """Remove the old file of a place that has its rows in the other form too. Not on Windows while somebody reads it:
+    then it stays beside the new one until the next time."""
+    with file_lock(store.path / ".lock"):
+        if all(file.with_suffix(ending).is_file() for ending in FORMS.values()):
+            with contextlib.suppress(PermissionError):
+                file.unlink()
+    return not file.exists()
 
 
 @contextlib.contextmanager
@@ -250,8 +473,8 @@ def _work(store: Store) -> Iterator[Path]:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _together(columns: int) -> int:
-    """How many rows are written together."""
+def together(columns: int) -> int:
+    """How many rows are written together, in either form."""
     return min(BLOCK, max(2048, CELLS // max(columns, 1) // 2048 * 2048))
 
 
@@ -262,7 +485,11 @@ def _keep(file: Path, place: Path, work: Path, wanted: str) -> Path:
 
 
 def _name_it(file: Path, place: Path, kind: str) -> Path:
-    return find(place) or give_name(file, place.with_name(place.name + FORMS[kind]))
+    if there := find(place):
+        return there
+    to = place.with_name(place.name + FORMS[kind])
+    refuse_log(to)
+    return give_name(file, to)
 
 
 def _to_duckdb(file: Path, work: Path) -> Path | None:
@@ -271,7 +498,8 @@ def _to_duckdb(file: Path, work: Path) -> Path | None:
     types, height = schema(file), count(file)
     if not types:
         return None
-    for threads in (min(4, os.cpu_count() or 1), 1):  # one thread needs the least memory
+    file = _in_pieces(file, together(len(types)), work)
+    for threads in (min(8, os.cpu_count() or 1), 1):  # one thread needs the least memory
         made = work / f"rows-{threads}.duckdb"
         try:
             _fill(file, made, types, height, work, threads)
@@ -280,18 +508,46 @@ def _to_duckdb(file: Path, work: Path) -> Path | None:
             return None
         except duckdb.OutOfMemoryException:
             continue
-        except (duckdb.Error, pl.exceptions.PolarsError):
+        except (duckdb.Error, pl.exceptions.PolarsError) as error:
+            if is_full(error):
+                raise
             return None
     return None
 
 
+def _in_pieces(file: Path, size: int, work: Path) -> Path:
+    """The same rows in pieces as large as those of the DuckDB file. DuckDB fills its own pieces from other ones twice:
+    that takes more than twice the time and leaves a file of twice the size."""
+    with duckdb.connect(config=_settings()) as connection:
+        pieces = connection.execute(
+            f"SELECT DISTINCT row_group_id, row_group_num_rows FROM parquet_metadata({text(file)}) ORDER BY 1"
+        ).fetchall()
+    if all(rows == size for _, rows in pieces[:-1]):
+        return file
+    other = work / "pieces.parquet"
+    pl.scan_parquet(file, glob=False).sink_parquet(other, compression="lz4", row_group_size=size)
+    return other
+
+
+def is_full(error: BaseException) -> bool:
+    """Whether something failed because the disk is full."""
+    said = str(error).lower()
+    return getattr(error, "errno", None) == errno.ENOSPC or any(
+        words in said for words in ("no space left", "not enough space", "disk full", "os error 112")
+    )
+
+
 def _fill(file: Path, made: Path, types: pl.Schema, height: int, work: Path, threads: int) -> None:
-    memory = min(MEMORY, psutil.virtual_memory().total // 2) // 2**20
+    from .folds import free_memory
+
+    least = min(MEMORY, psutil.virtual_memory().total // 2)
+    memory = int(max(least, min(MORE_MEMORY, free_memory() / 2))) // 2**20
     empty = io.BytesIO()
     pl.DataFrame(schema=types).write_ipc(empty)
     names = _inside(list(types))
     columns = ", ".join(f"#{i} AS {quoted(name)}" for i, name in enumerate(names, 1))
-    options = [f"ROW_GROUP_SIZE {_together(len(types))}"]
+    # The older version of the format costs nothing, and DuckDB from 1.4 on can open the file.
+    options = [f"ROW_GROUP_SIZE {together(len(types))}", "STORAGE_VERSION 'v1.4.0'"]
     if file.stat().st_size < SMALL:
         options.append("BLOCK_SIZE 16384")
     settings = _settings(memory_limit=f"{memory}MiB", threads=threads, temp_directory=str(work / "spill"))
@@ -346,7 +602,7 @@ def give_name(new: Path, to: Path) -> Path:
         if to.exists():
             new.unlink(missing_ok=True)
         else:
-            patiently(lambda: os.replace(new, to))
+            replace(new, to)
     return to
 
 

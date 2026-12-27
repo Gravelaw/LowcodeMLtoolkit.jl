@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError
+from lowcodeml import PipelineError, store_files
 from lowcodeml import data as tables
 from lowcodeml import portable as core
 from lowcodeml.portable import FOLD, ROW, fold_masks
@@ -15,7 +15,7 @@ from lowcodeml.portable import FOLD, ROW, fold_masks
 
 def parts(project, split):
     folder = project.store.path / "splits" / split["id"]
-    return pl.read_parquet(folder / "dev.parquet"), pl.read_parquet(folder / "test.parquet")
+    return store_files.read(folder / "dev"), store_files.read(folder / "test")
 
 
 def test_every_row_is_used_exactly_once(project):
@@ -92,7 +92,7 @@ def test_missing_targets_are_counted(tmp_path, csv, project):
     assert dev.height + test.height == 390
     assert min(dev["id"].min(), test["id"].min()) > 10
     # Every row keeps its own values and gets the fold that was drawn for it.
-    whole = pl.read_parquet(tables.view_path(project.store, "gaps")).filter(pl.col("left").is_not_null())
+    whole = store_files.read(tables.view_path(project.store, "gaps")).filter(pl.col("left").is_not_null())
     drawn = core.assign_folds(whole, split["settings"], "left")
     whole = whole.with_columns(pl.Series(core.FOLD, drawn))
     assert dev.equals(whole.filter(pl.col(core.FOLD) != core.TEST))

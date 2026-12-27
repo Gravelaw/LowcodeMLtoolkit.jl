@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import store_files
 from .portable import ROW
 from .project import Store
 
@@ -34,7 +35,7 @@ def related_rows(store: Store, table: str, progress=lambda stage, share=None: No
     entry = store.table_entry(table)
     roles, said = entry["roles"], entry.get("independent", [])
     by_role = {r: c for c, r in roles.items()}
-    lf = pl.scan_parquet(tables.view_path(store, table), glob=False)
+    lf = store_files.scan(tables.view_path(store, table))
     questions: list[dict] = []
     if "group" not in by_role and "time" not in by_role:
         progress("Looking for rows that belong together", 0.0)
