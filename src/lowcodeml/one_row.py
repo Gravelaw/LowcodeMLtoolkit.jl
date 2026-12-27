@@ -567,8 +567,10 @@ def _hole(part) -> str:
 def _places(tree: dict, needed: list[str], columns: list[str]) -> Iterator[_Place]:
     """Each order that chooses between rows, the innermost first, because what is put there is copied further out."""
     tables = {str(p.get(k)).lower() for p in _all(tree) if "table_name" in p for k in ("alias", "table_name")}
-    tables |= {
-        str(p.get("alias")).lower() for p in _all(tree) if p.get("type") == "SUBQUERY" and "subquery" in p
+    tables |= {  # a subquery that is a table, not a value
+        p["alias"].lower()
+        for p in _all(tree)
+        if p.get("type") == "SUBQUERY" and "class" not in p and p.get("alias")
     }
     names = dict.fromkeys(n.lower() for n in needed)
     for written in (p["column_names"] for p in _all(tree) if p.get("class") == "COLUMN_REF"):
@@ -576,26 +578,38 @@ def _places(tree: dict, needed: list[str], columns: list[str]) -> Iterator[_Plac
             n.lower() for at, n in enumerate(written) if at or len(written) == 1 or n.lower() not in tables
         )
     names |= dict.fromkeys(n.lower() for p in _all(tree) for n in p.get("using_columns") or [])
-    whole_rows = any(p.get("class") == "STAR" for p in _all(tree)) and any(
-        p.get("type") == "SET_OPERATION_NODE"
-        or p.get("aggregate_handling") == "FORCE_AGGREGATES"
-        or (p.get("type") == "DISTINCT_MODIFIER" and not p.get("distinct_on_targets"))
-        for p in _all(tree)
+    # A table's name on its own, as in to_json(v), is its whole row. So is * where only different rows are kept.
+    whole_rows = bool(tables & names.keys()) or (
+        any(p.get("class") == "STAR" for p in _all(tree))
+        and any(
+            p.get("type") == "SET_OPERATION_NODE"
+            or p.get("aggregate_handling") == "FORCE_AGGREGATES"
+            or (p.get("type") == "DISTINCT_MODIFIER" and not p.get("distinct_on_targets"))
+            for p in _all(tree)
+        )
     )
     if whole_rows:  # then a column that nobody names decides how many rows there are
         names |= dict.fromkeys(c.lower() for c in columns)
-    aliases = {} if whole_rows or tables & names.keys() else _numbers(tree, needed)
+    aliases = {} if whole_rows else _numbers(tree, needed)
     yield from _in_node(tree["statements"][0]["node"], list(names), aliases, _compared(tree))
 
 
-def _compared(tree: dict) -> dict[int, tuple[dict, int]]:
-    """What is only asked whether it is 1, or at most 3, with that number."""
+def _compared(tree: dict) -> dict[int, tuple[dict, set[int]]]:
+    """What is only asked whether it is 1, at most 3, or between 2 and 4, with the places that decide the answer."""
     out = {}
     for part in _all(tree):
-        if part.get("type") in ("COMPARE_EQUAL", "COMPARE_LESSTHANOREQUALTO"):
-            left, right = part["left"], part["right"]
-            if right.get("class") == "CONSTANT" and (number := _whole(right)):
-                out[id(left)] = (left, number)
+        kind = part.get("type")
+        if kind in ("COMPARE_EQUAL", "COMPARE_LESSTHANOREQUALTO", "COMPARE_LESSTHAN"):
+            asked, ends = part["left"], [part["right"]]
+        elif part.get("class") == "BETWEEN" and kind == "COMPARE_BETWEEN":
+            asked, ends = part["input"], [part["lower"], part["upper"]]
+        else:
+            continue
+        numbers = {end.get("class") == "CONSTANT" and _whole(end) for end in ends}
+        if kind == "COMPARE_LESSTHAN":  # below 3 is at most 2
+            numbers = {number and number - 1 for number in numbers}
+        if all(numbers):
+            out[id(asked)] = (asked, numbers)
     return out
 
 
@@ -608,7 +622,7 @@ def _numbers(tree: dict, needed: list[str]) -> dict[str, set[int]]:
     for part in _all(tree):
         if part.get("class") == "COLUMN_REF":
             if id(part) in compared:
-                out.setdefault(part["column_names"][-1].lower(), set()).add(compared[id(part)][1])
+                out.setdefault(part["column_names"][-1].lower(), set()).update(compared[id(part)][1])
                 others |= {n.lower() for n in part["column_names"][:-1]}
             else:
                 others |= {n.lower() for n in part["column_names"]}
@@ -655,10 +669,10 @@ def _in_node(node: dict, names: list[str], aliases: dict, compared: dict) -> Ite
                 yield _Place(part, [(value, _label(part))], _either(part, "orders", [value]))
                 continue
             numbers = set()
-            if name == "row_number":
-                numbers = (
-                    {compared[id(part)][1]} if id(part) in compared else aliases.get(_called(part), set())
-                )
+            if name == "row_number" and id(part) in compared:
+                numbers = compared[id(part)][1]
+            elif name == "row_number":
+                numbers = aliases.get(_called(part), set())
             yield _Place(part, columns, _in_window(part, numbers))
     if some:
         yield _Place(*_kept(node, modifiers, columns))

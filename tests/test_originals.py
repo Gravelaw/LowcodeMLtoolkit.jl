@@ -382,6 +382,10 @@ PICKED = [  # one row, or one value `x`, `y` per person: `{k}` is the place, `{o
     row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) WHERE rn <= {k} GROUP BY id)""",
     """(SELECT id, max(x) AS x, sum(y * rn) AS y FROM (SELECT id, kind AS x, cost AS y,
     row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) GROUP BY id)""",
+    """(SELECT id, max(x) AS x, sum(y) AS y FROM (SELECT id, kind AS x, cost AS y,
+    row_number() OVER (PARTITION BY id ORDER BY {o}) AS rn FROM visits) WHERE rn < {k} + 0 OR rn < 3 GROUP BY id)""",
+    """(SELECT id, max(kind) AS x, sum(cost) AS y FROM (FROM visits
+    QUALIFY row_number() OVER (PARTITION BY id ORDER BY {o}) BETWEEN {k} AND 3) GROUP BY id)""",
     "(SELECT DISTINCT ON (id) id, kind AS x, cost AS y FROM visits ORDER BY id, {o})",
     "(SELECT DISTINCT ON (id) id, kind AS x, * EXCLUDE (id, kind), cost AS y FROM visits ORDER BY 1, {o})",
     """(SELECT DISTINCT id, first_value(kind) OVER (PARTITION BY id ORDER BY {o}) AS x,
@@ -414,6 +418,17 @@ MADE = [
 ]
 
 
+WHOLE = [  # the row as one value, which reads every column
+    "struct_extract(v, 'kind') AS a, 1 AS b",
+    "to_json(v) AS a, 1 AS b",
+    "1 AS a, length(v::VARCHAR) AS b",
+]
+LAST = [
+    "(SELECT * FROM visits QUALIFY row_number() OVER (PARTITION BY id ORDER BY {o}) = {k})",
+    "(SELECT DISTINCT ON (id) * FROM visits ORDER BY id, {o})",
+]
+
+
 def any_query(draw) -> str:
     places = {
         "o": draw.choice(
@@ -430,6 +445,9 @@ def any_query(draw) -> str:
         on = draw.choice(["ON v.id = p.id AND v.day <= p.day", "USING (id, day)"])
         made = made.replace("v.x", "v.kind").replace("v.y", "v.cost")
         return f"SELECT p.id, {made} FROM patients p ASOF LEFT JOIN visits v {on}"
+    if kind < 0.4:
+        last = draw.choice(LAST).format(**places)
+        return f"SELECT p.id, {draw.choice(WHOLE)} FROM patients p LEFT JOIN {last} v ON v.id = p.id"
     return f"SELECT p.id, {made} FROM patients p LEFT JOIN {draw.choice(PICKED).format(**places)} v ON v.id = p.id"
 
 
@@ -471,6 +489,15 @@ def test_no_answer_depends_on_the_order_of_a_file(tmp_path):
     found = [in_all_orders(tmp_path, seed) for seed in range(40)]
     assert [query for query, why, differs in found if differs and not why] == []
     assert sum(why is None for _, why, _ in found) > 15  # and it does not simply refuse everything
+
+
+@pytest.mark.parametrize("asked", ["rn < 3", "rn <= 2", "rn BETWEEN 1 AND 2"])
+def test_only_ties_at_the_places_asked_for_count(tmp_path, asked):
+    query = f"""SELECT p.id, v.kind FROM patients p LEFT JOIN (SELECT id, max(kind) AS kind FROM (SELECT *, row_number()
+    OVER (PARTITION BY id ORDER BY day DESC) AS rn FROM visits) WHERE {asked} GROUP BY id) v ON v.id = p.id"""
+    known = [(1, 9, "a", 5.0, 1), (1, 8, "b", 5.0, 2)]
+    assert tied(tmp_path, query, [*known, (1, 1, "a", 5.0, 3), (1, 1, "b", 5.0, 4)])[1] is None
+    assert tied(tmp_path, query, [*known, (1, 8, "c", 5.0, 3)])[1] == "kind"
 
 
 def test_ranks_and_running_totals_take_equal_places_together(tmp_path):
@@ -884,6 +911,9 @@ def test_one_hole_in_the_past_does_not_silence_the_note(tmp_path):
     assert ps.quiet(at([0, 31, 59, 90, 120, 151] * 3)) == 31 * DAY  # many rows on one day are one moment
     assert ps.quiet(at([5])) is None
 
+    # Of a few stretches nobody can say which are usual.
+    assert ps.quiet(at([0, 40, 60, 62, 63])) == 40 * DAY
+
     # Monthly results that arrive on time are enough for daily rows. When two months are missing, they are not.
     months = [datetime(2024 + m // 12, m % 12 + 1, 1) for m in range(14)]
     days = [datetime(2025, 2, 3) + timedelta(days=d) for d in range(24)]
@@ -904,6 +934,16 @@ def test_one_hole_in_the_past_does_not_silence_the_note(tmp_path):
     pl.DataFrame({"day": months[:-2]}).write_parquet(files["results"])
     said = ps.late_words(recipe, files)["results"]
     assert said.startswith("results ends on 1 December 2024. All 24 rows of days are later")
+    # The last value needs one earlier row, not all of them. Rows without a date are no later rows.
+    pl.DataFrame({"day": [*days, *[None] * 6]}).write_parquet(files["days"])
+    said = ps.late_words(recipe, files)["results"]
+    assert "24 of 30 rows of days are later" in said
+    recipe["times"][0]["repeats"] = "latest"
+    pl.DataFrame({"day": [datetime(2025, 1, d) for d in range(1, 30)]}).write_parquet(files["results"])
+    recipe["times"][0]["quiet"] = float(DAY)
+    assert "begins" not in ps.late_words(recipe, files).get("results", "")
+    recipe["times"][0]["repeats"] = "summary"
+    assert "results begins on 1 January 2025" in ps.late_words(recipe, files)["results"]
 
 
 def test_ids_that_match_nothing_are_noticed(clinic, tmp_path):

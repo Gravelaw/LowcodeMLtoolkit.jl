@@ -244,9 +244,13 @@ def _moments(files: dict[str, Path], names: list[str], column: str, open_end: bo
 
 def quiet(moments: pl.Series) -> float | None:
     """The longest stretch without a row that is usual for a table: up to three that are more than five times as long as
-    the next one are holes, which must not hide that a new file ends early."""
-    between = moments.unique().sort().diff().drop_nulls().sort(descending=True).head(4).to_list()
-    holes = [at for at in range(1, len(between)) if between[at - 1] > 5 * between[at]]
+    the next one are holes, which must not hide that a new file ends early. Of fewer than 20 stretches nobody can say
+    which are usual, so there the longest one counts."""
+    stretches = moments.unique().sort().diff().drop_nulls().sort(descending=True)
+    between = stretches.head(4).to_list()
+    holes = [
+        at for at in range(1, len(between)) if between[at - 1] > 5 * between[at] and len(stretches) >= 20
+    ]
     return between[holes[-1] if holes else 0] if between else None
 
 
@@ -283,18 +287,21 @@ def late_words(recipe: dict, files: dict[str, Path]) -> dict[str, str]:
         end, summary = max(ends[-1], there[-1]), time["repeats"] == "summary"
         result = "their figures may be too low" if summary else "what they get may be out of date"
         if now[-1] - time["delay"] - end > time["quiet"]:
-            count, rows = int((now - time["delay"] > end).sum()), len(now)
+            count, rows = (
+                int((now - time["delay"] > end).sum()),
+                pl.scan_parquet(files[to], glob=False).select(pl.len()).collect().item(),
+            )
             many = f"All {rows:,} rows" if count == rows else f"{count:,} of {rows:,} rows"
             many = f"The row of {to} is" if rows == 1 else f"{many} of {to} are"
             out.setdefault(time["tables"][0], []).append(
                 f"{name} ends on {_when(end, dates)}. {many} later, so {result}. Give a file of {name} that reaches up "
                 "to the newest row."
             )
-        back = time["back"]
         # The last value needs only one earlier row. A summary needs all of them.
-        needed = (
-            now[0] - (back or 0) if back is not None or not summary or time["rows_back"] else time["begins"]
-        )
+        if not summary or (time["rows_back"] and time["back"] is None):
+            needed = now[0]
+        else:
+            needed = time["begins"] if time["back"] is None else now[0] - time["back"]
         needed = max(needed, time["begins"])
         if there[0] - needed > time["quiet"]:
             why = (
