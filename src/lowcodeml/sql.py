@@ -430,6 +430,8 @@ def session(
         )
     notes, scopes, views, closed = [], [], {}, _closed(store)
     for name in names:
+        if ACTOR.get():
+            tables.wait_for_yes(store, name)
         path, hidden, scope = tables.scoped_file(store, name)
         columns = [*store_files.scan(path).collect_schema()]
         views[name] = (path, [*hidden, *(c for c in columns if c in closed and c not in hidden)])
@@ -468,9 +470,9 @@ def _closed(store: Store) -> set[str]:
     """Columns that do not exist for whoever asks: those that an AI assistant must never receive."""
     if not ACTOR.get():
         return set()
-    from .assistants import settings
+    from .counted import closed
 
-    return set(settings(store)["never"])
+    return closed(store)
 
 
 def _all_columns(store: Store) -> dict[str, list[str]]:
@@ -635,14 +637,19 @@ def _check(sql: str, careful: bool = False, inside: bool = False) -> set[str]:
     return names
 
 
-def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set[str]]:
+def columns_read(
+    sql: str, columns: list[str], known: set[str], targets: set[str] = frozenset()
+) -> dict[str, set[str]]:
     """For the columns of a query, the names of the columns that they were computed from, in small letters. `known`
-    are those of the tables that it reads. A column that cannot be followed is left out, and so are all of them if the
-    query is more than one plain SELECT."""
+    are those of the tables that it reads. If the query is more than one plain SELECT, each column counts as computed
+    from everything that is named anywhere in it: under the name of one column can be the values of another.
+
+    What chooses the rows counts for every column, because a blank then tells as much as a value. Only that one of the
+    `targets` has a value at all says nothing about it."""
     with duckdb.connect(":memory:") as parser:
         parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
     if parsed["error"] or len(parsed["statements"]) != 1:
-        return {}
+        return dict.fromkeys(columns, known)
     query = parsed["statements"][0]["node"]
 
     def found(node) -> list[dict]:
@@ -651,19 +658,36 @@ def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set
         return own + [f for item in nodes for f in found(item)]
 
     parts = found(query)
+    counts = [n for n in parts if n.get("function_name") in ("count", "count_star")]
+    rows = {id(star) for n in counts for star in found(n["arguments"]) if star.get("class") == "STAR"}
+    # A join can also find its rows by the values of a column, so its conditions tell something about all columns.
+    joins = {str(c).lower() for n in parts for c in n.get("using_columns") or []} & known
+    new = {n["alias"].lower() for n in parts if n.get("class") and n.get("alias")}
+    anything = joins
+    for part in parts:
+        kind, called = part.get("class"), [n.lower() for n in part.get("column_names") or []]
+        if (
+            (kind in ("STAR", "POSITIONAL_REFERENCE") and id(part) not in rows)
+            or part.get("column_name_alias")
+            or part.get("ref_type") == "NATURAL"
+        ):
+            anything = known
+        elif kind == "COLUMN_REF":  # a name that nobody gave can be a whole row
+            anything = anything | ({*called} & known if {*called} & {*known, *new} else known)
+    everything = dict.fromkeys(columns, anything)
     hard = {"SUBQUERY", "TABLE_FUNCTION", "PIVOT", "EXPRESSION_LIST", "SHOW_REF"}
     if (
         query["type"] != "SELECT_NODE"
         or query["cte_map"]["map"]
-        or any(n["type"] in hard or n.get("column_name_alias") for n in parts)
+        or any(
+            n["type"] in hard or n.get("column_name_alias") or n.get("ref_type") == "NATURAL" for n in parts
+        )
     ):
-        return {}
+        return everything
 
     def names(node) -> set[str] | None:
         """None: something in it cannot be told."""
         out: set[str] = set()
-        counts = [n for n in found(node) if n.get("function_name") in ("count", "count_star")]
-        rows = [id(star) for n in counts for star in found(n["arguments"]) if star.get("class") == "STAR"]
         for part in found(node):
             kind = part.get("class")
             if kind in ("STAR", "POSITIONAL_REFERENCE", "LAMBDA") and id(part) not in rows:
@@ -678,31 +702,52 @@ def columns_read(sql: str, columns: list[str], known: set[str]) -> dict[str, set
         return out
 
     said: dict[str, set[str]] = {}  # new names, which a later column of the same query can use
-    # Which rows are there can give away as much as a value, so a computed column also reads the conditions.
-    beside = names({k: v for k, v in query.items() if k not in ("select_list", "modifiers", "from_table")})
     every, plain = False, {}
     for item in query["select_list"]:
         if item["class"] == "STAR":
             if item.get("columns") or item.get("replace_list") or item.get("rename_list") or item.get("expr"):
-                return {}
+                return everything
             every = True
             continue
         name = (item["alias"] or (item["column_names"][-1] if item["class"] == "COLUMN_REF" else "")).lower()
         read = names(item)
         if read is None or not name:
             continue
-        if item["class"] != "COLUMN_REF":
-            if beside is None:
-                continue
-            read = read | beside
         said[name] = plain[name] = read | said.get(name, set())
+
+    def told(condition: dict | None) -> list:
+        """The parts of a condition, without those that only ask for rows with a target."""
+        if condition and condition["type"] == "CONJUNCTION_AND":
+            return [c for child in condition["children"] for c in told(child)]
+        if condition and condition["type"] == "OPERATOR_IS_NOT_NULL":
+            column = condition["children"][0]
+            if column.get("class") == "COLUMN_REF" and column["column_names"][-1].lower() in targets - {
+                *said
+            }:
+                return []
+        return [condition]
+
+    rest = {k: v for k, v in query.items() if k not in ("select_list", "modifiers", "where_clause")}
+    chosen = [rest, told(query["where_clause"])]
+    # An order chooses rows only together with a limit, or with one row for each value.
+    if any(m["type"].startswith("LIMIT") or m.get("distinct_on_targets") for m in query["modifiers"]):
+        orders = [o["expression"] for m in query["modifiers"] for o in m.get("orders") or []]
+        if any(o["class"] == "CONSTANT" for o in orders):  # the number of a column
+            return everything
+        chosen.append(query["modifiers"])
+    matched = names(chosen)
+    if matched is None:
+        return everything
+    matched |= joins
     out = {}
     for column in columns:
         name = column.lower()
         if name in plain:
-            out[column] = plain[name] | ({name} if every and name in known else set())
+            out[column] = matched | plain[name] | ({name} if every and name in known else set())
         elif every and name in known:
-            out[column] = {name}
+            out[column] = matched | {name}
+        else:
+            out[column] = anything
     return out
 
 

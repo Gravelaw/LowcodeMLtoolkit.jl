@@ -407,7 +407,7 @@ def condition(lf: pl.LazyFrame, wanted: dict, known: dict[str, dict] | None = No
 def filter_values(store: Store, name: str, column: str, search: str) -> list[dict]:
     """Values of a label with this text in them, for a filter with more values than are listed: the most common 50."""
     for table in dict.fromkeys(c["table"] for c in _read(store, name)["charts"]):
-        if table not in store.manifest()["tables"]:
+        if table not in store.manifest()["tables"] or tables.unsure(store, table):
             continue
         lf = codes.named(tables.scoped_scan(store, table)[0], codes.codes_of(store, table), [column])
         if column in lf.collect_schema():
@@ -487,6 +487,10 @@ def _draw(
     out = {k: chart[k] for k in ("id", "table", "settings", "width")}
     if table not in store.manifest()["tables"]:
         return out | {"gone": f"The table {table} is no longer in the project."}
+    try:
+        tables.wait_for_yes(store, table)
+    except PipelineError as error:
+        return out | {"empty": False, "problem": str(error)}
     lf, scope = tables.scoped_scan(store, table)
     schema = lf.collect_schema()
     _, missing = _columns_of(settings, schema)

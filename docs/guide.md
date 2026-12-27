@@ -6,7 +6,7 @@ Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
-- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are not recognised." If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. If a query from before the split gave the target another name or calculated with it, and the rows cannot be found, the overview says nothing about that table until you answer "May it be explored with test rows?" (`--even-so` on the command line). Best make the table again. When you set test rows aside in two tables that share rows, each leaves out those of the other on Explore too. Totals and averages that were made before the split can still include test rows, and the result says so.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are not recognised." If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. If a query from before the split gave the target another name or calculated with it, and the rows cannot be found, Explore waits: the overview, charts, tests, groups and what stands out ask you once, "May it be explored with test rows?" (`--even-so` on the command line, `p.may_explore(table)` in Python). AI assistants are refused until then. Your answer counts for all of Explore, and a note stays beside every result. You can still save the table as a file, which says the same. Best make the table again. When you set test rows aside in two tables that share rows, each leaves out those of the other on Explore too. Totals and averages that were made before the split can still include test rows, and the result says so.
 
 | Page | What you do there |
 | --- | --- |
@@ -431,7 +431,7 @@ back["table"]  # a new table with the verdict as target
 
 - **The random rows show what the search missed.** They come from all rows that are not on the list for their score. The order is mixed and the file does not say which rows were flagged, so nobody is swayed. A known answer in the table, such as the target, is left out of the file.
 - Leave the verdict blank when nobody knows. Such rows are left out and never count as no; the checked rows then stand for them.
-- With a column of the role id, verdicts find their rows by it. An id that repeats is refused, and so is one that is not on the list: Excel drops zeros in front of a number and digits after the 15th. Without such a column the list has row numbers and a checksum of the table.
+- With a column of the role id, verdicts find their rows by it. An id that repeats is refused, and so is one that is not on the list: Excel drops zeros in front of a number and digits after the 15th. The other columns are compared too, so a list is refused when one column was sorted or moved without the others. Without such a column the list has row numbers and a checksum of the table.
 - The new table has a weight, `stands_for`: 1 for a flagged row, and for a random one the number of rows it stands for. **Scores count by it, learning does not**, because one random row can stand for a thousand others. `p.train("lightgbm", learn_weight=True)`, or `--with-weight`, learns with it too. Both are scored the same way, so compare them.
 - `p.lists()` shows the lists with what was found on each, also who checked them if you say so with `judge="..."`.
 - On the command line: `ithax-ml make-list 3`, `ithax-ml read-list 1 checked.xlsx`, `ithax-ml lists`. In the browser: "Make a list to check…" beside the flagged rows.
@@ -1496,6 +1496,7 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | Split again, change the task or the target, or import the split file once more | The locked test rows could be seen |
 | Take the use Group or ID away from a column, or count people by one more | It no longer knows who a number is about |
 | Turn free text into labels | Values that several rows share would be sent |
+| Take the names of columns from a row you name | A row of data would be sent as names |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
 
@@ -1511,17 +1512,22 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
-- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one.
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. Say it yourself to be sure.
+- If a column with the use ID or Group names things, such as shops or machines, tick it under "Columns that stand for things, not people". Its values are then sent like any label, and an assistant may forecast each shop. Only you can say so.
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - An answer that left something out says so under `not_sent`.
 - A table that an assistant makes with its own SQL sends only its columns and its number of rows, because nobody can tell how many people are behind it. You can allow its numbers under **Project settings and log**. A new version of the table asks again. Tables from "Combine tables" and from cleaning steps keep their people and need no choice.
 - Some columns can be closed fully. For an assistant they do not exist, not even their names.
-- This cannot stop an assistant that may open files or run commands on your computer. And two totals that differ by one person can be subtracted.
+- When an assistant imports a file that another project knows, closed columns stay closed, and the uses ID and Group come along.
+- Numbers of rows below 5 are not told apart from none. A step that would mark fewer than 5 people, or copy one person's value to others, is refused.
+- **This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that must not leave, close the columns or use no assistant.** For example, two totals that differ by one person can be subtracted, and a query that fails or not answers yes or no.
+- Nor can it stop an assistant that may open files or run commands on your computer.
 
 ```
 ithax-ml assistants                      # what is sent, and who was here last
 ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns; --never alone opens them again
+ithax-ml assistants --things shop        # each shop is a thing, not a person
 ithax-ml assistants --allow visits_2025  # send the numbers of a table it made with SQL
 ```
 

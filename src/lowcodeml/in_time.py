@@ -906,7 +906,7 @@ class InTime:
         if apart := [c for c in self.link.taken() if c in self.apart()]:
             one = len(apart) == 1
             out.append(
-                f"{few(apart)} {'is' if one else 'are'} what the project wants to find out, or made from it. So a value of "
+                f"{few(apart)} {'is' if one else 'are'} what the project wants to find out, or can be made from it. So a value of "
                 f"the same {'day' if self.by_day else 'moment'} is not used. {'It comes' if one else 'They come'} from "
                 f"{'an earlier row' if self.how == 'latest' else 'a row of another moment'} instead."
             )
@@ -923,7 +923,7 @@ class InTime:
         if self.held:
             one = len(self.held) == 1
             out.append(
-                f"{few(self.held)} {'is' if one else 'are'} what the project wants to find out, or made from it. So the "
+                f"{few(self.held)} {'is' if one else 'are'} what the project wants to find out, or can be made from it. So the "
                 f"same {'day' if self.by_day else 'moment'} does not count here, whatever is ticked."
             )
         if self.by_day and self.how in ("latest", "summary"):

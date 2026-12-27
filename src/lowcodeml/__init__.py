@@ -372,14 +372,16 @@ class Project:
         never: list[str] | None = None,
         keep_days: int | None = None,
         allow: list[str] | None = None,
+        things: list[str] | None = None,
     ) -> dict:
         """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
         "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that an
-        assistant made with SQL and whose numbers it may receive."""
+        assistant made with SQL and whose numbers it may receive. `things` names columns with the use ID or Group
+        that stand for things, such as shops, and not for people."""
         from . import assistants
 
-        if any(v is not None for v in (send, never, keep_days, allow)):
-            assistants.choose(self.store, send, never, keep_days, allow)
+        if any(v is not None for v in (send, never, keep_days, allow, things)):
+            assistants.choose(self.store, send, never, keep_days, allow, things)
         return assistants.overview(self.store, self.store.path)
 
     def log(self, by: str | None = None) -> list[dict]:
