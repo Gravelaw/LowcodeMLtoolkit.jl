@@ -179,6 +179,11 @@ class Report(dict):
         `tables` says which table takes the place of which, such as {"people": "customers"}."""
         return self._again(several.from_template(self.store, pattern, tables))
 
+    def from_saved(self, name: str, tables: dict[str, str] | None = None) -> dict:
+        """The same from a pattern that you keep for all projects, as name or name@version. Save the open report as one
+        with `p.save_for_all("report", name)`."""
+        return self._again(several.from_saved(self.store, name, tables))
+
     def open(self, name: str) -> list[dict]:
         """Work on another report of the project, by its title."""
         return self._again(several.open_report(self.store, name))

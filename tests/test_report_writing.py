@@ -328,8 +328,60 @@ def test_a_pattern_holds_no_value_and_works_elsewhere(written, tmp_path):
     assert f"p is {s.numbers()['1']['p']}" in s["entries"][-1]["reads"]
 
 
+def test_a_pattern_kept_for_all_projects(written, tmp_path):
+    """Save, say what goes along, carry it as a file, and use it where the table has another name."""
+    from lowcodeml import library, reuse
+
+    r = written.report(title="Monthly")
+    r.heading("Pay")
+    r.text("p is {1: p}.")
+    written.add_to_report("Oslo only", "summarize", table="people", by=["city"], where="city == 'Oslo'")
+    seen = reuse.look(written.store, "report")
+    assert seen["values"] == [{"where": "Oslo only", "values": ["Oslo"]}]
+    assert seen["needs"] == {"people": "any"} and "Heading: Pay" in seen["words"]
+    made = written.save_for_all("report", "monthly", note="for the board")
+    assert (
+        made["version"],
+        written.save_for_all("report", "monthly", note="for the board")["unchanged"],
+    ) == (1, True)
+    file = library.as_file("report", "monthly")["text"]
+    library.delete("report", "monthly")
+    library.from_file(file)
+
+    second = lc.create(tmp_path / "second")
+    people(300, seed=4).write_csv(tmp_path / "staff.csv")
+    second.add(tmp_path / "staff.csv", name="staff")
+    done = second.report().from_saved("monthly", {"people": "staff"})
+    assert (done["asked"], done["kept"], done["left_out"]) == (3, 3, []) and done["from"]["name"] == "monthly"
+    assert report.book(second.store)["others"][done["id"]]["saved"] == done["from"]
+    assert "Monthly" in [one["title"] for one in several.reports(second.store) if one["open"]]
+
+
+def test_a_report_with_nothing_for_others_is_not_kept(tmp_path, csv):
+    p = lc.create(tmp_path / "empty")
+    with pytest.raises(PipelineError, match="nothing in this report"):
+        p.save_for_all("report", "nothing")
+
+
+def test_a_question_that_does_not_fit_is_named(written, tmp_path):
+    written.save_for_all("report", "monthly")
+    second = lc.create(tmp_path / "second")
+    (tmp_path / "people.csv").write_text("a,b\n" + "".join(f"{i},{i % 3}\n" for i in range(60)))
+    second.add(tmp_path / "people.csv", name="people")
+    done = second.report().from_saved("monthly")
+    assert done["kept"] == 0 and len(done["left_out"]) == done["asked"] == 2
+    assert all(one["title"] and one["why"] for one in done["left_out"])
+
+
 @pytest.mark.parametrize(
-    "wrong", [{}, {"title": "x"}, {"title": "x", "entries": [{"asks": {}}]}, {"title": "x", "entries": [3]}]
+    "wrong",
+    [
+        {},
+        {"title": "x"},
+        {"title": "x", "entries": [{"asks": {}}]},
+        {"title": "x", "entries": [3]},
+        {"title": "x", "entries": [{"asks": {"action": "delete_saved", "params": {}}}]},
+    ],
 )
 def test_a_damaged_pattern_is_refused(wrong):
     with pytest.raises(PipelineError):

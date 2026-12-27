@@ -1,4 +1,5 @@
-// What somebody keeps for all projects: fixes with new columns, preparations, values to try and blocks of networks.
+// What somebody keeps for all projects: fixes with new columns, preparations, values to try, blocks of networks and
+// reports as patterns.
 // One dialog for every kind. It lists them, saves another one, and carries them to another computer as a file.
 import { button, checks, closer, dialog, field, fold, form, h, input, list, more, notice, plural, problem, save, select, table, tell, toast } from "./core.js";
 
@@ -6,9 +7,12 @@ const KINDS = {
   fixes: { title: "Saved fixes and new columns", none: "No fixes are saved yet.", use: "Use…", all: "Save fixes for all projects", start: "Save the fixes of this table…", gone: "Tables that use them keep their own copy." },
   preparation: { title: "Saved preparations", none: "No preparation is saved yet.", use: "Use", all: "Save this preparation for all projects", start: "Save these settings…", gone: "Tables and runs that use it keep their own copy." },
   search: { title: "Saved values to try", none: "No values to try are saved yet.", use: "Use", all: "Save these values for all projects", start: "Save these values…", gone: "Runs that used them keep their own copy." },
+  report: { title: "Saved report patterns", none: "No report is saved as a pattern yet.", use: "Use…", all: "Save this report for all projects", start: "Save this report as a pattern…", gone: "Reports that were made from it stay." },
   block: { title: "Your saved blocks", none: "No block is saved yet. Choose several blocks on a drawing and press Make one block.", gone: "Networks that use it keep their own copy." },
 };
 const HOLDS = { number: "a number", text: "text", "yes/no": "yes or no", date: "a date", time: "a date with time", any: "any column" };
+/** What stands before the names of columns, or for a report of tables, that a saved thing is about. */
+const about = { fixes: "Needs", report: "Asks about" };
 const day = (iso) => new Date(iso).toLocaleDateString([], { dateStyle: "medium" });
 export const stampOf = ({ name, version, checksum }) => ({ name, version, checksum });
 /** Such as "customers, version 3". */
@@ -48,10 +52,10 @@ export function savedDialog(app, kind, { name, keep, use, renew, fits = () => nu
     if (message) tell(message);
   }
   function line(one) {
-    const why = one.damaged ? one.why : fits(one), lacks = one.missing ?? [], about = [`Version ${one.version}`, one.created && day(one.created)].filter(Boolean).join(", ");
+    const why = one.damaged ? one.why : fits(one), lacks = one.missing ?? [], made = [`Version ${one.version}`, one.created && day(one.created)].filter(Boolean).join(", ");
     const needs = Object.keys(one.needs ?? {});
-    return h("li", null, h("div", null, h("b", null, one.name), h("small", null, about), one.note && h("span", null, one.note),
-      needs.length > 0 && h("small", null, `${kind === "fixes" ? "Needs" : "Has settings for"} ${needs.join(", ")}.${lacks.length ? ` Not in ${name}: ${lacks.join(", ")}.` : ""}`),
+    return h("li", null, h("div", null, h("b", null, one.name), h("small", null, made), one.note && h("span", null, one.note),
+      needs.length > 0 && h("small", null, `${about[kind] ?? "Has settings for"} ${needs.join(", ")}.${lacks.length ? ` Not in ${name}: ${lacks.join(", ")}.` : ""}`),
       why && h("small", { class: one.damaged ? "bad" : null }, why),
       !one.damaged && kind !== "block" && fold("What is in it", list(one.words))),
     h("div", { class: "row" }, use && !why && button(words.use, () => take(one), "", { "aria-label": `Use ${one.name}` }),
@@ -95,7 +99,7 @@ export function savedDialog(app, kind, { name, keep, use, renew, fits = () => nu
         known = Object.fromEntries(found.names.map((n) => [n, true]));
         named();
         const needs = Object.entries(found.needs);
-        seen.replaceChildren(...[!ticks && fold("What is saved", list(found.words)), needs.length > 0 && h("p", null, `${ticks ? "Needs" : "Has settings for"} ${needs.map(([c, k]) => (k === "any" ? c : `${c} (${k})`)).join(", ")}.`), valuesNote(found.values), h("small", null, "No rows are saved, and nothing that was learned from them.")].filter(Boolean));
+        seen.replaceChildren(...[!ticks && fold("What is saved", list(found.words)), needs.length > 0 && h("p", null, `${about[kind] ?? "Has settings for"} ${needs.map(([c, k]) => (k === "any" ? c : `${c} (${k})`)).join(", ")}.`), found.left_out && notice("beside", "These results stay behind, because they belong to a run or a picture of this project.", list(found.left_out)), valuesNote(found.values), h("small", null, kind === "report" ? "No number of a result is saved. Numbers that you typed into a text become “…”." : "No rows are saved, and nothing that was learned from them.")].filter(Boolean));
       } catch (error) {
         if (mine === turn) seen.replaceChildren(problem(error));
       }

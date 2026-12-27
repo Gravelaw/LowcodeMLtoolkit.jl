@@ -61,7 +61,7 @@ ithax-ml report --out march.html --single-rows hide --small-groups hide
 
 The file is refused as long as a result has no choice, so a report that is made every night never gives away something new unseen. In Python: `p.report("march.html", single_rows="hide", small_groups="hide", smallest=5, steps="keep", sql="keep")`. An assistant is told what a file holds, and only you can choose.
 
-**Figures, tables and numbers.** Every picture and table of a report has a number and a caption. "Change" beside a caption puts your own sentence there, and "Use the program's caption" takes it back. For people who cannot see a picture, its description names the kind, the columns, the number of rows and the sentence about it. "Numbers in the file" is "Plain" or "As in a paper". A paper gets "12 of 48 (25%)", "mean (SD)", ranges in one column, and p-values with two digits, from "P < 0.001". Below 20 rows, both show the count beside a percentage. The command is `ithax-ml report --style paper`, and in Python `p.report(style="paper")`.
+**Figures, tables and numbers.** Every picture and table of a report has a number and a caption. "Change" beside a caption puts your own sentence there, and "Use the program's caption" takes it back. For people who cannot see a picture, its description names the kind, the columns, the number of rows and the sentence about it. "Numbers in the file" is "Plain" or "As in a paper". A paper gets "12 of 48 (25%)", "mean (SD)", ranges in one column, and p-values with two digits, from "P < 0.001". Below 20 rows, both show the count beside a percentage. Headings say what the numbers are in where that is known: "mean of income (€)". It is known for amounts that had one sign in their file, for a column made with `in_unit(weight, "kg")`, and for copies of both. SQL, combined tables and other formulas lose it, so put the unit into the name there. The command is `ithax-ml report --style paper`, and in Python `p.report(style="paper")`.
 
 **Your own words.** "Add…" between two results adds a heading or a text. A text knows `**bold**`, lists and links; anything else stays as you typed it. "Insert number" takes in a number of a result, such as an average or a p-value. It then follows its result, so it cannot become wrong unseen. If you remove the result, the text says "number removed". A text without inserted numbers, a comment and the summary get the line "Written before the last update" when results changed after them. "Still right" takes it away.
 
@@ -89,6 +89,18 @@ r.take()
 **Saved files.** Each file that you save stays in the project, as it was, also when its tables are gone. "More", "Saved files" at the top of the page lists them. If an earlier file showed a group that the next one would hide, you are told.
 
 **Several reports.** "More", "Copy this report" makes another one with the same results, for other readers. An update then shows in both; texts, order and choices are its own. "New empty report" begins one without results. A choice at the top changes between them.
+
+**The same report in another project.** "More", "Patterns for all projects…" saves the open report under a name: its title, headings, texts and questions, without a number, a picture or a row. In another project the same menu makes a new report from it. You say which table takes the place of which, and every question is asked anew there. A result that cannot be asked again, such as one of a run, is left out, and the page says which. Values that you typed into a filter or a text go along, so they are shown before you save.
+
+```
+ithax-ml saved report monthly                          # the open report as a pattern
+ithax-ml report from monthly --table people=customers  # in another project
+```
+
+```python
+p.save_for_all("report", "monthly")
+q.report().from_saved("monthly", {"people": "customers"})
+```
 
 **A folder to repeat it.** "More", "Folder to repeat it" makes a folder for a colleague: the report, the code of every result, the versions of all packages and the checksums of your files, without the data. Whoever has the same files gets every number again, and a different file is refused by its name:
 
@@ -1706,7 +1718,7 @@ This matters, because "Results only", the questions below and the list of what a
 | Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
 | Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
 | Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `model_card`, `check_model`, `compare_versions`* (asks), `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `train_again`*, `origin_of_predictions`, `draft_contract` |
-| Report | `add_to_report`*, `read_report`, `write_report`*, `update_report`*, `save_report`* (asks) |
+| Report | `add_to_report`*, `read_report`, `write_report`*, `update_report`*, `report_from_saved`*, `save_report`* (asks) |
 
 **What it has to ask you.** These need your yes, in a form that the assistant cannot fill in:
 

@@ -11,7 +11,7 @@ from test_captions import faults
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import report
+from lowcodeml import library, report
 
 SLOW = 60_000
 
@@ -153,3 +153,47 @@ def test_an_assistant_can_get_fewer_tools(page, workbench, team):
     expect(text).to_contain_text("projects,data,explore,deploy,report")
     args = json.loads(text.inner_text())["mcpServers"]["ithax-ml"]["args"]
     assert "--read-only" in args and args[args.index("--tools") + 1] == "projects,data,explore,deploy,report"
+
+
+def test_a_report_goes_to_another_project_as_a_pattern(page, workbench, team, tmp_path):
+    own = team.report()
+    own.heading("Pay")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/team/explore?table=people&q=chart")
+    page.get_by_role("button", name="Add to report").first.click()
+    expect(page.get_by_text("Added to the report")).to_be_visible()
+    team.add_to_report("Oslo", "summarize", table="people", by=["city"], where="city == 'Oslo'")
+    second = lc.create(tmp_path / "projects" / "second")
+    people(200, seed=5).write_csv(tmp_path / "staff.csv")
+    second.add(tmp_path / "staff.csv", name="staff")
+    second.add(tmp_path / "people.csv", name="fewer")
+
+    open_page(page, workbench)
+    more(page, "Patterns for all projects")
+    box = page.get_by_role("dialog")
+    box.get_by_role("button", name="Save this report as a pattern…").click()
+    expect(box).to_contain_text("Oslo: Oslo")
+    expect(box).to_contain_text("Asks about people.")
+    assert not faults(page)
+    box.get_by_label("Name").fill("monthly pay")
+    box.get_by_role("button", name="Save", exact=True).click()
+    expect(box.get_by_role("button", name="Use monthly pay")).to_be_visible()
+
+    page.goto(f"{page.url.split('#')[0]}#/second/report")
+    expect(page.get_by_role("button", name="Project second")).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    more(page, "Patterns for all projects")
+    page.get_by_role("button", name="Use monthly pay").click()
+    box = page.get_by_role("dialog", name="New report from monthly pay")
+    expect(box).to_be_visible()
+    assert not faults(page)
+    box.get_by_label("Table in place of people").select_option("staff")
+    box.get_by_role("button", name="Make the report").click()
+    expect(page.get_by_role("heading", name="Income by city")).to_be_visible(timeout=SLOW)
+    expect(page.locator("main svg[role=img]").first).to_be_visible()
+    kept = report.findings(second.store)
+    assert [f["title"] for f in kept][:2] == ["Income by city", "Cities"] and kept[-1]["title"] == "Oslo"
+    assert [e["text"] for e in second.report()["entries"] if "text" in e] == ["Pay"]
+    drawn = kept[2]
+    assert drawn["image"] and drawn["chart"] and drawn["table"] == "staff" and "drawing" not in drawn
+    assert "team" not in library.as_file("report", "monthly pay")["text"]

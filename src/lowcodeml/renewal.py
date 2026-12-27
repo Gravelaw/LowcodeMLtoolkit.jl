@@ -12,7 +12,7 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
-from . import data, figures, holds, report, training
+from . import data, figures, holds, report, training, units
 from . import portable as core
 from .portable import PipelineError
 from .portable_network import installed
@@ -109,6 +109,7 @@ def prepare(store: Store, key: str, progress: Progress = silent) -> dict:
     new = _again(store, old, progress)
     if facts := holds.facts(store, new):
         new["facts"] = facts
+    new = units.mark(store, new)
     new |= {"created": now(), "made": report.made_from(store, new)}
     if report.before_the_lock(store, old):
         new["locked_since"] = True
@@ -460,6 +461,7 @@ def drawn(store: Store, key: str, made: dict, of_next: bool) -> dict:
         target.update(report.only_shown(keep))
         if facts := holds.facts(store, target):
             target["facts"] = facts
+        target.update(units.mark(store, target))
 
     return report.change_one(store, key, put)
 

@@ -36,6 +36,7 @@ from . import (
     sql,
     testlog,
     training,
+    units,
 )
 from . import portable as core
 from .draft import Draft
@@ -659,6 +660,7 @@ def _renew_result(
     made = renewal.ask(draft, pattern, progress)
     if found := facts(draft, made):
         made["facts"] = found
+    made = units.mark(draft, made)
     made |= {"created": now(), "made": report.made_from(draft, made)}
     if now_title != title:
         made["own"] = ["title"]

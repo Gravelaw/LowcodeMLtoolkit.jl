@@ -166,16 +166,27 @@ def template(store: Store) -> dict:
             )
         elif entry["id"] in order:
             asks = {k: v for k, v in entry["request"].items() if k in ("action", "params")}
-            entries.append({"title": entry.get("title") or "Result", "asks": asks})
+            pictures = ("draw" not in entry and entry.get("image")) or entry.get("more")
+            entries.append(
+                {"title": entry.get("title") or "Result", "asks": asks}
+                | ({"pictures": True} if pictures else {})
+                | ({"chart": _chart(entry["chart"])} if entry.get("chart") else {})
+            )
         else:
             left.append(f"{places[entry['id']]}. {entry.get('title') or 'Result'}")
     words = report.words(store)
     out: dict[str, Any] = {
-        "title": _title(store, words),
+        "title": (words.get("title") or "").strip() or "Findings",
         "style": words.get("style", "plain"),
         "entries": entries,
     }
     return out | ({"left_out": left} if left else {})
+
+
+def _chart(chart: Any) -> dict:
+    """What a picture shows, in the names of its columns."""
+    kept = {k: chart.get(k) for k in ("kind", "across", "up", "colour", "summary", "columns")}
+    return {k: v for k, v in kept.items() if isinstance(v, str | list)}
 
 
 def _asks_a_table(entry: dict) -> bool:
@@ -214,12 +225,84 @@ def tables_of(pattern: dict) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def in_words(pattern: dict) -> list[str]:
+    """What a pattern holds, one line for each entry."""
+    said = {"heading": "Heading: ", "text": "Text: "}
+    return [said[e["block"]] + e["text"] if "block" in e else e["title"] for e in pattern["entries"]]
+
+
+# Settings of a question that name a column or a way to count. Everything else in it was typed or picked from the rows,
+# also what a later version of the app may ask.
+_COLUMNS = {
+    *("table", "across", "up", "colour", "columns", "panels", "also", "value", "group", "pair", "outcome"),
+    *("patient", "arm", "visit_column", "baseline", "factors", "segments", "first", "second", "by", "time"),
+    *("event", "within", "entry", "ended_by", "adjust", "cluster", "features"),
+}
+_WAYS = {
+    *("kind", "summary", "method", "metric", "figures", "difference", "p_values", "one_row", "how", "limit"),
+    *(
+        "chart",
+        "scale",
+        "permutation",
+        "smooth",
+        "loose",
+        "family",
+        "prep",
+        "learn_weight",
+        "seed",
+        "threads",
+    ),
+}
+
+
+def typed_values(pattern: dict) -> list[dict]:
+    """What the questions of a pattern hold that may come from a table: words of filters, groups that were picked, days
+    and limits."""
+    from .library import in_formula
+
+    out = []
+    for entry in pattern["entries"]:
+        if "asks" not in entry:
+            continue
+        found: list = []
+        for key, value in entry["asks"]["params"].items():
+            # `visit` is a column for the test over several visits, and one visit for an overview.
+            column = key == "visit" and entry["asks"]["action"] == "compare_visits"
+            if key in _COLUMNS or key in _WAYS or column:
+                continue
+            found += in_formula(value) if key == "where" and value else _leaves(value)
+        if found:
+            out.append({"where": entry["title"], "values": list(dict.fromkeys(found))})
+    return out
+
+
+def _leaves(node: Any) -> list:
+    if isinstance(node, dict):
+        return [leaf for value in node.values() for leaf in _leaves(value)]
+    if isinstance(node, list):
+        return [leaf for value in node for leaf in _leaves(value)]
+    return [] if node is None or isinstance(node, bool) or node == "" else [node]
+
+
+def from_saved(store: Store, name: str, tables: dict[str, str] | None = None, progress=None) -> dict:
+    """A new report from a pattern that is kept for all projects. The report remembers which one, and its version."""
+    from . import library
+
+    found = library.get("report", name)
+    made = from_template(store, found, tables, progress)
+    with file_lock(store.path / ".findings.lock"):
+        book = report.book(store)
+        book["others"][made["id"]]["saved"] = library.stamp(found)
+        write_json(store.path / "report.json", book)
+    return {**made, "from": library.stamp(found)}
+
+
 def from_template(store: Store, pattern: dict, tables: dict[str, str] | None = None, progress=None) -> dict:
     """A new report from a pattern: every question is asked again of the tables of this project. `tables` says which
     table takes the place of which, where the names differ. A question that does not fit here is named and left out."""
     from . import renewal
 
-    check_template(pattern)
+    pattern = check_template(pattern)
     known, names = set(store.manifest()["tables"]), {**{t: t for t in tables_of(pattern)}, **(tables or {})}
     if missing := [t for t in tables_of(pattern) if names[t] not in known]:
         raise PipelineError(
@@ -252,9 +335,10 @@ def from_template(store: Store, pattern: dict, tables: dict[str, str] | None = N
         if progress:
             progress(f"Question {count}: {entry['title']}", None)
         try:
-            found = renewal.ask(
-                store, {"title": entry["title"], "request": {"action": asked["action"], "params": params}}
-            )
+            shows = {"image": True} if entry.get("pictures") else {}
+            shows |= {"chart": entry["chart"]} if "chart" in entry else {}
+            question = {"title": entry["title"], "request": {"action": asked["action"], "params": params}}
+            found = renewal.ask(store, question | shows)
             key = uuid.uuid4().hex
             report.keep_finding(store, key, found)
             ids[count] = key
@@ -272,11 +356,13 @@ def from_template(store: Store, pattern: dict, tables: dict[str, str] | None = N
 
         text = blocks.BRACES.sub(place, entry["text"])
         report.write_block(store, "text", text, key=key, strict=False)
-    return {**made, "asked": count, "left_out": failed, "reports": reports(store)}
+    return {**made, "asked": count, "kept": len(ids), "left_out": failed, "reports": reports(store)}
 
 
 def check_template(pattern: dict) -> dict:
     """The pattern without anything that does not belong into one."""
+    from .renewal import repeatable
+
     if (
         not isinstance(pattern, dict)
         or not isinstance(pattern.get("entries"), list)
@@ -296,7 +382,15 @@ def check_template(pattern: dict) -> dict:
             asks = entry.get("asks") or {}
             if not isinstance(asks.get("action"), str) or not isinstance(asks.get("params"), dict):
                 raise PipelineError("A result of this saved report does not say what to ask.", "usage")
+            if not repeatable(asks["action"]):
+                raise PipelineError("This saved report asks something that this app cannot ask.", "usage")
             title = str(entry.get("title") or "Result")[:300]
-            entries.append({"title": title, "asks": {"action": asks["action"], "params": asks["params"]}})
+            one: dict[str, Any] = {
+                "title": title,
+                "asks": {"action": asks["action"], "params": asks["params"]},
+            }
+            one |= {"pictures": True} if entry.get("pictures") is True else {}
+            one |= {"chart": _chart(entry["chart"])} if isinstance(entry.get("chart"), dict) else {}
+            entries.append(one)
     style = pattern.get("style", "plain")
     return {"title": str(pattern["title"])[:LONGEST_NAME], "style": style, "entries": entries}
