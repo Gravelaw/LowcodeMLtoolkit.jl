@@ -117,3 +117,27 @@ jobs:
           test "$RESULT" = success
         env:
           RESULT: ${{ needs.part.result }}
+
+  # The one check that GitHub requires before a merge. It always runs, so it also reports when only documents changed,
+  # and it always has this name, whatever the systems and versions above are. A job that was skipped, stopped or failed
+  # against the plan makes it red.
+  all-checks:
+    name: all checks
+    needs: [changes, docs, part]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "Look for changes: $CHANGES (code changed: ${CODE:-unknown}). Documents: $DOCS. Tests: $PARTS."
+          test "$CHANGES" = success
+          case "$CODE" in
+            true) test "$PARTS" = success ;;
+            false) test "$DOCS" = success ;;
+            *) exit 1 ;;
+          esac
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          DOCS: ${{ needs.docs.result }}
+          PARTS: ${{ needs.part.result }}
