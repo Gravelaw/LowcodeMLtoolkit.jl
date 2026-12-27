@@ -417,6 +417,14 @@ def test_a_copy_has_the_chosen_rows_and_columns(shop, project):
     assert project.add("shop:shop.orders", "all", columns="all")["columns"][-1] == "email"
 
 
+def test_another_database_of_the_same_server_needs_its_own_yes(shop, project):
+    connections.allow(project.store, "shop", ["shop.orders"])
+    connections.require(project.store, "shop", ["shop.orders"])
+    connections.save({**connections.get("shop"), "database": "payroll"}, None, before="shop")
+    with refusal("connection_consent"):
+        connections.require(project.store, "shop", ["shop.orders"])
+
+
 def test_a_copied_project_reads_nothing_before_the_yes(shop, project, tmp_path):
     project.add("shop:shop.orders")
     remote.copy_table(project.store, "shop", "shop.orders", consent=False)
