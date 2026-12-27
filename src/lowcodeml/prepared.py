@@ -16,6 +16,7 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import store_files as files
 from .features import _words_for
 from .portable import FOLD, ROW, PipelineError
 from .project import Store
@@ -67,7 +68,7 @@ def _rows(store: Store, run: dict, spec: dict) -> pl.DataFrame:
         return core.apply_steps(
             raw_inputs(store, run, run["types"], rows), run["steps"], scoring=True, code=code
         )[0]
-    return pl.read_parquet(tables.split_file(store, run["split"], "dev"), glob=False)
+    return files.read(tables.split_file(store, run["split"], "dev"))
 
 
 def _matrix(df: pl.DataFrame, spec: dict, state: list[dict]) -> np.ndarray:

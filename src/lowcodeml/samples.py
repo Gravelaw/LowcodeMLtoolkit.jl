@@ -31,9 +31,14 @@ def folder(store: Store) -> Path:
     return place
 
 
+def _beside(store: Store, rows: Path) -> Path:
+    """Some rows of a filter lie with that filter, so they come and go without the sample of the whole table."""
+    return rows.parent if rows.parent.name == "only" else folder(store)
+
+
 def _name(store: Store, table: str, rows: Path, part: str = "") -> Path:
     key = digest([str(rows.relative_to(store.path).as_posix()), ROWS, part])
-    return folder(store) / f"{table}-{key}.sample"
+    return _beside(store, rows) / f"{table}-{key}.sample"
 
 
 def _keep(store: Store, rows: pl.DataFrame, place: Path) -> None:
@@ -53,9 +58,15 @@ def _remove_others(store: Store, table: str, rows: Path) -> None:
     """Samples of the table as it was before. After a split they would still hold test rows."""
     mine = re.compile(rf"{re.escape(table)}-[0-9a-f]+\.sample")
     now = _name(store, table, rows)
-    for file in folder(store).iterdir():
+    for file in folder(store).iterdir() if rows.parent.name != "only" else []:
         if mine.fullmatch(file.name) and file != now:
             with contextlib.suppress(OSError):  # Windows: still being read
+                file.unlink()
+    filters, own = re.compile(rf"{re.escape(table)}-[0-9a-f]+-"), tables.only_of(store, table, rows)
+    place = folder(store) / "only"
+    for file in place.iterdir() if place.is_dir() and rows.parent != place else []:
+        if filters.match(file.name) and not file.name.startswith(own):
+            with contextlib.suppress(OSError):
                 file.unlink()
 
 

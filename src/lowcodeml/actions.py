@@ -16,12 +16,16 @@ from typing import Any
 import polars as pl
 
 from . import (
+    about,
     beside,
+    blanks,
     chartmaker,
     charts,
     check,
+    checklist,
     clean,
     cluster,
+    codes,
     combine,
     dashboards,
     data,
@@ -33,6 +37,7 @@ from . import (
     formulas,
     insight,
     library,
+    measures,
     networks,
     notes,
     origin,
@@ -47,6 +52,7 @@ from . import (
     registry,
     related,
     renames,
+    renewal,
     reshape,
     reuse,
     samples,
@@ -54,19 +60,22 @@ from . import (
     similar,
     space,
     sql,
+    standout,
     stats,
     summary,
     survival,
     target,
+    testlog,
     training,
     tryrow,
+    versus,
     visits,
     watch,
 )
 from . import rules as table_rules
 from .portable import PipelineError
 from .profile import profile
-from .project import TASKS, Store
+from .project import TASKS, Store, check_name
 from .scoring import Scorer
 
 Progress = Callable[[str, float | None], None]
@@ -102,6 +111,9 @@ def set_task(store: Store, task: str) -> dict:
                 released = {*manifest.get("released", []), *locked.values()}
                 manifest["released"] = sorted(released)
                 manifest.pop("locks", None)
+            if task == "analysis":
+                for entry in manifest["tables"].values():
+                    entry.pop("locked", None)
 
     store.update(change)
     if before != task:
@@ -157,12 +169,14 @@ def score(
     name: str = "predictions.csv",
     reasons: int = 0,
     live: bool = False,
+    skip_bad: bool = False,
     rename: dict[str, str] | None = None,
     original_tables: dict[str, str | None] | None = None,
 ) -> dict:
     """Score a table of the project into its exports folder. With `original_tables`, the rows come from the tables behind the
-    one that the model learned from: {name then: table with the new rows}. `live` counts its rows as use of the model. `rename` says
-    which columns the model knows under another name: {column of the table: input of the model}."""
+    one that the model learned from: {name then: table with the new rows}. `live` counts its rows as use of the model.
+    With `skip_bad` rows with a value that does not fit go to a file beside it, instead of stopping the others. `rename`
+    says which columns the model knows under another name: {column of the table: input of the model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
@@ -176,6 +190,7 @@ def score(
     if run:
         run_id = training.get_run(store, run)["id"]
         scorer = Scorer(store.path / "runs" / run_id, f"run {run_id}")
+        scorer.learned = training.learned(store, training.get_run(store, run_id), scorer)
     elif model:
         folder = registry.resolve(store, model)
         registry.verify(folder)
@@ -208,6 +223,7 @@ def score(
             reasons=reasons,
             recorder=recorder,
             with_ids=True,
+            rejects=out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None,
             rename=rename or (None if run else renames.remembered(store, renames.key_of(folder), columns)),
         )
         if rename and not run:  # files with the same columns are read the same way from now on
@@ -217,6 +233,13 @@ def score(
     finally:
         if recorder:
             recorder.close()
+
+
+def describe_model(store: Store, model: str) -> dict:
+    """The description for programmers (OpenAPI) that a service with this version shows."""
+    from .serve import create_app
+
+    return create_app(registry.resolve(store, model)).openapi()
 
 
 def missing_columns(store: Store, table: str, model: str | None = None, run: str | None = None) -> dict:
@@ -306,6 +329,17 @@ def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
     return finding_of(store, "try_row", {"run": model, **asked})
 
 
+def pack_report(store: Store, name: str = "report") -> dict:
+    """The folder to repeat every number of the report, among the exports of the project."""
+    from .pack import pack
+
+    place, number = store.path / "exports" / check_name(name, "folder name"), 1
+    while place.exists():
+        number += 1
+        place = place.with_name(f"{name}-{number}")
+    return pack(store, place)
+
+
 def network_code(store: Store, network: str | None = None, graph: dict | None = None) -> dict:
     return {"code": networks.network_code(store, network, graph)}
 
@@ -346,6 +380,11 @@ BACKGROUND: dict[str, Callable] = {
     "profile": profile,
     "suggest_cleaning": clean.suggest,
     "overview": overview.overview,
+    "about": about.about,
+    "stands_out": standout.stands_out,
+    "blank_patterns": blanks.patterns,
+    "compare_tables": versus.compare,
+    "keep_differences": versus.keep,
     "preview_step": clean.preview_step,
     "check_rules": table_rules.check_table,
     "similar": similar.similar,
@@ -361,6 +400,8 @@ BACKGROUND: dict[str, Callable] = {
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
+    "make_list": checklist.make_list,
+    "read_list": checklist.read_list,
     "save_copy": data.save_copy,
     "save_file": data.save_file,
     "prepared": prepared.prepared,
@@ -372,14 +413,21 @@ BACKGROUND: dict[str, Callable] = {
     "drift": drift_check,
     "add_outcomes": watch.add_outcomes,
     "free_space": space.free_space,
+    "update_report": renewal.prepare_all,
+    "pack_report": pack_report,
 }
 IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
     "types": set_types,
     "roles": set_roles,
     "name_groups": patterns.name_groups,
+    "lists": checklist.lists,
     "compare_unusual": patterns.compare_unusual,
     "known_before": data.set_known_before,
+    "codes": codes.to_name,
+    "name_codes": codes.set_names,
+    "names_from_file": codes.from_upload,
+    "measures": measures.set_measures,
     "independent": related.set_independent,
     "count_once": data.set_counts_once,
     "rows_per_id": data.rows_per_id,
@@ -436,6 +484,7 @@ IMMEDIATE: dict[str, Callable] = {
     "kept_overview": overview.kept_overview,
     "first_look": overview.first_look,
     "set_aside": overview.set_aside,
+    "may_explore": data.set_fine,
     "explain_change": explore.explain_change,
     "describe_groups": describe.describe_groups,
     "compare_groups": stats.compare_groups,
@@ -445,7 +494,11 @@ IMMEDIATE: dict[str, Callable] = {
     "regression": stats.regression,
     "survival_curves": survival.survival_curves,
     "survival_factors": survival.survival_factors,
-    "test_log": stats.test_log,
+    "test_log": testlog.test_log,
+    "test_questions": testlog.test_questions,
+    "set_question": testlog.set_question,
+    "logged_test": testlog.logged_test,
+    "test_again": testlog.test_again,
     "note_run": lambda store, run, seen=None, **changes: notes.write(store, run, changes, seen=seen),
     "summary": lambda store, run, parts=None: summary.summary(store, run, parts),
     "missing_columns": missing_columns,
@@ -495,6 +548,8 @@ IMMEDIATE: dict[str, Callable] = {
     "backtest_view": forecasting.backtest_view,
     "forecast_view": forecasting.forecast_view,
     "live_use": watch.live_use,
+    "outcomes_arrive": watch.set_arrival,
+    "describe_model": describe_model,
     "gates": registry.gates,
     "promote": registry.promote,
     "rollback": registry.rollback,
@@ -514,6 +569,7 @@ _STATISTICS = {
     "regression",
     "survival_curves",
     "survival_factors",
+    "test_again",
     "test_log",
     "time_pattern",
 }
@@ -561,6 +617,19 @@ def _quick_look(store: Store, done: Any, progress: Progress) -> None:
 
 
 def run_action(store: Store, name: str, params: dict, progress: Progress | None = None) -> Any:
+    """Every action of the browser, of background jobs and of AI assistants runs here."""
+    from . import advice
+
+    try:
+        return _run(store, name, params, progress)
+    except PipelineError as error:
+        better = advice.helped(store, error, params)
+        if better is error:
+            raise
+        raise better from error
+
+
+def _run(store: Store, name: str, params: dict, progress: Progress | None) -> Any:
     function = BACKGROUND.get(name) or IMMEDIATE.get(name)
     if function is None:
         raise PipelineError(f"Unknown action '{name}'.", "not_found")

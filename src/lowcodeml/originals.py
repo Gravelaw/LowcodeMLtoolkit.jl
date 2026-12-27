@@ -21,6 +21,7 @@ from . import data as tables
 from . import portable as core
 from . import portable_sources as ps
 from . import sql
+from . import store_files as stored
 from .portable import ROW, PipelineError
 from .project import Store, digest, read_json, write_json
 
@@ -73,9 +74,9 @@ def _checked(store: Store, meta: dict, spec: dict) -> dict:
             raise PipelineError(said["why"], "sources")
         return said
     try:
-        found = _try(
-            store, recipe, versions, needed, _spare(store, recipe, meta["source"].get("made", {}), answers)
-        )
+        spare = _spare(store, recipe, meta["source"].get("made", {}), answers)
+        with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
+            found = _try(store, recipe, versions, needed, spare, Path(folder))
     except PipelineError as error:
         write_json(kept, {"why": str(error)})
         raise
@@ -218,7 +219,12 @@ def _spare(store: Store, recipe: dict, made: dict, answers: list[str]) -> dict[s
 
 
 def _try(
-    store: Store, recipe: dict, versions: dict[str, dict], needed: dict, spare: dict[str, list[str]]
+    store: Store,
+    recipe: dict,
+    versions: dict[str, dict],
+    needed: dict,
+    spare: dict[str, list[str]],
+    folder: Path,
 ) -> dict:
     """Refuse a query that gives a row another answer when other rows come with it, by trying it."""
     first, wanted = recipe["first"], list(needed)
@@ -228,9 +234,13 @@ def _try(
 
     current = {n for n, meta in versions.items() if meta["id"] == store.table_entry(n)["snapshot"]}
     rows = imported(first).head(TRIED).collect().drop(ROW)
-    ready: dict[str, Any] = {
-        n: tables.view_path(store, n) if n in current else imported(n) for n in recipe["tables"] if n != first
-    }
+    ready: dict[str, Any] = {}
+    for at, name in enumerate(n for n in recipe["tables"] if n != first):
+        if name not in current:
+            ready[name] = imported(name)
+            continue
+        ready[name] = folder / f"ready-{at}.parquet"  # the project may keep its rows in another form
+        stored.scan(tables.view_path(store, name)).sink_parquet(ready[name])
 
     def result(some: pl.DataFrame, recipe: dict = recipe, blank: bool = False) -> pl.DataFrame:
         given = {**ready, first: some.with_row_index(ROW).with_columns(pl.col(ROW).cast(pl.Int64)).lazy()}

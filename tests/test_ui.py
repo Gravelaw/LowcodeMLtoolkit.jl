@@ -39,6 +39,7 @@ from test_whole_rows import islands
 
 import lowcodeml as lc
 from lowcodeml import dashboards
+from lowcodeml.training import get_run
 
 expect.set_options(timeout=PATIENCE * 1000)
 
@@ -157,6 +158,8 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     go("Data")
     page.get_by_role("link", name="Query with SQL").click()
     pad = page.get_by_label("Query", exact=True)
+    # The page writes a first query, which would stand beside what is typed before it is there.
+    expect(pad).not_to_have_value("")
     pad.fill("SELECT city, count(*) AS people FROM people GROUP BY city ORDER BY city")
     pad.press("Control+Enter")
     expect(
@@ -171,6 +174,7 @@ def test_from_a_file_to_a_tested_model(page, workbench, csv):
     go("Report")
     with page.expect_download() as saved:
         click("Save as HTML")
+        click("Save the file")
     assert "income" in saved.value.path().read_text("utf-8")
     assert not problems
 
@@ -435,8 +439,10 @@ def test_a_forecast_from_the_pattern_to_the_next_months(page, workbench, tmp_pat
 
     page.get_by_role("button", name="Register…").click()
     page.get_by_role("dialog").get_by_role("button", name="Register").click()
-    page.get_by_role("button", name="Forecast", exact=True).click()
-    expect(page.get_by_role("figure", name="Forecast of sales, Rome")).to_be_visible()
+    expect(page.get_by_text("in production").first).to_be_visible(timeout=60_000)
+    page.get_by_role("navigation", name="Show").get_by_role("link", name="Use").click()
+    page.get_by_role("button", name="Forecast", exact=True).click(timeout=60_000)
+    expect(page.get_by_role("figure", name="Forecast of sales, Rome")).to_be_visible(timeout=60_000)
     page.get_by_role("button", name="Add to report").first.click()
     page.get_by_label("Check the accuracy on newer rows").check()
     page.get_by_role("button", name="Check", exact=True).click()
@@ -588,6 +594,44 @@ def test_a_page_is_not_drawn_again_when_its_own_measuring_ends(page, workbench, 
     expect(page.locator("#first")).to_have_count(1)
 
 
+def test_a_network_that_rebuilds_rows_stands_beside_simpler_methods(torch, page, workbench, tmp_path):
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    shoppers()[0].write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "shop")
+    project.add(tmp_path / "shoppers.csv")
+    project.roles("shoppers", id="id")
+    project.save_network("own", project.network("simple"))
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Which rows are unusual?").click()
+    middle = page.get_by_role("spinbutton", name="Numbers in the middle")
+    expect(middle).to_be_hidden()
+    page.get_by_role("combobox", name="Method").select_option("autoencoder")
+    expect(middle).to_have_value("8")
+    page.get_by_role("combobox", name="Network").select_option("own")
+    expect(middle).to_be_hidden()
+    page.get_by_role("combobox", name="Network").select_option("")
+    middle.fill("2")
+    page.get_by_label("Layers before the middle").fill("16")
+    page.get_by_text("How it learns").click()
+    page.get_by_label("Hide a value by").select_option("blank")
+    page.get_by_label("Rounds, at most").fill("10")
+    page.get_by_role("button", name="Find unusual rows").click()
+    beside = page.get_by_role("region", name="Beside two simpler methods")
+    expect(beside.last).to_contain_text("isolation forest")
+    expect(page.get_by_role("figure", name="How the network learned")).to_be_visible()
+    expect(page.get_by_role("figure", name="How well each column comes back")).to_contain_text("spend")
+    page.get_by_role("button", name="Add the simpler methods to the report").click()
+    expect(page.get_by_role("link", name="Report (1)")).to_be_visible()
+    run = get_run(project.store, 1)
+    asked = {"middle": 2, "layers": "16", "noise_kind": "blank", "max_epochs": 10, "noise": 0.2}
+    assert asked.items() <= run["spec"]["params"].items()
+    assert not problems
+
+
 def test_groups_and_unusual_rows(page, workbench, tmp_path):
     """No target: find groups, read the charts, keep one, then find unusual rows and score with them."""
     problems = []
@@ -649,6 +693,78 @@ def test_groups_and_unusual_rows(page, workbench, tmp_path):
     page.get_by_role("button", name="Predict", exact=True).click()
     expect(page.get_by_role("heading", name="600 predictions for shoppers")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
+    expect(page.get_by_text("So far this project answers questions about data")).to_be_visible()
+    assert not problems
+
+
+def test_groups_count_rows_by_their_weight(page, workbench, tmp_path):
+    table = shoppers()[0].with_columns(people=pl.int_range(pl.len()) % 4 + 1)
+    table.write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "shop")
+    project.add(tmp_path / "shoppers.csv")
+    project.roles("shoppers", id="id", people="weight")
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Which rows are alike?").click()
+    weigh = page.get_by_label("Count rows by their weight")
+    expect(weigh).to_be_checked()
+    expect(page.get_by_text("Each row counts by people.")).to_be_visible()
+    page.get_by_role("combobox", name="Method").select_option("gaussian_mixture")
+    expect(weigh).to_be_disabled()
+    expect(weigh).not_to_be_checked()
+    page.get_by_role("combobox", name="Method").select_option("kmeans")
+    page.get_by_role("button", name="Find groups").click()
+    expect(page.get_by_role("columnheader", name="Share, by weight").first).to_be_visible(timeout=60_000)
+    take(page, "Question", "Which rows are unusual?")
+    expect(weigh).to_be_disabled()
+    page.get_by_role("button", name="Find unusual rows").click()
+    expect(page.get_by_text("The weights in 'people' were not used.")).to_be_visible(timeout=60_000)
+
+
+def test_flagged_rows_become_a_list_and_a_table_to_train_on(page, workbench, tmp_path):
+    table = shoppers()[0]
+    table.write_csv(tmp_path / "shoppers.csv")
+    project = lc.create(tmp_path / "projects" / "shop")
+    project.add(tmp_path / "shoppers.csv")
+    project.roles("shoppers", id="id")
+    project.find_unusual("shoppers", handle="50/1000")
+    problems = []
+    page.on("pageerror", lambda error: problems.append(str(error)))
+    page.goto(workbench)
+    page.get_by_role("link", name="shop").first.click()
+    page.get_by_role("navigation").get_by_role("link", name="Explore").click()
+    page.get_by_role("link", name="Which rows are unusual?").click()
+    page.get_by_role("button", name="Make a list to check…").click()
+    dialog = page.get_by_role("dialog", name="Make a list to check")
+    expect(dialog.get_by_role("spinbutton", name="Flagged rows")).to_have_value("30")
+    dialog.get_by_role("button", name="Make the list").click()
+    expect(dialog).to_contain_text("30 flagged rows and 6 random ones, mixed")
+    with page.expect_download() as got:
+        dialog.get_by_role("button", name="Download").click()
+    got.value.save_as(tmp_path / "list.csv")
+    dialog.get_by_role("button", name="Close", exact=True).last.click()
+    lists = page.get_by_role("region", name="Lists to check")
+    expect(lists).to_contain_text("Not read back yet")
+
+    # The verdict column comes back filled in, the first time with a word that is none.
+    sheet = pl.read_csv(tmp_path / "list.csv", infer_schema=False)
+    sheet.with_columns(verdict=pl.lit("perhaps")).write_csv(tmp_path / "perhaps.csv")
+    dear = pl.col("spend").cast(pl.Float64) > 100
+    sheet.with_columns(verdict=pl.when(dear).then(pl.lit("yes")).otherwise(pl.lit("no"))).write_csv(
+        tmp_path / "back.csv"
+    )
+    lists.get_by_role("button", name="Read the checked list").click()
+    dialog = page.get_by_role("dialog", name="Read the checked list")
+    dialog.get_by_label("Checked file").set_input_files(tmp_path / "perhaps.csv")
+    expect(dialog).to_contain_text("perhaps.csv")
+    dialog.get_by_role("button", name="Read the list").click()
+    expect(dialog).to_contain_text("A verdict is yes or no")
+    dialog.get_by_label("Checked file").set_input_files(tmp_path / "back.csv")
+    dialog.get_by_role("button", name="Read the list").click()
+    expect(dialog).to_contain_text("of 30 flagged rows were real, and")
+    expect(lists).to_contain_text("of 30 flagged rows were real, and")
+    dialog.get_by_role("button", name="Train a model on it").click()
     expect(page.get_by_text("So far this project answers questions about data")).to_be_visible()
     assert not problems
 
@@ -904,6 +1020,35 @@ def test_the_width_of_the_panes_is_set_and_stays(page, workbench, csv, tmp_path)
     assert width("#top") == 240
 
 
+def test_from_no_file_to_a_first_model_with_practice_data(page, workbench):
+    """One click makes the project. The app then warns about the column that is only known afterwards."""
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.get_by_role("button", name="Try it with practice data").click()
+    expect(page.get_by_role("heading", name="customers", level=1)).to_be_visible()
+    expect(page.get_by_text("Made-up data for practice")).to_be_visible()
+    page.get_by_role("link", name="Choose what to predict").click()
+    box = page.get_by_role("dialog")
+    box.get_by_role("radio", name="left").check()
+    box.get_by_role("button", name="Next", exact=True).click()
+    expect(box).to_contain_text("Do you know closing_fee before left?")
+    box.get_by_role("button", name="No, leave closing_fee out").click()
+    expect(box).not_to_contain_text("Do you know closing_fee before left?")
+    box.get_by_role("button", name="Next", exact=True).click()
+    box.get_by_role("button", name=re.compile("^Set .*aside")).click()
+    page.get_by_role("navigation", name="Pages").get_by_role("link", name="Model").click()
+    page.get_by_role("button", name="Train", exact=True).click()
+    expect(page.get_by_role("heading", name="Run 0001, Logistic regression")).to_be_visible(timeout=60_000)
+    expect(page.get_by_text("Made-up data for practice")).to_be_visible()
+    # With a project there, the page is about the projects, and none of them is made again.
+    page.goto(f"{workbench.split('#')[0]}#/")
+    expect(page.get_by_role("link", name="practice", exact=True)).to_be_visible()
+    expect(page.get_by_text("Made-up data for practice")).to_have_count(0)
+    assert not problems
+
+
 def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, tmp_path):
     """Diagrams, charts, tables and the drawing of a network: by dragging, with the keys, and kept."""
     problems = []
@@ -990,6 +1135,17 @@ def test_large_panes_are_made_higher_and_fill_the_screen(page, workbench, csv, t
     expect(chart).to_be_visible()
     drawn()
     assert abs(height(".chart-box .plot") - before - 150) <= 3
+    # The sentence about the chart comes along to the full screen, where the rest of the page is not.
+    said = page.locator(".says .lead").first.inner_text()
+    page.locator(".chart-box").first.get_by_role("button", name="Full screen").click()
+    expect(page.locator(".chart-box:fullscreen .lead")).to_have_text(said)
+    page.locator(".chart-box").first.get_by_role("button", name="Leave full screen").click()
+    expect(page.locator(".chart-box .lead:visible")).to_have_count(0)
+
+    # The query starts at its lowest height, so the arrow up leaves it there.
+    page.goto(f"{base}#/tall/data?view=sql")
+    edge("Height of the query").press("ArrowUp")
+    assert height(".pad-text") == 160
 
     page.goto(f"{base}#/tall/data?view=combine")
     page.get_by_role("checkbox", name=re.compile("^other")).check()
@@ -1802,7 +1958,7 @@ def test_what_was_saved_is_shown_and_can_be_undone(page, workbench, tmp_path):
     dialog.get_by_label("Also undo the 1 change in players").check()
     click("Save", dialog)
     expect(page.get_by_role("heading", name="players cleaned")).to_be_visible()
-    assert p.frame("players cleaned").height == 75
+    assert p.frame("players cleaned").height == 60  # the 15 test rows among the 75 are locked here too
     assert p.store.table_entry("players")["steps"] == []
 
     step(page, "Copy")
@@ -2002,15 +2158,19 @@ def test_a_model_in_use(page, tmp_path, workbench, csv):
     p.register(p.train("logistic"), "churn")
     page.goto(workbench)
     page.goto(workbench.split("#")[0] + "#/live/deploy")
+    tabs = page.get_by_role("navigation", name="Show")
+    tabs.get_by_role("link", name="Watch").click()
     expect(page.get_by_text("Nothing recorded yet.")).to_be_visible()
+    tabs.get_by_role("link", name="Use").click()
     page.get_by_role("combobox", name="Rows").select_option("people")
     page.get_by_label("Count these rows as real use of the model").check()
     page.get_by_role("button", name="Predict", exact=True).click()
+    page.get_by_text("They count as use of the model").get_by_role("link", name="Watch").click(timeout=60_000)
     expect(page.get_by_role("figure", name="Rows in use")).to_be_visible()
     expect(page.get_by_text("No verdict on accuracy yet")).to_be_visible()
     page.get_by_text("Add what really happened").click()
     page.get_by_role("button", name="Add outcomes").click()
-    expect(page.get_by_text("400 outcomes added.")).to_be_visible()
+    expect(page.get_by_text("400 matched.")).to_be_visible(timeout=60_000)
     expect(page.get_by_text("Where outcomes are known")).to_be_visible()
     expect(page.get_by_role("figure", name="Expected and real share")).to_be_visible()
 
@@ -2119,6 +2279,8 @@ def test_the_menu_says_what_uses_each_table(page, workbench, csv, tmp_path):
     page.get_by_role("navigation", name="Pages").get_by_role("link", name="Model").click()
     expect(menu.locator("[aria-current]")).to_have_count(1)
     expect(menu.locator("[aria-current]")).to_contain_text("people cleaned")
+    # A page that opens takes the focus once, and the key must not go to its title.
+    expect(page.get_by_role("heading", name="Model", level=1)).to_be_focused()
     more = line("people cleaned").get_by_role("button", name="What uses people cleaned")
     more.press("Enter")
     told = page.get_by_role("group", name="What uses people cleaned")
@@ -2136,6 +2298,37 @@ def test_the_menu_says_what_uses_each_table(page, workbench, csv, tmp_path):
     page.get_by_role("navigation", name="Pages").get_by_role("link", name="Report").click()
     expect(menu.locator("[aria-current]")).to_have_count(0)
     assert not problems
+
+
+def test_many_tables_can_be_searched_in_the_menu(page, workbench, csv, tmp_path):
+    p = lc.create(tmp_path / "projects" / "many")
+    for n in range(14):
+        p.add(csv, name=f"people {n}")
+    page.goto(workbench)
+    page.goto(f"{workbench.split('#')[0]}#/many/report")
+    menu = page.get_by_role("navigation", name="Tables")
+    expect(menu.get_by_role("link", name="people 13")).to_be_visible()
+    expect(menu.get_by_role("searchbox")).to_have_count(0)
+    p.save_copy("people 3", "orders")
+    page.reload()
+    field = menu.get_by_role("searchbox", name="Search tables")
+    field.press_sequentially(" ORD")
+    expect(menu.get_by_role("status")).to_have_text("1 of 15 tables")
+    expect(menu.locator("[data-table]:visible")).to_have_count(1)
+    menu.get_by_role("link", name="orders").click()
+    expect(page.get_by_role("heading", name="orders", level=1)).to_be_visible()
+    expect(field).to_have_value(" ORD")  # the menu was drawn again
+    expect(menu.locator("[data-table]:visible")).to_have_count(1)
+    field.fill("")
+    expect(menu.locator("[data-table]:visible")).to_have_count(15)
+
+    page.get_by_role("button", name="Fold the menu").click()
+    page.get_by_role("button", name="Tables", exact=True).press("Enter")
+    page.get_by_role("searchbox", name="Search tables").fill("people 1")
+    expect(page.locator(".rail [data-table]:visible")).to_have_count(5)
+    page.keyboard.press("Escape")
+    page.set_viewport_size({"width": 360, "height": 760})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 def test_the_menu_says_which_table_is_being_worked_on(page, workbench, csv, tmp_path):
@@ -2221,7 +2414,7 @@ def test_the_menu_and_the_pages_fit_every_screen(page, tmp_path, workbench, csv)
     base = workbench.split("#")[0]
     page.set_viewport_size({"width": 390, "height": 800})
     for view in ["", "fit/data", "fit/data?view=rows", "fit/data?view=combine", "fit/data?view=sql",
-                 "fit/data?view=space", "fit/data?table=people&view=clean", "fit/explore", "fit/model", "fit/deploy", "fit/report", "fit/project"]:  # fmt: skip
+                 "fit/data?view=space", "fit/data?table=people&view=clean", "fit/explore", "fit/model", "fit/deploy", "fit/deploy?tab=watch", "fit/deploy?tab=versions", "fit/report", "fit/project"]:  # fmt: skip
         page.goto(f"{base}#/{view}")
         expect(page.locator("#main h1")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), view
@@ -2286,13 +2479,13 @@ def test_the_button_of_the_left_panel_is_always_in_reach(page, workbench, csv, t
     question = page.get_by_role("button", name="Question: Why did a number change?")
     question.press("Enter")
     cards = page.get_by_role("group", name="Question", exact=True).get_by_role("button")
-    expect(cards.nth(6)).to_be_focused()
+    expect(cards.nth(7)).to_be_focused()
     page.keyboard.press("ArrowUp")
-    expect(cards.nth(4)).to_be_focused()
+    expect(cards.nth(5)).to_be_focused()
     page.keyboard.press("Escape")
     expect(question).to_be_focused()
     question.press("Enter")
-    expect(cards.nth(6)).to_be_focused()
+    expect(cards.nth(7)).to_be_focused()
     page.keyboard.press("Home")
     page.keyboard.press("Enter")
     expect(page.get_by_role("button", name="Question: Make a chart")).to_be_visible()
@@ -3089,6 +3282,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     page.goto(workbench)
     page.get_by_role("link", name="demo").first.click()
     page.get_by_role("navigation").get_by_role("link", name="Deploy").click()
+    page.get_by_role("link", name="Versions").click()
     expect(page.get_by_text("Version 3 went live on")).to_contain_text("number 3")
     expect(page.get_by_text("Version 3 went live on")).to_contain_text("set aside: final evaluation")
     page.get_by_role("button", name="Roll back…").click()
@@ -3104,6 +3298,7 @@ def test_a_way_back_that_is_out_of_date_is_refused(page, workbench, split, tmp_p
     expect(page.get_by_text("Version 2 was put back on")).to_contain_text(
         "When it was promoted, 1 check failed"
     )
+    page.get_by_role("navigation", name="Show").get_by_role("link", name="Use").click()
 
     # A table without a column of the model can be chosen, to see which one is missing.
     page.get_by_role("combobox", name="Rows").select_option("renamed")
@@ -3435,7 +3630,7 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
     expect(page.get_by_label("Summary")).to_have_value("No arm stands out")
     expect(comment).to_have_value("Look at spring")
 
-    names = page.locator("main section h2")
+    names = page.locator("main section h2").filter(has_not_text="How this was done")
     order = names.all_inner_texts()
     page.get_by_role("button", name=f"Remove {order[0]}", exact=True).click()
     expect(names).to_have_count(1)
@@ -3445,6 +3640,7 @@ def test_the_report_keeps_words_cautions_and_order(page, workbench, tmp_path):
 
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "report.html")
     page.goto((tmp_path / "report.html").as_uri())
     for text in ("Zoomed in: only day from", "The table t has changed since this was made.", "Look at spring",
@@ -3465,7 +3661,7 @@ def test_the_report_draws_what_came_from_elsewhere_and_moves_results(page, workb
         page.goto(f"{page.url.split('#')[0]}#/doors/report")
     expect(page.locator("svg.kept")).to_have_count(1)
     assert "<svg" in p.store.path.joinpath("findings.json").read_text("utf-8")
-    names = page.locator("main section h2")
+    names = page.locator("main section h2").filter(has_not_text="How this was done")
     page.get_by_role("button", name="Move Rows per arm down").click()
     expect(names).to_have_text(["First rows", "Rows per arm"])
     assert [r["title"] for r in p.report()["results"]] == ["First rows", "Rows per arm"]
@@ -3488,6 +3684,7 @@ def test_the_report_draws_what_came_from_elsewhere_and_moves_results(page, workb
     assert report.findings(p.store)[0]["comment"] == "Mine"
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "browser.html")
     p.report(tmp_path / "python.html")
     assert (tmp_path / "browser.html").read_bytes() == (tmp_path / "python.html").read_bytes()
@@ -3509,6 +3706,7 @@ def test_the_saved_report_warns_above_the_chart_and_writes_years_plainly(page, w
     page.goto(f"{home}/report")
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as HTML").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "report.html")
     page.goto((tmp_path / "report.html").as_uri())
     care = page.locator(".care")
@@ -4280,7 +4478,7 @@ def test_a_row_is_tried_by_hand(page, workbench, tmp_path):
     expect(answer.locator(".lead")).to_contain_text("Chance of")
     page.get_by_role("spinbutton", name="income").fill("99999")
     expect(answer.locator(".lead")).to_contain_text("was ")
-    expect(answer.get_by_text("above all values the model has learned from")).to_be_visible()
+    expect(answer.get_by_text("far outside the training rows")).to_be_visible()
     expect(answer.get_by_text("not what would happen if you changed it")).to_be_visible()
     known, locked = (p.store.path.glob(f"splits/*/{n}.parquet") for n in ("dev", "test"))
     key = run["spec"]["id"]
@@ -4430,7 +4628,7 @@ def test_the_first_table_of_a_study(page, workbench, tmp_path):
     assert "arm = a (20)" in got.value.path().read_text(encoding="utf-8")
     page.get_by_role("button", name="Add to report").first.click()
     page.goto(f"{page.url.split('#')[0]}#/study/report")
-    page.get_by_text("Numbers", exact=True).click()
+    page.get_by_text("Table 1", exact=True).click()
     expect(page.get_by_role("cell", name="score, median (quartiles)")).to_be_visible()
 
 
@@ -4683,7 +4881,7 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     expect(tip).to_contain_text("of its rows up to here")
     choose("Colour", "city")
     choose("Kind of chart", "cumulative")
-    expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ and \d+% for \w+"))
+    expect(lead).to_contain_text(re.compile(r"At \d+ or less: \d+% for \w+ = \w+ and \d+% for \w+ = \w+"))
 
     choose("Colour", "")
     choose("Across", "city")
@@ -4719,6 +4917,11 @@ def test_the_shapes_of_groups_are_drawn_and_read(page, workbench, tmp_path):
     expect(tip).to_contain_text("95% range")
     choose("Kind of chart", "smooth")
     expect(lead).to_contain_text("The smooth line of price is highest near")
+    choose("Kind of chart", "distance")
+    expect(lead).to_contain_text("of the straight line. The farthest is")
+    stage.focus()
+    page.keyboard.press("ArrowRight")
+    expect(tip).to_contain_text(re.compile("(above|below) the line"))
     choose("Kind of chart", "contours")
     expect(lead).to_contain_text("Rows are densest near")
     box = stage.locator("svg").bounding_box()
@@ -4792,6 +4995,15 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     press("button", "Clear")
     expect(rows).to_have_text("900 of 900 rows")
 
+    # Over the full width a chart spans both columns, and its words keep their size.
+    size = "(e) => [e.offsetWidth, getComputedStyle(e.querySelector('h2')).fontSize]"
+    half, words = parts.nth(0).evaluate(size)
+    for name, times in (("Full width", 2), ("Half width", 1)):
+        parts.nth(0).locator(".tile-menu > button").press("Enter")
+        press("button", name, page.locator(".menu:popover-open"))
+        wide, now = parts.nth(0).evaluate(size)
+        assert round(wide / half) == times and now == words
+
     # The order, taking a chart away and bringing it back.
     first = parts.nth(0).locator("h2")
     was = first.inner_text()
@@ -4823,9 +5035,108 @@ def test_a_dashboard_is_made_filtered_and_ordered_with_keys_alone(page, workbenc
     page.locator(".head").get_by_role("button", name="More").click()
     with page.expect_download() as saved:
         page.get_by_role("button", name="Save as a page").click()
+        page.get_by_role("button", name="Save the file").click()
     saved.value.save_as(tmp_path / "trial.html")
     text = (tmp_path / "trial.html").read_text(encoding="utf-8")
     assert "Filters do not work in this file" in text and "Rows in Jun 2024" in text
+    assert not problems
+
+
+def test_several_measures_in_one_column(page, workbench, tmp_path):
+    rng, rows = np.random.default_rng(4), []
+    for patient in range(1, 61):
+        for visit in (1, 2, 3):
+            for test, middle in (("glucose", 5.5), ("sodium", 140), ("platelets", 250)):
+                rows.append((patient, visit, test, round(float(rng.normal(middle, middle / 20)), 2)))
+    rows.append((8, 2, "glucose", 9.99))
+    lab = pl.DataFrame(rows, ["patient_id", "visit", "test", "value"], orient="row")
+    crp = [f"{v:.1f}" for v in rng.uniform(12, 60, 500)] + ["<12"] * 41
+    lab.with_columns(crp=pl.Series(crp)).write_csv(tmp_path / "lab.csv")
+    lc.create(tmp_path / "projects" / "labs", task="analysis").add(tmp_path / "lab.csv")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/labs/explore?table=lab")
+    expect(page.get_by_text("Is value something else for each test?")).to_be_visible()
+    page.get_by_role("button", name="Yes, one measure per test").click()
+    facts = page.locator("section").filter(
+        has=page.get_by_role("heading", name="value, one measure per test")
+    )
+    expect(facts.get_by_role("row")).to_have_count(4)
+    expect(page.get_by_text("Is value something else for each test?")).to_have_count(0)
+    facts.get_by_text("Entered twice (1)").click()
+    expect(facts.get_by_text("patient_id 8, visit 2, glucose: 2 different results.")).to_be_visible()
+    facts.get_by_role("link", name="A chart for each test").click()
+    expect(page.locator(".stage-plot svg").first).to_be_visible()
+    page.go_back()
+    facts.get_by_role("button", name="It is one measure").click()
+    expect(facts).to_have_count(0)
+
+    page.goto(f"{page.url.split('#')[0]}#/labs/data?table=lab&view=clean&show=found")
+    page.get_by_role("button", name="Use the limit and mark it: crp").click()
+    expect(page.get_by_text("New columns: crp_number and crp_below_limit.").first).to_be_visible()
+    assert not problems
+
+
+def test_a_table_whose_target_is_hidden_can_still_be_explored(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    frame = pl.DataFrame({"n": range(600), "size": rng.normal(70, 9, 600), "pay": rng.normal(7, 2, 600)})
+    frame.write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "projects" / "hid", task="regression")
+    p.add(tmp_path / "t.parquet")
+    p.save_query("SELECT n, size * 2 AS size, pay FROM t", "double")
+    p.roles("t", pay="target")
+    p.split("t")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    base = page.url.split("#")[0]
+    page.goto(f"{base}#/hid/explore?table=double")
+    expect(page.get_by_role("heading", name="Columns", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="size", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="pay", exact=True)).to_have_count(0)
+    page.goto(f"{base}#/hid/data?table=double&view=rows")
+    expect(page.get_by_text("pay is hidden").first).to_be_visible()
+    page.goto(f"{base}#/hid/explore?table=double&q=chart&across=size")
+    expect(page.locator(".stage-plot svg").first).to_be_visible()
+    expect(page.get_by_label("Up", exact=True).locator("option").filter(has_text="pay")).to_have_count(0)
+    assert not problems
+
+
+def test_codes_get_names(page, workbench, tmp_path):
+    rng = np.random.default_rng(4)
+    pl.DataFrame(
+        {"phase": rng.integers(1, 4, 900), "earlier": rng.integers(1, 4, 900), "size": rng.normal(70, 9, 900)}
+    ).write_parquet(tmp_path / "t.parquet")
+    lc.create(tmp_path / "projects" / "named").add(tmp_path / "t.parquet")
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/named/explore?table=t&q=chart&across=phase")
+    expect(page.get_by_text("The numbers of phase have no names.")).to_be_visible()
+    page.get_by_role("button", name="Name them").click()
+    box = page.get_by_role("dialog")
+    box.get_by_text("Paste a list").click()
+    box.get_by_label("One code with its name in each line").fill("1, First\n2 = Second look\n9 Nothing")
+    box.get_by_role("button", name="Fill in the names").click()
+    expect(box.get_by_text("2 names filled in. Not understood: 9 Nothing.")).to_be_visible()
+    box.get_by_label("Name of 3").fill("Phase III")
+    box.get_by_label("earlier").check()
+    box.get_by_role("button", name="Save", exact=True).click()
+    expect(page.locator(".stage-plot svg").get_by_text("Phase III").first).to_be_visible()
+    expect(page.get_by_text("have no names")).to_have_count(0)
+
+    page.goto(f"{page.url.split('#')[0]}#/named/data?table=t&view=rows")
+    expect(page.get_by_text("Phase III (3)").first).to_be_visible()
+    page.goto(f"{page.url.split('#')[0]}#/named/data?table=t")
+    page.get_by_role("button", name="Names from a file").click()
+    (tmp_path / "codes.csv").write_text("column,code,name\nphase,1,Start\nsize,1,One\nnowhere,1,One\n")
+    page.get_by_role("dialog").locator("input[type=file]").set_input_files(tmp_path / "codes.csv")
+    page.get_by_role("button", name="Read the file").click()
+    expect(page.get_by_text("2 columns of the file do not fit")).to_be_visible()
+    expect(page.get_by_text("1 column will get names: phase.")).to_be_visible()
+    page.get_by_role("button", name="Save the names").click()
+    expect(page.get_by_text("1 column now has names.")).to_be_visible()
     assert not problems
 
 

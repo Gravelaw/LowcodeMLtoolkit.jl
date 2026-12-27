@@ -483,9 +483,9 @@ def test_a_value_that_decides_the_scale_is_named(tmp_path):
         assert "decides the scale" not in " ".join(p.train("ridge", prep=calm)["notes"])
     assert "decides the scale" not in " ".join(p.train("lightgbm", prep={"scale": "minmax"})["notes"])
     # A later value outside is not cut, and it is counted. A file and single records get the same answers.
-    pl.DataFrame({"amount": [9.0, 9000.0], "calm": [0.0, 0.5]}).write_csv(tmp_path / "new.csv")
+    pl.DataFrame({"amount": [9.0, 6000.0], "calm": [0.0, 0.5]}).write_csv(tmp_path / "new.csv")
     done = p.predict(run, tmp_path / "new.csv", tmp_path / "said.csv")
     assert any("amount: 1 value(s) lie outside of the lowest to highest" in n for n in done["notes"])
     scorer = Scorer(p.store.path / "runs" / run["id"], "run")
-    records = scorer.records([{"amount": 9.0, "calm": 0.0}, {"amount": 9000.0, "calm": 0.5}])[0]
+    records = scorer.records([{"amount": 9.0, "calm": 0.0}, {"amount": 6000.0, "calm": 0.5}])[0]
     assert [r["y"] for r in records] == pytest.approx(pl.read_csv(tmp_path / "said.csv")["y"].to_list())

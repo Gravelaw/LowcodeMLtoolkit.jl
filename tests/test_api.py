@@ -215,7 +215,12 @@ def test_a_kept_result_remembers_the_table_it_was_made_from(client, home):
     assert client.get(url).json()[0]["changed"] is None
 
     client.put("/api/projects/demo/report", json={"title": "Findings", "summary": "Short"})
-    assert client.get("/api/projects/demo/report").json() == {"title": "Findings", "summary": "Short"}
+    words = client.get("/api/projects/demo/report").json()
+    assert words.pop("summary_at") and words == {
+        "title": "Findings",
+        "summary": "Short",
+        "summary_outdated": False,
+    }
 
 
 def test_a_kept_model_chart_belongs_to_the_rows_of_its_run(client, split):

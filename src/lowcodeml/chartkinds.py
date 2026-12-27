@@ -20,7 +20,7 @@ class Kind(NamedTuple):
 
 KINDS: dict[str, Kind] = {
     "bars": Kind("Bars", "How large is each group?", "a label", "bar barplot countplot column mark_bar px.bar"),
-    "line": Kind("Line", "How does it change?", "a date", "line lineplot time series timeline mark_line px.line trend"),
+    "line": Kind("Line", "How does it change?", "a date or steps such as visits", "line lineplot time series timeline mark_line px.line trend"),
     "beside": Kind(
         "Bars beside each other", "How do two labels go together?", "two labels",
         "grouped bars clustered bars barmode=group dodge hue xOffset",
@@ -79,6 +79,10 @@ KINDS: dict[str, Kind] = {
         "Points with a smooth line", "Does the direction change?", "two numbers",
         "lowess loess trendline=lowess transform_loess smooth",
     ),
+    "distance": Kind(
+        "Distance from the line", "What does a straight line miss?", "two numbers",
+        "residplot residuals residual plot distance from the line",
+    ),
     "density": Kind(
         "Density grid", "Where do most rows lie?", "two numbers",
         "density_heatmap 2d histogram histogram2d hist2d px.density_heatmap mark_rect",
@@ -128,7 +132,6 @@ KINDS: dict[str, Kind] = {
 
 # Kinds that come later: what to use until then.
 LATER: dict[str, tuple[str, str]] = {
-    "Distance from the line": ("residplot", "trend"),
     "Waterfall": ("waterfall", "bars"),
     "Funnel": ("funnel px.funnel", "bars"),
     "Pyramid": ("pyramid population pyramid", "beside"),
@@ -236,7 +239,7 @@ def fitting(across: str | None, up: str | None, colour: str | None, summary: str
             *(["treemap"] if adds_up else []),
         ]
     if across == NUMBER and up:
-        alone = ["trend", "smooth", "density", "hexagons", "contours"]
+        alone = ["trend", "smooth", "distance", "density", "hexagons", "contours"]
         return ["scatter", *(alone if not colour else []), "bubbles"]
     if across == NUMBER:
         return [
