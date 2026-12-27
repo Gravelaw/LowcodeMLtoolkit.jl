@@ -22,6 +22,13 @@ MOST_NAMES, MOST_COLUMNS = 20, 60  # columns that are looked at when no name say
 FEWEST_MOMENTS = 10
 SURELY = 10  # times as many equal rows as chance makes, or nobody is called a copy
 ENOUGH_PAIRS = 100  # pairs of rows that are the same in some columns, to say how often they are in one more
+USUAL = (
+    0.02  # of the rows have a value that says nothing about one of them, when no other value is more common
+)
+FEW_STATES, MOST_TIMES = (
+    10,
+    20,
+)  # states that come back three times or more; a copied row is not there so often
 COPIED = 0.01  # from this share of the test rows on, copies of rows to learn from are told
 _THINGS = re.compile(
     r"^(patient|subject|person|player|customer|client|user|member|student|employee|household|participant)"
@@ -29,7 +36,8 @@ _THINGS = re.compile(
     re.IGNORECASE,
 )
 _TIMES = re.compile(
-    r"(^|[^a-z])(year|yr|quarter|month|week|weekday|day|date|hour|minute|second|time|period|cycle)s?([^a-z]|$)",
+    r"(^|[^a-z])(year|yr|quarter|semester|term|season|month|ym|yyyymm|week|weekday|day|date|hour|minute|second|time|"
+    r"period|cycle|wave|round|epoch|tick)s?([^a-z]|$)",
     re.IGNORECASE,
 )
 _BIRTH = re.compile(r"birth|born|dob([^a-z]|$)", re.IGNORECASE)
@@ -81,9 +89,10 @@ def alike_by_chance(store: Store, table: str, repeated: int) -> bool:
     beside = tables.beside_rows(store, table)
     columns = [c for c in lf.collect_schema() if c != ROW and c not in beside]
     rows = lf.select(pl.len()).collect().item()
-    if (
-        2 * repeated > rows
-    ):  # a few kinds of rows over and over, such as sales with only their product and its price
+    if 2 * repeated > rows:  # a few kinds of rows over and over, such as sales with only product and price
+        return True
+    repeated = _telling(lf, columns, rows)
+    if not repeated:
         return True
     some = lf.select(columns).gather_every(rows // SAMPLE + 1).collect(engine="streaming").unique()
 
@@ -113,6 +122,39 @@ def alike_by_chance(store: Store, table: str, repeated: int) -> bool:
             return False
         before.append(c)
     return True
+
+
+def _telling(lf: pl.LazyFrame, columns: list[str], rows: int) -> int:
+    """How many rows repeat another one that says something about its thing. Empty forms are the same because nobody
+    filled them in, and machines at rest because nothing happens. The same few states also come back many times."""
+    some = lf.select(columns).gather_every(rows // SAMPLE + 1).collect(engine="streaming")
+    usual = {c: some[c].drop_nulls().value_counts(sort=True).head(1) for c in columns}
+    usual = {c: v[c][0] for c, v in usual.items() if len(v) and v["count"][0] >= USUAL * some.height}
+    says = [
+        pl.col(c).ne_missing(pl.lit(usual[c], some.schema[c])) & pl.col(c).is_not_null()
+        if c in usual
+        else pl.col(c).is_not_null()
+        for c in columns
+    ]
+    each = lf.select(*columns, told=pl.sum_horizontal(says)).group_by(columns)
+    kinds = each.agg(pl.len().alias("n"), pl.col("told").first()).filter(pl.col("n") > 1)
+    kinds = kinds.filter(pl.col("told") > max(1, len(columns) // 5)).collect(engine="streaming")
+    more = kinds["n"].cast(pl.Int64) - 1
+    each = more.sum() / max(len(more), 1)
+    if (each >= 3 and len(more) <= max(FEW_STATES, rows // 100)) or (
+        each >= 1.3 and _nearly_all(kinds, columns)
+    ):
+        return 0
+    return int(more.filter(more <= MOST_TIMES).sum())
+
+
+def _nearly_all(kinds: pl.DataFrame, columns: list[str]) -> bool:
+    """Whether half of these rows are the same as another one in all columns but one, as states are with either answer."""
+    near = pl.Series([False]).new_from_index(0, kinds.height)
+    for c in columns:
+        rest = [o for o in columns if o != c]
+        near |= kinds.select(pl.len().over(rest) > 1).to_series() if rest else near
+    return near.mean() >= 0.5
 
 
 def copied_tests(store: Store, table: str, used: pl.Series, test: np.ndarray) -> int:
@@ -190,8 +232,10 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
     words = [c for c in rest if schema[c] == pl.String]
     # A number can name a school as well. Its size then says nothing, which `_names` checks.
     numbers = [c for c in rest if kinds.get(c) == "integer" and not _TIMES.search(c)]
-    if numbers:  # years are no names either, whatever the column is called
-        ends = lf.select(pl.col(c).is_between(1800, 2100).all() for c in numbers).collect(engine="streaming")
+    if (
+        numbers
+    ):  # years are no names either, whatever the column is called, and neither are 202401 and 20240131
+        ends = lf.select(_says_when(pl.col(c)).all().alias(c) for c in numbers).collect(engine="streaming")
         numbers = [c for c, years in zip(numbers, ends.row(0), strict=True) if not years]
     counts = _partners(lf, [*named, *words[:MOST_NAMES], *([] if named else numbers[:MOST_NAMES])])
     if not counts:
@@ -199,8 +243,8 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
     others = [c for c in usable if c not in counts and roles.get(c) != "ignore"][:MOST_COLUMNS]
     found = []
     for column, seen in counts.items():
-        # Among numbers, those that repeat may be what holds still, such as how many go to a school.
-        held = [*others, *(c for c in counts if c != column)] if column in numbers else others
+        # A whole number that repeats may be what holds still, such as the beds of a ward.
+        held = [*others, *(c for c in counts if c != column and (column in numbers or c in numbers))]
         found.append({"column": column, **seen, "steady": _steady(lf, column, held, schema)})
         if column in numbers and len(found[-1]["steady"]) >= 2:
             found[-1]["steady"] = _names(lf, column, found[-1]["steady"], schema)
@@ -208,10 +252,24 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
     by_name.sort(key=lambda f: (roles.get(f["column"]) != "id", -len(f["steady"]), -f["different"]))
     alike = [f for f in found if f["column"] not in named and len(f["steady"]) >= 2]
     alike.sort(key=lambda f: (f["column"] in numbers, -len(f["steady"]), -f["different"]))
-    return [_ask(f) for f in [*by_name, *(alike[:1] if not by_name else [])] if f["column"] not in said]
+    return [
+        _ask(f, f["column"] in numbers)
+        for f in [*by_name, *(alike[:1] if not by_name else [])]
+        if f["column"] not in said
+    ]
 
 
-def _ask(found: dict) -> dict:
+def _says_when(value: pl.Expr) -> pl.Expr:
+    """Whether whole numbers are years, years with a month, or days written without dashes."""
+    last, before = value % 100, value // 100 % 100
+    return (
+        value.is_between(1800, 2100)
+        | (value.is_between(180001, 210012) & last.is_between(1, 12))
+        | (value.is_between(18000101, 21001231) & before.is_between(1, 12) & last.is_between(1, 31))
+    )
+
+
+def _ask(found: dict, number: bool = False) -> dict:
     column, each = found["column"], found["rows"] / found["different"]
     held = found.pop("steady")
     times = f"{each:.0f} rows each" if each >= 2 else f"{found['partners']:.0%} of the rows share theirs"
@@ -221,7 +279,8 @@ def _ask(found: dict) -> dict:
         "steady": held,
         "use": "group",
         "question": f"Keep the rows of each {column} together?",
-        "text": f"{column} repeats, {times}.{seen} If one {column} is on both sides, scores look too good.",
+        "text": f"{column} repeats, {times}.{seen} If one {column} is on both sides, scores look too good."
+        + (f" If {column} counts time, such as weeks, give it the use Time instead." if number else ""),
     }
 
 

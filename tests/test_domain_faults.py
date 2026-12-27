@@ -399,13 +399,23 @@ def _alike(kind: str, n: int = 600) -> pl.DataFrame:
     if kind == "marks":
         one, two = rng.integers(0, 5, (2, n))
         return pl.DataFrame({"one": one, "two": two, "total": one + two, "ill": rng.choice(["y", "n"], n)})
+    if kind in ("at rest", "a few states", "empty forms"):
+        values, still = rng.normal(size=(n, 10)).round(2), rng.random(n) < 0.12
+        states = rng.normal(size=(6, 10)).round(2)[rng.integers(0, 6, n)] if kind == "a few states" else 0.0
+        values = np.where(still[:, None], states, values)
+        df = pl.DataFrame({f"v{i}": values[:, i] for i in range(10)}, strict=False)
+        if kind == "empty forms":
+            df = df.with_columns(pl.when(pl.Series(~still)).then(pl.all()))
+        return df.with_columns(ill=pl.Series(rng.choice(["y", "n"], n)))
     mood = rng.normal(size=n)  # a survey whose questions ask about the same
     return pl.DataFrame(
         {f"q{i}": np.clip(np.round(mood + rng.normal(0, 0.4, n)), -2, 2).astype(int) for i in range(8)}
     ).with_columns(ill=pl.Series(rng.choice(["y", "n"], n)))
 
 
-@pytest.mark.parametrize("kind", ["ages", "wards", "survey", "sales", "marks"])
+@pytest.mark.parametrize(
+    "kind", ["ages", "wards", "survey", "sales", "marks", "at rest", "a few states", "empty forms"]
+)
 def test_different_people_with_alike_data_are_no_copies(tmp_path, kind):
     p = _project(tmp_path, _alike(kind).with_row_index("nr", offset=1), ill="target")
     assert not [f for f in p.suggest_cleaning("t")["found"] if f["kind"] == "repeated rows"]
@@ -424,13 +434,38 @@ def test_copies_of_people_with_many_facts_are_found(tmp_path):
     assert any("are the same as" in w for w in p.split("t")["warnings"])
 
 
-def test_years_say_when_and_name_nothing(tmp_path):
+def test_copies_beside_empty_forms_are_found(tmp_path):
+    df = _alike("empty forms")
+    whole = df.filter(pl.col("v0").is_not_null())
+    df = pl.concat([df, whole.sample(40, seed=1)]).sample(fraction=1, shuffle=True, seed=3)
+    p = _project(tmp_path, df.with_row_index("nr", offset=1), ill="target")
+    assert any("are the same as" in w for w in p.split("t")["warnings"])
+
+
+@pytest.mark.parametrize("numbers", [True, False])
+def test_words_name_what_whole_numbers_are_about(tmp_path, numbers):
+    """The beds of a ward and its rate hold still within the ward, also when many wards have as many beds as others."""
+    rng = np.random.default_rng(4)
+    ward = rng.integers(0, 40, 900)
+    df = pl.DataFrame({"ward": [f"W{w}" for w in ward], "beds": rng.integers(8, 60, 40)[ward]})
+    df = df.with_columns(rate=pl.Series(rng.integers(100, 999, 40)[ward] / (1 if numbers else 1000)))
+    df = df.with_columns(x=pl.Series(rng.normal(size=900)), y=pl.Series(rng.choice(["a", "b"], 900)))
+    asked = _project(tmp_path, df, y="target").related_rows("t")["questions"]
+    assert [(q["column"], q["use"]) for q in asked] == [("ward", "group")]
+
+
+@pytest.mark.parametrize("name", ["year", "wave", "when", "code"])
+def test_years_say_when_and_name_nothing(tmp_path, name):
+    """`when` holds months such as 201801, and `code` nothing that says it is a time."""
     rng = np.random.default_rng(0)
-    year = np.sort(rng.integers(1990, 2024, 800))
-    facts = rng.normal(size=(40, 2))[year - 1990].round(3)
+    at = np.sort(rng.integers(0, 34, 800))
+    year = {"year": 1990 + at, "wave": at + 1, "when": (2018 + at // 12) * 100 + at % 12 + 1, "code": at + 1}[
+        name
+    ]
+    facts = rng.normal(size=(40, 2))[at].round(3)
     df = pl.DataFrame(
         {
-            "year": year,
+            name: year,
             "price": facts[:, 0],
             "rate": facts[:, 1],
             "x": rng.normal(size=800),
@@ -438,7 +473,10 @@ def test_years_say_when_and_name_nothing(tmp_path):
         }
     )
     asked = _project(tmp_path, df, y="target").related_rows("t")["questions"]
-    assert [(q["column"], q["use"]) for q in asked] == [("year", "time")]
+    if name == "code":
+        assert asked[0]["use"] == "group" and "If code counts time" in asked[0]["text"]
+    else:
+        assert [(q["column"], q["use"]) for q in asked] == [(name, "time")]
 
 
 def test_a_list_of_names_stays_one_column(tmp_path):
