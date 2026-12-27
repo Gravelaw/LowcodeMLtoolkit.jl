@@ -230,7 +230,12 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
 
 
 def _had_value(name: str, dtype: pl.DataType) -> pl.Expr:
-    return pl.col(name).is_not_null() if dtype != pl.String else clean_text(name).is_not_null()
+    if dtype == pl.String:
+        return clean_text(name).is_not_null()
+    there = pl.col(name).is_not_null()
+    return (
+        there & pl.col(name).is_not_nan() if dtype.is_float() else there
+    )  # not a number is a blank, as in a text file
 
 
 def require_columns(schema: pl.Schema, types: dict[str, str]) -> None:

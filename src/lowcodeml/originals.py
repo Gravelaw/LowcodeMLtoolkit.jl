@@ -162,7 +162,9 @@ def _signs(store: Store, meta: dict, steps: list[dict]) -> dict[str, list[str]]:
     columns, known = core.amount_columns({"inputs": meta["types"], "steps": steps}), meta.get("signs", {})
     rest = [c for c in columns if c not in known]
     found = (
-        core.signs_of(core.scan(tables.source_file(store, meta["id"]), meta["dialect"]), rest) if rest else {}
+        core.signs_of(stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"]), rest)
+        if rest
+        else {}
     )
     return {c: known.get(c, found.get(c)) for c in columns}
 
@@ -228,7 +230,7 @@ def _read(store: Store, recipe: dict, meta: dict, needed: list[str]) -> dict:
     names = core.names_after(part["steps"], part["types"]).items()
     kept = {now.lower(): c for c, now in names if now not in changed and c not in changed}
     today = dict(names)
-    lf, keys = core.scan(tables.source_file(store, meta["id"]), meta["dialect"]), []
+    lf, keys = stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"]), []
 
     def alone(columns: list[str]) -> bool:
         found = sorted({kept[c] for c in columns if c in kept})
@@ -262,7 +264,7 @@ def _try(
     first, wanted = recipe["first"], list(needed)
 
     def imported(name: str) -> pl.LazyFrame:
-        return core.scan(tables.source_file(store, versions[name]["id"]), versions[name]["dialect"])
+        return stored.scan_source(tables.source_file(store, versions[name]["id"]), versions[name]["dialect"])
 
     current = {n for n, meta in versions.items() if meta["id"] == store.table_entry(n)["snapshot"]}
     rows, half = _tried(imported(first).head(LOOKED).collect().drop(ROW))
@@ -317,8 +319,8 @@ def _try(
         if recipe.get("orders"):
             many = imported(first).head(LOOKED)
             ps.read_table(first, many, recipe).write_parquet(files[first])
-            ps.combine(recipe, files, work / "many.parquet")
-            if column := ps.equal_places(recipe, files, work / "many.parquet"):
+            recipe = {**recipe, "ties": _guarded(recipe, files)}
+            if column := ps.equal_places(recipe, files, work):
                 raise PipelineError(ps.EQUAL.format(column), "sources")
     recipe = {**recipe, "unmatched": {n: [count, some.height] for n, count in missed.items()}}
     both = {t: list(dict.fromkeys([*spare.get(t, []), *ignored.get(t, [])])) for t in recipe["tables"]}
@@ -329,6 +331,30 @@ def _try(
                 if not ps.differ(whole, result(rows, less, blank=absent)):
                     return less
     return recipe
+
+
+def _guarded(recipe: dict, files: dict[str, Path]) -> list[str]:
+    with duckdb.connect(":memory:") as empty:
+        for name, path in files.items():
+            number = (
+                f", 0::BIGINT AS {ps.quoted(recipe['row'])}"
+                if name == recipe["first"] and "row" in recipe
+                else ""
+            )
+            left_out = f" EXCLUDE ({ROW})" if ROW in pl.read_parquet_schema(path) else ""
+            empty.execute(
+                f"CREATE TABLE {ps.quoted(name)} AS SELECT *{left_out}{number} FROM read_parquet({ps.as_text(path)}) LIMIT 0"
+            )
+
+        def works(query: str) -> bool:
+            try:
+                empty.sql(query)
+            except duckdb.Error:
+                return False
+            return True
+
+        columns = [c for path in files.values() for c in pl.read_parquet_schema(path) if c != ROW]
+        return one_row.guarded(recipe["query"], recipe["read"], columns, works)
 
 
 def _in_order(recipe: dict, same: Callable[[dict], bool], has_id: bool) -> dict:
@@ -392,7 +418,7 @@ def recipe_of(folder: Path) -> dict:
             "sources",
         )
     recipe = read_json(path)
-    if recipe.get("format") in (1, 2):
+    if recipe.get("format") in (1, 2) or (recipe.get("orders") and "ties" not in recipe):
         raise PipelineError(
             "This model was trained before the app could tell which queries look across rows, so its answers from "
             "the original tables could be wrong. Train it again, or give one file with all columns.",
@@ -402,7 +428,8 @@ def recipe_of(folder: Path) -> dict:
         raise PipelineError(
             "The recipe of the tables is from an incompatible version of Ithax-ML.", "integrity"
         )
-    sql._check(recipe["query"])
+    for query in (recipe["query"], *recipe.get("ties", [])):
+        sql._check(query)
     return recipe
 
 

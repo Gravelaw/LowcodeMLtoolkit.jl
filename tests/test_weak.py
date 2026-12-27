@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import weak
+from lowcodeml import store_files, weak
 from lowcodeml.portable import ROW, PipelineError
 
 
@@ -95,11 +95,13 @@ def shop(tmp_path):
 
 def test_a_run_and_its_weak_spot(shop, monkeypatch):
     run = shop.train("logistic", features=["x"])  # it never saw the region
-    read = pl.read_parquet
+    read = store_files.read
     opened = []
-    monkeypatch.setattr(pl, "read_parquet", lambda path, **o: opened.append(str(path)) or read(path, **o))
+    monkeypatch.setattr(
+        store_files, "read", lambda path, *more: opened.append(path.stem) or read(path, *more)
+    )
     found = shop.weak_spots(run)
-    assert opened and not [p for p in opened if "test.parquet" in p]
+    assert opened and "test" not in opened
     assert [f"{g['column']}={g['value']}" for g in found["weak"]] == ["region=west"]
     assert "a correction for this group would lower the error" in found["weak"][0]["sentence"]
     assert "id" not in found["columns"]
@@ -138,7 +140,7 @@ def test_whole_groups_stay_in_one_half(tmp_path):
     p.split("t", "group")
     run = p.train("ridge", features=["x"])
     rows = weak._Rows(p.store, run, 42)
-    table = pl.read_parquet(rows.path)
+    table = store_files.read(rows.path)
     order = p.out_of_fold(run).select(ROW).join(table, on=ROW, how="left", maintain_order="left")
     halves = order.with_columns(half=pl.Series(rows.first)).group_by("client").agg(pl.col("half").n_unique())
     assert halves["half"].max() == 1

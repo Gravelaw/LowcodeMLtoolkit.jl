@@ -32,6 +32,7 @@ import polars as pl
 import psutil
 
 from . import portable as core
+from . import store_files
 
 START_SECONDS = 5.0 if sys.platform == "win32" else 3.0  # about what it takes until the workers can begin
 MEMORY_LIMIT = "LOWCODEML_MEMORY_LIMIT"  # bytes that a background job may use, all its processes together
@@ -512,8 +513,17 @@ def tree(pid: int) -> list[psutil.Process]:
 
 def kill_tree(pid: int) -> None:
     """End a process and all that it started. They are paused first, so that none can start another meanwhile."""
+    _kill(pid, set())
+
+
+def kill_workers() -> None:
+    """End all that this process started, but not itself."""
+    _kill(os.getpid(), {os.getpid()})
+
+
+def _kill(pid: int, spare: set[int]) -> None:
     killed: dict[int, psutil.Process] = {}
-    while fresh := [p for p in tree(pid) if p.pid not in killed]:
+    while fresh := [p for p in tree(pid) if p.pid not in killed and p.pid not in spare]:
         for process in fresh:
             killed[process.pid] = process
             with contextlib.suppress(psutil.Error):
@@ -569,7 +579,7 @@ def _work() -> None:
             path, columns, folds, forgive = given
             if rows is None:
                 try:
-                    rows = pl.read_parquet(path, columns=columns, glob=False)
+                    rows = store_files.read(Path(path), columns)
                 finally:  # with or without rows: whoever asked reads this first, and then the answer
                     pickle.dump(None, out)
                     out.flush()

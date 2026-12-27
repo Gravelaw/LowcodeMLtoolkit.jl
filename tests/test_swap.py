@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import actions, networks, pretrained, registry, training, watch
+from lowcodeml import actions, networks, pretrained, registry, store_files, training, watch
 from lowcodeml import portable as core
 from lowcodeml import portable_forecast as pf
 from lowcodeml.scoring import Scorer, score_file
@@ -366,7 +366,7 @@ def walk(shop, run, folder, model, options):
     shop.importance(run)
     assert (
         shop.prepared(run).height
-        == pl.read_parquet(shop.store.path / "splits" / run["split"] / "dev.parquet").height
+        == store_files.read(shop.store.path / "splits" / run["split"] / "dev").height
     )
     for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)

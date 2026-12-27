@@ -55,7 +55,7 @@ KINDS = {
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_whole_result_is_what_was_stored(kind, tmp_path, capsys):
     p, run = of_kind(kind, tmp_path)
-    for file in p.store.path.glob("splits/*/test.parquet"):
+    for file in p.store.path.glob("splits/*/test.*"):
         file.unlink()  # nothing here may need them
     found = p.summary(run)
     assert re.search(KINDS[kind], found["text"], re.S), found["text"]
@@ -202,7 +202,7 @@ def test_the_model_card_says_what_the_page_says(split):
 def test_a_run_whose_rows_were_deleted_still_has_its_result(split):
     run = split.train("logistic")
     before = split.summary(run)
-    for file in split.store.path.glob("splits/*/*.parquet"):
+    for file in split.store.path.glob("splits/*/[dt]e*"):
         file.unlink()
     shutil.rmtree(split.store.path / "runs" / run["id"] / "nothing", ignore_errors=True)
     assert split.summary(run) == before

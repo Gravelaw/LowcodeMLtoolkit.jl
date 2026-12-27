@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, explore
+from lowcodeml import PipelineError, explore, store_files
 from lowcodeml.explore import explain_change, last_periods, scatter, summarize
 
 
@@ -42,7 +42,7 @@ def test_parts_of_an_average_add_up(sales):
 
 def test_parts_of_a_total_add_up(sales):
     r = explain_change(sales, "t", "value", OLD, NEW, ["region"], how="sum")
-    df = pl.read_parquet(next(sales.path.glob("data/*/*.parquet")))
+    df = store_files.read(next(sales.path.glob("data/*/view-*[!n]")))
     totals = dict(df.group_by("month").agg(pl.col("value").sum()).iter_rows())
     assert r["estimate"] == pytest.approx(totals["new"] - totals["old"])
     assert sum(r["parts"].values()) == pytest.approx(r["estimate"])

@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import against, registry
+from lowcodeml import against, registry, store_files
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import ACTOR
 
@@ -90,13 +90,13 @@ def test_rows_that_a_version_learned_from_are_left_out_by_id_or_date(shop, tmp_p
     seen.write_csv(tmp_path / "march.csv")
     found = shop.compare_versions("churn@2", source=str(tmp_path / "march.csv"))
     known = [
-        len(set(range(at, at + n)) & set(pl.read_parquet(p)["id"].to_list()))
+        len(set(range(at, at + n)) & set(store_files.read(p)["id"].to_list()))
         for at, n, p in (
-            (0, 300, shop.store.path / "splits" / registry.get_run(shop.store, 1)["split"] / "dev.parquet"),
+            (0, 300, shop.store.path / "splits" / registry.get_run(shop.store, 1)["split"] / "dev"),
             (
                 1000,
                 200,
-                shop.store.path / "splits" / registry.get_run(shop.store, 2)["split"] / "dev.parquet",
+                shop.store.path / "splits" / registry.get_run(shop.store, 2)["split"] / "dev",
             ),
         )
     ]

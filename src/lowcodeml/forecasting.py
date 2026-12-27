@@ -32,6 +32,7 @@ from . import (
     pretrained,
     renames,
     scores,
+    store_files,
     tuning,
 )
 from . import data as tables
@@ -666,7 +667,7 @@ def _panel(store: Store, split: dict) -> dict:
     """The development periods. Periods without any row at their end still count as time that passed."""
     settings = split["settings"]
     columns = _columns(split)
-    df = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=columns, glob=False)
+    df = store_files.read(tables.split_file(store, split["id"], "dev"), columns)
     end = settings["last"] - (settings["horizon"] if settings["test_size"] else 0)
     return pf.reach(pf.build_panel(df, settings, split["target"]), end, settings)
 
@@ -1013,10 +1014,10 @@ def train(
             (work / "metrics.py").write_bytes(score_code)
         write_json(work / "model.json", fitted)
         oof = _window_table(panel, spec, tested)
-        oof.write_parquet(work / "oof.parquet")
+        store_files.write(store, oof, work / "oof")
         behind = originals.remember(store, split["snapshot"], fitted["spec"], work)
         if fitted.get("totals"):
-            sums.write_parquet(work / "totals.parquet")
+            store_files.write(store, sums, work / "totals")
         write_json(
             work / "run.json",
             {
@@ -1256,7 +1257,7 @@ def _check_history(store: Store, split: dict, spec: dict, panel: dict, code: byt
     """Prove that raw rows lead to the history the model learned from, as they must when it is used."""
     from .training import raw_inputs
 
-    rows = pl.read_parquet(tables.split_file(store, split["id"], "dev"), columns=[ROW], glob=False)
+    rows = store_files.read(tables.split_file(store, split["id"], "dev"), [ROW])
     problem = "they give another history"
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
         steps = Path(folder) / "steps.py"
@@ -1525,10 +1526,7 @@ def test_forecast(store: Store, split: dict, fitted: dict, own: dict | None = No
     """Forecast the locked periods from the development periods, then compare. Opens the test rows."""
     settings = split["settings"]
     history, columns = _panel(store, split), _columns(split)
-    parts = [
-        pl.read_parquet(tables.split_file(store, split["id"], p), columns=columns, glob=False)
-        for p in ("dev", "test")
-    ]
+    parts = [store_files.read(tables.split_file(store, split["id"], p), columns) for p in ("dev", "test")]
     whole = pf.reach(pf.build_panel(pl.concat(parts), settings, split["target"]), settings["last"], settings)
     mine = pf.some(whole, np.array([whole["names"].index(n) for n in history["names"]]))
     actual = mine["y"][:, -settings["horizon"] :]
@@ -1631,8 +1629,8 @@ def backtest_view(store: Store, run_id: str | int, series: str | None = None) ->
     shown = min(len(y), max(span + max(3 * settings["season"], 2 * horizon, 24), 60), MAX_POINTS)
     numbers = panel["first"] + np.arange(len(y))
     history = _rows(pf.period_dates(numbers[-shown:], settings), value=y[-shown:])
-    file = "oof.parquet" if total is None else "totals.parquet"
-    oof = pl.read_parquet(store.path / "runs" / run["id"] / file, glob=False)
+    file = "oof" if total is None else "totals"
+    oof = store_files.read(store.path / "runs" / run["id"] / file)
     mine = oof.filter(pl.col(pf.SERIES) == name).drop("level", strict=False)
     windows = [
         {"window": int(f), "points": tables.json_rows(part.drop(FOLD, pf.SERIES))}

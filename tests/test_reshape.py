@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import data, reshape
+from lowcodeml import data, reshape, store_files
 from lowcodeml.cli import main
 from lowcodeml.portable import ROW, PipelineError
 
@@ -141,7 +141,7 @@ def test_patients_are_never_divided_and_locked_rows_stay_away(study):
     assert p.store.table_entry("long")["roles"] == {"patient_id": "group", "left": "target"}
     split = p.split("long")
     folder = p.store.path / "splits" / split["id"]
-    dev, test = (pl.read_parquet(folder / f"{f}.parquet")["patient_id"] for f in ("dev", "test"))
+    dev, test = (store_files.read(folder / f)["patient_id"] for f in ("dev", "test"))
     assert split["settings"]["strategy"] == "group" and not set(dev) & set(test)
 
 

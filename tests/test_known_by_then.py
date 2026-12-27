@@ -993,3 +993,112 @@ def test_a_match_without_time_warns_of_the_answer(noisy, tmp_path):
     assert any("almost the same" in n for n in data.table_meta(p.store, "t")["notes"])
     p.roles("v", y=None)
     assert not said("near")[0]
+
+
+@pytest.mark.parametrize("target", [True, False])
+def test_a_blank_from_rows_chosen_by_the_target_is_named(tmp_path, target):
+    """One row per person is kept: the one with the highest target. Pure noise from it is blank where that row is."""
+    chance = random.Random(3)
+    rows = [
+        (w, at(5 * i + chance.random()), chance.random(), chance.gauss(0, 1), chance.random())
+        for w in range(150)
+        for i in range(chance.choice((2, 3)))
+    ]
+    v = pl.DataFrame(rows, schema=["who", "at", "x", "y", "z"], orient="row")
+    p = project(tmp_path, task="regression", v=v)
+    p.roles("v", y="target", who="group", at="ignore")
+    first = "y" if target else "z"
+    p.save_query(
+        f'SELECT DISTINCT ON (who) who, "at" AS seen, x AS noise, x * 2 AS more FROM v ORDER BY who, {first} DESC',
+        "best",
+    )
+    asked = {"on": "who", "known_by": "at", "dated": "seen"}
+    ways = {
+        "nearest": {**asked, "repeats": "nearest"},
+        "latest": {**asked, "repeats": "latest"},
+        "average": {**asked, "repeats": "summary"},
+        "beside": {**asked, "repeats": "summary", "measures": {"noise": ["rows_back"]}, "rows_back": 2},
+        "untimed": {"on": "who", "repeats": "each"},
+    }
+    for name, way in ways.items():
+        found = p.combine("v", "best", **way)
+        said = [w for w in found["warnings"] if "tell a model the answer, also by a blank" in w]
+        assert len(said) == target, (name, found["warnings"])
+        p.combine("v", "best", **way, save=name)
+        noted = [w for w in data.table_meta(p.store, name)["notes"] if "also by a blank" in w]
+        assert len(noted) == target, name
+        new = [c for c in read(p, name).columns if "noise" in c or "more" in c]
+        assert new, name
+        for column in new:  # still added, and named where the model learns
+            assert p.origin(name, column)["rows_chosen_by"] == ("y of v" if target else None)
+        assert not p.origin(name, "x")["rows_chosen_by"]
+        p.roles(name, y="target", who="group", at="ignore")
+        warned = [w for w in p.split(name)["warnings"] if "chosen by the target" in w]
+        assert len(warned) == target, name
+        assert all(f"'{c}'" in w for w in warned for c in new)
+    if not target:
+        return
+    near = read(p, "nearest").join(v.select("who", "at", "y"), on=["who", "at"], suffix="_own")
+    blank = near["noise"].is_null()
+    assert (
+        near.filter(blank)["y"].mean() > near.filter(~blank)["y"].mean() + 0.5
+    )  # this is what a model would find
+    p.split("nearest")
+    run = p.train("linear")
+    assert {s["column"] for s in run["suspects"]} == {"noise", "more"}
+    assert "chosen by the target (y of v)" in run["suspects"][0]["evidence"]
+    data.set_known_before(p.store, "nearest", ["noise", "more"])
+    assert not any("chosen by the target" in w for w in p.split("nearest")["warnings"])
+    # The trail goes on: through a new name, a fix, a copy, and a second table.
+    p.steps(
+        "latest",
+        [
+            {"op": "derive", "name": "again", "formula": "noise + 1"},
+            {"op": "rename", "names": {"more": "extra"}},
+        ],
+    )
+    p.save_copy("latest", "kept")
+    assert all(p.origin("kept", c)["rows_chosen_by"] for c in ("noise", "again", "extra"))
+    p.steps("best", [{"op": "rename", "names": {"who": "person", "seen": "day"}}])
+    assert p.origin("average", "average_noise")["rows_chosen_by"]
+
+
+@pytest.mark.parametrize("way", ["file again", "file again, new name", "arg_max", "arg_max of file again"])
+def test_training_names_what_another_file_or_a_figure_tells(noisy, tmp_path, way):
+    """The page knows the target also by its name, and what a query worked out with it. So does the training."""
+    p, v = noisy
+    v.write_parquet(tmp_path / "again.parquet")
+    p.add(tmp_path / "again.parquet")
+    base, target, source = "v", "y", "again" if "again" in way else "v"
+    if way == "file again, new name":
+        p.steps("v", [{"op": "rename", "names": {"y": "result"}}])
+        target = "result"
+    p.roles("v", **{target: "target"})
+    figure = "arg_max" in way
+    p.save_query(
+        f"SELECT who, arg_max(x, y) AS noise, max(x) AS most FROM {source} GROUP BY who"
+        if figure
+        else f"SELECT DISTINCT ON (who) who, x AS noise FROM {source} ORDER BY who, y DESC",
+        "best",
+    )
+    found = p.combine(base, "best", on="who", repeats="each")
+    assert any("noise" in w or "Each of its columns" in w for w in found["warnings"])
+    p.combine(base, "best", on="who", repeats="each", save="t")
+    p.roles("t", **{target: "target", "who": "ignore", "at": "ignore"})
+    warned = [w for w in p.split("t")["warnings"] if "'noise'" in w and f"target (y of {source})" in w]
+    assert len(warned) == 1
+    told = p.origin("t", "noise")
+    assert told["reads_target" if figure else "rows_chosen_by"] == f"y of {source}"
+    named = {s["column"] for s in p.train("linear")["suspects"]}
+    assert named == {"noise"}  # not `most`, which has nothing to do with the target, nor `x`
+    data.set_known_before(p.store, "t", ["noise"])
+    assert not any("'noise'" in w for w in p.split("t")["warnings"])
+
+
+def test_a_value_from_before_the_row_is_not_named(noisy):
+    p, _ = noisy
+    p.save_query('SELECT who, "at", round(y / 10) AS band FROM v', "q")
+    p.combine("v", "q", on="who", known_by="at", dated="at", repeats="latest", columns=["band"], save="t")
+    p.roles("t", y="target", who="ignore", at="ignore")
+    assert not any("'band'" in w for w in p.split("t")["warnings"])
+    assert not p.train("linear")["suspects"]

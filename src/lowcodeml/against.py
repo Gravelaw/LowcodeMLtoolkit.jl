@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import counted, data, training
+from . import counted, data, store_files, training
 from . import portable as core
 from .portable import ROW, PipelineError
 from .project import Progress, Store, digest, file_lock, now, read_json, silent, write_json
@@ -160,7 +160,7 @@ def _test_rows(store: Store, new: Scorer) -> pl.DataFrame:
             f"{new.name} has no test rows in this project. Compare the versions on a table with outcomes.",
             "no_test",
         )
-    test = pl.read_parquet(data.split_file(store, split["id"], "test"), glob=False)
+    test = store_files.read(data.split_file(store, split["id"], "test"))
     return (
         test.rename({c: f"in {c}" for c in test.columns if c != ROW})
         .rename({ROW: "row"})
@@ -210,7 +210,7 @@ def _given_rows(
         rows = rows.join(lf.select(pl.col(ROW).alias("row"), *cast).collect(), on="row", how="left")
     if source in store.manifest()["tables"]:
         if lock := data.lock_of(store, source):
-            test = pl.scan_parquet(data.split_file(store, lock, "test"), glob=False)
+            test = store_files.scan(data.split_file(store, lock, "test"))
             rows = rows.join(test.select(pl.col(ROW).alias("row")).collect(), on="row", how="anti")
         rows = rows.with_columns(of=pl.lit(_file_of(store, store.table_entry(source)["snapshot"])))
     if not rows.height:
@@ -260,7 +260,7 @@ def _learned(store: Store, scorer: Scorer, rows: pl.DataFrame, own_test: bool) -
     if split is None:
         return f"{scorer.name} was made in another project, so nobody can tell which rows it learned from."
     path = data.split_file(store, split["id"], "dev")
-    dev = pl.scan_parquet(path, glob=False)
+    dev = store_files.scan(path)
     names = dev.collect_schema().names()
     if "of" in rows.columns and rows["of"][0] == _file_of(store, split["snapshot"]):
         return rows["row"].is_in(dev.select(ROW).collect()[ROW].implode()).to_numpy()
@@ -529,10 +529,10 @@ def on_validation(store: Store, new: Scorer, old: Scorer) -> dict | None:
     out. None: the files of a run are gone."""
     from . import scores
 
-    runs = [store.path / "runs" / s.run / "oof.parquet" for s in (new, old)]
-    if not all(p.is_file() for p in runs):
+    runs = [store_files.find(store.path / "runs" / s.run / "oof") for s in (new, old)]
+    if not all(runs):
         return None
-    ours, theirs = (pl.read_parquet(p, glob=False).sort(ROW) for p in runs)
+    ours, theirs = (store_files.read(p).sort(ROW) for p in runs)
     rows = ours.select(pl.col(ROW).alias("row"))
     if not rows["row"].equals(theirs[ROW].alias("row")):
         return None
@@ -543,8 +543,8 @@ def on_validation(store: Store, new: Scorer, old: Scorer) -> dict | None:
     more = dict.fromkeys(
         c for c in (*core.as_names(how.get("group")), how.get("time"), new.spec.get("id")) if c
     )
-    more = [c for c in more if c in pl.read_parquet_schema(path)]
-    dev = pl.read_parquet(path, columns=[ROW, *more], glob=False)
+    more = [c for c in more if c in store_files.schema(path)]
+    dev = store_files.read(path, [ROW, *more])
     rows = rows.join(
         dev.rename({ROW: "row", **{c: f"in {c}" for c in more}}), on="row", how="left", maintain_order="left"
     )
