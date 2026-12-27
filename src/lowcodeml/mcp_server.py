@@ -1414,7 +1414,10 @@ def _projects_and_data(app: Server) -> None:
                 description="Column to type: integer, number, amount ($1,200.50), amount_comma (1.200,50), boolean, "
                 "date, date_dmy, date_mdy, datetime, category, text. Exact decimals, for money: decimal_2, amount_2 or "
                 "amount_comma_2, with 1 to 9 as the number of places. Sizes: int8, int16, int32, uint8, uint16, uint32, "
-                "float32, only when another program needs them"
+                "float32, only when another program needs them. A moment whose clock is known: datetime with its zone, "
+                "such as datetime:Europe/Berlin; ask the user for the zone when a file has only an offset. A time of "
+                "day: time. A length of time: duration_s, duration_min, duration_h or duration_days, by the unit "
+                "that plain numbers in it have"
             ),
         ] = None,
         roles: Annotated[

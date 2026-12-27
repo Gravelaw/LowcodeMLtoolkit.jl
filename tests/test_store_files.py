@@ -199,7 +199,7 @@ def test_a_finished_file_is_taken_in_the_form_of_the_project(store, given, form,
         file = file.rename(place.with_name(file.name))
     store.update(lambda m: m.update(storage=form))
     kept = files.take(store, file, place)
-    assert kept == place.with_name("table" + files.FORMS[form]) and files.read(kept).equals(rows)
+    assert kept == place.with_name("table" + files.FORMS[form]) and files.read(kept, exact=True).equals(rows)
     assert file == kept or not file.exists()
     assert not list((store.path / ".tmp").iterdir())
 
@@ -318,7 +318,7 @@ OTHER_FILES = {
     "data.py": 4,  # many files of the user as one, and typed rows on their way into the project
     "originals.py": 5,  # rows for one trial of the query behind a table, which goes along with models
     "portable.py": 1,  # goes along with saved models, so it knows no project
-    "portable_sources.py": 14,  # goes along too
+    "portable_sources.py": 13,  # goes along too
     "prepared.py": 1,  # a file that somebody takes away
     "reshape.py": 1,  # a preview
     "samples.py": 3,  # rows for a quick first look, which can be made again at any time

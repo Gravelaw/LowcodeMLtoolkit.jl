@@ -4,7 +4,7 @@ model learned from. So one bad row does not stop the others, and a strange one d
 from __future__ import annotations
 
 import math
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 import polars as pl
@@ -20,19 +20,20 @@ class Each(NamedTuple):
 
     answers: list[dict]
     places: list[int]  # which of the rows that were sent have an answer, from 0
-    errors: list[dict]  # for the others: `row` from 1, `column` and `message`
+    errors: list[dict]  # for the others: `row` from 1, `column`, `message` and `code`
     notes: list[str]
 
 
-def in_one(row: int, found: list[tuple[str | None, str]]) -> dict:
-    """One error per row: the first column with a problem, and the others in its message."""
-    (column, message), *others = found
-    more = "".join(f"; {c}: {m}" if c else f"; {m}" for c, m in others)
-    return {"row": row, "column": column, "message": message + more}
+def in_one(row: int, found: list[dict]) -> dict:
+    """One error per row: the first column with a problem, and the others in its message. For programs, `others` has
+    them once more, each with its own code."""
+    first, *others = found
+    more = "".join(f"; {o['column']}: {o['message']}" if o["column"] else f"; {o['message']}" for o in others)
+    return {"row": row, **first, "message": first["message"] + more, **({"others": others} if others else {})}
 
 
-def misfits(lf: pl.LazyFrame, types: dict[str, str]) -> pl.DataFrame:
-    """The rows with a value that does not fit its type: their number, the first such column and the reason."""
+def misfits(lf: pl.LazyFrame, types: dict[str, str]) -> dict[int, list[dict]]:
+    """The values that do not fit their type, by the number of their row."""
     schema = lf.collect_schema()
     bad = {
         c: core._had_value(c, schema[c]) & core.cast_expr(c, k, schema[c]).is_null()
@@ -40,18 +41,17 @@ def misfits(lf: pl.LazyFrame, types: dict[str, str]) -> pl.DataFrame:
         if k not in ("text", "category")
     }
     if not bad:
-        return pl.DataFrame(schema={ROW: pl.Int64, "column": pl.String, "message": pl.String})
+        return {}
     marks = {f"{i}": e for i, e in enumerate(bad.values())}
     found = lf.select(ROW, **marks).filter(pl.any_horizontal(*marks)).collect(engine="streaming").sort(ROW)
-    said = [
-        pl.when(pl.col(f"{i}")).then(pl.lit(f"{c}: does not fit type {types[c]}")) for i, c in enumerate(bad)
-    ]
-    first = [pl.when(pl.col(f"{i}")).then(pl.lit(c)) for i, c in enumerate(bad)]
-    return found.select(
-        ROW,
-        pl.coalesce(first).alias("column"),
-        pl.concat_str(said, separator="; ", ignore_nulls=True).alias("message"),
-    ).with_columns(pl.col("message").str.slice(pl.col("column").str.len_chars() + 2))
+    said = {
+        c: {
+            **{"column": c, "message": f"does not fit type {types[c]}"},
+            **{"code": "wrong_type", "expected": core.TYPES[types[c]]},
+        }
+        for c in bad
+    }
+    return {row: [said[c] for c, m in zip(bad, marks, strict=True) if m] for row, *marks in found.iter_rows()}
 
 
 # ---- far from what the model learned
@@ -107,43 +107,18 @@ def far_words(frame: pl.DataFrame, learned: Learned, far: dict[str, np.ndarray])
     return notes
 
 
-def new_labels(fitted: dict, frame: pl.DataFrame) -> dict[str, np.ndarray]:
-    """By column, which rows have a label that was never in training. The counts come from the preparation itself; this
-    says where they are."""
-    out: dict[str, np.ndarray] = {}
-    for state in (s for part in core.members_of(fitted) or [fitted] for s in part.get("prep") or []):
-        if "levels" not in state or state["kind"] in ("empty", "dropped"):
-            continue
-        if state.get("other") and "rare" not in state:  # an older model, which did not keep its rare labels
-            continue
-        name = state["name"]
-        known = [*state["levels"], *([] if state.get("reference") is None else [state["reference"]])]
-        column = frame[name]
-        if state.get("common") is not None:
-            column = column.cast(pl.String).fill_null(state["common"])
-        new = core._label_codes(column, known) == 0
-        if state.get("other") and new.any():
-            texts = column.cast(pl.String).to_list()
-            rare = set(state["rare"])
-            new = np.array([bool(n) and core._mark(t) not in rare for n, t in zip(new, texts, strict=True)])
-        if new.any():
-            out[name] = out.get(name, False) | new
-    return out
-
-
-def strange(fitted: dict, frame: pl.DataFrame, learned: Learned | None) -> dict[int, list[tuple[str, str]]]:
+def strange(fitted: dict, frame: pl.DataFrame, learned: Learned | None) -> dict[int, list[dict]]:
     """For whoever wants no guesses: per place in the frame, what the model has not learned."""
-    out: dict[int, list[tuple[str, str]]] = {}
-    found: list[tuple[dict[str, np.ndarray], Any]] = [
-        (new_labels(fitted, frame), lambda _: "has a label that was never seen in training"),
-    ]
+    out: dict[int, list[dict]] = {}
+    found = [(core.rows_with_new_labels(fitted, frame), {}, "new_label")]
     if learned:
         words = {
             c: f"lies far outside the training rows ({a:.6g} to {b:.6g})" for c, (a, b) in learned.items()
         }
-        found.append((far_rows(frame, learned), words.get))
-    for columns, say in found:
+        found.append((far_rows(frame, learned), words, "far_outside"))
+    for columns, words, code in found:
         for name, rows in columns.items():
+            told = {"column": name, "message": words.get(name, core.NEW_LABEL), "code": code}
             for place in np.flatnonzero(rows):
-                out.setdefault(int(place), []).append((name, say(name)))
+                out.setdefault(int(place), []).append(told)
     return out

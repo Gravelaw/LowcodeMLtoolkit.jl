@@ -3457,7 +3457,7 @@ def preview(
         stored = lf
     else:
         stored, hidden, scope = scoped_file(store, table)
-        lf = store_files.scan(stored).drop(set(hidden) - {ROW})
+        lf = core.widened(store_files.scan(stored, exact=True), clocks=False).drop(set(hidden) - {ROW})
     offset, limit = max(offset, 0), min(max(limit, 1), 1000)
     if sort is None:
         df = lf.slice(offset, limit).collect()
@@ -3475,7 +3475,7 @@ def preview(
             places = places.collect(engine="streaming")
             places = places.sort("value", descending=down, nulls_last=True, maintain_order=True)
             places = places.slice(offset, limit)
-        df = store_files.at(stored, places["place"], lf.collect_schema().names())
+        df = store_files.at(stored, places["place"], lf.collect_schema().names(), clocks=False)
     return {"columns": [c for c in df.columns if c != ROW], "rows": json_rows(df), "offset": offset, **scope}
 
 
@@ -3488,7 +3488,9 @@ def json_rows(df: pl.DataFrame) -> list[dict]:
                 15 - column.dtype.scale
             )
             column = column.cast(pl.String if large else pl.Float64)
-        if column.dtype.is_temporal():
+        if column.dtype == pl.Time:
+            column = column.dt.to_string("%H:%M:%S")
+        elif column.dtype.is_temporal():
             column = column.dt.to_string("iso") if column.dtype != pl.Date else column.cast(pl.String)
         elif column.dtype.is_integer() and column.len() and (column.abs().max() or 0) > 2**53:
             column = column.cast(pl.String)

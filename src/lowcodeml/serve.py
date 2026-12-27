@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from . import codes
+from . import portable as core
 from .described import with_columns
 from .follow import Follower
 from .insight import explain_records
@@ -42,7 +43,7 @@ class PredictRequest(BaseModel):
     strict: bool = Field(
         False,
         description="Refuse rows with columns the model does not use, labels it never met, or numbers far outside the "
-        "training rows.",
+        "training rows. A model can also refuse new labels of some columns by itself, see `/v1/schema`.",
     )
     on_error: Literal["refuse", "skip"] = Field(
         "refuse",
@@ -286,6 +287,8 @@ def create_app(
         about = {"model": live.names, **{k: live.manifest[k] for k in keys}, **rules}
         if not live.scorer.forecasts:
             about["learned_from"] = live.scorer.learned or "not known"  # lowest and highest number by column
+        if refuses := core.refusing(live.scorer.fitted):
+            about["refuses_new_labels"] = refuses
         if asked := live.scorer.under_way:
             about |= {"inputs": read_inputs(live.scorer.spec), "under_way": asked}
         return about

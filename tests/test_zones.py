@@ -105,6 +105,9 @@ def test_a_time_of_day_and_a_length_of_time(tmp_path):
     assert stored(p, "t")["start"].to_list() == [dt.time(22, 30), dt.time(6, 5)]
     assert p.frame("t")["start"].to_list() == [22.5, pytest.approx(6 + 5 / 60)]
     assert p.frame("t")["took"].to_list() == [36.25, 0.51] and p.frame("t")["wait"].to_list() == [90, None]
+    for asked in ({}, {"sort": "start"}, {"sort": "took"}):  # people read a clock, not 22.5
+        shown = [r["start"] for r in data.preview(p.store, "t", **asked)["rows"]]
+        assert sorted(shown) == ["06:05:00", "22:30:00"]
     assert p.query("SELECT hour(start) AS h, took FROM t ORDER BY h").rows() == [(6, 0.51), (22, 36.25)]
     p.steps("t", [{"op": "derive", "name": "at", "formula": "with_time(day, start)"}])
     assert p.frame("t")["at"].to_list() == [dt.datetime(2024, 7, 1, 22, 30), dt.datetime(2024, 7, 2, 6, 5)]

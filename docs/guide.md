@@ -777,6 +777,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `bins` | 0, or 2 to 20 | puts a number in groups of about equal size |
 | `categories` | `labels`, `target`, `auto` | one column per label, or the average target per label; `auto` averages above 20 labels |
 | `rare_from` | 1 to 100,000 | how many rows a label needs to stand alone; labels with fewer are read together as one |
+| `new_labels` | `average`, `refuse` | what the finished model does with a row whose label training never had: answer it like an average row and say so in a note, or refuse it. Scores of a run stay the same |
 | `text` | `auto`, `words`, `labels`, `answers`, `pieces` | counts words (TF-IDF); `auto` for columns that hold sentences; `answers` and `pieces` are explained above |
 | `interactions` | 0 to 50 | adds up to this many products of two numbers, if they add something |
 | `select` | `all`, `auto`, a number | drops constants, near copies and columns that do no better than a shuffled copy; or keeps the best few |
@@ -789,7 +790,7 @@ a["preparation"]  # what was done, and in how many folds each column was kept
 | `label_missing` | `own`, `common` | a blank label counts as an answer of its own, or as the most common label |
 | `missing_flag`, `max_categories`, `max_words` | | marking blanks, and how many labels and words to keep |
 
-`outliers`, `transform`, `scale`, `bins`, `categories`, `text`, `numeric_missing` and `label_missing` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
+`outliers`, `transform`, `scale`, `bins`, `categories`, `text`, `numeric_missing`, `label_missing` and `new_labels` can differ per column. A free text column needs the role `feature`. On the command line: `ithax-ml prepare logistic --auto-prep`, then `ithax-ml train logistic --auto-prep --prep Fare:bins=5`. In the browser, open "Preparation" and press "Show what this does".
 
 **Keep the preparation with the table.** `p.prep("passengers", "auto")` stores the settings, and every new run that brings none of its own uses them. In the browser: Data page, "4 Prepare for models". `p.prep("passengers", None)` goes back to the standard ones, and `prep={}` uses the standard ones for one run.
 
@@ -1476,6 +1477,21 @@ curl -X POST localhost:8080/v1/predict -H "content-type: application/json" \
 
 **One bad row.** Without more, one row that cannot be scored refuses the request, and the errors name each row and column. Send `"on_error": "skip"` with the rows, and the good ones get their answers: `rows` says which row each prediction belongs to, and `errors` what was wrong with the others. With `"strict": true`, rows with unknown columns, labels the model never met or numbers far outside the training rows count as bad too.
 
+Every row is checked before it is scored, by rules made from the types of the columns. Each error has a sentence for people (`message`), a `code` for programs, and what the column takes (`expected`):
+
+| `code` | What to do |
+| --- | --- |
+| `missing_column` | send the column; `null` stands for a blank |
+| `not_a_value` | send text, a number, true, false or `null`, not a list or an object |
+| `broken_text` | the text holds half of a Unicode character; repair it at its source |
+| `wrong_type` | the value does not fit the type, such as "old" for a number or 25:00 for a time of day. A model reads exact decimals and sizes as plain numbers, so more places or a larger number are no error |
+| `unreadable` | a fix of the table cannot read the value |
+| `rule_broken` | the row breaks a rule of the table that stops |
+| `new_label` | training never had this label. Only with `strict`, or where the preparation says `new_labels: refuse` |
+| `far_outside`, `unused_column` | only with `strict` |
+
+If one row has several problems, the error is about the first, and `others` lists the rest. A model that must never guess at a new label can say so itself: choose "Refuse the row" for "A label that training never had" on the Model page, for all columns or for one, or `ithax-ml train logistic --prep city:new_labels=refuse`. It then holds for the service, streams and files. `GET /v1/schema` names these columns under `refuses_new_labels`, and a file scored with `--rejects` puts such rows there.
+
 **A description for programs.** `/openapi.json` lists every column with its type and whether it was ever blank, the shape of the answers and errors, and made-up rows that can be sent as they are. Tools such as openapi-python-client make a client from it. `ithax-ml model describe survival@3` prints the same without a service.
 
 There are also `/v1/schema`, `/health` and `/metrics` (Prometheus text). To listen beyond your own computer, set `ITHAX_ML_API_KEY`. `ithax-ml model dockerfile --model churn.lcml` prints a Dockerfile that installs what this model needs, such as XGBoost.
@@ -1744,7 +1760,7 @@ ithax-ml stream --model survival --in events.jsonl --out scored.jsonl
 - From a file, delivery is *at least once*. After a crash the last batch may appear twice. Drop duplicates by `source` and `offset`.
 - From standard input there is no replay, so delivery is best effort.
 - Each record is answered on its own. If the table fills blanks from the row before or after, this is left out here, and the blanks are counted, because the answer would depend on where a batch ends. For records that are a history in order, add `--fill-from-batch`. Over HTTP it is `"fill_from_rows": true`. A file is always filled.
-- Records that cannot be scored go to `scored.jsonl.rejects.jsonl` with the reason and the original bytes.
+- Records that cannot be scored go to `scored.jsonl.rejects.jsonl` with the reason, its `code` for programs and the original bytes.
 - Stop it with Ctrl+C or the usual stop signal of systemd and Docker: the batch at hand is finished, and the position and the record of use are saved. If the file is replaced by another one while the stream runs, it stops with exit code 3 before the first new row. Two streams cannot write to the same output.
 - To read from Kafka or another broker, write a class with `poll` and `commit` like `FileSource` in `stream.py`. None is included.
 

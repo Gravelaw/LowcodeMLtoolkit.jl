@@ -90,6 +90,7 @@ def explain_records(
         raise PipelineError("There are no classes to choose from when looking for unusual rows.", "usage")
     frame, notes = scorer.read_records(rows)
     frame = scorer.frame(frame.lazy(), from_rows)
+    core.refuse_new_labels(scorer.fitted, frame)
     notes += [] if from_rows else left_notes(scorer.left_blank(frame))
     if pattern:
         return patterns.explain_unusual(scorer.fitted, frame, usual), notes

@@ -169,15 +169,15 @@ def _read(path: Path, columns: list[str] | None) -> pl.DataFrame:
 
 
 @_again
-def at(rows: Path | pl.LazyFrame, places: pl.Series, columns: list[str]) -> pl.DataFrame:
+def at(rows: Path | pl.LazyFrame, places: pl.Series, columns: list[str], clocks: bool = True) -> pl.DataFrame:
     """A few rows by their places, counted from 0, in the order of `places`. From a DuckDB file only the parts around
-    them are read. Everything else is read whole."""
+    them are read. Everything else is read whole. `clocks` is that of `core.widened`."""
     order = pl.DataFrame({_PLACE: places.cast(pl.Int64)})
     if isinstance(rows, Path) and _is_duckdb(path := _there(rows)):
         with _opened(path) as opened:
-            found = core.widened(opened.at(places, columns))
+            found = core.widened(opened.at(places, columns), clocks)
     else:
-        lf = scan(rows) if isinstance(rows, Path) else rows
+        lf = core.widened(scan(rows, exact=True), clocks) if isinstance(rows, Path) else rows
         lf = lf.select(columns).with_row_index(_PLACE).with_columns(pl.col(_PLACE).cast(pl.Int64))
         found = lf.filter(pl.col(_PLACE).is_in(order[_PLACE].implode())).collect(engine="streaming")
     return order.join(found, on=_PLACE, how="left", maintain_order="left").drop(_PLACE)
@@ -192,7 +192,7 @@ def schema(path: Path, *, exact: bool = False) -> pl.Schema:
         types = pl.Schema(_about(*_state(path))[0])
     if exact:
         return types
-    return pl.Schema({c: pl.Float64() if isinstance(t, pl.Decimal) else t for c, t in types.items()})
+    return core.widened(pl.DataFrame(schema=types)).schema
 
 
 @_again

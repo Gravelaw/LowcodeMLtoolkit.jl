@@ -37,6 +37,7 @@ _PREP = {
     "scale": "Scale numbers by",
     "max_categories": "Labels kept per column",
     "rare_from": "Rows from which a label stands alone",
+    "new_labels": "A label that training never had",
     "outliers": "Extreme numbers",
     "transform": "Pull in long tails",
     "bins": "Put numbers in groups",
@@ -69,6 +70,7 @@ _VALUES: dict[str, dict] = {
         "zero": "zero",
         "keep": "nothing, they stay blank",
     },
+    "new_labels": {"average": "answer it like an average row", "refuse": "refuse the row"},
     "label_missing": {"own": "count as an answer of their own", "common": "most common label"},
     "scale": {
         "standard": "average and spread",

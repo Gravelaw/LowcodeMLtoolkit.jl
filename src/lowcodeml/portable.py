@@ -481,16 +481,17 @@ def steps_done(
     return as_kept(out, {now[c]: types[c] for c in now}, before), log
 
 
-def widened(lf: Any) -> Any:
+def widened(lf: Any, clocks: bool = True) -> Any:
     """Rows to calculate with: exact decimals as Float64, which is the number that reading the text gives, moments as
-    the clocks in their zone show them, so that a day is a day there, and times of day in hours."""
+    the clocks in their zone show them, so that a day is a day there, and times of day in hours. `clocks=False`
+    leaves times of day as they are, for people to read."""
     change = []
     for column, dtype in lf.lazy().collect_schema().items():
         if isinstance(dtype, pl.Decimal):
             change.append(pl.col(column).cast(pl.Float64))
         elif isinstance(dtype, pl.Datetime) and dtype.time_zone:
             change.append(pl.col(column).dt.replace_time_zone(None))
-        elif dtype == pl.Time:
+        elif dtype == pl.Time and clocks:
             change.append(pl.col(column).cast(pl.Int64) / 3.6e12)
     return lf.with_columns(change) if change else lf
 
@@ -542,6 +543,15 @@ def _clock(name: str, dtype: pl.DataType) -> pl.Expr:
         )
     value = clean_text(name).str.to_uppercase()
     return pl.coalesce(value.str.to_time(form, strict=False) for form in (*TIMES, "%H:%M:%S%.f"))
+
+
+def as_clocks(df: pl.DataFrame, types: dict[str, str]) -> pl.DataFrame:
+    """Times of day as a clock shows them, for people and for rows in JSON, in place of the hours that are calculated
+    with."""
+    hours = [
+        c for c, k in types.items() if k in CLOCK_TYPES and c in df.columns and df.schema[c].is_numeric()
+    ]
+    return df.with_columns(_clock(c, df.schema[c]).alias(c) for c in hours) if hours else df
 
 
 def _length(name: str, unit: float, dtype: pl.DataType) -> pl.Expr:
@@ -1441,7 +1451,7 @@ def _refuse_unread(df: pl.DataFrame, step: dict) -> None:
     shown = [" and ".join(str(v) for v in line) for line in wrong.select(names).head(20).iter_rows()]
     message = f"cannot be read by the fix that makes {step['name']}"
     details = [
-        {"row": r, "column": ", ".join(names), "message": message, "value": v}
+        {"row": r, "column": ", ".join(names), "message": message, "code": "unreadable", "value": v}
         for r, v in zip(rows.head(20).to_list(), shown, strict=True)
     ]
     raise PipelineError(
@@ -1979,6 +1989,7 @@ MORE_PREP = {
     "dates": "number",  # number | parts (also the hour, weekday and month, as far as the training rows differ in them)
     "rare_from": 1,  # a label stands alone when at least this many training rows have it; rarer ones share "(other)"
     "separator": "",  # what stands between several answers in one cell; empty: found in the training rows
+    "new_labels": "average",  # average | refuse: what a row with a label that training never had gets, once the model is used
     "fewest": 2,  # an answer gets a column when at least this many training rows have it
     "max_answers": 50,  # and it is among the most common ones
     "piece_columns": 30,  # text=pieces: into how many columns the pieces of a text are reduced
@@ -2014,6 +2025,7 @@ PREP_CHOICES = {
     "text": ("auto", "words", "labels", "answers", "auto_answers", "pieces"),
     "dates": ("number", "parts"),
     "copies": ("keep", "drop"),
+    "new_labels": ("average", "refuse"),
     "meaning": ("labels", "steps"),
     "steps": ("columns", "place"),
 }
@@ -2416,9 +2428,10 @@ def _mark(label: str) -> str:
     return hashlib.sha256(label.encode()).hexdigest()[:10]
 
 
-def _rare(labels: pl.Series) -> dict:
+def _rare(labels: pl.Series, own: dict) -> dict:
     """What a new row needs to tell a label that is counted under "(other)" from one that training never had."""
-    return {"rare": sorted(map(_mark, labels))} if 0 < len(labels) <= MOST_RARE else {}
+    most = math.inf if own.get("new_labels") == "refuse" else MOST_RARE
+    return {"rare": sorted(map(_mark, labels))} if 0 < len(labels) <= most else {}
 
 
 def _new_labels(column: pl.Series, code: np.ndarray, s: dict) -> int:
@@ -2917,7 +2930,7 @@ def fit_prep(
                         "values": average.tolist(),
                         "outcomes": outcomes if classes > 1 else None,
                         "other": counts.height > len(levels),
-                        **_rare(counts.filter(~pl.col(name).is_in(levels))[name]),
+                        **_rare(counts.filter(~pl.col(name).is_in(levels))[name], own),
                         "center": center.tolist(),
                         "spread": spread.tolist(),
                     }
@@ -2936,7 +2949,7 @@ def fit_prep(
                     "levels": levels[1:] if model == "linear" else levels,
                     "reference": levels[0] if model == "linear" else None,
                     "other": counts.height > cap,
-                    **_rare(counts[name][cap:]),
+                    **_rare(counts[name][cap:], own),
                     "missing": column.null_count() > 0,
                 }
             )
@@ -2951,6 +2964,8 @@ def fit_prep(
     for s in state:  # a blank in a new row is a guess when the model has never met one
         told = s["how"] is not None if s["kind"] == "number" else s.get("missing", False)
         s["had_blanks"] = bool(told or (s["kind"] != "number" and rows_of(s["name"]).null_count()))
+        if "levels" in s and own_of(s["name"]).get("new_labels") == "refuse":
+            s["refuses"] = True
     same = prep.get("copies") == "drop"
     if (
         prep["select"] == "all"
@@ -3007,7 +3022,7 @@ def _fit_order(column: pl.Series, own: dict, seen: pl.Series, tree: bool, model:
         [v for v in own["order"] if v in present],
         [v for v in seen if v not in set(own["order"])],
     )
-    about = {"other": bool(beside), **_rare(pl.Series(beside, dtype=pl.String))}
+    about = {"other": bool(beside), **_rare(pl.Series(beside, dtype=pl.String), own)}
     code = _label_codes(column, levels)
     if tree and levels:
         return {"kind": "codes", "ordered": True, "levels": levels, "reference": None, **about} | {
@@ -3719,6 +3734,60 @@ def apply_prep(df: pl.DataFrame, state: list[dict], mask: np.ndarray | None = No
             if strange.any():
                 x[strange, j - len(s["shares"]) : j] = s["shares"]
     return x, unseen
+
+
+def rows_with_new_labels(fitted: dict, df: pl.DataFrame, refused: bool = False) -> dict[str, np.ndarray]:
+    """By column, which rows have a label that was never in training. The counts come from the preparation itself; this
+    says where they are. `refused`: only of columns for which somebody chose to refuse such rows."""
+    out: dict[str, np.ndarray] = {}
+    for state in (s for part in members_of(fitted) or [fitted] for s in part.get("prep") or []):
+        if "levels" not in state or state["kind"] in ("empty", "dropped"):
+            continue
+        if refused and not state.get("refuses"):
+            continue
+        if state.get("other") and "rare" not in state:  # an older model, which did not keep its rare labels
+            continue
+        name = state["name"]
+        known = [*state["levels"], *([] if state.get("reference") is None else [state["reference"]])]
+        column = df[name]
+        if state.get("common") is not None:
+            column = column.cast(pl.String).fill_null(state["common"])
+        new = _label_codes(column, known) == 0
+        if state.get("other") and new.any():
+            texts = column.cast(pl.String).to_list()
+            rare = set(state["rare"])
+            new = np.array([bool(n) and _mark(t) not in rare for n, t in zip(new, texts, strict=True)])
+        if new.any():
+            out[name] = out.get(name, False) | new
+    return out
+
+
+def refusing(fitted: dict) -> list[str]:
+    """The columns for which somebody chose to refuse rows with a new label."""
+    states = [s for part in members_of(fitted) or [fitted] for s in part.get("prep") or []]
+    return list(dict.fromkeys(s["name"] for s in states if s.get("refuses")))
+
+
+NEW_LABEL = "has a label that was never seen in training"
+
+
+def refuse_new_labels(fitted: dict, df: pl.DataFrame) -> None:
+    """Stop when rows have a new label in a column for which somebody chose that. Else such a label counts as the
+    average, and a note says so."""
+    if not (found := rows_with_new_labels(fitted, df, refused=True)):
+        return
+    row = (df[ROW] if ROW in df.columns else pl.Series(range(df.height), dtype=pl.Int64)) + 1
+    details = [
+        {"row": r, "column": c, "message": NEW_LABEL, "code": "new_label"}
+        for c, rows in found.items()
+        for r in row.filter(pl.Series(rows)).to_list()
+    ]
+    told = "; ".join(f"{c}: {int(rows.sum()):,}" for c, rows in found.items())
+    raise PipelineError(
+        f"Some rows have a label that was never seen in training ({told}). This model refuses such rows.",
+        "new_label",
+        sorted(details, key=lambda one: one["row"]),
+    )
 
 
 def new_blanks(fitted: dict, df: pl.DataFrame) -> dict[str, int]:
@@ -7684,7 +7753,9 @@ def format_of(fitted: dict) -> int:
     """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
     parts = members_of(fitted) or [fitted]
     states = [s for p in parts for s in p.get("prep") or []]
-    fresh = any(s["kind"] in ("answers", "date", "pieces") or s.get("ordered") for s in states)
+    fresh = any(
+        s["kind"] in ("answers", "date", "pieces") or s.get("ordered") or s.get("refuses") for s in states
+    )
     fresh = fresh or "around" in fitted
     fresh = fresh or no_chances(fitted["spec"]) or any(p["model"].get("kind") == "steps" for p in parts)
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
@@ -8414,11 +8485,14 @@ def probability_columns(spec: dict) -> list[str]:
     return [f"{spec['target']}_probability_{c}" for c in spec["classes"]]
 
 
-def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label"):
+def predictions_table(fitted: dict, df: pl.DataFrame, output: str = "label", refuse: bool = True):
     """Prediction table for rows that already went through the table steps, in input order.
 
-    For a predicted number, `range` and `both` add the two ends of its range. Without one, `range` is refused."""
+    For a predicted number, `range` and `both` add the two ends of its range. Without one, `range` is refused.
+    Without `refuse`, rows with new labels get an answer also where the model refuses them."""
     spec, ends = fitted["spec"], ()
+    if refuse:
+        refuse_new_labels(fitted, df)
     if output == "range" or (output == "both" and "around" in fitted):
         if "around" not in fitted:
             raise PipelineError(
@@ -8658,6 +8732,7 @@ def refuse_broken(df: pl.DataFrame, spec: dict, together: bool) -> None:
             "row": e["row"],
             "column": ", ".join(r["columns"]),
             "message": f"breaks the rule {r['rule']}",
+            "code": "rule_broken",
             "value": ", ".join("blank" if v is None else str(v) for v in e["values"].values()),
         }
         for r in bad
@@ -8699,7 +8774,10 @@ def prepare_for_scoring(
     if any(df[c].count() != n for table in counts for c, n in table.row(0, named=True).items()):
         failures = cast_failures(lf, inputs)
         details = [
-            {"row": e["row"], "column": c, "message": f"does not fit type {inputs[c]}"}
+            {
+                **{"row": e["row"], "column": c, "message": f"does not fit type {inputs[c]}"},
+                **{"code": "wrong_type", "expected": TYPES[inputs[c]]},
+            }
             for c, f in failures.items()
             for e in f["examples"]
         ]

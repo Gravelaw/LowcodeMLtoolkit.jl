@@ -150,6 +150,11 @@ def test_a_project_with_newer_types_tells_an_older_app(tmp_path):
     p.types("t", b="uint8")
     assert p.store.manifest()["format_version"] == 3
     assert lc.open(tmp_path / "p").types("t")["b"] == "uint8"
+    (tmp_path / "money.csv").write_text("price\n$1.10\n$2.25\n")
+    other = lc.create(tmp_path / "other", task="analysis")
+    other.add(tmp_path / "money.csv", "money")
+    assert other.types("money")["price"] == "amount_2"
+    assert other.store.manifest()["format_version"] == 3
 
 
 def test_two_files_and_a_file_done_again_count_equal_amounts_as_equal(tmp_path):

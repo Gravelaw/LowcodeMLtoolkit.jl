@@ -31,7 +31,7 @@ from . import (
 )
 from . import portable as core
 from .portable import PipelineError
-from .project import Store, now, read_json, write_atomic, write_json
+from .project import EXACT_FORMAT, Store, now, read_json, write_atomic, write_json
 from .training import Progress, silent
 from .words import listed, plural
 
@@ -81,7 +81,9 @@ def pack(store: Store, folder: str | Path) -> dict:
             write_atomic(work / "code" / one["code"], _code(finding, one))
         manifest = store.manifest()
         content = {
-            "format": 1,
+            "format": 2
+            if manifest["format_version"] == EXACT_FORMAT
+            else 1,  # 1 can be read by older versions
             "made": now(),
             "program": __version__,
             "project": {k: v for k, v in manifest.items() if k not in ("tables", "revision")},
@@ -316,7 +318,7 @@ def repeat(
             f"There is no {FILE} in {folder}. Name the folder that somebody sent you.", "not_found"
         )
     content = read_json(folder / FILE)
-    if content.get("format") != 1:
+    if content.get("format") not in (1, 2):
         raise PipelineError(
             "A newer version of Ithax-ML made this folder. Update the program first.", "newer"
         )

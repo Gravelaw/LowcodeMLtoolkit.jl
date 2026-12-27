@@ -396,12 +396,22 @@ class Store:
             manifest = self.manifest()
             if revision is not None and revision != manifest["revision"]:
                 raise PipelineError("The project changed since you loaded it. Reload and try again.", "stale")
+            before = {t["snapshot"] for t in manifest["tables"].values()}
             change(manifest)
-            if any({*t.get("types", {}).values()} - FIRST_TYPES for t in manifest["tables"].values()):
+            if any(self._newer_types(t, before) for t in manifest["tables"].values()):
                 manifest["format_version"] = EXACT_FORMAT
             manifest["revision"] += 1
             write_atomic(self.path / "project.toml", tomli_w.dumps(manifest))
         return manifest
+
+    def _newer_types(self, entry: dict, before: set[str]) -> bool:
+        """Whether a table has a type that older versions of the app don't know: chosen by a person, or found when rows
+        that are not among those `before` were added."""
+        found = {*entry.get("types", {}).values()}
+        about = self.path / "data" / entry["snapshot"] / "meta.json"
+        if entry["snapshot"] not in before and about.is_file():
+            found |= {*read_json(about)["types"].values()}
+        return not found <= FIRST_TYPES
 
     def table_entry(self, table: str) -> dict:
         tables = self.manifest()["tables"]
