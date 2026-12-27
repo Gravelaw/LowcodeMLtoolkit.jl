@@ -48,6 +48,8 @@ def test_words_get_an_order_and_codes_another_one(page, workbench, tmp_path):  #
     box.get_by_role("button", name="Save", exact=True).click()
     expect(page.get_by_text("Saved for level")).to_be_visible()
     assert p.names("visits")["codes"]["level"]["order"] == ["low", "medium", "high"]
+    drawn = page.get_by_role("main").locator("svg", has_text="medium").first
+    expect(drawn).to_have_text(re.compile("low.*medium.*high", re.DOTALL))
 
     page.get_by_role("button", name="severity", exact=True).click()
     page.get_by_role("button", name="What severity means").click()
@@ -62,12 +64,21 @@ def test_words_get_an_order_and_codes_another_one(page, workbench, tmp_path):  #
     assert p.names("visits")["codes"]["severity"]["order"] == ["1", "3", "2"]
 
     page.get_by_role("button", name="What severity means").click()
+    box.get_by_text("More", exact=True).click()
+    box.get_by_label("In the middle").select_option("moderate")
+    box.get_by_label("Compared with").select_option("mild")
+    box.get_by_role("button", name="Save", exact=True).click()
+    expect(box).to_have_count(0)
+    assert [p.names("visits")["codes"]["severity"][k] for k in ("middle", "compared")] == ["3", "1"]
+
+    page.get_by_role("button", name="What severity means").click()
     box.get_by_label("2 counts as").select_option("refused")
     expect(box).to_contain_text("Left out as blanks: 67 refused.")
     box.get_by_role("button", name="Save", exact=True).click()
     expect(box).to_have_count(0)
     assert p.names("visits")["codes"]["severity"]["reasons"] == {"2": "refused"}
     assert p.frame("visits")["severity"].null_count() == 67
+    expect(page.get_by_text("severe: refused")).to_be_visible()  # beside the chart of the column
     assert not problems
 
 

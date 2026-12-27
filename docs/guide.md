@@ -315,6 +315,7 @@ project.names("trial", phase={2: "Phase II", 3: "Phase III"})
 - "Compare groups" compares steps by their ranks (Brunner-Munzel or Kruskal-Wallis) and amounts by their averages (Welch).
 - New trainings read the column that way, with every kind of model. Trees split steps along their order, and other models get a column for each label or step. The notes of the run say so. Models that you trained before stay as they are.
 - A code with only a name is still read as a number, and the run says that too.
+- Under "More" you choose the step in the middle, for a chart of answers, and the label that regressions and comparisons of two groups measure the others against. A regression reads such codes as labels, not as amounts.
 - "Counts as" makes a value a blank with a reason: not known, refused or does not apply. The rows stay, and the value is blank everywhere.
 
 On the Model page, "What columns mean" changes this for one run, for example steps as one number (1, 2, 3).

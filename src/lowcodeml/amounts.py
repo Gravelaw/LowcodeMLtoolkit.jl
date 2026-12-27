@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from . import charts, explore
+from . import charts, codes, explore
 from . import data as tables
 from .charts import REST, SMALL
 from .portable import ROW, PipelineError
@@ -420,7 +420,7 @@ def lean(
     where: str | None = None,
 ) -> dict:
     """How answers on a scale lean: the share of each answer, to the left and to the right of the middle one. `middle`
-    names the answer that stands in the middle. A scale with an even number of answers has none, unless you name one."""
+    names the answer that stands in the middle, else the one that was chosen for the column. A scale with an even number of answers has none, unless you name one."""
     _parts_only(how, "A chart of answers")
     lf, scope = explore.filtered(store, table, where, names=[by, answers])
     dates = lf.collect_schema()
@@ -455,7 +455,10 @@ def lean(
             )
         names = order or names
     if middle in (None, ""):
-        middle = names[len(names) // 2] if len(names) % 2 else None
+        entry = codes.codes_of(store, table).get(answers, {})
+        chosen = codes.name_of(entry, entry["middle"]) if "middle" in entry else None
+        inside = names[1:-1]  # rows left out by a filter can put it at the end
+        middle = chosen if chosen in inside else names[len(names) // 2] if len(names) % 2 else None
     elif middle not in names:
         raise PipelineError(f"{answers} has no value '{middle}'. It has: {', '.join(names)}.")
     if middle in (names[0], names[-1]):

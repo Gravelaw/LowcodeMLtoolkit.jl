@@ -504,6 +504,13 @@ export function columnPicture(app, p, f) {
   const title = `${f.name} in ${p.table}`;
   const keep = (extra) => app.keep({ from: p, title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
   const ends = f.histogram && binEnds(f.histogram.edges);
+  // Codes and steps look the way somebody said: a bar for each value, with its name, in its order.
+  const entry = app.view.codes?.[p.table]?.[f.name], each = entry?.said && ["steps", "labels", "yes_no"].includes(entry.kind);
+  const values = !each ? null : !f.histogram ? f.top ?? [] : ends.every(([from, to]) => from === to) ? f.histogram.counts.map((count, i) => ({ value: String(ends[i][0]), count })).filter((t) => t.count) : null;
+  if (values?.length) {
+    const place = (t) => { const at = entry.order?.indexOf(String(t.value)) ?? -1; return at < 0 ? values.length : at; };
+    f = { ...f, ...(f.histogram && { kind: "codes", min: null }), histogram: undefined, top: [...values].sort((a, b) => place(a) - place(b)).map((t) => ({ ...t, value: entry.names[t.value] ?? t.value })) };
+  }
   const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: ends[i][0], to: ends[i][1], rows: n }))
     : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
   return h("div", { class: "pair" },

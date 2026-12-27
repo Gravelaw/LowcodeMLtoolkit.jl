@@ -83,7 +83,7 @@ const NUMBERS = ["amounts", "counts"];
 export async function openNames(app, name, column, done = () => app.reload()) {
   const r = await app.act("codes", { table: name, column }), words = !isType(app.view.tables[name].types[column], "whole");
   const title = input(r.title, { maxlength: 200 }), boxes = new Map(r.codes.map((c) => [c.code, input(c.name, { "aria-label": `Name of ${c.code}`, maxlength: 200, oninput: () => picture() })]));
-  let kind = r.kind, lines = r.codes.filter((c) => !c.reason), blank = r.codes.filter((c) => c.reason), moved = r.ordered;
+  let kind = r.kind, { middle, compared } = r, more = false, lines = r.codes.filter((c) => !c.reason), blank = r.codes.filter((c) => c.reason), moved = r.ordered;
   const also = r.alike.map((c) => [c, checkbox()]);
   const list_ = h("textarea", { rows: 4, spellcheck: "false" }), said = h("small", { role: "status" }), place = h("div"), drawn = h("div");
   const take = button("Fill in the names", () => {
@@ -116,6 +116,16 @@ export async function openNames(app, name, column, done = () => app.reload()) {
     back();
     place.querySelector(`select[aria-label="${CSS.escape(`${c.code} counts as`)}"]`)?.focus();
   }, { "aria-label": `${c.code} counts as` });
+  /** What only some charts and tests ask for. */
+  const choices = (steps) => {
+    const one = (label, hint, nobody, from, now, keep) => field(label, select([["", nobody], ...from.map((c) => [c.code, called(c.code)])], from.some((c) => c.code === now) ? now : "", keep), hint);
+    const node = fold("More",
+      steps && lines.length > 2 && one("In the middle", "A chart of answers leans to both sides of it.", "By itself", lines.slice(1, -1), middle, (code) => { middle = code; }),
+      one("Compared with", "Regressions and comparisons of two groups measure the others against it.", "By itself: placebo, control or the most common", lines, compared, (code) => { compared = code; }));
+    node.open = more;
+    node.addEventListener("toggle", () => { more = node.open; });
+    return node;
+  };
   const draw = () => {
     const steps = kind === "steps" && lines.length > 1, two = kind === "yes_no" && lines.length === 2;
     place.replaceChildren(...[
@@ -127,6 +137,7 @@ export async function openNames(app, name, column, done = () => app.reload()) {
       ], [...lines, ...blank], { label: `Values of ${column}` }),
       steps && h("div", { class: "row" }, h("small", null, "From the lowest at the top to the highest."), button("Turn round", () => { lines.reverse(); moved = true; draw(); }, "text")),
       two && field("The yes", select(lines.map((c) => [c.code, called(c.code)]), lines[1].code, (code) => { if (lines[0].code === code) lines.reverse(); moved = true; draw(); })),
+      !NUMBERS.includes(kind) && lines.length > 1 && choices(steps),
       said,
       kind === "yes_no" && !two && notice("warn", `${column} has ${plural(lines.length, "value")}. Yes or no needs exactly two.`),
     ].filter(Boolean));
@@ -139,7 +150,7 @@ export async function openNames(app, name, column, done = () => app.reload()) {
   const save = async () => {
     if (kind === "yes_no" && lines.length !== 2) throw new Error(`Yes or no needs exactly two values, and ${column} has ${lines.length}.`);
     const names = Object.fromEntries([...boxes].map(([code, box]) => [code, box.value.trim()]).filter(([, text]) => text));
-    const order = (kind === "steps" && (moved || words)) || kind === "yes_no" ? lines.map((c) => c.code) : [], given = { names, kind, order, reasons: Object.fromEntries(blank.map((c) => [c.code, c.reason])) };
+    const order = (kind === "steps" && (moved || words)) || kind === "yes_no" ? lines.map((c) => c.code) : [], holds = (code, among) => (among.some((c) => c.code === code) ? code : ""), given = { names, kind, order, middle: kind === "steps" ? holds(middle, lines.slice(1, -1)) : "", compared: NUMBERS.includes(kind) ? "" : holds(compared, lines), reasons: Object.fromEntries(blank.map((c) => [c.code, c.reason])) };
     const columns = [column, ...also.filter(([, box]) => box.checked).map(([c]) => c)];
     // The other columns have the same values. Their title is their own.
     await app.act("name_codes", { table: name, names: Object.fromEntries(columns.map((c) => [c, c === column ? { ...given, title: title.value.trim() } : given])), revision: app.view.revision });

@@ -252,3 +252,30 @@ def test_groups_are_compared_by_what_the_values_mean(project):
     assert any(
         c["check"] == "what the values mean" for c in project.compare_groups("t", "region", "level")["checks"]
     )
+
+
+def test_a_regression_compares_labels_with_the_chosen_one(project):
+    before = project.regression("t", "y", ["region"])
+    assert [t["term"] for t in before["terms"]] == ["(intercept)", "region"]
+    project.names("t", region={"kind": "labels", "names": {1: "North", 2: "South"}, "compared": "North"})
+    after = project.regression("t", "y", ["region"])
+    assert after["references"] == {"region": "North"}
+    found = {t["term"]: t["estimate"] for t in after["terms"]}
+    assert found["region = South"] == pytest.approx(-8, abs=0.7) and set(found) == {
+        "(intercept)", "region = South", "region = 3", "region = 4",
+    }  # fmt: skip
+    assert after["r_squared"] > before["r_squared"] + 0.3
+    assert project.names("t", region={"compared": ""})["codes"]["region"]["kind"] == "labels"
+    assert project.regression("t", "y", ["region"])["references"] == {"region": "South"}
+
+
+def test_answers_lean_around_the_chosen_middle(project):
+    from lowcodeml import amounts
+
+    project.names("t", level={"kind": "steps", "order": STEPS, "middle": "low"})
+    assert amounts.lean(project.store, "t", "region", "level")["middle"] == "low"
+    few = amounts.lean(project.store, "t", "region", "level", where="level != 'very low'")
+    assert few["middle"] != "low"
+    for wrong, why in (("very high", "each side"), ("huge", "no value")):
+        with pytest.raises(lc.PipelineError, match=why):
+            project.names("t", level={"middle": wrong})

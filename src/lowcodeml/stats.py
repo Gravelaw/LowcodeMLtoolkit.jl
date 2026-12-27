@@ -1146,7 +1146,7 @@ def factor_matrix(
             raise PipelineError(
                 f"'{f}' has the same value in all of these rows, so it cannot make a difference."
             )
-        base = given.get(f) or usual_reference(levels)
+        base = given.get(f) or codes.compared_with((known or {}).get(f), levels) or usual_reference(levels)
         if base not in levels:
             raise PipelineError(f"'{f}' has no label '{base}' in these rows.")
         compared[f] = base
@@ -1171,7 +1171,7 @@ def regression(
     """Effect of each factor with the others held equal. Yes/no outcomes use logistic regression.
 
     Every label is compared with one label of its factor. `references` names it, {factor: label}. Otherwise it is
-    placebo, control, none or no, if there is one, and the most common label if not. Rows that share their value in
+    the one that was chosen for the column, or placebo, control, none or no, if there is one, and the most common label if not. Rows that share their value in
     `cluster`, a column or several together, may be alike.
     """
     import statsmodels.api as sm
@@ -1182,6 +1182,7 @@ def regression(
     names = [outcome, *factors, *cluster]
     known = codes.codes_of(store, table)
     df, n, checks, scope = _rows(store, table, names, where, independent=not cluster)
+    df = codes.as_labels(df, known, factors)
     checks += _code_checks(df, factors)
     if not cluster:
         checks += _repeated_check(store, table, [outcome, *factors], where)
@@ -1290,7 +1291,7 @@ def _code_checks(df: pl.DataFrame, factors: list[str]) -> list[dict]:
             low, high = df[f].min(), df[f].max()
             text = (
                 f"{f} is used as an amount, so the step from {low} to {high} counts as {high - low} times the step of "
-                f"one. If its numbers are only labels, set its type to category on the Data page."
+                f"one. If its numbers are only labels, say so on the Data page under What {f} means."
             )
             out.append(_check("a code used as a number", False, text))
     return out

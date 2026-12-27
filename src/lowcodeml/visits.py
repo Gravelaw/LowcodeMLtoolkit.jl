@@ -230,7 +230,11 @@ def compare_visits(
     main = str(main_visit) if main_visit is not None else visits[-1]
     if reference is not None and str(reference) not in arms:
         raise PipelineError(f"'{arm}' has no label '{reference}' in these rows.")
-    base = str(reference) if reference is not None else stats.usual_reference(arms)
+    base = (
+        str(reference)
+        if reference is not None
+        else codes.compared_with(codes.codes_of(store, table).get(arm), arms) or stats.usual_reference(arms)
+    )
     treated = next(a for a in arms if a != base)
     _enough(used, patient, arm, visits, (treated, base))
 

@@ -316,12 +316,12 @@ function regressionForm({ app, name, columns, was = {}, ...rest }) {
   const kinds = app.act("kinds", { table: name }).catch(() => ({}));
   /** One choice for each factor with labels: the label that the others are compared with. */
   const offer = async () => {
-    const known = await kinds, labels = () => factors.chosen.filter((f) => known[f] === "text");
+    const known = await kinds, meant = app.view.codes?.[name] ?? {}, coded = (f) => meant[f]?.said && ["steps", "labels", "yes_no"].includes(meant[f].kind), labels = () => factors.chosen.filter((f) => known[f] === "text" || coded(f));
     for (const f of labels()) if (!base.has(f)) {
-      const box = select([["", "Placebo, control or the most common"]], "");
+      const usual = meant[f]?.compared, box = select([["", usual ? `${meant[f].names[usual] ?? usual}, as chosen for the column` : "Placebo, control or the most common"]], "");
       put(box, was.references?.[f]);
       base.set(f, { box, node: field(`Compare ${f} with`, box) });
-      app.act("column_values", { table: name, column: f }).then((r) => box.append(...r.values.slice(0, 30).filter((v) => String(v.value) !== was.references?.[f]).map((v) => h("option", { value: v.value }, v.value)))).catch(() => {});
+      app.act("column_values", { table: name, column: f }).then((r) => box.append(...r.values.slice(0, 30).filter((v) => String(v.value) !== was.references?.[f]).map((v) => h("option", { value: v.value }, meant[f]?.names[v.value] ?? v.value)))).catch(() => {});
     }
     bases.replaceChildren(...labels().map((f) => base.get(f).node));
   };

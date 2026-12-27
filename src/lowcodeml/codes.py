@@ -90,6 +90,23 @@ def beside(entry: dict, code: Any) -> str:
     return f"{said} ({_text(code)})" if said is not None else _text(code)
 
 
+def as_labels(df: pl.DataFrame, known: dict[str, dict], columns: list[str], most: int = 30) -> pl.DataFrame:
+    """The rows with codes as text where somebody said that they are no amounts, for a test that compares labels."""
+    said = [c for c in columns if known.get(c, {}).get("said") and known[c]["kind"] not in NUMBERS]
+    few = [c for c in said if df[c].dtype.is_integer() and df[c].n_unique() <= most]
+    return df.with_columns(pl.col(few).cast(pl.String)) if few else df
+
+
+def compared_with(entry: dict | None, labels: list[str]) -> str | None:
+    """The label that somebody chose for the others to be compared with, else the no of yes or no."""
+    entry = entry or {}
+    usual = (
+        entry["order"][0] if entry.get("said") and entry["kind"] == "yes_no" and entry.get("order") else None
+    )
+    found = entry.get("compared", usual)
+    return found if found in labels else None
+
+
 def named(
     lf: pl.LazyFrame, codes: dict[str, dict], columns: list[str | None], *, in_order: bool = False
 ) -> pl.LazyFrame:
@@ -304,6 +321,8 @@ def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
         "named": column in known,
         "said": bool(entry.get("said")),
         "ordered": bool(entry.get("order")),
+        "middle": entry.get("middle", ""),
+        "compared": entry.get("compared", ""),
     }
 
 
@@ -359,7 +378,8 @@ def set_names(
 ) -> dict:
     """Names for the codes of columns. For each column either `{code: name}`, or `{"names": {code: name}, "title": …,
     "kind": one of `KINDS`, "order": [code, …]}` (for yes or no: the no, then the yes), "reasons": {code: one of `REASONS`}}` for values
-    that stand for a blank, or None to take its names and its meaning away."""
+    that stand for a blank, "middle": the step that a chart of answers puts in the middle, "compared": the label that a
+    test compares the others with, or None to take its names and its meaning away."""
     lf, _ = tables.scoped_scan(store, table)
     ready, whole = {}, {}
     for column, given in names.items():
@@ -383,7 +403,7 @@ def _keep(
     after = {
         c: e
         for c, e in {**before, **ready}.items()
-        if e and (e["names"] or e.get("said") or e.get("reasons"))
+        if e and (e["names"] or e.get("said") or e.get("reasons") or e.get("compared") or e.get("middle"))
     }
 
     def change(manifest: dict) -> None:
@@ -400,9 +420,10 @@ def _keep(
 
 
 def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> dict:
-    settings = {"names", "title", "kind", "order", "reasons"}
+    settings = {"names", "title", "kind", "order", "reasons", "middle", "compared"}
     full = isinstance(given.get("names"), dict) or (
-        given.keys() <= settings and (given.get("kind") in KINDS or "reasons" in given)
+        given.keys() <= settings
+        and (given.get("kind") in KINDS or given.keys() & {"reasons", "middle", "compared"})
     )
     if full and (unknown := given.keys() - settings):
         raise PipelineError(f"Unknown setting of names: {', '.join(sorted(unknown))}.")
@@ -470,6 +491,16 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
         if len(order) > MOST_NAMES:
             raise PipelineError(f"{column} can have at most {MOST_NAMES} steps.")
         out["order"] = order
+    for key, fits in (("middle", kind == "steps"), ("compared", kind not in NUMBERS)):
+        value = given[key] if full and key in given else old.get(key)
+        if value is None or not _text(value).strip() or not fits:
+            continue
+        value = codes_for({"names": names}, [_text(value).strip()])[0]
+        if order and value not in order:
+            raise PipelineError(f"{column} has no value '{value}'. It has: {', '.join(order)}.")
+        if key == "middle" and order and value in (order[0], order[-1]):
+            raise PipelineError("The middle needs a step on each side of it.")
+        out[key] = value
     # Models follow a meaning only once somebody chose it. Names alone do not say one.
     if (full and given.get("kind")) or (old.get("said") and kind == old.get("kind")):
         if kind == "steps" and dtype == pl.String and not (order or len(names) > 1):
