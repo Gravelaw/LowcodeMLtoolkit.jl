@@ -306,3 +306,29 @@ def test_the_types_of_a_file_are_one_stop_before_it_is_added(page, workbench, tm
     expect(dialog.locator(".kinds .changed")).to_have_count(1)
     expect(dialog.get_by_label("Type of weight")).to_be_focused()  # drawn again
     assert press(page, "ArrowLeft") == "Type of day"
+
+
+@pytest.mark.parametrize(("width", "height"), [(390, 800), (640, 800), (990, 800), (1280, 500), (2560, 1300)])
+def test_the_keys_work_in_any_window(opened, width, height):
+    page = opened(12)  # noqa: F811
+    page.set_viewport_size({"width": width, "height": height})
+    title, menu = page.get_by_role("heading", level=1), page.get_by_role("button", name="Fold the menu")
+    if 640 <= width < 1100:
+        page.get_by_role("button", name="Open the menu").click()
+        expect(menu).to_be_visible()
+    title.focus()
+    tabs_to(page, "at.textContent === 'Skip to the columns'")
+    assert press(page, "Enter") == "left"
+    if 640 <= width < 1100:
+        expect(menu).to_have_count(0)  # it lay over the page
+    in_sight = """() => {
+        const n = document.activeElement, at = n.getBoundingClientRect();
+        return n.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2));
+    }"""
+    for key in ["ArrowDown"] * 11 + ["ArrowRight"] * 2 + ["ArrowUp"] * 11 + ["End", "ArrowLeft", "Home"]:
+        press(page, key)
+        page.wait_for_function(in_sight)
+    assert here(page)["name"] == "Type of left"
+    page.keyboard.press("Tab")
+    assert not page.evaluate("Boolean(document.activeElement.closest('[role=grid]'))")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

@@ -955,6 +955,7 @@ const plain = (v) => (v == null ? "" : String(v));
 
 /** What stands above a column, with the unit where it is known. Like `heading` in units.py. */
 const heading = (c) => {
+  if (c.label instanceof Node) return c.label;
   const name = String(c.label ?? c.key), unit = c.unit?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (!unit || new RegExp(`(?:^|[^\\p{L}\\p{N}])${unit}[^\\p{L}\\p{N}]*$`, "iu").test(name)) return name;
   return name.endsWith(")") ? `${name}, ${c.unit}` : `${name} (${c.unit})`;
@@ -962,7 +963,7 @@ const heading = (c) => {
 
 /** Copies as a real table for Word, Outlook and Excel, and as tab-separated text for everything else. */
 export async function copyTable(columns, rows) {
-  const names = columns.map(heading);
+  const names = columns.map(heading).map((name) => name.textContent ?? name);
   const values = rows.map((r) => columns.map((c) => plain(r[c.key])));
   const text = [names, ...values].map((line) => line.map((v) => v.replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
   const markup = h("table", null, h("tr", null, names.map((n) => h("th", null, n))), values.map((r) => h("tr", null, r.map((v) => h("td", null, v)))));
