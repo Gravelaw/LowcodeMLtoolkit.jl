@@ -1865,7 +1865,7 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 - **You say once for each imported table which columns name people.** Until then an assistant gets its columns and its number of rows, and no other number. Under **Project settings and log**, look at the ticks, change what is wrong, and save: one button answers for all tables. Listed are the columns whose values come back in several rows and are no measured numbers. The ticks from the start are only a guess, by the use Group, by words for people in some twenty languages, and by what the values look like. In the terminal: `ithax-ml assistants --people staff.emp_no shops`. A table without a column behind it has none that names people. If a column of people has no tick, an assistant can get numbers of a single person. No assistant can answer for you, but its question tells you the command.
 - An answer holds for the tables made from that one, for a newer file, and after "Do everything again with a new file". Only a new column is asked about. If the column of people is gone, the question comes back. The practice project is answered already.
 - At the end every answer is looked up once more in the columns that name people. A name, a code with a letter or a number of four or more digits that is found there is replaced by "(not sent)", and the record says so.
-- Every number and every date passes one more look, for the lowest and highest values of each column. These are the values that fewer than 5 people reach. If one has four or more digits, or is a day, it is taken out of the answer, whichever tool gave it. Now and then an average that is equal to such a value goes along with it.
+- Every number and every date about an imported table, and about a table made from it that you did not allow, passes one more look, for the lowest and highest values of each column. These are the values that fewer than 5 people reach. If one has four or more digits, or is a day, it is taken out of the answer, whichever tool gave it. Now and then an average that is equal to such a value goes along with it.
 - The first row of a file that is not imported yet can be a row of data. If it does not look like the names of columns, it is not sent, and you are asked before such a file is imported. A table whose file came back without the names of its columns is not updated by an assistant; do it yourself on the table, under File.
 - A file that is not in the project yet is counted by people too. If it has a column that nobody answered for, import it first.
 - People are then counted, not rows: a patient with 20 visits is one.
@@ -1894,7 +1894,7 @@ ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns; --never alone opens them again
 ithax-ml assistants --people visits.patient shops  # patient names people in visits, and no column of shops does
 ithax-ml assistants --things sales.shop  # each shop in the table sales is a thing, not a person
-ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people
+ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people; they can show values of one person
 ```
 
 In Python: `p.assistants(send="results", never=["salary"], allow=["visits_2025"])`.

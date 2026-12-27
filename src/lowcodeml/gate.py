@@ -573,7 +573,8 @@ class Gate:
             raise PipelineError(
                 f"{listed(wrong)} was made in a way that does not show how many people are behind a number. "
                 "Only its columns and its number of rows are sent. A person can allow it in the project "
-                f"settings, or with: ithax-ml assistants --allow {' '.join(wrong)}",
+                f"settings, or with: ithax-ml assistants --allow {' '.join(wrong)}. Say that answers can then show values of one "
+                "person.",
                 "not_sent",
             )
 
