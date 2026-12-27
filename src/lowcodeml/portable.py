@@ -1449,7 +1449,9 @@ def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
         # Splits made before 2026-12-27 have groups of an even size, whatever they hold.
         if split.get("balanced"):
             labels = df[target].cast(pl.String)
-            return _balanced_groups(codes, labels, k, share, rng, bool(split.get("once")))[codes]
+            # True is the first way, in which large groups went to the test rows too often.
+            way = int(split["balanced"])
+            return _balanced_groups(codes, labels, k, share, rng, bool(split.get("once")), way)[codes]
         # Where each ID counts once, the shares are shares of the IDs and not of their rows.
         sizes = np.ones(len(names), dtype=int) if split.get("once") else np.bincount(codes)
         whole = int(sizes.sum())
@@ -1493,12 +1495,21 @@ ONE_BY_ONE = (
 )
 
 
+PLACING = 2  # how `_balanced_groups` places groups in new splits; older ones say True, which is 1
+
+
 def _balanced_groups(
-    codes: np.ndarray, labels: pl.Series, k: int, share: float, rng: np.random.Generator, once: bool = False
+    codes: np.ndarray,
+    labels: pl.Series,
+    k: int,
+    share: float,
+    rng: np.random.Generator,
+    once: bool = False,
+    way: int = PLACING,
 ) -> np.ndarray:
     """The part of each group: a fold number, or TEST. Every part gets its share of the rows and of each outcome, as
     near as whole groups allow; with `once`, its share of the groups. An outcome that only one or two groups hold is
-    kept for learning."""
+    kept for learning. Groups of any size are as likely to be test rows, or scores would be those of large groups."""
     names, outcome = np.unique(labels.to_numpy(), return_inverse=True)
     groups = int(codes.max()) + 1
     held = np.bincount(codes * len(names) + outcome, minlength=groups * len(names)).reshape(groups, -1)
@@ -1517,8 +1528,11 @@ def _balanced_groups(
     empty, first = k, order[:ONE_BY_ONE]
     for i, g in enumerate(first):
         x = held[g]
-        # How much further from its share each part would be with this group.
-        cost = (x * (x + 2 * (have - goal[:, None]))).sum(axis=1)
+        if way == 1:  # how much further from its share each part would be with this group
+            cost = (x * (x + 2 * (have - goal[:, None]))).sum(axis=1)
+        else:  # how full each part is for its share. Chance decides between parts that are less than this group apart.
+            much = rng.random(k + 1)[:, None] * x
+            cost = (x * (have + much)).sum(axis=1) / np.maximum(goal, 1e-12)
         full = have[k, 0] + x[0] > 1.25 * share
         if not share or full or rare[g] or groups - i <= empty:
             cost[k] = np.inf

@@ -413,8 +413,13 @@ def _project(content: dict, folder: Path, files: Path, place: Path, progress: Pr
         store.update(settle)
     for split in content["splits"]:
         progress(f"Setting rows of {split['table']} aside", None)
-        training.make_split(store, split["table"], **split["settings"])
+        _set_aside(store, split)
     return store
+
+
+def _set_aside(store: Store, split: dict) -> None:
+    """The same test rows. A pack from before groups were placed in another way does not say so."""
+    training.make_split(store, split["table"], **{"balanced": True, **split["settings"]})
 
 
 def _train(store: Store, content: dict, progress: Progress) -> dict[str, str]:
@@ -437,7 +442,7 @@ def _train(store: Store, content: dict, progress: Progress) -> dict[str, str]:
     for key, run in content["runs"].items():
         progress(f"Training run {key} again", None)
         split = before[run["split"]]
-        training.make_split(store, split["table"], **split["settings"])  # the open one is trained on
+        _set_aside(store, split)  # the open one is trained on
         renamed[key] = renewal.training_again(store, {**run, "id": key, "split": "of the pack"}, progress)
         if key in content["tested"]:
             training.final_evaluation(store, renamed[key], by="ithax-ml repeat")
