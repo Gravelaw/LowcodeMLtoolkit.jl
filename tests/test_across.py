@@ -108,7 +108,7 @@ def ask_many(project, copied: dict, places: dict, questions: int = QUESTIONS, **
             seen["asked again" if not one["reused"] else "kept"] += 1
             seen["with conditions"] += bool(one["sent"])
     print(dict(seen))
-    assert seen["right"] > QUESTIONS / 2 and seen["kept"] and seen["with conditions"], seen
+    assert seen["right"] > questions / 2 and seen["kept"] and seen["with conditions"], seen
     return seen
 
 
