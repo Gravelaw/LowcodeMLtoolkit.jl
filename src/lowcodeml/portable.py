@@ -4529,7 +4529,11 @@ def _fit_random_forest(
         # Where a survey asked few people, a leaf of five rows can be five people out of a hundred thousand. So a leaf
         # must also stand for as many cases as five average rows.
         **({"min_sum_hessian_in_leaf": float(leaf)} if uneven else {}),
+        # LightGBM is careful with labels, because boosting comes back to a column a hundred times: it wants 100 rows on
+        # a side. In a forest each tree is on its own, and in a small table it would hardly ever use the labels.
         "cat_l2": 0.0,
+        "min_data_per_group": leaf,
+        "cat_smooth": 2.0,  # still a little, against labels that a few rows have
         **({"monotone_constraints": ways} if ways else {}),
         "num_threads": 1,
         "deterministic": True,
