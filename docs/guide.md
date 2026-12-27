@@ -1490,6 +1490,8 @@ ithax-ml mcp my-projects --root path/to/data --setup
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
 
+**This setting is still being tested. Don't connect an assistant to a project with personal data.** Ordinary answers can still hold an exact value of one person, for example in a report or a chart with panels. This note goes once that is repaired.
+
 **What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it.
 
 | | Results only | Results and rows |

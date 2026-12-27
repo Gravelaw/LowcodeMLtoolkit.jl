@@ -25,6 +25,7 @@ KEEP, LEAST_KEPT, MOST_KEPT = 90, 30, 3650  # days
 FILE = "assistant.jsonl"
 MISSING = 'This needs the mcp extra. Install it with: uv tool install "./LowcodeMLtoolkit.jl[mcp]"'
 GOES_TO = "What it receives goes to the company behind its language model."
+TESTED = "This setting is still being tested. Don't connect an assistant to a project with personal data."
 CANNOT = (
     "This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that "
     "must not leave, close the columns or use no assistant. Nor can it stop an assistant that may open files or run "
@@ -208,6 +209,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         "groups": [{"key": k, "title": v, "tools": doors.count(k)} for k, v in doors.GROUPS.items()],
         "goes_to": GOES_TO,
         "cannot": CANNOT,
+        "tested": TESTED,
     }
 
 
@@ -270,6 +272,7 @@ def how_to_connect(
         first, *rest = how["steps"][name]
         lines += [title, f"1. {first}", "", how[name], "", *(f"{i}. {s}" for i, s in enumerate(rest, 2))]
         lines += [f"   For example: {how['try']}", ""]
+    lines.append(TESTED)
     lines.append(
         f"{GOES_TO} Projects send results only, no rows. To change that: ithax-ml assistants -p PROJECT"
     )
@@ -278,7 +281,7 @@ def how_to_connect(
 
 def in_words(found: dict) -> str:
     """The choice of a project, for the command line."""
-    lines = [f"An assistant receives: {SEND[found['send']]}. {GOES_TO}"]
+    lines = [TESTED, f"An assistant receives: {SEND[found['send']]}. {GOES_TO}"]
     if found["never"]:
         lines.append(f"Never sent, not even the name: {', '.join(found['never'])}.")
     if found["things"]:
