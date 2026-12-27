@@ -95,11 +95,11 @@ def _again(work: Callable) -> Callable:
     """Look once more when the file is gone that was found: a conversion has just put the other form there."""
 
     @functools.wraps(work)
-    def twice(*given: Any) -> Any:
+    def twice(*given: Any, **more: Any) -> Any:
         try:
-            return work(*given)
+            return work(*given, **more)
         except (OSError, duckdb.Error, pl.exceptions.PolarsError):
-            return work(*given)
+            return work(*given, **more)
 
     return twice
 
