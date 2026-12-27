@@ -13,6 +13,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import polars as pl
+
 from . import counted, data, doors, holds, report
 from .portable import PipelineError
 from .project import Store, append_line, file_lock, now, read_lines, write_atomic
@@ -53,6 +55,7 @@ def settings(store: Store) -> dict:
         "chosen": chosen,
         "never": list(found.get("never") or []),
         "things": [f"{t}.{c}" for t in store.manifest()["tables"] for c in sorted(counted.things(store, t))],
+        "people": [f"{t}.{c}" for t in store.manifest()["tables"] for c in sorted(counted.persons(store, t))],
         "keep_days": found.get("keep_days", KEEP),
         "smallest": holds.settings_of(report.words(store))["smallest"],
         "allowed": [t for t in counted.unsure(store) if not counted.is_unsure(store, t)],
@@ -66,11 +69,13 @@ def choose(
     keep_days: int | None = None,
     allow: list[str] | None = None,
     things: list[str] | None = None,
+    people: list[str] | None = None,
 ) -> dict:
     """Save what assistants may receive. Only a person can call this: no tool of the MCP server leads here. `allow`
     names the tables whose numbers may be sent although nobody can tell how many people are behind them. It holds for
-    their rows as they are now. `things` names the columns that stand for things, such as shops, and not for people,
-    each as `table.column`: the answer holds for that column of that table, and for copies and joins of it."""
+    their rows as they are now. `people` names the columns that name people, each as `table.column`, and with it answers
+    for those tables; the name of a table alone says that it has none. `things` names columns that stand for things, such
+    as shops. An answer holds for that column of that table, and for copies and joins of it. Both add to what was said."""
     if send is not None and send not in SEND:
         raise PipelineError(f"send must be one of: {', '.join(SEND)}.", "usage")
     if keep_days is not None and (
@@ -91,8 +96,8 @@ def choose(
         if wrong := [t for t in allow if t not in counted.unsure(store)]:
             raise PipelineError(f"The numbers of {listed(wrong)} are sent already.", "usage")
 
-    if things is not None:
-        counted.answer(store, things)
+    if things or people:
+        counted.answer(store, people or (), things or ())
         report.count_again(store)
 
     def change(manifest: dict) -> None:
@@ -119,6 +124,7 @@ def choose(
             keep=after["keep_days"],
             allowed=after["allowed"],
             things=after["things"],
+            people=after["people"],
         )
     return after
 
@@ -207,7 +213,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         "unsure": counted.unsure(store),
         "asks": (asks := waiting(store)),
         "question": counted.question(store, asks) if asks else None,
-        "about": [f"{t}.{c}" for t, c in counted.named(store)],
+        "about": _about(store, asks),
         "total": len(calls),
         "calls": calls[-last:][::-1],
         "seen": {k: calls[-1][k] for k in ("app", "time")} if calls else None,
@@ -287,9 +293,30 @@ def how_to_connect(
     return "\n".join(lines)
 
 
-def waiting(store: Store) -> dict[str, list[str]]:
-    """The tables of which a person has to say what a row is about, before their numbers are sent."""
-    out: dict[str, list[str]] = {}
+def _about(store: Store, asks: dict[str, dict[str, bool]]) -> list[dict]:
+    """For the page: each column of which a person says whether it names people, with a few of its values. What is open
+    comes first."""
+    out = []
+    for table, columns in counted.named(store).items():
+        lf, _ = data.scoped_scan(store, table)
+        schema = lf.collect_schema()
+        there = [c for c in columns if c in schema]
+        looked = lf.select(pl.col(there)).head(1000).collect(engine="streaming") if there else None
+        lines = [
+            {
+                "column": c,
+                "people": columns[c],
+                "values": [str(v) for v in looked[c].drop_nulls().unique(maintain_order=True).head(3)],
+            }
+            for c in sorted(there, key=lambda c: not columns[c])
+        ]
+        out.append({"table": table, "open": table in asks, "columns": lines})
+    return sorted(out, key=lambda one: not one["open"])
+
+
+def waiting(store: Store) -> dict[str, dict[str, bool]]:
+    """The tables of which a person has to say which columns name people, before their numbers are sent."""
+    out: dict[str, dict[str, bool]] = {}
     for table in store.manifest()["tables"]:
         out |= counted.waits(store, table)
     return out
@@ -304,6 +331,8 @@ def in_words(found: dict) -> str:
         lines.append(
             f"Things and not people: {', '.join(found['things'])}. Their values are sent like any label."
         )
+    if found["people"]:
+        lines.append(f"People: {', '.join(found['people'])}. They are counted, and never named.")
     if found["question"]:
         lines.append(found["question"])
     if held := [t for t in found["unsure"] if t not in found["allowed"]]:

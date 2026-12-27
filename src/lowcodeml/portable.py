@@ -63,6 +63,7 @@ TYPES = {
     "text": "free text or codes, kept exactly as written",
 }
 NUMERIC_TYPES = {"integer", "number", "amount", "amount_comma"}
+YES, NO = ("true", "t", "yes", "y", "1"), ("false", "f", "no", "n", "0")  # how files write a boolean column
 DATE_TYPES = {"date", "date_dmy", "date_mdy", "datetime"}
 
 
@@ -210,13 +211,7 @@ def cast_expr(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
         out = pl.when(out.is_finite()).then(out).otherwise(None)
     elif kind == "boolean":
         lower = value.str.to_lowercase()
-        out = (
-            pl.when(lower.is_in(["true", "t", "yes", "y", "1"]))
-            .then(True)
-            .when(lower.is_in(["false", "f", "no", "n", "0"]))
-            .then(False)
-            .otherwise(None)
-        )
+        out = pl.when(lower.is_in(YES)).then(True).when(lower.is_in(NO)).then(False).otherwise(None)
     elif kind == "date":
         out = _parse_dates(value, ["%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%d-%b-%Y"])
     elif kind == "date_dmy":
@@ -1450,7 +1445,9 @@ def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
         # Splits made before 2026-12-27 have groups of an even size, whatever they hold.
         if split.get("balanced"):
             labels = df[target].cast(pl.String)
-            return _balanced_groups(codes, labels, k, share, rng, bool(split.get("once")))[codes]
+            # True is the first way, in which large groups went to the test rows too often.
+            way = int(split["balanced"])
+            return _balanced_groups(codes, labels, k, share, rng, bool(split.get("once")), way)[codes]
         # Where each ID counts once, the shares are shares of the IDs and not of their rows.
         sizes = np.ones(len(names), dtype=int) if split.get("once") else np.bincount(codes)
         whole = int(sizes.sum())
@@ -1494,12 +1491,21 @@ ONE_BY_ONE = (
 )
 
 
+PLACING = 2  # how `_balanced_groups` places groups in new splits; older ones say True, which is 1
+
+
 def _balanced_groups(
-    codes: np.ndarray, labels: pl.Series, k: int, share: float, rng: np.random.Generator, once: bool = False
+    codes: np.ndarray,
+    labels: pl.Series,
+    k: int,
+    share: float,
+    rng: np.random.Generator,
+    once: bool = False,
+    way: int = PLACING,
 ) -> np.ndarray:
     """The part of each group: a fold number, or TEST. Every part gets its share of the rows and of each outcome, as
     near as whole groups allow; with `once`, its share of the groups. An outcome that only one or two groups hold is
-    kept for learning."""
+    kept for learning. Groups of any size are as likely to be test rows, or scores would be those of large groups."""
     names, outcome = np.unique(labels.to_numpy(), return_inverse=True)
     groups = int(codes.max()) + 1
     held = np.bincount(codes * len(names) + outcome, minlength=groups * len(names)).reshape(groups, -1)
@@ -1518,8 +1524,11 @@ def _balanced_groups(
     empty, first = k, order[:ONE_BY_ONE]
     for i, g in enumerate(first):
         x = held[g]
-        # How much further from its share each part would be with this group.
-        cost = (x * (x + 2 * (have - goal[:, None]))).sum(axis=1)
+        if way == 1:  # how much further from its share each part would be with this group
+            cost = (x * (x + 2 * (have - goal[:, None]))).sum(axis=1)
+        else:  # how full each part is for its share. Chance decides between parts that are less than this group apart.
+            much = rng.random(k + 1)[:, None] * x
+            cost = (x * (have + much)).sum(axis=1) / np.maximum(goal, 1e-12)
         full = have[k, 0] + x[0] > 1.25 * share
         if not share or full or rare[g] or groups - i <= empty:
             cost[k] = np.inf
@@ -4535,7 +4544,11 @@ def _fit_random_forest(
         # Where a survey asked few people, a leaf of five rows can be five people out of a hundred thousand. So a leaf
         # must also stand for as many cases as five average rows.
         **({"min_sum_hessian_in_leaf": float(leaf)} if uneven else {}),
+        # LightGBM is careful with labels, because boosting comes back to a column a hundred times: it wants 100 rows on
+        # a side. In a forest each tree is on its own, and in a small table it would hardly ever use the labels.
         "cat_l2": 0.0,
+        "min_data_per_group": leaf,
+        "cat_smooth": 2.0,  # still a little, against labels that a few rows have
         **({"monotone_constraints": ways} if ways else {}),
         "num_threads": 1,
         "deterministic": True,

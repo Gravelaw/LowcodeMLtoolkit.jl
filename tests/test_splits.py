@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, store_files
+from lowcodeml import PipelineError, pack, store_files, training
 from lowcodeml import data as tables
 from lowcodeml import portable as core
 from lowcodeml.portable import FOLD, ROW, fold_masks
@@ -135,7 +135,7 @@ def _settings(seed=1, folds=5, test_size=0.2, **more):
 def test_every_part_of_a_group_split_gets_the_rare_outcome():
     for seed in range(50):
         df = _grouped(seed)
-        parts_ = core.assign_folds(df, _settings(seed, balanced=True), "y")
+        parts_ = core.assign_folds(df, _settings(seed, balanced=core.PLACING), "y")
         seen = df.with_columns(part=pl.Series(parts_))
         assert seen.group_by("who").agg(pl.col("part").n_unique())["part"].max() == 1
         with_yes = seen.filter(pl.col("y") == "yes")["part"].unique().sort().to_list()
@@ -146,7 +146,7 @@ def test_every_part_of_a_group_split_gets_the_rare_outcome():
 
 def test_balanced_groups_follow_the_seed():
     df = _grouped(3)
-    drawn = [core.assign_folds(df, _settings(s, balanced=True), "y") for s in (1, 1, 2, 3)]
+    drawn = [core.assign_folds(df, _settings(s, balanced=core.PLACING), "y") for s in (1, 1, 2, 3)]
     assert (drawn[0] == drawn[1]).all() and (drawn[0] != drawn[2]).any() and (drawn[2] != drawn[3]).any()
 
 
@@ -159,12 +159,35 @@ def test_a_split_from_before_groups_were_balanced_is_repeated():
     )
 
 
+def test_a_split_from_before_large_groups_were_as_likely_is_repeated():
+    """The first way of balancing says True."""
+    df = _grouped(5).sort("who", "y")
+    drawn = core.assign_folds(df, _settings(7, balanced=True), "y")
+    assert (
+        core.folds_checksum(np.arange(df.height), drawn)
+        == "148db8a4cce14b20af131743b8b33244c65e82fcc21656ef3e0aa8399d0127c2"
+    )
+
+
+def test_large_groups_are_as_likely_to_be_test_rows():
+    """Else the test score would be that of large groups, such as patients who come often."""
+    share = {1: [], 2: []}
+    for seed in range(40):
+        sizes = np.random.default_rng(seed).geometric(0.4, 1000)
+        df = _grouped(seed, 1000, 300, sizes)
+        for way in share:
+            drawn = core.assign_folds(df, _settings(seed, balanced=way), "y")
+            held = df.filter(pl.Series(drawn == core.TEST))["who"].unique().to_numpy()
+            share[way].append((sizes[held] >= 5).sum() / (sizes >= 5).sum())
+    assert abs(np.mean(share[2]) - 0.2) < 0.01 < 0.03 < np.mean(share[1]) - 0.2
+
+
 @pytest.mark.parametrize("test_size", [0, 0.2])
 def test_groups_of_any_size_fill_every_part(test_size):
     """One huge group, exactly as many groups as parts, and training rows that are split once more."""
     for sizes in ([500, 3, 2, 2, 2, 1], [5] * 6, [40, 30, 20, 10, 5, 5, 1, 1]):
         df = _grouped(1, len(sizes), 3, np.array(sizes))
-        drawn = core.assign_folds(df, _settings(4, test_size=test_size, balanced=True), "y")
+        drawn = core.assign_folds(df, _settings(4, test_size=test_size, balanced=core.PLACING), "y")
         assert set(drawn.tolist()) == set(range(-1 if test_size else 0, 5))
         assert (drawn == core.TEST).mean() < 0.3
 
@@ -172,7 +195,7 @@ def test_groups_of_any_size_fill_every_part(test_size):
 def test_many_small_groups_are_placed_fast_and_evenly():
     df = _grouped(2, 200_000, 4_000, np.full(200_000, 2))
     begin = time.perf_counter()
-    drawn = core.assign_folds(df, _settings(balanced=True), "y")
+    drawn = core.assign_folds(df, _settings(balanced=core.PLACING), "y")
     assert time.perf_counter() - begin < 5
     counts = (
         df.with_columns(part=pl.Series(drawn)).filter(pl.col("y") == "yes")["part"].value_counts()["count"]
@@ -183,7 +206,7 @@ def test_many_small_groups_are_placed_fast_and_evenly():
 def test_an_outcome_of_few_groups_is_kept_for_learning():
     df = _grouped(1).with_columns(y=pl.when(pl.col("who") == 3).then(pl.lit("odd")).otherwise("y"))
     for seed in range(20):
-        drawn = core.assign_folds(df, _settings(seed, balanced=True), "y")
+        drawn = core.assign_folds(df, _settings(seed, balanced=core.PLACING), "y")
         assert "odd" not in df.filter(pl.Series(drawn == core.TEST))["y"].to_list()
 
 
@@ -202,9 +225,40 @@ def customers(tmp_path):
 def test_the_split_keeps_the_outcomes_of_each_part(customers):
     df = _grouped(4)
     split = customers(df, who="group").split("c")
-    assert split["settings"]["balanced"] is True and not split["warnings"]
+    assert split["settings"]["balanced"] == core.PLACING and not split["warnings"]
     table = np.array([split["outcome_rows"]["test"], *split["outcome_rows"]["folds"]])
     assert table.sum() == df.height and table[:, 1].sum() == (df["y"] == "yes").sum() and table.min() > 0
+
+
+def test_an_older_split_is_repeated_in_its_own_way_and_says_so(customers):
+    """The same settings give the same rows, whichever way was usual then: evenly by size, True, or today's."""
+    p = customers(_grouped(4), who="group")
+    drawn = {}
+    for way in (False, True, None):
+        split = p.split("c", balanced=way)
+        drawn[way] = split["checksum"]
+        assert any("the largest groups of 'who' too often" in w for w in split["warnings"]) is (way is True)
+        again = p.split("c", **training.split_options(split))
+        assert (again["id"], again["checksum"]) == (split["id"], split["checksum"])
+    assert len(set(drawn.values())) == 3
+    # A report pack from before large groups were as likely does not say how its groups were placed.
+    pack._set_aside(p.store, {"table": "c", "settings": {"strategy": "group"}})
+    assert training.get_split(p.store)["checksum"] == drawn[True]
+    assert "balanced" not in training.split_options(customers(_grouped(4)).split("c"))
+
+
+@pytest.mark.parametrize(
+    ("groups", "folds", "share"), [(8, 5, 0.2), (30, 5, 0.2), (200, 2, 0.1), (200, 10, 0.4)]
+)
+def test_the_largest_group_is_a_test_group_as_often_as_the_share_says(groups, folds, share):
+    held = []
+    for seed in range(200):
+        sizes = np.random.default_rng(seed).integers(5, 40, groups)
+        df = _grouped(seed, groups, groups // 2, sizes)
+        settings = _settings(seed, folds, share, balanced=core.PLACING)
+        drawn = core.assign_folds(df, settings, "y")
+        held.append((drawn[df["who"].to_numpy() == sizes.argmax()] == core.TEST).all())
+    assert abs(np.mean(held) - share) < 0.09
 
 
 def test_parts_without_an_outcome_are_named_or_refused(customers):

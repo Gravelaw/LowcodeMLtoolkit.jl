@@ -18,7 +18,7 @@ import duckdb
 import polars as pl
 
 from . import data as tables
-from . import one_row, sql
+from . import in_time, one_row, sql
 from . import portable as core
 from . import portable_sources as ps
 from . import store_files as stored
@@ -149,8 +149,59 @@ def _recipe(store: Store, meta: dict) -> tuple[dict, dict[str, dict]]:
         "columns": meta["columns"],
         "tables": parts,
         "spare": {},
+        "moments": _moments(meta["options"].get("combine") or {}, first),
+        "times": _times(meta["options"].get("combine") or {}),
     }
     return recipe, versions
+
+
+def _moments(settings: dict, first: str) -> list[dict]:
+    """The matches by time in which the order of two rows of the same moment decides, see `ps.same_moment`."""
+    out = []
+    for link in settings.get("links", [settings] if settings.get("how") == "columns" else []):
+        side = [c for c, m in (link.get("measures") or {}).items() if {"last", "rows_back"} & {*m}]
+        if not link.get("dated") or (link["repeats"] == "summary" and not side):
+            continue
+        # None: every column that the tables have then
+        columns = side if link["repeats"] == "summary" else link.get("columns")
+        if columns is not None and link["repeats"] != "summary":
+            columns = [*columns, *(link.get("fill") or [])]
+        out.append(
+            {
+                "tables": link["tables"],
+                "on": link["on"] or [],
+                "dated": link["dated"],
+                "columns": columns,
+                "to": link.get("to") or first,
+                "loose": bool(link.get("loose")),
+                "later": link["repeats"] == "summary",
+            }
+        )
+    return out
+
+
+def _times(combined: dict) -> list[dict]:
+    """How tables were matched by time, to notice a new file that ends before the new rows."""
+    out = []
+    for link in combined.get("links", [combined] if combined.get("how") == "columns" else []):
+        if link.get("repeats") and in_time.used(link):
+            out.append(
+                {
+                    k: link.get(k)
+                    for k in ("tables", "repeats", "known_by", "dated", "until", "back", "delay", "rows_back")
+                }
+                | {"to": link.get("to") or combined["base"]}
+            )
+    return out
+
+
+def _learned_times(recipe: dict, files: dict[str, Path]) -> list[dict]:
+    out = []
+    for time in recipe["times"]:
+        dates = pl.read_parquet_schema(files[time["to"]])[time["known_by"]].is_temporal()
+        back, delay = (in_time.length(time[k], dates) for k in ("back", "delay"))
+        out.append({**time, "dates": dates, "back": back, "delay": delay or 0})
+    return ps.learn_times(out, files)
 
 
 def _types(meta: dict, entry: dict) -> dict[str, str]:
@@ -315,6 +366,7 @@ def _try(
                 files[name] = work / f"table-{at}.parquet"
                 ps.read_table(name, rows_of_it, recipe).write_parquet(files[name])
         ps.combine(recipe, files, work / "together.parquet")
+        recipe = {**recipe, "times": _learned_times(recipe, files)}
         missed = ps.unmatched(recipe, files, work / "together.parquet", some.height)
         if recipe.get("orders"):
             many = imported(first).head(LOOKED)
@@ -442,6 +494,11 @@ def rows_of(
         yield open_originals(store, folder, given, options)(Path(work))
 
 
+def _by_time(query: str) -> bool:
+    """Whether Combine tables wrote this query and matched rows by time."""
+    return '"__nr"' in query and any(w in query for w in (" AS known", '"__at"', ") o\n    ON "))
+
+
 def open_originals(
     store: Store | None, folder: Path, given: dict[str, str | Path], options: dict | None = None
 ) -> Callable[[Path], tuple[pl.LazyFrame, dict]]:
@@ -477,7 +534,14 @@ def open_originals(
             sources[name] = {"name": origin["name"], "sha256": origin["sha256"]}
         unusual: dict[str, str] = {}
         together = ps.put_together(recipe, found, work, unusual)
+        if words := unusual.pop(ps.MOMENT, None):  # nothing that differs from the training, so no drift
+            notes.append(words)
         notes += unusual.values()
+        if "times" not in recipe and _by_time(recipe["query"]):
+            notes.append(
+                "This model was trained before the app could notice that a table ends before the new rows. Look yourself "
+                "whether each table reaches up to them, or train it again."
+            )
         first = recipe["first"]
         before = found[first].select(pl.len()).collect().item()
         after = pl.scan_parquet(together, glob=False).select(pl.len()).collect().item()

@@ -12,7 +12,7 @@ import re
 
 import polars as pl
 import pytest
-from test_gate import anyio_backend, ask, server  # noqa: F401
+from test_gate import anyio_backend, ask, in_halves, server  # noqa: F401
 
 import lowcodeml as lc
 from lowcodeml import counted, data, gate, sent, training, weak
@@ -90,6 +90,7 @@ ENDS = {**T, "time": "time", "event": "ended", "happened": "yes"}
 MEAN = {**T, "how": "mean"}
 WIDE = {"table": "staff", "way": "columns", "names": "ward", "values": ["income"], "summary": "average"}
 RULES = [{"column": "age", "max": 90}, {"column": "arm", "allowed": ["A", "B"]}]
+UNMATCHED = {"base": "staff", "tables": ["old"], "on": [["patient", "patient"], ["income", "income"]]}
 LOOK = [
     ("profile_table", T),
     ("overview", T),
@@ -109,6 +110,12 @@ LOOK = [
     ("time_from_dates", {**T, "start": "day", "end": "back", "until": "2025-08-01", "save": False}),
     ("write_table", {**T, "file": "all.csv"}),
     ("compare_tables", {**T, "other": "old"}),
+    ("look_at_file", {**P, "folder": "shared", "file": "next.csv"}),
+    ("import_together", {**P, "folder": "shared", "path": "halves", "table": "halves"}),
+    ("refresh_table", {**P, "table": "halves"}),
+    ("profile_table", {**P, "table": "halves"}),
+    ("save_unmatched", {**P, "recipe": UNMATCHED, "table": "rest"}),
+    ("profile_table", {**P, "table": "rest"}),
 ]
 GROUPED = [
     *(("averages", {**T, "value": "rare_lab", "by": by}) for by in ("left", "ward")),
@@ -250,6 +257,7 @@ async def test_a_value_of_one_person_never_leaves(table, tmp_path, part, use):
         p.roles(name, left="target", patient=use)
     rows = pl.read_csv(table / "staff.csv").with_columns(pl.col("weight") + 1)
     rows.write_csv(tmp_path / "shared" / "next.csv")
+    in_halves(tmp_path / "shared", "next.csv")
     found = await ask(server(tmp_path), CALLS[part])
     for (tool, _, text), (_, asked) in zip(found, CALLS[part], strict=True):
         seen = [text[max(m.start() - 80, 0) : m.end() + 20] for m in SEEN.finditer(text)]
@@ -265,6 +273,7 @@ async def test_a_value_of_one_person_never_leaves(table, tmp_path, part, use):
 def careful(table, tmp_path):
     p = lc.create(tmp_path / "p")
     p.add(table / "staff.csv", "staff")
+    counted.as_it_looks(p.store)
     return p.store
 
 
@@ -349,6 +358,7 @@ def test_weak_spots_are_groups_of_enough_people(table, tmp_path, monkeypatch):
     """What was found for a person is kept, and an assistant that asks later hears less of it."""
     p = lc.create(tmp_path / "p", task="classification")
     p.add(table / "staff.csv", "staff")
+    counted.as_it_looks(p.store)
     p.roles("staff", left="target", patient="group")
     p.split("staff", test_size=0)
     run = p.train("logistic")["id"]
@@ -386,6 +396,7 @@ async def test_a_table_that_is_mostly_one_person_gives_no_number(tmp_path):
     pl.DataFrame(rows).write_csv(tmp_path / "staff.csv")
     p = lc.create(tmp_path / "work" / "demo")
     p.add(tmp_path / "staff.csv", "staff")
+    counted.as_it_looks(p.store)
     p.roles("staff", patient="group")
     calls = [
         ("profile_table", T),

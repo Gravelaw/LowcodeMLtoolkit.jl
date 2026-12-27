@@ -125,7 +125,7 @@ export async function whereDialog(app, name, remove) {
   const path = (...parts) => [folder, ...parts].join(bit), place = (text, where) => [text, " ", h("code", null, where)], { any } = changesOf(info), made = source.inputs || source.copied;
   const { close } = dialog(`Where ${name} is saved`, [
     facts([
-      [made ? "Made from" : "Your file", made ? source.name : `${source.name}. The app read it once and never changes it.`],
+      [made ? "Made from" : "Your file", made ? source.name : [info.place ? h("code", null, info.place.path) : source.name, ". The app reads it and never changes it."]],
       ["The rows as imported", place("Kept in the project and never changed.", path("data", info.id))],
       ["Size", `${size(audit.sizes[name])}, with the copies that the app makes to read them faster`],
       ["Your changes", any ? place("Saved each time you press Save, as a list that is applied to those rows.", path("project.toml")) : "None yet. They would be saved as a list that is applied to those rows."],
