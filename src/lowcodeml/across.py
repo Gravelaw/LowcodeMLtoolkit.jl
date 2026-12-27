@@ -890,6 +890,13 @@ def _alike(a: str, was: pl.DataType, b: str, now: pl.DataType, target: str) -> s
 # ---- test rows
 
 
+def _in_parts(meta: dict) -> bool:
+    """Whether a copy or an answer was read from a partition of a table."""
+    source = meta["source"]
+    read = [source.get("remote", {}), *(source.get("live") or [])]
+    return any(r.get("places", {}).get("parts") for r in read)
+
+
 class _Apart:
     """What of a table in a database is set aside as test rows in this project, because it was copied from there.
 
@@ -905,11 +912,13 @@ class _Apart:
         self.without: list[str] = []
         self.origins: dict[str, list[str]] = {}
         self.near: list[str] = []  # tables of the query that hold rows of this one, too
+        self.parts: set[str] = set()  # tables of the project that hold rows of a partition
         with tables.locked_as_usual():
             self._find(store, used)
 
     def _find(self, store: Store, used: list[str]) -> None:
         metas = {n: tables.table_meta(store, n) for n in store.manifest()["tables"]}
+        self.parts = {n for n, m in metas.items() if _in_parts(m)}
         behind = {n: {*tables.origins(m)} for n, m in metas.items()}
         # Copies of this table and answers from it, also by another way or through a view, and what was made of those.
         read = [n for n, m in metas.items() if tables.meet(tables.on_servers(m), self.table.places["all"])]
@@ -951,6 +960,8 @@ class _Apart:
             f"{self.shown} can hold the rows that are set aside as test rows of {' and '.join(unclear[:3])}, and nothing "
             "tells them apart there"
         )
+        if self.table.places.get("parts") or self.parts & {*unclear}:
+            why += ". All partitions of a table count as the same rows"
         if self.near:
             raise PipelineError(
                 f"{why}. Together with {self.near[0]} the answer could show them. Ask only {self.near[0]}, or only "

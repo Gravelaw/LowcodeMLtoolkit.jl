@@ -128,7 +128,8 @@ def places(connection: dict, table: dict, found: dict) -> dict[str, list[str]]:
     more = [k for t in behind or [] for k in keys(*t)] + [
         f"{data.SERVER}{s}/*" for s in servers if behind is None
     ]
-    return {"own": own, "all": list(dict.fromkeys([*own, *more]))}
+    parts = {"parts": True} if found.get("parts") else {}
+    return {"own": own, "all": list(dict.fromkeys([*own, *more])), **parts}
 
 
 def checked(connection: dict) -> dict:

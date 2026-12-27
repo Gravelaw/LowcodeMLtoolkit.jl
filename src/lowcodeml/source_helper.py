@@ -311,15 +311,16 @@ class Postgres:
                 where i.inhparent = t.oid and (not c.relispartition or c.relkind in ('f', 'p'))
                 union all select inhparent from pg_inherits i join pg_class c on c.oid = i.inhrelid
                 where i.inhrelid = t.oid and c.relispartition) x)
-            select n.nspname, c.relname, c.relkind::text, exists(select from pg_rewrite r join pg_depend d
+            select n.nspname, c.relname, c.relkind::text, c.relispartition, exists(select from pg_rewrite r join pg_depend d
               on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid and d.refclassid = 'pg_proc'::regclass
               where r.ev_class = c.oid) as calls
             from t join pg_class c on c.oid = t.oid join pg_namespace n on n.oid = c.relnamespace
             where n.nspname !~ '^_timescaledb_internal' limit {MOST_BEHIND + 1}"""
         )
-        if len(found) > MOST_BEHIND or any(kind == "f" or calls for _, _, kind, calls in found):
+        self.parts = any(part for _, _, _, part, _ in found)
+        if len(found) > MOST_BEHIND or any(kind == "f" or calls for _, _, kind, _, calls in found):
             return None
-        return [[schema, name] for schema, name, _, _ in found]
+        return [[schema, name] for schema, name, *_ in found]
 
     def hold(self) -> None:
         """From now on every query of this connection sees the rows of one moment."""
@@ -969,10 +970,12 @@ class Helper:
     def _where_from(self, table: dict) -> dict:
         """What the same rows are recognised by on another way to them. Not every account may know that."""
         out: dict = {"whose": None, "behind": None}
+        self.source.parts = False
         for one, ask in (("whose", self.source.whose), ("behind", lambda: self.source.behind(table))):
             with contextlib.suppress(Problem):
                 out[one] = ask()
-        return out
+        # Whether one of them is a partition: then the whole table stands for it, and for the other partitions, too.
+        return {**out, "parts": getattr(self.source, "parts", False)}
 
     def hold(self) -> dict:
         """Begin a question that reads several times: with `held`, all of it is from this moment. Not every kind of server
