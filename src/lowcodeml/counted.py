@@ -195,8 +195,8 @@ def _is_thing(name: str) -> bool:
     name = _plain(name)
     if re.sub(_NAME_ELSEWHERE, "", name) in _THINGS_ELSEWHERE:
         return True
-    if " of " in name and not re.match(rf"(?:name|type|kind|{_NUMBER_OF}) of ", name):
-        return False
+    name = re.sub(rf"^(?:name|{_NUMBER_OF}) of (?:the )?", "", name)
+    name = name.partition(" of ")[0]
     return bool(_THINGS.search(re.sub(rf"(?: (?:name|{_NUMBER_OF}))+$", "", name)))
 
 

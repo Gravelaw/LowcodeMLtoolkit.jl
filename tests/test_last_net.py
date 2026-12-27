@@ -558,7 +558,21 @@ def test_the_first_day_alone_is_that_of_a_person():
 
 @pytest.mark.parametrize(
     "column",
-    ["診療科", "部署", "カテゴリ", "科室", "部门名称", "부서", "القسم", "اسم القسم", "отдел", "Abteilung"],
+    [
+        "診療科",
+        "部署",
+        "カテゴリ",
+        "科室",
+        "部门名称",
+        "부서",
+        "القسم",
+        "اسم القسم",
+        "отдел",
+        "Abteilung",
+        "name of the ward",
+        "reason of visit",
+        "country of birth",
+    ],
 )
 def test_a_department_in_another_language_is_no_person(tmp_path, column):
     names = ["内科", "外科", "小児科", "眼科", "皮膚科", "神経科"]
@@ -568,7 +582,7 @@ def test_a_department_in_another_language_is_no_person(tmp_path, column):
     assert counted.unsaid(p.store, "a") == {column: False}
 
 
-@pytest.mark.parametrize("column", ["head of department", "رئيس القسم", "科室主任"])
+@pytest.mark.parametrize("column", ["head of department", "name of head of ward", "رئيس القسم", "科室主任"])
 def test_the_head_of_a_department_is_a_person(tmp_path, column):
     names = ["Ann Smith", "Bob Jones", "Cy Young", "Di Lee", "Ed Ross", "Flo Hill"]
     pl.DataFrame({column: names * 20, "x": range(120)}).write_csv(tmp_path / "a.csv")

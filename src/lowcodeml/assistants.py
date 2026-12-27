@@ -357,7 +357,7 @@ def in_words(found: dict) -> str:
     if held := [t for t in found["unsure"] if t not in found["allowed"]]:
         lines.append(
             f"No numbers are sent about {listed(held)}: nobody can tell how many people are behind them. "
-            f"To allow it: ithax-ml assistants --allow {' '.join([*found['allowed'], *held])}"
+            f"If you allow it, its answers can show values of one person: ithax-ml assistants --allow {' '.join([*found['allowed'], *held])}"
         )
     lines.append(f"Smallest group: {found['smallest']}, as in the report. {CANNOT}")
     seen = found["seen"]
