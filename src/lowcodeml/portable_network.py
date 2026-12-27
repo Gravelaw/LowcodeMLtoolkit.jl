@@ -1071,7 +1071,8 @@ def _how_to_install() -> str:
         return "Install it with: pip install torch"
     return (
         "Install the app once more with it: "
-        'uv tool install --torch-backend auto "ithax-ml[networks]"'
+        "uv tool install --torch-backend auto "
+        '"ithax-ml[networks] @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip"'
     )
 
 

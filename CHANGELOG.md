@@ -6,11 +6,11 @@ A project made with one version opens in every later one. It may not open in an 
 
 ## 0.2.0b1
 
-The first beta on PyPI: `uv tool install ithax-ml`.
+The first beta.
 
 - From a data file to a cleaned table, a chart, a test, a model or a forecast, in the browser, on the command line or in Python.
 - Test rows are set aside before a model learns, and stay closed until you open them.
 - Models can be compared, explained, registered, served and exported as a project that runs without the app.
 - AI assistants that speak MCP can do the same work, within the limits you set.
 
-**Came from GitHub before?** Run `uv tool uninstall lowcodeml` once, then install `ithax-ml`. If you had extras, name them again, such as `"ithax-ml[mcp]"`. If an AI assistant is connected, run `ithax-ml mcp my-projects --setup` and paste the new text. Projects, saved models and scripts with `import lowcodeml` work as they are; `import ithax_ml` is the same thing under the new name.
+**Came from GitHub before?** Run `uv tool uninstall lowcodeml` once, then install `ithax-ml` as the [README](https://github.com/Gravelaw/LowcodeMLtoolkit.jl#install) says. If you had extras, name them again, such as `ithax-ml[mcp]`. If an AI assistant is connected, run `ithax-ml mcp my-projects --setup` and paste the new text. Projects, saved models and scripts with `import lowcodeml` work as they are; `import ithax_ml` is the same thing under the new name. A folder that was packed to repeat a report may ask for Ithax-ML 0.1.0, which was only on GitHub: install this version instead.

@@ -1673,7 +1673,7 @@ DOCKERFILE = """\
 FROM python:3.13-slim
 ARG BUNDLE
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir "ithax-ml==VERSION" && useradd --create-home app
+RUN pip install --no-cache-dir "ithax-ml @ https://github.com/Gravelaw/LowcodeMLtoolkit.jl/archive/main.zip" && useradd --create-home app
 COPY ${BUNDLE} /model.lcml
 USER app
 EXPOSE 8080
@@ -2644,7 +2644,7 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
     if action == "dockerfile":
         extra = registry.extra_of(_model_path(args.project, args.model)) if args.model else None
         ours = f"ithax-ml[{extra}]" if extra else "ithax-ml"
-        return DOCKERFILE.replace("ithax-ml==VERSION", f"{ours}=={__version__}"), 0
+        return DOCKERFILE.replace("ithax-ml @", f"{ours} @"), 0
     if action == "describe":
         from .serve import create_app
 
