@@ -306,6 +306,12 @@ def _without_left_out(names: set[str], text: str) -> str:
     return text
 
 
+def of_table(store: Store, split: dict, targets: set[str], table: str) -> Held:
+    """What a table of the project holds of the target, by the names its columns have now."""
+    steps = store.manifest()["tables"][table]["steps"]
+    return _Search(store, split, targets, None).of(table, tables.table_meta(store, table), steps)
+
+
 def uses(store: Store, meta: dict, split: dict, targets: set[str], there: Callable | None = None) -> Held:
     """What a table can hold of the target of a split, taken directly or through tables between.
 

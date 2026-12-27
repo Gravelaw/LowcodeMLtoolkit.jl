@@ -3727,7 +3727,7 @@ def wait_for_yes(store: Store, table: str) -> None:
 def can_show(store: Store, table: str) -> str:
     """What stands beside every result of a table that can hold test rows of others, also after a person allowed it."""
     held = store.table_entry(table).get("locked") or {}
-    others = dict.fromkeys(held.get("ask", []) if table not in locks(store.manifest()) else [])
+    others = dict.fromkeys(held.get("maybe" if table in locks(store.manifest()) else "ask", []))
     if not lock_of(store, table):
         others |= dict.fromkeys(shares_locked(store, table))
     return f". Test rows that are locked in {' and '.join(others)} can be among them" if others else ""

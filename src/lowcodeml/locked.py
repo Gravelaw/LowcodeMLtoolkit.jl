@@ -3,10 +3,12 @@ query. They are found by their values and stay out there as well. Row numbers of
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
+import numpy as np
 import polars as pl
 
 from . import data as tables
@@ -20,6 +22,8 @@ ENOUGH = 0.5  # of the test rows, before a file counts as a newer version
 FEW = 0.1  # of all rows, half of the usual share: a score on fewer test rows is said to rest on few
 TOO_MANY = 2  # times as many rows as expected: then rows cannot be told apart by their values
 KEY = "__test_row"
+SLACK = 1.25  # one month differs a little from the next: so much more than usual still counts as chance
+SOME = 2_000  # test rows that are compared in every way that columns can be left out
 SAMPLE = 100_000  # rows to learn from that tell how often two rows are the same by chance
 APART = 0.95  # of the test rows differ from each other in the columns by which they are looked for
 
@@ -240,7 +244,13 @@ def find(
     `own` are the splits of tables with the very same rows, for a table that has test rows itself: of another table it
     leaves out what is found, and nothing is hidden or asked. `locks` are the splits in use, if others than now."""
     in_use = set((tables.locks(store.manifest()) if locks is None else locks).values())
-    parts, facts, hidden, unclear, ask = [], {}, set(), [], []
+    parts, facts, hidden, unclear, ask, maybe = [], {}, set(), [], [], []
+
+    def doubt(name: str) -> None:
+        """Its test rows can be here, and nobody can tell which they are."""
+        if name not in (asks := ask if own is None else maybe):
+            asks.append(name)
+
     for name, split_id in splits.items():
         folder = store.path / "splits" / split_id
         if not _snapshot(store, split_id):
@@ -248,8 +258,8 @@ def find(
         split = read_json(folder / "split.json")
         if split["table"] not in store.manifest()["tables"] and not _readable(store, split):
             # Somebody removed the table, because its file cannot come back. So nobody can tell the rows.
-            if own is None and _could_hold(store, rows, split):
-                ask.append(name)
+            if _could_hold(store, rows, split):
+                doubt(name)
             continue
         same = (
             split["snapshot"] == meta["id"] and split_id not in in_use
@@ -275,20 +285,26 @@ def find(
                 continue
         if numbers and not meta["source"].keys() & {"prepared", "after_prepared"}:
             shared = files.keys() & split["origins"].keys()
-            if own is None and shared and taken.uses(store, meta, split, {split["target"]}).columns:
-                ask.append(name)  # made from the table behind it, which has other values
+            if shared and taken.uses(store, meta, split, {split["target"]}).columns:
+                doubt(name)  # made from the table behind it, which has other values
             continue
         if "prepared" in meta["source"]:
             if all(split_id in left_out for left_out in files.values()):
                 continue  # the model never got its test rows
             here, unclear_ = _of_prepared(store, meta, rows, split)
-            if unclear_ and own is None:
-                ask.append(name)
+            if unclear_:
+                doubt(name)
             if here is not None and (here.len() or files.keys() & split.get("origins", {}).keys()):
                 parts.append(here)
                 facts[name] = {"split": split_id, "found": here.len(), "of": here.len(), "related": True}
             continue
         related = any(split_id not in files[sha] for sha in files.keys() & split.get("origins", {}).keys())
+        copies, unknown = _in_copied_columns(store, meta, rows, split, name)
+        if copies is not None:
+            parts.append(copies)
+            facts[name] = {"split": split_id, "found": copies.len(), "of": copies.len(), "related": True}
+        if unknown:
+            doubt(name)
         found = _match(store, rows, split, related)
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
         usual = of / max(total, 1)
@@ -298,50 +314,53 @@ def find(
         elif not (found and found.alike) and (behind := _through(store, meta, split)):
             # The table was made from one that is another file, but holds these test rows too.
             found, related, uses, usual = None, True, *behind
-        if "after_prepared" in meta["source"] and uses.columns and own is None:
-            ask.append(
-                name
-            )  # other values stand in it than in the file, so rows that are not found prove nothing
+        if "after_prepared" in meta["source"] and uses.columns:
+            doubt(name)  # other values stand in it than in the file, so rows that are not found prove nothing
         if found is None:
             if not uses.columns:
                 continue  # nothing of the target is in it
             if (found := _match_without_target(store, rows, split)) is None:
-                if own is None and name not in ask:
-                    ask.append(name)
+                doubt(name)
                 continue
         here, seen, target, apart, *_ = found
-        if uses.moved and own is None and name not in ask:
-            ask.append(name)  # a window or the like put values of the target into other rows
+        if uses.moved:
+            doubt(name)  # a window or the like put values of the target into other rows
         if related and here.len() < usual * meta["rows"]:
             here, seen = _renumbered(store, rows, split, here, seen)
         share = here.len() / max(meta["rows"], 1)
-        if related and own is None and name not in ask and uses.stacked:
+        if related and uses.stacked:
             # Parts below each other can hide that in one of them nothing was found.
             fewest = usual - 3 * (usual * (1 - usual) / max(meta["rows"], 1)) ** 0.5
             if (not uses.mixed and share < fewest) or _unclear_part(store, meta, name, split_id):
-                ask.append(name)
-        if related:
+                doubt(name)
+        if related and not (found.clear and seen >= APART * of and here.len() * APART <= of):
             # A filter keeps about the same share of the test rows as of the others. Far from it, values were changed.
             slack = 5 / max(meta["rows"], 1)
             if not usual / TOO_MANY - slack <= share <= max(TOO_MANY * usual, 0.5) + slack:
                 if own is not None:
+                    doubt(name)
                     continue
                 everything = hidden | {target, ROW} >= set(rows.collect_schema())
-                if (target is None or len(uses.columns) > 1 or everything) and name not in ask:
-                    ask.append(name)  # what comes from the target can have another name here
+                if target is None or len(uses.columns) > 1 or everything:
+                    doubt(name)  # what comes from the target can have another name here
                 if target is None:
                     continue
                 hidden.add(target)
                 unclear.append(name)
+        elif related:
+            pass  # all of them are found, and nothing else looks like them
         elif not seen:
             continue
         elif found.by_chance(meta["rows"]):
-            if own is None:
-                unclear.append(name)
-                facts[name] = {"split": split_id, "found": seen, "of": of, "unclear": True, "chance": True}
+            if own is not None:
+                doubt(name)
+                continue
+            unclear.append(name)
+            facts[name] = {"split": split_id, "found": seen, "of": of, "unclear": True, "chance": True}
             continue
         elif here.len() > TOO_MANY * of or (seen < ENOUGH * of and not apart):
             if own is not None:
+                doubt(name)
                 continue
             unclear.append(name)
             facts[name] = {"split": split_id, "found": seen, "of": of, "unclear": True}
@@ -349,7 +368,7 @@ def find(
         parts.append(here)
         facts[name] = {"split": split_id, "found": seen, "of": of, "related": related}
         facts[name] |= {} if split_id in in_use else {"ended": True}
-    if not facts and not hidden and not ask:
+    if not (facts or hidden or ask or maybe):
         return None
     rows_ = pl.concat(parts).unique().sort() if parts else pl.Series(ROW, [], pl.UInt32)
     return {
@@ -359,7 +378,64 @@ def find(
         **({"hidden": sorted(hidden)} if hidden else {}),
         **({"unclear": unclear} if unclear else {}),
         **({"ask": ask} if ask else {}),
+        **({"maybe": maybe} if maybe else {}),
     }
+
+
+def _in_copied_columns(
+    store: Store, meta: dict, rows: pl.LazyFrame, split: dict, name: str
+) -> tuple[pl.Series | None, bool]:
+    """In which rows a combined table shows a test row in the columns that it copied from one of several tables, such
+    as the other sales of the same shop. And whether that cannot be told for one of them."""
+    known, of = store.manifest()["tables"], {}
+    for column, made in (meta["source"].get("made") or {}).items():
+        if not made["how"] and len(made["from"]) == 1 and made["from"][0][1] and column in meta["types"]:
+            table, original = made["from"][0]
+            of.setdefault(table, {})[original] = column
+    if len(of) < 2:
+        return None, False
+    found, unknown, files = [], False, tables.origins(meta)
+    for table, columns in of.items():
+        if table not in known or not _there(store, before := tables.table_meta(store, table)):
+            continue
+        theirs = tables.origins(before)
+        if all(split["id"] in files.get(sha, ()) for sha in theirs) or all(
+            split["id"] in s for s in theirs.values()
+        ):
+            continue  # its test rows were left out
+        steps, imported = known[table]["steps"], tables.source_scan(store, table)
+        imported = core.cast_table(imported, before["types"])
+        if theirs.keys() & split.get("origins", {}).keys():
+            targets = {v.target for v in _variants(store, split, True)}
+            held = taken.of_table(store, split, targets, table).columns
+            if before["id"] == split["snapshot"]:
+                here = _rows_of(store_files.scan(store.path / "splits" / split["id"] / "test"), ROW)
+            else:
+                said = find(store, before, imported, {name: split["id"]}) or {}
+                unknown |= bool(held & columns.keys() and (said.get("ask") or said.get("unclear")))
+                here = (
+                    store_files.read(file_of(store, said["id"]))[ROW]
+                    if said
+                    else pl.Series(ROW, [], pl.UInt32)
+                )
+        else:
+            match = _match(store, imported, split, False)
+            if match is None or match.by_chance(before["rows"]):
+                continue
+            here = match.here
+            held = {core.names_after(steps, before["types"]).get(match.target, match.target)}
+        if not here.len() or not held & columns.keys():
+            continue
+        shown = store_files.scan(tables.view_path(store, table)).filter(pl.col(ROW).is_in(here.implode()))
+        shown = shown.select(pl.col(ROW).alias(KEY), *(pl.col(c).alias(n) for c, n in columns.items()))
+        one, two = _comparable(rows, shown, list(columns.values()))
+        if not _tell_apart(two, list(columns.values())):
+            unknown = True
+            continue
+        found.append(_rows_of(one.join(two, on=list(columns.values()), how="semi", nulls_equal=True), ROW))
+        changed = meta["source"].get("inputs", {}).get(table) != tables.fingerprint(store, table)
+        unknown |= changed and not found[-1].len()
+    return (pl.concat(found).unique() if found and any(f.len() for f in found) else None), unknown
 
 
 def _through(store: Store, meta: dict, split: dict) -> tuple[taken.Held, float] | None:
@@ -513,10 +589,14 @@ class _Found(NamedTuple):
     alike: bool = True  # whether the table has the columns of the file, and not only some of them
     chance: float = 0.0  # share of the rows to learn from that have the values of a test row
     of: int = 1  # so many rows to learn from were looked at
+    usual: float = 0.0  # rows that would be found if only numbers that start again in each file were the same
+    clear: bool = False  # whether the test rows differ from each other in the columns that both have
 
     def by_chance(self, rows: int) -> bool:
         """Whether a table of so many rows holds no more of these values than any other rows of the same kind would,
         within three standard errors. Then nobody can tell if test rows are among them."""
+        if self.usual and self.here.len() <= SLACK * self.usual + 3 * self.usual**0.5:
+            return True
         spread = (self.chance * (1 - self.chance) * (rows + rows**2 / self.of)) ** 0.5
         return self.chance > 0 and self.here.len() <= self.chance * rows + 3 * spread
 
@@ -535,7 +615,9 @@ def _match_without_target(store: Store, rows: pl.LazyFrame, split: dict) -> _Fou
             continue
         here.append(_rows_of(one.join(two, on=common, how="semi", nulls_equal=True), ROW))
         seen.append(_rows_of(two.join(one, on=common, how="semi", nulls_equal=True), KEY))
-    return _Found(pl.concat(here).unique(), pl.concat(seen).n_unique(), None, True) if here else None
+    return (
+        _Found(pl.concat(here).unique(), pl.concat(seen).n_unique(), None, True, clear=True) if here else None
+    )
 
 
 def _tell_apart(test: pl.LazyFrame, columns: list[str]) -> bool:
@@ -546,7 +628,8 @@ def _tell_apart(test: pl.LazyFrame, columns: list[str]) -> bool:
 def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> _Found | None:
     """The test rows in `rows`. None if the two tables cannot hold the same rows."""
     columns = [c for c in rows.collect_schema() if c != ROW]
-    here, seen, called, apart, whole, chance, of = [], [], None, True, False, 0.0, 1
+    here, seen, called, apart, fits, chance, of = [], [], None, True, False, 0.0, 1
+    distinct, usual = True, 0.0
     for variant in _variants(store, split, related):
         common = [c for c in columns if c in variant.columns]
         if variant.target not in common:
@@ -555,10 +638,11 @@ def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> _Fou
         if not alike and len(common) < 3:
             continue
         one, two = _comparable(rows, variant.rows().rename({ROW: KEY}), common)
-        clear = related or _tell_apart(two, common)
+        told = _tell_apart(two, common)
+        clear, distinct = related or told, distinct and told
         if not alike and not clear:
             continue  # few columns in common that hold the same values in many rows
-        apart, called, whole = apart and clear, variant.target, whole or alike
+        apart, called, fits = apart and clear, variant.target, fits or alike
         mine, theirs = _in_both(one, two, common)
         if theirs.len() < split["rows"]["test"] and (cut := _cut_numbers(store, split, two, common)):
             # Up to version 0.1 the numbers of a workbook lost what is behind the ninth decimal.
@@ -570,11 +654,15 @@ def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> _Fou
             others, two = _comparable(variant.others(), variant.rows().rename({ROW: KEY}), common)
             same, count = _share_of(others.with_columns(cut), two.with_columns(cut), common)
             chance, of = max((chance, of), (same, count))
+            whole = [c for c in common if rows.collect_schema()[c].is_integer()]
+            usual = max(usual, _by_numbers(one, two, others, common, whole))
         here.append(mine)
         seen.append(theirs)
     if not called:
         return None
-    return _Found(pl.concat(here).unique(), pl.concat(seen).n_unique(), called, apart, whole, chance, of)
+    return _Found(
+        pl.concat(here).unique(), pl.concat(seen).n_unique(), called, apart, fits, chance, of, usual, distinct
+    )
 
 
 def _share_of(others: pl.LazyFrame, test: pl.LazyFrame, columns: list[str]) -> tuple[float, int]:
@@ -582,6 +670,55 @@ def _share_of(others: pl.LazyFrame, test: pl.LazyFrame, columns: list[str]) -> t
     every = others.collect(engine="streaming")
     same = every.lazy().join(test, on=columns, how="semi", nulls_equal=True).select(pl.len()).collect().item()
     return same / max(every.height, 1), max(every.height, 1)
+
+
+def _by_numbers(
+    new: pl.LazyFrame, test: pl.LazyFrame, others: pl.LazyFrame, columns: list[str], whole: list[str]
+) -> float:
+    """How many rows would match a test row if the two tables had nothing in common but one column that says the same in
+    every file, such as numbers that start again at 1, the days of a month or the names of the shops. Rows with the same
+    number are then as alike as any two rows of the first table. The most that any such column gives."""
+    mine, rest = (t.select(columns).collect(engine="streaming") for t in (test, others))
+    mine, rest = mine.sample(min(len(mine), SOME), seed=0), rest.sample(min(len(rest), 10 * SOME), seed=0)
+    a, b = (np.column_stack([t[c].hash(seed=0).to_numpy() for c in columns]) for t in (mine, rest))
+    place = {c: i for i, c in enumerate(columns)}
+
+    def alike(by: list[str]) -> float:
+        """How often two rows of the first table say the same in all other columns."""
+        at = [place[c] for c in by]
+        one, two = (
+            h.sum(axis=1) - h[:, at].sum(axis=1) for h in (a, b)
+        )  # sums of hashes, so that each is quick
+        (kinds, times), (others_, more) = (np.unique(h, return_counts=True) for h in (one, two))
+        _, left, right = np.intersect1d(kinds, others_, assume_unique=True, return_indices=True)
+        return float(times[left] @ more[right]) / max(len(one) * len(two), 1)
+
+    ways = {(c,) for c in columns if len(columns) > 1}
+    if len(whole) > 1:
+        ways |= {tuple(by) for c in whole if 1 < len(by := _go_together(new, mine, c, whole)) < len(columns)}
+    most, count = 0.0, new.select(pl.len()).collect().item()
+    for way in ways:
+        if not (share := alike(list(way))):
+            continue
+        by = list(way)
+        times = test.group_by(by).agg(pl.len().cast(pl.Float64).alias("__times"))
+        here = new.group_by(by).agg(pl.len().cast(pl.Float64).alias("__rows"))
+        pairs = here.join(times, on=by, nulls_equal=True).select((pl.col("__times") * pl.col("__rows")).sum())
+        expected = pairs.collect(engine="streaming").item() * share
+        most = max(most, count * -math.expm1(-expected / max(count, 1)))
+    return most
+
+
+def _go_together(new: pl.LazyFrame, test: pl.DataFrame, column: str, whole: list[str]) -> list[str]:
+    """The columns of whole numbers that agree wherever this one does, such as two that both count the rows."""
+    if test[column].n_unique() < test.height / 2:
+        return [column]
+    both = new.select(whole).join(
+        test.lazy().select(whole), on=column, nulls_equal=True, suffix=" of the test"
+    )
+    rest = [c for c in whole if c != column]
+    same = both.select(pl.col(c).eq_missing(pl.col(f"{c} of the test")).mean() for c in rest)
+    return [column, *(c for c, v in zip(rest, same.collect().row(0), strict=True) if (v or 0) > 0.98)]
 
 
 def _in_both(one: pl.LazyFrame, two: pl.LazyFrame, columns: list[str]) -> tuple[pl.Series, pl.Series]:
