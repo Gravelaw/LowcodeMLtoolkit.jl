@@ -11,10 +11,12 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import signal
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -83,13 +85,19 @@ def _search(args: argparse.Namespace) -> dict | None:
     }
     wanted |= {"space": space or None, "stack": args.stack or None}
     wanted = {k: v for k, v in wanted.items() if v is not None}
+    if getattr(args, "search_from", None):
+        wanted["saved"] = args.search_from
     return wanted if wanted or args.search or args.model == "auto" else None
 
 
 def _prep(args: argparse.Namespace) -> dict | None:
     """`--prep bins=5` for every column, `--prep age:bins=5` for one, on top of `--auto-prep`. None of them:
-    the settings kept with the table."""
+    the settings kept with the table. `--prep-from` starts from a saved preparation."""
+    if args.auto_prep and args.prep_from:
+        raise PipelineError("Choose either --auto-prep or --prep-from.", "usage")
     prep: dict = dict(AUTO_PREP) if args.auto_prep else {}
+    if args.prep_from:
+        prep["saved"] = args.prep_from
     for key, text in args.prep:
         column, colon, name = key.rpartition(":")
         if colon:
@@ -122,6 +130,19 @@ def _rename_option(p: argparse.ArgumentParser) -> None:
         type=_pair,
         metavar="COLUMN=INPUT",
         help="this column of the file is that input of the model, such as Income=income",
+    )
+
+
+def _tables_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--table",
+        dest="tables",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NAME=FILE",
+        help="for a model of tables that were put together: new rows of one of them (may be given again). One that is "
+        "left out is the table in the project",
     )
 
 
@@ -503,7 +524,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("table")
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--as", dest="new_name", metavar="NAME", help="name of the new table")
-    group.add_argument("--file", metavar="NAME", help="a .csv or .parquet file in the exports folder")
+    group.add_argument("--file", metavar="NAME", help="a .xlsx, .csv or .parquet file in the exports folder")
     p.add_argument("--restore", action="store_true", help="with --as: undo the steps on the first table")
 
     p = command("clean", "Show what may need cleaning, with a ready step for each finding")
@@ -796,6 +817,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
     )
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
+    p.add_argument("--prep-from", metavar="NAME", help="start from a saved preparation, such as customers@3")
     p.add_argument("--feature", action="append", default=None, dest="features")
 
     command("target", "Show a target of numbers as it is and on other scales, and whether one may help")
@@ -844,11 +866,13 @@ def build_parser() -> argparse.ArgumentParser:
     hunt.add_argument(
         "--models", type=lambda text: text.split(","), help="with auto: the kinds to try, a,b,c"
     )
+    hunt.add_argument("--search-from", metavar="NAME", help="start from saved values to try, such as wide@2")
     hunt.add_argument("--stack", action="store_true", help="with auto: also try the best ones together")
     p.add_argument(
         "--prep", action="append", default=[], type=_pair, metavar="name=value", help="or column:name=value"
     )
     p.add_argument("--auto-prep", action="store_true", help="let the training rows decide for each column")
+    p.add_argument("--prep-from", metavar="NAME", help="start from a saved preparation, such as customers@3")
     p.add_argument("--feature", action="append", default=None, dest="features")
     p.add_argument("--metric", help="the score to choose by; `metric list` shows them all")
     p.add_argument(
@@ -980,7 +1004,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--others", type=float, default=0.2, help="random rows, as a share of the flagged ones")
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--file", help="name of a new .csv file in the exports folder")
+    p.add_argument("--file", help="name of a new .csv or .xlsx file in the exports folder")
+    p.add_argument(
+        "--kind", choices=("csv", "xlsx"), help="kind of file; csv, if left out. xlsx is for Excel"
+    )
     p = command("lists", "Lists that were made to be checked, and what was found on them")
     p.add_argument("run", nargs="?")
     p = command("read-list", "Take a checked list back, as a table with the verdict as target")
@@ -1057,6 +1084,63 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name")
     p.add_argument("--yes", action="store_true", help="do not ask")
 
+    own = sub.add_parser(
+        "saved", help="What you keep for all projects: fixes, preparations, values to try and network blocks"
+    )
+    actions = own.add_subparsers(dest="action", required=True, metavar="action")
+    kinds = ["fixes", "preparation", "search", "block"]
+
+    def saved_command(name: str, help: str, kind: bool = True) -> argparse.ArgumentParser:
+        p = command(name, help, actions, project=False)
+        if kind:
+            p.add_argument("kind", choices=kinds)
+            p.add_argument("name", help="name, or name@version" if name in ("show", "file") else None)
+        return p
+
+    p = saved_command("list", "List what is saved", kind=False)
+    p.add_argument("--kind", choices=kinds)
+    p = saved_command("show", "Show what one holds, the columns it needs and values that were typed into it")
+    p = saved_command("file", "Write one to a file, for another computer")
+    p.add_argument("out", type=Path)
+    p = saved_command("add", "Add a file from another computer", kind=False)
+    p.add_argument("file", type=Path)
+    p.add_argument("--name", help="another name than the one in the file")
+    p = saved_command("delete", "Delete all versions. Projects that use it keep their copy")
+    p.add_argument("--yes", action="store_true", help="do not ask")
+
+    def keep_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--note", default="", help="what it is for, or what is new")
+        p.add_argument(
+            "--yes", action="store_true", help="keep values from the table too, after you saw them"
+        )
+
+    p = command("fixes", "Save fixes and new columns of a table for all projects", actions)
+    p.add_argument("name")
+    p.add_argument("table")
+    p.add_argument("--only", metavar="1,3", help="only the fixes with these numbers; default: all")
+    keep_options(p)
+    p = command("preparation", "Save the preparation of a table for all projects", actions)
+    p.add_argument("name")
+    p.add_argument("table")
+    keep_options(p)
+    p = command("search", "Save the values that a run tried for all projects", actions)
+    p.add_argument("name")
+    p.add_argument("run", help="a run that was trained with --search")
+    keep_options(p)
+    p = command("use", "Put a copy of saved fixes behind those of a table", actions)
+    p.add_argument("name", help="name, or name@version")
+    p.add_argument("table")
+    p.add_argument(
+        "--column",
+        action="append",
+        default=[],
+        type=_pair,
+        metavar="NEEDED=HERE",
+        help="what a column is called in this table, or what a new one is to be called",
+    )
+    p.add_argument("--instead", action="store_true", help="replace the ones that came from it before")
+    p.add_argument("--try", dest="only_try", action="store_true", help="only show what some rows become")
+
     plan = sub.add_parser(
         "corrections", help="Correct a forecast by hand, and see later if that made it better"
     )
@@ -1118,6 +1202,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("evaluate", "Score a run on the test rows. This is recorded")
     p.add_argument("run")
     p.add_argument("--by", default=os.environ.get("USER", os.environ.get("USERNAME", "")))
+    p = command("prepared", "Show or save the table that a model gets, after the preparation")
+    p.add_argument("run")
+    p.add_argument("--out", help="write all learning rows to this .csv or .parquet file")
+    p.add_argument("--rows", type=int, default=10, help="rows to show (default 10)")
+    p.add_argument("--member", help="for a stack: which of its models, such as lightgbm")
     p = command("explain", "Show why a run gives its predictions, over many rows or for one")
     p.add_argument("run", help="run number, or a registered model such as churn@2")
     which = p.add_mutually_exclusive_group()
@@ -1170,11 +1259,21 @@ def build_parser() -> argparse.ArgumentParser:
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--run")
     source.add_argument("--model", help="name@version, name@production, or a bundle file or folder")
+    p.add_argument("--in", dest="source", help="CSV, Excel or Parquet file, or a Parquet folder or pattern")
+    _tables_option(p)
     p.add_argument(
-        "--in",
-        dest="source",
-        required=True,
-        help="CSV, Excel or Parquet file, or a Parquet folder or pattern",
+        "--inbox",
+        metavar="FOLDER",
+        help="wait for subfolders with a file for every table, such as patients.csv and visits.csv, and score each "
+        "one once; --out is then a folder",
+    )
+    p.add_argument("--once", action="store_true", help="with --inbox: score what is there, then stop")
+    p.add_argument(
+        "--settle",
+        type=float,
+        default=10,
+        metavar="SECONDS",
+        help="with --inbox: how long the files of a folder must stay the same before they are read (default 10)",
     )
     p.add_argument("--out", required=True, help=".csv or .parquet file")
     p.add_argument("--output", choices=["label", "probability", "both"], default="label")
@@ -1227,7 +1326,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("drift", "Compare new rows with a model's training data, or check a forecaster's accuracy")
     p.add_argument("--model", required=True)
-    p.add_argument("--in", dest="source", required=True)
+    p.add_argument("--in", dest="source")
+    _tables_option(p)
     p.add_argument("--warn", type=float, default=0.1)
     p.add_argument("--alert", type=float, default=0.25)
     p.add_argument("--min-rows", type=int, default=1000)
@@ -1505,6 +1605,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "stream":
         return _run_stream(args), 0
     if name == "drift":
+        if bool(args.source) == bool(args.tables):
+            raise PipelineError("Give the rows with --in, or each table with --table NAME=FILE.", "usage")
         path = Path(args.model)
         if path.is_file() or (path / "manifest.json").is_file():  # a packaged model needs no project
             result = _drift_of_bundle(path, args)
@@ -1512,8 +1614,13 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "score":
         return _run_score(args)
 
+    if name == "saved" and "project" not in args:
+        return _run_saved(args), 0
+
     project = Project(args.project)
     store = project.store
+    if name == "saved":
+        return _save_for_all(store, args), 0
     if name == "add":
         return _add_files(project, args), 0
     if name == "query":
@@ -1792,7 +1899,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
     if name == "unusual-side-by-side":
         return project.compare_unusual(*args.runs), 0
     if name == "make-list":
-        return project.make_list(args.run, args.rows, others=args.others, seed=args.seed, file=args.file), 0
+        options = {"others": args.others, "seed": args.seed, "file": args.file, "kind": args.kind}
+        return project.make_list(args.run, args.rows, **options), 0
     if name == "lists":
         return project.lists(args.run), 0
     if name == "read-list":
@@ -1904,6 +2012,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return project.survival_curves(*asked, **shared), 0
     if name == "importance":
         return project.importance(args.run), 0
+    if name == "prepared":
+        from . import prepared
+
+        if args.out:
+            return prepared.save_prepared(store, args.run, args.out, args.member), 0
+        return prepared.prepared(store, args.run, args.member, args.rows), 0
     if name == "explain" and args.out:
         return _write_shap(project, args), 0
     if name == "explain" and args.id is None and args.row is None:
@@ -1945,7 +2059,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         more = ({"options": options} if options else {}) | (
             {"rename": dict(args.rename)} if args.rename else {}
         )
-        result = project.drift(args.model, args.source, **_drift_limits(args), **more)
+        result = project.drift(args.model, dict(args.tables) or args.source, **_drift_limits(args), **more)
         return result, 5 if result["status"] == "alert" else 0
     if name == "live":
         if args.collect:
@@ -2024,6 +2138,11 @@ def _drift_of_bundle(path: Path, args: argparse.Namespace) -> dict:
     from .scoring import open_source
 
     bundle = OpenBundle(path, allow_code=args.allow_code)
+    if args.tables:
+        from .originals import rows_of
+
+        with rows_of(None, bundle.folder, dict(args.tables), _file_options(args)) as (lf, said):
+            return drift(bundle.scorer, bundle.baseline, lf, **_drift_limits(args), unusual=said["unusual"])
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
         lf, _ = open_source(Path(args.source), Path(work), _file_options(args))
         lf = as_learned(lf, dict(args.rename), core.read_inputs(bundle.scorer.spec))
@@ -2202,6 +2321,68 @@ def _run_network(store: Store, args: argparse.Namespace) -> Any:
     return networks.delete_network(store, args.name)
 
 
+def _run_saved(args: argparse.Namespace) -> Any:
+    """What needs no project: look at saved things, carry them to another computer, delete them."""
+    from . import library, reuse
+
+    if args.action == "list":
+        return reuse.listed(args.kind)
+    if args.action == "show":
+        return reuse.entry(args.kind, args.name)
+    if args.action == "file":
+        args.out.write_text(library.as_file(args.kind, args.name)["text"], encoding="utf-8", newline="")
+        return f"Wrote {args.out}."
+    if args.action == "add":
+        try:
+            text = args.file.read_text(encoding="utf-8")
+        except OSError as error:
+            raise PipelineError(f"Cannot read {args.file}: {error.strerror}.", "not_found") from error
+        except UnicodeDecodeError as error:
+            raise PipelineError(f"{args.file} is not a file of saved things.") from error
+        return _kept(library.from_file(text, args.name))
+    library.get(args.kind, args.name)
+    if not args.yes:
+        raise PipelineError(
+            f"This deletes all versions of {args.name}. Projects that use it keep their copy. Add --yes to go on.",
+            "confirm",
+        )
+    return f"Deleted {library.delete(args.kind, args.name)['deleted']}."
+
+
+def _kept(made: dict) -> str:
+    same = ". It is the same as before" if made.get("unchanged") else ""
+    return f"Saved {made['name']}@{made['version']} for all projects{same}."
+
+
+def _save_for_all(store: Store, args: argparse.Namespace) -> Any:
+    from . import reuse
+
+    if args.action == "use":
+        options = {"instead": args.instead, "save": not args.only_try}
+        done = reuse.use_fixes(store, args.table, args.name, dict(args.column), **options)
+        if args.only_try:
+            return done
+        mark = done["saved"]
+        return f"Added {done['added']} from {mark['name']}, version {mark['version']}, to {args.table}."
+    if args.action == "search":
+        given = reuse.search_of_run(store, args.run)
+    else:
+        given = {"table": args.table}
+        if args.action == "fixes" and args.only:
+            try:
+                given["which"] = [int(n) for n in args.only.split(",")]
+            except ValueError as error:
+                raise PipelineError("--only takes the numbers of fixes, such as 1,3.", "usage") from error
+    seen = reuse.look(store, args.action, **given)
+    if seen["values"] and not args.yes:
+        lines = "".join(f"\n  {v['where']}: {', '.join(map(str, v['values']))}" for v in seen["values"])
+        raise PipelineError(
+            f"These values go along to other projects, and may come from the table:{lines}\nAdd --yes to save them.",
+            "confirm",
+        )
+    return _kept(reuse.save(store, args.action, args.name, args.note, **given))
+
+
 def _run_corrections(store: Store, args: argparse.Namespace) -> Any:
     from . import corrections
 
@@ -2348,7 +2529,151 @@ def _recorder(args: argparse.Namespace, bundle: Any) -> Any:
     return recorder_for(path, None if args.watch is True else args.watch, bundle)
 
 
+def _tables_of(args: argparse.Namespace) -> dict:
+    """The recipe of the tables that were put together for the model."""
+    from .originals import recipe_of
+
+    scorer, _bundle = _scorer(args)  # an unpacked file is there as long as the bundle
+    return recipe_of(scorer.folder)
+
+
+def _score_tables(args: argparse.Namespace, given: dict[str, str], out: Path, run_key: str | None) -> dict:
+    """Score new files of the tables that were put together for the model."""
+    from .export import note_scoring, score_originals
+
+    store = Store(args.project) if (Path(args.project) / "project.toml").is_file() else None
+    scorer, bundle = _scorer(args)
+    with _recorder(args, bundle) as recorder:
+        result = score_originals(
+            store,
+            scorer,
+            given,
+            out,
+            file_options=_file_options(args),
+            output=args.output,
+            contract=args.contract,
+            reasons=args.reasons,
+            run_key=run_key,
+            recorder=recorder,
+            with_ids=args.with_ids,
+            plan=dict(args.plan) or None,
+            since=args.since,
+            ahead=args.ahead,
+            rejects=args.rejects,
+            rename=dict(args.rename),
+        )
+    if store:
+        note_scoring(store, scorer, ", ".join(Path(p).name for p in given.values()), result)
+    return result
+
+
+def _score_inbox(args: argparse.Namespace) -> tuple[Any, int]:
+    """Score every subfolder that holds a file for each table, once. A folder whose files change is scored again."""
+    import duckdb
+    import polars as pl
+
+    from .originals import recipe_of
+    from .portable import sha256_file
+
+    inbox, out = Path(args.inbox), Path(args.out)
+    if not inbox.is_dir():
+        raise PipelineError(f"There is no folder {inbox}.", "not_found")
+    if out.suffix.lower() in (".csv", ".parquet"):
+        raise PipelineError(
+            "With --inbox, --out is a folder: each subfolder gets a file with its name.", "usage"
+        )
+    scorer, _bundle = _scorer(args)  # an unpacked file is there as long as the bundle
+    names = list(recipe_of(scorer.folder)["tables"])
+    asked = {"model_sha256": scorer.sha256, "output": args.output, "reasons": args.reasons}
+    asked |= {"with_ids": args.with_ids, "names_sha256": scorer.names_sha256}
+    fixed, seen, done, scored, failed = dict(args.tables), {}, {}, [], []
+
+    def files_of(folder: Path) -> dict[str, Path] | None:
+        found: dict[str, list[Path]] = {}
+        for path in sorted(folder.iterdir()):
+            if path.is_file() and path.name[0] != ".":
+                found.setdefault(path.stem.casefold(), []).append(path)
+        given = {n: [Path(fixed[n])] if n in fixed else found.get(n.casefold(), []) for n in names}
+        if not all(given.values()):
+            return None
+        if several := [[p.name for p in paths] for paths in given.values() if len(paths) > 1]:
+            if folder.name not in failed:
+                refuse(folder, f"{' and '.join(several[0])} are for the same table. Leave one of them.")
+            return None
+        return {n: paths[0] for n, paths in given.items()}
+
+    def refuse(folder: Path, why: object) -> None:
+        failed.append(folder.name)
+        print(f"{folder.name}: {why}", file=sys.stderr)
+
+    def look(folder: Path) -> bool:
+        """Whether something still has to be waited for: files that are being copied."""
+        if not (given := files_of(folder)):
+            return False
+        now = {n: (p.stat().st_size, p.stat().st_mtime_ns) for n, p in given.items()}
+        if done.get(folder) == now:
+            return False
+        if seen.get(folder, (None,))[0] != now:
+            seen[folder] = now, time.monotonic()
+        rest = min(time.time() - max(changed for _, changed in now.values()) / 1e9, 1e9)
+        if max(rest, time.monotonic() - seen[folder][1]) < args.settle:
+            return True
+        done[folder] = now
+        target = out / f"{folder.name}.csv"
+        manifest = target.with_name(f"{target.name}.manifest.json")
+        if target.is_file() and manifest.is_file():
+            before = json.loads(manifest.read_text(encoding="utf-8"))
+            files = {n: s["sha256"] for n, s in before.get("sources", {}).items()}
+            if all(before.get(k) == v for k, v in asked.items()) and files == {
+                n: sha256_file(p) for n, p in given.items()
+            }:
+                return False
+        try:
+            result = _score_tables(args, {n: str(p) for n, p in given.items()}, target, None)
+        except (PipelineError, pl.exceptions.PolarsError, duckdb.Error, OSError) as error:
+            refuse(folder, str(error).splitlines()[0])  # the other folders are scored all the same
+            return False
+        for note in result["notes"]:
+            print(f"{folder.name}: {note}", file=sys.stderr)
+        scored.append({"folder": folder.name, "rows": result["rows"], "path": result["path"]})
+        print(f"{folder.name}: {result['rows']:,} predictions in {result['path']}", file=sys.stderr)
+        return False
+
+    with _stop_signals() as stop:
+        while not stop.is_set():
+            waiting = [look(p) for p in sorted(inbox.iterdir()) if p.is_dir() and p.name[0] != "."]
+            if args.once and not any(waiting):
+                break
+            stop.wait(1 if any(waiting) else 5)
+    return {"scored": scored, "failed": failed}, 3 if failed else 0
+
+
 def _run_score(args: argparse.Namespace) -> tuple[Any, int]:
+    if args.inbox:
+        single = ("source", "run_key", "contract", "data_contract", "rejects", "plan", "since", "ahead")
+        if any(getattr(args, k) for k in single):
+            raise PipelineError(
+                "Leave out --in, --run-key, --contract, --data-contract, --rejects, --plan, --since and --ahead with "
+                "--inbox.",
+                "usage",
+            )
+        return _score_inbox(args)
+    if args.once:
+        raise PipelineError("--once belongs to --inbox.", "usage")
+    if args.tables:
+        if args.data_contract:
+            raise PipelineError(
+                "Check each file with `ithax-ml check` first, without --data-contract.", "usage"
+            )
+        given = dict(args.tables)
+        if args.source:
+            first = _tables_of(args)["first"]
+            if first in given:
+                raise PipelineError(f"{first} is given twice, with --in and --table.", "usage")
+            given = {first: args.source, **given}
+        return _score_tables(args, given, Path(args.out), args.run_key), 0
+    if not args.source:
+        raise PipelineError("Give the rows with --in, or each table with --table NAME=FILE.", "usage")
     from . import renames
     from .check import check_file
     from .export import note_scoring
@@ -2608,6 +2933,10 @@ def show(result: Any) -> str:
         return "\n".join(show_line(r) for r in result) or "Nothing yet."
     if "imported" in result and "types" in result:
         return show_line(result)
+    if "checksum" in result and "needs" in result:
+        return show_saved(result)
+    if "looked_at" in result and "words" in result:
+        return show_fixes_tried(result)
     if "list" in result and "flagged" in result:
         return show_list(result)
     if "by_hand" in result and "names" in result:
@@ -2679,6 +3008,13 @@ def show(result: Any) -> str:
             f"question: is {s['column']} known before {result['spec']['target']}? {s['evidence']}"
             for s in result.get("suspects") or []
         ]
+        if asked := result.get("relies"):
+            goal = result["spec"]["target"]
+            notes.append(
+                f"question: it relies most on {', '.join(asked)}. Do you know {'it' if len(asked) == 1 else 'these'} "
+                f"before {goal}? Say so with: ithax-ml roles {result['table']} "
+                + " ".join(f"--known-before {shlex.quote(c)}" for c in asked)
+            )
         for other in result.get("compared", {}).get("beside", []):
             margin = (
                 f" ({other['interval'][0]:.4g} to {other['interval'][1]:.4g})" if "interval" in other else ""
@@ -2895,7 +3231,7 @@ def show(result: Any) -> str:
             [
                 f"{result['status'].upper()}: {result['rows']:,} rows",
                 *(
-                    f"  {c['status']:8} {c['column']:24} PSI {c['psi'] if c['psi'] is None else round(c['psi'], 3)}  missing {c['missing_now']:.1%}"
+                    f"  {c['status']:8} {c['column']:24} PSI {c['psi'] if c['psi'] is None else round(c['psi'], 3)}  missing {'-' if c['missing_now'] is None else format(c['missing_now'], '.1%')}"
                     + (f"  {c['note']}" if c.get("note") else "")
                     for c in rows
                 ),
@@ -3475,9 +3811,31 @@ def show_names(result: dict) -> str:
     return "\n".join(lines)
 
 
+def show_saved(one: dict) -> str:
+    """A saved thing in full: `ithax-ml saved show`."""
+    lines = [show_line(one), *(f"  {w}" for w in one["words"])]
+    if one["needs"]:
+        lines.append("Needs: " + ", ".join(f"{c} ({k})" for c, k in one["needs"].items()))
+    lines += [f"Typed into {v['where']}: {', '.join(map(str, v['values']))}" for v in one["values"]]
+    return "\n".join(lines)
+
+
+def show_fixes_tried(result: dict) -> str:
+    lines = [*result["words"], ""]
+    lines += ["  ".join(f"{k}={'' if v is None else v}" for k, v in row.items()) for row in result["rows"]]
+    if result["removed"]:
+        lines.append(f"Leaves out {result['removed']:,} of the first {result['looked_at']:,} rows.")
+    return "\n".join([*lines, "Nothing was changed. Leave out --try to add them."])
+
+
 def show_line(item: Any) -> str:
     if not isinstance(item, dict):
         return str(item)
+    if "kind" in item and "versions" in item and "version" in item:  # something kept for all projects
+        head = f"{item['kind']:12} {item['name']}@{item['version']}"
+        if item.get("damaged"):
+            return f"{head}  cannot be read: {item['why']}"
+        return "  ".join([head, item["created"][:10], *([item["note"]] if item["note"] else [])])
     if "summary" in item:
         score = item["summary"][item["metric"]]
         about = item["about"]

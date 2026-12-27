@@ -223,7 +223,7 @@ class Project:
         return save_copy(self.store, table, name, restore)
 
     def save_file(self, table: str, name: str) -> dict:
-        """Write a table as it is now to a .csv or .parquet file in the exports folder of the project."""
+        """Write a table as it is now to a .xlsx, .csv or .parquet file in the exports folder of the project."""
         from .data import save_file
 
         return save_file(self.store, table, name)
@@ -339,10 +339,43 @@ class Project:
 
     def prep(self, table: str, prep: dict | str | None) -> dict:
         """Keep preparation settings with a table, for every new run that brings none of its own: "auto",
-        settings by name, or None for the standard ones."""
+        settings by name, the name of a saved one, or None for the standard ones."""
         from .data import set_prep
 
         return set_prep(self.store, table, prep)
+
+    def saved(self, kind: str | None = None, table: str | None = None) -> list[dict]:
+        """What you keep for all projects on this computer: "fixes" (with new columns), "preparation", "search" (values
+        to try) and "block". With a table, `missing` names the columns it lacks."""
+        from .reuse import listed
+
+        return listed(kind, self.store, table)
+
+    def save_for_all(self, kind: str, name: str, note: str = "", **what: Any) -> dict:
+        """Keep something of this project for all projects. A name that is there gets a new version.
+
+        - `save_for_all("fixes", "bills", table="orders", which=[1, 3])`: all fixes, or those with these numbers
+        - `save_for_all("preparation", "customers", table="orders")`: the one of the table, or `prep=...`
+        - `save_for_all("search", "wide", model="lightgbm", search={...}, params={...})`
+
+        Use them with `use_fixes`, `prep` or `train(prep="customers@3", search="wide")`."""
+        from .reuse import save
+
+        return save(self.store, kind, name, note, **what)
+
+    def match_fixes(self, table: str, name: str) -> dict:
+        """The columns that saved fixes need, each with the ones of this table that it could be."""
+        from .reuse import matches
+
+        return matches(self.store, table, name)
+
+    def use_fixes(self, table: str, name: str, columns: dict[str, str] | None = None, **options: Any) -> dict:
+        """Put a copy of saved fixes behind those of a table. `columns` says what a column is called here:
+        `{"Total due": "amount"}`. Options: `save=False` only shows a few rows; `instead=True` replaces the ones that
+        came from these saved fixes before."""
+        from .reuse import use_fixes
+
+        return use_fixes(self.store, table, name, columns, **options)
 
     def frame(self, table: str, scope: str = "auto") -> pl.DataFrame:
         """The typed table as a polars DataFrame. After a split the test rows are left out."""
@@ -643,7 +676,8 @@ class Project:
         return save_result(self.store, _run_id(run), name)
 
     def make_list(self, run: dict | str | int, rows: int | None = None, **options: Any) -> dict:
-        """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file."""
+        """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file, and
+        kind: csv, or xlsx for Excel."""
         from .checklist import make_list
 
         return make_list(self.store, _run_id(run), rows, **options)
@@ -701,6 +735,19 @@ class Project:
         from .features import preview
 
         return preview(self.store, model, prep, **options)
+
+    def prepared(self, run: dict | str | int, member: str | None = None) -> pl.DataFrame:
+        """The rows as the model got them, after the preparation: row number, fold, target and all columns. Never test
+        rows. `member` names one model of a stack. Own folds from this table give scores that are too good."""
+        from .prepared import prepared_table
+
+        return prepared_table(self.store, _run_id(run), member)[0]
+
+    def save_prepared(self, run: dict | str | int, out: str | Path, member: str | None = None) -> dict:
+        """The same as a .csv or .parquet file."""
+        from .prepared import save_prepared
+
+        return save_prepared(self.store, _run_id(run), out, member)
 
     def suggest_prep(self) -> list[dict]:
         """What the usual preparation would miss: cells with several answers, and the parts of dates. Each one says
@@ -1033,18 +1080,29 @@ class Project:
 
         return final_evaluation(self.store, _run_id(run), by)
 
-    def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key, plan, rejects, and rename for columns
-        that the model knows under another name: {"Income": "income"}. For a model of the time until something happens
-        also since, the column with how long each row has been there, and ahead."""
-        from .export import note_scoring, score_table_file
+    def predict(
+        self,
+        run: dict | str | int,
+        source: str | Path | dict[str, str | Path],
+        out: str | Path,
+        **options: Any,
+    ) -> dict:
+        """Score a file or an imported table. Options: output, contract, reasons, run_key, plan, rejects, and rename for
+        columns that the model knows under another name: {"Income": "income"}. A run that learned from
+        tables that were put together also takes new files of those tables: {"patients": "new.csv", "visits":
+        "visits.csv"}. A table that is left out is the one in the project. For a model of the time until something happens also since, the column with how
+        long each row has been there, and ahead."""
+        from .export import note_scoring, score_originals, score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run, learned
 
         found = get_run(self.store, _run_id(run))
         scorer = Scorer(self.store.path / "runs" / found["id"], f"run {found['id']}")
         scorer.learned = learned(self.store, found, scorer)
-        if str(source) in self.store.manifest()["tables"]:
+        if isinstance(source, dict):
+            result = score_originals(self.store, scorer, source, out, **options)
+            source = ", ".join(Path(s).name for s in source.values() if s)
+        elif str(source) in self.store.manifest()["tables"]:
             result = score_table_file(self.store, scorer, str(source), Path(out), **options)
         else:
             result = score_file(scorer, source, out, **options)
@@ -1152,11 +1210,12 @@ class Project:
 
         return rollback(self.store, name, by=by, reason=reason, **options)
 
-    def drift(self, model: str, source: str | Path, **options: Any) -> dict:
-        """Compare new rows with the rows a registered model was trained on."""
+    def drift(self, model: str, source: str | Path | dict[str, str | Path], **options: Any) -> dict:
+        """Compare new rows with the rows a registered model was trained on. `source` as in `predict`."""
         from .actions import drift_check
 
-        return drift_check(self.store, model=model, source=str(source), **options)
+        source = source if isinstance(source, dict) else str(source)
+        return drift_check(self.store, model=model, source=source, **options)
 
     def live_use(self, model: str, **options: Any) -> dict:
         """How a model that is watched did in use, over time. Options: every, min_rows, warn, alert."""

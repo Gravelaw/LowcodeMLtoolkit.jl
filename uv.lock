@@ -752,6 +752,7 @@ dependencies = [
     { name = "statsmodels" },
     { name = "tomli-w" },
     { name = "uvicorn" },
+    { name = "xlsxwriter" },
 ]
 
 [package.optional-dependencies]
@@ -795,6 +796,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'networks'", specifier = ">=2.6" },
     { name = "uvicorn", specifier = ">=0.32" },
     { name = "xgboost", marker = "extra == 'gpu'", specifier = ">=3.0" },
+    { name = "xlsxwriter", specifier = ">=3.2.5" },
 ]
 provides-extras = ["gpu", "networks", "mcp"]
 
@@ -3067,4 +3069,13 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ad/1b/58852d3f2087a0e6a15a994991fef61a9d67748372e15b38638fde07e359/xgboost-3.5.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:8c11aec48d8fa5cac306bfd9ff5667bfa5a65a83cdfdee10377b9cc1c761f039", size = 65495265, upload-time = "2026-12-21T14:24:14.227Z" },
     { url = "https://files.pythonhosted.org/packages/f0/ca/4cedba222ffe12df98fc18635303430d4f1ee9623e231f5eff70680f5386/xgboost-3.5.0-py3-none-win_amd64.whl", hash = "sha256:1b5a6eab140c4be26e565902c91aede564b7b91c5c53d3a703b2176cfb102c6e", size = 55740650, upload-time = "2026-12-21T14:24:24.53Z" },
     { url = "https://files.pythonhosted.org/packages/10/60/d7fd3ceb4eb5dd2c7cd205ebf304d7df129ab0fac297a70312ade3767fe1/xgboost-3.5.0-py3-none-win_arm64.whl", hash = "sha256:8da4d6cbbe67c4299f0b40fb02030e1b684efb907676c76fa12e4839d6b8a9ab", size = 2190817, upload-time = "2026-12-21T14:24:27.567Z" },
+]
+
+[[package]]
+name = "xlsxwriter"
+version = "3.3.7"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1b/46/2ab9447c2a7487fff33d8cf004108b64e65dc6c450317f565df672c3eb6a/xlsxwriter-3.3.7.tar.gz", hash = "sha256:2ccfa028fba09a864806f78894f3b225fe8691cf7cdad01c377fbefffafab97e", size = 242339, upload-time = "2026-12-19T00:03:03.309Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ec/ae/fff452ce6310e87e8b94ea9b941123320b0b1567367466afab7c9ef8d60c/xlsxwriter-3.3.7-py3-none-any.whl", hash = "sha256:84de3a3305e003b4d5a8dfaa48af9b62dc0f3c8a216bda967d032e9e6ec738ae", size = 194569, upload-time = "2026-12-19T00:03:02.077Z" },
 ]

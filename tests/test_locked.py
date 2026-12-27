@@ -325,7 +325,7 @@ def test_no_findings_before_somebody_says_it_is_fine(project, query):
             ask()
         assert said.value.code == "unsure" and said.value.details == [{"table": "asked", "of": ["orders"]}]
     assert "can show test rows" in p.dashboard("board")["charts"][0]["problem"]
-    assert "can be among them" in p.save_file("asked", "asked.csv")["note"]
+    assert "can be among them" in " ".join(p.save_file("asked", "asked.csv")["notes"])
     [answer] = r["questions"][0]["answers"]
     actions.run_action(p.store, answer["action"], {"table": "asked", **answer["params"]})
     r = overview.overview(p.store, "asked")

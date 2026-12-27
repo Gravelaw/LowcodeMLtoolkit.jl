@@ -53,7 +53,7 @@ def preview(
         "classes": split["classes"],
         "labels": split["labels"],
         "log_target": log_target,
-        "prep": core.check_prep(training.prep_settings(prep), chosen),
+        "prep": core.check_prep(training.prep_settings(prep, chosen), chosen),
     }
     df = pl.read_parquet(
         tables.split_file(store, split["id"], "dev"),

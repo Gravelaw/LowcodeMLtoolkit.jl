@@ -591,6 +591,7 @@ def test_preparation_can_be_previewed_and_read_back(page, workbench, tmp_path):
     show = page.get_by_label("Show", exact=True)
     for option in show.locator("option").all_text_contents():
         show.select_option(label=option)
+    show.select_option(label="Products that were added")
     expect(page.get_by_role("figure", name="Products that were added")).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name="Report").click()
     expect(page.get_by_role("heading", name="income before")).to_be_visible()
@@ -813,17 +814,19 @@ def test_flagged_rows_become_a_list_and_a_table_to_train_on(page, workbench, tmp
     page.get_by_role("button", name="Make a list to check…").click()
     dialog = page.get_by_role("dialog", name="Make a list to check")
     expect(dialog.get_by_role("spinbutton", name="Flagged rows")).to_have_value("30")
+    expect(dialog.get_by_label("Kind of file")).to_have_value("xlsx")
     dialog.get_by_role("button", name="Make the list").click()
     expect(dialog).to_contain_text("30 flagged rows and 6 random ones, mixed")
     with page.expect_download() as got:
         dialog.get_by_role("button", name="Download").click()
-    got.value.save_as(tmp_path / "list.csv")
+    got.value.save_as(tmp_path / "list.xlsx")
+    assert got.value.suggested_filename == "shoppers to check.xlsx"
     dialog.get_by_role("button", name="Close", exact=True).last.click()
     lists = page.get_by_role("region", name="Lists to check")
     expect(lists).to_contain_text("Not read back yet")
 
     # The verdict column comes back filled in, the first time with a word that is none.
-    sheet = pl.read_csv(tmp_path / "list.csv", infer_schema=False)
+    sheet = pl.read_excel(tmp_path / "list.xlsx")
     sheet.with_columns(verdict=pl.lit("perhaps")).write_csv(tmp_path / "perhaps.csv")
     dear = pl.col("spend").cast(pl.Float64) > 100
     sheet.with_columns(verdict=pl.when(dear).then(pl.lit("yes")).otherwise(pl.lit("no"))).write_csv(
@@ -1965,7 +1968,7 @@ def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     step(page, "Prepare for models")
     click("Scale, fill, encode…")
     page.get_by_label("Automatic").check()
-    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    page.get_by_role("dialog").get_by_role("button", name="Save", exact=True).click()
     expect(page.get_by_text("The training rows decide what each column needs.")).to_be_visible()
     p.split("players")
     page.get_by_role("navigation").get_by_role("link", name="Model").click()
@@ -2042,10 +2045,10 @@ def test_what_was_saved_is_shown_and_can_be_undone(page, workbench, tmp_path):
     dialog.get_by_role("radio", name="A file").check()
     dialog.get_by_label("Name", exact=True).fill("for excel")
     click("Save", dialog)
-    expect(dialog).to_contain_text(str(p.store.path / "exports" / "for excel.csv"))
+    expect(dialog).to_contain_text(str(p.store.path / "exports" / "for excel.xlsx"))
     with page.expect_download() as download:
         click("Download", dialog)
-    assert download.value.suggested_filename == "for excel.csv"
+    assert download.value.suggested_filename == "for excel.xlsx"
     click("Close", dialog)
 
     page.get_by_role("navigation").get_by_role("link", name="Explore").click()
@@ -2417,6 +2420,7 @@ def test_many_tables_can_be_searched_in_the_menu(page, workbench, csv, tmp_path)
     p.save_copy("people 3", "orders")
     page.reload()
     field = menu.get_by_role("searchbox", name="Search tables")
+    field.click()  # like a person: the page that is still opening then leaves the focus where it is
     field.press_sequentially(" ORD")
     expect(menu.get_by_role("status")).to_have_text("1 of 15 tables")
     expect(menu.locator("[data-table]:visible")).to_have_count(1)
