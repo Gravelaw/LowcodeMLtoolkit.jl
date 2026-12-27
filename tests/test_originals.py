@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 import subprocess
 import sys
@@ -314,7 +315,10 @@ def test_another_currency_in_an_original_table_is_said(tmp_path):
     assert row["status"] == "alert" and said in row["note"]
     p.export(run, tmp_path / "out")
     line = [sys.executable, "predict.py", *(f"{n}={f}" for n, f in files.items())]
-    done = subprocess.run(line, cwd=tmp_path / "out", capture_output=True, text=True, encoding="utf-8")
+    windows = {**os.environ, "PYTHONIOENCODING": "cp1252"}  # what Windows uses when nobody says otherwise
+    done = subprocess.run(
+        line, cwd=tmp_path / "out", capture_output=True, text=True, encoding="utf-8", env=windows
+    )
     assert done.returncode == 0 and said in done.stdout, done.stdout + done.stderr
 
 
