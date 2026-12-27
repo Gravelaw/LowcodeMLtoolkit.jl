@@ -274,7 +274,7 @@ def test_the_focus_is_not_hidden_on_a_small_screen(opened):
     }"""
     for key in ["ArrowDown"] * 11 + ["ArrowLeft"] + ["ArrowUp"] * 11:
         press(page, key)
-        assert page.evaluate(in_sight), f"after {key}: {here(page)}"
+        page.wait_for_function(in_sight)  # when a measurement ends, the list is drawn again: one frame later it is right
 
 
 def test_the_types_of_a_file_are_one_stop_before_it_is_added(page, workbench, tmp_path):  # noqa: F811
