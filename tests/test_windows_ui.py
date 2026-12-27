@@ -243,7 +243,9 @@ def test_what_a_difference_between_runs_means_is_in_sight(clinic, page, tmp_path
     runs = page.get_by_role("region", name="Runs", exact=True)
     words = runs.get_by_text(re.compile("^(could be chance|clearly worse|clearly better)$"))
     expect(words).to_have_count(1)
-    expect(runs.get_by_role("columnheader", name="Favourite")).to_be_visible()  # a sign with words for screen readers
+    expect(
+        runs.get_by_role("columnheader", name="Favourite")
+    ).to_be_visible()  # a sign with words for screen readers
     for width in (1440, 1366, 1280, 1180, 1110, 990, 700):
         resize(page, width)
         ends = [n.evaluate("(n) => n.getBoundingClientRect().right") for n in (words, runs)]
