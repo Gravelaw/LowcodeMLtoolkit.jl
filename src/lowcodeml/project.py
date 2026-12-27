@@ -89,7 +89,7 @@ def no_room(path: Path, error: BaseException) -> PipelineError | None:
     if not said:
         return None
     return PipelineError(
-        "There is not enough free space on this disk, so nothing was changed. Free some space and try again.",
+        "There is not enough free space on this disk, so this step changed nothing. Free some space and try again.",
         "disk",
     )
 
