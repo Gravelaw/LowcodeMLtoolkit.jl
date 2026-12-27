@@ -7,6 +7,7 @@ predicted."""
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +49,7 @@ class _Part:
     column: str | None  # what it writes; None for a step that removes rows, "" for own Python code
     reads: set[str]
     key: str
+    near: bool = False  # its values depend on the rows beside it
 
 
 def for_scorer(
@@ -88,7 +90,7 @@ def rows(
         return names.get(column, column)
 
     theirs = _parts(steps, inputs)
-    repeated = {p.key for p in theirs}
+    repeated = {p.key for p in theirs if p.column is not None}
     left = [*theirs, *_parts(list(learned), inputs)]
     kept_rows = {p.key for p in left if p.column is None}
     mine = _parts(own, meta["columns"], of_model)
@@ -104,11 +106,13 @@ def rows(
     }
 
     stay = [p for p in mine if not (p.column is None and p.key in kept_rows)]
-    extra = [p for p in stay if p.column is None or p.key not in repeated]
-    matter = [p for p in extra if not p.column or p.column in wanted]
-    if not (matter or read or before):
+    places = _places(stay, theirs)
+    both = [p for p in stay if id(p) in places]
+    extra = [p for p in stay if id(p) not in places]
+    matter = [p for p in extra if not p.column or p.column in wanted or p.key in repeated]
+    loose = _loose(stay, places, wanted)
+    if not (matter or read or before or loose):
         return plain
-    both = [p for p in stay if p.column is not None and p.key in repeated]
     whole = _without(own, mine, stay)
     said = _Seen(store, table, names, whole, [p.column for p in [*mine, *before]])
     ways = [whole] if before or not both else [_without(own, mine, extra), whole]
@@ -116,14 +120,19 @@ def rows(
         try:
             lf, called = _made(store, table, way, names, read)
             if both or before:
-                model = _Model(inputs, steps, theirs, list(unread), code)
-                if not said.stays(lf.rename(called), model, both + before, way is whole):
+                copied_too = {p.key for p in before}
+                made = {*places.values(), *(i for i, p in enumerate(theirs) if p.key in copied_too)}
+                model = _Model(inputs, steps, theirs, made, list(unread), code)
+                again = {p.column for p in both + before} if way is whole else None
+                if not said.stays(lf.rename(called), model, loose, again):
                     continue
         except PipelineError:
             if way is whole and not before:
                 raise
             continue
-        if not (matter or read):  # a copy: its fixes are in its rows already
+        if not (
+            matter or read or (both and way is whole)
+        ):  # such as a copy: its fixes are in its rows already
             return plain
         return Shown(lf, called, _notes(table, meta["rows"], lf, answered), digest([own, entry["types"]]))
     if before:
@@ -134,12 +143,19 @@ def rows(
             "a model on the copy.",
             "twice",
         )
-    raise PipelineError(
-        f"{table} has fixes that the model makes itself, and others that depend on them: {_words(own, both)}. Together "
-        f"they would not give the values that {table} shows. Undo those of the model in {table}, or make the others in the "
-        "table that the model learns from and train again.",
-        "twice",
-    )
+    said = f"{table} has fixes that the model makes itself: {_words(own, both)}. "
+    if others := [p for p in matter if p.column is None or p.key not in repeated]:
+        said += (
+            f"It also has others: {_words(own, others)}. The model would make its own after them, and that would not give "
+            f"the values that {table} shows. Undo those of the model in {table}, or make the others in the table that the "
+            "model learns from and train again."
+        )
+    else:
+        said += (
+            f"The model makes them in another order or number, and that would not give the values that {table} shows. Undo "
+            f"them in {table}, because the model makes them itself."
+        )
+    raise PipelineError(said, "twice")
 
 
 def _learned_steps(store: Store, scorer: Scorer) -> list[dict]:
@@ -203,11 +219,48 @@ def _parts(steps: list[dict], columns: Iterable[str], of_model=lambda name: name
         elif step["op"] == "derive":
             out.append(_Part(at, called[step["name"]], read, digest(rest)))
         else:
+            near = core.reads_neighbours(step)
             for column in sorted(core.changes(step)):
                 others = read - {called[c] for c in core.changes(step)}
                 out.append(
-                    _Part(at, called[column], others | {called[column]}, digest([rest, called[column]]))
+                    _Part(at, called[column], others | {called[column]}, digest([rest, called[column]]), near)
                 )
+    return out
+
+
+def _places(own: list[_Part], model: list[_Part]) -> dict[int, int]:
+    """Which fix of the model each fix of the table is, by `id`. When the table has the same one more often, the last
+    ones are those of the model, because the model makes its fixes after all others."""
+    left = Counter(p.key for p in own if p.column is not None)
+    free: dict[str, list[int]] = {}
+    for i, part in enumerate(model):
+        if left[part.key] > 0:
+            left[part.key] -= 1
+            free.setdefault(part.key, []).append(i)
+    return {id(p): free[p.key].pop() for p in reversed(own) if p.column is not None and free.get(p.key)}
+
+
+def _loose(own: list[_Part], places: dict[int, int], wanted: Iterable[str]) -> set[str | None]:
+    """The columns that can get other values than the table shows, because the model makes its fixes in its own order and
+    after all others. None stands for the choice of rows, "" for anything that own code writes."""
+    needed, there = set(wanted), []
+    for part in reversed(own):  # a column that the model never sees cannot go wrong
+        if id(part) in places or not part.column or part.column in needed:
+            needed |= part.reads
+            there.insert(0, part)
+    out: set[str | None] = set()
+    for i, late in enumerate(there):
+        if late.reads & out:
+            out.add(late.column)
+        for early in there[:i]:
+            if id(early) not in places or places[id(early)] < places.get(id(late), -1):
+                continue  # these two stay in their order
+            if "" in (early.column, late.column):
+                out.add("")
+            if late.column == early.column or early.column in late.reads or (early.near and not late.column):
+                out.add(late.column)
+            if late.column in early.reads or (early.near and late.column is None):
+                out.add(early.column)
     return out
 
 
@@ -263,6 +316,7 @@ class _Model:
     inputs: dict[str, str]
     steps: list[dict]
     parts: list[_Part]
+    made: set[int]  # those of its parts that the table has as well
     unread: list[str]
     code: Path | None
 
@@ -276,16 +330,23 @@ class _Seen:
         self.how = store, table, steps, names, set()
         self.written = {c for c in written if c}
 
-    def stays(self, lf: pl.LazyFrame, model: _Model, both: list[_Part], twice: bool) -> bool:
-        """Whether the model reads what the table shows. `twice`: it makes fixes again that are in `lf` already."""
-        inputs, shared, open_ = model.inputs, {p.key for p in both}, set()
-        for part in model.parts:  # what the model makes of a column beyond the fixes of the table may differ
+    def stays(self, lf: pl.LazyFrame, model: _Model, loose: set, again: set | None) -> bool:
+        """Whether the model reads what the table shows. `loose` are the columns that depend on the order. `again` are
+        those with fixes that are in `lf` already and that the model makes a second time."""
+        inputs, open_ = model.inputs, set()
+        unsure = loose if again is None else again
+        for i, part in enumerate(
+            model.parts
+        ):  # beyond the fixes of the table a column may differ from what it shows
             if part.column == "":
-                return not twice
-            if part.key not in shared or part.reads & open_:
+                return not unsure
+            if i not in model.made or part.reads & open_:
                 open_.add(part.column)
-        if twice and {p.column for p in both} & open_:
+        if unsure & {*open_, ""}:
             return False
+        often = Counter(p.column for p in model.parts)
+        if any(often[c] > 1 for p in model.parts if p.column in open_ for c in p.reads & unsure):
+            return False  # a fix between two others reads what the table does not show
         shown, called = _made(*self.how)
         shown = shown.rename(called)
         there, schema = lf.collect_schema(), shown.collect_schema()

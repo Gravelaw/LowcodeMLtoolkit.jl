@@ -98,6 +98,42 @@ def test_fixes_that_would_be_made_twice_are_refused(project, new, tmp_path):
         of_table(project, run, "new", tmp_path)
 
 
+def test_a_fix_after_a_shared_one_that_the_model_changes_further(project, new, tmp_path):
+    """The model has one more fix for income, so what it reads cannot be compared with what the table shows."""
+    run = model_with(
+        project, [TEN, {"op": "derive", "name": "income", "formula": "if_else(income > 2000, None, income)"}]
+    )
+    pl.read_csv(new).with_columns(
+        income=pl.when(pl.col("id") % 5 == 0).then(None).otherwise("income")
+    ).write_csv(new)
+    project.add(new, "new")
+    fill = {"op": "fill", "columns": ["income"], "value": "300"}
+    project.steps("new", [TEN, fill])
+    with pytest.raises(PipelineError, match="It also has others: fill blanks in income with 300"):
+        of_table(project, run, "new", tmp_path)
+    project.steps("new", [fill, TEN])  # here the fill does come first
+    got, _ = of_table(project, run, "new", tmp_path)
+    rows = pl.read_csv(new).with_columns(pl.col("income").fill_null(300))
+    assert got == as_file(project, run, rows, tmp_path)
+
+
+def test_a_shared_fix_made_twice_or_in_another_order(project, new, tmp_path):
+    most = {"op": "derive", "name": "income", "formula": "if_else(income > 500, 500, income)"}
+    run = model_with(project, [TEN, most])
+    project.add(new, "new")
+    project.steps("new", [TEN, TEN, most])
+    got, said = of_table(project, run, "new", tmp_path)
+    rows = pl.read_csv(new).with_columns(pl.col("income") * 10)
+    assert got == as_file(project, run, rows, tmp_path)
+    assert any("with its own fixes" in n for n in said["notes"])
+    for steps in ([most, TEN], [TEN, most, TEN]):
+        project.steps("new", steps)
+        with pytest.raises(PipelineError, match="has fixes that the model makes itself"):
+            of_table(project, run, "new", tmp_path)
+    project.steps("new", [CITY, TEN, most])  # one of its own, and the others in the order of the model
+    of_table(project, run, "new", tmp_path)
+
+
 def test_a_copy_with_the_fixes_of_the_model_in_it(project, new, tmp_path):
     run = model_with(project, [TEN, CITY])
     project.add(new, "new")
