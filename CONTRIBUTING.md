@@ -14,7 +14,7 @@ uv run ruff check
 uv run pytest
 ```
 
-CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. The tests on Windows keep their tables as DuckDB files, as new projects do, and those on Linux as Parquet files (`ITHAX_TEST_STORAGE`). After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: the package is built. A test that reads a document belongs in that job, in `.github/workflows/ci.yml`.
+CI runs the same two commands. A pull request is tested on Linux with Python 3.13 and on Windows with 3.11. The tests on Windows keep their tables as DuckDB files, as new projects do, and those on Linux as Parquet files (`ITHAX_TEST_STORAGE`). After the merge, main is tested on both systems with both versions; a failure there is repaired at once. When a pull request changes only files in `docs/` or Markdown files at the top, one short job runs instead: the package is built. A test that reads a document belongs in that job, in `.github/workflows/ci.yml`. The check `all checks` gives the result of either way under one name, and is the one to require on GitHub.
 
 ## Rules that protect the results
 
