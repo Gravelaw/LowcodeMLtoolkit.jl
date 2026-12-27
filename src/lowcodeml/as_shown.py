@@ -93,9 +93,13 @@ def rows(
         return names.get(column, column)
 
     theirs = _parts(steps, inputs)
-    repeated = {p.key for p in theirs if p.column is not None}
-    left = [*theirs, *_parts(list(learned), inputs)]
-    kept_rows = {p.key for p in left if p.column is None}
+    # A model keeps only the steps that it needs. Where its fixes stand is said by all steps of the table it learned from.
+    full = _parts(list(learned), inputs)
+    needed = _within(theirs, full)
+    if needed is None:
+        full, needed = theirs, dict(enumerate(range(len(theirs))))
+    repeated = {p.key for p in full if p.column is not None}
+    kept_rows = {p.key for p in [*theirs, *_parts(list(learned), inputs)] if p.column is None}
     mine = _parts(own, meta["columns"], of_model)
     copied = _copied(store, table)
     before = [p for p in _parts(copied, (), of_model) if p.column is not None and p.key in repeated]
@@ -109,7 +113,7 @@ def rows(
     }
 
     stay = [p for p in mine if not (p.column is None and p.key in kept_rows)]
-    places = _places(stay, theirs)
+    places = _places(stay, full)
     both = [p for p in stay if id(p) in places]
     extra = [p for p in stay if id(p) not in places]
     reached = {*wanted, *(p.column for p in theirs if p.column)}  # also what the model makes by a formula
@@ -124,15 +128,24 @@ def rows(
         named = {of_model(c) for c in [*schema, *(p.column for p in mine if p.column)]}
         lost |= {p.column for p in theirs if p.column and p.column not in p.reads} & (shows - named)
         loose |= lost
-    said = _Seen(store, table, names, whole, [p.column for p in [*mine, *before]])
+    last = {p.column: p for p in stay}
+    ends = {full[i].column: i for i in needed}  # where the model writes a column last
+    spare = {
+        c for c, p in last.items() if places.get(id(p), -1) > ends.get(c, -1) and places[id(p)] not in needed
+    }
+    said = _Seen(store, table, names, whole, {p.column for p in [*mine, *before]} - spare)
+    early = _early(_places([*before, *stay], full), [*before, *stay], full, needed)
     ways = [whole] if before or not both else [_without(own, mine, extra), whole]
     for way in ways:
         try:
             lf, called = _made(store, table, way, names, read)
             if both or before or lost:
                 copied_too = {p.key for p in before}
-                made = {*places.values(), *(i for i, p in enumerate(theirs) if p.key in copied_too)}
+                made = {needed[i] for i in places.values() if i in needed}
+                made |= {i for i, p in enumerate(theirs) if p.key in copied_too}
                 model = _Model(inputs, steps, theirs, made, list(unread), code)
+                if way is whole and early:
+                    continue
                 again = {*(p.column for p in both + before), *lost} if way is whole else None
                 if not said.stays(lf.rename(called), model, loose, again):
                     continue
@@ -256,6 +269,32 @@ def _places(own: list[_Part], model: list[_Part]) -> dict[int, int]:
             left[part.key] -= 1
             free.setdefault(part.key, []).append(i)
     return {id(p): free[p.key].pop() for p in reversed(own) if p.column is not None and free.get(p.key)}
+
+
+def _within(kept: list[_Part], full: list[_Part]) -> dict[int, int] | None:
+    """Where each fix that a model kept stands among all fixes of the table it learned from: {there: here}. None when
+    they are not among them in this order."""
+    out: dict[int, int] = {}
+    at = len(full)
+    for i in reversed(range(len(kept))):  # of two that are the same, the last one counts
+        at = next((n for n in reversed(range(at)) if full[n].key == kept[i].key), -1)
+        if at < 0:
+            return None
+        out[at] = i
+    return out
+
+
+def _early(places: dict[int, int], own: list[_Part], full: list[_Part], needed: dict[int, int]) -> bool:
+    """Whether a column has a fix already that the model learned with only after it had read the column for another one,
+    which the table does not have."""
+    there = set(places.values())
+    return any(
+        part.column in full[i].reads
+        for part in own
+        if id(part) in places
+        for i in needed
+        if i < places[id(part)] and i not in there
+    )
 
 
 def _lost(own: list[_Part], places: dict[int, int], model: list[_Part]) -> set[str]:

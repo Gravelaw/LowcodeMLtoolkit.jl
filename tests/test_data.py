@@ -126,7 +126,7 @@ def test_sqlite_query(tmp_path):
         db.executemany("insert into a values (?)", [(1,), (2,), (3,)])
     db.close()
     p = lc.create(tmp_path / "p")
-    with pytest.raises(PipelineError, match="Tables: a, b"):
+    with pytest.raises(PipelineError, match="2 tables: a, b"):
         p.add(tmp_path / "d.db", "t")
     p.add(tmp_path / "d.db", "t", sql="select x * 10 as y from a where x > 1")
     assert p.frame("t")["y"].to_list() == [20, 30]
@@ -290,8 +290,13 @@ def test_title_rows_are_explained(add):
 
 
 @pytest.mark.parametrize("title", ["Report Q1;;", "Report Q1"])
-def test_a_title_row_read_as_the_header_gets_a_note(add, title):
-    notes = add(f"{title}\nid;price;city\n1;2;Oslo\n2;3;Rome\n")[1]["notes"]
+def test_a_title_row_read_as_the_header_is_a_question(add, title):
+    with pytest.raises(PipelineError, match="names seem to be in row 2"):
+        add(f"{title}\nid;price;city\n1;2;Oslo\n2;3;Rome\n")
+    # Whoever says that the first row holds the names gets them, with a note.
+    notes = add(f"{title}\nid;price;city\n1;2;Oslo\n2;3;Rome\n", header_row=1, long_lines="leave_out")[1][
+        "notes"
+    ]
     assert any("names seem to be in row 2" in n for n in notes)
 
 
@@ -309,7 +314,11 @@ def test_excel_titles_and_repeated_names(tmp_path):
         book.active.append(row)
     book.save(tmp_path / "b.xlsx")
     p = lc.create(tmp_path / "p")
-    assert any("names seem to be in row 2" in n for n in p.add(tmp_path / "b.xlsx", "t")["notes"])
+    with pytest.raises(PipelineError, match="names seem to be in row 2"):
+        p.add(tmp_path / "b.xlsx", "t")
+    assert any(
+        "names seem to be in row 2" in n for n in p.add(tmp_path / "b.xlsx", "t", header_row=1)["notes"]
+    )
     meta = p.add(tmp_path / "b.xlsx", "t", header_row=2)
     assert meta["columns"] == ["id", "Amount", "Amount (2)", "column 4"]
     assert any("'Amount (2)'" in n for n in meta["notes"])
@@ -738,14 +747,14 @@ def test_the_page_asks_where_the_names_are_before_it_imports(add, tmp_path):
     (tmp_path / "t.csv").write_text("Report Q1;;\n;;\nmade by;Zoë;\nid;price;city\n1;2;Oslo\n2;3;Rome\n")
     p = lc.create(tmp_path / "asks")
     with pytest.raises(PipelineError, match=r"^The column names seem to be in row 4") as asked:
-        p.add(tmp_path / "t.csv", ask_header=True)
+        p.add(tmp_path / "t.csv")
     assert asked.value.details[0] == {"header_row": 4} and not p.store.manifest()["tables"]
     assert [d["row"] for d in asked.value.details[1:]] == [1, 2, 3, 4, 5, 6]
     assert asked.value.details[3]["cells"] == ["made by", "Zoë", ""]
-    p.add(tmp_path / "t.csv", ask_header=True, header_row=4)
+    p.add(tmp_path / "t.csv", header_row=4)
     assert p.frame("t").columns[1:] == ["id", "price", "city"]
-    # Without the question the hint comes before all other notes.
-    assert "names seem to be in row 4" in p.add(tmp_path / "t.csv", "u")["notes"][0]
+    # For somebody who insists on the first row the hint comes before all other notes.
+    assert "names seem to be in row 4" in p.add(tmp_path / "t.csv", "u", header_row=1)["notes"][0]
 
 
 def test_names_far_down_are_among_the_rows_shown():

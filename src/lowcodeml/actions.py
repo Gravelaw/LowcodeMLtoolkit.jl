@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import inspect
 import json
 import shutil
@@ -19,6 +18,7 @@ from . import (
     about,
     again,
     against,
+    alone,
     as_shown,
     beside,
     blanks,
@@ -42,6 +42,9 @@ from . import (
     formulas,
     insight,
     library,
+    locked,
+    look,
+    matches,
     measures,
     networks,
     notes,
@@ -51,10 +54,13 @@ from . import (
     overview,
     overview_again,
     own_code,
+    parts,
     patterns,
+    places,
     prepared,
     queries,
     rare,
+    refresh,
     registry,
     related,
     renames,
@@ -83,7 +89,7 @@ from . import (
     weak,
 )
 from . import rules as table_rules
-from .portable import PipelineError
+from .portable import PipelineError, sha256_file
 from .profile import profile
 from .project import TASKS, Store, check_name
 from .scoring import Scorer
@@ -91,18 +97,79 @@ from .scoring import Scorer
 Progress = Callable[[str, float | None], None]
 
 
-@functools.wraps(data.import_table)
-def import_table(store: Store, path: str | Path, *args: Any, **options: Any) -> dict:
-    """Import a file. An upload from the browser is removed once its rows are in the project."""
-    result = data.import_table(store, path, *args, **options)
-    _forget_upload(store, path)
+def import_table(
+    store: Store, path: str | Path, name: str | None = None, keep: bool = False, **options: Any
+) -> dict:
+    """Import a file, see `data.import_table`. An upload from the browser is removed once its rows are in the project,
+    unless there is more to `keep` it for, such as other sheets."""
+    result = data.import_table(store, path, name, **options)
+    if not keep:
+        _forget_upload(store, path)
     return result
+
+
+_known = inspect.signature(data.import_table)  # so that `run_action` can refuse a setting that does not exist
+import_table.__signature__ = _known.replace(  # type: ignore[attr-defined]
+    parameters=[
+        *_known.parameters.values(),
+        inspect.Parameter("keep", inspect.Parameter.KEYWORD_ONLY, default=False),
+    ]
+)
 
 
 def _forget_upload(store: Store, path: str | Path) -> None:
     folder = Path(path).parent
     if folder.parent == store.path / ".tmp" and folder.name.startswith("upload-"):
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def look_at_file(
+    store: Store, path: str, like: str | None = None, progress: Progress | None = None, **options: Any
+) -> dict:
+    """What a file holds, before it is added. Nothing is saved. With `like`, it is read as the next file of that table."""
+    (store.path / ".tmp").mkdir(exist_ok=True)
+    before = None
+    if like:
+        entry = store.table_entry(like)
+        given = {k: v for k, v in options.items() if v is not None}
+        options = data.settings_like(store, like, Path(path)) | given
+        before = lambda found: data.types_like(store, entry, found)  # noqa: E731
+    say = progress or training.silent
+    seen = look.look(path, folder=store.path / ".tmp", before=before, progress=say, **options)
+    was = data.table_meta(store, like) if like else {"source": {}}
+    if "prepared" in was["source"] and not locked.known_file(store, sha256_file(path)):
+        seen["warnings"] = [data.not_known_again(was, "would not be")]
+    return seen
+
+
+def import_together(
+    store: Store,
+    sources: list[dict],
+    name: str,
+    source: str,
+    progress: Progress | None = None,
+    folder: dict | None = None,
+    **options: Any,
+) -> dict:
+    """Several files, or several sheets or tables of files, as one table, see `parts.from_sources`. `folder` has the
+    `path` of the folder when the sources are all its files, and the pattern `files` that chose them."""
+    if folder:
+        found = [Path(s["path"]) for s in sources]
+        place = places.of_folder(Path(folder["path"]), found, folder.get("files"))
+    else:
+        place = places.of_files(store, sources)
+    done = parts.import_together(
+        store,
+        parts.from_sources(sources),
+        name,
+        source=source,
+        place=place,
+        progress=progress or training.silent,
+        **options,
+    )
+    for one in sources:
+        _forget_upload(store, one["path"])
+    return done
 
 
 def look_again(store: Store, table: str, path: str | Path | None = None, **asked: Any) -> dict:
@@ -180,6 +247,7 @@ def remove_table(store: Store, table: str) -> dict:
     def change(manifest: dict) -> None:
         del manifest["tables"][table]
         data.unlock(manifest, table)
+        matches.forget(manifest, table)
 
     store.update(change)
     store.audit("table removed", table=table)
@@ -420,11 +488,17 @@ def _a_table(store: Store, source: str) -> str:
 
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
+    "import_together": import_together,
+    "refresh": refresh.refresh,
+    "look": look_at_file,
     "query": sql.query,
     "save_query": sql.save_query,
     "combine": combine.check,
     "combine_sample": combine.try_sample,
     "save_combine": combine.save,
+    "alone": alone.rows,
+    "save_alone": alone.save,
+    "suggest_names": alone.suggest_names,
     "reshape": reshape.check,
     "save_reshape": reshape.save,
     "profile": profile,
@@ -687,7 +761,16 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
         return answer[0]
 
 
-_NEW_ROWS = {"import", "save_query", "save_combine", "save_copy", "split"}
+_NEW_ROWS = {
+    "import",
+    "import_together",
+    "refresh",
+    "save_query",
+    "save_combine",
+    "save_alone",
+    "save_copy",
+    "split",
+}
 
 
 def _quick_look(store: Store, done: Any, progress: Progress) -> None:
