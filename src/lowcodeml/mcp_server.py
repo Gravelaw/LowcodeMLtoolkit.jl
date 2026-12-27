@@ -56,6 +56,7 @@ from . import (
     formulas,
     holds,
     library,
+    locked,
     made_up,
     notes,
     origin,
@@ -1260,13 +1261,13 @@ def _projects_and_data(app: Server) -> None:
         return {"project": store.path.name, "made": made, "tables": list(store.manifest()["tables"])}
 
     def may_change_task(project: str, task: str, ctx: Context) -> Approval | Elicit[Approval]:
-        split = app.locked(project)
-        if split is None or app.store(project).manifest()["task"] == task:
+        split, store = app.locked(project), app.store(project)
+        if store.manifest()["task"] == task or not (split or (task == "analysis" and locked.holds(store))):
             return ALREADY
-        question = (
-            f"Change the task of the project '{project}' to {task}? This ends the split of '{split['table']}', so its "
-            f"{split['rows']['test']:,} locked test rows can be seen and are no longer a fair last check."
-        )
+        what = "all locked test rows can be seen then"
+        if split:
+            what = f"this ends the split of '{split['table']}', so its {split['rows']['test']:,} locked test rows can be seen"
+        question = f"Change the task of the project '{project}' to {task}? If so, {what} and are no longer a fair last check."
         return ask(ctx, question, "change the task in the workbench (ithax-ml ui).")
 
     @app.tool("Change what a project predicts", risky=True)
