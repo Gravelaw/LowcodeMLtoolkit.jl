@@ -21,7 +21,7 @@ from conftest import PATIENCE, until
 from standin import StandIn
 
 import lowcodeml as lc
-from lowcodeml import connections, passwords, remote
+from lowcodeml import connections, passwords, remote, source_helper
 from lowcodeml.actions import run_action
 from lowcodeml.cli import main
 from lowcodeml.jobs import FINISHED, JobRunner, get_job
@@ -525,3 +525,23 @@ def test_the_command_line(server, tmp_path, monkeypatch, capsys):
     assert main(["add", "shop:shop.orders", "--columns", "id", *project]) == 2
     with pytest.raises(SystemExit):
         main(["add", "x", "--where", "amount about 8"])
+
+
+def test_a_stop_between_two_questions_names_no_other_query():
+    """It is said again until the request has ended, and must then name what runs now, not the stop before it."""
+    server = StandIn("pw")
+    try:
+        source = source_helper.ClickHouse(server.connection(), "pw", "")
+        last = source.id
+        source.stop()
+        source.stop()
+        kills = [sql for sql in server.asked if sql.startswith("kill")]
+        assert len(kills) == 2 and all(last in sql for sql in kills)
+        before = len(server.asked)
+        with pytest.raises(source_helper.Problem) as error:
+            source.ask("select version()")
+        assert error.value.code == "stopped" and len(server.asked) == before
+        source.stopped = False
+        assert source.ask("select version()")
+    finally:
+        server.close()

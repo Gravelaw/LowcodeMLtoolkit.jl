@@ -113,7 +113,10 @@ def test_windows_gets_a_task_that_makes_up_for_a_missed_run(named):
     ):
         assert part in text
     given = re.search(r"-Argument '((?:[^']|'')*)'\n", text)[1].replace("''", "'")
-    assert given == subprocess.list2cmdline(command_of(named)[1:])
+    start = subprocess.list2cmdline(command_of(named)[1:])
+    assert given.startswith(start + " --with ")
+    # Nothing is set for the whole account, which would stay when the task goes.
+    assert "ITHAX_ML_PASSWORD_FILE_SHOP=" in given and "SetEnvironmentVariable" not in text
     assert "signed in at 06:05" in found["needs"][0]
 
 
@@ -201,6 +204,27 @@ def test_a_timer_of_systemd_is_found_while_it_is_on(project, tmp_path, monkeypat
     standing = schedule.standing(project.store, "daily")
     assert (standing["exists"], standing["at"], standing["last"]) == (True, "07:15", None)
     assert schedule.in_words(standing) == "This computer runs it every day at 07:15, by Linux with systemd."
+    off = f"systemctl() {{ rm -f '{units}/timers.target.wants/{found['task']}.timer'; }}\n{found['off']}"
+    subprocess.run(["sh", "-e", "-c", off], check=True)
+    assert not [f for f in units.rglob("*") if f.is_file() or f.is_symlink()]
+
+
+def test_a_task_brings_the_places_of_passwords_with_it(project, monkeypatch, capsys):
+    """As the Windows Task Scheduler starts it: without the variables of the person who made the schedule."""
+    pipelines.save(project.store, "daily", "orders")
+    places = schedule._password_files(project.store, "daily")
+    assert {*places} == {"ITHAX_ML_HOME", "ITHAX_ML_PASSWORD_FILE_SHOP"}
+    command = ["refresh", "daily", "-p", str(project.store.path), "--scheduled"]
+    clean = {k: v for k, v in os.environ.items() if k not in places}
+    given = [part for k, v in places.items() for part in ("--with", f"{k}={v}")]
+    for more, works in (([], False), (given, True)):
+        done = subprocess.run(
+            [*schedule._program(), *command, *more], env=clean, capture_output=True, text=True
+        )
+        assert (done.returncode == 0) is works, done.stderr
+    for wrong in ("ITHAX_ML_PASSWORD_SHOP=secret", "PATH=/tmp", "ITHAX_ML_HOME"):
+        with pytest.raises(SystemExit):
+            main([*command, "--with", wrong])
 
 
 def test_a_task_of_windows_is_found_while_it_is_on(monkeypatch):
