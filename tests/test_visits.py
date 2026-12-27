@@ -1,5 +1,7 @@
 """Repeated visits: against cases with a known answer, simulated trials without a difference, and what is refused."""
 
+from pathlib import Path
+
 import numpy as np
 import polars as pl
 import pytest
@@ -108,6 +110,23 @@ def test_a_trial_without_a_difference_seldom_shows_one():
         t = one.estimate[-1] / np.sqrt(one.covariance[-1, -1])
         found += 2 * scipy.stats.t.sf(abs(t), one.freedom(np.eye(10)[-1])) < 0.05
     assert 0.02 < found / 300 < 0.09
+
+
+def test_the_published_example_of_mmrm(tmp_path):
+    """Differences, errors, likelihood and degrees of freedom are those of the package's own page. The averages are
+    those of R: nlme with emmeans, each label weighed by its rows (weights = "proportional")."""
+    frame = pl.read_csv(Path(__file__).parent / "assets" / "mmrm" / "fev_data.csv")
+    r = table(tmp_path, frame).compare_visits(
+        "t", "FEV1", "USUBJID", "ARMCD", "AVISIT", factors=["RACE", "SEX"], reference="PBO"
+    )
+    assert (r["n"]["patients"], r["n"]["used"]) == (197, 537)
+    assert [round(v["estimate"], 2) for v in r["visits"]] == [3.77, 3.73, 3.08, 4.40]
+    assert [round(v["se"], 2) for v in r["visits"]] == [1.07, 0.86, 0.69, 1.68]
+    assert [round(v["df"]) for v in r["visits"]] == [146, 145, 131, 133]
+    assert r["log_likelihood"] == pytest.approx(-1693.22, abs=0.01)
+    by = {arm: [a["estimate"] for a in r["averages"] if a["arm"] == arm] for arm in ("PBO", "TRT")}
+    assert by["PBO"] == pytest.approx([32.99275, 37.83234, 43.33491, 48.04653], abs=1e-3)
+    assert by["TRT"] == pytest.approx([36.76714, 41.56468, 46.41552, 52.44506], abs=1e-3)
 
 
 def test_the_answer_names_the_visit_and_goes_into_the_log(tmp_path):
