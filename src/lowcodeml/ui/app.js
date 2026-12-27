@@ -1,5 +1,5 @@
 // The shell: address, top bar, running jobs and which page is shown. Address: #/project/page?table=name
-import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, jobs, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, empty, facts, field, fitting, fold, follow, form, get, h, input, jobs, learnTypes, notice, num, pct, permission, plural, post, problem, put, QUIET, section, select, split, start, steady, table, tell, tick, toast, url, when } from "./core.js";
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { showWork, tableLinks, tableList } from "./menu-tables.js";
@@ -272,6 +272,7 @@ async function show(moveFocus = true) {
     // Everything a button may use changes in one go, so no click can reach a project that is no longer shown.
     const predicts = (r) => !["clustering", "anomaly"].includes(r.task); // the other runs found groups or unusual rows, without a target
     learnNames(info.score_names);
+    learnTypes(info.families);
     Object.assign(app, { info, id: id || null, page, query: Object.fromEntries(new URLSearchParams(search)), view: id ? { ...view, runs: runs.filter(predicts), patterns: runs.filter((r) => !predicts(r)), models, findings: findings.length } : null });
     if (id !== app.alertsOf) Object.assign(app, { alerts: [], alertsOf: id });
     known = now;

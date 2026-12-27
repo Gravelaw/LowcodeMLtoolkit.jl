@@ -1,7 +1,7 @@
 // Dashboards: up to eight charts on one page that share filters. A value that is kept
 // on a chart has a button that sets a filter.
 // The server keeps the choices and draws every chart from its table as it is now (dashboards.py).
-import { beneath, blob, button, checkbox, closer, dialog, empty, facts, field, form, h, input, more, notice, plural, problem, save, section, select, tell, tick, toast } from "./core.js";
+import { beneath, blob, button, checkbox, closer, dialog, empty, facts, field, form, h, input, more, notice, plural, problem, save, section, select, tell, tick, toast, isType } from "./core.js";
 import { drawChart, HOW } from "./pages-charts.js";
 import { whatItHolds } from "./pages-report.js";
 
@@ -41,7 +41,7 @@ function numberForm(app, start, act) {
   };
   name.addEventListener("change", () => fill(usual()));
   const usual = () => {
-    const { types } = app.view.tables[name.value], day = Object.keys(types).find((c) => types[c].startsWith("date"));
+    const { types } = app.view.tables[name.value], day = Object.keys(types).find((c) => isType(types[c], "date", "moment"));
     return day ? { across: `${day}:month` } : {};
   };
   fill(start?.settings ?? usual());

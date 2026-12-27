@@ -404,7 +404,7 @@ class _Before:
             if role in ("id", "group", "time") or names_rows(column):
                 facts.pop("labels", None)
             compared[column] = facts
-        amounts = [c for c in compared if types[c] in ("amount", "amount_comma")]
+        amounts = [c for c in compared if types[c] in core.SIGNED_TYPES]
         signs = self.meta.get("signs", {})
         signs |= core.signs_of(source_scan(self.store, self.table), [c for c in amounts if c not in signs])
         for column in amounts:
@@ -623,7 +623,7 @@ def _header_is_data(header: list, types: dict[str, str]) -> bool:
     measured = [
         str(raw or "").strip()
         for raw, kind in zip(header, types.values(), strict=True)
-        if kind not in ("text", "category", "boolean")
+        if kind not in core.WORD_TYPES | core.YES_NO_TYPES
     ]
     if not measured or not all(_LOOKS_LIKE_DATA.fullmatch(name) for name in measured):
         return False
@@ -1822,7 +1822,7 @@ _COUNTS_ROWS = re.compile(
 def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     """Columns that count the rows from 0 or 1. They say where a row stood in the file, which a model can take for a
     pattern when the file is sorted. The name must say so too: a day can count from 1 as well."""
-    maybe = [c for c, kind in types.items() if kind == "integer" and _COUNTS_ROWS.match(c)]
+    maybe = [c for c, kind in types.items() if kind in core.WHOLE_TYPES and _COUNTS_ROWS.match(c)]
     if not maybe:
         return []
     steps = [
@@ -1944,14 +1944,14 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     columns = [*table_types(store, table), *derived_columns(store, table)]
     now = names_now(store, table)
     labels = {
-        now.get(c) for c, kind in store.table_entry(table)["types"].items() if kind == "category"
+        now.get(c) for c, kind in store.table_entry(table)["types"].items() if kind in core.LABEL_TYPES
     }  # somebody said so
     meta = table_meta(store, table)
     few = few_values(store, table)
     out = {c: "names rows" for c in columns if names_rows(c) and c not in labels and c not in few}
     out |= dict.fromkeys(row_numbers(store, table), "row number")
     # A first column without a name holds the row numbers that a program wrote beside its table.
-    if meta["types"].get("column 1") == "integer":
+    if meta["types"].get("column 1") in core.WHOLE_TYPES:
         out[now["column 1"]] = "row number"
     out |= dict.fromkeys(empty_columns(store, table), "empty")
     if recipe := meta["options"].get("combine"):
@@ -2431,7 +2431,7 @@ def _copy_rows(store: Store, seen: Store, table: str, name: str, progress: Progr
         return file, meta
 
     # Labels stay labels, also when they are written as numbers. The file knows all other types.
-    labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in columns}
+    labels = {c: t for c, t in types.items() if t in core.WORD_TYPES | core.YES_NO_TYPES and c in columns}
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
     defaults["codes"] = entry.get("codes", {})
     defaults["measures"] = entry.get("measures", {})

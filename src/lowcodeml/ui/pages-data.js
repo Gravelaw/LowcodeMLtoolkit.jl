@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when, isType } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -325,8 +325,7 @@ export async function factsOf(app, name, say) {
 
 const CHANGED = { class: "changed", "aria-description": "changed, not saved" };
 /** What a column holds, at a glance. The words are in the Type column. */
-const KINDS = { category: "Ab", text: "T", boolean: "Y/N" };
-export const kindOf = (type) => (type == null ? "fx" : KINDS[type] ?? (type.startsWith("date") ? "31" : "12"));
+export const kindOf = (type) => (type == null ? "fx" : isType(type, "label") ? "Ab" : isType(type, "text") ? "T" : isType(type, "yes or no") ? "Y/N" : isType(type, "date", "moment") ? "31" : "12");
 
 /** The findings of a column under its name. Two of one kind, such as sure and likely spellings, are said once. */
 const findingWords = (findings) => [...new Set(findings.map(FINDING))].map((words, i, all) => h("small", { class: "warn", title: findings.filter((w) => FINDING(w) === words).map((w) => w.evidence).join("\n") }, words, i < all.length - 1 && ", "));
@@ -369,7 +368,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   const words = !model ? ROW_WORDS : ({ forecasting: SERIES_WORDS, survival: EVENT_WORDS })[app.view.task] ?? (Object.values(info.roles).includes("event") ? { ...ROLE_WORDS, event: "Event: only for time until something happens" } : ROLE_WORDS);
   const apart = (c) => info.left_out[c.column];
-  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
+  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : isType(now(c).type, "text") ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
   const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
   const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
@@ -404,7 +403,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
       }, "text", { "aria-expanded": String(open.has(c.column)) })), findingWords(found.get(c.column) ?? [])] },
-      { key: "type", label: "Type", render: (c) => c.type ? [select([...typeOptions, ...(["text", "category"].includes(now(c).type) ? [["units", "Numbers with units…"]] : [])], now(c).type, (type) => {
+      { key: "type", label: "Type", render: (c) => c.type ? [select([...typeOptions, ...(isType(now(c).type, "text", "label") ? [["units", "Numbers with units…"]] : [])], now(c).type, (type) => {
         if (type !== "units") edit(c, { type });
         type === "units" ? openClean(app, name, [c.column], "units") : again(c);
       }, { "aria-label": `Type of ${c.column}`, style: { "max-width": "128px" }, ...(edits.get(c.column)?.type ? CHANGED : {}) }), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },

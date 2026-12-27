@@ -402,7 +402,7 @@ def _how_watched(store: Store, table: str, view: Path, dev: pl.DataFrame, target
     """How long rows were watched, and whether the inputs go with who was lost early. Test rows stay unseen."""
     roles, unusual = store.table_entry(table)["roles"], tables.left_out(store, table, target)
     file = store_files.scan(view).join(dev.lazy().select(ROW), on=ROW, how="semi")
-    texts = {c for c, kind in tables.table_types(store, table).items() if kind == "text"}
+    texts = {c for c, kind in tables.table_types(store, table).items() if kind in core.TEXT_TYPES}
     inputs = [
         c
         for c in file.collect_schema()
@@ -732,12 +732,12 @@ def feature_choice(
             more = "" if why == "empty" else " Give it the role 'feature' to use it."
             notes.append(f"'{column}' was left out: {words}.{more}")
             continue
-        if role is None and column in few and types.get(column) != "category":
+        if role is None and column in few and types.get(column) not in core.LABEL_TYPES:
             notes.append(
                 f"'{column}' is called an id but has only {few[column]} values, so it is used as an input. If they are "
                 "labels, such as kinds or places, give it the type category."
             )
-        if role is None and types.get(column) == "text":
+        if role is None and types.get(column) in core.TEXT_TYPES:
             if how.get("columns", {}).get(column, {}).get("text") in ("answers", "words", "pieces"):
                 chosen.append(column)
                 continue
@@ -1739,7 +1739,7 @@ def _averaged(model: dict) -> dict:
 def _target_type(split: dict) -> str:
     """What the answers are written as. Whole numbers that got names are not numbers any more."""
     known = tables.types_after(split["steps"], split["types"]).get(split["target"], "category")
-    if known == "integer" and split.get("outcomes"):
+    if known in core.WHOLE_TYPES and split.get("outcomes"):
         numbers = all(re.fullmatch(r"-?\d+", c) for c in split["classes"])
         return known if numbers else "category"
     return known

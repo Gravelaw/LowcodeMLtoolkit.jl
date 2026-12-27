@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
+from . import portable as core
 from . import store_files
 from .portable import ROW
 from .project import Store
@@ -97,7 +98,9 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
         for c in usable
         if roles.get(c) == "id"
         or (
-            (tables.names_rows(c) or _THINGS.match(c)) and roles.get(c) is None and kinds.get(c) != "category"
+            (tables.names_rows(c) or _THINGS.match(c))
+            and roles.get(c) is None
+            and kinds.get(c) not in core.LABEL_TYPES
         )
     ]
     words = [c for c in usable if c not in named and schema[c] == pl.String and roles.get(c) != "ignore"]

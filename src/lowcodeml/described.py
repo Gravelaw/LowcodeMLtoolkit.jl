@@ -19,16 +19,16 @@ SHARED_BY = 5  # people or rows that must have a label before it is shown
 START = dt.datetime(2024, 1, 1)
 HISTORY = (30, 120, 400, 1500)  # rows of a made-up history: the first that is long enough
 JSON_TYPES = {
-    "integer": "integer",
-    "boolean": "boolean",
-    **dict.fromkeys(("number", "amount", "amount_comma"), "number"),
+    **dict.fromkeys(core.NUMERIC_TYPES, "number"),
+    **dict.fromkeys(core.WHOLE_TYPES, "integer"),
+    **dict.fromkeys(core.YES_NO_TYPES, "boolean"),
 }
 
 
 def shared_labels(raw: pl.DataFrame, inputs: dict[str, str], who: pl.Series | None = None) -> dict[str, str]:
     """For each column of labels the most frequent one, if enough people or rows share it. `who` names the people."""
     out = {}
-    for name in (c for c, kind in inputs.items() if kind == "category" and c in raw.columns):
+    for name in (c for c, kind in inputs.items() if kind in core.LABEL_TYPES and c in raw.columns):
         rows = pl.DataFrame(
             {"label": raw[name].cast(pl.String), "who": raw[core.ROW] if who is None else who}
         )
@@ -71,12 +71,12 @@ def _value(name: str, kind: str, scorer: Scorer, baseline: dict) -> Any:
     ):  # the middle of all customer numbers is still somebody's
         return 1 if kind in core.NUMERIC_TYPES else "text"
     if kind in core.NUMERIC_TYPES:
-        return _middle(shape, kind == "integer")
-    if kind == "boolean":
+        return _middle(shape, kind in core.WHOLE_TYPES)
+    if kind in core.YES_NO_TYPES:
         return True
     if kind in core.DATE_TYPES:
-        return START.isoformat() if kind == "datetime" else START.date().isoformat()
-    if kind == "category":
+        return START.isoformat() if kind in core.MOMENT_TYPES else START.date().isoformat()
+    if kind in core.LABEL_TYPES:
         if "shared" in baseline:
             return baseline["shared"].get(name, "text")
         enough = [k for k, v in shape.get("share", {}).items() if v * baseline.get("rows", 0) >= SHARED_BY]
@@ -98,7 +98,7 @@ def _moments(settings: dict, kind: str, count: int) -> list:
     else:
         step = dt.timedelta(seconds=pf.EVERY[every][2] or 7 * 86400)
         moments = [START + i * step for i in range(count)]
-    return [(m if kind == "datetime" else m.date()).isoformat() for m in moments]
+    return [(m if kind in core.MOMENT_TYPES else m.date()).isoformat() for m in moments]
 
 
 def example_rows(scorer: Scorer, baseline: dict) -> list[dict]:
@@ -114,7 +114,7 @@ def example_rows(scorer: Scorer, baseline: dict) -> list[dict]:
     for count in HISTORY:
         moments = _moments(settings, inputs[time], count)
         wave = [low + (high - low) * ((7 * i) % 12) / 11 for i in range(count)]
-        whole = inputs.get(target) == "integer"
+        whole = inputs.get(target) in core.WHOLE_TYPES
         values = [round(v) if whole else float(f"{v:.4g}") for v in wave]
         made = (dict(zip((time, target), pair, strict=True)) for pair in zip(moments, values, strict=True))
         rows = [row | {c: v for c, v in one.items() if c in inputs} for one in made]
@@ -139,16 +139,16 @@ def _columns(scorer: Scorer, baseline: dict) -> dict:
         if kind in core.DATE_TYPES:
             words = [
                 "Date and time, such as 2024-01-31T13:45:00."
-                if kind == "datetime"
+                if kind in core.MOMENT_TYPES
                 else "Date, such as 2024-01-31."
             ]
-        elif kind.startswith("amount"):
+        elif kind in core.SIGNED_TYPES:
             words = ["A number."]
         if name in learned and json_type != "string":
             words.append("In training from {:.6g} to {:.6g}.".format(*learned[name]))
         words.append("May be null." if blank else "Never blank in training.")
         out[name] = {"type": [json_type, "null"] if blank else json_type, "description": " ".join(words)}
-        if kind in core.DATE_TYPES and kind != "datetime":
+        if kind in core.DATE_TYPES - core.MOMENT_TYPES:
             out[name]["format"] = "date"
     return out
 

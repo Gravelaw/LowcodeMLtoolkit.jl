@@ -1,5 +1,5 @@
 // What to predict, which columns to learn from, and the test rows: one dialog with three steps, opened from the Data page.
-import { busy, button, chain, dialog, field, fold, h, input, madeDates, notice, num, plural, problem, progress, select, table as list, tell, toast, typeWords } from "./core.js";
+import { busy, button, chain, dialog, field, fold, h, input, madeDates, notice, num, plural, problem, progress, select, table as list, tell, toast, typeWords, isType } from "./core.js";
 import { brief, columnPicker } from "./columns.js";
 import { rareWords } from "./limit.js";
 import { likelyEvent } from "./pages-survival.js";
@@ -23,7 +23,7 @@ const DOUBTS = {
 
 export const targetOf = (info) => Object.keys(info.roles).find((c) => info.roles[c] === "target");
 /** The columns a model learns from when nobody says otherwise. `feature_choice` in training.py does the same. */
-export const inputsOf = (info) => [...Object.keys(info.types), ...info.derived].filter((c) => info.roles[c] === "feature" || (!info.roles[c] && info.types[c] !== "text" && !info.left_out[c]));
+export const inputsOf = (info) => [...Object.keys(info.types), ...info.derived].filter((c) => info.roles[c] === "feature" || (!info.roles[c] && !isType(info.types[c], "text") && !info.left_out[c]));
 /** Why a column is no input by itself. The reasons come from `left_out` in data.py. */
 const LEFT_OUT = { empty: "empty", "names rows": "names the rows", "row number": "counts the rows", "same rows": "worked out from the same rows as the answer" };
 
@@ -227,15 +227,15 @@ export function targetDialog(app, name, at = "target") {
     if (leaks.length) doubts = [["answer", leaks.map((w) => w.column)], ...doubts.filter(([kind]) => kind !== "answer")];
     const doubt = new Map(doubts.toReversed().flatMap(([kind, columns]) => columns.map((c) => [c, DOUBTS[kind][0]])));
     // Only a number can say how many cases a row stands for. A file with a survey often says so in the name of the column.
-    const counts = usable.filter((c) => !["category", "text", "boolean"].includes(info.types[c]) && !info.types[c]?.startsWith("date")), hint = counts.find((c) => /(^|_)(weight|wt|wgt|pweight)$/i.test(c));
+    const counts = usable.filter((c) => !isType(info.types[c], "label", "text", "yes or no", "date", "moment")), hint = counts.find((c) => /(^|_)(weight|wt|wgt|pweight)$/i.test(c));
     const weight = !survival && select([["", "No, every row counts the same"], ...(spread ? [[ONCE, `Each ${spread.column} counts once`]] : []), ...[weighed, ...counts].filter(Boolean).map((c) => [c, `Yes, ${c} says how many`])], counted, () => show(), { "data-does": "weight" });
     const note = (c) => {
       const f = facts.get(c);
-      return [known.includes(c) && doubt.get(c) === DOUBTS.answer[0] ? "" : doubt.get(c), LEFT_OUT[info.left_out[c]], info.types[c] === "text" && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
+      return [known.includes(c) && doubt.get(c) === DOUBTS.answer[0] ? "" : doubt.get(c), LEFT_OUT[info.left_out[c]], isType(info.types[c], "text") && "free text", f?.missing > 0 && `${f.missing_pct.toFixed(0)}% blank`].filter(Boolean).join(", ");
     };
     const now = new Set(inputsOf(info)), count = h("b", null), found = h("ul", { class: "found" }), apart = h("ul", { class: "found" });
     const picker = picking("Columns to learn from", usable, usable.filter((c) => now.has(c)), note, () => show());
-    const named = app.view.task === "classification" && !["boolean"].includes(info.types[goal]) ? await outcomeNames(app, name) : null;
+    const named = app.view.task === "classification" && !isType(info.types[goal], "yes or no") ? await outcomeNames(app, name) : null;
     if (!here()) return;
     const store = async () => {
       if (!picker.chosen.some((c) => c !== weight?.value)) throw new Error("Tick at least one column to learn from.");
@@ -253,7 +253,7 @@ export function targetDialog(app, name, at = "target") {
     /** Only what differs, so that columns nobody touched stay automatic. */
     const change = () => {
       const chosen = new Set(picker.chosen);
-      return { ...Object.fromEntries(usable.filter((c) => chosen.has(c) !== now.has(c)).map((c) => [c, !chosen.has(c) ? "ignore" : info.types[c] === "text" || info.left_out[c] ? "feature" : null])),
+      return { ...Object.fromEntries(usable.filter((c) => chosen.has(c) !== now.has(c)).map((c) => [c, !chosen.has(c) ? "ignore" : isType(info.types[c], "text") || info.left_out[c] ? "feature" : null])),
         ...(weight && weight.value !== counted ? { ...(weighed ? { [weighed]: "ignore" } : {}), ...(weight.value && weight.value !== ONCE ? { [weight.value]: "weight" } : {}) } : {}) };
     };
     const line = (text, why, tool) => h("li", null, h("div", null, h("b", null, text), h("small", null, why)), h("div", { class: "tools" }, tool));
@@ -351,12 +351,12 @@ export function targetDialog(app, name, at = "target") {
 
   async function dates(body) {
     const info = table(), goal = targetOf(info), by = Object.fromEntries(Object.entries(info.roles).map(([c, r]) => [r, c]));
-    const all = [...Object.keys(info.types), ...info.derived].filter((c) => c !== goal), made = madeDates(info), dated = [...made, ...all.filter((c) => info.types[c]?.startsWith("date"))];
+    const all = [...Object.keys(info.types), ...info.derived].filter((c) => c !== goal), made = madeDates(info), dated = [...made, ...all.filter((c) => isType(info.types[c], "date", "moment"))];
     const usual = made.length ? made : dated; // a date that somebody made was made for this
     const time = select([["", "Choose a column"], ...dated, ...all.filter((c) => !dated.includes(c))], by.time ?? (usual.length === 1 ? usual[0] : ""), () => show());
     const series = chain("Column that names the series", all, by.group ? [by.group] : [], { none: "The table is one series", then: "Together with", hint: "Such as the shop, when every shop gets its own forecast. Choose the product as well when every product of a shop gets one." });
     const whenKnown = (c) => (WHEN.some(([k]) => k && k === info.roles[c]) ? info.roles[c] : "");
-    const others = all.filter((c) => !OTHER_JOBS[info.roles[c]] || info.roles[c] === "group" || info.roles[c] === "time").filter((c) => info.roles[c] !== "ignore" && !info.types[c]?.startsWith("date") && !info.left_out[c]);
+    const others = all.filter((c) => !OTHER_JOBS[info.roles[c]] || info.roles[c] === "group" || info.roles[c] === "time").filter((c) => info.roles[c] !== "ignore" && !isType(info.types[c], "date", "moment") && !info.left_out[c]);
     const when = new Map(others.map((c) => [c, select(WHEN, whenKnown(c), undefined, { "aria-label": `When you know ${c}` })])), known = h("div", { class: "form" });
     /** Several columns name a series together through a new column, which a model also makes in new rows. */
     const named = () => series.chosen.join(", "), together = () => series.chosen.length > 1 && !all.includes(named());

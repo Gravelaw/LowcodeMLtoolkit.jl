@@ -261,15 +261,15 @@ def similar_names(name: str, others: list[str]) -> list[str]:
 
 
 def _storage_fits(dtype: pl.DataType, kind: str) -> bool:
-    if kind == "integer":
+    if kind in core.WHOLE_TYPES:
         return dtype.is_integer()
     if kind in core.NUMERIC_TYPES:
         return dtype.is_numeric()
     if kind in core.DATE_TYPES:
-        return isinstance(dtype, pl.Datetime) if kind == "datetime" else dtype == pl.Date
-    if kind == "boolean":
+        return isinstance(dtype, pl.Datetime) if kind in core.MOMENT_TYPES else dtype == pl.Date
+    if kind in core.YES_NO_TYPES:
         return dtype == pl.Boolean
-    return kind == "category"  # numbers stored as numbers may be used as labels, but not as free text
+    return kind in core.LABEL_TYPES  # numbers stored as numbers may be used as labels, but not as free text
 
 
 def _freshness(lf: pl.LazyFrame, schema: pl.Schema, rule: dict, kind: str | None, add) -> None:

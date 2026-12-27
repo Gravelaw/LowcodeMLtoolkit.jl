@@ -630,9 +630,9 @@ def _in_labels(name: str, counts: pl.DataFrame, kind: str | None) -> list[dict]:
             }
         )
     known = counts.filter(~pl.col("same").is_in(list(words)))
-    if kind in ("text", "category") and (limits := _beyond_measuring(name, known)):
+    if kind in core.WORD_TYPES and (limits := _beyond_measuring(name, known)):
         return found + limits
-    if kind in ("text", "category") and (wrong := _nearly_numbers(known)):
+    if kind in core.WORD_TYPES and (wrong := _nearly_numbers(known)):
         found.append(
             {
                 "kind": "numbers as text",

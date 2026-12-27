@@ -1,6 +1,6 @@
 // "Query with SQL": choices on the left write the query, the pad on the right shows it and can be typed in. Both
 // always say the same, or the page says why not. The rows below follow while somebody chooses.
-import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, post, problem, progress, section, select, split, table, tell, tick, toast, url, when } from "./core.js";
+import { ApiError, button, checkbox, closer, copyTable, copyText, dialog, empty, field, form, h, input, kept, namesRows, notice, num, plural, post, problem, progress, section, select, split, table, tell, tick, toast, url, when, isType } from "./core.js";
 import { chart } from "./charts.js";
 import { builder, fresh } from "./builder.js";
 import { queryChart } from "./drawings.js";
@@ -373,8 +373,8 @@ function examples(app, start, use) {
   const about = Object.keys(app.view.tables).find((t) => t === start) ?? start, box = h("div", { class: "form" });
   const { close } = dialog("Examples", [h("p", null, "Each one is a real question about your table. Choose the closest and change it."), h("label", { class: "field" }, h("span", null, "Table"), select(Object.keys(app.view.tables), about, list)), box], [closer("Cancel")]);
   function list(name) {
-    const { types } = app.view.tables[name], of = (...wanted) => wanted.flatMap((type) => Object.keys(types).filter((c) => types[c] === type && !namesRows(c)));
-    const [label] = of("category", "boolean"), [amount, second] = of("number", "amount", "amount_comma", "integer"), [day] = of("date", "date_dmy", "date_mdy", "datetime"), [any] = [amount, label, day].filter(Boolean);
+    const { types } = app.view.tables[name], of = (...wanted) => wanted.flatMap((family) => Object.keys(types).filter((c) => isType(types[c], family) && !namesRows(c)));
+    const [label] = of("label", "yes or no"), [amount, second] = of("decimal", "whole"), [day] = of("date", "moment"), [any] = [amount, label, day].filter(Boolean);
     const at = (c) => [name, c], count = { how: "rows", column: null }, average = amount && { how: "average", column: at(amount) };
     const found = [
       label && [`How many rows per ${label}?`, { show: "groups", groups: [{ column: at(label), per: null }], measures: [count], sort: [{ result: 1, down: true }] }],

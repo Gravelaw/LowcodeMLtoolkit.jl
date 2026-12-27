@@ -575,7 +575,9 @@ def keep(store: Store, table: str, other: str, which: str, name: str, by: list[s
         return file, meta
 
     entry, types = store.table_entry(source), tables.table_types(store, source)
-    labels = {c: t for c, t in types.items() if t in ("category", "text", "boolean") and c in kept.columns}
+    labels = {
+        c: t for c, t in types.items() if t in core.WORD_TYPES | core.YES_NO_TYPES and c in kept.columns
+    }
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in kept.columns}}
     defaults["codes"] = {c: e for c, e in entry.get("codes", {}).items() if c in kept.columns}
     made = tables.add_table(store, name, fetch, options={}, defaults=defaults)

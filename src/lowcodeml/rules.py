@@ -179,8 +179,8 @@ def for_contract(
 def labels(store: Store, table: str) -> dict[str, list[str]]:
     """The labels of each category as the file had them, to name new ones in the next file."""
     lf, _ = tables._as_imported(store, table)
-    types = {c: t for c, t in tables.file_types(store, table).items() if t == "category"}
+    types = {c: t for c, t in tables.file_types(store, table).items() if t in core.LABEL_TYPES}
     raw = tables.table_meta(store, table)["types"]
-    types = {c: t for c, t in types.items() if raw.get(c) in ("category", "text")}
+    types = {c: t for c, t in types.items() if raw.get(c) in core.WORD_TYPES}
     known = core.describe_columns(lf, types)
     return {c: sorted(k["labels"]) for c, k in known.items() if 0 < len(k["labels"]) <= core.NAMED_LABELS}

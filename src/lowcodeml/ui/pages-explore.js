@@ -1,5 +1,5 @@
 // Explore: one question on the left, the answer in plain words on the right. Charts draw at once; tests run on a button.
-import { aged, button, chain, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, problem, range, save, section, select, split, table, tell, tick, when } from "./core.js";
+import { aged, button, chain, checkbox, choice, copyTable, copyText, empty, facts, field, fold, form, h, input, kept, list, madeDates, namesRows, notice, num, pct, problem, range, save, section, select, split, table, tell, tick, when, isType } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { icon } from "./icons.js";
 import { openClean } from "./pages-quality.js";
@@ -17,8 +17,6 @@ import { askedBefore, belongs, compared, listed, put, testLog } from "./test-log
 import { standoutForm } from "./pages-standout.js";
 import { patternForm } from "./pages-patterns.js";
 
-const NUMBERS = new Set(["integer", "number", "amount", "amount_comma"]);
-const DATES = new Set(["date", "date_dmy", "date_mdy", "datetime"]);
 const QUESTIONS = {
   chart: ["Make a chart", makerForm, "Choose the columns and see the chart that fits them: counts, averages, spreads, and how columns go together."],
   pattern: ["Is there a trend or a season?", trendForm, "What a number does over time, and what repeats."],
@@ -102,18 +100,18 @@ function columnsOf(app, info) {
   // Numbers that only name a row are never a sensible first choice, so they go last.
   const name = (c) => info.roles[c] === "id" || namesRows(c);
   const last = (names) => [...names.filter((c) => !name(c)), ...names.filter(name)];
-  const kind = (c) => info.types[c], typed = Object.keys(info.types);
+  const is = (c, ...families) => isType(info.types[c], ...families), typed = Object.keys(info.types);
   // A target with a value of its own in nearly every row makes no groups, so it is not suggested for that.
-  const groups = (c) => info.roles[c] === "target" && (!number(c) || (kind(c) === "integer" && app.view.task !== "regression"));
+  const groups = (c) => info.roles[c] === "target" && (!number(c) || (is(c, "whole") && app.view.task !== "regression"));
   const target = (names) => [...names.filter(groups), ...names.filter((c) => !groups(c))];
-  const number = (c) => NUMBERS.has(kind(c));
-  const decimals = [...typed.filter((c) => number(c) && kind(c) !== "integer"), ...typed.filter((c) => kind(c) === "integer")];
+  const number = (c) => is(c, "whole", "decimal");
+  const decimals = [...typed.filter((c) => is(c, "decimal")), ...typed.filter((c) => is(c, "whole"))];
   return {
     all: last([...typed, ...info.derived]),
     numbers: last([...decimals, ...info.derived]),
-    values: last([...decimals, ...info.derived, ...typed.filter((c) => kind(c) === "boolean")]),
-    dates: [...madeDates(info), ...typed.filter((c) => DATES.has(kind(c)))],
-    labels: target(last([...typed.filter((c) => ["category", "boolean"].includes(kind(c))), ...typed.filter((c) => kind(c) === "integer"), ...info.derived, ...typed.filter((c) => number(c) && kind(c) !== "integer")])),
+    values: last([...decimals, ...info.derived, ...typed.filter((c) => is(c, "yes or no"))]),
+    dates: [...madeDates(info), ...typed.filter((c) => is(c, "date", "moment"))],
+    labels: target(last([...typed.filter((c) => is(c, "label", "yes or no")), ...typed.filter((c) => is(c, "whole")), ...info.derived, ...typed.filter((c) => is(c, "decimal"))])),
   };
 }
 

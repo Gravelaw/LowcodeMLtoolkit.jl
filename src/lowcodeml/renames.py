@@ -539,14 +539,14 @@ def as_learned(lf: pl.LazyFrame, names: dict[str, str] | None, inputs: dict[str,
 def _unlike(lf: pl.LazyFrame, schema: pl.Schema, column: str, kind: str) -> str | None:
     """Why a column cannot hold what a model learned as this type."""
     some = lf.select(core.ROW, column).head(LOOK_AT)
-    if kind not in ("category", "text"):
+    if kind not in core.WORD_TYPES:
         lost = core.cast_failures(some, {column: kind}).get(column)
         if not lost:
             return None
         example = lost["examples"][0]["value"] if lost["examples"] else None
         shown = f", such as {example!r}" if example is not None else ""
         return f"{lost['count']:,} of its values are not {core.TYPES[kind]}{shown}"
-    if kind == "text":
+    if kind in core.TEXT_TYPES:
         return None
     for other, words in (("number", "numbers with decimals"), ("date", "dates")):
         if schema[column].is_temporal() and other == "date":

@@ -208,7 +208,11 @@ def _learned_rows(store: Store, split: dict) -> pl.LazyFrame:
 
 def _as_kept(column: str, kind: str, dtype: pl.DataType) -> pl.Expr:
     """A value in its type. Yes and no stay as they were written, because the model gives its answers in those words."""
-    return core.clean_text(column).alias(column) if kind == "boolean" else core.cast_expr(column, kind, dtype)
+    return (
+        core.clean_text(column).alias(column)
+        if kind in core.YES_NO_TYPES
+        else core.cast_expr(column, kind, dtype)
+    )
 
 
 def _in_file(split: dict, column: str | None) -> str | None:
@@ -296,7 +300,7 @@ def _new_rows(
         )
         counts["with a value that does not fit its column"] = int((~keep).sum())
         rows = rows.filter(keep)
-    kind = "text" if types[target] == "boolean" else types[target]
+    kind = "text" if types[target] in core.YES_NO_TYPES else types[target]
     answer = (
         pl.col("what").cast(pl.Float64)
         if kind in core.NUMERIC_TYPES

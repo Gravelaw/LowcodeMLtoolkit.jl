@@ -147,6 +147,11 @@ export const size = (bytes) =>
   bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 /** For a run whose rows were deleted under Disk space. */
 export const rowsGone = (run) => run.rows_deleted && notice("warn", "The rows behind this run were deleted to free up disk space. Its scores stay and it can still predict. Explanations from its own rows, the test score, registering and exporting may no longer work.");
+let families = {};
+/** The families of the column types, as the server lists them. */
+export const learnTypes = (known) => (families = known);
+/** Whether a column type belongs to one of these families: whole, decimal, yes or no, date, moment, label, text. */
+export const isType = (type, ...wanted) => wanted.includes(families[type]);
 const SPELLED = { date_dmy: "date such as 25/07/2024", date_mdy: "date such as 07/25/2024", amount_comma: "amount such as 1.200,50" };
 /** The type of a column in words. */
 export const typeWords = (type) => SPELLED[type] ?? type.replaceAll("_", " ");

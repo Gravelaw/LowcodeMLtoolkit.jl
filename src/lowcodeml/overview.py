@@ -687,7 +687,9 @@ def _about_target(store: Store, table: str, facts: dict[str, dict], understand: 
             return out
         if least and least["count"] / fact["count"] < RARE:
             said = codes.say(codes.codes_of(store, table), understand, [least["value"]])[0]
-            if tables.table_types(store, table).get(understand) == "boolean":  # as in every other sentence
+            if (
+                tables.table_types(store, table).get(understand) in core.YES_NO_TYPES
+            ):  # as in every other sentence
                 said = {"true": "yes", "false": "no"}.get(said.lower(), said)
             text = f"Only {_plural(least['count'], 'row')} of {fact['count']:,} have {understand} = {said}."
             out.append(

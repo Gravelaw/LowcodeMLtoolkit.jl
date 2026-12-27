@@ -221,7 +221,7 @@ def _columns(
             notes.append(
                 f"'{name}' only names the rows and was left out. Give it the role 'feature' to use it."
             )
-        elif role is None and types.get(name) == "text":
+        elif role is None and types.get(name) in core.TEXT_TYPES:
             notes.append(f"'{name}' is free text and was left out. Give it the role 'feature' to use it.")
         else:
             chosen.append(name)
@@ -1500,7 +1500,7 @@ def keep_rows(
     types = {
         c: t
         for c, t in tables.types_after(run["steps"], run["types"]).items()
-        if t in ("category", "text", "boolean") and c in made["columns"]
+        if t in core.WORD_TYPES | core.YES_NO_TYPES and c in made["columns"]
     } | (types or {})
     if types:
         tables.set_types(store, name, types)

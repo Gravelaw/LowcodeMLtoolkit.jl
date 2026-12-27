@@ -646,7 +646,7 @@ def records_to_frame(
     notes = [f"Ignored columns the model does not use: {', '.join(extra)}."] if extra else []
 
     columns = {
-        c: pl.Series(c, [_as_text(row[c], c, truth, k == "amount_comma") for row in rows], dtype=pl.String)
+        c: pl.Series(c, [_as_text(row[c], c, truth, k in core.COMMA_TYPES) for row in rows], dtype=pl.String)
         for c, k in inputs.items()
     }
     frame = pl.DataFrame({ROW: pl.Series(range(len(rows)), dtype=pl.Int64), **columns})
