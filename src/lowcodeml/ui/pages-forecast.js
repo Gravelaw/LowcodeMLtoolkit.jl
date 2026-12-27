@@ -63,7 +63,7 @@ function pretrainedPart() {
   };
   const show = async () => {
     const [one] = await get("pretrained");
-    if (one.here) return say(h("small", null, `${one.label} is on this computer (${size(one.bytes)}). It works without the internet, and learns nothing from your data. The calculation in this app has not been compared with the official package yet.`), h("div", { class: "row" }, button("Read the licence", licence), button("Remove it…", () => dialog("Remove the pretrained model?", h("p", null, "Registered versions and exports keep their copy. Runs that use it need it again."), [closer("Keep it"), (close) => button("Remove", async () => { await del(`pretrained/${one.name}`); close(); await show(); }, "main")]))));
+    if (one.here) return say(h("small", null, `${one.label} is on this computer (${size(one.bytes)}). It works without the internet, and learns nothing from your data.`), h("div", { class: "row" }, button("Read the licence", licence), button("Remove it…", () => dialog("Remove the pretrained model?", h("p", null, "Registered versions and exports keep their copy. Runs that use it need it again."), [closer("Keep it"), (close) => button("Remove", async () => { await del(`pretrained/${one.name}`); close(); await show(); }, "main")]))));
     const got = async (work) => {
       const told = h("p", { role: "status" }, "Starting…"), clock = setInterval(async () => {
         const { received } = (await get("pretrained").catch(() => [{}]))[0];
