@@ -30,7 +30,7 @@ CI runs the same two commands. A pull request is tested on Linux with Python 3.1
 
 ## Names
 
-The app is **Ithax-ML** and its command is `ithax-ml`. The Python package is still `lowcodeml`. Write the new name in everything a user reads.
+The app is **Ithax-ML**, its command and its name on PyPI are `ithax-ml`. The code is still in the package `lowcodeml`, and `ithax_ml` only passes its names on: saved scripts and connected assistants start it by the old name. Write the new name in everything a user reads.
 
 ## Pages and dialogs
 
@@ -148,3 +148,9 @@ Raise `PipelineError` for a problem the user can fix. Say what is wrong and what
 Add one only if it replaces a real amount of code. Run `uv lock` and commit `uv.lock`. Measure speed with `uv run scripts/benchmark.py --help`.
 
 Write commits in plain English and say why.
+
+## Releases
+
+`CHANGELOG.md` gets a line with every change that people notice, under the version that comes next. "Do again" says what to repeat if an older version answered wrongly.
+
+The version is in `pyproject.toml`. After `uv run scripts/pictures.py` and a merge with the new version, the owner tags that commit on `main`, such as `v0.2.0b1`. `.github/workflows/release.yml` then checks the tag and the tests, tries the package on Linux, Windows and a Mac, and waits for the owner before it publishes. Started by hand, it sends a trial to TestPyPI. A version can be uploaded only once.

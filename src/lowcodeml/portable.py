@@ -24,6 +24,7 @@ import keyword
 import math
 import os
 import re
+import sys
 import threading
 import warnings
 from collections.abc import Callable, Iterable
@@ -2906,7 +2907,7 @@ def _select(
     curves and combinations, so this is fairer than a correlation. Columns of words or of several answers are always
     kept.
     """
-    import lightgbm as lgb
+    lgb = lightgbm()
 
     n, part = sample.height, np.random.default_rng([seed, 7]).permutation(sample.height) % 5
     items: list[dict] = []
@@ -4106,7 +4107,7 @@ def fit_model(
         weight = 1 / np.abs(y) if weight is None else weight / np.abs(y)
         weight /= weight.mean()
     if name == "lightgbm":
-        import lightgbm as lgb
+        lgb = lightgbm()
 
         if ways and goal in LEVEL_GOALS:
             raise PipelineError(
@@ -4518,7 +4519,7 @@ def _fit_random_forest(
     For a chance, the trees average zeros and ones: the share of each leaf, as in a classic forest. With
     three or more classes, each class gets a forest.
     """
-    import lightgbm as lgb
+    lgb = lightgbm()
 
     leaf = int(params["min_child_samples"])
     settings = {
@@ -5031,6 +5032,20 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1, forest: bool
         raise PipelineError(f"The LightGBM model is damaged or was changed: {error}.", "integrity") from error
 
 
+def lightgbm() -> Any:
+    """The LightGBM package. It comes with the app, but it needs a file of the system that a new computer may lack."""
+    try:
+        import lightgbm
+    except OSError as error:
+        fix = {
+            "darwin": "Run: brew install libomp",
+            "win32": "Install the Visual C++ Redistributable from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe",
+        }.get(sys.platform, "Install libgomp, such as with: sudo apt install libgomp1")
+        text = "Boosted trees and forests need OpenMP, which this computer does not have. "
+        raise PipelineError(f"{text}{fix}. Then start the app again.", "usage") from error
+    return lightgbm
+
+
 def xgboost() -> Any:
     """The XGBoost package. The app installs it only when asked to."""
     try:
@@ -5064,7 +5079,7 @@ def load_boosters(model: dict, features: int) -> list[Any]:
             for booster in loaded:
                 booster.set_param({"device": "cpu"})
         else:
-            import lightgbm as lgb
+            lgb = lightgbm()
 
             for text in texts:
                 check_lightgbm_text(text, features, 1 if forest else classes, forest)
@@ -5081,7 +5096,7 @@ def _keep_boosters(key: tuple, boosters: list[Any]) -> None:
 
 def _train_booster(settings: dict, data: Any, rounds: int) -> tuple[str, Any]:
     """The text of a new LightGBM model, and the model as read back from it, so that it answers as stored."""
-    import lightgbm as lgb
+    lgb = lightgbm()
 
     # Without `keep_training_booster`, LightGBM writes and reads the text once more by itself.
     text = lgb.train(settings, data, num_boost_round=rounds, keep_training_booster=True).model_to_string()

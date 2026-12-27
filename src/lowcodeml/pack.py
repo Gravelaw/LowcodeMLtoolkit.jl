@@ -261,7 +261,7 @@ def _network(store: Store, name: str, work: Path) -> None:
 def _versions() -> str:
     """The versions of this program and of everything it needs, as `pip` and `uv` read them."""
     seen: dict[str, str] = {}
-    wanted = ["lowcodeml", "torch"]
+    wanted = ["ithax-ml", "torch"]
     while wanted:
         name = wanted.pop()
         with contextlib.suppress(metadata.PackageNotFoundError):
@@ -271,9 +271,9 @@ def _versions() -> str:
                 continue
             seen[key] = found.version
             wanted += [re.split(r"[^\w.-]", r)[0] for r in found.requires or [] if "extra ==" not in r]
-    lines = [f"{k}=={v}" for k, v in sorted(seen.items()) if k != "lowcodeml"]
+    lines = [f"{k}=={v}" for k, v in sorted(seen.items()) if k != "ithax-ml"]
     return "\n".join(
-        [f"# Ithax-ML {seen.get('lowcodeml', __version__)}, and what it was running with", *lines, ""]
+        [f"# Ithax-ML {__version__}, and what it was running with", *lines, ""]
     )
 
 
