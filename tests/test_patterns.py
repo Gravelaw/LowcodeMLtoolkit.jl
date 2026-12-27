@@ -869,7 +869,7 @@ def test_weighted_groups_downstream(tmp_path):
     table.drop("stands_for").write_csv(tmp_path / "new.csv")
     p.predict(run, tmp_path / "new.csv", tmp_path / "said.csv")
     assert pl.read_csv(tmp_path / "said.csv")["group"].to_list() == answers(p, run)["answer"].to_list()
-    p.register(run, "kinds")
+    p.register(run, "kinds", meant_for="planning", not_meant_for="prices", contact="Ada")
     p.promote("kinds", 1, by="sam", reason="first")
     assert "of the weight" in (registry.resolve(p.store, "kinds@1") / "CARD.md").read_text("utf-8")
     assert p.drift("kinds", tmp_path / "people.csv", min_rows=100)["prediction"]["psi"] == pytest.approx(0)

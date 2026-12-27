@@ -737,7 +737,7 @@ def test_a_new_version_without_a_target(visits, tmp_path):
     """Called in the same way, but nobody finds out by accident that the answers mean something else."""
     old, new = (visits.find_groups("visitors", 3, seed=seed, features=["spend", "visits"]) for seed in (1, 2))
     for run in (old, new):
-        visits.register(run, "kinds")
+        visits.register(run, "kinds", meant_for="planning", not_meant_for="prices", contact="Ada")
     asked = [
         TestClient(create_app(registry.resolve(visits.store, f"kinds@{v}"))).get("/v1/schema") for v in (1, 2)
     ]
