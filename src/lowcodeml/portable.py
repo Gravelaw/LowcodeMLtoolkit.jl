@@ -745,7 +745,7 @@ class _TrueFalse(ast.NodeTransformer):
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
         value = {"true": True, "false": False}.get(node.id.lower())
-        return node if value is None else ast.copy_location(ast.Constant(value), node)
+        return node if value is None else ast.copy_location(ast.Constant(value, kind=node.id), node)
 
 
 def _parse_formula(formula: str) -> ast.expr:
@@ -837,6 +837,10 @@ def compile_formula(formula: str, schema: pl.Schema, functions: dict[str, Callab
 
     def walk(node: ast.expr) -> pl.Expr:
         if isinstance(node, ast.Constant) and isinstance(node.value, str | int | float | bool | None):
+            if isinstance(node.value, bool) and node.kind in schema:
+                raise PipelineError(
+                    f"The table has a column called {node.kind}. Write [{node.kind}] for the column."
+                )
             return literal(node.value)
         if isinstance(node, ast.Name):
             return column(node.id)

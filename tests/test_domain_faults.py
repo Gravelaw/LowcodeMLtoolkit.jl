@@ -122,6 +122,8 @@ def test_true_and_false_in_small_letters(tmp_path):
     p.add(tmp_path / "named.csv", "named")
     p.steps("named", [{"op": "derive", "name": "d", "formula": "[true] + 1"}])
     assert p.frame("named")["d"].to_list() == [2, 3]
+    with pytest.raises(lc.PipelineError, match=r"Write \[true\] for the column"):
+        p.steps("named", [{"op": "derive", "name": "d", "formula": "true + 1"}])
 
 
 def test_a_formula_can_make_the_target(tmp_path):

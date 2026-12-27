@@ -453,10 +453,8 @@ def _how_watched(store: Store, table: str, view: Path, dev: pl.DataFrame, target
 
 def _made_from(steps: list[dict], target: str, inputs: list[str]) -> list[str]:
     """The inputs that a formula of the table makes the target from, also over other formulas."""
-    then, read = (
-        {c: c for c in [*inputs, target]},
-        {target},
-    )  # what each was called before the steps from here on
+    then = {c: c for c in [*inputs, target]}  # what each was called before the steps from here on
+    read = {target}
     for step in reversed(steps):
         if step["op"] == "rename":
             back = {new: old for old, new in step["names"].items()}

@@ -31,8 +31,8 @@ _BIRTH = re.compile(r"birth|born|dob([^a-z]|$)", re.IGNORECASE)
 
 def related_rows(store: Store, table: str, progress=lambda stage, share=None: None) -> dict:
     """What may put rows that belong together on both sides of a split: `questions` in the order to answer them, and
-    `copies`, the number of rows that repeat another one in all but the columns `beside`. Only the first question needs an answer now: "Yes"
-    is a use for the column (`use`), "No" is `set_independent`."""
+    `copies`, the number of rows that repeat another one in all but the columns `beside`. Only the first question needs
+    an answer now: "Yes" is a use for the column (`use`), "No" is `set_independent`."""
     entry = store.table_entry(table)
     roles, said = entry["roles"], entry.get("independent", [])
     by_role = {r: c for c, r in roles.items()}
