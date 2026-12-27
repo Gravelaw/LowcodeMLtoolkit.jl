@@ -13,7 +13,7 @@ import duckdb
 import polars as pl
 import pytest
 from conftest import people
-from test_store_files import every_kind
+from test_store_files import every_kind, leave_a_log
 
 import lowcodeml as lc
 from lowcodeml import project, storage
@@ -88,6 +88,19 @@ def test_a_damaged_file_stops_nothing_and_shows_no_value(store):
     told = storage.convert_storage(store)
     assert (told["converted"], len(told["failed"])) == (4, 1) and file.exists()
     assert "secret" not in str(told) + str(store.audit_log())
+
+
+def test_changes_beside_a_file_are_named_and_stop_nothing(store):
+    storage.convert_storage(store, form="duckdb")
+    file = store.path / "data" / "bb" / "source.duckdb"
+    log = leave_a_log(file, "UPDATE table_rows SET x = 7")
+    told = storage.convert_storage(store, form="parquet")
+    assert (told["converted"], len(told["failed"])) == (4, 1) and file.exists()
+    log.unlink()
+    assert storage.convert_storage(store)["converted"] == 1
+    log.write_bytes(b"left behind")  # and no DuckDB file is put beside it
+    assert len(storage.convert_storage(store, form="duckdb")["failed"]) == 1
+    assert files.read(files.find(file))["x"].sum() == 1_799_970_000
 
 
 def test_it_waits_for_a_pipeline(store):

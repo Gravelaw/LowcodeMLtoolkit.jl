@@ -531,6 +531,12 @@ def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[s
     """Read one query, or the only table, from a DuckDB file. The file is opened for reading only."""
     if sql:
         _check(sql)
+    if log := store_files.change_log(source):
+        raise PipelineError(
+            f"Another program has changes to this database that are not in it yet, in {log.name}. Close the program that "
+            "uses it first, then add the file again.",
+            "file_open",
+        )
     notes: list[str] = []
     try:
         with _connect(work, [], source) as connection:
@@ -555,15 +561,15 @@ def copy_duckdb(source: Path, work: Path, sql: str | None) -> tuple[Path, list[s
 
 
 def _connect(folder: Path, readable: list[Path], database: Path | None = None) -> duckdb.DuckDBPyConnection:
-    connection = duckdb.connect(str(database or ":memory:"), read_only=database is not None)
+    # Not afterwards: opening a file can already ask for an extension, and DuckDB would fetch it from the internet.
+    offline = {"autoinstall_known_extensions": False, "autoload_known_extensions": False}
+    connection = duckdb.connect(str(database or ":memory:"), read_only=database is not None, config=offline)
     output = folder / "out"
     output.mkdir()
     # Beyond this DuckDB continues on disk. Background jobs are stopped at 75% of the memory.
     memory = int(psutil.virtual_memory().total * 0.5 / 2**20)
     for setting in (
         "python_enable_replacements = false",  # otherwise a query could read variables of this program
-        "autoinstall_known_extensions = false",
-        "autoload_known_extensions = false",
         f"memory_limit = '{memory}MiB'",
         f"temp_directory = {_text(folder / 'spill')}",
         f"allowed_paths = [{', '.join(map(_text, readable))}]",

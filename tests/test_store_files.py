@@ -1,5 +1,6 @@
 """The stored rows of a project in both forms, and the lock of a project."""
 
+import contextlib
 import datetime as dt
 import os
 import random
@@ -15,6 +16,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
+from lowcodeml import sql
 from lowcodeml import store_files as files
 from lowcodeml.portable import PipelineError
 from lowcodeml.project import Store, file_lock
@@ -362,6 +364,8 @@ BY_OTHERS = {
     "a formula": ["DROP TABLE table_rows", "CREATE TABLE table_rows (y VARCHAR, x AS (upper(y)))"],
     "a wrong number of rows": ["UPDATE ithax_rows SET height = 1000000000000000"],
     "wrong names": ["UPDATE ithax_rows SET names = '[\"y\"]'"],
+    "names that never end": ["UPDATE ithax_rows SET names = repeat('[', 200000)"],
+    "types that are none": ["UPDATE ithax_rows SET types = 'ARROW1'::BLOB"],
     "no names": ["DELETE FROM ithax_rows"],
 }
 
@@ -393,3 +397,71 @@ def test_a_view_in_a_file_that_somebody_adds_reads_nothing(tmp_path):
     with pytest.raises(PipelineError) as refused:
         p.add(gift, "gift")
     assert SECRET not in str(refused.value) and not p.store.manifest()["tables"]
+
+
+def test_types_that_are_damaged_are_refused_in_words(store):
+    """Polars gives up in several ways on types that make no sense, and one of them is no ordinary error."""
+    file, pick = stored(store, "duckdb", pl.DataFrame({"x": ["a"], "y": [1.5]})), random.Random(0)
+    with duckdb.connect(str(file), read_only=True) as connection:
+        types = connection.execute("SELECT types FROM ithax_rows").fetchone()[0]
+    for _ in range(150):
+        damaged = bytearray(types)
+        damaged[pick.randrange(len(types))] = pick.randrange(256)
+        with duckdb.connect(str(file)) as connection:
+            connection.execute("UPDATE ithax_rows SET types = ?", [bytes(damaged)])
+        with contextlib.suppress(PipelineError):
+            files.schema(file)
+
+
+def leave_a_log(file, *commands):
+    """Change a DuckDB file as a program does that breaks off: what it did stays in a second file."""
+    code = f"""
+import duckdb, os
+connection = duckdb.connect({str(file)!r})
+connection.execute("PRAGMA disable_checkpoint_on_shutdown")
+for command in {commands!r}:
+    connection.execute(command)
+os._exit(0)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+    log = file.with_name(f"{file.name}.wal")
+    assert log.stat().st_size
+    return log
+
+
+def test_changes_beside_a_stored_file_are_never_carried_out(store):
+    rows = pl.DataFrame({"x": [1, 2]})
+    file = stored(store, "duckdb", rows)
+    assert files.read(file).equals(rows)  # what is known about a file by now must not let it through
+    log = leave_a_log(file, "UPDATE table_rows SET x = 7")
+    assert not files.ours(file)
+    with duckdb.connect() as connection:
+        for read in (files.read, lambda f: files.scan(f).collect(), lambda f: files.query_of(connection, f)):
+            with pytest.raises(
+                PipelineError, match=r"source.duckdb has changes beside it.*source.duckdb.wal"
+            ):
+                read(file)
+    # Nor does a new file ever get a name with such changes beside it.
+    file.unlink()
+    with pytest.raises(PipelineError, match="changes beside it"):
+        files.write(store, rows, file.with_suffix(""))
+    assert not file.exists()
+    log.unlink()
+    assert files.read(files.write(store, rows, file.with_suffix(""))).equals(rows)
+
+
+def test_a_database_that_another_program_still_changes_is_not_added(tmp_path):
+    with duckdb.connect(str(tmp_path / "theirs.duckdb")) as connection:
+        connection.execute("CREATE TABLE t AS SELECT 1 AS x")
+    log = leave_a_log(tmp_path / "theirs.duckdb", "INSERT INTO t VALUES (2)")
+    p = lowcodeml.create(tmp_path / "p")
+    with pytest.raises(PipelineError, match="Close the program that uses it first") as refused:
+        p.add(tmp_path / "theirs.duckdb")
+    assert refused.value.code == "file_open" and log.exists()
+
+
+def test_no_extension_is_fetched_while_a_file_is_opened(tmp_path, monkeypatch):
+    given, connect = [], duckdb.connect
+    monkeypatch.setattr(sql.duckdb, "connect", lambda *a, **more: given.append(more) or connect(*a, **more))
+    sql._connect(tmp_path, []).close()
+    assert given[0]["config"] == {"autoinstall_known_extensions": False, "autoload_known_extensions": False}

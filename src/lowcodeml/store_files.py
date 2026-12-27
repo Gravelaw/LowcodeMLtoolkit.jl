@@ -176,6 +176,7 @@ def count(path: Path) -> int:
 
 
 def _state(path: Path) -> tuple[str, int, int]:
+    refuse_log(path)
     found = path.stat()
     return str(path), found.st_mtime_ns, found.st_size
 
@@ -193,7 +194,10 @@ def _about(path: str, _changed: int, _size: int) -> tuple[pl.Schema, dict[str, s
             found = connection.execute(f"SELECT count(*) FROM {name}.main.table_rows").fetchone()[0]
             if (names, height) != (inside, found) or len(types) != len(names):
                 raise ValueError
-        except (TypeError, ValueError, pl.exceptions.PolarsError) as error:
+        except (
+            *(TypeError, ValueError, OSError, RecursionError),
+            *(pl.exceptions.PolarsError, pl.exceptions.PanicException),
+        ) as error:
             raise PipelineError(
                 f"{Path(path).name} is no file that this app wrote, or somebody changed it. It is not read, because "
                 "a database file can hold commands that read other files.",
@@ -288,11 +292,32 @@ def _settings(**more: Any) -> dict[str, Any]:
     return {"autoinstall_known_extensions": False, "autoload_known_extensions": False, **more}
 
 
+def _attach(connection: duckdb.DuckDBPyConnection, path: Path, name: str) -> None:
+    refuse_log(path)
+    connection.execute(f"ATTACH {text(path)} AS {name} (READ_ONLY)")
+
+
+def change_log(path: Path) -> Path | None:
+    """The changes that another program made to a DuckDB file and has not put into it yet. DuckDB carries them out when
+    it opens the file, before anybody can look at them."""
+    return next((f for f in path.parent.iterdir() if f.name.startswith(f"{path.name}.wal")), None)
+
+
+def refuse_log(path: Path) -> None:
+    """The app closes its files completely, so changes beside a stored file are never its own."""
+    if path.suffix == FORMS["duckdb"] and (log := change_log(path)):
+        raise PipelineError(
+            f"{path.name} has changes beside it that this app did not make, in {log.name}, so it is not read. If you "
+            "know that they are not needed, move that file away.",
+            "integrity",
+        )
+
+
 @contextlib.contextmanager
 def _attached(path: Path) -> Iterator[tuple[duckdb.DuckDBPyConnection, str]]:
     connection, name = _engine(), f"file_{next(_numbers)}"
     try:
-        connection.execute(f"ATTACH {text(path)} AS {name} (READ_ONLY)")
+        _attach(connection, path, name)
         try:
             yield connection, name
         finally:
@@ -334,7 +359,7 @@ def query_of(connection: duckdb.DuckDBPyConnection, path: Path, hidden: list[str
         return f"SELECT *{without} FROM read_parquet({text(path)})"
     inside = _about(*_state(path))[1]
     name = f"file_{uuid.uuid4().hex}"
-    connection.execute(f"ATTACH {text(path)} AS {name} (READ_ONLY)")
+    _attach(connection, path, name)
     taken = {inside[c].lower() for c in inside if c.lower() != "rowid"}
     columns = [
         f"{quoted(kept)} AS {quoted(c)}" if c.lower() == "rowid" and c.lower() not in taken else quoted(kept)
@@ -385,6 +410,7 @@ def change(store: Store, file: Path) -> Path:
     wanted = file.with_suffix(FORMS[form(store)])
     if file == wanted:
         return file
+    refuse_log(wanted)
     with _work(store) as work:
         made = work / f"rows{wanted.suffix}"
         if not wanted.exists():
@@ -442,7 +468,11 @@ def _keep(file: Path, place: Path, work: Path, wanted: str) -> Path:
 
 
 def _name_it(file: Path, place: Path, kind: str) -> Path:
-    return find(place) or give_name(file, place.with_name(place.name + FORMS[kind]))
+    if there := find(place):
+        return there
+    to = place.with_name(place.name + FORMS[kind])
+    refuse_log(to)
+    return give_name(file, to)
 
 
 def _to_duckdb(file: Path, work: Path) -> Path | None:
