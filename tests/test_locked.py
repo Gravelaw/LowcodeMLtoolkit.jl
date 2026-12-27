@@ -1177,3 +1177,52 @@ def test_the_same_file_in_three_tables(project, tmp_path):
     assert f"the {len(both)} test rows are left out" in data.scoped_file(p.store, "third")[2]["note"]
     actions.remove_table(p.store, "orders")
     assert shown(p, "third") == shown(p, "second") == set(range(1000)) - both
+
+
+def months(kind, month, n=1000):
+    """Rows of other people each month, with few different values."""
+    rng = np.random.default_rng(100 + month)
+    if kind == "answers":
+        columns = {f"q{i}": rng.integers(0, 2, n) for i in range(10)}
+    elif kind == "people":
+        columns = {
+            "age": rng.integers(18, 90, n),
+            "sex": rng.choice(["f", "m"], n),
+            "plan": rng.choice(["a", "b"], n),
+        }
+    else:
+        columns = {
+            "age": rng.integers(18, 90, n),
+            "bmi": rng.normal(26, 4, n).round(1),
+            "sex": rng.choice(["f", "m"], n),
+        }
+    return pl.DataFrame(columns | {"left": rng.choice(["yes", "no"], n)})
+
+
+@pytest.mark.parametrize("remove", [False, True])
+@pytest.mark.parametrize("kind", ["answers", "people", "bodies"])
+def test_other_people_with_the_same_few_values_are_not_locked(tmp_path, kind, remove):
+    p = lowcodeml.create(tmp_path / "p", task="classification")
+    for month in range(5):
+        name = f"m{month}"
+        notes = add(p, tmp_path, months(kind, month), name)["notes"]
+        assert len(p.query(f"SELECT * FROM {name}")) == 1000
+        assert sum("than chance gives" in n for n in notes) == (month > 0)
+        p.roles(name, left="target")
+        split = p.split(name, seed=month)
+        assert len(p.query(f"SELECT * FROM {name}")) == 1000 - split["rows"]["test"]
+        if remove:
+            actions.remove_table(p.store, name)
+
+
+@pytest.mark.parametrize("kind", ["answers", "bodies"])
+def test_a_newer_file_with_few_values_is_still_known(tmp_path, kind):
+    """Its test rows are far more than chance gives."""
+    p = lowcodeml.create(tmp_path / "p", task="classification")
+    add(p, tmp_path, months(kind, 0), "first")
+    p.roles("first", left="target")
+    split = p.split("first")
+    test = store_files.read(p.store.path / "splits" / split["id"] / "test").drop(data.ROW, "left")
+    made = add(p, tmp_path, pl.concat([months(kind, 0), months(kind, 1, 200)]), "next")
+    assert any("newer version of first" in n for n in made["notes"])
+    assert p.query('SELECT * EXCLUDE ("left") FROM next').height <= 1200 - len(test)
