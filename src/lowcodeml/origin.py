@@ -20,8 +20,8 @@ from .report import step_said
 
 ANSWERS = ("target", "event")  # uses of a column that hold what a model has to find out
 FEW = 4
+LOOKED_AT = 1000  # rows that two columns must share before all of them are compared
 ENOUGH = 100  # rows from which on two columns are not equal by chance
-MOST_COMPARED = 50  # columns that are compared with the target by their values
 
 
 def _said(names: list[str], word: str = "") -> str:
@@ -95,7 +95,8 @@ class Origins:
         self.store, self.tables = store, store.manifest()["tables"]
         self.known: dict[str, dict[str, _Trail]] = {}
         self.open: list[str] = []  # tables that are being worked out
-        self.values: dict[tuple[str, str], pl.Series | None] = {}
+        self.signs: dict[tuple[str, str], tuple | None] = {}
+        self.equal: dict[tuple, bool] = {}
 
     def of(self, table: str) -> dict[str, _Trail]:
         if table not in self.known:
@@ -378,39 +379,79 @@ class Origins:
         return _in_all([t.computed for c, t in self.of(table).items() if c != "*"])
 
     def worked_out_from(self, table: str) -> set[tuple[str, str]]:
-        """What the target was worked out from, such as y for y * 2. A model may get these columns, as they can be known
-        before it. But rows that one of them chose tell the target."""
+        """What the target was worked out from, such as y for y * 2, back to the files. A model may get these columns,
+        as they can be known before it. But rows that one of them chose tell the target."""
         known = self.of(table)
-        return set().union(*(known[c].sources for c in self.target_of(table) if c in known))
+        out, todo = set(), set().union(*(known[c].sources for c in self.target_of(table) if c in known))
+        while todo:
+            name, column = one = todo.pop()
+            if one not in out:
+                out.add(one)
+                todo |= self._behind(name, column).sources
+        return out
 
-    def the_same(self, table: str, columns: set[tuple[str, str]]) -> set[tuple[str, str]]:
-        """Those of these columns that hold the values of the target, such as a file that gives it another name."""
-        known, worked = self.of(table), self.worked_out_from(table)
+    def _behind(self, table: str, column: str) -> _Trail:
+        if table not in self.tables or table in self.open:
+            return _Trail()
+        return self.of(table).get(column) or _Trail()
+
+    def says_the_same(self, table: str) -> set[tuple[str, str]]:
+        """What the target was worked out from, if that is one column of one file, by all its names."""
+        worked = self.worked_out_from(table)
+        first = {one for one in worked if not self._behind(*one).sources}
+        return worked if any(first <= self._behind(*one).reads | {one} for one in first) else set()
+
+    def like_the_target(self, table: str, columns: set[tuple[str, str]], rows: bool = False) -> dict:
+        """Those of these columns with the same values as the target, such as a file that gives it another name, each
+        with the column it was compared with. `rows`: they chose rows, so also what the target was worked out from
+        counts."""
+        known = self.of(table)
         mine = set().union(*(known[c].reads - known[c].sources for c in self.target_of(table) if c in known))
-        if len({c for _, c in worked}) != 1:  # of several, each alone does not say what the target says
-            worked = set()
-        found, mine = columns & worked, mine | worked
-        rows = {t: tables.table_meta(self.store, t)["rows"] for t, _ in columns | mine if t in self.tables}
-        long = {rows[t] for t, _ in mine if t in rows}
-        others = sorted(o for o in columns - mine if rows.get(o[0]) in long)
-        if not mine or not others or len(others) > MOST_COMPARED:
-            return found
-        goals = [v for one in sorted(mine) if (v := self._values(*one)) is not None]
-        alike = {
-            o for o in others if (v := self._values(*o)) is not None and any(_equal(v, g) for g in goals)
-        }
-        return alike | found
+        mine |= self.worked_out_from(table) if rows else self.says_the_same(table)
+        long = {self._rows_of(t) for t, _ in mine} - {None}
+        others = {o for o in columns - mine if self._rows_of(o[0]) in long}
+        if not others:
+            return {}
+        self._look_at(mine | others)
+        out = {}
+        for other in sorted(others):
+            for one in sorted(mine):
+                if self._same_values(one, other):
+                    out[other] = one
+                    break
+        return out
 
-    def _values(self, table: str, column: str) -> pl.Series | None:
-        """A column as it is in its file, if there are enough rows to compare."""
-        if (table, column) not in self.values:
-            found = None
-            if table in self.tables:
-                meta = tables.table_meta(self.store, table)
-                if column in meta["types"] and meta["rows"] >= ENOUGH:
-                    found = tables.before_fixes(self.store, table).select(column).collect().to_series()
-            self.values[table, column] = found
-        return self.values[table, column]
+    def _rows_of(self, table: str) -> int | None:
+        """None: too few to compare."""
+        rows = tables.table_meta(self.store, table)["rows"] if table in self.tables else 0
+        return rows if rows >= ENOUGH else None
+
+    def _look_at(self, columns: set[tuple[str, str]]) -> None:
+        """What tells quickly that two columns differ: the number of rows, the first ones, and the limits."""
+        for table in {t for t, _ in columns - self.signs.keys() if t in self.tables}:
+            meta = tables.table_meta(self.store, table)
+            asked = [c for t, c in sorted(columns) if t == table and (t, c) not in self.signs]
+            there = [c for c in asked if c in meta["types"]] if self._rows_of(table) else []
+            if there:
+                lf = tables.before_fixes(self.store, table)
+                first = lf.select(there).head(LOOKED_AT).collect()
+                broken = [c for c in there if first[c].dtype.is_float()]
+                limits = _limits(lf, broken)
+                self.signs |= {(table, c): (meta["rows"], first[c], limits.get(c)) for c in there}
+        self.signs = dict.fromkeys(columns) | self.signs
+
+    def _same_values(self, one: tuple[str, str], other: tuple[str, str]) -> bool:
+        a, b = self.signs[one], self.signs[other]
+        if a is None or b is None or a[0] != b[0]:
+            return False
+        if not (_in_place(a[1], b[1]) or (a[2] and a[2] == b[2])):
+            return False
+        if (one, other) not in self.equal:
+            values = [
+                tables.before_fixes(self.store, t).select(c).collect().to_series() for t, c in (one, other)
+            ]
+            self.equal[one, other] = _equal(*values)
+        return self.equal[one, other]
 
     def beside(self, table: str) -> set[tuple[str, str]]:
         """What a target that was itself fetched from the time before was made from. It was known before the row, but
@@ -428,12 +469,33 @@ def _in_all(sets: list[set]) -> set:
     return set.intersection(*sets) if sets else set()
 
 
+def _limits(rows: pl.LazyFrame, columns: list[str]) -> dict[str, tuple]:
+    if not columns:
+        return {}
+    asked = [
+        f(pl.col(c)).alias(f"{i}{n}")
+        for i, c in enumerate(columns)
+        for n, f in (("b", pl.Expr.null_count), ("l", pl.Expr.min), ("h", pl.Expr.max))
+    ]
+    found = rows.select(asked).collect(engine="streaming").row(0, named=True)
+    return {c: (found[f"{i}b"], found[f"{i}l"], found[f"{i}h"]) for i, c in enumerate(columns)}
+
+
+def _alike_typed(one: pl.Series, other: pl.Series) -> tuple[pl.Series, pl.Series, bool]:
+    numbers = one.dtype.is_numeric() and other.dtype.is_numeric()
+    kind = pl.Float64 if numbers else pl.String
+    return one.cast(kind, strict=False), other.cast(kind, strict=False), numbers
+
+
+def _in_place(one: pl.Series, other: pl.Series) -> bool:
+    one, other, _ = _alike_typed(one, other)
+    return len(one) == len(other) and one.eq_missing(other).all()
+
+
 def _equal(one: pl.Series, other: pl.Series) -> bool:
     """Whether two columns hold the same values. In another order, only broken numbers are sure to be the same: whole
     ones can count the rows of any table."""
-    numbers = one.dtype.is_numeric() and other.dtype.is_numeric()
-    kind = pl.Float64 if numbers else pl.String
-    one, other = one.cast(kind, strict=False), other.cast(kind, strict=False)
+    one, other, numbers = _alike_typed(one, other)
     if len(one) != len(other) or one.null_count() != other.null_count() or one.n_unique() < 2:
         return False
     if one.eq_missing(other).all():
@@ -459,28 +521,26 @@ def _sentence(column: str, trail: _Trail) -> str:
     return out + "."
 
 
-def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict]:
+def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict, dict]:
     """For whoever combines these tables with `base`: per table its columns that hold a target, were made from one, or
     have the name of the one that `base` has, and per table its own targets. What was known before each row is no
-    answer."""
+    answer. Then what is only known by equal values, which can be chance, so it is a reason to warn and no more: per
+    table its columns that a query made with such a column, each with a sentence about the two, or "" for all of them if
+    it chose the rows."""
     all_ = Origins(store)
     if not any(all_.target_of(t) for t in all_.tables):
-        return {}, {}
+        return {}, {}, {}
     mine, answers = set(all_.target_of(base)), all_.answers(base)
     if mine:  # also by the name that the target has in its file: the other table may have the same file
         called = {n: c for c, n in tables.names_now(store, base).items()}
         mine |= {called[c] for c in mine if c in called}
-    answers |= {(t, m) for t in all_.tables for m in mine}
-    out = {}
+    answers |= {(t, m) for t in all_.tables for m in mine} | all_.says_the_same(base)
+    out, maybe = {}, {}
     for name in names:
         if name == base:
             continue
         known, known_as = all_.of(name), answers | all_.answers(name)
         chose = all_.rows_by(name)
-        used = set().union(*(t.computed | t.chosen for t in known.values())) - known_as if mine else set()
-        same = (
-            all_.the_same(base, used if len(used) <= MOST_COMPARED else chose - known_as) if used else set()
-        )
         if chose & all_.worked_out_from(base):  # then each row that is there, or is not, tells the target
             out[name] = set(known)
             continue
@@ -490,9 +550,32 @@ def answers_of(store: Store, base: str, names: list[str]) -> tuple[dict, dict]:
             if c in mine
             or c in all_.target_of(name)
             or (trail.reads | trail.computed | trail.chosen) & known_as
-            or (trail.computed | trail.chosen) & same
         }
-    return out, {name: set(all_.target_of(name)) for name in names}
+        if not mine:
+            continue
+        if same := all_.like_the_target(base, chose - known_as, rows=True):
+            maybe[name] = {"": _same_said(same)}
+            continue
+        rows = set().union(*(t.chosen for t in known.values())) - known_as
+        told = set().union(*(t.computed for t in known.values())) - known_as
+        rows, told = all_.like_the_target(base, rows, rows=True), all_.like_the_target(base, told)
+        maybe[name] = {
+            c: _same_said(
+                {
+                    k: v
+                    for k, v in (rows | told).items()
+                    if k in t.chosen & rows.keys() | t.computed & told.keys()
+                }
+            )
+            for c, t in known.items()
+            if c not in out[name] and (t.chosen & rows.keys() or t.computed & told.keys())
+        }
+    return out, {name: set(all_.target_of(name)) for name in names}, maybe
+
+
+def _same_said(pairs: dict) -> str:
+    (table, column), (own_table, own) = min(pairs.items())
+    return f"{column} of {table} has the same values as {own} of {own_table}"
 
 
 def origins(store: Store, table: str) -> dict[str, dict]:
@@ -505,10 +588,13 @@ def _known_as(all_: Origins, table: str, columns: list[str]) -> tuple[set, set]:
     known, named = all_.of(table), all_.by_name(table)
     if not all_.target_of(table):
         return named, named
+    named |= all_.says_the_same(table)
     chosen = set().union(*(known[c].chosen for c in columns if c in known))
     told = set().union(*(known[c].told for c in columns if c in known))
-    named |= all_.the_same(table, told - named) | all_.the_same(table, chosen - named)
-    return named, named | all_.worked_out_from(table)
+    told = named | all_.like_the_target(table, told - named).keys()
+    return told, told | all_.worked_out_from(table) | all_.like_the_target(
+        table, chosen - named, rows=True
+    ).keys()
 
 
 def _target_said(read: set[tuple[str, str]]) -> str | None:

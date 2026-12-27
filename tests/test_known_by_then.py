@@ -1163,12 +1163,17 @@ def test_the_same_file_with_another_name_for_the_target(noisy, tmp_path, order):
     p.save_query(BEST.format("other", "x"), "most")
     p.save_query("SELECT who, arg_max(x, outcome) AS noise FROM other GROUP BY who", "figure")
     p.combine("v", "best", **ASKED, save="t")
-    assert "hours_since_best" not in read(p, "t").columns
-    assert warned(p, "t", "y") == (True, {"noise"}, True)
+    said = [w for w in p.combine("v", "best", **ASKED)["warnings"] if "has the same values as y of v" in w]
+    assert len(said) == 1 and "outcome of other" in said[0]
+    assert said[0] in data.table_meta(p.store, "t")["notes"]
+    assert "hours_since_best" in read(p, "t").columns  # equal values can be chance, so nothing is left out
+    assert warned(p, "t", "y") == (True, {"noise", "hours_since_best"}, True)
     p.combine("v", "most", **ASKED, save="u")
     assert "hours_since_most" in read(p, "u").columns
     assert warned(p, "u", "y") == (False, set(), False)
     p.combine("v", "figure", on="who", repeats="each", save="f")
+    said = p.combine("v", "figure", on="who", repeats="each")["warnings"]
+    assert any("So noise of figure may tell a model the answer" in w for w in said)
     assert warned(p, "f", "y") == (True, {"noise"}, False)
 
 
@@ -1199,3 +1204,48 @@ def test_a_forecast_names_what_the_target_chose(tmp_path):
     assert any(
         n.startswith("'noise': It comes from a table whose rows") for n in p.train("last_value")["notes"]
     )
+
+
+@pytest.mark.parametrize("source", ["v", "again", "other"])
+@pytest.mark.parametrize("goal", ["y * 2", "y - x"])
+def test_a_worked_out_target_behind_a_query_on_the_combined_table(noisy, tmp_path, goal, source):
+    p, v = noisy
+    p.roles("v", y="ignore")
+    if source != "v":
+        v.rename({"y": "outcome"} if source == "other" else {}).write_parquet(tmp_path / f"{source}.parquet")
+        p.add(tmp_path / f"{source}.parquet")
+    y = "outcome" if source == "other" else "y"
+    p.save_query(f'SELECT who, "at", x, {goal} AS goal FROM v', "g")
+    p.roles("g", goal="target")
+    p.save_query(BEST.format(source, y), "best")
+    p.save_query(f"SELECT who, arg_max(x, {y}) AS noise FROM {source} GROUP BY who", "figure")
+    p.combine("g", "best", **ASKED, save="t")
+    p.combine("g", "figure", on="who", repeats="each", save="f")
+    for table, inside in (("t", "best"), ("f", "figure")):
+        p.save_query(f"SELECT * FROM {table}", f"{table}_all")
+        p.save_query(f"SELECT * FROM {table}_all WHERE x < 8", f"{table}_some")
+        for name in (table, f"{table}_all", f"{table}_some"):
+            split, run, _ = warned(p, name, "goal")
+            # Of two columns that made the target, one alone need not tell it, unless it chose the rows.
+            told = inside == "best" or goal == "y * 2"
+            assert (split, "noise" in run) == (told, told), name
+            assert "x" not in run
+
+
+def test_many_columns_are_compared_and_an_equal_one_changes_nothing(tmp_path):
+    chance = random.Random(4)
+    who = [w for w in range(100) for _ in range(3)]
+    v = {"who": who, "at": [at(i) for i in range(300)], "y": [chance.gauss(0, 1) for _ in who]}
+    wide = {**v, **{f"c{i}": [chance.random() for _ in who] for i in range(70)}, "zz": v["y"]}
+    del wide["y"]
+    p = project(tmp_path, task="regression", v=v, wide=wide)
+    p.save_query(
+        'WITH a AS (SELECT * FROM wide) SELECT who, "at" AS seen, c1 AS noise FROM a WHERE zz > 0', "best"
+    )
+    p.combine("v", "best", **ASKED, save="before")
+    p.roles("v", y="target")
+    found = p.combine("v", "best", **ASKED)
+    assert any("zz of wide has the same values as y of v" in w for w in found["warnings"])
+    p.combine("v", "best", **ASKED, save="t")
+    assert read(p, "t").equals(read(p, "before"))
+    assert warned(p, "t", "y")[1] >= {"noise"}
