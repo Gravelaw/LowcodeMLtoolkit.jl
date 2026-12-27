@@ -351,7 +351,7 @@ def _build(
 
     snapshot = store.path / "data" / split["snapshot"]
     meta = read_json(snapshot / "meta.json")
-    train_name = _copy_rows(tables.source_file(store, split["snapshot"]), out / "data" / "train")
+    train_name = _copy_rows(tables.checked_source(store, split["snapshot"]), out / "data" / "train")
     plan = {
         "spec": spec,
         "types": split["types"],
@@ -377,7 +377,7 @@ def _build(
         _add_sources(source, out)
     if score_table:
         score_meta = tables.table_meta(store, score_table)
-        score_name = _copy_rows(tables.source_file(store, score_meta["id"]), out / "data" / "score")
+        score_name = _copy_rows(tables.checked_source(store, score_meta["id"]), out / "data" / "score")
         scorer = Scorer(source, f"run {run['id']}")
         result = score_table_file(
             store,
@@ -482,7 +482,7 @@ def score_table_file(
 ) -> dict:
     """Score a table that is already in the project, reading its copy with the settings used at import."""
     meta = tables.table_meta(store, table)
-    source = tables.source_file(store, meta["id"])
+    source = tables.checked_source(store, meta["id"])
     options = {"dialect": meta["dialect"]}
     if source.suffix in store_files.FORMS.values():
         options["sha256"] = meta["source"]["sha256"]

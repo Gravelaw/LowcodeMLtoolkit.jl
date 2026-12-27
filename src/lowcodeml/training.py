@@ -910,10 +910,7 @@ def learned(store: Store, run: dict, scorer: Any) -> dict | None:
 
 def raw_inputs(store: Store, split: dict, inputs: dict[str, str], rows: pl.Series) -> pl.DataFrame:
     """Typed input columns of the chosen rows as they were imported, before table steps."""
-    meta = read_json(store.path / "data" / split["snapshot"] / "meta.json")
-    lf = core.cast_table(
-        store_files.scan_source(tables.source_file(store, split["snapshot"]), meta["dialect"]), inputs
-    )
+    lf = core.cast_table(tables.source_rows(store, split["snapshot"]), inputs)
     return lf.join(rows.to_frame().lazy(), on=ROW, how="semi").sort(ROW).collect(engine="streaming")
 
 

@@ -161,11 +161,7 @@ def _signs(store: Store, meta: dict, steps: list[dict]) -> dict[str, list[str]]:
     """The signs of the amounts in a table, such as €, to notice another one in a new file."""
     columns, known = core.amount_columns({"inputs": meta["types"], "steps": steps}), meta.get("signs", {})
     rest = [c for c in columns if c not in known]
-    found = (
-        core.signs_of(stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"]), rest)
-        if rest
-        else {}
-    )
+    found = core.signs_of(tables.source_rows(store, meta["id"]), rest) if rest else {}
     return {c: known.get(c, found.get(c)) for c in columns}
 
 
@@ -230,7 +226,7 @@ def _read(store: Store, recipe: dict, meta: dict, needed: list[str]) -> dict:
     names = core.names_after(part["steps"], part["types"]).items()
     kept = {now.lower(): c for c, now in names if now not in changed and c not in changed}
     today = dict(names)
-    lf, keys = stored.scan_source(tables.source_file(store, meta["id"]), meta["dialect"]), []
+    lf, keys = tables.source_rows(store, meta["id"]), []
 
     def alone(columns: list[str]) -> bool:
         found = sorted({kept[c] for c in columns if c in kept})
@@ -264,7 +260,7 @@ def _try(
     first, wanted = recipe["first"], list(needed)
 
     def imported(name: str) -> pl.LazyFrame:
-        return stored.scan_source(tables.source_file(store, versions[name]["id"]), versions[name]["dialect"])
+        return tables.source_rows(store, versions[name]["id"])
 
     current = {n for n, meta in versions.items() if meta["id"] == store.table_entry(n)["snapshot"]}
     rows, half = _tried(imported(first).head(LOOKED).collect().drop(ROW))

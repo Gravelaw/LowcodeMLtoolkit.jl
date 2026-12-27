@@ -1,6 +1,7 @@
 """Which form a project uses for its tables, and moving them to the other one."""
 
 import errno
+import json
 import random
 import shutil
 import subprocess
@@ -365,6 +366,83 @@ def test_a_changed_original_is_noticed_and_an_import_repairs_it(imported):
     assert kept.read_bytes() == whole
     p.types("people", branch="category")
     assert p.frame("people").drop("branch").equals(rows.drop("branch"))
+
+
+@pytest.mark.parametrize("size", [0.5, 0])
+def test_a_cut_off_original_is_named_and_repaired_under_its_own_name(imported, size):
+    p, file = imported
+    rows, kept = p.frame("people"), original(p)
+    whole = kept.read_bytes()
+    for again in ({"name": "people"}, {"name": "next", "like": "people"}):
+        p.types("people", branch="category" if "like" not in again else "text")  # not read in this type yet
+        kept.write_bytes(whole[: int(len(whole) * size)])
+        with pytest.raises(PipelineError, match=r"copy of people\.parquet is damaged") as error:
+            p.frame("people")
+        assert error.value.code == "integrity"
+        p.add(file, **again)
+        assert kept.read_bytes() == whole
+        assert p.frame("people").drop("branch").equals(rows.drop("branch"))
+
+
+def test_a_damaged_original_does_not_stop_another_file_with_its_layout(imported, tmp_path):
+    p, _ = imported
+    p.types("people", branch="category")
+    original(p).write_bytes(b"")
+    people(200, seed=2).write_parquet(tmp_path / "newer.parquet")
+    made = p.add(tmp_path / "newer.parquet", "newer", like="people")
+    assert "people.parquet is damaged" in made["compared"]["not_compared"]
+
+
+def as_file(rows: pl.DataFrame, file: Path) -> Path:
+    if file.suffix == ".parquet":
+        rows.write_parquet(file)
+    elif file.suffix == ".xlsx":
+        rows.write_excel(file)
+    else:
+        rows.write_csv(file)
+    return file
+
+
+@pytest.mark.parametrize("ending", ["parquet", "csv", "xlsx"])
+def test_another_file_in_the_place_of_an_original_is_never_used(tmp_path, ending):
+    """Export and prediction read the original itself, so they would use other rows without a word."""
+    file = as_file(people(300), tmp_path / f"people.{ending}")
+    p = lc.create(tmp_path / "project", task="classification")
+    p.add(file, "people")
+    p.roles("people", left="target")
+    p.split("people")
+    run = p.train("logistic")["id"]
+    before = p.predict(run, "people", tmp_path / "before.csv")
+    kept = original(p)
+    whole = kept.read_bytes()
+    as_file(people(300, seed=1), kept)
+    said = rf"copy of people\.{ending} is damaged"
+    with pytest.raises(PipelineError, match=said):
+        p.export(run, tmp_path / "script")
+    with pytest.raises(PipelineError, match=said):
+        p.predict(run, "people", tmp_path / "after.csv")
+    with pytest.raises(PipelineError, match=said):
+        p.types("people", branch="category")
+        p.frame("people")
+    assert not (tmp_path / "after.csv").exists()
+    p.add(file, "people")
+    assert kept.read_bytes() == whole
+    after = p.predict(run, "people", tmp_path / "after.csv")
+    assert (tmp_path / "after.csv").read_bytes() == (tmp_path / "before.csv").read_bytes()
+    assert after["rows"] == before["rows"] == 300
+
+
+def test_a_text_file_from_before_its_checksum_was_noted_works_and_gets_one(tmp_path):
+    file = as_file(people(50), tmp_path / "people.csv")
+    p = lc.create(tmp_path / "project")
+    p.add(file, "people")
+    kept = original(p)
+    about = kept.with_name("meta.json")
+    about.write_text(json.dumps({k: v for k, v in json.loads(about.read_text()).items() if k != "checksum"}))
+    whole = kept.read_bytes()
+    kept.write_bytes(whole[:-20])
+    p.add(file, "people")
+    assert kept.read_bytes() == whole and json.loads(about.read_text())["checksum"]
 
 
 def test_a_table_takes_the_room_of_both_files(imported):
