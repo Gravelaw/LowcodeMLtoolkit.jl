@@ -84,6 +84,23 @@ def test_times_of_the_clock_are_read_in_the_zone(tmp_path):
         p.types("t", when="datetime:Europe/Atlantis")
 
 
+def test_a_frame_calculates_or_keeps_the_exact_types(tmp_path):
+    (tmp_path / "t.csv").write_text(
+        "price,sent,open\n$1.10,2024-07-01T22:30:00Z,16:30\n$2.25,2024-07-02T08:00:00Z,8:15\n"
+    )
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    p.types("t", sent=BERLIN, open="time")
+    usual, exact = p.frame("t"), p.frame("t", exact=True)
+    assert usual["price"].to_list() == [1.1, 2.25] and usual["open"].to_list() == [16.5, 8.25]
+    assert usual["sent"].dt.day().to_list() == [2, 2]
+    assert exact.schema["sent"] == pl.Datetime("us", "Europe/Berlin") and isinstance(
+        exact.schema["price"], pl.Decimal
+    )
+    assert exact["open"].to_list() == [dt.time(16, 30), dt.time(8, 15)]
+    assert exact["sent"].dt.epoch("s")[0] == dt.datetime(2024, 7, 1, 22, 30, tzinfo=dt.UTC).timestamp()
+
+
 def test_two_zones_match_by_the_moment(tmp_path):
     p = lc.create(tmp_path / "p", task="analysis")
     (tmp_path / "a.csv").write_text("when,a\n2024-07-02T00:30:00+02:00,1\n2024-07-02T01:30:00+02:00,2\n")

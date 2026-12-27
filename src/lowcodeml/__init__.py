@@ -388,11 +388,17 @@ class Project:
 
         return use_fixes(self.store, table, name, columns, **options)
 
-    def frame(self, table: str, scope: str = "auto") -> pl.DataFrame:
-        """The typed table as a polars DataFrame. After a split the test rows are left out."""
-        from .data import scoped_scan
+    def frame(self, table: str, scope: str = "auto", exact: bool = False) -> pl.DataFrame:
+        """The typed table as a polars DataFrame. After a split the test rows are left out.
 
-        return scoped_scan(self.store, table, scope)[0].collect()
+        All of it can be calculated with, as in the charts and models: decimals are Float64, moments are what the clocks
+        in their zone showed, and times of day are hours. With `exact` they keep their own types: pl.Decimal,
+        pl.Datetime with a zone and pl.Time."""
+        from . import portable as core
+        from .data import scoped_scan, table_types
+
+        df = scoped_scan(self.store, table, scope)[0].collect()
+        return core.as_kept(df, table_types(self.store, table)) if exact else df
 
     def save_tables(self, kind: str = "parquet") -> dict:
         """Write every table to a file of its own, in a new folder of the exports: "parquet", "csv" or "duckdb"."""

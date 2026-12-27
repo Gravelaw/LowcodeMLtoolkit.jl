@@ -187,6 +187,8 @@ p.profile("passengers")
 - "Other sizes" are for other programs that need a certain one, such as 8 bits. The size says which values fit and what a written Parquet file holds. The app calculates in the usual size, where nothing overflows.
 - The names are `decimal_2`, `amount_2` and `amount_comma_2`, with 1 to 9 as the number of places, and `int8`, `int16`, `int32`, `uint8`, `uint16`, `uint32` and `float32`. Tables from before keep their types. A project with one of the new types can't be opened by an older version of the app.
 
+**In Python.** `p.frame("sales")` gives rows that anything can calculate with: exact decimals as Float64, moments as the clocks in their zone showed them, and times of day as hours. `p.frame("sales", exact=True)` keeps the types of the table: Decimal, moments with their zone, and Time.
+
 **Do it again with a new file.** The step "File" of a table has "Do it again with a new file…". First you see what differs in the file, and what was made from the table: tables, saved charts, dashboards, results of the report, test rows and models. Nothing is changed before you say so. Then the file takes the place of the old one, and everything is made again in the right order.
 
 - The results go into a new report beside the old one, or in the place of the old ones, and each shows the number from before. Models are trained again only when you ask, with the same settings.
