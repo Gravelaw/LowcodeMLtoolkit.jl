@@ -60,6 +60,8 @@ DATABASE_FILES = {".sqlite", ".sqlite3", ".db", ".duckdb", ".ddb"}  # the conten
 
 # ---- import
 
+HEADING_BYTES = 1 << 20  # what is read of a file to tell whether its first row can be data
+
 
 def import_table(
     store: Store,
@@ -642,6 +644,41 @@ def _header_is_data(header: list, types: dict[str, str]) -> bool:
         ):
             return False
     return True
+
+
+def text_heading(
+    path: Path,
+    sheet: str | None = None,
+    separator: str | None = None,
+    encoding: str | None = None,
+    header_row: int | None = None,
+) -> list[str] | None:
+    """The first row of a file in which every column holds text, by its beginning. Nothing tells then whether that row
+    has the names of the columns or is the first row of data. None for every other file. It may ask once too often: if
+    the beginning cannot be read, the row counts as one that nobody can tell."""
+    kind = path.suffix.lower()
+    if kind not in (*TEXT_FILES, *EXCEL_FILES) or header_row == 0:
+        return None  # it has names of its own, or none
+    options = {"sheet": sheet, "separator": separator, "encoding": encoding, "sql": None}
+    options |= {"header_row": header_row or 1, "short_lines": "keep", "long_lines": "leave_out"}
+    with tempfile.TemporaryDirectory(prefix="lowcodeml-", ignore_cleanup_errors=True) as folder:
+        first, work = path, Path(folder) / "table"
+        work.mkdir()
+        if kind in TEXT_FILES and path.stat().st_size > HEADING_BYTES:
+            first = Path(folder) / f"first{path.suffix}"
+            with open(path, "rb") as whole:
+                first.write_bytes(whole.read(HEADING_BYTES).rpartition(b"\n")[0] + b"\n")
+        try:
+            source, meta = _copy_in(first, work, options)
+            lf = store_files.scan_source(source, meta["dialect"])
+            types, _ = infer_types(lf, lf.select(pl.len()).collect().item())
+        except (PipelineError, pl.exceptions.PolarsError, OSError, ValueError) as error:
+            return None if getattr(error, "code", "") in ("not_found", "empty") else []
+        return [str(n or "") for n in meta["header"]] if _all_text(types) else None
+
+
+def _all_text(types: dict[str, str]) -> bool:
+    return {*types.values()} <= {"text", "category", "boolean"}
 
 
 def _ask_names(header: list) -> PipelineError:

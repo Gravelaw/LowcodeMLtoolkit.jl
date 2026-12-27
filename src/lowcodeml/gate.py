@@ -201,6 +201,33 @@ class Judge:
         unit = f"different {told[0]}" if told else "people" if people else "rows"
         return f"fewer than {self.smallest} {unit}"
 
+    def blanks(self, table: str, where: str | None = None) -> tuple[int, dict[str, int]]:
+        """How many rows there are, and those without a value, for the columns that only a few people left blank."""
+        state = json.dumps(
+            [self.tables, self.rules, self.store.manifest().get("active_split")], sort_keys=True, default=str
+        )
+        if (key := ("blanks", table, where, state)) not in self._before:
+            lf, people = filtered(self.store, table, where)[0], self.people(table)
+            schema = lf.collect_schema()
+            gone = {c: counted._there(c, schema).not_() for c in schema if c != ROW}
+            size = [
+                counted.size([p for p in people if p != c], g).alias(f"{i} people")
+                for i, (c, g) in enumerate(gone.items())
+            ]
+            rows = [g.sum().alias(f"{i} rows") for i, g in enumerate(gone.values())]
+            found = (
+                lf.select(pl.len().alias("all"), *size, *rows).collect(engine="streaming").row(0, named=True)
+            )
+            self._before[key] = (
+                found["all"],
+                {
+                    c: found[f"{i} rows"]
+                    for i, c in enumerate(gone)
+                    if found[f"{i} rows"] and found[f"{i} people"] < self.smallest
+                },
+            )
+        return self._before[key]
+
     def groups(
         self, table: str, keys: list[str], where: str | None = None, but: str | None = None
     ) -> set[tuple]:
@@ -348,6 +375,8 @@ _GROUPING = ("by", "split", "group", "segments", "series", "within", "colour")
 _SINGLE = {"examples", "examples_are", "preview", "top_rows", "first_row", "last_row"}
 # What an error says about single rows of a table or a file.
 _OF_ROWS = {"row", "rows", "value", "values", "cells", "line", "example", "examples"}
+_BLANKS = {"missing", "blank", "blanks", "excluded"}  # how many rows have no value
+_USED = re.compile(r"; ([\d,]+) rows used")
 # Tools that say in sentences what is special about a column.
 _ABOUT_COLUMNS = {
     *("overview", "about_column", "relate_columns", "regression", "stands_out", "suggest_cleaning"),
@@ -757,7 +786,7 @@ class Gate:
             result, shape = self._shape_only(result), _count
         result = self._lines(tool, asked, shape(self, asked, result) if shape else result)
         result = self._with_a_count(tool, asked, result)
-        result = self._looked_up(tool, asked, result)
+        result = self._few_blanks(asked, self._looked_up(tool, asked, result))
         out = self._caught(self._said(result))
         if self.held and isinstance(out, dict):
             out["not_sent"] = (
@@ -776,6 +805,55 @@ class Gate:
             t: counted.names_people(store, t) if counted.is_waiting(store, t) else counted.who(store, t)
             for t in self.judge.tables
         }
+
+    def _few_blanks(self, asked: dict, node: Any) -> Any:
+        """The answer without the number of blanks of a few people: if a file of one person lacks a column, that is
+        the number of their rows."""
+        table = asked.get("table")
+        if table not in self.judge.tables:
+            return node
+        total, blanks = self.judge.blanks(
+            table, asked.get("where") if isinstance(asked.get("where"), str) else None
+        )
+        if not blanks:
+            return node
+        few = f"fewer than {self.judge.smallest}" + (" people" if self.judge.about(table)["people"] else "")
+        amounts = {*blanks.values()}
+
+        def is_few(value: Any) -> bool:
+            return _whole(value) and value in amounts
+
+        def walk(node: Any, key: str = "") -> Any:
+            if isinstance(node, list | tuple):
+                return [walk(v, key) for v in node]
+            if isinstance(node, str):
+                return _USED.sub(
+                    lambda n: "" if total - int(n[1].replace(",", "")) in amounts else n[0], node
+                )
+            if not isinstance(node, dict):
+                return node
+            says = [node.get(k) for k in ("name", "column", "columns")]
+            named = {c for one in says if isinstance(one, str | list) for c in _listed(one)}
+            about, out = bool(named & blanks.keys()), {}
+            for k, v in node.items():
+                if (
+                    (k in _BLANKS and is_few(v))
+                    or (about and k == "rows" and is_few(v))
+                    or (key == "missing_by_column" and k in blanks and is_few(v))
+                ):
+                    out[k] = few
+                elif k == "rows_after" and _whole(v) and is_few(total - v):
+                    out[k] = f"without the rows of {few}"
+                elif not (
+                    (about and k in ("missing_pct", "share"))
+                    or (_whole(v) and k in ("count", "used") and is_few(total - v))
+                ):
+                    out[k] = walk(v, str(k))
+                    continue
+                self.held += 1
+            return out
+
+        return walk(node)
 
     def _shared_labels(self) -> set[str]:
         """Labels that enough people share. A ward can be called like a nurse."""
@@ -945,6 +1023,9 @@ class Gate:
             )
         if not self.on:
             return text
+        text = re.sub(
+            r"Are these the names of the columns: .*\? They look", "The first row looks", text, flags=re.S
+        )
         text = re.sub(
             r"(Step \d+ \(\w+\) failed): .*", r"\1.", text, flags=re.S
         )  # the engine may name a value

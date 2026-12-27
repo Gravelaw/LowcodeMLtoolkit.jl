@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from test_gate import ask, server
+from test_gate import NO, YES, ask, server
 
 import lowcodeml as lc
 from lowcodeml import check, counted, gate, net
@@ -328,3 +328,81 @@ async def test_two_tables_whose_people_have_other_numbers(tmp_path):
             server(tmp_path), [("compare_tables", {**S, "other": "later", **more})]
         )
         assert not error and "hours" in text and not SINGLE.search(text), text
+
+
+async def test_a_file_in_which_all_is_text_needs_a_person_for_its_heading(tmp_path):
+    """The first row can be that of somebody. Only a person knows, and other tools do not name it either."""
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    staff().write_csv(tmp_path / "staff.csv")
+    p = lc.create(tmp_path / "work" / "demo")
+    p.add(tmp_path / "staff.csv", "staff")
+    rows = [["Hansen", "Oslo", "Nurse"], *(["Moreau", "Paris", "Doctor"] for _ in range(30))]
+    (tmp_path / "shared" / "all.csv").write_text("\n".join(map(",".join, rows)), "utf-8")
+    pl.DataFrame(rows, orient="row").write_excel(tmp_path / "shared" / "all.xlsx", include_header=False)
+    (tmp_path / "shared" / "age.csv").write_text("Hansen,31\n" + "Moreau,44\n" * 30, "utf-8")
+    (tmp_path / "shared" / "known.csv").write_text("ward,town\n" + "North,Paris\n" * 30, "utf-8")
+    F = {"folder": "shared"}
+    contract = check.draft_contract(p.store, "staff")
+    calls = [
+        *(("import_file", {**P, **F, "file": f, "table": "new"}) for f in ("all.csv", "all.xlsx", "age.csv")),
+        ("look_at_new_file", {**S, **F, "file": "all.csv"}),
+        ("check_file", {**P, **F, "file": "all.csv", "contract": contract}),
+        ("do_again", {**S, **F, "file": "all.csv"}),
+    ]
+    for tool, error, text in await ask(server(tmp_path), calls, NO):
+        assert error and not re.search("Hansen|Oslo|Nurse", text), (tool, text)
+    fine = [
+        ("import_file", {**P, **F, "file": "known.csv", "table": "known"}),
+        ("import_file", {**P, **F, "file": "all.csv", "table": "new", "header_row": 0}),
+    ]
+    for tool, error, text in await ask(server(tmp_path), fine, NO):
+        assert not error and "Hansen" not in text, (tool, text)
+    [(_, error, text)] = await ask(server(tmp_path), calls[:1], YES)
+    assert error and "already" in text
+    [(_, error, text)] = await ask(server(tmp_path), [(calls[0][0], {**calls[0][1], "table": "said"})], YES)
+    assert not error and "Oslo" in text, "a person said that these are names"
+
+
+async def test_blanks_of_a_few_people_are_not_counted_out(tmp_path):
+    """One file for each patient, and one of them lacks a column: the blanks are the rows of that patient."""
+    for name in ("work", "shared"):
+        (tmp_path / name).mkdir()
+    who = [*(i % 79 for i in range(1600)), *[79] * 37]
+    gone = [w == 79 for w in who]
+    pl.DataFrame(
+        {
+            "emp_no": [4001 + w for w in who],
+            "ward": [
+                None if g else ("North", "South", "East")[w % 3] for w, g in zip(who, gone, strict=True)
+            ],
+            "hours": [None if g else 4.5 + (i * 7919) % 97 / 10 for i, g in enumerate(gone)],
+            "bonus": [None if w % 2 else 100 + i % 50 for i, w in enumerate(who)],
+            "left": ["yes" if (w * 31 + i) % 3 else "no" for i, w in enumerate(who)],
+        }
+    ).write_csv(tmp_path / "s.csv")
+    p = lc.create(tmp_path / "work" / "demo")
+    p.add(tmp_path / "s.csv", "staff")
+    calls = [
+        ("profile_table", S),
+        ("suggest_fills", S),
+        ("suggest_cleaning", S),
+        ("compare_groups", {**S, "value": "hours", "group": "left"}),
+        ("relate_columns", {**S, "first": "ward", "second": "hours"}),
+        ("regression", {**S, "outcome": "hours", "factors": ["ward"]}),
+        ("averages", {**S, "value": "hours", "by": "left"}),
+        ("value_spread", {**S, "column": "hours"}),
+        ("describe_groups", S),
+        ("overview", S),
+        ("about_column", {**S, "column": "hours"}),
+        ("preview_table_step", {**S, "step": {"op": "drop_missing", "columns": ["hours"]}}),
+    ]
+    for tool, error, text in await ask(server(tmp_path), calls):
+        assert not error and not re.search(r"(?<![\d.,])(?:37|1,?600|2\.26\d*)(?![\d]|[.,]\d)", text), (
+            tool,
+            text,
+        )
+        if tool == "profile_table":
+            columns = {c["name"]: c for c in json.loads(text)["columns"]}
+            assert columns["hours"]["missing"] == "fewer than 5 people" and "mean" in columns["hours"]
+            assert columns["bonus"]["missing"] > 700, "the blanks of many are counted"

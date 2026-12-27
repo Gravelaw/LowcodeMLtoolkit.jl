@@ -1764,6 +1764,7 @@ This matters, because "Results only", the questions below and the list of what a
 | Change the use or the name of a column that looks like it names people | The same. The form also says how you can tell it that the column stands for things |
 | Turn free text into labels | Values that several rows share would be sent |
 | Take the names of columns from a row you name | A row of data would be sent as names |
+| Import a file in which every column holds text, if no column of the project has such a name | The app cannot tell whether the first row holds names or data. If it is data, say no, and the assistant can import the file without names |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself. Without the connection there is no form and no refusal: see "Check that the chat is connected".
 
@@ -1790,6 +1791,7 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 - If a table has a column for each person, such as the marks of a class with a column for each pupil, every average of a column is one of a single person. Three or more number columns that are called like full names have a tick, and with it they are closed: an assistant learns not even their names. First names alone, or codes, are not recognised as names of columns. Close such columns yourself under "More choices".
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - Small groups are left out before anything is worked out, drawn or written. So a sentence, a panel or a dashboard never rests on them. If a total would tell about the one that is gone, a second group is left out with it. To compare two larger groups, the assistant can name them.
+- If fewer than 5 people have a blank in a column, their number of blanks is not said. With one file for each patient it would be the number of rows of the one whose file lacks the column.
 - Only people with a value count. If a column is filled in for one patient, nothing about its values is sent, however many rows the table has.
 - A group in which one person has more than half of the rows counts as that one person, because its numbers say what that one is like.
 - The middle value, and every other point such as the 95% point, is the value of somebody. It is sent only if at least 5 people have that value or less, and at least 5 that value or more.

@@ -1064,6 +1064,33 @@ class Server:
         split = training.get_split(store) if store.manifest().get("active_split") else None
         return split if split and split["rows"]["test"] else None
 
+    def unclear(self, project: str, path: Path, *how: Any) -> bool:
+        """Whether the first row of a file can be one of data: it is all text, and no column here has such a name."""
+        if (names := data.text_heading(path, *how)) is None:
+            return False
+        store = self.store(project)
+        known = {
+            c
+            for t in store.manifest()["tables"]
+            for c in (*data.table_types(store, t), *data.table_meta(store, t)["types"])
+        }
+        return not known.intersection(n.strip() for n in names)
+
+    def next_file(self, project: str, folder: str, file: str, table: str | None = None) -> Path:
+        """A file that must look like a table of the project. What it calls its columns is said when they differ."""
+        path, store = self.file(project, folder, file), self.store(project)
+        known = (
+            data.table_meta(store, table).get("options") or {} if table in store.manifest()["tables"] else {}
+        )
+        how = [known.get(k) for k in ("sheet", "separator", "encoding", "header_row")]
+        if assistants.settings(store)["send"] != "rows" and self.unclear(project, path, *how):
+            raise PipelineError(
+                f"No column of this project is called like the first row of {path.name}, so that row can be one of data, "
+                "and it is not sent. A person can look at the file in the workbench.",
+                "not_sent",
+            )
+        return path
+
     def file(self, project: str, folder: str, file: str) -> Path:
         """A data file to import. The inside of a project is closed: the locked test rows are a file there."""
         store = self.store(project)
@@ -1276,6 +1303,9 @@ def _projects_and_data(app: Server) -> None:
         replace: bool,
         ctx: Context,
         header_row: int | None = None,
+        sheet: str | None = None,
+        separator: str | None = None,
+        encoding: str | None = None,
     ) -> Approval | Elicit[Approval]:
         try:
             path, split = app.file(project, folder, file), app.locked(project)
@@ -1283,11 +1313,16 @@ def _projects_and_data(app: Server) -> None:
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         asked = app.replacing(project, table, replace, ctx)
-        if header_row and careful:  # a row of data as heading would send that row as names of columns
+        # A row of data as heading would send that row as names of columns.
+        unclear = careful and header_row is None and app.unclear(project, path, sheet, separator, encoding)
+        if careful and (header_row or unclear):
+            row = header_row or 1
             question = (
-                f"Take the names of the columns of {path.name} from row {header_row}? The assistant receives the "
-                f"names, so say no if row {header_row} holds data."
+                f"Take the names of the columns of {path.name} from row {row}? The assistant receives the "
+                f"names, so say no if row {row} holds data."
             )
+            if unclear:
+                question += " Every column holds text, so the app cannot tell. If the file has no names, use header_row 0."
             if asked is not ALREADY:
                 question = f"{asked.message} {question}"
             return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
@@ -3847,7 +3882,7 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """What differs in the new file for a table, such as next month's, and which tables, charts, results and runs
         were made from the table. Changes nothing. Tell the user both before do_again."""
-        path = str(app.file(project, folder or "", file)) if file else None
+        path = str(app.next_file(project, folder or "", file, table)) if file else None
         return await app.job(ctx, project, "look_again", table=table, path=path)
 
     @app.tool("Do everything again with a new file", risky=True)
@@ -3885,7 +3920,7 @@ def _operations(app: Server) -> None:
         charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `says` of each table and
         of those `beside`, `fixed` and `left`."""
         approved(answer)
-        path = str(app.file(project, folder or "", file)) if file else None
+        path = str(app.next_file(project, folder or "", file, table)) if file else None
         fits = {"accept_blanks": accept_blanks, "own_types": own_types}
         asked = {
             "runs": runs,
@@ -4187,7 +4222,7 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """Whether a new file still looks as the contract says: columns, types, blanks, labels, limits and rules. The
         file is not imported and not changed."""
-        path = app.file(project, folder, file)
+        path = app.next_file(project, folder, file)
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
             written = Path(work) / "contract.toml"
             written.write_text(contract, encoding="utf-8")
