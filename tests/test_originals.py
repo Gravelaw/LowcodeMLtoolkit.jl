@@ -198,6 +198,8 @@ HARMLESS = [
     """WITH a AS (SELECT *, age * 2 AS twice FROM patients) SELECT a.*, v.cost FROM a LEFT JOIN visits v ON v.id = a.id
     QUALIFY row_number() OVER (PARTITION BY a.id ORDER BY v.cost DESC) = 1""",
     "SELECT p.*, (SELECT count(*) FROM visits v WHERE v.id = p.id) AS times FROM patients p",
+    """SELECT p.id, any_value(p.age) AS age, first(p.ill) AS ill, nullif(max(v.cost), 0) AS cost
+    FROM patients p LEFT JOIN visits v ON v.id = p.id GROUP BY p.id""",
 ]
 
 
@@ -229,6 +231,115 @@ def test_other_ways_to_look_across_rows(query):
         one_row.check(query, ["patients", "visits"], needed, lambda columns: "id" in columns)
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "WITH a AS (SELECT * EXCLUDE (id) FROM patients) SELECT a.*, sum(cost) OVER (PARTITION BY id) AS cost "
+        "FROM a JOIN visits v ON v.pain = a.age",
+        "SELECT p.* EXCLUDE (id), count(v.cost) AS cost FROM patients p LEFT JOIN visits v ON v.id = p.id GROUP BY ALL",
+        "WITH a AS (SELECT v.*, p.* FROM patients p JOIN visits v ON v.id = p.id) "
+        "SELECT *, sum(cost) OVER (PARTITION BY id) AS n FROM a",
+    ],
+)
+def test_the_id_of_another_table_names_no_row(query):
+    with pytest.raises(PipelineError, match="across the rows of patients"):
+        one_row.check(query, ["patients", "visits"], ["age", "cost", "n"], lambda columns: "id" in columns)
+
+
+@pytest.mark.parametrize(
+    ("column", "words"),
+    [
+        ("first(v.cost)", "first() without an ORDER BY"),
+        ("mode(v.cost)", "mode() without an ORDER BY"),
+        ("arg_max(v.cost, v.pain)", "arg_max()"),
+        ("random()", "random()"),
+        ("date_diff('day', DATE '2020-01-01', today())", "today()"),
+        ("count(*) FILTER (WHERE v.pain > 1) + #1", "positional reference"),
+        ("(SELECT cost FROM visits LIMIT 1)", "without an ORDER BY"),
+        ("(SELECT count(*) FROM visits TABLESAMPLE 10%)", "a sample"),
+        ("(SELECT count(*) FROM range(3))", "table function"),
+    ],
+)
+def test_what_is_not_known_to_be_safe_is_refused(column, words):
+    query = f"SELECT p.id, {column} AS n FROM patients p LEFT JOIN visits v ON v.id = p.id GROUP BY p.id"
+    with pytest.raises(PipelineError, match=re.escape(words)):
+        one_row.check(query, ["patients", "visits"], ["n"], lambda columns: "id" in columns)
+
+
+@pytest.mark.parametrize("join", ["RIGHT JOIN", "FULL JOIN", "NATURAL JOIN", "POSITIONAL JOIN"])
+def test_joins_that_are_not_known_to_be_safe_are_refused(join):
+    on = "" if join in ("NATURAL JOIN", "POSITIONAL JOIN") else "USING (id)"
+    with pytest.raises(PipelineError, match="does not know"):
+        one_row.check(
+            f"SELECT * FROM patients {join} visits {on}", ["patients", "visits"], [], lambda c: True
+        )
+
+
+LATEST = [
+    "SELECT p.*, v.cost FROM patients p ASOF LEFT JOIN visits v ON v.id = p.id AND v.day <= p.day",
+    """SELECT p.*, v.cost FROM patients p LEFT JOIN visits v ON v.id = p.id
+    QUALIFY row_number() OVER (PARTITION BY p.id ORDER BY v.day DESC) = 1""",
+    """SELECT p.*, v.cost FROM patients p
+    LEFT JOIN (SELECT id, last(cost ORDER BY day) AS cost FROM visits GROUP BY id) v ON v.id = p.id""",
+    "SELECT p.*, (SELECT cost FROM visits v WHERE v.id = p.id ORDER BY day DESC LIMIT 1) AS cost FROM patients p",
+]
+
+
+@pytest.mark.parametrize("query", LATEST)
+def test_equal_moments_in_another_table_are_refused(tmp_path, query):
+    people = patients(300).with_columns(day=pl.lit(9))
+    times = visits(people["id"]).sort("id").with_columns(day=pl.int_range(pl.len()).over("id") % 9)
+    times.write_csv(tmp_path / "visits.csv")
+    people.write_csv(tmp_path / "patients.csv")
+    p = lc.create(tmp_path / "clinic", task="classification")
+    p.add(tmp_path / "patients.csv")
+    p.add(tmp_path / "visits.csv")
+    p.save_query(query, "all")
+    run = ready(p).train("logistic")
+    assert run["originals"]["ready"], run["originals"]
+    files = {"patients": tmp_path / "patients.csv", "visits": tmp_path / "visits.csv"}
+    p.predict(run, "all", tmp_path / "a.csv")
+    p.predict(run, files, tmp_path / "b.csv")
+    same(tmp_path / "a.csv", tmp_path / "b.csv")
+    # A new file with two visits at the last moment of one person.
+    last = times.sort("id", "day").tail(1)
+    pl.concat([times, last.with_columns(cost=pl.col("cost") + 50)]).write_csv(files["visits"])
+    with pytest.raises(PipelineError, match="cost changes with their order"):
+        p.predict(run, files, tmp_path / "c.csv")
+    # The same at training.
+    p.add(files["visits"], "visits")
+    p.save_query(query, "all")
+    assert "cost changes with their order" in ready(p).train("logistic")["originals"]["why"]
+
+
+def test_a_repeated_id_in_a_new_file_is_refused(clinic, tmp_path):
+    clinic.save_query("SELECT p.*, count(*) OVER (PARTITION BY p.id) AS times FROM patients p", "all")
+    ready(clinic)
+    run = clinic.train("logistic")
+    assert run["originals"]["ready"], run["originals"]
+    files = {"patients": new_files(tmp_path / "new")["patients"]}
+    clinic.predict(run, files, tmp_path / "a.csv")
+    people = pl.read_csv(files["patients"])
+    pl.concat([people, people[4:5]]).write_csv(files["patients"])
+    with pytest.raises(
+        PipelineError, match=r"id must be different in every row, as at training. Rows 5 and 81 have the same"
+    ):
+        clinic.predict(run, files, tmp_path / "a.csv")
+
+
+def test_rows_that_get_lost_need_an_id(clinic):
+    clinic.save_query("SELECT * FROM patients WHERE age > 45", "all")
+    assert ready(clinic).train("logistic")["originals"]["ready"]
+    clinic.roles("all", id="ignore")
+    clinic.split("all")
+    assert "Set a column that names the rows as the id" in clinic.train("logistic")["originals"]["why"]
+
+
+def test_a_sample_in_a_query_can_be_split(clinic):
+    clinic.save_query("SELECT * FROM patients USING SAMPLE 200 ROWS", "all")
+    assert "a sample" in ready(clinic).train("logistic")["originals"]["why"]
+
+
 def test_answers_stand_in_the_order_of_the_file(clinic, tmp_path):
     by_hand(clinic)
     clinic.roles("all", id="ignore")
@@ -251,16 +362,6 @@ def test_answers_stand_in_the_order_of_the_file(clinic, tmp_path):
             output="both",
         )
         assert pl.read_csv(tmp_path / "y.csv").rows() == [pl.read_csv(out).row(at)]
-
-
-def test_a_query_whose_order_cannot_be_kept_needs_an_id(clinic):
-    clinic.save_query(
-        "SELECT COLUMNS('.*'), 1 AS one FROM patients SEMI JOIN visits ON visits.id = patients.id", "all"
-    )
-    assert ready(clinic).train("logistic")["originals"]["ready"]
-    clinic.roles("all", id="ignore")
-    clinic.split("all")
-    assert "Set a column that names the rows as the id" in clinic.train("logistic")["originals"]["why"]
 
 
 @pytest.mark.parametrize("hand", [False, True])

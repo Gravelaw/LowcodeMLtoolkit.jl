@@ -1,13 +1,15 @@
 """Whether a query answers each row of its first table on its own, and which row each answer belongs to (FE-19).
 
 Trying a query on some rows cannot show that: "earlier orders of this customer" looks harmless as long as the rows that
-are tried are of different customers. So the query is read as well. `check` refuses one that looks across the rows of its
-first table, whatever a trial says, and `numbered` lets it carry the number of each row along."""
+are tried are of different customers. So the query is read as well. `check` lets through only the forms that are known to
+answer row by row, and refuses everything else, whatever a trial says. `numbered` lets a query carry the number of each
+row along."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from functools import cache
 
 import duckdb
 
@@ -15,6 +17,39 @@ from .portable import PipelineError
 
 NUMBER = "__row_of_first"
 _LIMITS = {"LIMIT_MODIFIER", "LIMIT_PERCENT_MODIFIER"}
+_NODES = {"SELECT_NODE", "SET_OPERATION_NODE"}
+_SOURCES = {"BASE_TABLE", "SUBQUERY", "JOIN", "EMPTY", "EXPRESSION_LIST"}
+_CLASSES = {  # with FUNCTION, WINDOW and STAR, which have rules of their own
+    "BETWEEN",
+    "CASE",
+    "CAST",
+    "COLUMN_REF",
+    "COMPARISON",
+    "CONJUNCTION",
+    "CONSTANT",
+    "OPERATOR",
+    "SUBQUERY",
+    "TYPE",
+}
+_JOINS = {"INNER", "LEFT", "SEMI", "ANTI"}
+# The same whatever the order of the rows is. All others need an order.
+_TOTALS = {
+    "sum",
+    "count",
+    "count_star",
+    "count_if",
+    "avg",
+    "mean",
+    "min",
+    "max",
+    "median",
+    "bool_and",
+    "bool_or",
+}
+_TOTALS |= {"stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop", "quantile_cont"}
+_ORDERED = {"first", "last", "any_value", "arbitrary", "mode", "list", "array_agg", "string_agg"}
+_PLACES = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile", "lag", "lead"}
+_PLACES |= {"first_value", "last_value", "nth_value", "first", "last"}
 
 
 def _said(sentence: str) -> PipelineError:
@@ -79,11 +114,21 @@ def first_table(query: str, names: list[str]) -> str:
 # ---- looking across rows
 
 
-def check(query: str, names: list[str], needed: list[str], alone: Callable[[list[str]], bool]) -> None:
-    """Refuse a query in which the values of a row depend on other rows of the first table. `needed` are the columns of
-    the result that matter. `alone` says whether these columns of the first table together name one row of it: a total
-    per patient id is then a total for one row."""
-    first, path = _path(parsed(query), names)
+def check(query: str, names: list[str], needed: list[str], alone: Callable[[list[str]], bool]) -> bool:
+    """Refuse a query unless it is known that the values of a row do not depend on other rows of the first table.
+    `needed` are the columns of the result that matter. `alone` says whether these columns of the first table together
+    name one row of it: a total per patient id is then a total for one row. Returns whether the query puts rows of
+    other tables in an order, in which two of them may have the same place."""
+    tree = parsed(query)
+    first, path = _path(tree, names)
+    top = path[0][0]
+    fine = {  # what the model does not read
+        id(w)
+        for item in top["select_list"]
+        if _unused(item, top, needed)
+        for w in _walk(item)
+        if w.get("class") == "WINDOW"
+    }
     totals = _aggregates()
     columns: dict[str, str] = _AsIs()  # of the first table, by the name they have in the SELECT
     for depth, (node, known) in reversed(list(enumerate(path))):
@@ -94,13 +139,115 @@ def check(query: str, names: list[str], needed: list[str], alone: Callable[[list
                 f"The query reads {first} more than once, so a row can depend on other rows of it. {_INSTEAD}"
             )
         for join in (p for p in _walk(node.get("from_table")) if p.get("type") == "JOIN"):
-            if join.get("ref_type") == "POSITIONAL":
-                raise _across(first, "tables are joined by the place of their rows")
-        if node.get("sample"):
-            raise _across(first, "it takes a sample of them")
+            if join["join_type"] not in _JOINS:
+                raise _unknown(f"a {join['join_type']} JOIN")
+        if part.get("column_name_alias"):
+            raise _unknown("other names for the columns of a table")
         same = _Same(called, columns, alone)
         _check_select(node, first, same, totals, needed if depth == 0 else None)
+        if _one_group(node, same):  # then any value of a column of the first table is its only one
+            fine |= {id(p) for p in _walk(node["select_list"]) if _the_only_value(p, same)}
         columns = same.passed(node["select_list"])
+    return _only_known(tree["statements"][0]["node"], fine)
+
+
+def _the_only_value(part: dict, same: _Same) -> bool:
+    if str(part.get("function_name")).lower() not in ("any_value", "arbitrary", "first", "last"):
+        return False
+    return all(map(same.column, (a["expression"] for a in part["arguments"])))
+
+
+def _unknown(what: str) -> PipelineError:
+    return _said(
+        f"The query uses {what}. The app does not know whether a row then gets the same values in a new file. {_INSTEAD}"
+    )
+
+
+def _only_known(part, fine: set[int]) -> bool:
+    """Refuse everything that is not on the lists above, in the whole query. Returns whether rows are put in an order."""
+    if isinstance(part, list):
+        return any([_only_known(one, fine) for one in part])
+    if not isinstance(part, dict):
+        return False
+    kind, sort, orders = part.get("class"), part.get("type"), False
+    if part.get("sample"):
+        raise _unknown("a sample")
+    if part.get("aliases"):
+        raise _unknown("other names for the columns of a table")
+    if "cte_map" in part:
+        if sort not in _NODES:
+            raise _unknown("a query that calls itself")
+        orders = _limited(part)
+    elif kind == "WINDOW":
+        orders = id(part) not in fine and _window(part)
+    elif kind == "FUNCTION":
+        orders = id(part) not in fine and _function(part)
+    elif kind == "STAR":
+        if part.get("columns") or part.get("expr"):
+            raise _unknown("COLUMNS(...)")
+    elif kind:
+        if kind not in _CLASSES:
+            raise _unknown(kind.lower().replace("_", " "))
+    elif sort == "JOIN":
+        if part["ref_type"] not in ("REGULAR", "CROSS", "ASOF") or part.get("nearest_count", 1) != 1:
+            raise _unknown(f"a {part['ref_type']} JOIN")
+        orders = part["ref_type"] == "ASOF"
+    elif "alias" in part and "query_location" in part and sort not in _SOURCES:
+        raise _unknown(str(sort).lower().replace("_", " "))
+    return any([orders, *(_only_known(one, fine) for one in part.values())])
+
+
+def _limited(node: dict) -> bool:
+    """Whether a SELECT keeps some rows by their order. Without an order, nobody knows which."""
+    modifiers = {m["type"]: m for m in node.get("modifiers") or []}
+    some = _LIMITS & modifiers.keys() or modifiers.get("DISTINCT_MODIFIER", {}).get("distinct_on_targets")
+    if some and "ORDER_MODIFIER" not in modifiers:
+        raise _unknown("some rows of several without an ORDER BY")
+    return bool(some)
+
+
+def _window(part: dict) -> bool:
+    name = str(part["function_name"]).lower()
+    if name not in _TOTALS | _PLACES:
+        raise _unknown(f"{name}() OVER")
+    orders = bool(part.get("orders") or part.get("arg_orders"))
+    if name in _PLACES and not orders:
+        raise _unknown(f"{name}() without an ORDER BY")
+    return orders
+
+
+def _function(part: dict) -> bool:
+    name = str(part["function_name"]).lower()
+    if name in _TOTALS or _plain(name):
+        return False
+    if name in _ORDERED:
+        if not (part.get("order_bys") or {}).get("orders"):
+            raise _unknown(f"{name}() without an ORDER BY inside it")
+        return True
+    raise _unknown(f"{name}()")
+
+
+@cache
+def _plain(name: str) -> bool:
+    """Whether a function gives the same for the same values of one row, at any time."""
+    with duckdb.connect(":memory:") as parser:
+        found = parser.execute(
+            "SELECT function_type, stability, macro_definition FROM duckdb_functions() WHERE lower(function_name) = ?",
+            [name],
+        ).fetchall()
+    kinds = {kind for kind, _, _ in found}
+    if kinds == {"macro"}:
+        written = [parsed(f"SELECT {text}") for _, _, text in found]
+        inside = {str(p["function_name"]).lower() for t in written for p in _all(t) if p.get("function_name")}
+        return name not in inside and all(map(_plain, inside))
+    return "scalar" in kinds and any(kind == "scalar" and how == "CONSISTENT" for kind, how, _ in found)
+
+
+def _all(part) -> Iterator[dict]:
+    for one in part if isinstance(part, list) else part.values() if isinstance(part, dict) else ():
+        yield from _all(one)
+    if isinstance(part, dict):
+        yield part
 
 
 _INSTEAD = "Put new files together in the project first, with the earlier rows that belong to them."
@@ -134,6 +281,9 @@ class _Same:
             and table in ("", self.called)
         )
 
+    def whole(self, expression: dict) -> bool:
+        return self.star(expression) and not _excluded(expression)
+
     def one_row(self, expressions: list[dict]) -> bool:
         """Whether rows with the same values here are the same row of the first table."""
         found = [c for e in expressions if (c := self.column(e))]
@@ -141,18 +291,32 @@ class _Same:
 
     def passed(self, selected: list[dict]) -> dict[str, str]:
         """The columns of the first table that this SELECT hands on, by their new names."""
-        plain, others = {}, set()
+        plain, others, star = {}, set(), None
         for item in selected:
+            if item.get("class") == "STAR":
+                if not self.star(item) and star is None:
+                    return {}  # names of another table may come first
+                star = star or item
+                continue
             name = item.get("alias") or (item.get("column_names") or [""])[-1]
             if column := self.column(item):
                 plain[name.lower()] = column
             elif name:
                 others.add(name.lower())
-        if any(map(self.star, selected)):
+        if star:
+            others |= _excluded(star) - plain.keys()
             plain = {**self.columns, **plain}
             if isinstance(self.columns, _AsIs):
                 return _AsIs(plain, self.columns.others | others)
         return _less(plain, others)
+
+
+def _excluded(star: dict) -> set[str]:
+    names = [
+        *(star.get("exclude_list") or []),
+        *(q["column"] for q in star.get("qualified_exclude_list") or []),
+    ]
+    return {n.lower() for n in names}
 
 
 def _less(columns: dict[str, str], others: set[str]) -> dict[str, str]:
@@ -215,7 +379,7 @@ def _one_group(node: dict, same: _Same) -> bool:
         keys.append(selected[number - 1] if number and number <= len(selected) else key)
     if node.get("aggregate_handling") == "FORCE_AGGREGATES":  # GROUP BY ALL
         keys = selected
-    if any(map(same.star, keys)):
+    if any(map(same.whole, keys)):
         return True
     return same.one_row(keys)
 
