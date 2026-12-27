@@ -1573,7 +1573,7 @@ ithax-ml query "SELECT avg(amount) FROM shop.orders" --large --fresh
 
 In Python: `p.query("SELECT ...", large=True, fresh=True)`. `large` reads a large table without the question, `fresh` asks the databases again.
 
-Worth knowing: `SELECT *` also brings columns with personal data. A text such as `N/A` stays a text here, while a copy counts it as a blank. Each table is read at its own moment. AI assistants can't ask a database this way: they copy a table, after your yes.
+Worth knowing: `SELECT *` also brings columns with personal data. A text such as `N/A` stays a text here, while a copy counts it as a blank. The tables of one PostgreSQL server are read as of one moment. ClickHouse can't do that, and the answer says so. Different servers are read one after the other. AI assistants can't ask a database this way: they copy a table, after your yes.
 
 ### Keep a finished table up to date
 
