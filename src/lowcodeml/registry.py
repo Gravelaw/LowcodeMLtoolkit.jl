@@ -18,6 +18,7 @@ import polars as pl
 
 from . import (
     against,
+    as_shown,
     card,
     forecasting,
     insight,
@@ -1081,12 +1082,21 @@ def _answers(scorer: Scorer, frame: pl.DataFrame) -> pl.Series:
 
 @contextmanager
 def open_rows(
-    store: Store, source: str, options: dict | None = None, wanted: Iterable[str] = ()
+    store: Store,
+    source: str,
+    options: dict | None = None,
+    wanted: Iterable[str] = (),
+    scorer: Scorer | None = None,
 ) -> Iterator[pl.LazyFrame]:
-    """`source` is a table of the project or a file; `options` say how to read a file, as in an import. Columns of a
-    table that are `wanted` under a name it gave them come with that name."""
+    """`source` is a table of the project or a file; `options` say how to read a file, as in an import. A table comes with
+    its own fixes, but those that the model of `scorer` makes itself are left to it. Columns that are `wanted` under a
+    name that the table gave them come with that name."""
     if source in store.manifest()["tables"]:
-        yield tables.source_scan(store, source).rename(renames.for_model(store, source, wanted))
+        if scorer:
+            found = as_shown.for_scorer(store, scorer, source, more=wanted)
+        else:
+            found = as_shown.rows(store, source, {}, [], more=wanted)
+        yield found.named
         return
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
         yield open_source(Path(source), Path(work), options or {})[0]
@@ -1100,8 +1110,13 @@ def rows_for(
     said before about files with the same columns."""
     inputs, model = core.read_inputs(scorer.spec), renames.key_of(scorer.folder)
     if source in store.manifest()["tables"]:
-        lf = tables.source_scan(store, source)
-        yield renames.for_version(store, model, lf, inputs, rename, source)
+        columns = tables.table_meta(store, source)["columns"]
+        found = as_shown.for_scorer(
+            store, scorer, source, rename or renames.remembered(store, model, columns)
+        )
+        yield renames.as_learned(found.lf, found.names, inputs)
+        if rename:
+            renames.remember(store, model, columns, found.names)
         return
     with open_rows(store, source, options) as lf:
         yield renames.for_version(store, model, lf, inputs, rename)

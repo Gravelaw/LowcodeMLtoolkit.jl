@@ -718,6 +718,8 @@ def score_file(
             request["read_as"] = rename
         if "sources" in origin:
             request["sources"] = origin["sources"]
+        if "fixes" in origin:
+            request["fixes"] = origin["fixes"]
         if scorer.names_sha256:  # other names are another answer
             request["names_sha256"] = scorer.names_sha256
         if plan:
@@ -728,6 +730,7 @@ def score_file(
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
             same = same and earlier.get("read_as") == request.get("read_as")
+            same = same and earlier.get("fixes") == request.get("fixes")
             same = same and earlier.get("reasons", 0) == reasons
             same = same and earlier.get("with_ids", False) == with_ids
             same = same and (earlier.get("rejected") is not None) == bool(rejects)
