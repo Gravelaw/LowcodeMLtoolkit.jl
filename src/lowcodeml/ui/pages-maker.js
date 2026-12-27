@@ -1,13 +1,15 @@
 // The chart builder of Explore: choose columns and the chart that fits them stands beside, drawn anew at each change.
 // Which kind fits, and what else the same columns can be, comes from the server (chartmaker.py).
+import { aboutPart } from "./pages-about.js";
+import { askNames } from "./pages-codes.js";
 import { aged, button, closer, dialog, field, fold, form, h, input, problem, select, tell, toast } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { byWords, drawChart, HOW, whereField } from "./pages-charts.js";
 
 const PERIODS = [["fit", "What fits the dates"], ["day", "Each day"], ["week", "Each week"], ["month", "Each month"], ["quarter", "Each quarter"], ["year", "Each year"], ["weekday", "Weekday, Monday to Sunday"], ["hour", "Hour of the day"]];
 const MAPS = [["together", "Columns that move together"], ["groups", "Groups compared on many columns"], ["matrix", "Every pair of numbers"]];
-const PAIRS = ["beside", "stacked", "share", "heatmap", "lean"], POINTS = ["scatter", "trend", "smooth", "contours", "density", "hexagons", "bubbles"], SECOND = ["bubbles", "gaps"], ORDERED = ["bars", "beside", "stacked", "share", "box", "steps", "averages", "violin", "ridges", "strip", "swarm", "gaps", "lollipop", "lean"];
-const IN_PANELS = ["line", "bars", "beside", "stacked", "share", "histogram", "curve", "cumulative", "box", "averages", "scatter", "trend", "smooth", "density", "hexagons", "contours"];
+const PAIRS = ["beside", "stacked", "share", "heatmap", "lean"], POINTS = ["scatter", "trend", "smooth", "distance", "contours", "density", "hexagons", "bubbles"], SECOND = ["bubbles", "gaps"], ORDERED = ["bars", "beside", "stacked", "share", "box", "steps", "averages", "violin", "ridges", "strip", "swarm", "gaps", "lollipop", "lean"];
+const IN_PANELS = ["line", "bars", "beside", "stacked", "share", "histogram", "curve", "cumulative", "box", "averages", "scatter", "trend", "smooth", "distance", "density", "hexagons", "contours"];
 
 /** The columns of a clustermap. Until someone ticks a box, the choice is left to the server. */
 function columnChoice(options, usual, start) {
@@ -32,7 +34,7 @@ export function makerForm({ app, name, columns, holder }) {
   const also = select([["", "Nothing"], ...columns.numbers.map((c) => [c, c])], ""), areaParts = select([["amount", "Amounts"], ["share", "Shares of 100%"]], "amount"), middle = input("", { placeholder: "Decided by the answers" }), week = select([["monday", "Monday"], ["sunday", "Sunday"]], "monday");
   const smoothing = select([["0.5", "Less, more detail"], ["1", "Usual"], ["2", "More"]], "1"), bars = input("", { type: "number", min: 1, max: 100, placeholder: "Decided by the data" }), height = select([["share", "Percent of each group"], ["rows", "Number of rows"]], "share");
   const shows = select([["range", "How sure the average is (95% range)"], ["spread", "How far the rows spread (SD)"]], "range"), method = select([["spearman", "Steady rise or fall (Spearman)"], ["pearson", "Straight line (Pearson)"], ["strength", "Any link, labels too (0 to 1)"]], "spearman");
-  const order = select([["size", "The largest first"], ["name", "By name"]], "size"), groups = input("", { type: "number", min: 1, max: 30, placeholder: "30" }), [where, whereBox] = whereField();
+  const order = select([["size", "The largest first"], ["name", "By name"]], "size"), groups = input("", { type: "number", min: 1, max: 30, placeholder: "30" }), [where, whereBox] = whereField(app);
   const own = { kind: "", summary: false, saved: null }; // what somebody chose; the rest is left to the rules
   const plain = (c) => !["id", "ignore", "weight"].includes(roles[c]) && (roles[c] || !/^U?SUBJID$|(^|_)id$/i.test(c));
   const ticks = h("div");
@@ -105,7 +107,7 @@ export function makerForm({ app, name, columns, holder }) {
     try {
       if (isMap()) offer();
       answer = await app.act("chart", { table: name, ...wanted() });
-      if (mine === latest) shown = drawChart(app, name, answer);
+      if (mine === latest) shown = [...drawChart(app, name, answer), askNames(app, name, answer.unnamed, async () => { await app.reload(); redraw(); }), aboutPart(app, name, answer.settings)].filter(Boolean);
     } catch (error) {
       shown = [problem(error)];
     }

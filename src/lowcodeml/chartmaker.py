@@ -6,19 +6,21 @@ Numbers are never saved, so a chart that is opened again shows the table as it i
 from __future__ import annotations
 
 import datetime
+import random
+import re
 import uuid
 from typing import Any
 
 import polars as pl
 
-from . import amounts, charts, cluster, explore, shapes
+from . import amounts, charts, cluster, codes, explore, shapes
 from . import data as tables
 from .chartkinds import DATE, KINDS, LABEL, NUMBER, find_kind, fitting
 from .portable import ROW, PipelineError, rename_in_formula
 from .project import Store, file_lock, now, read_json, write_json
 from .stats import show
 
-RULES = 1  # raise it when the rules below suggest another kind for the same columns
+RULES = 2  # raise it when the rules below suggest another kind for the same columns
 MANY_ROWS = 20_000  # from here on points hide each other
 MANY_LABELS = 6
 FEW_NUMBERS = 12  # whole numbers with so few different values are codes, such as a phase or a grade
@@ -53,7 +55,7 @@ PANELS = 12
 # Kinds whose panels can be compared. The labels of the others would stand in another order in each panel.
 IN_PANELS = (
     "line", "bars", "beside", "stacked", "share", "histogram", "curve", "cumulative", "box", "averages", "scatter",
-    "trend", "smooth", "density", "hexagons", "contours",
+    "trend", "smooth", "distance", "density", "hexagons", "contours",
 )  # fmt: skip
 OPTIONS: dict[str, tuple[str, ...]] = {
     "histogram": ("bars", "height"),
@@ -92,6 +94,23 @@ def _holds(lf: pl.LazyFrame, schema: pl.Schema, column: str) -> str:
     return NUMBER
 
 
+_COURSE = re.compile(
+    r"(^|[^a-z])(visit|week|month|day|cycle|wave|stage|year|hour|time|step|round)s?([^a-z]|$)", re.I
+)
+
+
+def _in_steps(store: Store, table: str, schema: pl.Schema, column: str) -> bool:
+    """Whether whole numbers have an order, such as visits or a grade, so that a line may join them."""
+    if entry := codes.codes_of(store, table).get(column):
+        return entry["kind"] == "steps"
+    return column in schema and schema[column].is_integer() and _goes_on(store, table, column)
+
+
+def _goes_on(store: Store, table: str, column: str) -> bool:
+    """Whether the steps follow each other in time, by the name of the column or its use."""
+    return store.table_entry(table)["roles"].get(column) == "time" or bool(_COURSE.search(column))
+
+
 def _another_number(store: Store, table: str, schema: pl.Schema, taken: tuple) -> str | None:
     """The first number that could be the size of a bubble or the second of two dots."""
     roles = store.table_entry(table)["roles"]
@@ -111,6 +130,8 @@ def _suggest(lf: pl.LazyFrame, s: dict, holds: dict, kinds: list[str]) -> str:
         sizes = lf.select(
             pl.col(s["across"]).n_unique().alias("a"), pl.col(s["colour"]).n_unique().alias("b")
         )
+        if kinds[0] == "line":
+            return "line"
         return "heatmap" if min(sizes.collect().row(0)) > MANY_LABELS else "beside"
     if across == LABEL and up == NUMBER:
         return "bars" if s["summary"] else "box"
@@ -152,6 +173,9 @@ def chart(
     if summary not in (None, *(k for k in explore.AGGREGATES if k != "rows")):
         raise PipelineError(f"Unknown summary '{summary}'. Use one of: {', '.join(explore.AGGREGATES)}.")
     options = {k: v for k, v in (options or {}).items() if v is not None}
+    known = sorted({"axes", *(name for names in OPTIONS.values() for name in names)})
+    if unknown := [k for k in options if k not in known]:
+        raise PipelineError(f"Unknown option '{unknown[0]}'. Use one of: {', '.join(known)}.", "usage")
     axes = options.pop("axes", "same")
     if axes not in ("same", "own"):
         raise PipelineError("axes must be same or own.")
@@ -211,6 +235,10 @@ def chart(
         and not s["colour"]
     ):
         kinds.append("histogram")  # few whole numbers: labels, or a number after all
+    if holds["across"] == LABEL and _in_steps(store, table, schema, s["across"]):
+        # A course over visits reads best as a line. Without a figure for each visit, their spread comes first.
+        course = s["up"] and s["summary"] and s["colour"] and _goes_on(store, table, s["across"])
+        kinds = ["line", *kinds] if course else [*kinds, "line"]
     if yes_no:
         kinds = [k for k in kinds if k in YES_NO]
         kinds = kinds if s["colour"] else [k for k in kinds if k != "gaps"]
@@ -274,11 +302,55 @@ def chart(
         "kind": chosen,
         "title": KINDS[chosen].title,
         "suggested": suggested,
+        "unused": [k for k in options if k not in kept],
+        "unnamed": [] if maps else _unnamed(store, table, schema, [across, s["colour"], panels], holds),
         "kinds": {k: KINDS[k].title for k in kinds},
         "settings": {"rules": RULES} | {k: v for k, v in settings.items() if v not in (None, {})},
         "made_from": tables.fingerprint(store, table),
         "result": result,
     }
+
+
+def with_unused(drawn: dict) -> dict:
+    """The same chart with a note on options that its kind does not have. Not for the page: there the settings of
+    other kinds stay on purpose, for when somebody changes the kind back."""
+    if drawn["unused"]:
+        names = " and ".join(drawn["unused"])
+        drawn["result"]["notes"].append(
+            f"Not used: {names}. A chart of the kind {drawn['kind']} has no such option."
+        )
+    return drawn
+
+
+def _unnamed(store: Store, table: str, schema: pl.Schema, items: list[str | None], holds: dict) -> list[str]:
+    """Columns whose numbers stand as labels in this chart and have no names yet."""
+    known = codes.codes_of(store, table)
+    return [
+        c
+        for c in dict.fromkeys(items)
+        if c in schema
+        and schema[c].is_integer()
+        and c not in known
+        and not tables.names_rows(c)
+        and not _COURSE.search(c)  # visit 3 is a name already
+        and (c != items[0] or holds["across"] == LABEL)
+    ]
+
+
+def _thin(kind: str, result: dict, most: int) -> bool:
+    """Of the rows that a panel draws one by one, keep at most `most`, chosen at random. Say whether any went."""
+    single = kind in ("scatter", "trend", "smooth", "distance")
+    holders = [result] if single else result["groups"] if kind == "box" else []
+    before = sum(len(one["points"]) for one in holders)
+    if before <= most:
+        return False
+    for one in holders:
+        keep, pick = max(1, most * len(one["points"]) // before), random.Random(0)
+        held = one["points"]
+        one["points"] = [held[i] for i in sorted(pick.sample(range(len(held)), min(keep, len(held))))]
+    if single:
+        result["note"] = f"{len(result['points']):,} of {result['usable']:,} points drawn"
+    return True
 
 
 def _panels(
@@ -296,11 +368,13 @@ def _panels(
     in which order, so that the same place means the same in every panel."""
     from .dashboards import condition
 
+    known = codes.codes_of(store, table)
     sizes = lf.group_by(panels).agg(n=pl.len()).collect(engine="streaming")
     ranked = sizes.sort(["n", panels], descending=[True, False], nulls_last=True)
     shown = ranked.head(PANELS)
-    if explore.has_order(shown.schema[panels]):
+    if explore.has_order(shown.schema[panels]) and known.get(panels, {}).get("kind") != "labels":
         shown = shown.sort(panels, nulls_last=True)
+    names = charts._names(codes.named(shown.lazy(), known, [panels]).collect()[panels])
     limits = [f"({where})"] if where else []
     drawn_labels = _colours(whole, kind)
     if s["colour"] and drawn_labels is not None:
@@ -309,13 +383,13 @@ def _panels(
                 f"In panels a stack needs a colour with at most {charts.SERIES} values, and {s['colour']} has more."
             )
         if explore.part_of(s["colour"], lf.collect_schema()) is None:
-            limits.append(f"({condition(lf, {'column': s['colour'], 'values': drawn_labels})})")
+            limits.append(f"({condition(lf, {'column': s['colour'], 'values': drawn_labels}, known)})")
     across = whole["by"][0] if isinstance(whole.get("by"), list) else s["across"]
     # Beside each other the label with few values may have got the colours. The panels keep that.
     own = s | ({"across": whole["by"], "colour": whole["split"]} if kind == "beside" else {"across": across})
     out, empty = [], []
-    for name, rows in zip(charts._names(shown[panels]), shown["n"], strict=True):
-        only = " and ".join([*limits, f"({condition(lf, {'column': panels, 'values': [name]})})"])
+    for name, rows in zip(names, shown["n"], strict=True):
+        only = " and ".join([*limits, f"({condition(lf, {'column': panels, 'values': [name]}, known)})"])
         try:
             one = _draw(store, table, kind, own, only, None, options, turn=False, like=whole)
         except PipelineError as error:
@@ -330,6 +404,8 @@ def _panels(
         out.append({"name": name, "rows": rows, "sentence": said, "result": one})
     if not out:
         raise PipelineError(f"No value of {panels} has rows to draw.", "empty")
+    each = charts.MARKS // len(out)
+    thinned = [_thin(kind, one["result"], each) for one in out]
     if "most" in whole and kind in (
         "density",
         "hexagons",
@@ -342,6 +418,8 @@ def _panels(
         notes.append(f"Drawn are the {PANELS} largest of {ranked.height:,} values of {panels}.")
     if drawn_labels and (whole.get("left_out_count") or whole.get("rest")):
         notes.append(f"The panels show {', '.join(drawn_labels)} of {s['colour']}.")
+    if any(thinned):
+        notes.append(f"Each panel draws at most {each:,} single rows, chosen at random.")
     if empty:
         notes.append(f"Nothing to draw for {panels} = {', '.join(empty)}.")
     return {"panels": out, "panels_of": panels, "notes": notes}
@@ -489,7 +567,7 @@ def _sentence(kind: str, r: dict) -> str:
 
 def _summary_sentence(r: dict) -> str:
     by, measure = r["by"], r["measure"]
-    period = by[0].rpartition(":")[2] if r.get("places") else None
+    period = by[0].rpartition(":")[2] if r.get("places") and not r.get("scale") else None
     rows = [x for x in r["rows"] if x[measure] is not None]
     if r.get("places"):  # a period that is not over yet is no low point
         ends = {"first": r["places"][0], "last": r["places"][-1]}
@@ -557,7 +635,8 @@ def _draw(
     figure = {"how": summary or "rows", "value": up if summary else None, "where": where}
     if kind in ("line", "bars"):
         by = [across, *([colour] if colour else [])]
-        return explore.summarize(store, table, by, **figure, chart=True)
+        scale = kind == "line" and ":" not in across
+        return explore.summarize(store, table, by, **figure, chart=True, scale=scale)
     if kind in charts.FORMS:
         turned = turn and kind == "beside"
         return charts.grouped_bars(store, table, across, colour, **figure, form=kind, turn=turned)
@@ -600,6 +679,8 @@ def _draw(
         return shapes.lanes(store, table, number, by, form=kind, smoothing=smoothing, where=where)
     if kind in ("trend", "smooth"):
         return shapes.trend(store, table, across, up, smooth=kind == "smooth", where=where)
+    if kind == "distance":
+        return shapes.distance(store, table, across, up, where=where)
     if kind == "contours":
         return shapes.contours(store, table, across, up, where=where)
     if kind == "averages":
@@ -653,7 +734,7 @@ def save_chart(
     unknown = set(settings) - {"rules", *SETTINGS}
     if unknown:
         raise PipelineError(
-            f"Unknown settings: {', '.join(sorted(unknown))}. A saved chart holds no numbers."
+            f"Unknown settings: {', '.join(sorted(unknown))}. A saved chart holds no numbers. Settings: {', '.join(SETTINGS)}."
         )
     # It has to draw, and what it decided by itself is saved, so that new rules never change an old chart.
     fixed = draw_from(store, table, settings)["settings"]

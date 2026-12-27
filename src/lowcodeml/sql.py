@@ -30,7 +30,7 @@ from . import data as tables
 from . import portable as core
 from . import renames
 from .portable import PipelineError
-from .project import Store, check_name
+from .project import ACTOR, Store, check_name
 from .sql_words import explained, unreadable
 
 # Lists of what is allowed, not of what is forbidden: something new in DuckDB is then refused, not let in.
@@ -214,6 +214,9 @@ def keep_result(
     if name in known and "inputs" not in tables.table_meta(store, name)["source"]:
         raise PipelineError(f"'{name}' was imported from a file. Choose another name.", "exists")
 
+    if defaults is None:
+        defaults = {"types": {}, "roles": {}}
+
     def fetch(work: Path) -> tuple[Path, dict]:
         result, notes, _, names = _run(store, sql, work)
         if name in names:
@@ -231,6 +234,8 @@ def keep_result(
             meta["source"]["without"] = without
         kept = pl.scan_parquet(result, glob=False).collect_schema().names()
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
+        if came_from is None:
+            defaults["codes"] = _codes(store, names, result, kept)
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if made_up := _guessed(store, names, kept, came_from or {}):
@@ -241,8 +246,12 @@ def keep_result(
         return result, meta
 
     options, names = dict(options or {}), {}
-    kind = next((k for k in ("combine", "reshape") if k in options), None)
+    kind, unsure = next((k for k in ("combine", "reshape") if k in options), None), []
     if kind and made:
+        if name in store.manifest()["tables"]:
+            meta = tables.table_meta(store, name)
+            if was := meta["options"].get(kind):
+                unsure = renames.unsure(store, was, meta["source"].get("made") or {})
         stored, names = renames.pass_on(store, name, kind, made, options)
         if stored:
             chosen = ", ".join(f"{quoted(c)} AS {quoted(stored[c])}" for c in made)
@@ -258,13 +267,22 @@ def keep_result(
                     for link in options["copied"]
                 ]
     options = {"sql": sql.strip(), **options}
-    result = tables.add_table(
-        store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
-    )
+    with tables.made_again(name):
+        result = tables.add_table(
+            store, name, fetch, like=like, options=options, defaults=defaults, **(fits or {})
+        )
+    if kind and "named" in options[kind]:
+        tables.keep_named(store, name, kind, options[kind]["named"])
     if names:
         tables.set_steps(store, name, [*store.table_entry(name)["steps"], {"op": "rename", "names": names}])
         said = ", ".join(f"{a} is now {b}" for a, b in names.items())
         result["notes"] = [*result.get("notes", []), f"New names from the tables behind it: {said}."]
+    if unsure:
+        result["notes"] = [
+            *result.get("notes", []),
+            f"{', '.join(unsure)}: this name belonged to another column before, and this table was saved when the app did "
+            "not note which one was meant. The column that has the name today was used. Check that it is the right one.",
+        ]
     return result
 
 
@@ -320,11 +338,23 @@ def _percent_notes(
     return list(out.values())
 
 
-def _no_new_values(before: Path, after: Path, column: str) -> bool:
+def _codes(store: Store, names: list[str], result: Path, kept: list[str]) -> dict[str, dict]:
+    """The names for codes of columns that came through unchanged. Two tables that name a column differently say
+    nothing about it."""
+    out: dict[str, dict] = {}
+    for table in names:
+        for column, entry in store.table_entry(table).get("codes", {}).items():
+            if column in kept and _no_new_values(tables.scoped_file(store, table)[0], result, column, False):
+                out[column] = entry if out.get(column, entry) == entry else {}
+    return {c: e for c, e in out.items() if e}
+
+
+def _no_new_values(before: Path, after: Path, column: str, numbers: bool = True) -> bool:
     was, now = (pl.scan_parquet(p, glob=False) for p in (before, after))
-    if column not in was.collect_schema() or not now.collect_schema()[column].is_numeric():
+    if column not in was.collect_schema() or (numbers and not now.collect_schema()[column].is_numeric()):
         return False
-    was, now = (f.select(pl.col(column).cast(pl.Float64)).drop_nulls().unique() for f in (was, now))
+    kind = pl.Float64 if now.collect_schema()[column].is_numeric() else pl.String
+    was, now = (f.select(pl.col(column).cast(kind)).drop_nulls().unique() for f in (was, now))
     return now.join(was, on=column, how="anti").select(pl.len()).collect(engine="streaming").item() == 0
 
 
@@ -376,7 +406,7 @@ def _run(
     `watched` is around the work, with the connection that does it.
     """
     known = store.manifest()["tables"]
-    wanted = _check(sql)
+    wanted = _check(sql, _careful(store))
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
     with session(store, names, folder, sql) as (connection, notes, scope), watched(connection):
@@ -395,12 +425,15 @@ def session(
         raise PipelineError(
             f"SQL cannot tell these tables apart: {', '.join(names)}. Import one under another name."
         )
-    notes, scopes, views = [], [], {}
+    notes, scopes, views, closed = [], [], {}, _closed(store)
     for name in names:
+        if ACTOR.get():
+            tables.wait_for_yes(store, name)
         path, hidden, scope = tables.scoped_file(store, name)
-        views[name] = (path, hidden)
+        columns = [*pl.scan_parquet(path, glob=False).collect_schema()]
+        views[name] = (path, [*hidden, *(c for c in columns if c in closed and c not in hidden)])
         scopes.append(f"{name}: {scope['note']}")
-        columns = [c.lower() for c in pl.scan_parquet(path, glob=False).collect_schema()]
+        columns = [c.lower() for c in columns]
         if len(set(columns)) < len(columns):
             notes.append(
                 f"'{name}' has column names that differ only in capitals. SQL adds _1 to the second one."
@@ -421,13 +454,35 @@ def session(
                 "forbidden",
             ) from error
         except duckdb.Error as error:
-            raise explained(error, sql, _all_columns(store) if sql else None) from error
+            careful = _careful(store)
+            raise explained(error, sql, _all_columns(store) if sql else None, careful) from error
+
+
+def _careful(store: Store) -> bool:
+    """Whether an AI assistant asks, in a project that sends it no values."""
+    from .assistants import settings
+
+    return bool(ACTOR.get()) and settings(store)["send"] != "rows"
+
+
+def _closed(store: Store) -> set[str]:
+    """Columns that do not exist for whoever asks: those that an AI assistant must never receive."""
+    if not ACTOR.get():
+        return set()
+    from .assistants import settings
+
+    return set(settings(store)["never"])
 
 
 def _all_columns(store: Store) -> dict[str, list[str]]:
     """The columns of every table by name, without opening their rows."""
+    closed = _closed(store)
     return {
-        name: [*tables.table_types(store, name), *tables.derived_columns(store, name)]
+        name: [
+            c
+            for c in [*tables.table_types(store, name), *tables.derived_columns(store, name)]
+            if c not in closed
+        ]
         for name in store.manifest()["tables"]
     }
 
@@ -436,9 +491,9 @@ def _origins(store: Store, names: list[str]) -> dict[str, list[str]]:
     """The imported files behind these tables, each with the splits whose test rows were left out."""
     found: dict[str, set[str]] = {}
     for name in names:
-        lock = tables.lock_of(store, name)
+        locks = set(tables.splits_of(store, name))
         for sha, left_out in tables.origins(tables.table_meta(store, name)).items():
-            splits = set(left_out) | ({lock} if lock else set())
+            splits = set(left_out) | locks
             found[sha] = found[sha] & splits if sha in found else splits
     return {sha: sorted(splits) for sha, splits in found.items()}
 
@@ -451,7 +506,9 @@ def _without(store: Store, names: list[str]) -> list[str]:
     found = []
     for name in names:
         found += tables.table_meta(store, name)["source"].get("without", [])
-        if (lock := tables.lock_of(store, name)) and (test := get_split(store, lock)["rows"]["test"]):
+        if (lock := tables.lock_of(store, name)) and (
+            test := tables.test_count(store, name, get_split(store, lock))
+        ):
             found.append(f"{test:,} test rows of {name}")
     return list(dict.fromkeys(found))
 
@@ -520,12 +577,18 @@ def _lock(connection: duckdb.DuckDBPyConnection) -> None:
     connection.execute("SET lock_configuration = true")
 
 
-def _check(sql: str) -> set[str]:
-    """Refuse everything but one reading query. Returns the table names in it, also names it defines itself."""
+def syntax(sql: str) -> dict:
+    """The query as DuckDB reads it: a tree. With `error` if it cannot be read."""
+    with duckdb.connect(":memory:") as parser:
+        return json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+
+
+def _check(sql: str, careful: bool = False) -> set[str]:
+    """Refuse everything but one reading query. Returns the table names in it, also names it defines itself. With
+    `careful` it may not write values into the text of an error either."""
     if not sql.strip():
         raise PipelineError("Write a query first, such as SELECT * FROM my_table.")
-    with duckdb.connect(":memory:") as parser:
-        parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+    parsed = syntax(sql)
     only = "Only one query that reads rows can run here: SELECT, or WITH followed by SELECT."
     if parsed["error"]:
         if parsed.get("error_type") == "parser":
@@ -552,6 +615,8 @@ def _check(sql: str) -> set[str]:
                         "import a file first, then query it.",
                         "forbidden",
                     )
+            if careful and str(node.get("function_name")).lower() == "error":
+                raise PipelineError("error() is not available here.", "forbidden")
             if kind == "BASE_TABLE":
                 names.add(node["table_name"])
             for item in node.values():
@@ -559,6 +624,120 @@ def _check(sql: str) -> set[str]:
 
     walk(parsed["statements"])
     return names
+
+
+def columns_read(
+    sql: str, columns: list[str], known: set[str], targets: set[str] = frozenset()
+) -> dict[str, set[str]]:
+    """For the columns of a query, the names of the columns that they were computed from, in small letters. `known`
+    are those of the tables that it reads. If the query is more than one plain SELECT, each column counts as computed
+    from everything that is named anywhere in it: under the name of one column can be the values of another.
+
+    What chooses the rows counts for every column, because a blank then tells as much as a value. Only that one of the
+    `targets` has a value at all says nothing about it."""
+    with duckdb.connect(":memory:") as parser:
+        parsed = json.loads(parser.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()[0][0])
+    if parsed["error"] or len(parsed["statements"]) != 1:
+        return dict.fromkeys(columns, known)
+    query = parsed["statements"][0]["node"]
+
+    def found(node) -> list[dict]:
+        nodes = node if isinstance(node, list) else list(node.values()) if isinstance(node, dict) else []
+        own = [node] if isinstance(node, dict) and "type" in node else []
+        return own + [f for item in nodes for f in found(item)]
+
+    parts = found(query)
+    counts = [n for n in parts if n.get("function_name") in ("count", "count_star")]
+    rows = {id(star) for n in counts for star in found(n["arguments"]) if star.get("class") == "STAR"}
+    # A join can also find its rows by the values of a column, so its conditions tell something about all columns.
+    joins = {str(c).lower() for n in parts for c in n.get("using_columns") or []} & known
+    new = {n["alias"].lower() for n in parts if n.get("class") and n.get("alias")}
+    anything = joins
+    for part in parts:
+        kind, called = part.get("class"), [n.lower() for n in part.get("column_names") or []]
+        if (
+            (kind in ("STAR", "POSITIONAL_REFERENCE") and id(part) not in rows)
+            or part.get("column_name_alias")
+            or part.get("ref_type") == "NATURAL"
+        ):
+            anything = known
+        elif kind == "COLUMN_REF":  # a name that nobody gave can be a whole row
+            anything = anything | ({*called} & known if {*called} & {*known, *new} else known)
+    everything = dict.fromkeys(columns, anything)
+    hard = {"SUBQUERY", "TABLE_FUNCTION", "PIVOT", "EXPRESSION_LIST", "SHOW_REF"}
+    if (
+        query["type"] != "SELECT_NODE"
+        or query["cte_map"]["map"]
+        or any(
+            n["type"] in hard or n.get("column_name_alias") or n.get("ref_type") == "NATURAL" for n in parts
+        )
+    ):
+        return everything
+
+    def names(node) -> set[str] | None:
+        """None: something in it cannot be told."""
+        out: set[str] = set()
+        for part in found(node):
+            kind = part.get("class")
+            if kind in ("STAR", "POSITIONAL_REFERENCE", "LAMBDA") and id(part) not in rows:
+                return None
+            if kind == "COLUMN_REF":
+                name = next(
+                    (n.lower() for n in part["column_names"][::-1] if n.lower() in {*known, *said}), None
+                )
+                if name is None:
+                    return None
+                out |= said.get(name, set()) | ({name} & known)
+        return out
+
+    said: dict[str, set[str]] = {}  # new names, which a later column of the same query can use
+    every, plain = False, {}
+    for item in query["select_list"]:
+        if item["class"] == "STAR":
+            if item.get("columns") or item.get("replace_list") or item.get("rename_list") or item.get("expr"):
+                return everything
+            every = True
+            continue
+        name = (item["alias"] or (item["column_names"][-1] if item["class"] == "COLUMN_REF" else "")).lower()
+        read = names(item)
+        if read is None or not name:
+            continue
+        said[name] = plain[name] = read | said.get(name, set())
+
+    def told(condition: dict | None) -> list:
+        """The parts of a condition, without those that only ask for rows with a target."""
+        if condition and condition["type"] == "CONJUNCTION_AND":
+            return [c for child in condition["children"] for c in told(child)]
+        if condition and condition["type"] == "OPERATOR_IS_NOT_NULL":
+            column = condition["children"][0]
+            if column.get("class") == "COLUMN_REF" and column["column_names"][-1].lower() in targets - {
+                *said
+            }:
+                return []
+        return [condition]
+
+    rest = {k: v for k, v in query.items() if k not in ("select_list", "modifiers", "where_clause")}
+    chosen = [rest, told(query["where_clause"])]
+    # An order chooses rows only together with a limit, or with one row for each value.
+    if any(m["type"].startswith("LIMIT") or m.get("distinct_on_targets") for m in query["modifiers"]):
+        orders = [o["expression"] for m in query["modifiers"] for o in m.get("orders") or []]
+        if any(o["class"] == "CONSTANT" for o in orders):  # the number of a column
+            return everything
+        chosen.append(query["modifiers"])
+    matched = names(chosen)
+    if matched is None:
+        return everything
+    matched |= joins
+    out = {}
+    for column in columns:
+        name = column.lower()
+        if name in plain:
+            out[column] = matched | plain[name] | ({name} if every and name in known else set())
+        elif every and name in known:
+            out[column] = matched | {name}
+        else:
+            out[column] = anything
+    return out
 
 
 def write(

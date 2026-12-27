@@ -68,7 +68,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
         dev = None
         if pattern:
             answers = pl.read_parquet(source / "rows.parquet", glob=False)
-            weight = told = None
+            weight = told = core.row_weights(answers, {"weight": scorer.spec.get("weight") and "weight"})
             rows, answers = answers[ROW], _names(answers["answer"], run["task"])
             if (source / insight.CENTER).is_file():
                 shutil.copyfile(source / insight.CENTER, work / insight.CENTER)
@@ -112,6 +112,7 @@ def register(store: Store, run_id: str | int, name: str) -> dict:
             "target": scorer.spec["target"],
             "classes": scorer.spec.get("labels") or scorer.spec["classes"],
             "event": _event(scorer.spec),
+            **({"codes": run["codes"]} if run.get("codes") else {}),
             "threshold": scorer.spec["threshold"],
             "forecast": {k: scorer.spec["split"][k] for k in ("horizon", "every", "time", "group")}
             if scorer.forecasts
@@ -351,7 +352,7 @@ def _pattern_facts(run: dict) -> list[str]:
     found = run["result"]
     if run["task"] == "clustering":
         return [
-            f"- {patterns.called(g)} ({g['share']:.0%} of rows"
+            f"- {patterns.called(g)} ({g['share']:.0%} of {'the weight' if run['spec'].get('weight') else 'rows'}"
             + (f"; comes back {patterns.returns(g)}" if "comes_back" in g else "")
             + f"): {'; '.join(g['traits']) or 'close to the average row'}"
             + (f". {g['note']}" if g.get("note") else "")
@@ -484,14 +485,16 @@ def extra_of(path: Path) -> str | None:
 def version_folder(store: Store, name: str, version: int | str = "production") -> Path:
     home = store.path / "models" / check_name(name, "model name")
     if not home.is_dir():
-        raise PipelineError(f"No model named '{name}'.", "not_found")
+        names = [m["name"] for m in list_models(store)]
+        raise PipelineError(f"No model named '{name}'. Models: {', '.join(names) or 'none'}.", "not_found")
     if version == "production":
         version = _pointer(home)["production"]
         if version is None:
             raise PipelineError(f"No version of '{name}' is in production.", "not_found")
     folder = home / f"{int(version):04d}"
     if not folder.is_dir():
-        raise PipelineError(f"'{name}' has no version {version}.", "not_found")
+        there = ", ".join(str(int(f.name)) for f in sorted(home.iterdir()) if f.name.isdigit()) or "none"
+        raise PipelineError(f"'{name}' has no version {version}. Versions: {there}.", "not_found")
     return folder
 
 

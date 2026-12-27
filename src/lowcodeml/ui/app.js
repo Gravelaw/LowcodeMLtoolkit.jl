@@ -3,6 +3,7 @@ import { ApiError, blame, button, checkbox, closer, connection, dialog, edge, em
 import { icon } from "./icons.js";
 import { strip } from "./strip.js";
 import { showWork, tableLinks, tableList } from "./menu-tables.js";
+import { assistantSections } from "./assistants.js";
 import { addData } from "./pages-add.js";
 import { dataPage, removeTable, unsaved } from "./pages-data.js";
 import { toBoard } from "./pages-boards.js";
@@ -67,7 +68,7 @@ let changes = 0, known = 0, saving = 0;
 /** What was asked for each result, so that one in the report can be asked again. */
 const requests = new WeakMap();
 const asks = (result, action, params) => {
-  if (result && typeof result === "object") requests.set(result, { action, params });
+  if (result && typeof result === "object") requests.set(action === "chart" ? result.result : result, { action, params }); // a chart is kept with its numbers
   return result;
 };
 app.act = async (action, params) => {
@@ -75,6 +76,7 @@ app.act = async (action, params) => {
     return await act(action, params);
   } catch (error) {
     if (error.code === "open_times" && error.details[0] && (await askUntil(error))) return act(action, params);
+    if (error.code === "unsure" && (await mayExplore(error))) return act(action, params);
     throw error;
   }
 };
@@ -111,7 +113,7 @@ app.run = async (kind, params, title, { say, at, always, stays, words } = {}) =>
   } catch (error) {
     if (always || mine === turn) {
       const fits = error.code === "misfits" && (await askToFit(error, params.name));
-      if (fits) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
+      if (fits || (error.code === "unsure" && (await mayExplore(error)))) return app.run(kind, { ...params, ...fits }, title, { say, at, always, stays, words });
       throw error;
     }
     toast(`Failed: ${title}. ${error.message}`, true);
@@ -150,8 +152,23 @@ function askUntil(error) {
     box.addEventListener("close", () => done(yes));
   });
 }
-// Several parts of a page can need the same file at once: they share one question. A "not now" holds until the next page.
+// Several parts of a page can need the same file or table at once: they share one question. A "not now" holds until the next page.
 const asked = new Map();
+/** A table can show locked test rows and nobody can tell which. Resolves with true once the person says that it may be explored. */
+const mayExplore = (error) => {
+  const { table, of } = error.details[0], key = `${app.id}/${table}`, whose = of.join(" and ");
+  if (!asked.has(key)) asked.set(key, new Promise((done) => {
+    let yes = false;
+    const { box, close } = dialog(`May ${table} be explored with test rows of ${whose}?`, form("Yes, explore it", async () => {
+      await act("may_explore", { table });
+      yes = true;
+      close();
+    }, h("p", null, `${table} was made before test rows of ${whose} were set aside, and nobody can tell which of its rows they are. What you see here would spoil the last check of a model.`),
+    h("p", null, `Best make ${table} again: then it comes without them.`)), [closer("Not now")]);
+    box.addEventListener("close", () => done(yes));
+  }));
+  return asked.get(key);
+};
 window.addEventListener("hashchange", () => asked.clear());
 /** Show a Python file of the project and ask whether it may run on this computer. */
 permission.ask = (project, { file, sha256 }) => {
@@ -176,12 +193,16 @@ async function askToRun(project, file, sha256) {
   });
 }
 app.board = (table, settings) => toBoard(app, table, settings);
-/** Keep a result for the report. `from` is the answer of the app it was made of. `note` is what stands under a chart; what the finding says already is left out. */
-app.keep = async ({ note, total, from, ...finding }, quiet = false) => {
-  const request = requests.get(from);
+/** The few numbers of a test that stand in no table. A text of the report can take them in, and an update compares them. */
+const of = (from) => (from.estimand ? Object.fromEntries(["estimate", "interval", "p", "statistic", "df", "effect", "n", "r_squared", "estimand", "average", "references"].filter((k) => from[k] != null).map((k) => [k, from[k]])) : null);
+/** Keep a result for the report, or only `look` at it. `from` is the answer of the app it was made of. `note` is what stands under a chart; what the finding says already is left out. */
+app.keep = async ({ note, total, from, look, ...finding }, quiet = false) => {
+  const request = requests.get(from), answer = request && of(from);
+  // With `look` nothing is kept: it is told what the result would give away.
+  if (look) return look(await post(`${app.home()}/holds`, { findings: [{ ...finding, ...(request && { request }) }] }));
   const id = app.id, said = [finding.text, finding.scope, ...(finding.notes ?? [])].join(" ").toLowerCase();
   const more = (note ?? "").split(/(?<=[.!?]) +(?=[A-Z])/).filter((one) => one && !said.includes(one.toLowerCase().replace(/[.]$/, ""))).join(" ");
-  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }), ...(request && { request }) });
+  const { count, again } = await put(`${app.home()}/findings/${crypto.randomUUID()}`, { ...finding, ...(more && { note: more }), ...(request && { request }), ...(answer && { answer }) });
   if (app.id === id) {
     app.view.findings = count;
     bar();
@@ -253,7 +274,7 @@ async function show(moveFocus = true) {
     const shown = await draw(app);
     if (mine !== turn) return;
     const title = h("h1", { tabindex: -1 }, shown.heading ?? shown.title);
-    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about)), shown.actions && h("div", { class: "acts" }, shown.actions));
+    const head = h("div", { class: "head" }, h("div", null, title, shown.about && h("p", null, shown.about), app.id && app.view?.practice && h("small", { class: "tag" }, "Made-up data for practice")), shown.actions && h("div", { class: "acts" }, shown.actions));
     const put_ = () => main.replaceChildren(...[head, shown.table && strip(app, shown.table), shown.body].flat().filter(Boolean));
     // A form that is kept is the same one after a click on a result, so its panel stays where it was scrolled to.
     const panel = main.querySelector(".split > .panel"), asked = panel?.querySelector("form"), scrolled = panel?.scrollTop;
@@ -325,6 +346,7 @@ document.getElementById("top").after(edge("Width of the menu", "menu", { pane: (
   shut: () => document.documentElement.dataset.menu === "folded", fold: foldMenu }));
 function bar() {
   const top = document.getElementById("top"), scrolled = top.querySelector(".tables ul")?.scrollTop ?? 0;
+  const typing = document.activeElement?.matches(".tables .table-search input") ? document.activeElement.selectionStart : null;
   const dark = document.documentElement.dataset.theme === "dark", { id, view } = app, shut = document.documentElement.dataset.menu === "folded";
   const side = (words) => (shut ? { title: words } : {}); // the names of the icons
   const link = (to, text, current, kind, more) => h("a", { href: to, class: kind, "aria-current": current ? "page" : null, ...more }, text);
@@ -359,6 +381,11 @@ function bar() {
   ].filter(Boolean));
   const list = top.querySelector(".tables ul");
   if (list) list.scrollTop = scrolled;
+  if (typing !== null) {
+    const search = top.querySelector(".tables .table-search input");
+    search?.focus();
+    search?.setSelectionRange(typing, typing);
+  }
   working(); // first, because its line takes room from the list
   showTable();
 }
@@ -404,8 +431,8 @@ function recentJobs() {
 }
 const JOBS = {
   import: "Import a file", query: "SQL query", save_query: "Save a query as a table", combine: "Combine tables", combine_sample: "Try a combination", reshape: "Change the shape of a table", save_reshape: "Save a reshaped table", save_combine: "Save combined tables", profile: "Measure columns",
-  suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
-  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
+  suggest_cleaning: "Look for what needs cleaning", preview_step: "Try a fix", check_rules: "Count the rows that break a rule", similar: "Find similar spellings", blank_map: "Draw the blanks", blank_patterns: "Look at the blanks", compare_tables: "Compare two tables", about: "Look at a column", stands_out: "See what stands out", keep_differences: "Save rows as a table", split: "Set test rows aside", preview_prep: "Preview the preparation", train: "Train a model", find_groups: "Find groups",
+  find_unusual: "Find unusual rows", save_result: "Save a result as a table", save_copy: "Save a table under a new name", save_file: "Write a table to a file", make_list: "Make a list to check", read_list: "Read a checked list", final_evaluation: "Score the test rows", export: "Export a run", register: "Register a model", score: "Predict", drift: "Compare with the training rows",
   add_outcomes: "Add outcomes", free_space: "Free up disk space",
 };
 /** Where the form of the Model page opens with the best settings that a tuning found before it was stopped. */
@@ -481,7 +508,7 @@ function projectsPage() {
     title: "Projects",
     about: `Each project is a folder in ${app.info.workspace}. Nothing leaves this computer.`,
     actions: rows.length > 0 && begin,
-    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file."), begin)
+    body: [app.info.slow_drive && notice("", "These projects are on a Windows drive, which is slow to read from Linux. Projects in a folder of Linux itself, such as ~/projects, open and calculate faster. Stop the app, move the folder there and start the app with the new folder."), !rows.length ? empty("Start your first project", h("p", null, "A project keeps your tables, charts, models and report together. You choose what you want to find out, then add a file. Without a file at hand, practice data shows how it works: made-up customers of a shop, some of whom leave, and their orders."), h("div", { class: "row" }, begin, button("Try it with practice data", async () => (location.hash = `#/${url((await post("practice", {})).project)}/data`))))
       : h("ul", { class: "cards" }, rows.map((p) => h("li", null,
         h("h2", null, icon("folder", 20), p.error ? p.id : h("a", { href: `#/${url(p.id)}/data` }, p.id)),
         h("p", { class: p.error ? "bad" : "" }, p.error ?? TASK_WORDS[p.task]),
@@ -500,7 +527,7 @@ function newProject() {
 
 async function projectPage() {
   const { machine, roots, version, workspace } = app.info;
-  const audit = await get(`${app.home()}/audit`);
+  const [audit, assistants] = await Promise.all([get(`${app.home()}/audit`), assistantSections(app)]);
   const purpose = select(Object.entries(TASK_WORDS), app.view.task);
   const gpu = h("span", null, button("Check", async () => {
     gpu.textContent = "Checking…";
@@ -510,8 +537,8 @@ async function projectPage() {
   const events = audit.events.toReversed().map(({ time, event, previous, ...rest }) => ({ time, event, detail: Object.entries(rest).filter(([, v]) => v != null && String(v) !== "").map(([k, v]) => `${k.replaceAll("_", " ")}: ${Array.isArray(v) ? v.join("; ") : v}`).join(", ") }));
   return {
     title: "Project settings and log",
-    about: "What this project is for, and a log of its main events.",
-    body: split([
+    about: "What this project is for, how AI assistants may work in it, and a log of its main events.",
+    body: [split([
       form("Save purpose", async () => {
         await app.act("task", { task: purpose.value });
         toast("Saved.");
@@ -520,11 +547,11 @@ async function projectPage() {
       fold("This computer", facts([["Processor cores", machine.cores], ["Memory", `${machine.memory_gb} GB`], ["Limit for one job", `${machine.job_limit_gb} GB`], ["GPU", gpu], ["Ithax-ML", version]])),
       fold("Folders the app may open", table([{ key: "name", label: "Name" }, { key: "path", label: "Folder", wrap: true }], Object.entries(roots).map(([name, path]) => ({ name, path }))),
         h("p", null, `Projects are in ${workspace}. To allow another folder, start the app with `, h("code", null, "ithax-ml ui --root FOLDER"), ".")),
-    ], section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
+    ], assistants), section("Audit log", audit.intact ? "No line was changed or removed in the middle." : null,
       h("p", null, "It lists imports, new, copied, saved and removed tables, cleaning steps and their undo, changes of purpose, splits, trainings, predictions for a table or a file, opened test rows, exports, registered models and their use, your own scores and code, and freed disk space. It names columns, never values from your data. Statistical tests have their own list on ", h("a", { href: app.address("explore") }, "Explore"), "."),
       audit.total > audit.events.length && h("p", null, h("small", null, `The last ${num(audit.events.length)} of ${num(audit.total)} lines. All of them are in audit.jsonl in the project's folder.`)),
       !audit.intact && notice("bad", "A line in this log was changed or removed. Do not rely on it as evidence."),
-      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true, render: ({ detail }) => (detail.length > 300 ? fold(`${detail.slice(0, 160)}…`, detail) : detail) }], events))),
+      table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }, { key: "detail", label: "Detail", wrap: true, render: ({ detail }) => (detail.length > 300 ? fold(`${detail.slice(0, 160)}…`, detail) : detail) }], events, { label: "Audit log" }))],
   };
 }
 
