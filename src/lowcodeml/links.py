@@ -13,9 +13,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import polars as pl
-import scipy
-import scipy.special
-import scipy.stats
+import scipy  # its parts load when they are first used
 
 from . import portable as core
 from .folds import at_once

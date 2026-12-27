@@ -1399,7 +1399,7 @@ _OF_FILE: dict[str, list[tuple[re.Pattern, str]]] = {
         key: [(re.compile(r"((?:could|can)(?: not|not) be read|valid JSON)\b.*", re.S), r"\1.")]
         for key in ("unreadable", "schema")
     },
-    **{key: [] for key in ("title_rows", "parts_differ", "decimal_mark")},
+    **{key: [] for key in ("title_rows", "parts_differ", "decimal_mark", "two_ways")},
 }
 
 

@@ -227,3 +227,31 @@ async def test_a_doubt_about_dates_names_the_columns_and_no_value(home):
     assert "/03/2024" not in seen and "1.00" not in seen
     assert "05/03/2024" not in bare and "1.005" not in bare
     assert json.loads(told)["questions"] == []
+
+
+async def test_the_person_says_how_a_date_or_a_dot_is_meant(home):
+    lines(home, "visits.csv", "day;price;w", *(f"0{i}/03/2024;1.00{i};{i}" for i in range(1, 9)))
+    app = server(home)
+    file = {**T, **FOLDER, "file": "visits.csv"}
+    both = {**T, **FOLDER, "path": "visits.csv"}
+    for tool, asked in (("import_file", file), ("import_together", both)):
+        [(_, error, text)] = await ask(app, [(tool, asked)])
+        assert error and "date_dmy" in text and "amount_comma" in text and "day" in text and "price" in text
+        assert "/03/2024" not in text and "1.00" not in text
+    chosen = {"day": "date_dmy", "price": "number"}
+    for reply, words in ((NO, "said no"), (None, "cannot ask them")):
+        for tool, asked in (("import_file", file), ("import_together", both)):
+            [(_, error, text)] = await ask(app, [(tool, {**asked, "types": chosen})], reply)
+            assert error and words in text, text
+    assert "price with the dot as the decimal mark" in text and "day as dates with the day first" in text
+    [(_, error, text)] = await ask(app, [("import_file", {**file, "types": chosen})])
+    assert not error, text
+    p = lc.Project(home / "work" / "demo")
+    assert [str(d) for d in p.frame(T["table"])["day"].to_list()[:2]] == ["2024-03-01", "2024-03-02"]
+    # Next month's file is read as this one, and nobody is asked again how.
+    lines(home, "visits.csv", "day;price;w", *(f"0{i}/04/2024;1.00{i};{i}" for i in range(1, 9)))
+    [(_, error, text)] = await ask(app, [("import_file", {**file, "replace": True})])
+    assert not error, text
+    lines(home, "clear.csv", "day;price;w", *(f"1{i}/03/2024;1.5;{i}" for i in range(1, 9)))
+    [(_, error, text)] = await ask(app, [("import_file", {**file, "file": "clear.csv", "table": "c"})], NO)
+    assert not error, text

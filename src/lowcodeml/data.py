@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import uuid
@@ -300,6 +301,8 @@ def add_table(
         work = Path(folder) / "table"
         work.mkdir()
         source, meta = fetch(work)
+        if source.suffix == ".csv":  # often not the bytes of the given file, such as an Excel file
+            meta["checksum"] = core.sha256_file(source)
         _known_again(store, meta, was)
         again = was and was["source"]["sha256"] == meta["source"]["sha256"]
         if again and "exact" in meta["source"] and "exact" not in was["source"]:
@@ -344,12 +347,16 @@ def add_table(
             )
             settled = {d["note"] for d in doubts if d["column"] in (types or {})}  # somebody has answered
             notes = [n for n in notes if n not in settled]
+            if ACTOR.get() and "inputs" not in meta["source"] and not keep_test_rows:
+                _person_says(store, like or name, [d for d in doubts if d["note"] not in settled])
             header = meta.pop("header", None)
             if ask and header and _header_is_data(header, meta["types"]):
                 raise _ask_names(header)
             meta["row_numbers"] = _row_numbers(lf, meta["types"])
             meta["empty"] = _empty(lf, meta["types"])
             meta["few_values"] = _few_values(lf, meta["types"], meta["rows"])
+            meta["id"] = snapshot = _snapshot_id(meta)
+            _repair(store, meta, source)  # before anything reads the stored file, to compare it with this one
             missing = _layout(store, like or name, set(columns))
             chosen, unused = _chosen_types(types or {}, meta["types"])
             own: list[str] = []
@@ -377,29 +384,13 @@ def add_table(
         del meta["likely_header"], meta["first_rows"]
         meta.pop("count", None)
         meta["notes"] += meta.get("compared", {}).get("says", []) + notes
-        made_from = [
-            meta["source"][k]
-            for k in ("inputs", "origins", "copied", "rows_sha256", "unsure", "exact")
-            if k in meta["source"]
-        ]
-        # `named` only says which columns the names meant, so it makes no other table.
-        settings = {
-            k: {a: b for a, b in v.items() if a != "named"} if k in ("combine", "reshape") else v
-            for k, v in meta["options"].items()
-        }
-        snapshot = digest([meta["source"]["sha256"], meta["dialect"], settings, *made_from])
-        meta["id"] = snapshot
         held = _held(store, name, meta, lf, progress)
         if keep_test_rows:
             _all_locked(store, name, meta, held)
         meta["notes"] += locked.words(name, held)
         stored = store_files.find(store.path / "data" / snapshot / "source")
-        if given(meta):  # stays as it is, like a text file
-            if stored and _damaged(stored, meta):
-                replace(source, stored)  # the file that is imported again repairs it
-        elif (
-            source.suffix in store_files.FORMS.values() and not stored
-        ):  # everything above reads the given file
+        # A given file stays as it is, like a text file. Everything above reads it.
+        if not given(meta) and source.suffix in store_files.FORMS.values() and not stored:
             progress("Storing the rows")
             source = store_files.take(store, source, work / "source")
         meta["file"] = source.name
@@ -446,6 +437,36 @@ def add_table(
     return {"table": name, **meta, **more}
 
 
+def _snapshot_id(meta: dict) -> str:
+    made_from = [
+        meta["source"][k]
+        for k in ("inputs", "origins", "copied", "rows_sha256", "unsure", "exact")
+        if k in meta["source"]
+    ]
+    # `named` only says which columns the names meant, so it makes no other table.
+    settings = {
+        k: {a: b for a, b in v.items() if a != "named"} if k in ("combine", "reshape") else v
+        for k, v in meta["options"].items()
+    }
+    return digest([meta["source"]["sha256"], meta["dialect"], settings, *made_from])
+
+
+def _repair(store: Store, meta: dict, source: Path) -> None:
+    """Put the file that is imported again in the place of the project's copy, when that is damaged."""
+    folder = store.path / "data" / meta["id"]
+    stored = store_files.find(folder / "source") or folder / source.name
+    if not stored.is_file():
+        return
+    before = snapshot_meta(store, meta["id"])
+    if not _damaged(stored, {**meta, **before}):
+        return
+    copy = source.with_name(f"again{source.suffix}")
+    shutil.copyfile(source, copy)
+    replace(copy, stored)
+    if "checksum" in meta:  # another version of the app may write the same rows a little differently
+        write_json(folder / "meta.json", {**before, "checksum": meta["checksum"]})
+
+
 LEAVE_OUT = "leave_out"  # said in place of a type: the column stays in the file and gets no use
 
 
@@ -458,6 +479,26 @@ def _chosen_types(types: dict[str, str], found: dict[str, str]) -> tuple[dict[st
     if len(unused) == len(found):
         raise PipelineError("Every column is left out. Keep at least one.", "empty")
     return {c: t for c, t in types.items() if t != LEAVE_OUT}, unused
+
+
+def _person_says(store: Store, model: str, doubts: list[dict]) -> None:
+    """Refuse a file of an assistant in which a column can be read in two ways, unless the table before knows it."""
+    old = store.manifest()["tables"].get(model)
+    known = snapshot_meta(store, old["snapshot"])["columns"] if old else ()
+    asks = []
+    for code, words in (
+        ("day_or_month", "date_dmy if the day comes first, date_mdy if the month does, or text"),
+        ("thousands", "number if the dot is the decimal mark, or amount_comma if it separates thousands"),
+    ):
+        if columns := [d["column"] for d in doubts if d["code"] == code and d["column"] not in known]:
+            asks.append((columns, f"{', '.join(columns)}: {words}"))
+    if asks:
+        raise PipelineError(
+            f"These columns can be read in two ways. {'; '.join(a for _, a in asks)}. Nothing was added. Ask the user which "
+            "is right, then give the types.",
+            "two_ways",
+            [{"column": c} for columns, _ in asks for c in columns],
+        )
 
 
 def _check_chosen(lf: pl.LazyFrame, chosen: dict[str, str], meta: dict, accepted: list[str]) -> None:
@@ -2815,12 +2856,40 @@ def fingerprint(store: Store, table: str) -> str:
 
 
 def source_scan(store: Store, table: str) -> pl.LazyFrame:
-    meta = table_meta(store, table)
-    return store_files.scan_source(source_file(store, meta["id"]), meta["dialect"])
+    return source_rows(store, table_meta(store, table)["id"])
+
+
+def source_rows(store: Store, snapshot: str) -> pl.LazyFrame:
+    """The rows of a snapshot as they were imported. Refused when somebody changed the file since."""
+    return store_files.scan_source(checked_source(store, snapshot), snapshot_meta(store, snapshot)["dialect"])
+
+
+def checked_source(store: Store, snapshot: str) -> Path:
+    """The file with the imported rows of a snapshot, for everything that reads it: another file in its place would
+    give other rows without a word. A file is read for this once in each process."""
+    file, meta = source_file(store, snapshot), snapshot_meta(store, snapshot)
+    if _damaged(file, meta):
+        name = meta["source"]["name"]
+        raise PipelineError(
+            f"The project's copy of {name} is damaged, or somebody changed it: its checksum is another one than at the "
+            f"import. Import {name} again in the same way, then everything goes on as before.",
+            "integrity",
+        )
+    return file
+
+
+def _damaged(file: Path, meta: dict) -> bool:
+    """Whether the stored file is another one than at the import. Not known for files that the app wrote itself as
+    Parquet or DuckDB, and for text files from before the app noted their checksum."""
+    if file.suffix == ".csv":
+        return "checksum" in meta and store_files.is_changed(file, meta["checksum"])
+    return (
+        given(meta) and file.suffix == ".parquet" and store_files.is_changed(file, meta["source"]["sha256"])
+    )
 
 
 def source_file(store: Store, snapshot: str) -> Path:
-    """The imported rows of a snapshot."""
+    """Where the imported rows of a snapshot lie. To read them, use `checked_source`."""
     meta = snapshot_meta(store, snapshot)
     path = store.path / "data" / snapshot / meta["file"]
     path = store_files.find(path) or path  # the project may have moved to the other form since
@@ -3625,35 +3694,18 @@ def _view(store: Store, table: str, steps: list[dict]) -> Path:
 def _typed_rows(store: Store, table: str, types: dict[str, str]) -> pl.LazyFrame:
     """The imported rows in these types, before any step. Columns that already have their type in a kept copy
     come from there, because reading them from the imported file again takes several times as long."""
-    source, meta = source_scan(store, table), table_meta(store, table)
+    meta = table_meta(store, table)
+    source_file(store, meta["id"])  # says so when the rows were deleted
     for known in (types, meta["types"]):
         place = store.path / "data" / meta["id"] / _view_name(known, [], "")
         kept = store_files.find(place)
         if not (kept and place.with_suffix(".json").exists()):
             continue
         if any(known.get(c) == t for c, t in types.items()):
-            if any(known.get(c) != t for c, t in types.items()):
-                _as_given(store, meta)
-            return _with_types(store_files.scan(kept), known, source, types)
-    _as_given(store, meta)
-    return core.cast_table(source, types)
-
-
-def _damaged(file: Path, meta: dict) -> bool:
-    return (
-        given(meta) and file.suffix == ".parquet" and store_files.is_changed(file, meta["source"]["sha256"])
-    )
-
-
-def _as_given(store: Store, meta: dict) -> None:
-    """Refuse an imported Parquet file that somebody changed since, before typed rows are made from it."""
-    if _damaged(source_file(store, meta["id"]), meta):
-        name = meta["source"]["name"]
-        raise PipelineError(
-            f"The project's copy of {name} is damaged, or somebody changed it: its checksum is another one than at the "
-            f"import. Import {name} again in the same way, then everything goes on as before.",
-            "integrity",
-        )
+            if all(known.get(c) == t for c, t in types.items()):
+                return store_files.scan(kept)
+            return _with_types(store_files.scan(kept), known, source_scan(store, table), types)
+    return core.cast_table(source_scan(store, table), types)
 
 
 def _with_types(

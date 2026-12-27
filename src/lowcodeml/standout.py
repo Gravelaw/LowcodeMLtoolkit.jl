@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import polars as pl
-from scipy import stats
+import scipy  # its parts load when they are first used
 
 from . import codes, counted, explore, links, overview
 from . import data as tables
@@ -283,7 +283,7 @@ def _by_chance(v: np.ndarray, now: np.ndarray, inside: np.ndarray | None, who, h
         growth = v[now].sum() / whole if whole else 1.0
         parts = v * (inside - share) * np.where(now, 1.0, -growth)
     error = _spread(parts, who)
-    return float(2 * stats.norm.sf(abs(parts.sum()) / error)) if error else 1.0
+    return float(2 * scipy.stats.norm.sf(abs(parts.sum()) / error)) if error else 1.0
 
 
 def _means_apart(v: np.ndarray, cells: list[tuple[np.ndarray, int]], who: np.ndarray | None) -> float:
@@ -317,7 +317,7 @@ def _means_apart(v: np.ndarray, cells: list[tuple[np.ndarray, int]], who: np.nda
         sizes = [sum(two) for two in zip(sizes[::2], sizes[1::2], strict=True)]
         fewest = [min(two) for two in zip(fewest[::2], fewest[1::2], strict=True)]
     free = sum(sizes) ** 2 / sum(s**2 / f for s, f in zip(sizes, fewest, strict=True))
-    return float(2 * stats.t.sf(abs(gap) / error, free))
+    return float(2 * scipy.stats.t.sf(abs(gap) / error, free))
 
 
 # ---------------------------------------------------------------- in words
