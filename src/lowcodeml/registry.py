@@ -909,11 +909,13 @@ def _not_known(store: Store, name: str, version: int, manifest: dict) -> list[tu
     beside = [("not worse than production", ELSEWHERE)] if current and current != version else []
     if manifest["task"] in core.PATTERN_TASKS:
         return [("stable", said("when learned again from half of the rows", manifest["validation"])), *beside]
+    # A forecast is compared with one of several simple guesses, and the file does not say which.
+    guess = "the simple guess" if manifest["task"] == "forecasting" else simplest(manifest)
     return [
         ("final evaluation", said("on the test rows", manifest["test"])),
         ("does not know the answer beforehand", ELSEWHERE),
         ("rows that belong together", ELSEWHERE),
-        (f"better than {simplest(manifest['task'])}", said("in validation", manifest["validation"])),
+        (f"better than {guess}", said("in validation", manifest["validation"])),
         *beside,
     ]
 

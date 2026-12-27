@@ -8,6 +8,8 @@ import zipfile
 import pytest
 from conftest import PATIENCE, people, until
 from fastapi.testclient import TestClient
+from test_forecasting import shops
+from test_forecasting import start as start_forecast
 
 import lowcodeml as lc
 from lowcodeml import PipelineError, api, follow, insight, own_code, registry, space
@@ -352,3 +354,15 @@ def test_a_version_that_is_not_live_can_be_deleted_and_its_number_stays(churn):
     space.free_space(churn.store, ["version:churn@2"], accept_losses=True)
     assert churn.models() == []
     assert churn.register(1, "churn")["version"] == 3
+
+
+def test_a_forecast_from_elsewhere_says_what_is_not_known(tmp_path):
+    p = start_forecast(tmp_path, shops())
+    p.split("sales", horizon=4, folds=3)
+    p.register(p.train("baseline"), "sales")
+    p.package("sales@1", tmp_path / "sales.lcml")
+    far = lc.create(tmp_path / "far", "forecasting")
+    far.add_model(tmp_path / "sales.lcml")
+    gates = {g["gate"]: g for g in registry.gates(far.store, "sales", 1)}
+    assert gates["intact"]["passed"]
+    assert not gates["better than the simple guess"]["known"]
