@@ -275,3 +275,34 @@ def test_the_focus_is_not_hidden_on_a_small_screen(opened):
     for key in ["ArrowDown"] * 11 + ["ArrowLeft"] + ["ArrowUp"] * 11:
         press(page, key)
         assert page.evaluate(in_sight), f"after {key}: {here(page)}"
+
+
+def test_the_types_of_a_file_are_one_stop_before_it_is_added(page, workbench, tmp_path):  # noqa: F811
+    lc.create(tmp_path / "projects" / "demo", task="classification")
+    names = ["id", "day", "weight", *(f"x{i}" for i in range(9))]
+    rows = [",".join(names), *(",".join([str(i), f"2024-01-{i + 1:02}", *["1.5"] * 10]) for i in range(20))]
+    (tmp_path / "patients.csv").write_text("\n".join(rows))
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("button", name="Add data").first.click()
+    dialog = page.get_by_role("dialog", name="Add data")
+    page.set_input_files("input[type=file]", tmp_path / "patients.csv")
+    kinds = dialog.locator(".kinds")
+    expect(kinds.locator("select")).to_have_count(12)
+    expect(kinds.locator("select[tabindex='-1']")).to_have_count(11)  # one is left for the Tab key
+    dialog.get_by_label("Type of id").focus()
+    before = [n.input_value() for n in kinds.locator("select").all()]
+    assert press(page, "ArrowRight") == "Type of day"
+    assert press(page, "ArrowRight", "ArrowLeft") == "Type of day"
+    assert press(page, "End") == "Type of x8"
+    assert press(page, "Home", "w") == "Type of weight"
+    assert [n.input_value() for n in kinds.locator("select").all()] == before  # going past changes nothing
+    expect(dialog.locator(".keys.on")).to_contain_text("Left and Right for columns, letters for a name")
+    page.keyboard.press("Tab")
+    assert not page.evaluate("Boolean(document.activeElement.closest('.kinds'))")
+    page.keyboard.press("Shift+Tab")
+    assert here(page)["name"] == "Type of weight"
+    dialog.get_by_label("Type of weight").select_option("text")
+    expect(dialog.locator(".kinds .changed")).to_have_count(1)
+    expect(dialog.get_by_label("Type of weight")).to_be_focused()  # drawn again
+    assert press(page, "ArrowLeft") == "Type of day"

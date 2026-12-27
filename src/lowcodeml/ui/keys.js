@@ -28,12 +28,13 @@ export const stopIn = (node) => node?.closest("[data-one-stop]")?.querySelector(
  * Make `root` one stop of the Tab key. More:
  *   lines(): its lines from top to bottom, also hidden ones; head(): the line of headings above them, if it has buttons;
  *   grid: the element that is the list for screen readers, once a line has something to use; label: the name of the list;
- *   each: what the lines are, such as "columns"; name(line): what letters go to.
+ *   each: what the lines are, such as "columns"; name(line): what letters go to;
+ *   beside: the lines stand beside each other, so Left and Right go from one to the next, too.
  * Up and Down go from line to line, Left and Right through one line, Home and End to its ends, letters to a name. What
  * needs these keys itself is opened with Enter, or a text field by writing, so going past it never changes its value.
  * Escape brings back what stood in a text field.
  */
-export function oneStop(root, { lines, head = () => null, grid, label, each = "lines", name }) {
+export function oneStop(root, { lines, head = () => null, grid, label, each = "lines", name, beside: inARow = false }) {
   const hint = Object.assign(document.createElement("p"), { className: "keys", id: `keys-${(count += 1)}` });
   let at = null, wish = null, writing = false, before = "", byLine = false, typed = "", last = 0, open = null;
   root.dataset.oneStop = "";
@@ -75,7 +76,7 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
       body.length ? grid.setAttribute("aria-describedby", hint.id) : grid.removeAttribute("aria-describedby");
     }
     const across = lines().some((line) => controls(line).length > 1);
-    hint.textContent = body.length ? `Up and Down for ${each}, ${across ? "Left and Right in a line, " : ""}letters for a name, Enter to change, Tab to go on` : "Left and Right for the headings, Tab to go on";
+    hint.textContent = body.length ? `${inARow ? "Left and Right" : "Up and Down"} for ${each}, ${across ? "Left and Right in a line, " : ""}letters for a name, Enter to change, Tab to go on` : "Left and Right for the headings, Tab to go on";
     if (!all.length) return void (at = null);
     const here = new Set(all), was = places.get(label);
     if (!here.has(at) || !seen(at)) at = chosen() ?? (was && all.find((n) => nameOf(n) === was && seen(n))) ?? first() ?? all[0];
@@ -200,6 +201,10 @@ export function oneStop(root, { lines, head = () => null, grid, label, each = "l
     if (key === "ArrowLeft" || key === "ArrowRight") {
       const all = usable(line), next = all[all.indexOf(target) + (key === "ArrowLeft" ? -1 : 1)];
       if (next || list || text || target.type === "radio") done(); // past the end, the keys move a wide table
+      if (!next && inARow) {
+        const on = inUse(), to = on[on.indexOf(line) + (key === "ArrowLeft" ? -1 : 1)];
+        return void (to && go(to));
+      }
       if (!next) return;
       moveTo(next);
       next.focus();

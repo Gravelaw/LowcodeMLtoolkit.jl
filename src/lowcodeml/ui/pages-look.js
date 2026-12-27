@@ -1,5 +1,6 @@
 // A file before it is added: its first rows, a list with the type under each name, questions where there is doubt.
 import { button, checkbox, field, fitting, fold, follow, h, input, notice, num, plural, post, problem, progress, select, table, tell, typeWords, upload, url } from "./core.js";
+import { oneStop } from "./keys.js";
 
 const SIGNS = [[",", "Comma"], [";", "Semicolon"], ["\t", "Tab"], ["|", "Vertical bar"], [" ", "Space"]];
 const LETTERS = [["utf-8", "UTF-8"], ["cp1252", "Western European"], ["cp1250", "Central European"], ["cp1251", "Cyrillic"], ["cp932", "Japanese"], ["utf-16", "UTF-16"]];
@@ -237,7 +238,9 @@ export function preview(file, app, project, around) {
     });
     const heads = box.querySelectorAll("thead th");
     columns.forEach((c, i) => c.title && heads[i].append(h("small", { class: "said" }, c.title)));
-    box.querySelector("thead").append(h("tr", { class: "kinds" }, kinds));
+    const row = h("tr", { class: "kinds" }, kinds);
+    box.querySelector("thead").append(row);
+    box.append(oneStop(row, { lines: () => kinds, label: `Types of ${shown ?? label}`, each: "columns", name: (cell) => columns[kinds.indexOf(cell)].name, beside: true }));
     return box;
   }
   const examples = (rows) => rows.map((r) => `"${String(r.value).trim().slice(0, 40)}"`).join(", ");
