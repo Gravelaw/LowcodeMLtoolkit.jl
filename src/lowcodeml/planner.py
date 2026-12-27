@@ -250,6 +250,16 @@ def _value(node: dict, column: Column, taken: set[str]) -> str | None:
     return moment.isoformat(sep=" ")
 
 
+def _mixed(nodes: list[dict], column: Column) -> bool:
+    """Whether texts stand beside real times. DuckDB then reads the texts as the kind of the others: with their zone in
+    BETWEEN '2026-04-02 00:00+05:30' AND now(), and without it when both ends are texts."""
+    if column.target not in ("date", "datetime", "moment"):
+        return False
+    kinds = [(n.get("literal") or {}).get("kind") or (_worked_out(n) or ("", ""))[1] for n in nodes]
+    texts = [k in ("STRING", "VARCHAR") for k in kinds]
+    return any(texts) and not all(texts)
+
+
 # ---- one query
 
 
@@ -534,11 +544,13 @@ class _Split:
                     return (at, [said]) if said else None
             return None
         if kind == "COMPARE_BETWEEN" and (at := self.column(node["input"], scope)):
+            if _mixed([node["lower"], node["upper"]], at[2]):
+                return None
             sides = [self.compared(at, ">=", node["lower"]), self.compared(at, "<=", node["upper"])]
             return (at, sides) if all(sides) else None
         if kind in ("COMPARE_IN", "COMPARE_NOT_IN"):
             first, *rest = node["children"]
-            if not (at := self.column(first, scope)) or not rest:
+            if not (at := self.column(first, scope)) or not rest or _mixed(rest, at[2]):
                 return None
             values = [self.value(v, at[2]) for v in rest]
             if None in values:
