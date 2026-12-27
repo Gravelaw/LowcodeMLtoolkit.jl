@@ -18,6 +18,7 @@ import ast
 import json
 import os
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,9 @@ def versions(folder: Path) -> list[int]:
 
 def _last(folder: Path) -> int:
     """The highest number that was ever used in this folder."""
-    gone = read_json(folder / LAST)["last"] if (folder / LAST).is_file() else 0
+    gone = 0
+    with suppress(OSError, ValueError, KeyError, TypeError):  # absent, or only half written
+        gone = int(read_json(folder / LAST)["last"])
     return max([gone, *versions(folder)])
 
 
@@ -62,7 +65,9 @@ def append(home: Path, name: str, entry: dict, same: tuple[str, ...]) -> dict:
                 os.replace(other, home / name)  # deleted; its numbers stay used
         found = versions(home / name)
         if found:
-            last = read_json(home / name / f"{found[-1]:04d}.json")
+            last = None
+            with suppress(ValueError):  # a file that was only half written is not what is saved now
+                last = read_json(home / name / f"{found[-1]:04d}.json")
             if isinstance(last, dict) and all(last.get(k) == entry.get(k) for k in same):
                 return {**last, "unchanged": True}
         entry = {"name": name, "version": _last(home / name) + 1, "created": now(), **entry}
@@ -311,6 +316,8 @@ def _shown(kind: str, entry: dict) -> dict:
     """An entry as every door gets it: with its checksum, its note under one name, and the numbers there are."""
     if absent := {*_kind(kind).fields} - {*entry, "drawing"}:
         raise PipelineError(f"The file of {entry.get('name', 'a saved thing')} lacks {', '.join(absent)}.")
+    if "checksum" not in entry:  # nothing says that this is what was saved
+        _look_through(kind, entry)
     checksum = digest(_content(kind, entry), 16)
     if entry.get("checksum", checksum) != checksum:
         raise PipelineError(
@@ -324,6 +331,20 @@ def _shown(kind: str, entry: dict) -> dict:
         "checksum": checksum,
         "versions": versions(folder(kind) / entry["name"]),
     }
+
+
+def _look_through(kind: str, entry: dict) -> None:
+    try:
+        if kind == "block":  # those from before the checksum may be drafts
+            sound = all(isinstance(entry[k], list) for k in ("nodes", "edges"))
+        else:
+            sound = bool(_kind(kind).check(_content(kind, entry)))
+    except (PipelineError, AttributeError, KeyError, TypeError, ValueError) as error:
+        raise PipelineError(
+            f"The file of {entry.get('name', 'a saved thing')} is damaged: {error}"
+        ) from error
+    if not sound:
+        raise PipelineError(f"The file of {entry.get('name', 'a saved thing')} is damaged.")
 
 
 def names(kind: str) -> list[str]:
@@ -382,7 +403,8 @@ def delete(kind: str, name: str) -> dict:
     name, version = split_name(name)
     if version is not None:
         raise PipelineError("Versions are deleted together. Give the name alone.", "usage")
-    read(folder(kind), name, _kind(kind).one, names(kind))
+    if not versions(folder(kind) / name):
+        read(folder(kind), name, _kind(kind).one, names(kind))  # says that there is none
     forget(folder(kind), name)
     return {"deleted": name, "kind": kind}
 
