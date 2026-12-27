@@ -1,5 +1,5 @@
 // A file before it is added: its first rows, a list with the type under each name, questions where there is doubt.
-import { button, checkbox, field, fitting, fold, follow, h, input, inWords, notice, num, plural, post, problem, progress, select, table, tell, typeWords, upload, url } from "./core.js";
+import { button, checkbox, field, fitting, fold, follow, h, input, inWords, isType, notice, num, plural, post, problem, progress, select, table, tell, typeWords, upload, url } from "./core.js";
 import { oneStop } from "./keys.js";
 
 const SIGNS = [[",", "Comma"], [";", "Semicolon"], ["\t", "Tab"], ["|", "Vertical bar"], [" ", "Space"]];
@@ -231,7 +231,7 @@ export function preview(file, app, project, around) {
 
   function rowsNode() {
     const seen = view.seen, all = Object.keys(app.info.types), columns = seen.columns.slice(0, COLUMNS);
-    const numeric = (t) => ["integer", "number", "amount", "amount_comma"].includes(t);
+    const numeric = (t) => isType(t, "whole", "decimal", "exact", "clock", "length");
     const box = table(columns.map((c) => ({ key: c.name, num: numeric(c.type), render: (r) => (r[c.name]?.raw != null ? h("span", { class: "bad" }, String(r[c.name].raw)) : typeof r[c.name] === "boolean" ? (r[c.name] ? "yes" : "no") : r[c.name] == null ? "" : c.names?.[r[c.name]] ? `${c.names[r[c.name]]} (${r[c.name]})` : String(r[c.name])) })), seen.rows, { label: `First rows of ${shown ?? label}` });
     const kinds = columns.map((c) => {
       const mine = view.types[c.name] != null;

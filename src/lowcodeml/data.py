@@ -359,6 +359,7 @@ def add_table(
             fits = source.stat().st_size < free_memory()  # Polars holds rows that the disk is too slow for
             meta["signs"] = {}
             doubts: list[dict] = []
+            kinds = meta.pop("kinds", None) or {}
             meta["types"], notes = infer_types(
                 lf,
                 meta["rows"],
@@ -368,6 +369,7 @@ def add_table(
                 as_text=as_text,
                 doubts=doubts,
                 zone=meta["source"].get("zone"),
+                kinds=kinds,
             )
             doubts += (of_parts := meta.pop("doubts", []))
             notes += [d["note"] for d in of_parts]
@@ -2365,6 +2367,7 @@ def infer_types(
     as_text: bool = False,
     doubts: list[dict] | None = None,
     zone: str | None = None,
+    kinds: dict[str, str] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Pick the narrowest type that fits every value in the file, not just the first rows.
 
@@ -2372,13 +2375,14 @@ def infer_types(
     clear at once, the typed rows are also written to `view`, because they have been read anyway. `signs` is filled
     with the currency and percent signs of each column that may hold amounts, and `doubts` with the columns that can be
     read in two ways: their `types`, the likely one first, and the `note` that says so. With `as_text`, texts stay texts.
-    `zone` is where moments that are stored in UTC belong, when that is known.
+    `zone` is where moments that are stored in UTC belong, when that is known. `kinds` is what a database knows of its
+    columns, see `sources.meant`.
     """
     schema = lf.collect_schema()
     doubts = [] if doubts is None else doubts
     comma = {*prefer_comma} if isinstance(prefer_comma, list) else {*schema} if prefer_comma else set()
     types, notes, to_check = {}, [], {}
-    text_columns = []
+    text_columns, kinds = [], kinds or {}
     for column, dtype in schema.items():
         if column == ROW:
             continue
@@ -2398,7 +2402,7 @@ def infer_types(
             types[column] = _length_in(lf, column)
         elif dtype.is_temporal():
             there = getattr(dtype, "time_zone", None)
-            there = zone if there in _UTC else there
+            there = kinds.get(column) or zone if there in _UTC else there
             there = f"{core.ZONED}{there}" if core.zone_of(f"{core.ZONED}{there}") else "datetime"
             types[column] = "date" if dtype == pl.Date else there
         elif dtype.is_nested() or dtype in (pl.Binary, pl.Object):
@@ -2409,7 +2413,11 @@ def infer_types(
     if not text_columns:
         return _in_order(types, schema), notes
     if as_text:
-        found, said = _texts(lf, rows, text_columns)
+        for column in [c for c in text_columns if c in kinds]:
+            if known := _known_kind(lf, column, kinds[column], notes):
+                types[column] = known
+                text_columns.remove(column)
+        found, said = _texts(lf, rows, text_columns) if text_columns else ({}, [])
         return _in_order(types | found, schema), notes + said
 
     sample = lf.select(text_columns).head(SAMPLE).collect().lazy()
@@ -2661,12 +2669,27 @@ def _offsets(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     return [c for c in moments if c in sure]
 
 
+def _known_kind(lf: pl.LazyFrame, column: str, kind: str, notes: list[str]) -> str | None:
+    """The type for texts that a database calls a time of day or a length of time, if every value fits."""
+    first = next(iter(core.CLOCK_TYPES if kind == "clock" else core.LENGTHS))
+    failed = core.cast_failures(lf, {column: first}, 1).get(column)
+    if failed:
+        why = (
+            "24:00:00, which no clock shows"
+            if kind == "clock"
+            else "months or years, which are not always equally long"
+        )
+        notes.append(f"'{column}' has {failed['count']:,} value(s) with {why}. Kept as text.")
+        return None
+    return first if kind == "clock" else _length_in(lf, column)
+
+
 def _length_in(lf: pl.LazyFrame, column: str) -> str:
     """The unit in which most lengths of time in a column are easy to read."""
-    usual = (
-        lf.select(pl.col(column).dt.total_microseconds().abs().median()).collect(engine="streaming").item()
-        or 0
-    )
+    dtype = lf.collect_schema()[column]
+    first, unit = next(iter(core.LENGTHS.items()))
+    long = core.cast_expr(column, first, dtype) * unit
+    usual = lf.select(long.abs().median()).collect(engine="streaming").item() or 0
     fits = [kind for kind, unit in core.LENGTHS.items() if usual >= unit]
     return fits[-1] if fits else next(iter(core.LENGTHS))
 

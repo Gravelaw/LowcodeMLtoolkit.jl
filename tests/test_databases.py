@@ -27,7 +27,7 @@ import lowcodeml as lc
 from lowcodeml import connections, data, passwords, pipelines, remote, store_files
 from lowcodeml.portable import PipelineError
 from lowcodeml.source_helper import ClickHouse, engine
-from lowcodeml.sources import KINDS, clickhouse_rule
+from lowcodeml.sources import KINDS, clickhouse_rule, meant
 
 PLACES = {"postgresql": "LOWCODEML_TEST_POSTGRES", "clickhouse": "LOWCODEML_TEST_CLICKHOUSE"}
 PASSWORD = "rd 'q\"%@é/pw"  # as awkward as people make them
@@ -224,7 +224,7 @@ def test_every_difficult_value_arrives_as_it_is(odd, project):
         "tab\there",
     ]
     notes = " ".join(done["notes"])
-    assert "'moment': the times are in UTC" in notes
+    assert "'moment' has times with an offset" in notes
     if odd.kind == "postgresql":
         assert df.schema["stamp"] == pl.Datetime("us"), "a time without a zone stays without one"
         assert df["raw"].to_list()[0] == "00ff"
@@ -857,3 +857,47 @@ def test_rows_that_change_while_they_are_asked_for(server, project):
         thread.join()
     pipelines.refresh(project.store, "nights")
     assert _here(project) == shop.rows
+
+
+def test_a_time_of_day_and_a_length_of_time_keep_their_type(postgres, project):
+    postgres.do(
+        "drop table if exists ithax_test.shifts",
+        "create table ithax_test.shifts (id int primary key, start time, late time, took interval, term interval)",
+        "insert into ithax_test.shifts values (1, '08:30', '24:00', '1 day 02:30:00', '1 mon'), "
+        "(2, '16:05:07.25', '07:00', '-00:30', '2 days'), (3, null, null, null, null)",
+        "grant select on ithax_test.shifts to ithax_test_reader",
+    )
+    _connect(postgres)
+    done = remote.copy_table(project.store, "shop", "ithax_test.shifts", "shifts")
+    types = data.table_types(project.store, "shifts")
+    assert (types["start"], types["took"]) == ("time", "duration_h")
+    assert {types["late"], types["term"]} <= {"text", "category"}
+    rows = project.frame("shifts", exact=True)
+    assert [str(v) for v in rows["start"]] == ["08:30:00", "16:05:07.250000", "None"]
+    assert rows["took"].to_list() == [26.5, -0.5, None]
+    notes = " ".join(done["notes"])
+    assert "24:00:00, which no clock shows" in notes and "months or years" in notes
+    assert "'took'" not in notes and "written as text" not in notes
+    postgres.do("update ithax_test.shifts set took = '3 days' where id = 1")
+    remote.update(project.store, "shifts")
+    assert project.frame("shifts")["took"].to_list() == [72.0, -0.5, None]
+
+
+def test_the_zone_that_a_server_names_is_kept():
+    said = {
+        "a": "DateTime('Europe/Berlin')",
+        "b": "Nullable(DateTime64(3, 'Asia/Tokyo'))",
+        "c": "DateTime",
+        "d": "DateTime64(6)",
+        "e": "Array(DateTime('Europe/Berlin'))",
+    }
+    assert meant("clickhouse", said) == {"a": "Europe/Berlin", "b": "Asia/Tokyo"}
+    said = {
+        "a": "time without time zone",
+        "b": "time(3) without time zone",
+        "c": "time with time zone",
+        "d": "interval",
+        "e": "interval day to second",
+        "f": "interval[]",
+    }
+    assert meant("postgresql", said) == dict(a="clock", b="clock", d="length", e="length")

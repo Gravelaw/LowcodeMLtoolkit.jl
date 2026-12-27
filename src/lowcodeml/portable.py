@@ -621,7 +621,7 @@ def as_clocks(df: pl.DataFrame, types: dict[str, str]) -> pl.DataFrame:
 
 
 def _length(name: str, unit: float, dtype: pl.DataType) -> pl.Expr:
-    """How long something took, as a number of these units: from 36:15 or 1:30:05 in hours, or a number as it is."""
+    """How long something took, as a number of these units: from 36:15, 1:30:05 or 2 days 01:30:00, or a number as it is."""
     source = pl.col(name)
     if isinstance(dtype, pl.Duration):
         return source.dt.total_microseconds() / unit
@@ -629,12 +629,17 @@ def _length(name: str, unit: float, dtype: pl.DataType) -> pl.Expr:
         value = source.cast(pl.Float64, strict=False)
         return pl.when(value.is_finite()).then(value)
     value = clean_text(name)
-    parts = value.str.extract_groups(r"^(-?)(\d+):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$")
+    days = value.str.extract(r"^(-?\d+) days?(?: |$)").cast(pl.Float64, strict=False) * 86400e6 / unit
+    clocks = value.str.replace(r"^-?\d+ days?(?: |$)", "")
+    parts = clocks.str.extract_groups(r"^([+-]?)(\d+):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$")
     hours, minutes, seconds = (parts.struct.field(str(i)).cast(pl.Float64, strict=False) for i in (2, 3, 4))
     clock = (hours * 3600 + minutes * 60 + seconds.fill_null(0)) * 1e6 / unit
     sign = pl.when(parts.struct.field("1") == "-").then(-1.0).otherwise(1.0)
     number = value.cast(pl.Float64, strict=False)
-    return pl.coalesce(clock * sign, pl.when(number.is_finite()).then(number))
+    whole = pl.when(clocks == "").then(days).otherwise(days + clock * sign)
+    return pl.coalesce(
+        whole, pl.when(days.is_null()).then(clock * sign), pl.when(number.is_finite()).then(number)
+    )
 
 
 def cast_expr(name: str, kind: str, dtype: pl.DataType, *, exact: bool = False) -> pl.Expr:

@@ -33,7 +33,9 @@ MAY_ASK = {
     },
     "forecasting.py periods that are numbers": {"_periods_of"},
     "described.py periods that are numbers": {"_moments"},
+    "alone.py families of types of DuckDB": {"_text_pair"},
     "combine.py families of types of DuckDB": {
+        "look", "_checked_reading", "_as_numbers", "_perhaps", "_number",
         "_kind", "_equals", "_without_values", "__init__", "_comparable", "_suggest_measures", "_pair_up", "_would_match",
         "_under_each_other", "compared",
     },
@@ -50,6 +52,8 @@ MAY_ASK = {
     "cli.py an entry of an answer": {"show"},
 }  # fmt: skip
 ALLOWED = {(where.split()[0], function) for where, functions in MAY_ASK.items() for function in functions}
+# What a value of a database becomes is said in families of its own, such as "moment" and "exact" (`sources.Rule`).
+OF_DATABASES = {"sources.py", "source_helper.py", "planner.py", "across.py"}
 FACTS = {
     "kind",
     "every",
@@ -150,7 +154,9 @@ def test_no_other_code_asks_for_the_name_of_a_type():
         f"{file.name}:{node.lineno} in {function}: {ast.unparse(node)}"
         for file in sorted(SOURCE.glob("*.py"))
         for function, node in _names_asked(ast.parse(file.read_text("utf-8")), set(core.REGISTER))
-        if (file.name, function) not in ALLOWED and not _is_a_role(ast.unparse(node))
+        if file.name not in OF_DATABASES
+        and (file.name, function) not in ALLOWED
+        and not _is_a_role(ast.unparse(node))
     ]
     assert not found, "Ask a set of the register, such as core.WHOLE_TYPES:\n" + "\n".join(found)
 
