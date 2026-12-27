@@ -96,6 +96,11 @@ def _folder(store: Store, forecast: str | int) -> Path:
     return folder
 
 
+def made_from(store: Store, forecast: str | int) -> dict:
+    """What a kept forecast was made from: its run or model, and its columns."""
+    return read_json(_folder(store, forecast) / "about.json")
+
+
 def _now(folder: Path) -> pl.DataFrame:
     """The forecast with the latest correction of each value, and with what happened where it is known."""
     frame = pl.read_parquet(folder / "forecast.parquet").with_row_index("row")

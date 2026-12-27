@@ -8,12 +8,15 @@ from it, until a person allows its numbers.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterable
 
 from . import data
+from .portable import PipelineError, names_after
 from .project import ACTOR, Store
 
 WHO = ("id", "group")  # roles of columns that say who a row is about
+FEW = 5
 
 
 def behind(meta: dict) -> list[str]:
@@ -48,6 +51,96 @@ def who(store: Store, table: str, seen: frozenset[str] = frozenset()) -> set[str
         ids = set().union(*(before.get(t, set()) for t in matched if t))
         found |= {now.get(a, a) for a, b in on if b in ids}
     return found & set(types)
+
+
+def closed(store: Store) -> set[str]:
+    """The columns that a person closed to assistants, by every name that they have in a table of this project."""
+    never = set((store.manifest().get("assistants") or {}).get("never") or [])
+    if not never:
+        return never
+    tables = store.manifest()["tables"]
+    found: dict[str, set[str]] = {}
+
+    def of(table: str) -> set[str]:
+        if table in found:
+            return found[table]
+        found[table] = set()  # a table can be made from an older one of the same name
+        meta, steps = data.table_meta(store, table), tables[table]["steps"]
+        out = never & {*meta["types"], *data.derived_columns(store, table)}
+        for column, made in (meta["source"].get("made") or {}).items():
+            if any(t in tables and t != table and c in of(t) for t, c in made["from"]):
+                out.add(column)
+        for t in behind(meta):
+            if t in tables and t != table and not meta["source"].get("made"):
+                out |= of(t) & set(meta["types"])
+        now = dict.fromkeys(meta["types"]) | names_after(steps, meta["types"])
+        for number in range(len(steps) + 1):  # also a name that lies between the first and the last
+            then = names_after(steps[:number], meta["types"])
+            out |= {now[c] for c in meta["types"] if then.get(c, c) in never or c in out}
+        found[table] = out
+        return out
+
+    return never.union(*(of(t) for t in tables))
+
+
+def renamed(manifest: dict, old: dict[str, str], new: dict[str, str]) -> None:
+    """A closed column stays closed under its new name. `old` and `new`: {name in the file: name}."""
+    never = (manifest.get("assistants") or {}).get("never") or []
+    more = [new[c] for c, name in old.items() if name in never and new.get(c, name) not in never]
+    if more:
+        manifest["assistants"]["never"] = [*never, *dict.fromkeys(more)]
+
+
+def take_over(store: Store, table: str) -> list[str]:
+    """An assistant can import a file again in another project. What a person said there about the same file holds here
+    too: which columns are closed, and which ones say who a row is about. Returns what to tell."""
+    meta = data.table_meta(store, table)
+    source, columns = meta["source"], set(meta["types"])
+    never: set[str] = set()
+    roles: dict[str, str] = {}
+    for file in sorted([*store.path.parent.glob("*/project.toml"), store.path.parent / "project.toml"]):
+        if file.parent.resolve() == store.path.resolve() or not file.is_file():
+            continue
+        with contextlib.suppress(
+            PipelineError, OSError, KeyError, ValueError
+        ):  # a project that cannot be read
+            other = Store(file.parent)
+            for name, entry in other.manifest()["tables"].items():
+                was = data.table_meta(other, name)
+                same = was["source"].get("sha256") == source.get("sha256")
+                if not (
+                    same or was["source"].get("name") == source.get("name") or set(was["types"]) == columns
+                ):
+                    continue
+                shut, now = closed(other), names_after(entry["steps"], was["types"])
+                for column in columns:
+                    called = now.get(column, column)
+                    if {column, called} & shut:
+                        never.add(column)
+                    if (role := entry["roles"].get(called)) in WHO:
+                        roles.setdefault(column, role)
+    now = data.names_now(store, table)
+    never = {now.get(c, c) for c in never} | never
+    roles = {now.get(c, c): r for c, r in roles.items()}
+    kept, before = store.table_entry(table)["roles"], closed(store)
+    roles, never = {c: r for c, r in roles.items() if c not in kept}, never - before
+    if not (roles or never):
+        return []
+
+    def change(manifest: dict) -> None:
+        manifest["tables"][table]["roles"] = {**roles, **manifest["tables"][table]["roles"]}
+        if never:
+            section = manifest.setdefault("assistants", {})
+            section["never"] = list(dict.fromkeys([*(section.get("never") or []), *sorted(never)]))
+
+    store.update(change)
+    store.audit("choices of another project taken over", table=table, roles=roles, never=sorted(never))
+    said = (
+        ["Which columns say who a row is about came along from another project with this file."]
+        if roles
+        else []
+    )
+    return said + (["Columns that are closed there are closed here too."] if never else [])
 
 
 def is_unsure(store: Store, table: str) -> bool:
@@ -91,7 +184,17 @@ def loses_people(store: Store, name: str, meta: dict) -> bool:
         return True
     if named:
         return False
-    # Nobody said which column names the people, so rows count. They must not become more than there were.
+    # Nobody said which column names the people, so rows count. They must not become more than there were, and one row
+    # must not be spread over many: by a match on a column that a formula made, or from a table filtered down to it.
+    for matched, on in _links(combine or {}):
+        for t in filter(None, matched):
+            if t not in tables:
+                continue
+            if any(b in data.derived_columns(store, t) for _, b in on):
+                return True
+            log = data.step_log(store, t)
+            if log and log[-1]["after"] < FEW <= log[0]["before"]:
+                return True
     if combine and combine.get("how") == "rows":
         files = [f for t in before for f in data.origins(data.table_meta(store, t))]
         return len(set(files)) < len(files) or len(combine["tables"]) > len(before)

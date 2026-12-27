@@ -229,8 +229,7 @@ export const lines = (title, series, labels, at, { zero = false, half = false } 
  * Shares that fall in steps, such as the share of rows for which something has not happened yet. The vertical axis is
  * always 0 to 1. series: [{name, tone, points: [{x, y, low, high}], until, said: [{x, y}]}]: each point is a step,
  * `until` where the line ends, `fitted` a smooth line [{x, y}] beside the steps, dashed after `until`, `smooth` for one that is only known at these places, `said` a dashed line of what was expected. `at` = {x, text} marks one place. With
- * `named`, the name stands at the end of each line, for more lines than there are colours and
- * for several groups with a smooth line, where a dash means a guess and cannot tell the groups apart.
+ * `named`, the name stands at the end of each line, as soon as there are two: colour alone does not tell them apart.
  */
 export const steps = (title, series, labels, { at, named = false } = {}) => plot("Curves over time", title, (view) => {
   const shown = series.filter((one) => seen(view, one.tone)), end = Math.max(...series.flatMap((one) => [one.until, one.fitted?.at(-1).x ?? 0]));

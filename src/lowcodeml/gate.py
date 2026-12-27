@@ -21,12 +21,12 @@ from typing import Any
 
 import polars as pl
 
-from . import codes, counted, data, doors, holds, registry, testlog, training
+from . import codes, corrections, counted, data, doors, holds, registry, testlog, training
 from .assistants import settings
 from .explore import filtered, with_parts
-from .portable import PipelineError
+from .portable import ROW_REMOVING, PipelineError
 from .project import Store
-from .words import listed, plural
+from .words import listed
 
 ALLOW = "A person can allow it in the project settings."
 ROWS = f"Rows are not sent in this project. {ALLOW}"
@@ -88,7 +88,7 @@ class Judge:
         self.rules = settings(store)
         self.smallest = self.rules["smallest"]
         self.tables = store.manifest()["tables"]
-        self.closed = set(self.rules["never"])
+        self.closed = counted.closed(store)
         self.unsure = {t for t in self.tables if counted.is_unsure(store, t)}
         self._kept: dict[str, dict] = {}
 
@@ -141,6 +141,12 @@ class Judge:
                 if said and value is not None and (name := codes.name_of(said, value)) != _text(value):
                     forms = (*forms, name)
                 (shared if n >= self.smallest else rare).update(forms)
+        # The labels that a formula made. Only the rare ones: a formula can also copy free text.
+        for column in set(schema) & set(data.derived_columns(self.store, table)) - set(types) - self.closed:
+            if schema[column] in (pl.String, pl.Boolean):
+                counts = lf.group_by(column).agg(n=size).filter(pl.col("n") < self.smallest)
+                for value, _ in counts.head(MANY).collect(engine="streaming").iter_rows():
+                    rare.update(_forms(value) if value is not None else ())
         # A table that a query made could repeat a rare label until it looks common.
         meta = data.table_meta(self.store, table)
         inputs = meta["source"].get("inputs") or {}
@@ -189,7 +195,9 @@ class Judge:
         found = set(data.table_types(self.store, table))
         inputs = [t for t in meta["source"].get("inputs") or {} if t in self.tables and t != table]
         if not meta["source"].get("inputs"):
-            return found
+            sql = (meta.get("options") or {}).get("sql") or ""  # a query on a file with a database in it
+            if not re.search(r"\bpivot|\bquery(_table)?\s*\(", sql, re.I):
+                return found
         before = set().union(*(self.columns(t) for t in inputs))
         written = json.dumps([meta.get("options"), entry["steps"]], ensure_ascii=False)
         return {c for c in found if c in before or json.dumps(c, ensure_ascii=False)[1:-1] in written}
@@ -315,6 +323,11 @@ class Gate:
         self._sure(tool, asked)
         if tool == "set_table_steps":
             self._steps(asked)
+            self._marks(asked.get("table"), asked.get("steps"))
+        if tool == "preview_table_step" and asked.get("table") in self.judge.tables:
+            self._marks(asked["table"], [*self.judge.tables[asked["table"]]["steps"], asked.get("step")])
+        if tool in OF_SERIES:
+            self._series(asked)
         if tool in ROWS_OF or (
             tool == "try_row" and (asked.get("id") is not None or asked.get("row") is not None)
         ):
@@ -336,6 +349,9 @@ class Gate:
             bare = column if column in types else column.rpartition(":")[0]
             if bare in about["hidden"]:
                 raise refusal(f"Groups of '{bare}' would name single rows or people.")
+        for column in _listed(asked.get("factors")):
+            if self._is_mark(table, column, asked.get("where")):
+                raise refusal(f"'{column}' marks fewer than {self.judge.smallest} rows or people.")
         if tool in OF_VALUES:
             for where in dict.fromkeys([asked.get("where"), asked.get("before"), asked.get("after")]):
                 if few := self.judge.few(table, where):
@@ -386,6 +402,126 @@ class Gate:
                     "not_sent",
                 )
 
+    def _marks(self, table: str | None, steps: Any) -> None:
+        """Refuse new steps that single out a few people: a column that marks them, or a fill that copies one value to
+        many rows. Totals of such a column would be the values of those people."""
+        store, least = self.judge.store, self.judge.smallest
+        if table not in self.judge.tables or not isinstance(steps, list) or not all(map(_is_step, steps)):
+            return
+        kept, names = self.judge.tables[table]["steps"], set(data.table_types(store, table))
+        steps = [{k: v for k, v in s.items() if v is not None} for s in steps]
+        who = counted.who(store, table)
+        for number, step in enumerate(steps):
+            if step in kept or step["op"] not in ("derive", "fill", "blank"):
+                continue
+            if step["op"] == "fill" and not step.get("how"):
+                continue
+            try:
+                before, after = (
+                    pl.scan_parquet(data._view(store, table, steps[:n]), glob=False)
+                    for n in (number, number + 1)
+                )
+                wrong = self._singles_out(table, step, before, after, names, who, least)
+            except (PipelineError, pl.exceptions.PolarsError, OSError, KeyError, TypeError):
+                return  # the tool says what is wrong with the steps
+            if wrong:
+                raise PipelineError(f"{wrong} {ALLOW}", "not_sent")
+
+    def _singles_out(
+        self,
+        table: str,
+        step: dict,
+        before: pl.LazyFrame,
+        after: pl.LazyFrame,
+        names: set,
+        who: set,
+        least: int,
+    ) -> str | None:
+        schema = after.collect_schema()
+        size = _smallest(c for c in self.judge.about(table)["people"] if c in schema)
+
+        def people(lf: pl.LazyFrame, column: str) -> int:
+            return lf.filter(pl.col(column).is_not_null()).select(size).collect(engine="streaming").item()
+
+        few = f"has values for fewer than {least} rows or people, or for none."
+        if step["op"] == "derive":
+            column, formula = step["name"], str(step.get("formula"))
+            if not any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", formula) for n in names):
+                return None  # the same for every row, whoever is in it
+            if people(after, column) < least:
+                return f"The new column '{column}' {few}"
+            parts = after.group_by(column).agg(n=size).head(3).collect(engine="streaming")
+            if parts.height == 1 or (parts.height == 2 and parts["n"].min() < least):
+                return f"The new column '{column}' would mark fewer than {least} rows or people, or none."
+            return None
+        for column in _listed(step.get("columns")):
+            had = people(before, column)
+            if step["op"] == "blank":
+                if people(after, column) < least <= had:
+                    return f"After this step '{column}' {few}"
+                continue
+            if had < least:
+                return f"'{column}' {few} So it cannot fill others."
+            if step["how"] in ("mean", "median") or not (who or schema[column] == pl.String):
+                continue
+            one, many = (
+                lf.filter(pl.col(column).is_not_null()).group_by(column).agg(n=size) for lf in (before, after)
+            )
+            spread = one.filter(pl.col("n") < least).join(
+                many.filter(pl.col("n") >= least), on=column, how="semi"
+            )
+            if spread.head(1).collect(engine="streaming").height:
+                return (
+                    f"This would copy a value of '{column}' that fewer than {least} rows or people have to others. "
+                    "Fill within the column that says who a row is about."
+                )
+        return None
+
+    def _is_mark(self, table: str, column: str, where: str | None) -> bool:
+        """Whether a column has two values, one of them for a few people. As a factor it would give their average."""
+        lf, _ = filtered(self.judge.store, table, where)
+        if column not in lf.collect_schema():
+            return False
+        lf = lf.filter(pl.col(column).is_not_null())
+        found = lf.group_by(column).agg(n=self.judge.size(table)).head(3).collect(engine="streaming")
+        return found.height == 2 and found["n"].min() < self.judge.smallest
+
+    def _series(self, asked: dict) -> None:
+        """One series is one person where the series are people, or a few of them."""
+        store = self.judge.store
+        if asked.get("forecast") is not None:  # a kept one: that of its run or model
+            kept = corrections.made_from(store, asked["forecast"])
+            asked = {**asked, "run": kept["run"], "model": kept["model"]}
+        table = next(iter(self._named_tables(asked)), None)
+        if table is None:
+            return
+        learned = table
+        if (run := asked.get("run")) is not None:
+            found = training.get_run(store, run)
+            learned, column = (
+                found["table"],
+                training.get_split(store, found["split"])["settings"].get("group"),
+            )
+        elif asked.get("model"):
+            folder = registry.resolve(store, asked["model"])
+            spec = json.loads((folder / "model.json").read_text("utf-8"))["spec"]
+            column = (spec.get("split") or {}).get("group")
+        else:
+            return
+        for one in dict.fromkeys(t for t in (learned, table) if t in self.judge.tables):
+            for name in _listed(column):
+                about = self.judge.about(one)
+                if name in about["hidden"]:
+                    raise refusal(
+                        f"Each '{name}' is one person or thing, so its forecast is about single rows."
+                    )
+                small = self.judge.groups(one, [name]) if name in about["types"] else set()
+                chosen = asked.get("series")
+                if small and (chosen is None or (str(chosen),) in small):
+                    raise refusal(
+                        f"Some '{name}' stand for fewer than {self.judge.smallest} people. Name another."
+                    )
+
     def is_label(self, table: str, item: str) -> bool:
         types = self.judge.about(table)["types"]
         kind = types.get(item if item in types else item.rpartition(":")[0])
@@ -421,7 +557,7 @@ class Gate:
         out = self._said(result)
         if self.held and isinstance(out, dict):
             out["not_sent"] = (
-                f"{plural(self.held, 'part')} of this answer: rows, names, rare labels or groups with fewer than "
+                "Some of this answer is left out: rows, names, rare labels or groups with fewer than "
                 f"{self.judge.smallest}. {ALLOW}"
             )
         return out
@@ -433,6 +569,9 @@ class Gate:
         self.held += 1
         keep = ("table", "name", "rows", "rows_before", "rows_after", "types", "roles", "ready", "freed")
         out = {k: v for k, v in result.items() if k in keep and not _nested(v)}
+        out |= {
+            k: _about(out[k]) for k in ("rows", "rows_before", "rows_after") if isinstance(out.get(k), int)
+        }
         if isinstance(columns := result.get("columns"), list):
             out["columns"] = [
                 {k: c[k] for k in ("name", "type", "role") if k in c} if isinstance(c, dict) else c
@@ -490,7 +629,9 @@ class Gate:
 
         def labels(line: dict) -> list[str]:
             return [
-                _text(line[k]) for k in LABELS if isinstance(line.get(k), str | bool | int) and k != "column"
+                _text(line[k])
+                for k in LABELS
+                if isinstance(line.get(k), str | bool | int | float) and k != "column"
             ]
 
         def is_small(line: dict) -> bool:
@@ -511,6 +652,12 @@ class Gate:
                 if tool != "summarize" and "columns" in node and _nested(rows):  # a table, whoever made it
                     self.held += 1
                     node = {k: v for k, v in node.items() if k != "rows"}
+                if "left_out_count" in node and node.get("left_out"):  # the names of the smallest groups
+                    self.held += 1
+                    node = {**node, "left_out": []}
+                if _number(node.get("max_error")) or isinstance(node.get("max_error"), dict):
+                    self.held += 1  # the largest error is that of one row
+                    node = {k: v for k, v in node.items() if k != "max_error"}
                 held = self.held
                 kept = {k: walk(v) for k, v in node.items() if k not in ends}
                 over = {k: v for k, v in node.items() if k in ends}
@@ -594,11 +741,11 @@ class Gate:
         )
         for key in keys:
             bare = key if key in types else key.rpartition(":")[0]
-            number = types.get(bare) in (None, "number", "amount", "amount_comma")
-            if number and not codes.is_label(self.judge.store, table, bare):
+            if bare not in types and bare not in data.derived_columns(self.judge.store, table):
                 continue
             try:
-                out |= self.judge.groups(table, [key], asked.get("where"), asked.get("value"))
+                small = self.judge.groups(table, [key], asked.get("where"), asked.get("value"))
+                out |= small | {(n.removesuffix(".0"),) for (n,) in small}
             except (PipelineError, pl.exceptions.PolarsError):
                 continue
         return out
@@ -700,6 +847,10 @@ def _strings(node: Any) -> Iterable[str]:
             yield from _strings(v)
 
 
+def _is_step(step: Any) -> bool:
+    return isinstance(step, dict) and isinstance(step.get("op"), str)
+
+
 def told(asked: dict) -> set[str]:
     """The words of a call. The assistant wrote them, so they are no news to it."""
     return {w for text in _strings(asked) for w in _words(text)}
@@ -710,18 +861,157 @@ def told(asked: dict) -> set[str]:
 
 def _query(gate: Gate, asked: dict, result: dict) -> dict:
     gate.held += 1
+    # SQL can turn a value into a number of rows, so this number is a rough one.
     total, seen, least = result.get("total"), len(result["rows"]), gate.judge.smallest
     if total is None:
         said: Any = f"more than {seen}" if seen >= least else f"fewer than {least}"
     else:
         said = (
-            total if total >= least else f"fewer than {least}"
+            _about(total) if total >= least else f"fewer than {least}"
         )  # none or one: that would answer about one row
     return {
         "columns": result["columns"],
         "rows": said,
         "next": "Save it with save_query, then use summarize, describe_groups or chart on that table for totals.",
     }
+
+
+def _about(rows: int) -> str | int:
+    """A number of rows with one digit that counts."""
+    if rows < 10:
+        return rows
+    size = 10 ** (len(str(rows)) - 1)
+    return f"about {round(rows / size) * size:,}"
+
+
+def _step_counts(gate: Gate, lines: list[dict]) -> tuple[list[dict], str | None]:
+    """Rows before and after each step, and what to say of the rows at the end if that is not their exact number. A
+    step that takes away a few rows, or none, does not say which of the two, nor does one that leaves so few."""
+    least, out = gate.judge.smallest, []
+    said: str | None = None
+    for line in lines:
+        had, has = line.get("before"), line.get("after")
+        line = line if said is None else {**line, "before": said}
+        if _whole(had) and _whole(has):
+            if has < least:
+                said = f"fewer than {least}"
+            elif line.get("op") in ROW_REMOVING:
+                said = (said or f"{had:,} or a few less") if had - has < least else None
+            if said is not None:
+                gate.held += 1
+                line = {**line, "after": said}
+        out.append(line)
+    return out, said
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _described(gate: Gate, asked: dict, result: dict) -> dict:
+    """The numbers of rows of every table, those of a table that a query made only roughly."""
+    tables = {}
+    for name, table in result["tables"].items():
+        if name in gate.judge.unsure:
+            gate.held += 1
+            table = {**table, "log": [], "source": {**table["source"], "bytes": None}}
+            table["rows"] = _about(table["rows"]) if _whole(table.get("rows")) else table.get("rows")
+            original = table.get("original") or {}
+            if _whole(original.get("rows")):
+                table["original"] = {**original, "rows": _about(original["rows"])}
+        else:
+            log, said = _step_counts(gate, table.get("log") or [])
+            table = {**table, "log": log} | ({"rows": said} if said else {})
+        tables[name] = table
+    return _few_classes(gate, asked, _count(gate, asked, {**result, "tables": tables}))
+
+
+def _steps_log(gate: Gate, asked: dict, result: Any) -> Any:
+    return _count(gate, asked, {**result, "steps": _step_counts(gate, result["steps"])[0]})
+
+
+def _tried(gate: Gate, asked: dict, result: dict) -> dict:
+    """What one more step would do."""
+    result = {k: v for k, v in result.items() if k not in ("examples", "examples_are")}
+    gate.held += 1
+    if "rows_after" in result:
+        line = {"op": (asked.get("step") or {}).get("op")}
+        line |= {"before": result["rows_before"], "after": result["rows_after"]}
+        result = {**result, "rows_after": _step_counts(gate, [line])[0][0]["after"]}
+    result = _profile(gate, asked, result)
+    least = gate.judge.smallest
+    for one in result.get("changed") or []:
+        if _whole(one.get("rows")) and one["rows"] < least:
+            one["rows"] = f"fewer than {least}"
+    return result
+
+
+def _few_classes(gate: Gate, asked: dict, result: Any) -> Any:
+    """How many rows have each outcome in a part of a split, unless they are few."""
+    least = gate.judge.smallest
+
+    def counts(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: counts(v) for k, v in node.items()}
+        if isinstance(node, list | tuple):
+            return [counts(v) for v in node]
+        few = _whole(node) and node < least
+        gate.held += few
+        return f"fewer than {least}" if few else node
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: counts(v) if k in ("outcomes", "outcome_rows") else walk(v) for k, v in node.items()}
+        return [walk(v) for v in node] if isinstance(node, list | tuple) else node
+
+    return walk(result)
+
+
+def _handled(gate: Gate, asked: dict, result: dict) -> dict:
+    """Rows to handle at a limit. The sentence and the share say the same numbers once more."""
+    held = gate.held
+    out = _few_counts(gate, asked, {k: v for k, v in result.items() if k != "run"})
+    if gate.held > held:
+        out = {k: v for k, v in out.items() if k not in ("words", "share", "threshold")}
+    return {"run": result.get("run"), **out}
+
+
+def _checked(gate: Gate, asked: dict, result: dict) -> dict:
+    """A file against a contract. A check that a few rows break, or none, does not say which of the two."""
+    least, rows = gate.judge.smallest, result.get("rows") or 0
+    few, lines, said = f"fewer than {least} rows, or none", [], []
+    for one in result.get("checks", []):
+        name, found = one["check"], one.get("actual")
+        one = {k: v for k, v in one.items() if k != "rows"}
+        broken = None
+        if (
+            name.startswith("rows.")
+            or name in ("columns.missing", "columns.extra")
+            or "not checked" in str(found)
+        ):
+            pass
+        elif name.endswith(".missing_pct") and _number(found):
+            broken = round(found * rows / 100)
+        elif name == "key.unique" and _whole(found):
+            broken = found
+        elif name == "freshness":
+            one["actual"] = "not sent: the newest day is that of one row"
+        elif name.endswith(".labels"):
+            one["actual"] = "no new labels" if one["status"] == "pass" else "new labels"
+        elif found == "no rows" or found == one.get("expected"):
+            broken = 0
+        elif number := re.match(r"([\d,]+) (?:of|value)", str(found)):
+            broken = int(number[1].replace(",", ""))
+        if broken is not None and broken < least:
+            gate.held += 1
+            said.append(name)
+            one = {**{k: v for k, v in one.items() if k != "status"}, "actual": few}
+        lines.append(one)
+    out = {**result, "checks": lines}
+    if said:
+        left = {one.get("status") for one in lines}
+        out["status"] = "fail" if "fail" in left else f"{len(said)} checks: {few}"
+    return out
 
 
 def _count(gate: Gate, asked: dict, result: Any) -> Any:
@@ -852,6 +1142,8 @@ def _spread(gate: Gate, asked: dict, result: dict) -> dict:
     """Classes of a histogram: small ones are joined with their neighbours, and the ends are left open."""
     if "edges" not in result:
         return result
+    if "groups" in result or asked.get("by"):
+        result = _groups_of(gate, asked, result)
     edges, least = result["edges"], gate.judge.smallest
     lists = [result["counts"]] if "counts" in result else [g["counts"] for g in result["groups"]]
     if not lists:
@@ -882,11 +1174,29 @@ def _spread(gate: Gate, asked: dict, result: dict) -> dict:
     return out | {"groups": groups}
 
 
+def _groups_of(gate: Gate, asked: dict, result: dict) -> dict:
+    """Without the small groups, and without a sentence that could name one."""
+    by = asked.get("by") or asked.get("colour")
+    if not isinstance(by, str):
+        return result
+    small = gate.judge.groups(asked["table"], [by], asked.get("where"), asked.get("column"))
+    if not small:
+        return result
+    gate.held += 1
+    out = {k: v for k, v in result.items() if k not in ("sentence", "doubt")}
+    if "groups" in out:
+        out["groups"] = [
+            g for g in out["groups"] if not {(_text(g.get(k)),) for k in ("name", "group")} & small
+        ]
+    return out
+
+
 def _boxes(gate: Gate, asked: dict, result: dict) -> dict:
     """Quartiles and averages. The ends of the lines and the dots are rows."""
     if "groups" not in result or "edges" in result:
         return _spread(gate, asked, result)
     keep = ("name", "rows", "q1", "median", "q3", "mean")
+    result = _groups_of(gate, asked, result)
     gate.held += 1
     return {**result, "groups": [{k: g[k] for k in keep if k in g} for g in result["groups"]]}
 
@@ -1005,6 +1315,13 @@ def _moved(gate: Gate, asked: dict, result: dict) -> dict:
             for c in {x["column"] for x in lines}
         }
         kept = gate._lines("stands_out", asked, [x for x in lines if x["label"] not in small[x["column"]]])
+        for column in {x["column"] for x in kept}:  # what the others add up to must not be about a few either
+            same = [x for x in kept if x["column"] == column and x.get("of_rows")]
+            if same and small[column] | gate.judge.about(asked["table"])["rare"]:
+                rest = round(same[0]["rows"] / same[0]["of_rows"]) - sum(x["rows"] for x in same)
+                if 0 < rest < gate.judge.smallest:
+                    least_of = min(same, key=lambda x: x["rows"])
+                    kept = [x for x in kept if x is not least_of]
         left = {(x["column"], x["label"]) for x in kept}
         gone |= {x["label"] for x in lines if (x["column"], x["label"]) not in left}
         gate.held += len(lines) - len(kept)
@@ -1141,17 +1458,19 @@ def _formula(one: dict) -> str:
 SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "query": _query,
     "profile_table": _profile,
-    "preview_table_step": _profile,
+    "preview_table_step": _tried,
     "suggest_cleaning": _count,
     "import_file": _count,
     "save_query": _count,
     "save_combine": _count,
     "save_result": _count,
-    "describe_project": _count,
-    "set_table_steps": _count,
+    "describe_project": _described,
+    "set_table_steps": _steps_log,
+    "split_data": _few_classes,
+    "check_file": _checked,
     "try_combine": _count,
     "save_reshape": _count,
-    "rows_to_handle": _few_counts,
+    "rows_to_handle": _handled,
     "test_log": _tests_of,
     "check_lists": _verdicts,
     "read_check_list": _verdicts,
@@ -1173,6 +1492,10 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "kept_forecasts": _without("happened"),
     "correct_forecast": _without("happened"),
     "compare_forecast": _without("happened"),
+}
+# Tools that show one series at a time.
+OF_SERIES = {
+    *("forecast", "backtest", "keep_forecast", "kept_forecasts", "correct_forecast", "compare_forecast"),
 }
 # Tools that give numbers about the values of a table, so the table and its filter must hold enough rows.
 OF_VALUES = {

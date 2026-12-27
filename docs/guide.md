@@ -1592,6 +1592,7 @@ ithax-ml mcp my-projects --root path/to/data --setup
 | Split again, change the task or the target, or import the split file once more | The locked test rows could be seen |
 | Take the use Group or ID away from a column, or count people by one more | It no longer knows who a number is about |
 | Turn free text into labels | Values that several rows share would be sent |
+| Take the names of columns from a row you name | A row of data would be sent as names |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself.
 
@@ -1612,7 +1613,10 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 - An answer that left something out says so under `not_sent`.
 - A table that an assistant makes with its own SQL sends only its columns and its number of rows, because nobody can tell how many people are behind it. You can allow its numbers under **Project settings and log**. A new version of the table asks again. Tables from "Combine tables" and from cleaning steps keep their people and need no choice.
 - Some columns can be closed fully. For an assistant they do not exist, not even their names.
-- This cannot stop an assistant that may open files or run commands on your computer. And two totals that differ by one person can be subtracted.
+- When an assistant imports a file that another project knows, closed columns stay closed, and the uses ID and Group come along.
+- Numbers of rows below 5 are not told apart from none. A step that would mark fewer than 5 people, or copy one person's value to others, is refused.
+- **This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that must not leave, close the columns or use no assistant.** For example, two totals that differ by one person can be subtracted, and a query that fails or not answers yes or no.
+- Nor can it stop an assistant that may open files or run commands on your computer.
 
 ```
 ithax-ml assistants                      # what is sent, and who was here last
