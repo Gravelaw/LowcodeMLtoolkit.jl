@@ -1,7 +1,6 @@
 // What the values of a column mean, and names for codes: "Phase III" where the table holds 3. Charts and tables say the name, every calculation keeps the code.
 import { bars } from "./charts.js";
 import { button, checkbox, closer, dialog, field, fold, form, h, input, list, namesRows, notice, picks, plural, select, table, tick, toast, upload, isType } from "./core.js";
-import { openClean } from "./pages-quality.js";
 
 /** The names of a column, from code to name, or undefined. */
 export const namesOf = (app, name, column) => {
@@ -72,7 +71,7 @@ const NUMBERS = ["amounts", "counts"];
 export async function openNames(app, name, column, done = () => app.reload()) {
   const r = await app.act("codes", { table: name, column }), words = !isType(app.view.tables[name].types[column], "whole");
   const title = input(r.title, { maxlength: 200 }), boxes = new Map(r.codes.map((c) => [c.code, input(c.name, { "aria-label": `Name of ${c.code}`, maxlength: 200, oninput: () => picture() })]));
-  let kind = r.kind, lines = [...r.codes], moved = r.ordered;
+  let kind = r.kind, lines = r.codes.filter((c) => !c.reason), blank = r.codes.filter((c) => c.reason), moved = r.ordered;
   const also = r.alike.map((c) => [c, checkbox()]);
   const list_ = h("textarea", { rows: 4, spellcheck: "false" }), said = h("small", { role: "status" }), place = h("div"), drawn = h("div");
   const take = button("Fill in the names", () => {
@@ -85,7 +84,8 @@ export async function openNames(app, name, column, done = () => app.reload()) {
   const picture = () => {
     for (const b of place.querySelectorAll("[data-by]")) b.setAttribute("aria-label", `Move ${called(b.dataset.code)} ${b.dataset.text}`);
     const rows = lines.filter((c) => c.rows).slice(0, 12).map((c) => ({ label: called(c.code), value: c.rows }));
-    drawn.replaceChildren(h("h3", null, "Your column like this"), NUMBERS.includes(kind) ? h("p", null, `Its values stay numbers, from ${lines[0]?.code} to ${lines.at(-1)?.code}.`) : bars(`Rows of ${column}`, rows));
+    const away = Object.entries(r.reasons).map(([why, text]) => [blank.filter((c) => c.reason === why).reduce((n, c) => n + c.rows, 0), text.toLowerCase()]).filter(([n]) => n);
+    drawn.replaceChildren(...[h("h3", null, "Your column like this"), NUMBERS.includes(kind) ? h("p", null, `Its values stay numbers, from ${lines[0]?.code} to ${lines.at(-1)?.code}.`) : bars(`Rows of ${column}`, rows), away.length > 0 && h("small", null, `Left out as blanks: ${away.map(([n, text]) => `${n.toLocaleString("en-US")} ${text}`).join(", ")}.`)].filter(Boolean));
   };
   const swap = (i, by) => {
     [lines[i], lines[i + by]] = [lines[i + by], lines[i]];
@@ -96,14 +96,23 @@ export async function openNames(app, name, column, done = () => app.reload()) {
     said.textContent = `${lines[i + by].code} is now number ${i + by + 1} of ${lines.length}.`;
   };
   const arrow = (c, by, text) => button(by < 0 ? "↑" : "↓", () => swap(lines.indexOf(c), by), "small", { "data-by": by, "data-code": c.code, "data-text": text, disabled: !lines[lines.indexOf(c) + by] });
+  // A value with a reason is a blank, so it leaves the order and stands below the others.
+  const countsAs = (c) => select([["", "A value"], ...Object.entries(r.reasons)], c.reason ?? "", (why) => {
+    if (!why && c.reason) [blank, lines] = [blank.filter((b) => b !== c), [...lines, c]];
+    if (why && !c.reason) [lines, blank] = [lines.filter((b) => b !== c), [...blank, c]];
+    c.reason = why || undefined;
+    back();
+    place.querySelector(`select[aria-label="${CSS.escape(`${c.code} counts as`)}"]`)?.focus();
+  }, { "aria-label": `${c.code} counts as` });
   const draw = () => {
     const steps = kind === "steps" && lines.length > 1, two = kind === "yes_no" && lines.length === 2;
     place.replaceChildren(...[
       table([
-        steps && { key: "order", label: "Order", render: (c) => h("span", { class: "row" }, arrow(c, -1, "up"), arrow(c, 1, "down")) },
+        steps && { key: "order", label: "Order", render: (c) => !c.reason && h("span", { class: "row" }, arrow(c, -1, "up"), arrow(c, 1, "down")) },
         { key: "code", label: words ? "Value" : "Code", head: true }, { key: "rows", label: "Rows", num: true, render: (c) => c.rows.toLocaleString("en-US") },
         { key: "box", label: "Name", render: (c) => boxes.get(c.code) },
-      ], lines, { label: `Values of ${column}` }),
+        { key: "reason", label: "Counts as", render: countsAs },
+      ], [...lines, ...blank], { label: `Values of ${column}` }),
       steps && h("div", { class: "row" }, h("small", null, "From the lowest at the top to the highest."), button("Turn round", () => { lines.reverse(); moved = true; draw(); }, "text")),
       two && field("The yes", select(lines.map((c) => [c.code, called(c.code)]), lines[1].code, (code) => { if (lines[0].code === code) lines.reverse(); moved = true; draw(); })),
       said,
@@ -118,7 +127,7 @@ export async function openNames(app, name, column, done = () => app.reload()) {
   const save = async () => {
     if (kind === "yes_no" && lines.length !== 2) throw new Error(`Yes or no needs exactly two values, and ${column} has ${lines.length}.`);
     const names = Object.fromEntries([...boxes].map(([code, box]) => [code, box.value.trim()]).filter(([, text]) => text));
-    const order = (kind === "steps" && (moved || words)) || kind === "yes_no" ? lines.map((c) => c.code) : [], given = { names, kind, order };
+    const order = (kind === "steps" && (moved || words)) || kind === "yes_no" ? lines.map((c) => c.code) : [], given = { names, kind, order, reasons: Object.fromEntries(blank.map((c) => [c.code, c.reason])) };
     const columns = [column, ...also.filter(([, box]) => box.checked).map(([c]) => c)];
     // The other columns have the same values. Their title is their own.
     await app.act("name_codes", { table: name, names: Object.fromEntries(columns.map((c) => [c, c === column ? { ...given, title: title.value.trim() } : given])), revision: app.view.revision });
@@ -140,7 +149,7 @@ export async function openNames(app, name, column, done = () => app.reload()) {
     h("details", null, h("summary", null, "Paste a list of names"), h("div", { class: "folded" }, field("One value with its name in each line", list_, "Such as: 3, Phase III"), h("div", { class: "row" }, take))), 
     field("Title of the column", title, "What the column is called in full. It may stay empty."),
     also.length > 0 && h("fieldset", null, h("legend", null, "The same for other columns with these values"), also.map(([c, box]) => tick(c, box)))),
-  [closer("Cancel"), () => button("A value means blank", () => { close(); openClean(app, name, [column]); }, "text"), r.named && (() => button("Take the meaning away", forget, "text"))].filter(Boolean));
+  [closer("Cancel"), r.named && (() => button("Take the meaning away", forget, "text"))].filter(Boolean));
 }
 
 /** Names for many columns at once from a file: first what does not fit, then what will be named. */

@@ -36,6 +36,7 @@ _PREP = {
     "missing_flag": "Mark where a value was missing",
     "scale": "Scale numbers by",
     "max_categories": "Labels kept per column",
+    "rare_from": "Rows from which a label stands alone",
     "outliers": "Extreme numbers",
     "transform": "Pull in long tails",
     "bins": "Put numbers in groups",

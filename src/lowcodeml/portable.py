@@ -1613,6 +1613,7 @@ DEFAULT_PREP = {
 # Settings that only stand in a preparation that uses them, so that older ones stay as they are.
 MORE_PREP = {
     "dates": "number",  # number | parts (also the hour, weekday and month, as far as the training rows differ in them)
+    "rare_from": 1,  # a label stands alone when at least this many training rows have it; rarer ones share "(other)"
     "separator": "",  # what stands between several answers in one cell; empty: found in the training rows
     "fewest": 2,  # an answer gets a column when at least this many training rows have it
     "max_answers": 50,  # and it is among the most common ones
@@ -1656,6 +1657,7 @@ PREP_LIMITS = {
     "max_categories": (1, 10_000),
     "max_words": (1, 5000),
     "interactions": (0, 50),
+    "rare_from": (1, 100_000),
     "fewest": (1, 1000),
     "max_answers": (1, 1000),
     "piece_columns": (1, 100),
@@ -2558,6 +2560,8 @@ def fit_prep(
                 )
                 continue
             cap = min(int(own["max_categories"]), 250 if tree else 10_000)
+            alone = int((counts["__rows"] >= own.get("rare_from", 1)).sum())
+            cap = min(cap, max(alone, 1))
             levels = counts[name].head(cap).to_list()
             coded = tree or model == "custom_network"
             state.append(

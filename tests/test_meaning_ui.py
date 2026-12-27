@@ -60,6 +60,14 @@ def test_words_get_an_order_and_codes_another_one(page, workbench, tmp_path):  #
     box.get_by_role("button", name="Save", exact=True).click()
     expect(page.get_by_text("Saved for severity")).to_be_visible()
     assert p.names("visits")["codes"]["severity"]["order"] == ["1", "3", "2"]
+
+    page.get_by_role("button", name="What severity means").click()
+    box.get_by_label("2 counts as").select_option("refused")
+    expect(box).to_contain_text("Left out as blanks: 67 refused.")
+    box.get_by_role("button", name="Save", exact=True).click()
+    expect(box).to_have_count(0)
+    assert p.names("visits")["codes"]["severity"]["reasons"] == {"2": "refused"}
+    assert p.frame("visits")["severity"].null_count() == 80
     assert not problems
 
 

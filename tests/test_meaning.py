@@ -192,3 +192,44 @@ def test_the_command_line_says_it_too(project, capsys, monkeypatch):
     assert main(["train", "linear", "--meaning", "level=place", "--json"]) == 0
     run = json.loads(capsys.readouterr().out)
     assert run["spec"]["prep"]["columns"]["level"]["steps"] == "place"
+
+
+def test_rare_labels_are_grouped_from_a_number_of_training_rows():
+    df = pl.DataFrame({"g": ["a"] * 9 + ["b"] * 6 + ["c"] * 2 + ["d"]})
+    for model in ("lightgbm", "ridge"):
+        [entry] = core.fit_prep(df, ["g"], {"rare_from": 5}, model)
+        assert entry["levels"] == ["a", "b"] and entry["other"]
+        [entry] = core.fit_prep(df, ["g"], {"rare_from": 100}, model)
+        assert entry["levels"] == ["a"]  # one is always left
+        [entry] = core.fit_prep(df, ["g"], {}, model)
+        assert entry["levels"] == ["a", "b", "c", "d"] and not entry["other"]
+
+
+def test_blanks_have_a_reason_and_are_counted_apart(project):
+    rows = project.frame("t").group_by("region").len()
+    four = rows.filter(region=4)["len"].item()
+    project.names("t", region={"kind": "steps", "names": {4: "no answer"}, "reasons": {4: "refused"}})
+    assert project.frame("t")["region"].null_count() == four
+    shown = codes.to_name(project.store, "t", "region")
+    assert shown["codes"][-1] == {"code": "4", "name": "no answer", "rows": four, "reason": "refused"}
+    assert [c["code"] for c in shown["codes"]] == ["1", "2", "3", "4"]
+    steps = project.store.table_entry("t")["steps"]
+    project.names(
+        "t", region={"kind": "steps", "reasons": {4: "not_known"}}
+    )  # another reason changes no value
+    assert project.store.table_entry("t")["steps"] == steps
+    assert codes.blanks(project.store, "t", "region") == {"4": {"rows": four, "reason": "not_known"}}
+    project.names("t", region={"kind": "steps", "reasons": {}})
+    assert project.store.table_entry("t")["steps"] == [] and project.frame("t")["region"].null_count() == 0
+    with pytest.raises(core.PipelineError, match="is no reason"):
+        project.names("t", region={"reasons": {4: "bored"}})
+
+
+def test_a_reason_goes_when_the_meaning_goes_and_a_model_learns_only_the_blank(project):
+    project.names("t", region={"kind": "labels", "reasons": {4: "refused"}})
+    project.split("t")
+    for model in ("linear", "lightgbm"):
+        run = project.train(model)
+        assert "refused" not in json.dumps(run["spec"]["prep"])
+    project.names("t", region=None)
+    assert project.store.table_entry("t")["steps"] == [] and project.names("t")["codes"] == {}

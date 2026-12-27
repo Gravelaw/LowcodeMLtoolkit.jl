@@ -22,6 +22,8 @@ KINDS = {
     "amounts": "Amount",
     "counts": "Count of things",
 }
+# Why a value stands for a blank. The table then holds a blank, and the reasons are counted apart.
+REASONS = {"not_known": "Not known", "refused": "Refused", "not_applicable": "Does not apply"}
 NUMBERS = ("amounts", "counts")  # their values are calculated with, so they never become words
 # What one training can do with a column that has a meaning, besides following it.
 WAYS = ("labels", "steps", "place", "number")
@@ -261,8 +263,9 @@ def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
     _check_column(store, table, lf, column)
     sizes = lf.group_by(column).agg(rows=pl.len()).drop_nulls(column).sort(column).collect(engine="streaming")
     entry = known.get(column) or {"title": "", "names": {}, **suggest(sizes[column].to_list())}
+    away = blanks(store, table, column)
     mine = {_text(v) for v in sizes[column]}
-    extra = [c for c in entry["names"] if c not in mine]  # named, and in no row now
+    extra = [c for c in entry["names"] if c not in mine and c not in away]  # named, and in no row now
     codes = [
         {"code": _text(v), "rows": n, "name": entry["names"].get(_text(v), "")} for v, n in sizes.iter_rows()
     ]
@@ -271,6 +274,7 @@ def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
         places = {_text(v): i for i, v in enumerate(arranged(entry, sizes[column]))}
         ordered = {c: i for i, c in enumerate(entry.get("order", ()))}
         codes.sort(key=lambda c: (ordered.get(c["code"], len(ordered)), places.get(c["code"], len(places))))
+    codes += [{"code": c, "name": entry["names"].get(c, ""), **about} for c, about in away.items()]
     alike = []
     roles = store.table_entry(table)["roles"]
     others = [
@@ -296,10 +300,53 @@ def to_name(store: Store, table: str, column: str, search: str = "") -> dict:
         "codes": codes,
         "alike": alike,
         "kinds": KINDS,
+        "reasons": REASONS,
         "named": column in known,
         "said": bool(entry.get("said")),
         "ordered": bool(entry.get("order")),
     }
+
+
+def _blanking(steps: list[dict], column: str, values: Iterable[str]) -> int | None:
+    """Where the table steps make exactly these values of a column blank."""
+    wanted = {*values}
+    for at, step in enumerate(steps):
+        if (
+            step["op"] == "blank"
+            and step["columns"] == [column]
+            and {*map(_text, step.get("values", []))} == wanted
+        ):
+            return at
+    return None
+
+
+def blanks(store: Store, table: str, column: str) -> dict[str, dict]:
+    """The values of a column that stand for a blank, each with its reason and its rows."""
+    reasons = codes_of(store, table).get(column, {}).get("reasons", {})
+    at = _blanking(store.table_entry(table)["steps"], column, reasons) if reasons else None
+    if at is None:
+        return {}
+    lf, _ = tables.rows_at(store, table, at)
+    counts = lf.group_by(pl.col(column).cast(pl.String)).agg(rows=pl.len()).collect(engine="streaming")
+    rows = dict(counts.iter_rows())
+    return {code: {"rows": rows.get(code, 0), "reason": why} for code, why in reasons.items()}
+
+
+def _make_blank(
+    store: Store, table: str, column: str, reasons: dict[str, str], whole: bool, revision: int | None
+) -> bool:
+    """Let the table steps make the values with a reason blank, and give back those that no longer have one. Says
+    whether the steps changed."""
+    old, steps = codes_of(store, table).get(column, {}).get("reasons", {}), store.table_entry(table)["steps"]
+    at = _blanking(steps, column, old) if old else None
+    if {*old} == {*reasons} or (at is None and not reasons):
+        return False
+    values = [int(c) if whole else c for c in reasons]
+    new = [{"op": "blank", "columns": [column], "values": values}] if reasons else []
+    tables.set_steps(
+        store, table, [*steps, *new] if at is None else [*steps[:at], *new, *steps[at + 1 :]], revision
+    )
+    return True
 
 
 def set_names(
@@ -311,16 +358,21 @@ def set_names(
     by: str | None = None,
 ) -> dict:
     """Names for the codes of columns. For each column either `{code: name}`, or `{"names": {code: name}, "title": …,
-    "kind": one of `KINDS`, "order": [code, …]}` (for yes or no: the no, then the yes), or None to take its names and its meaning away."""
+    "kind": one of `KINDS`, "order": [code, …]}` (for yes or no: the no, then the yes), "reasons": {code: one of `REASONS`}}` for values
+    that stand for a blank, or None to take its names and its meaning away."""
     lf, _ = tables.scoped_scan(store, table)
-    ready = {}
+    ready, whole = {}, {}
     for column, given in names.items():
+        whole[column] = lf.collect_schema().get(column, pl.String()).is_integer()
         if given is None:
             _known(lf, column)
             ready[column] = None
             continue
         _check_column(store, table, lf, column)
         ready[column] = _entry(column, given, codes_of(store, table).get(column), lf.collect_schema()[column])
+    for column, entry in ready.items():
+        if _make_blank(store, table, column, (entry or {}).get("reasons", {}), whole[column], revision):
+            revision = None  # the steps were saved, so the project has another one now
     return _keep(store, table, ready, revision, by)
 
 
@@ -328,7 +380,11 @@ def _keep(
     store: Store, table: str, ready: dict[str, dict | None], revision: int | None, by: str | None
 ) -> dict:
     before = codes_of(store, table)
-    after = {c: e for c, e in {**before, **ready}.items() if e and (e["names"] or e.get("said"))}
+    after = {
+        c: e
+        for c, e in {**before, **ready}.items()
+        if e and (e["names"] or e.get("said") or e.get("reasons"))
+    }
 
     def change(manifest: dict) -> None:
         entry = manifest["tables"][table]
@@ -344,8 +400,10 @@ def _keep(
 
 
 def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> dict:
-    settings = {"names", "title", "kind", "order"}
-    full = isinstance(given.get("names"), dict) or (given.keys() <= settings and given.get("kind") in KINDS)
+    settings = {"names", "title", "kind", "order", "reasons"}
+    full = isinstance(given.get("names"), dict) or (
+        given.keys() <= settings and (given.get("kind") in KINDS or "reasons" in given)
+    )
     if full and (unknown := given.keys() - settings):
         raise PipelineError(f"Unknown setting of names: {', '.join(sorted(unknown))}.")
     old = old or {}
@@ -393,8 +451,16 @@ def _entry(column: str, given: dict, old: dict | None, dtype: pl.DataType) -> di
     out = {"title": title, "kind": kind, "names": names}
     order = given["order"] if full and "order" in given else old.get("order")
     order = order if kind in ("steps", "yes_no") else None
+    reasons = given["reasons"] if full and "reasons" in given else old.get("reasons")
+    reasons = {_text(code).strip(): why for code, why in (reasons or {}).items()}
+    if odd := [why for why in reasons.values() if why not in REASONS]:
+        raise PipelineError(f"{odd[0]} is no reason for a blank. Use one of: {', '.join(REASONS)}.")
+    if reasons:
+        if dtype.is_integer() and any(not re.fullmatch(r"[+-]?\d+", code) for code in reasons):
+            raise PipelineError(f"{column} holds whole numbers, so its blanks are whole numbers too.")
+        out["reasons"] = reasons
     if order:
-        order = [_text(v).strip() for v in order]
+        order = [v for v in (_text(v).strip() for v in order) if v not in reasons]
         if len(order) < 2 or len(set(order)) < len(order):
             raise PipelineError(f"The steps of {column} need an order of at least two different values.")
         if kind == "yes_no" and len(order) != 2:

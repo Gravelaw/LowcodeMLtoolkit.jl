@@ -547,6 +547,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--clear", action="store_true", help="take the names of this column away")
 
+    p.add_argument(
+        "--blank",
+        nargs="+",
+        type=_pair,
+        metavar="VALUE=REASON",
+        help="values that stand for a blank: not_known, refused or not_applicable, such as 9=not_known",
+    )
+
     p = command("measures", "Say that a column holds something else for each label of another")
     p.add_argument("table")
     p.add_argument(
@@ -1892,7 +1900,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
 
         if args.names_file:
             return codes.from_file(store, args.table, args.names_file), 0
-        said = args.names or args.title is not None or args.kind or args.order
+        said = args.names or args.title is not None or args.kind or args.order or args.blank
         if (said or args.clear) and not args.column:
             raise PipelineError("Say which column the names are for.", "usage")
         if args.clear:
@@ -1906,6 +1914,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 if v is not None
             }
             given |= {"order": args.order} if args.order else {}
+            given |= {"reasons": dict(args.blank)} if args.blank else {}
             codes.set_names(store, args.table, {args.column: given})
         if args.column:
             return codes.to_name(store, args.table, args.column), 0
