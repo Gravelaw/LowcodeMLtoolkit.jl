@@ -239,3 +239,13 @@ def test_how_alike_rows_are_is_in_no_answer(shop):
     shop(visits(2))
     assert "alike" not in overview.kept_overview(p.store, "t", old=True)
     assert "alike" not in str(p.overview_since("t"))
+
+
+def test_few_persons_are_said(shop):
+    for people, few in ((35, True), (120, False)):
+        for seed in (1, 2):
+            p = shop(visits(seed, people=people))
+            p.overview("t")
+        assert any("Fewer than 50 persons" in n for n in p.overview_since("t")["notes"]) == few
+        for file in samples.folder(p.store).glob("t-*.json"):
+            file.unlink()

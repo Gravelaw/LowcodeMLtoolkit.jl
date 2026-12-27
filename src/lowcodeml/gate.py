@@ -1146,6 +1146,8 @@ def _cut(text: str) -> list[str]:
 
 
 def _listed(value: Any) -> list[str]:
+    if value is True:  # such as `runs` of `do_again`, which names none
+        return []
     return [value] if isinstance(value, str) else [v for v in value or [] if isinstance(v, str)]
 
 
@@ -1288,7 +1290,27 @@ def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
         gate.held += bool(one.get("lines") or one.get("text"))
         results.append({k: v for k, v in one.items() if k not in ("lines", "text", "was")})
     beside = [{k: t[k] for k in ("table", "results")} for t in result.get("beside") or []]
-    return _count(gate, asked, {**result, "results": results, "beside": beside})
+    return _new_file(gate, asked, {**result, "results": results, "beside": beside})
+
+
+_FEW_ROWS = re.compile(r"(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)")
+
+
+def _new_file(gate: Gate, asked: dict, result: dict) -> dict:
+    """What differs from the file before. A blank or a new label can be that of one person, so its rows stay uncounted."""
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: walk(v) for k, v in node.items()}
+        if isinstance(node, list | tuple):
+            return [walk(v) for v in node]
+        if not isinstance(node, str):
+            return node
+        said, times = _FEW_ROWS.subn("some rows", node)
+        gate.held += times
+        return said
+
+    return _count(gate, asked, walk(result))
 
 
 def _fixes(gate: Gate, asked: dict, result: dict) -> dict:
@@ -2110,8 +2132,8 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "profile_table": _profile,
     "preview_table_step": _tried,
     "suggest_cleaning": _count,
-    "import_file": _count,
-    "look_at_new_file": _count,
+    "import_file": _new_file,
+    "look_at_new_file": _new_file,
     "do_again": _made_again,
     "model_card": _card,
     "save_query": _count,

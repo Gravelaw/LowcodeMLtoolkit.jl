@@ -1634,3 +1634,24 @@ async def test_do_again_gives_no_counts_of_then_and_now(p, tmp_path):
     )
     whole = p.again("staff", tmp_path / "shared" / "staff.csv")
     assert any(", was " in line for r in whole["results"] for line in r["lines"])
+
+
+async def test_do_again_trains_the_models_for_an_assistant(p, tmp_path):
+    """`runs=True` names no run. The answer comes, and a blank that one person has is not counted."""
+    p.split("staff")
+    p.train("logistic")
+    frame = pl.read_csv(tmp_path / "shared" / "staff.csv")
+    first = pl.int_range(pl.len()) == 3
+    frame.with_columns(pl.when(first).then(None).otherwise(pl.col("age")).alias("age")).write_csv(
+        tmp_path / "shared" / "next.csv"
+    )
+    client, _ = connect(server(tmp_path).mcp, YES)
+    asked = {**T, "folder": "shared", "file": "next.csv"}
+    async with client:
+        looked = await client.call_tool("look_at_new_file", asked)
+        said = await client.call_tool("do_again", {**asked, "runs": True, "same_report": True})
+    assert not said.is_error, said.content
+    assert len(p.runs()) == 2
+    for one in (looked, said):
+        text = str(one.structured_content or one.content[0].text)
+        assert "is blank in some rows" in text and "blank in 1 of" not in text

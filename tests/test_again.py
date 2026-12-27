@@ -624,3 +624,35 @@ def test_a_table_beside_that_loses_rows_is_named(tmp_path, capsys):
     [result] = [f for f in report.findings(p.store) if f["title"] == "Cents by day"]
     assert "locked as test rows later" in report.changed(p.store, result)
     assert p.again("t")["beside"] == []
+
+
+def test_a_result_is_marked_when_other_rows_are_held_back(tmp_path):
+    """Also when nothing is held back any more, and when an earlier file brings back its test rows of then."""
+    p = lc.create(tmp_path / "p", task="regression")
+    whole = people(rows=1200)
+    for name, ids in {"t": (0, 700), "other": (900, 1200), "more": (0, 900)}.items():
+        whole.filter(pl.col("person").is_between(*ids, closed="left")).write_csv(tmp_path / f"{name}.csv")
+    p.add(tmp_path / "t.csv")
+    p.add(tmp_path / "t.csv", "beside")
+    p.roles("t", cents="target")
+    p.split("t")
+
+    def keep(title):
+        p.add_to_report(title, "summarize", table="beside", by=["day"], value="cents")
+        one = next(f for f in report.findings(p.store) if f["title"] == title)
+        assert report.changed(p.store, one) is None
+        return one
+
+    first = keep("First")
+    out = p.again("t", tmp_path / "other.csv")
+    assert "none now" in report.changed(p.store, first)
+    assert [(t["table"], t["results"]) for t in out["beside"]] == [("beside", ["First"])]
+    p.again("t", tmp_path / "more.csv")
+    second = keep("Second")
+    p.again("t", tmp_path / "t.csv")
+    assert "held back" in report.changed(p.store, second) and report.changed(p.store, first) is None
+    old = {
+        **first,
+        "made": {k: {a: b for a, b in v.items() if a != "held"} for k, v in first["made"].items()},
+    }
+    assert report.changed(p.store, old) is None  # kept before it was written down: by the time alone

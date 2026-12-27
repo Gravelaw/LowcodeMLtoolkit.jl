@@ -20,6 +20,7 @@ WORDS = {"changed": "Changed", "new": "New", "gone": "Gone", "same": "The same w
 _MONTHS = ("period", "period average")  # they compare two months of one table, and are other months each time
 _SHAPES = ("many labels", "long tail")
 _OWN_LIMIT = 1.2
+FEW = 50  # persons, or rows; with fewer, false changes are common
 _WEAK = "too weak to be listed"
 _FEWER = "Findings about {target} are left out, because other rows are locked as test rows now."
 _NOT_LOOKED = (
@@ -338,6 +339,10 @@ def _compared(store: Store, before: dict, after: dict) -> dict:
         line["kind"] != "link" and line["id"] not in counts_ and line["status"] == "changed" for line in lines
     ):
         notes.append("Some findings are compared by their words, without a test.")
+    persons = [k["alike"]["persons"] for k in (before, after) if k.get("alike")]
+    if min([*persons, before["scope"]["total"], after["scope"]["total"]]) < FEW:
+        what = "persons" if persons else "rows"
+        notes.append(f"Fewer than {FEW} {what} are behind an overview, so what changed is uncertain.")
     order = [*WORDS]
     lines.sort(key=lambda line: order.index(line["status"]))
     counts = {s: sum(line["status"] == s for line in lines) for s in order}
