@@ -126,7 +126,28 @@ def test_the_answer_names_the_visit_and_goes_into_the_log(tmp_path):
     )
     assert other["estimate"] == pytest.approx(-r["visits"][1]["estimate"], rel=1e-5)
     assert [e["p"] for e in p.test_log()] == [r["p"], other["p"]]
-    assert "us(week | patient)" in r["code"]
+    assert "us(week | patient)" in r["code"] and "weights" not in r["code"]
+    assert r["averages_note"] == "Other factors are held at their average in this table."
+
+
+def test_the_averages_weigh_each_label_by_its_rows(tmp_path):
+    """Added to every average is what the other factor makes in the average row. The differences do not change."""
+    frame = trial(effect=1.5, missed=0).with_columns(
+        site=pl.when(pl.col("patient").str.slice(1).cast(pl.Int64) % 5 == 0)
+        .then(pl.lit("far"))
+        .otherwise(pl.lit("near"))
+    )
+    frame = frame.with_columns(score=pl.col("score") + 10 * (pl.col("site") == "far"))
+    p = table(tmp_path, frame)
+    r = p.compare_visits("t", "score", "patient", "arm", "week", factors=["site"])
+    assert (
+        'weights = "proportional"' in r["code"] and "emmeans weighs each label the same" in r["averages_note"]
+    )
+    for one in r[
+        "averages"
+    ]:  # with no visit missed and the sites alike in both arms, these are the plain averages
+        rows = frame.filter((pl.col("arm") == one["arm"]) & (pl.col("week").cast(pl.String) == one["visit"]))
+        assert one["estimate"] == pytest.approx(rows["score"].mean(), abs=1e-5)
 
 
 def test_visits_in_words_keep_their_order(tmp_path):

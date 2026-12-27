@@ -590,6 +590,7 @@ On the command line: `ithax-ml describe patients age sex --by arm`, with `--one-
 
 - Choose the visit that counts before you look; the last one is used if you do not. Its p-value goes into the log. The ranges of the other visits are not adjusted.
 - "Method, checks and code" gives the same model for the R package mmrm.
+- With other factors, such as sex, the average of each arm holds them at their average in your table, so it describes the patients that you have. R's emmeans weighs each label the same unless you ask for `weights = "proportional"`, so its averages can differ. The differences between the arms do not.
 - The model needs 10 patients per arm. If it does not settle on an answer, the app says so and never changes to a simpler model by itself.
 
 On the command line: `ithax-ml test visits trial pressure --patient patient --arm arm --visit week --baseline before`.
