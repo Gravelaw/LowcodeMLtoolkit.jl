@@ -27,7 +27,7 @@ from pathlib import Path
 import duckdb
 import polars as pl
 
-from . import connections, passwords, planner, remote, sources
+from . import connections, locked, passwords, planner, remote, sources
 from . import data as tables
 from .portable import ROW, PipelineError, scan
 from .project import (
@@ -73,6 +73,9 @@ class Live:
     notes: list[str] = field(default_factory=list)
     origins: dict[str, list[str]] = field(default_factory=dict)
     without: list[str] = field(default_factory=list)
+    known_as: list[dict] = field(
+        default_factory=list
+    )  # what each table is recognised by, when the answer is kept
     plain_rows: bool = False
     cut: bool = False  # there are more rows than were fetched for a look
 
@@ -93,6 +96,7 @@ class _Known:
     place: dict
     columns: list[dict]
     key: list[str]
+    places: dict  # what it is recognised by, see `connections.places`
     kept: bool = False  # known from rows that were fetched before, not asked for now
 
     @property
@@ -207,7 +211,8 @@ def _described(store: Store, path: tuple[str, ...], anew: bool) -> _Known:
     found = remote._helper(connection).ask("columns", 30, table=place)
     if not any(c["target"] for c in found["columns"]):
         raise PipelineError(f"No column of {'.'.join(path)} can be read by this account.", "sql")
-    return _Known(path, name, server, place, found["columns"], found.get("key") or [])
+    places = connections.places(connection, place, found)
+    return _Known(path, name, server, place, found["columns"], found.get("key") or [], places)
 
 
 # ---- what is kept
@@ -229,10 +234,15 @@ def kept(store: Store) -> list[dict]:
 
 
 def _description(store: Store, path: tuple[str, ...], name: str, server: str) -> _Known | None:
-    asked = [p.lower() for p in path[1:]]
-    for one in kept(store):
-        if (one["connection"], one["server"]) == (name, server) and one["asked"] == asked:
-            return _Known(path, name, server, one["place"], one["table"], one["key"], kept=True)
+    for one in kept(store):  # "Case" and "case" can be two tables
+        if (one["connection"], one["server"], one["asked"]) == (
+            name,
+            server,
+            [*path[1:]],
+        ) and "places" in one:
+            return _Known(
+                path, name, server, one["place"], one["table"], one["key"], one["places"], kept=True
+            )
     return None
 
 
@@ -404,9 +414,7 @@ def _gathered(store, sql, folder, paths, shown, large, fresh, consent, ask, prog
     used = _tables_used(store, plan.sql)
     work = folder / "parts"
     work.mkdir(exist_ok=True)
-    apart = {
-        k.path: _Apart(store, k, used, work / f"hidden{i}.parquet") for i, k in enumerate(known.values())
-    }
+    apart = {k.path: _Apart(store, k, used, work / f"hidden{i}-") for i, k in enumerate(known.values())}
     try:
         _names_fit(store, sql, plan, of_part, used, folder)
     except PipelineError:
@@ -416,22 +424,18 @@ def _gathered(store, sql, folder, paths, shown, large, fresh, consent, ask, prog
 
     live = Live(plan.sql, plain_rows=plan.plain_rows)
     wanted = _wanted(plan, of_part, apart, shown)
-    missing = []
     for i, one in enumerate(wanted):
         one.file = work / f"{i}.parquet"
-        held = None if fresh else _reusable(store, one.table, one.columns, one.where, one.limit)
-        if held:
-            with contextlib.suppress(OSError):
-                _take(held["file"], one.file)
-                one.about = {**held["about"], "time": held["time"], "reused": True}
-                one.told = held["notes"]
-                one.partly, one.limit = bool(held["limit"]), held["limit"]
-        if not one.about:
-            missing.append(one)
+    if not fresh:
+        for name in dict.fromkeys(one.table.connection for one in wanted):
+            _use_kept(store, [one for one in wanted if one.table.connection == name])
+    missing = [one for one in wanted if not one.about]
     if missing and not ask:
         raise _not_yet(missing[0].table.path)
     if missing:
         _fetch(store, missing, large, progress)
+    for one in wanted:
+        apart[one.table.path].check(one)
     for one in wanted:
         for name in one.parts:
             live.views[name] = _view(one, plan.parts[name], apart[one.table.path])
@@ -442,11 +446,22 @@ def _gathered(store, sql, folder, paths, shown, large, fresh, consent, ask, prog
         live.cut = live.cut or (full and bool(shown) and (mine is None or mine > shown))
         live.sources.append(_told(one, plan, apart[one.table.path]))
     for held in apart.values():
-        live.files += [held.file] if held.by else []
+        live.files += [file for file, _ in held.files]
         live.notes += [n for n in held.notes if n not in live.notes]
         live.without += [w for w in held.without if w not in live.without]
-        for sha, splits in held.origins.items():
-            live.origins[sha] = splits
+        for origin, splits in held.origins.items():
+            before = live.origins.get(origin, splits)
+            live.origins[origin] = [s for s in splits if s in before]
+    live.notes += _several_moments(wanted)
+    same = None
+    if len(plan.parts) == 1:
+        [table] = known.values()
+        same = planner.passed_on(planner.read(sql), [*table.here])
+        same = same and {n: table.here[c] for n, c in same.items()}
+    live.known_as = [
+        {"places": one.table.places, "key": one.table.key, **({"named": same} if same else {})}
+        for one in wanted
+    ]
     for table in known.values():
         if gone := [c["name"] for c in table.columns if not c["target"]]:
             live.notes.append(
@@ -469,7 +484,7 @@ def _not_yet(path: tuple[str, ...]) -> PipelineError:
 
 
 def _of(known: dict[tuple[str, ...], _Known], part: planner.Part) -> _Known:
-    return next(k for p, k in known.items() if ".".join(p) == part.table)
+    return known[part.path]
 
 
 def _tables_used(store: Store, sql: str) -> list[str]:
@@ -542,12 +557,12 @@ def _wanted(plan, of_part, apart, shown) -> list[_Wanted]:
         hides = apart[table.path]
         there = lambda c, table=table: table.here[c]  # noqa: E731
         columns = [*map(there, part.columns)]
-        columns += [c for c in hides.by if c not in columns]
+        columns += [c for c in (table.key if hides.files else []) if c not in columns]
         where = [{**w, "column": there(w["column"])} for w in part.where]
         limit = part.limit
         if plan.plain_rows and shown:
             limit = min(limit or shown, shown)
-        spare = hides.count if limit and hides.by else 0
+        spare = hides.count if limit else 0
         same = json.dumps([table.connection, table.place, where, limit], sort_keys=True)
         if same in out:
             out[same].columns += [c for c in columns if c not in out[same].columns]
@@ -555,6 +570,37 @@ def _wanted(plan, of_part, apart, shown) -> list[_Wanted]:
         else:
             out[same] = _Wanted(table, columns, where, limit and limit + spare, [name], spare)
     return [*out.values()]
+
+
+def _use_kept(store: Store, wanted: list[_Wanted]) -> None:
+    """Rows of one connection that were fetched before. Those of several requests must be from the same moment."""
+    found = [_reusable(store, one.table, one.columns, one.where, one.limit) for one in wanted]
+    if None in found or len({k["about"].get("moment") for k in found}) > 1:
+        return
+    try:
+        for one, held in zip(wanted, found, strict=True):
+            _take(held["file"], one.file)
+    except OSError:  # deleted just now
+        for one in wanted:
+            one.file.unlink(missing_ok=True)
+        return
+    for one, held in zip(wanted, found, strict=True):
+        one.about = {**held["about"], "time": held["time"], "reused": True}
+        one.told = held["notes"]
+        one.partly, one.limit = bool(held["limit"]), held["limit"]
+
+
+def _several_moments(wanted: list[_Wanted]) -> list[str]:
+    """What a question says that read a server several times, when that server can't show one moment for all of it."""
+    times: dict[str, int] = {}
+    for one in wanted:
+        times[one.table.connection] = times.get(one.table.connection, 0) + (not one.about.get("fixed"))
+    return [
+        f"{name} was read {n} times for this question, one after the other. Rows that changed there meanwhile can be "
+        "counted twice or not at all."
+        for name, n in times.items()
+        if n > 1
+    ]
 
 
 # ---- fetching
@@ -574,20 +620,17 @@ def _fetch(store: Store, wanted: list[_Wanted], large: bool, progress: Progress)
             progress(". ".join(state.values()))
 
     # First how much there is, everywhere, so that nothing is fetched for a question that is refused.
-    def each(name: str, work: Callable[[_Wanted], None]) -> None:
-        for one in by[name]:
-            if over.is_set():
-                return
-            try:
-                work(one)
-            except BaseException:
-                over.set()
-                for other in by:
-                    if other != name:
-                        remote.stop(other)
-                raise
+    def each(name: str, work: Callable[[str], None]) -> None:
+        try:
+            work(name)
+        except BaseException:
+            over.set()
+            for other in by:
+                if other != name:
+                    remote.stop(other)
+            raise
 
-    def together(work: Callable[[_Wanted], None]) -> None:
+    def together(work: Callable[[str], None]) -> None:
         with ThreadPoolExecutor(AT_ONCE) as pool:
             jobs = [pool.submit(each, name, work) for name in by]
             failed = [e for j in jobs if (e := j.exception())]
@@ -596,7 +639,40 @@ def _fetch(store: Store, wanted: list[_Wanted], large: bool, progress: Progress)
         if failed:
             raise failed[0]
 
-    together(lambda one: _measure(one, large))
+    def measure(name: str) -> None:
+        for one in by[name]:
+            if not over.is_set():
+                _measure(one, large)
+
+    def read(name: str, exact: bool = False) -> None:
+        """All that one connection sends, from one moment where its server can do that."""
+        helper, moment = remote._helper(connections.get(name)), uuid.uuid4().hex
+        held = False
+        if len(by[name]) > 1:
+            try:
+                held = helper.ask("hold", 30)["held"]
+            except (
+                PipelineError
+            ) as error:  # no second connection for this account, or no rights: then without
+                if error.code == "stopped":
+                    raise
+        how = {"held": held, "exact": exact}
+        try:
+            for one in by[name]:
+                if over.is_set():
+                    return
+                one.about |= {"moment": moment, "fixed": held}
+                _fetch_one(store, one, large, how, lambda text: say(name, text))
+        except PipelineError as error:
+            if exact or not held or (error.details or [{}])[0].get("reason") != "nan":
+                raise
+            read(name, True)  # a fault ends the moment on the server, so from the start
+        finally:
+            if held:
+                with contextlib.suppress(PipelineError):
+                    helper.ask("release", 5)
+
+    together(measure)
     free, needed = shutil.disk_usage(store.path).free, sum(2 * (w.about["bytes"] or 0) for w in wanted)
     if free < needed + 2e8:
         raise PipelineError(
@@ -604,7 +680,7 @@ def _fetch(store: Store, wanted: list[_Wanted], large: bool, progress: Progress)
             f"{size_words(free)}. Free some space, or ask for fewer rows.",
             "disk",
         )
-    together(lambda one: _fetch_one(store, one, large, lambda text: say(one.table.connection, text)))
+    together(read)
 
 
 def _measure(one: _Wanted, large: bool) -> None:
@@ -640,7 +716,9 @@ def _too_large(one: _Wanted, rows: int | None, size: int | None) -> PipelineErro
     return PipelineError(f"{says} Nothing was read.", "large", [details])
 
 
-def _fetch_one(store: Store, one: _Wanted, large: bool, say: Callable[[str], None]) -> None:
+def _fetch_one(
+    store: Store, one: _Wanted, large: bool, how: dict[str, bool], say: Callable[[str], None]
+) -> None:
     helper = remote._helper(connections.get(one.table.connection))
     name, table = one.table.connection, one.table.full
 
@@ -665,6 +743,7 @@ def _fetch_one(store: Store, one: _Wanted, large: bool, say: Callable[[str], Non
             most=None if large else remote.ASK_BYTES,
             named={c: here[c] for c in one.columns},
             sort=False,
+            **how,
         )
         if not limit or done["arrived"] < limit or done["rows"] >= limit:
             break
@@ -690,7 +769,8 @@ def _fetch_one(store: Store, one: _Wanted, large: bool, say: Callable[[str], Non
             "connection": name,
             "server": one.table.server,
             "place": one.table.place,
-            "asked": [p.lower() for p in one.table.path[1:]],
+            "asked": [*one.table.path[1:]],
+            "places": one.table.places,
             "table": one.table.columns,
             "key": one.table.key,
             "columns": one.columns,
@@ -719,7 +799,7 @@ def _told(one: _Wanted, plan: planner.Plan, hides: _Apart) -> dict:
         "all_columns": len(table.columns),
         "sent": sources.in_words(one.where),
         "here": list(dict.fromkeys([*kept_here, *([about["left"]] if about.get("left") else [])])),
-        "hidden": hides.count if hides.by else 0,
+        "hidden": hides.count,
         "limit": one.limit if one.partly else None,
         "seconds": about["seconds"],
         "time": about["time"],
@@ -740,11 +820,45 @@ def _view(one: _Wanted, part: planner.Part, hides: _Apart) -> str:
 
     chosen = ", ".join(f"{mine(c)} AS {q(c)}" for c in part.columns)
     text = f"SELECT {chosen} FROM read_parquet({_text(one.file)}) r"
-    if hides.by:
-        here = {c: n for n, c in one.table.here.items()}
-        same = " AND ".join(f"h.k{i}::VARCHAR = ({mine(here[c])})::VARCHAR" for i, c in enumerate(hides.by))
-        text += f" WHERE NOT EXISTS (SELECT 1 FROM read_parquet({_text(hides.file)}) h WHERE {same})"
-    return text
+    gone = [
+        f"NOT EXISTS (SELECT 1 FROM read_parquet({_text(file)}) h WHERE {_same_row(one, file)})"
+        for file, _ in hides.files
+    ]
+    return text + (f" WHERE {' AND '.join(gone)}" if gone else "")
+
+
+def _same_row(one: _Wanted, file: Path) -> str | None:
+    """How a row `r` that was sent is recognised as a test row `h`. The same id can have another type in a copy, and
+    another one again when fewer rows come. None when the two types can't be compared."""
+    from .source_helper import q
+
+    here = {c: n for n, c in one.table.here.items()}
+    old, new = pl.read_parquet_schema(file), pl.read_parquet_schema(one.file)
+    pairs = [
+        _alike(
+            f"h.k{i}", old[f"k{i}"], f"r.{q(here[c])}", new[here[c]], one.table.shape.columns[here[c]].target
+        )
+        for i, c in enumerate(one.table.key)
+    ]
+    return None if None in pairs else " AND ".join(pairs)
+
+
+def _alike(a: str, was: pl.DataType, b: str, now: pl.DataType, target: str) -> str | None:
+    def time_(value: str, kind: pl.DataType) -> str:
+        zone = " AT TIME ZONE 'UTC'" if getattr(kind, "time_zone", None) else ""
+        return f"({value}{zone})::TIMESTAMP"
+
+    def digits(value: str) -> str:
+        return f"regexp_replace({value}::VARCHAR, '(\\.[0-9]*?)0+$', '\\1').rtrim('.')"
+
+    kinds = (was, now)
+    if all(k.is_temporal() and k != pl.Time for k in kinds):
+        return f"{time_(a, was)} = {time_(b, now)}"
+    if target in ("integer", "number", "exact") and all(k.is_numeric() or k == pl.String for k in kinds):
+        if any(k.is_float() for k in kinds):
+            return f"TRY_CAST({a} AS DOUBLE) = TRY_CAST({b} AS DOUBLE)"
+        return f"{digits(a)} = {digits(b)}"
+    return f"{a} = {b}" if was == now else None
 
 
 # ---- test rows
@@ -758,75 +872,114 @@ class _Apart:
     """
 
     def __init__(self, store: Store, table: _Known, used: list[str], file: Path):
-        self.by: list[str] = []  # the columns that name a row, as they are called there
+        self.files: list[tuple[Path, list[str]]] = []  # what names the test rows, and the tables they are of
         self.file, self.count = file, 0
+        self.table, self.shown = table, ".".join(table.path)
         self.notes: list[str] = []
         self.without: list[str] = []
         self.origins: dict[str, list[str]] = {}
+        self.near: list[str] = []  # tables of the query that hold rows of this one, too
         with tables.locked_as_usual():
-            self._find(store, table, used)
+            self._find(store, used)
 
-    def _find(self, store: Store, table: _Known, used: list[str]) -> None:
-        behind = {n: set(tables.origins(tables.table_meta(store, n))) for n in store.manifest()["tables"]}
-        copies = [n for n in behind if self._is_copy(store, n, table)]
-        files = {sha for n in copies for sha in behind[n]}
-        self.origins = {sha: [] for sha in files}
+    def _find(self, store: Store, used: list[str]) -> None:
+        metas = {n: tables.table_meta(store, n) for n in store.manifest()["tables"]}
+        behind = {n: {*tables.origins(m)} for n, m in metas.items()}
+        # Copies of this table and answers from it, also by another way or through a view, and what was made of those.
+        read = [n for n, m in metas.items() if tables.meet(tables.on_servers(m), self.table.places["all"])]
+        files = {o for n in read if "remote" in metas[n]["source"] for o in behind[n]}
+        self.near = [n for n in used if n in read or files & behind[n]]
+        self.origins = {o: [] for o in files}
+        own = tables.locks(store.manifest())
         # Tables made from a copy, with test rows of their own: their rows are no rows of the database.
-        unclear = [n for n in tables.locks(store.manifest()) if n not in copies and files & behind[n]]
-        hidden = []
-        for name in copies:
-            if lock := tables.lock_of(store, name):
-                keys = self._keys(store, name, lock, table)
-                if keys is None:
-                    unclear.append(name)
-                else:
-                    hidden.append(keys)
-                    self.without.append(f"{keys.height:,} test rows of {name}")
-                    self.origins |= dict.fromkeys(behind[name], tables.splits_of(store, name))
-        shown = ".".join(table.path)
+        unclear = [n for n in own if n not in read and files & behind[n]]
+        hidden: dict[str, list[tuple[str, pl.DataFrame]]] = {}
+        left_out: list[str] = []
+        for name in read:
+            if not (lock := tables.lock_of(store, name)):
+                continue
+            keys = self._keys(store, name, lock, metas[name])
+            if keys is None:
+                unclear += [name] if name in own or "remote" in metas[name]["source"] else []
+                continue
+            hidden.setdefault(str(keys.schema), []).append((name, keys))
+            self.without.append(f"{keys.height:,} test rows of {name}")
+            splits = tables.splits_of(store, name)
+            left_out += [s for s in splits if s not in left_out]
+            self.origins |= dict.fromkeys(behind[name] & files, splits)
         if unclear:
-            why = (
-                f"{shown} holds the rows that are set aside as test rows of {' and '.join(unclear[:3])}, and nothing tells "
-                "them apart there"
-            )
-            if near := [n for n in used if files & behind[n]]:
-                raise PipelineError(
-                    f"{why}. Together with {near[0]} the answer could show them. Ask only {near[0]}, or only {shown}.",
-                    "test_rows",
-                )
-            self.notes.append(f"{why}. This answer counts them.")
+            self._doubt(unclear)
+            left_out = []
+        self.origins |= dict.fromkeys(self.table.places["all"], sorted(left_out))
+        for i, some in enumerate(hidden.values()):  # of another type each
+            rows = pl.concat([keys for _, keys in some]).unique()
+            file = self.file.with_name(f"{self.file.name}{i}.parquet")
+            rows.write_parquet(file)
+            self.files.append((file, [n for n, _ in some]))
+            self.count += rows.height
         if hidden:
-            rows = pl.concat(hidden).unique()
-            rows.write_parquet(self.file)
-            self.by, self.count = list(table.key), rows.height
-            self.notes.append(f"{shown}: {' and '.join(self.without)} are left out here, too.")
+            self.notes.append(f"{self.shown}: {' and '.join(self.without)} are left out here, too.")
 
-    @staticmethod
-    def _is_copy(store: Store, name: str, table: _Known) -> bool:
-        made = tables.table_meta(store, name)["source"].get("remote")
-        if not made or made["table"] != table.full:
-            return False
-        server = connections.load().get(made["connection"])
-        return made["connection"] == table.connection or (
-            server is not None and passwords.source_of(server) == table.server
+    def _doubt(self, unclear: list[str]) -> None:
+        why = (
+            f"{self.shown} can hold the rows that are set aside as test rows of {' and '.join(unclear[:3])}, and nothing "
+            "tells them apart there"
         )
+        if self.near:
+            raise PipelineError(
+                f"{why}. Together with {self.near[0]} the answer could show them. Ask only {self.near[0]}, or only "
+                f"{self.shown}.",
+                "test_rows",
+            )
+        self.notes.append(f"{why}. This answer counts them.")
 
-    @staticmethod
-    def _keys(store: Store, name: str, lock: str, table: _Known) -> pl.DataFrame | None:
-        """What names each test row of a copy. None when nothing does, or the rows of the copy were deleted."""
+    def check(self, one: _Wanted) -> None:
+        """Whether the test rows can be recognised among the rows that were sent. If not, nothing is said to be hidden."""
+        from .sql import _text
+
+        wrong = []
+        for file, names in self.files:
+            same = _same_row(one, file)
+            whole = not one.where and (not one.partly or one.about["rows"] < one.limit)
+            if same and whole and one.about["rows"]:
+                with duckdb.connect() as db:  # the ids of a table that was filled anew name other rows now
+                    rows = (
+                        f"read_parquet({_text(one.file)}) r SEMI JOIN read_parquet({_text(file)}) h ON {same}"
+                    )
+                    same = db.execute(f"SELECT 1 FROM {rows} LIMIT 1").fetchone()
+            if not same:
+                wrong.append((file, names))
+        if wrong:
+            self.files = [f for f in self.files if f not in wrong]
+            names = [n for _, some in wrong for n in some]
+            self.count = sum(pl.scan_parquet(f).select(pl.len()).collect().item() for f, _ in self.files)
+            self.notes, self.without, self.origins = [], [], {o: [] for o in self.origins}
+            self._doubt(names)
+
+    def _keys(self, store: Store, name: str, lock: str, meta: dict) -> pl.DataFrame | None:
+        """What names each test row of a copy, or of an answer whose rows are rows of this table. None when nothing does,
+        or the rows of the copy were deleted."""
         entry = store.table_entry(name)
         snapshot = entry["snapshot"]
         if tables.locks(store.manifest()).get(name) == lock:
             snapshot = get_split(store, lock)["snapshot"]
-        meta = tables.snapshot_meta(store, snapshot)
-        called = meta["source"]["remote"]
-        there = {called.get("named", {}).get(c, c): c for c in called.get("key") or []}
-        if not table.key or {*there} != {*table.key}:
+            meta = tables.snapshot_meta(store, snapshot)
+        named = self._named(meta)
+        if not self.table.key or not named.keys() >= {*self.table.key}:
             return None
         try:
             rows = scan(tables.source_file(store, snapshot), meta["dialect"])
         except PipelineError:
             return None
-        locked = tables._locked_rows(tables.locked_files(store, name, lock))
-        keys = [pl.col(there[c]).alias(f"k{i}") for i, c in enumerate(table.key)]
-        return rows.join(locked, on=ROW, how="semi").select(keys).collect(engine="streaming")
+        aside = tables._locked_rows(tables.locked_files(store, name, lock))
+        keys = [pl.col(named[c]).alias(f"k{i}") for i, c in enumerate(self.table.key)]
+        return rows.join(aside, on=ROW, how="semi").select(keys).collect(engine="streaming")
+
+    def _named(self, meta: dict) -> dict[str, str]:
+        """What the columns of this table are called in a copy or an answer, if each row there is a row of this table."""
+        source, own = meta["source"], {*self.table.places["own"]}
+        copy, asked = source.get("remote", {}), source.get("live") or []
+        read = [copy.get("places", {}), *(a["places"] for a in asked)]
+        if any(own & {*r.get("own", ())} for r in read):
+            return {there: here for here, there in locked.own_names(meta).items()}
+        return {}

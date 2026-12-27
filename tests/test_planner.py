@@ -11,6 +11,7 @@ import random
 import duckdb
 import pytest
 
+from lowcodeml import planner
 from lowcodeml.planner import Column, outside, read, split
 from lowcodeml.planner import Table as Shape
 from lowcodeml.portable import PipelineError
@@ -301,3 +302,18 @@ def test_two_tables_of_one_name_need_short_names():
         {},
     )
     assert [len(p.where) for p in plan.parts.values()] == [1, 0]
+
+
+def test_a_column_without_a_name_is_called_as_it_was_written():
+    known = {("shop", "k"): planner.Table({"id": planner.Column("integer", None)})}
+    for query in (
+        "select (select count(*) from shop.k), 1 + (select max(id) from shop.k where id > 3) union all select 1, 2",
+        "select count(*), max(k.id) + 1, exists(select 1 from shop.k), 5 in (select id from shop.k) from shop.k",
+    ):
+        plan = planner.split(query, known, {})
+        with duckdb.connect() as db:
+            db.execute("create schema shop; create table shop.k as select 5::bigint id")
+            wanted = [c[0] for c in db.execute(query).description]
+            for part in plan.parts:
+                db.execute(f"create view {part} as from shop.k")
+            assert [c[0] for c in db.execute(plan.sql).description] == wanted

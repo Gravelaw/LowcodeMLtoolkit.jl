@@ -272,7 +272,7 @@ def keep_result(
         meta["source"]["inputs"] = inputs
         meta["source"]["origins"] = _origins(store, names)
         if live:
-            meta["source"]["live"] = live.sources
+            meta["source"]["live"] = [{**s, **k} for s, k in zip(live.sources, live.known_as, strict=True)]
             for file, splits in live.origins.items():
                 held = meta["source"]["origins"]
                 held[file] = sorted({*held[file]} & {*splits}) if file in held else sorted(splits)

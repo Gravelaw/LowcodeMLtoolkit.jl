@@ -108,7 +108,7 @@ def postgres_rule(
         else:
             rule.target = EXACT
     elif base == "money":
-        rule.target, rule.read = EXACT, f"{q}::numeric::text"
+        rule.target, rule.read, rule.sent = EXACT, f"{q}::numeric::text", False
         rule.note = "money without its currency sign"
     elif base == "float8":
         rule.target, rule.read = "number", q
@@ -141,7 +141,7 @@ def postgres_rule(
         elif base not in ("time", "inet", "cidr", "macaddr"):
             rule.note = f"the type {shown} is written as text"
     if rule.target != "text":
-        rule.plain = rule.order = q
+        rule.plain = rule.order = f"{q}::bigint" if base == "oid" else q  # -1 is a large number as an oid
     return rule
 
 
@@ -393,16 +393,21 @@ def sent_conditions(
         if not rule.sent:
             left.append(one)
             continue
+        plain = rule.plain
+        if kind == "postgresql" and rule.target == "text":
+            # A value has a collation, too, and not one that fits every column: the server then refuses some columns,
+            # and uses no index for others.
+            plain += ' collate "default"'
         values_ = [one["value"]] if op != "in" else one["value"]
         shown = [_pg_value(rule, v) if kind == "postgresql" else _ch_value(rule, v, values) for v in values_]
         if op == "in":
             # ClickHouse wants one type for a whole list, and 1.5 among whole numbers is another one.
             each = " or ".join(f"{rule.plain} = {v}" for v in shown)
-            text = f"{rule.plain} in ({', '.join(shown)})" if kind == "postgresql" else f"({each})"
+            text = f"{plain} in ({', '.join(shown)})" if kind == "postgresql" else f"({each})"
         elif op == "!=":
             text = f"({quoted(kind, rule.name)} is null or {rule.order} <> {shown[0]})"
         else:
-            text = f"{rule.plain if op == '=' else rule.order} {op} {shown[0]}"
+            text = f"{plain if op == '=' else rule.order} {op} {shown[0]}"
         if kind == "clickhouse" and rule.type.removeprefix("Nullable(").startswith("Float64"):
             text = f"({text} or isNaN({rule.plain}))"  # DuckDB counts it as the largest value, ClickHouse leaves it out
         out.append(text)

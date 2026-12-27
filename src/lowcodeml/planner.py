@@ -64,6 +64,7 @@ class Part:
     """What one mention of a table needs. `where` has the form of `sources.checked`, with the names of here."""
 
     table: str
+    path: tuple[str, ...] = ()  # the same as the query names it
     columns: list[str] = field(default_factory=list)
     where: list[dict] = field(default_factory=list)
     kept_here: list[str] = field(default_factory=list)  # conditions on this table alone that are not sent
@@ -123,6 +124,14 @@ def _one_row_each() -> frozenset[str]:
     return frozenset(n for n, k in kinds.items() if k == {"scalar"} and n != "unnest")
 
 
+def _row_by_row(node: Any) -> bool:
+    return not any(
+        n.get("class") in ("WINDOW", "SUBQUERY", "LAMBDA")
+        or (_kind(n) == "FUNCTION" and n["function_name"].lower() not in _one_row_each())
+        for n in _inside(node)
+    )
+
+
 # ---- walking through the tree
 
 
@@ -149,6 +158,41 @@ def outside(tree: dict) -> list[tuple[str, ...]]:
     """The tables with a place in front, such as ("shop", "orders"), each once."""
     found = (n for n in _inside(tree.get("statements")) if _kind(n) == "BASE_TABLE")
     return list(dict.fromkeys(p for n in found if len(p := _path(n)) > 1 and p[0].lower() not in OWN))
+
+
+def passed_on(tree: dict, columns: list[str]) -> dict[str, str] | None:
+    """What each column of the answer is in the one table with these `columns` that a query reads, for columns taken as
+    they are. None when a row of the answer is not simply one row of that table."""
+    node = tree["statements"][0]["node"]
+    if _kind(node) != "SELECT_NODE" or _kind(node["from_table"]) != "BASE_TABLE":
+        return None
+    if (
+        node["cte_map"]["map"]
+        or node["group_expressions"]
+        or node["group_sets"]
+        or node["aggregate_handling"] != "STANDARD_HANDLING"
+        or node["having"] is not None
+        or node["qualify"] is not None
+        or node["from_table"].get("column_name_alias")
+        or not _row_by_row([node["select_list"], node["where_clause"], node["modifiers"]])
+    ):
+        return None
+    spelled, out, given = {c.lower(): c for c in columns}, {}, []
+    for one in node["select_list"]:
+        if _kind(one) == "STAR":
+            if one["replace_list"] or one["rename_list"] or one["expr"] or one["columns"]:
+                return None
+            gone = {c.lower() for c in one["exclude_list"]}
+            gone |= {c["column"].lower() for c in one["qualified_exclude_list"]}
+            found = [(c, c) for c in columns if c.lower() not in gone]
+        elif _kind(one) == "COLUMN_REF" and (c := spelled.get(one["column_names"][-1].lower())):
+            found = [(one["alias"] or c, c)]
+        else:
+            found = [(one.get("alias") or "", "")]
+        given += [n.lower() for n, _ in found]
+        out |= {n: c for n, c in found if c}
+    # Two columns of one name get other names on the way.
+    return {n: c for n, c in out.items() if given.count(n.lower()) == 1}
 
 
 # ---- fixed values
@@ -268,7 +312,7 @@ class _Split:
         self, tree: dict, there: dict[tuple[str, ...], Table], here: dict[str, list[str]], prefix: str
     ):
         self.tree, self.prefix = tree, prefix
-        self.there = {tuple(p.lower() for p in path): (path, table) for path, table in there.items()}
+        self.there = {path: (path, table) for path, table in there.items()}
         self.here = {n.lower(): {c.lower() for c in columns} for n, columns in here.items()}
         self.parts: dict[str, Part] = {}
         self.of_part: dict[str, Table] = {}
@@ -284,6 +328,7 @@ class _Split:
 
     def run(self) -> tuple[str, dict[str, Part]]:
         statement = self.tree["statements"][0]
+        self.keep_names(statement["node"])
         nodes = list(_inside(statement))
         for node in nodes:  # a name given by WITH hides a table of the project
             if "cte_map" in node:
@@ -306,20 +351,32 @@ class _Split:
             part.columns = wanted or [min(columns, key=lambda c: _WIDTH.get(columns[c].target, 9))]
         return written(self.tree), self.parts
 
+    def keep_names(self, node: dict) -> None:
+        """A column without a name is called like its text. That should be the text that somebody wrote."""
+        while _kind(node) != "SELECT_NODE":
+            first = node.get("left") or next(iter(node.get("children") or []), None)
+            if not isinstance(first, dict):
+                return
+            node = first
+        for one in node["select_list"]:
+            inside = [n for n in _inside(one) if _kind(n) == "BASE_TABLE"]
+            if not one.get("alias") and any(self.place(n) for n in inside):
+                one["alias"] = written(_alone(one)).removeprefix("SELECT ").rstrip("; \n")
+
     def place(self, ref: dict) -> tuple[tuple[str, ...], Table] | None:
-        return self.there.get(tuple(p.lower() for p in _path(ref)))
+        return self.there.get(tuple(_path(ref)))
 
     def replace(self, ref: dict) -> str:
         """Let a mention of a table read its part. Its name stays, for the columns that are written behind it."""
         path, table = self.place(ref)
         name = f"{self.prefix}{len(self.parts)}"
-        self.parts[name], self.of_part[name] = Part(".".join(path)), table
+        self.parts[name], self.of_part[name] = Part(".".join(path), path), table
         ref["alias"] = ref["alias"] or ref["table_name"]
         ref.update(table_name=name, schema_name="", catalog_name="", qualified_name={"path": [name]})
         return name
 
     def path_of(self, part: str) -> tuple[str, ...]:
-        return next(path for path, table in self.there.values() if ".".join(path) == self.parts[part].table)
+        return self.parts[part].path
 
     # ---- which columns
 
@@ -636,11 +693,8 @@ class _Split:
             or self.parts[ref["table_name"]].kept_here
         ):
             return
-        for n in _inside([node["select_list"], node["where_clause"]]):
-            if n.get("class") in ("WINDOW", "SUBQUERY", "LAMBDA") or (
-                _kind(n) == "FUNCTION" and n["function_name"].lower() not in _one_row_each()
-            ):
-                return
+        if not _row_by_row([node["select_list"], node["where_clause"]]):
+            return
         if self.wider or not self.all_sent(node.get("where_clause")):
             return
         if limits:

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import collections
 import os
+import threading
 from pathlib import Path
 
 import duckdb
 import polars as pl
 import pytest
-from test_databases import PASSWORD, home  # noqa: F401
+from test_databases import PASSWORD, PLACES, Server, home  # noqa: F401
 from test_databases import _server as server_of
 from test_planner import Questions, alike
 
@@ -234,7 +235,8 @@ def test_a_project_asks_before_it_reads_and_assistants_copy_instead(project):
 
 
 @pytest.fixture
-def keyed(project, servers):
+def people(project, servers):
+    """A project beside a table of a database with an id, of which it has no copy."""
     servers["shop"].do(
         "drop table if exists ithax_test.people",
         "create table ithax_test.people (id int primary key, age int, answer text)",
@@ -243,8 +245,13 @@ def keyed(project, servers):
         "grant select on ithax_test.people to ithax_test_reader",
         "analyze ithax_test.people",
     )
-    remote.copy_table(project.store, "shop", "ithax_test.people", "people")
     return project
+
+
+@pytest.fixture
+def keyed(people):
+    remote.copy_table(people.store, "shop", "ithax_test.people", "people")
+    return people
 
 
 def test_test_rows_of_a_copy_stay_hidden_in_its_own_source(keyed):
@@ -276,6 +283,216 @@ def test_without_an_id_a_split_copy_is_not_joined_with_its_source(project):
         asked(project, "select * from orders o join shop.orders s on o.id = s.id")
     assert error.value.code == "test_rows"
     assert any("nothing tells them apart" in n for n in asked(project, "select * from shop.orders")["notes"])
+
+
+KEYS = {
+    "timestamptz": (
+        "at timestamptz primary key",
+        "timestamptz '2025-01-01 00:00+00' + i * interval '1 hour'",
+    ),
+    "two": (
+        "device text, at timestamptz, primary key (device, at)",
+        "'d' || i % 7, timestamptz '2025-01-01 00:00+00' + i * interval '1 microsecond'",
+    ),
+    "numeric": ("n numeric primary key", "case when i % 5 = 0 then i / 1000.0 else i end"),
+    "digits": ("n numeric(12, 3) primary key", "i / 8.0"),
+    "date": ("day date primary key", "date '2024-01-01' + i"),
+    "timestamp": ("at timestamp primary key", "timestamp '2025-01-01' + i * interval '7 seconds'"),
+    "text": ('code text collate "de-x-icu" primary key', "(array['ä', 'a', 'Z', 'z '])[1 + i % 4] || i"),
+    "uuid": ("code uuid primary key", "md5(i::text)::uuid"),
+    "float": ("x float8 primary key", "i / 3.0"),
+}
+
+
+@pytest.mark.parametrize("kind", KEYS)
+def test_test_rows_stay_hidden_for_every_kind_of_id(project, servers, kind):
+    """The id of a copy and that of the rows that came just now can have different types."""
+    columns, values = KEYS[kind]
+    servers["shop"].do(
+        "drop table if exists ithax_test.keys",
+        f"create table ithax_test.keys (row int, answer text, {columns})",
+        f"insert into ithax_test.keys select i, case when i % 3 = 0 then 'yes' else 'no' end, {values} "
+        "from generate_series(1, 300) i",
+        "grant select on ithax_test.keys to ithax_test_reader",
+        "analyze ithax_test.keys",
+    )
+    remote.copy_table(project.store, "shop", "ithax_test.keys", "keys")
+    project.roles("keys", answer="target")
+    project.split("keys")
+    seen = {*project.query("select row from keys")["row"]}
+    assert 0 < len(seen) < 300
+    assert {*project.query("select row from shop.keys")["row"]} == seen
+    some = [*range(1, 40)]  # fewer rows can need another type
+    listed = ", ".join(map(str, some))
+    assert {*project.query(f"select row from shop.keys where row in ({listed})")["row"]} == seen & {*some}
+    done = asked(project, "select s.row from shop.keys s left join keys k using (row) where k.row is null")
+    assert done["rows"] == [] and any("left out here, too" in n for n in done["notes"])
+
+
+def test_an_id_that_names_other_rows_now_hides_nothing_and_says_so(keyed, servers):
+    keyed.roles("people", answer="target")
+    keyed.split("people")
+    servers["shop"].do("update ithax_test.people set id = id + 1000")
+    done = asked(keyed, "select id from shop.people", limit=1000)
+    assert len(done["rows"]) == 400 and any("nothing tells them apart" in n for n in done["notes"])
+    with pytest.raises(PipelineError, match="could show them"):
+        asked(keyed, "select * from shop.people s join people p using (age)")
+
+
+def split_answer(project, sql: str) -> set[int]:
+    """Keep an answer, set test rows aside in it, and say which people are left."""
+    project.save_query(sql, "asked")
+    project.roles("asked", answer="target")
+    project.split("asked")
+    return {*project.query("select * from asked").to_series(0)}
+
+
+def test_test_rows_of_a_kept_answer_stay_hidden_in_its_source(people):
+    seen = split_answer(people, "select id as person, age, answer from shop.people where age < 60")
+    young = people.query("select id from shop.people where age < 60")
+    assert {*young["id"]} == seen and 0 < len(seen) < 320
+    assert people.query("select id from shop.people").height == 400 - (320 - len(seen))
+    joined = "select * from shop.people s left join asked a on a.person = s.id where s.age < 60 and a.person is null"
+    assert people.query(joined).height == 0
+    # Another answer, or a copy, has them set aside from the start.
+    people.save_query("select id, answer from shop.people", "again")
+    assert people.query("select * from again").height == 400 - (320 - len(seen))
+    remote.copy_table(people.store, "shop", "ithax_test.people", "copy")
+    assert people.query("select * from copy").height == 400 - (320 - len(seen))
+    assert not data.unsure(people.store, "copy") and not data.unsure(people.store, "again")
+
+
+def test_an_answer_from_before_the_split_has_its_test_rows_locked_too(keyed):
+    keyed.save_query("select id, answer from shop.people", "before")
+    keyed.save_query("select answer as said, age from shop.people", "renamed")
+    keyed.save_query("select age, count(*) n, max(answer) most from shop.people group by 1", "sums")
+    keyed.roles("people", answer="target")
+    keyed.split("people")
+    left = keyed.query("select id from people").height
+    assert left < 400 and keyed.query("select * from before").height == left
+    # Nobody can tell test rows in these: a person is asked before anything is explored.
+    assert data.unsure(keyed.store, "sums") and data.unsure(keyed.store, "renamed")
+
+
+def test_sums_of_a_table_with_test_rows_are_not_joined_with_it(people):
+    made = "select a.id, a.age, b.answer from shop.people a join shop.people b on a.id = b.id"
+    split_answer(people, made)
+    with pytest.raises(PipelineError, match="could show them"):
+        asked(people, "select * from shop.people join asked using (id)")
+    done = asked(people, "select * from shop.people", limit=1000)
+    assert len(done["rows"]) == 400 and any("This answer counts them" in n for n in done["notes"])
+    people.save_query("select id, answer as said from shop.people", "more")
+    assert data.unsure(people.store, "more") == ["asked"]
+
+
+def test_test_rows_are_known_by_every_way_to_a_table(keyed, servers):
+    keyed.roles("people", answer="target")
+    keyed.split("people")
+    left = keyed.query("select id from people").height
+    shop = servers["shop"]
+    shop.do(
+        "create or replace view ithax_test.seen as select id, answer from ithax_test.people",
+        "create or replace view ithax_test.seen_twice as select id as number, answer from ithax_test.seen",
+        "create or replace function ithax_test.told() returns setof ithax_test.people language sql as "
+        "'select * from ithax_test.people'",
+        "create or replace view ithax_test.hides as select id, answer from ithax_test.told()",
+        "grant select on all tables in schema ithax_test to ithax_test_reader",
+    )
+    try:
+        other = {**shop.reader(), "name": "other", "address": "localhost", "user": shop.admin["user"]}
+        connections.save(other, shop.password)
+        assert keyed.query("select id from other.people").height == left
+        for view in ("seen", "seen_twice", "hides"):
+            with pytest.raises(PipelineError, match="could show them"):
+                asked(keyed, f"select * from shop.{view} v join people p using (answer)")
+            done = asked(keyed, f"select * from other.{view}", limit=1000)
+            assert any("This answer counts them" in n for n in done["notes"])
+        # A table that has nothing to do with it needs no word.
+        assert not any("test rows" in n for n in asked(keyed, "select * from shop.free")["notes"])
+    finally:
+        shop.do("drop function ithax_test.told() cascade", "drop view ithax_test.seen cascade")
+
+
+def test_two_tables_whose_names_differ_in_capitals(project, servers):
+    servers["shop"].do(
+        'create table if not exists ithax_test."Case" as select 1 as upper',
+        'create table if not exists ithax_test."case" as select 2 as lower',
+        "grant select on all tables in schema ithax_test to ithax_test_reader",
+    )
+    try:
+        for _ in range(2):
+            assert project.query('select * from shop."case"').to_dicts() == [{"lower": 2}]
+            assert project.query('select * from shop."Case"').to_dicts() == [{"upper": 1}]
+        both = project.query('select a.*, b.* from shop."case" a, shop."Case" b')
+        assert both.to_dicts() == [{"lower": 2, "upper": 1}]
+        with pytest.raises(PipelineError, match="more than one table"):
+            project.query('select * from shop."CASE"')
+    finally:
+        servers["shop"].do('drop table ithax_test."Case"', 'drop table ithax_test."case"')
+
+
+def test_all_that_one_question_reads_is_from_one_moment(project, servers):
+    """Rows change their mark all the time. Counted by two mentions of the table, there are always as many of them."""
+    servers["shop"].do(
+        "drop table if exists ithax_test.marks",
+        "create table ithax_test.marks as select i, 'a' as mark, 1.5::numeric(5, 2) as x from generate_series(1, 5000) i",
+        "grant select on ithax_test.marks to ithax_test_reader",
+        "analyze ithax_test.marks",
+    )
+    over, turn = threading.Event(), Server("postgresql", os.environ[PLACES["postgresql"]])
+
+    def change() -> None:
+        while not over.is_set():
+            turn.do(
+                "update ithax_test.marks set mark = case mark when 'a' then 'b' else 'a' end where i % 2 = 0"
+            )
+
+    thread = threading.Thread(target=change)
+    thread.start()
+    sql = (
+        "select (select count(*) from shop.marks where mark = 'a') + (select count(*) from shop.marks where mark = 'b') "
+        "+ (select count(*) from shop.marks where i < 0) as n"
+    )
+    try:
+        for _ in range(15):
+            done = asked(project, sql, fresh=True)
+            assert done["rows"] == [{"n": 5000}] and not any(
+                "one after the other" in n for n in done["notes"]
+            )
+        # A number that needs another reading begins the moment again.
+        turn.do("update ithax_test.marks set x = 'nan' where i = 7")
+        sql = sql.replace("count(*)", "count(x)")
+        assert asked(project, sql, fresh=True)["rows"] == [{"n": 4999}]
+    finally:
+        over.set()
+        thread.join()
+    kept = asked(project, sql)
+    assert all(s["reused"] for s in kept["sources"])
+
+
+def test_a_server_without_one_moment_says_so(project):
+    sql = "select (select count(*) from mill.events) + (select count(*) from mill.events where id > 3) as n"
+    assert any("one after the other" in n for n in asked(project, sql)["notes"])
+    assert not any("one after" in n for n in asked(project, "select count(*) from mill.events")["notes"])
+
+
+def test_conditions_on_columns_with_rules_of_their_own(project, servers):
+    servers["shop"].do(
+        "drop table if exists ithax_test.odd",
+        """create table ithax_test.odd (code text primary key, word text collate "de-x-icu", price money, o oid)""",
+        "insert into ithax_test.odd select 'k' || i, (array['ä', 'a', 'b'])[1 + i % 3], (i / 4.0)::numeric::money, "
+        "4294940000 + i from generate_series(1, 20000) i",
+        "grant select on ithax_test.odd to ithax_test_reader",
+        "analyze ithax_test.odd",
+    )
+    n = lambda where: project.query(f"select count(*) n from shop.odd where {where}")["n"].item()  # noqa: E731
+    assert n("word = 'ä'") == 6666 and n("word in ('a', 'b')") == 13334
+    assert n("price > 2.5") == 19990 and n("price = 0.25") == 1
+    assert n("o > -1") == 20000
+    assert n("code = 'k77'") == 1
+    [sent] = asked(project, "select * from shop.odd where code = 'k78'")["sources"]
+    plan = servers["shop"].ask(f"explain {sent['query']}")
+    assert any("Index" in str(line) for line in plan), plan
 
 
 # ---- tables that a question made

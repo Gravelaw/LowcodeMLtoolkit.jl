@@ -181,6 +181,9 @@ def _named_by(store: Store, table: str, meta: dict) -> list[list[str]]:
             out.append(how["id"])
     if key := meta["source"].get("remote", {}).get("key"):
         out.append(key)
+    if key := (meta["source"].get("live") or [{}])[0].get("key"):
+        here = {there: c for c, there in own_names(meta).items()}
+        out += [[here[c] for c in key]] if {*key} <= {*here} else []
     if entry:
         in_file = {n: c for c, n in core.names_after(entry["steps"], meta["columns"]).items()}
         said = [[c for c, r in entry["roles"].items() if r == "id"]]
@@ -189,6 +192,17 @@ def _named_by(store: Store, table: str, meta: dict) -> list[list[str]]:
         ]
         out += [[in_file.get(c, c) for c in columns] for columns in said if columns]
     return [list(c) for c in dict.fromkeys(tuple(c) for c in out) if {*c} <= {*meta["columns"]}]
+
+
+def own_names(meta: dict) -> dict[str, str]:
+    """For a copy, or a kept answer whose rows are the rows of one table of a database: what its columns are called
+    there."""
+    if copy := meta["source"].get("remote"):
+        return {c: copy.get("named", {}).get(c, c) for c in meta["columns"]}
+    asked = meta["source"].get("live") or []
+    named = (asked[0].get("named") if len(asked) == 1 else None) or {}
+    spelled = {c.lower(): c for c in meta["columns"]}
+    return {spelled[n.lower()]: there for n, there in named.items() if n.lower() in spelled}
 
 
 def _one_each(rows: pl.LazyFrame, columns: list[str]) -> bool:
@@ -227,6 +241,19 @@ def find(
         if split["snapshot"] == meta["id"] or not split["rows"]["test"]:
             continue  # the very same rows: they are locked by their number
         related = _related(meta, split)
+        if name != table and own is None and _same_server(store, meta, split):
+            if (found := _of_server(store, meta, rows, split, named_by)) is None:
+                ask.append(name)
+            elif found[0].len():
+                parts.append(found[0])
+                facts[name] = {
+                    "split": split_id,
+                    "found": found[1],
+                    "of": split["rows"]["test"],
+                    "related": True,
+                }
+                facts[name] |= {"by_id": True} if found[3] else {}
+            continue
         found = _match(store, rows, split, related, named_by)
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
         usual = of / max(total, 1)
@@ -291,6 +318,38 @@ def _related(meta: dict, split: dict) -> bool:
     """Whether a table was made from a file of this split, and not from rows that left its test rows out."""
     own = tables.origins(meta)
     return any(split["id"] not in own[sha] for sha in own.keys() & split.get("origins", {}).keys())
+
+
+def _same_server(store: Store, meta: dict, split: dict) -> bool:
+    """Whether a table and the one of a split read the same table of a database, at least one of them by a question of its
+    own. Two copies are compared like two versions of a file."""
+    theirs = tables.snapshot_meta(store, split["snapshot"])
+    if "remote" in meta["source"] and "remote" in theirs["source"]:
+        return False
+    mine = tables.on_servers(meta)
+    return any(split["id"] not in mine[k] for k in tables.meet(mine, tables.on_servers(theirs)))
+
+
+def _of_server(store: Store, meta: dict, rows: pl.LazyFrame, split: dict, named_by: list[list[str]]):
+    """What `_match` says for such a table. None when a person has to say whether test rows can be seen in it."""
+    if "live" in meta["source"] and not own_names(meta):
+        return None  # sums, or rows of several tables: values of test rows can stand anywhere
+    before = tables.snapshot_meta(store, split["snapshot"])
+    mine, theirs = own_names(meta), own_names(before)
+    if mine and theirs:  # the same column can have another name in each
+        there = {t: c for c, t in theirs.items()}
+        names = {c: there.get(mine.get(c), f"{c} ({i})") for i, c in enumerate(meta["columns"])}
+        then = {n: c for c, n in core.names_after(split["steps"], before["columns"]).items()}
+        target = then.get(split["target"], split["target"])
+        if target in theirs and target not in names.values() and {*mine} == {*meta["columns"]}:
+            return pl.Series(ROW, [], pl.UInt32), 0, "", True  # nothing of the target is in it
+        rows, named_by = rows.rename(names), [[names[c] for c in by] for by in named_by]
+    found = _match(store, rows, split, True, named_by)
+    if found is None:
+        return None
+    here, seen, _, by_id = found
+    of = split["rows"]["test"]
+    return found if by_id or (seen >= ENOUGH * of and here.len() <= TOO_MANY * of) else None
 
 
 def seen_before(store: Store, table: str, splits: list[dict]) -> dict[str, pl.Series]:

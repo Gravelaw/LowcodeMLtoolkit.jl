@@ -19,7 +19,7 @@ from pathlib import Path
 
 import tomli_w
 
-from . import passwords
+from . import data, passwords
 from .own_code import home_folder
 from .portable import PipelineError
 from .project import Store, check_name, digest, file_lock, now, read_json, write_atomic, write_json
@@ -108,6 +108,27 @@ def on_this_computer(address: str) -> bool:
         return ipaddress.ip_address(address.strip("[]")).is_loopback
     except ValueError:
         return False
+
+
+def places(connection: dict, table: dict, found: dict) -> dict[str, list[str]]:
+    """What a table of a server is recognised by, whoever reads it and by whichever way: `own` is the table itself, and
+    `all` also those whose rows it shows, see `behind` in `source_helper`. No name of a server or table stands in it."""
+    kind, address = connection["kind"], connection.get("address") or ""
+    address = "localhost" if on_this_computer(address) else address.lower()
+    inside = (
+        connection.get("database") if kind != "clickhouse" else None
+    )  # there it is the first part of the name
+    servers = [digest([kind, address, connection.get("port"), inside], 16)]
+    servers += [digest([kind, found["whose"]], 16)] if found.get("whose") else []
+
+    def keys(schema: str, name: str) -> list[str]:
+        return [f"{data.SERVER}{s}/{digest([schema, name], 16)}" for s in servers]
+
+    own, behind = keys(table["schema"], table["name"]), found.get("behind")
+    more = [k for t in behind or [] for k in keys(*t)] + [
+        f"{data.SERVER}{s}/*" for s in servers if behind is None
+    ]
+    return {"own": own, "all": list(dict.fromkeys([*own, *more]))}
 
 
 def checked(connection: dict) -> dict:
