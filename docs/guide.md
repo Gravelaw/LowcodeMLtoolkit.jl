@@ -1734,7 +1734,7 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
-- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. Say it yourself to be sure.
+- People are counted, not rows, when a column has the use Group: a patient with 20 visits is one. Without that use, a column whose name and values look like it is taken, such as patient_id. For an assistant, a few names or numbers in a column called patient, client or name are taken for people too, if no other column says who the rows are about. Say it yourself to be sure.
 - If a column with the use ID or Group names things, such as shops or machines, tick it under "Columns that stand for things, not people". Its values are then sent like any label, an assistant may forecast each shop, and a report counts rows instead of shops. The answer belongs to that column of that table. It stays when the column is renamed or copied, and another table with a column of the same name needs its own. Only you can say so, and a refusal tells you when it would help.
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - Small groups are left out before anything is worked out, drawn or written. So a sentence, a panel or a dashboard never rests on them. If a total would tell about the one that is gone, a second group is left out with it. To compare two larger groups, the assistant can name them.
@@ -1744,7 +1744,8 @@ Your name goes into the audit log, with the note that an assistant asked. Some a
 - Every number needs a count of the people behind it, and is looked up in the table once more before it leaves. One without a count is left out, also when a later version of Ithax-ML has a tool that nobody checked for this.
 - From a report, the assistant gets a result only if the people behind it were counted when it was kept. If a result says "nobody counted the people", update it.
 - An answer that left something out says so under `not_sent`.
-- A table that an assistant makes with its own SQL sends only its columns and its number of rows, because nobody can tell how many people are behind it. You can allow its numbers under **Project settings and log**. A new version of the table asks again. Tables from "Combine tables" and from cleaning steps keep their people and need no choice.
+- A table that lost the column of people sends only its columns and its number of rows, because nobody can tell how many people are behind it. An example is the average of each ward, made with "Combine tables", "Reshape" or SQL: a ward can have one patient. It does not matter who made the table, or if you set the use Group later. The same holds for every table that an assistant makes with its own SQL. You can allow the numbers under **Project settings and log**. A new version of the table asks again. A table that keeps the column of people needs no choice, and neither do cleaning steps.
+- The values that you typed into a fix or a filter stay here, since `income != 93101` names the income of somebody. The assistant sees `income != …`. It can keep such a fix by its number when it changes the others.
 - Some columns can be closed fully. For an assistant they do not exist, not even their names.
 - When an assistant imports a file that another project knows, closed columns stay closed, and the uses ID and Group come along.
 - Numbers of rows below 5 are not told apart from none. A step that would mark fewer than 5 people, or copy one person's value to others, is refused.
@@ -1756,7 +1757,7 @@ ithax-ml assistants                      # what is sent, and who was here last
 ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns; --never alone opens them again
 ithax-ml assistants --things sales.shop  # each shop in the table sales is a thing, not a person
-ithax-ml assistants --allow visits_2025  # send the numbers of a table it made with SQL
+ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people
 ```
 
 In Python: `p.assistants(send="results", never=["salary"], allow=["visits_2025"])`.

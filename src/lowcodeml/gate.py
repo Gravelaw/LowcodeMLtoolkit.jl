@@ -170,7 +170,7 @@ class Judge:
         # A table that a query made could repeat a rare label until it looks common.
         meta = data.table_meta(self.store, table)
         inputs = meta["source"].get("inputs") or {}
-        if inputs and table not in inputs and not meta["source"].get("unsure"):  # else a person allowed it
+        if inputs and table not in inputs and meta["id"] not in counted.allowed(self.store):
             first = [self.about(t) for t in inputs if t in self.tables]
             known = set().union(*(f["shared"] for f in first)) if first else set()
             unknown = {s for s in shared if s not in known and (re.search(r"\d", s) or not _all_known(s, ()))}
@@ -300,6 +300,18 @@ SHAPE_ONLY = {
 LABELS = ("name", "value", "group", "label", "term", "place", "segment", "first", "second", "column")
 COUNTS = ("rows", "n", "count", "total")
 _OF_ONE = ("value", "column", "outcome", "first", "second", "time", "event")  # settings that hold one column
+# Settings of a fix that name columns or a way of working, and answers under which a formula stands.
+_OF_STEP = {
+    *("op", "column", "columns", "name", "names", "how", "within", "order", "case", "saved", "keep"),
+}
+# Tools whose answers hold nothing that somebody else typed: a proposal, or the code of what was just asked.
+_OWN_ANSWER = {
+    *("month_filters", "time_from_dates", "suggest_cleaning", "suggest_fills", "similar_spellings"),
+    *("describe_groups", "compare_groups", "compare_visits", "relate_columns", "regression"),
+    *("survival_curves", "survival_table", "survival_factors"),
+}
+_WRITTEN = {"formula", "where", "filter", "code", "sql"}
+_TYPED = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
 _READING_STEPS = {"filter", "dedupe", "drop_missing", "rename"}
 _GROUPING = ("by", "split", "group", "segments", "series", "within", "colour")
 _SINGLE = {"examples", "examples_are", "preview", "top_rows", "first_row", "last_row"}
@@ -338,6 +350,7 @@ class Gate:
         self.judge = Judge(store, said, kept)
         self.on = self.judge.rules["send"] != "rows"
         self.held = 0
+        self._typed: dict[str, str] = {}  # formulas of a person, and how they are sent
 
     # ---- before
 
@@ -356,6 +369,10 @@ class Gate:
             return
         self._sure(tool, asked)
         if tool == "set_table_steps":
+            asked = {
+                **asked,
+                "steps": data.steps_meant(self.judge.store, asked.get("table"), asked.get("steps")),
+            }
             self._steps(asked)
             self._marks(asked.get("table"), asked.get("steps"))
         if tool == "preview_table_step" and asked.get("table") in self.judge.tables:
@@ -432,8 +449,8 @@ class Gate:
         wrong = sorted(self.judge.unsure.intersection(named))
         if wrong:
             raise PipelineError(
-                f"{listed(wrong)} was made by an assistant in a way that does not show how many people are behind a "
-                "number. Only its columns and its number of rows are sent. A person can allow it in the project "
+                f"{listed(wrong)} was made in a way that does not show how many people are behind a number. "
+                "Only its columns and its number of rows are sent. A person can allow it in the project "
                 f"settings, or with: ithax-ml assistants --allow {' '.join(wrong)}",
                 "not_sent",
             )
@@ -632,6 +649,7 @@ class Gate:
     def clean(self, tool: str, asked: dict, result: Any) -> Any:
         if tool in PLAIN:
             return result
+        own = tool in _OWN_ANSWER  # a test that is done again can be that of a person
         tool, asked = self._meant(tool, asked)
         self.judge = Judge(
             self.judge.store, self.said, self.judge._before
@@ -641,6 +659,10 @@ class Gate:
         if not self.on:
             return result
         self.held += sum(one["left_out"] for one in counted.COUNTS.get() or ())
+        if not own:
+            result = self._without_typed(result, tool)
+            for typed, text in self._typed.items():  # a note can say the same filter again
+                result = _replaced(result, typed, text)
         self._sure(tool, asked)  # work in the background, or a table that was made meanwhile
         shape = SHAPES.get(tool)
         if tool in SHAPE_ONLY and self.judge.unsure.intersection(_strings(asked)):
@@ -655,6 +677,51 @@ class Gate:
                 f"{self.judge.smallest}. {ALLOW}"
             )
         return out
+
+    def _without_typed(self, node: Any, tool: str, key: str = "") -> Any:
+        """The answer without the values that a person typed into a fix or a filter: `income != 9310190` names the
+        income of somebody. What the assistant wrote itself is no news to it."""
+        if isinstance(node, dict):
+            if node.get("op") in core.STEPS and "before" not in node:
+                return self._step(node)
+            return {k: self._without_typed(v, tool, str(k)) for k, v in node.items()}
+        if isinstance(node, list | tuple):
+            out = [self._without_typed(v, tool, key) for v in node]
+            for i, (old, new) in enumerate(zip(node, out, strict=True)):
+                if key == "steps" and isinstance(old, dict) and "values_left_out" in new:
+                    out[i] = {"step": i + 1, **new}  # so that it can be named
+            return out
+        if isinstance(node, str) and (
+            key in _WRITTEN or (tool == "column_origin" and key in ("sentence", "words"))
+        ):
+            text = self._masked(node)
+            if text != node:
+                self.held += 1
+                self._typed[node] = text
+            return text
+        return node
+
+    def _step(self, step: dict) -> dict:
+        """The kind of a fix and its columns."""
+        out: dict[str, Any] = {}
+        for k, v in step.items():
+            if k in ("formula", "code"):
+                out[k] = self._masked(str(v))
+            elif k in _OF_STEP or isinstance(v, bool) or _in_words(v) <= self.said:
+                out[k] = v
+        if out != step:
+            self.held += 1
+            out["values_left_out"] = True
+        return out
+
+    def _masked(self, text: str) -> str:
+        """A formula with a sign in place of each value that the assistant did not say."""
+
+        def one(found: re.Match) -> str:
+            typed = found["typed"]
+            return found[0] if typed is None or {*_words(typed)} <= self.said else "…"
+
+        return re.sub(rf"\[[^\]]*\]|(?P<typed>{_TYPED})|{self._names[0].pattern}", one, text)
 
     def _shape_only(self, result: Any) -> Any:
         """Columns and numbers of rows."""
@@ -943,7 +1010,9 @@ class Gate:
             return sent.way_of(tool, path) not in (sent.SETTING, None)
 
         try:
-            found, held = behind.Behind(self.judge, tables[0], asked, tables[1:]).check(result, needs_people)
+            found, held = behind.Behind(self.judge, tables[0], asked, tables[1:], self._known).check(
+                result, needs_people
+            )
         except (PipelineError, pl.exceptions.PolarsError):  # nobody can look, so no number leaves
             found, held = self._without_numbers(result, needs_people), 1
         self.held += held
@@ -1098,7 +1167,22 @@ def _is_step(step: Any) -> bool:
 
 def told(asked: dict) -> set[str]:
     """The words of a call. The assistant wrote them, so they are no news to it."""
-    return {w for text in _strings(asked) for w in _words(text)}
+    fixes = [asked.get(k) for k in ("step", "steps") if asked.get(k)]
+    return {w for text in _strings(asked) for w in _words(text)} | _in_words(fixes)
+
+
+def _replaced(node: Any, old: str, new: str) -> Any:
+    """The same answer with other words in every text."""
+    if isinstance(node, dict):
+        return {k: _replaced(v, old, new) for k, v in node.items()}
+    if isinstance(node, list | tuple):
+        return [_replaced(v, old, new) for v in node]
+    return node.replace(old, new) if isinstance(node, str) else node
+
+
+def _in_words(node: Any) -> set[str]:
+    """The words and the numbers of a setting, also those that are keys."""
+    return {*_words(json.dumps(node, ensure_ascii=False, default=str))}
 
 
 # ---- answers that need more than leaving out lines
