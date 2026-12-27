@@ -81,12 +81,11 @@ def fits(said: dict, lf: pl.LazyFrame, found: dict[str, str]) -> tuple[dict | No
             f"value{'s do' if f['count'] != 1 else ' does'} not fit it. It stays {found[column]}."
         )
     schema = core.cast_table(lf, {**found, **types}).collect_schema()
-    meaning = {}
+    meaning, proposed = {}, []
     for column, given in said["meaning"].items():
         if column not in found or column in failed or not isinstance(given, dict):
             continue
         try:
-            chosen = given.get("said") is True
             if not isinstance(given.get("names", {}), dict):
                 raise ValueError
             entry = codes._entry(
@@ -95,7 +94,14 @@ def fits(said: dict, lf: pl.LazyFrame, found: dict[str, str]) -> tuple[dict | No
         except (PipelineError, TypeError, ValueError, AttributeError):
             notes.append(f"What {column} means could not be read from {said['name']}.")
             continue
-        meaning[column] = entry if chosen else {k: v for k, v in entry.items() if k != "said"}
+        meaning[column] = {k: v for k, v in entry.items() if k != "said"}
+        if given.get("said") is True:
+            proposed.append(column)
     if meaning:
         notes.append(f"What the values mean came from {said['name']}: {', '.join(meaning)}.")
+    if proposed:
+        notes.append(
+            f"Models follow what {', '.join(proposed)} mean{'s' if len(proposed) == 1 else ''} only once you have looked at "
+            "it and saved it: open the column to do so."
+        )
     return {"types": types, "roles": {}, "codes": meaning}, notes

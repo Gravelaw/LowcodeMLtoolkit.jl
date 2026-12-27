@@ -45,7 +45,7 @@ class Scorer:
         if not (self.folder / "model.json").is_file():
             raise PipelineError(f"No model found in {self.folder}.", "not_found")
         self.fitted = read_json(self.folder / "model.json")
-        if self.fitted.get("format") not in (core.FORMAT, core.CORRECTED):
+        if self.fitted.get("format") not in (core.FORMAT, core.CORRECTED, core.MEANT):
             raise PipelineError("This model was made by an incompatible version of Ithax-ML.", "integrity")
         check_fitted(self.fitted)
         self.spec = self.fitted["spec"]

@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import data, queries, sql, store_files
+from lowcodeml import combine, data, queries, reshape, sql, store_files, versus
 from lowcodeml import portable as core
 
 BERLIN = "datetime:Europe/Berlin"
@@ -78,7 +78,7 @@ def test_times_of_the_clock_are_read_in_the_zone(tmp_path):
     assert stored(p, "t")["when"].dt.epoch("s").to_list() == [1719873000, 1729989000]
     (tmp_path / "gap.csv").write_text("when\n2024-03-31 02:30\n2024-04-01 02:30\n")
     p.add(tmp_path / "gap.csv", "gap")
-    with pytest.raises(lc.PipelineError, match="1 value"):  # the clocks went from 2 to 3
+    with pytest.raises(lc.PipelineError, match="skipped the hour of row 1,"):  # the clocks went from 2 to 3
         p.types("gap", when=BERLIN)
     with pytest.raises(lc.PipelineError, match="Unknown type"):
         p.types("t", when="datetime:Europe/Atlantis")
@@ -306,3 +306,120 @@ def test_the_choices_behind_a_query_know_times_of_day_and_days_of_a_zone(tmp_pat
     test = {"column": ["t", "clock"], "is": "is", "values": ["8.5"]}
     said = queries.write_query(p.store, {"table": "t", "columns": [["t", "n"]], "filters": [test]})
     assert said["problem"] == "'8.5' is not a time of day. Write it as 16:30."
+
+
+@pytest.fixture
+def two_clocks(tmp_path):
+    """The same three moments, once with their zone and once as somebody read them off a clock."""
+    (tmp_path / "a.csv").write_text(
+        "id,seen,x\n1,2024-07-01T08:00:00Z,1\n2,2024-07-01T10:00:00Z,2\n3,2024-07-02T08:00:00Z,3\n"
+    )
+    (tmp_path / "b.csv").write_text(
+        "id,seen,z\n1,2024-07-01 10:00:00,1\n2,2024-07-01 12:00:00,2\n3,2024-07-02 10:00:00,3\n"
+    )
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "a.csv", "a")
+    p.add(tmp_path / "b.csv", "b")
+    p.types("a", seen=BERLIN)
+    return p
+
+
+def test_times_with_and_without_a_zone_are_not_matched_before_somebody_says_the_zone(two_clocks):
+    p, asks = two_clocks, "In which zone are the times of seen in b"
+    recipes = [
+        {"tables": ["b"], "base": "a", "on": [["seen", "seen"]]},
+        {"tables": ["a"], "base": "b", "on": [["seen", "seen"]]},
+        {
+            "tables": ["b"],
+            "base": "a",
+            "on": [["id", "id"]],
+            "repeats": "latest",
+            "known_by": "seen",
+            "dated": "seen",
+        },
+        {"tables": ["b"], "base": "a", "on": [["id", "id"]], "repeats": "each", "fill": ["seen"]},
+        {"tables": ["a", "b"], "how": "rows"},
+    ]
+    for recipe in recipes:
+        with pytest.raises(lc.PipelineError, match=asks) as error:
+            combine.check(p.store, **recipe)
+        assert error.value.code == "which_zone"
+        assert {k: error.value.details[0][k] for k in ("table", "column", "zone")} == {
+            "table": "b",
+            "column": "seen",
+            "zone": "Europe/Berlin",
+        }
+    for how in (
+        lambda: versus.compare(p.store, "a", "b"),
+        lambda: versus.keep(p.store, "a", "b", "new", "n"),
+    ):
+        with pytest.raises(lc.PipelineError, match=asks):
+            how()
+    p.types("b", seen=BERLIN)
+    assert combine.check(p.store, **recipes[0])["preview"]["rows"][2]["z"] == 3
+    assert combine.check(p.store, **recipes[-1])["rows"] == 6
+    assert versus.compare(p.store, "a", "b", by=["id"])["rows"]["changed"] == 0
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT * FROM a JOIN b ON a.seen = b.seen",
+        "SELECT * FROM a JOIN b USING (seen)",
+        "SELECT seen FROM a UNION ALL SELECT seen FROM b",
+        "SELECT * FROM a WHERE seen IN (SELECT seen FROM b)",
+        "SELECT coalesce(a.seen, b.seen) FROM a JOIN b USING (id)",
+        "SELECT * FROM a ASOF JOIN b ON a.id = b.id AND a.seen >= b.seen",
+        "WITH d AS (SELECT date_trunc('hour', seen) AS h FROM b) SELECT * FROM a JOIN d ON a.seen = d.h",
+        "SELECT * FROM a JOIN b USING (id) WHERE a.seen BETWEEN b.seen AND b.seen",
+        "SELECT a.seen - b.seen FROM a JOIN b USING (id)",
+    ],
+)
+def test_sql_does_not_mix_times_with_and_without_a_zone(two_clocks, query):
+    with pytest.raises(lc.PipelineError, match="In which zone are they") as error:
+        two_clocks.query(query)
+    assert error.value.code == "sql"
+
+
+def test_sql_still_compares_days_texts_and_what_somebody_wrote_out(two_clocks):
+    def rows(where, table="a"):
+        return two_clocks.query(f"SELECT id FROM {table} WHERE {where} ORDER BY id")["id"].to_list()
+
+    assert rows("seen >= DATE '2024-07-02'") == rows("seen > '2024-07-02'") == [3]
+    assert rows("seen > TIMESTAMP '2024-07-01 11:00'") == [2, 3]
+    assert rows("seen::DATE = DATE '2024-07-01'") == [1, 2]
+    assert rows("seen < now()", "b") == rows("seen < now()") == [1, 2, 3]
+    assert rows("seen IN (SELECT timezone('Europe/Berlin', seen) FROM b)") == [1, 2, 3]
+    assert rows("seen::TIMESTAMP IN (SELECT seen FROM b)") == [1, 2, 3]
+
+
+def test_lengths_of_time_keep_their_unit_on_every_way_to_a_new_table(tmp_path):
+    (tmp_path / "a.csv").write_text("id,took,v_1,v_2\n1,1,5,6\n2,2,7,8\n3,3,9,9\n")
+    (tmp_path / "b.csv").write_text("id,took\n4,60\n5,120\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    for name in "ab":
+        p.add(tmp_path / f"{name}.csv", name)
+    p.types("a", took="duration_h")
+    data.save_copy(p.store, "a", "copy")
+    sql.save_query(p.store, "SELECT id, took FROM a WHERE id > 1", "asked")
+    sql.save_query(p.store, "SELECT id, took * 60 AS took FROM a", "other")
+    reshape.save(p.store, "long", "a", way="rows", families=["v"])
+    assert [p.types(t)["took"] for t in ("copy", "asked", "long")] == ["duration_h"] * 3
+    assert "duration" not in p.types("other")["took"]
+    p.types("b", took="duration_min")
+    for recipe in (
+        {"tables": ["a", "b"], "how": "rows"},
+        {"tables": ["b"], "base": "a", "on": [["took", "took"]]},
+    ):
+        with pytest.raises(lc.PipelineError, match="the same number does not mean the same"):
+            combine.check(p.store, **recipe)
+    with pytest.raises(lc.PipelineError, match="the same number does not mean the same"):
+        versus.compare(p.store, "a", "b")
+
+
+def test_an_hour_that_the_clocks_skipped_is_named(tmp_path):
+    (tmp_path / "t.csv").write_text("seen\n2024-03-31 01:30:00\n2024-03-31 02:30:00\n")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.csv", "t")
+    with pytest.raises(lc.PipelineError, match="clocks in Europe/Berlin skipped the hour of row 2, when"):
+        p.types("t", seen=BERLIN)

@@ -153,9 +153,9 @@ export async function openNames(app, name, column, done = () => app.reload()) {
     const order = (kind === "steps" && (moved || words)) || kind === "yes_no" ? lines.map((c) => c.code) : [], holds = (code, among) => (among.some((c) => c.code === code) ? code : ""), given = { names, kind, order, middle: kind === "steps" ? holds(middle, lines.slice(1, -1)) : "", compared: NUMBERS.includes(kind) ? "" : holds(compared, lines), reasons: Object.fromEntries(blank.map((c) => [c.code, c.reason])) };
     const columns = [column, ...also.filter(([, box]) => box.checked).map(([c]) => c)];
     // The other columns have the same values. Their title is their own.
-    await app.act("name_codes", { table: name, names: Object.fromEntries(columns.map((c) => [c, c === column ? { ...given, title: title.value.trim() } : given])), revision: app.view.revision });
+    const { notes = [] } = await app.act("name_codes", { table: name, names: Object.fromEntries(columns.map((c) => [c, c === column ? { ...given, title: title.value.trim() } : given])), revision: app.view.revision });
     close();
-    toast(`Saved for ${columns.join(", ")}: ${r.kinds[kind].toLowerCase()}. ${blank.length ? `${plural(blank.length, "value")} now ${blank.length === 1 ? "counts as a blank" : "count as blanks"}.` : "The values in the table stay as they are."} New models follow the meaning.`);
+    toast(`Saved for ${columns.join(", ")}: ${r.kinds[kind].toLowerCase()}. ${blank.length ? `${plural(blank.length, "value")} now ${blank.length === 1 ? "counts as a blank" : "count as blanks"}.` : "The values in the table stay as they are."} New models follow the meaning.${notes.map((n) => ` ${n}`).join("")}`);
     await done();
   };
   const forget = async () => {

@@ -33,7 +33,7 @@ from .portable import PipelineError
 from .portable_sources import as_text as _text
 from .portable_sources import plain_types, quoted, usual_times
 from .project import ACTOR, Store, check_name
-from .sql_words import explained, unreadable
+from .sql_words import explained, two_clocks, unreadable
 
 # Lists of what is allowed, not of what is forbidden: something new in DuckDB is then refused, not let in.
 _READING = {"SELECT_NODE", "SET_OPERATION_NODE", "RECURSIVE_CTE_NODE", "CTE_NODE"}
@@ -142,6 +142,65 @@ def zones(store: Store, names: list[str]) -> dict[str, list[str]]:
     return dict(sorted(found.items(), key=lambda z: -len(z[1])))
 
 
+def _one_clock(store: Store, names: list[str], connection: duckdb.DuckDBPyConnection, sql: str) -> None:
+    """Refuse a query that puts times with a zone beside times without one. DuckDB would read those without one as if
+    they were in the zone of the query, and wrong rows would match without a word. Who writes the change into the query
+    has said what they mean."""
+    if not (known := zones(store, names)):
+        return
+    try:
+        found = connection.execute(_PLAN, [_bare(sql)]).fetchall()[0][0]
+        plan = json.loads(found)
+    except (duckdb.Error, ValueError):
+        plan = {"error": True}
+    if plan["error"]:  # then nothing is changed silently at all
+        connection.execute("SET disable_timestamptz_casts = true")
+        return
+    for cast, beside in _casts(plan["plans"]):
+        at, long = cast.get("query_location", len(sql)), cast.get("query_location_length", 0)
+        said = sql[at : at + long]
+        if re.match(r"(?i)::|(try_)?cast\b", said) or not _has_column(cast):
+            continue
+        if beside and not any(_has_column(b) for b in beside):  # such as now()
+            continue
+        raise two_clocks(sql, said, at, next(iter(known)))
+
+
+_PLAN = "SELECT json_serialize_plan(?::VARCHAR, skip_null := true, skip_empty := true, optimize := false)"
+
+
+def _casts(node, beside: list | None = None) -> Iterator[tuple[dict, list]]:
+    """Each place in a plan where a time gets a zone, with what stands beside it."""
+    if isinstance(node, list):
+        for item in node:
+            yield from _casts(item, [x for x in node if x is not item])
+    elif isinstance(node, dict):
+        inner = (node.get("children") or [{}])[0]
+        gets = node.get("type") == "OPERATOR_CAST" and _kind_of(node) == _ZONED
+        if gets and _kind_of(inner).startswith("TIMESTAMP") and _kind_of(inner) != _ZONED:
+            yield node, beside or []
+        for key, item in node.items():
+            if key in ("left", "right"):  # the two sides of a join
+                yield from _casts(item, [node["right" if key == "left" else "left"]])
+            elif isinstance(item, dict | list):
+                yield from _casts(item)
+
+
+_ZONED = "TIMESTAMP WITH TIME ZONE"
+
+
+def _kind_of(node: dict) -> str:
+    return node.get("return_type", {}).get("id", "")
+
+
+def _has_column(node) -> bool:
+    if isinstance(node, list):
+        return any(map(_has_column, node))
+    return isinstance(node, dict) and (
+        node.get("type") in ("BOUND_REF", "BOUND_COLUMN_REF") or any(map(_has_column, node.values()))
+    )
+
+
 def _there(store: Store, names: list[str], df: pl.DataFrame) -> pl.DataFrame:
     """Moments of a result in the zone of its tables. A written result always has them in UTC."""
     zone = next(iter(zones(store, names)), None)
@@ -240,6 +299,7 @@ def keep_result(
         meta["notes"] += _percent_notes(store, names, result, kept, came_from)
         if came_from is None:
             defaults["codes"] = _codes(store, names, result, kept)
+            defaults["types"] = _lengths(store, names, result, kept) | defaults["types"]
         if mine := _still_found(store, names, kept, came_from or {}):
             meta["source"]["found"] = mine
         if made_up := _guessed(store, names, kept, came_from or {}):
@@ -353,6 +413,23 @@ def _codes(store: Store, names: list[str], result: Path, kept: list[str]) -> dic
     return {c: e for c, e in out.items() if e}
 
 
+def _lengths(store: Store, names: list[str], result: Path, kept: list[str]) -> dict[str, str]:
+    """The units of lengths of time that came through unchanged. The rows themselves hold only numbers."""
+    out: dict[str, str | None] = {}
+    for table in names:
+        for column, kind in tables.table_types(store, table).items():
+            if column not in kept or (column in out and out[column] == kind):
+                continue
+            if column in out or (
+                kind in core.LENGTHS
+                and not _no_new_values(tables.scoped_file(store, table)[0], result, column)
+            ):  # another table has it in another unit, or as something else
+                out[column] = None
+            else:
+                out[column] = kind
+    return {c: k for c, k in out.items() if k in core.LENGTHS}
+
+
 def _no_new_values(before: Path, after: Path, column: str, numbers: bool = True) -> bool:
     was, now = (store_files.scan(p) for p in (before, after))
     if column not in was.collect_schema() or (numbers and not now.collect_schema()[column].is_numeric()):
@@ -414,6 +491,7 @@ def _run(
     folded = {n.lower(): n for n in known}  # SQL does not tell Sales from sales
     names = sorted({n if n in known else folded[n.lower()] for n in wanted if n.lower() in folded})
     with session(store, names, folder, sql) as (connection, notes, scope), watched(connection):
+        _one_clock(store, names, connection, sql)
         result = write(connection, sql, folder / "source.parquet", limit, notes)
     return result, notes, scope, names
 

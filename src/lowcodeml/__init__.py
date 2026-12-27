@@ -153,7 +153,8 @@ class Project:
 
         out = codes.from_file(self.store, table, file) if file else {}
         if columns:
-            codes.set_names(self.store, table, columns)
+            done = codes.set_names(self.store, table, columns)
+            out |= {k: done[k] for k in ("notes",) if k in done}
         return out | {"codes": codes.codes_of(self.store, table)}
 
     def measures(self, table: str, **columns: str | bool | None) -> dict:
@@ -394,11 +395,9 @@ class Project:
         All of it can be calculated with, as in the charts and models: decimals are Float64, moments are what the clocks
         in their zone showed, and times of day are hours. With `exact` they keep their own types: pl.Decimal,
         pl.Datetime with a zone and pl.Time."""
-        from . import portable as core
-        from .data import scoped_scan, table_types
+        from .data import scoped_scan
 
-        df = scoped_scan(self.store, table, scope)[0].collect()
-        return core.as_kept(df, table_types(self.store, table)) if exact else df
+        return scoped_scan(self.store, table, scope, exact=exact)[0].collect()
 
     def save_tables(self, kind: str = "parquet") -> dict:
         """Write every table to a file of its own, in a new folder of the exports: "parquet", "csv" or "duckdb"."""

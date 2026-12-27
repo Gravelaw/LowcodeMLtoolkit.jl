@@ -20,6 +20,7 @@ import zipfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -1537,6 +1538,7 @@ def infer_types(
             value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short_years"),
             value.str.ends_with("%").mean().alias(f"{i}|percent"),
             value.approx_n_unique().alias(f"{i}|unique"),
+            value.str.len_bytes().max().gt(DIGITS).alias(f"{i}|long"),
         ]
         for way in {"amount", "amount_comma"} & set(to_check[column]):
             mark = r"[^,]*," if way == "amount_comma" else r"[^.]*\."
@@ -1594,6 +1596,8 @@ def infer_types(
             if fitting[0] in ("amount", "amount_comma") and mixed and mixed != ["%"]:
                 way = fitting[0]
                 types[column] = _money(way, full[f"{i}|{way}|places"] or 0, full[f"{i}|{way}|most"] or 0)
+            if types[column] in ("number", "amount", "amount_comma") and full[f"{i}|long"]:
+                notes += _digits_lost(lf, column, types[column])
             if prefer_comma and fitting[0] == "number" and full[f"{i}|dots"]:
                 notes.append(
                     f"'{column}': the dot is read as the decimal mark, so 1.500 is one and a half. If it separates "
@@ -1674,6 +1678,41 @@ def _money(written: str, places: int, most: float) -> str:
     return kind if kind in core.TYPES and most < 10.0 ** (15 - places) else written
 
 
+DIGITS = 15  # what a usual number keeps for certain
+
+
+def _digits_lost(lf: pl.LazyFrame, column: str, kind: str) -> list[str]:
+    """A note when values are written with more digits than a usual number keeps. Numbers with more than 9 places are
+    measured or calculated, and nobody misses their last digits."""
+    plain = core.clean_text(column)
+    long = lf.select(plain.alias("text")).filter(pl.col("text").str.len_bytes() > DIGITS)
+    texts = long.unique().head(5000).collect(engine="streaming")["text"].to_list()
+    lost, places, whole, comma = 0, 0, 0, kind == "amount_comma"
+    for text in texts:
+        text = re.sub(r"[^0-9.,eE+-]", "", text)
+        text = text.replace(".", "").replace(",", ".") if comma else text.replace(",", "")
+        try:
+            value = Decimal(text)
+        except InvalidOperation:
+            continue
+        behind = max(0, -int(value.normalize().as_tuple().exponent))
+        if behind <= core.PLACES[-1]:
+            places, whole = max(places, behind), max(whole, value.adjusted() + 1)
+            lost += value != Decimal(repr(float(value)))
+    if not lost:
+        return []
+    exact = f"{'decimal' if kind == 'number' else kind}_{max(places, 1)}"
+    way = (
+        f"choose the type {core.REGISTER[exact].called or exact} ({exact})"
+        if whole + max(places, 1) <= 18
+        else "choose the type Text; nothing can be calculated with it then"
+    )
+    return [
+        f"'{column}' has numbers of more than {DIGITS} digits, and a usual number keeps about {DIGITS}. To keep every "
+        f"digit, {way}."
+    ]
+
+
 def _guess(likely: list[str], fitting: list[str], prefer_comma: bool) -> str | None:
     """The type that the first rows point to, when it is one that `_settle` can confirm."""
     if not likely:
@@ -1717,6 +1756,8 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
             ]
             continue
         ask += [value.count().alias(f"{i}|any"), pl.col(f"{i}|typed").count().alias(f"{i}|fit")]
+        if guess == "number":
+            ask.append(value.str.len_bytes().max().gt(DIGITS).alias(f"{i}|long"))
         if guess in ("integer", "number"):
             ask.append(value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"))
         elif guess in ("date_dmy", "date_mdy"):
@@ -1744,7 +1785,9 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
             if not found[f"{i}|digits"]:
                 few = found[f"{i}|unique"] <= max(50, min(0.05 * rows, 1000))
                 types[column] = "category" if few else "text"
-        elif found[f"{i}|fit"] == present and not found.get(f"{i}|zeros") and not found.get(f"{i}|short"):
+        elif found[f"{i}|fit"] == present and not any(
+            found.get(f"{i}|{why}") for why in ("zeros", "short", "long")
+        ):
             types[column] = guess
     if view:  # only a shortcut: without it, the first look at the table writes the typed rows
         with contextlib.suppress(OSError):
@@ -1795,8 +1838,13 @@ def file_types(store: Store, table: str) -> dict[str, str]:
 
 
 def table_types(store: Store, table: str) -> dict[str, str]:
-    """The types by the names of today. Columns that a formula makes have none."""
-    return types_after(store.table_entry(table)["steps"], file_types(store, table))
+    """The types by the names of today. Columns that a formula makes have none. An exact decimal that a step made a usual
+    number, such as an average in place of its blanks, is one here too."""
+    steps = store.table_entry(table)["steps"]
+    types = types_after(steps, file_types(store, table))
+    if steps and any(t in core.EXACT_TYPES for t in types.values()) and (log := step_log(store, table)):
+        types |= {c: core.read_as(types[c]) for c in log[-1].get("rounded", ()) if c in types}
+    return types
 
 
 def types_after(steps: list[dict], types: dict[str, str]) -> dict[str, str]:
@@ -2282,6 +2330,20 @@ def ways_written(store: Store, table: str, column: str, kind: str, places: bool 
     }
 
 
+def _skipped_hour(store: Store, table: str, column: str, kind: str, failed: dict) -> str | None:
+    """In words, when all that keeps times from a zone is the hour that its clocks leave out in spring."""
+    if not (zone := core.zone_of(kind)):
+        return None
+    if core.cast_failures(source_scan(store, table), {column: "datetime"}, 1):
+        return None
+    first, many = failed["examples"][0], failed["count"]
+    which = f"row {first['row']:,}" + (f" and {many - 1:,} more" if many > 1 else "")
+    return (
+        f"{names_now(store, table)[column]}: the clocks in {zone} skipped the hour of {which}, when summer time began, so "
+        f"{'these times' if many > 1 else 'this time'} did not exist there. The clock may have been in another zone"
+    )
+
+
 def set_types(
     store: Store, table: str, types: dict[str, str], *, accept_blanks: bool = False, revision=None
 ) -> dict:
@@ -2298,7 +2360,9 @@ def set_types(
             for e in f["examples"]
         ]
         summary = "; ".join(
-            f"{c}: {f['count']:,} value(s) are not {core.TYPES[types[c]]}" for c, f in failures.items()
+            _skipped_hour(store, table, in_file[c], types[c], f)
+            or f"{c}: {f['count']:,} value{'s are' if f['count'] != 1 else ' is'} not {core.TYPES[types[c]]}"
+            for c, f in failures.items()
         )
         raise PipelineError(
             f"{summary}. Fix the file, choose another type, or accept them as blanks.",
@@ -2577,8 +2641,10 @@ def _copy_rows(store: Store, seen: Store, table: str, name: str, progress: Progr
             meta["source"]["found"] = found
         return file, meta
 
-    # Labels stay labels, also when they are written as numbers. The file knows all other types.
-    labels = {c: t for c, t in types.items() if t in core.WORD_TYPES | core.YES_NO_TYPES and c in columns}
+    # Labels stay labels, also when they are written as numbers, and a length of time keeps its unit. The file knows all
+    # other types.
+    own = core.WORD_TYPES | core.YES_NO_TYPES | {*core.LENGTHS}
+    labels = {c: t for c, t in types.items() if t in own and c in columns}
     defaults = {"types": labels, "roles": {c: r for c, r in entry["roles"].items() if c in columns}}
     defaults["codes"] = entry.get("codes", {})
     defaults["measures"] = entry.get("measures", {})
@@ -2632,12 +2698,23 @@ def _excel_text(lf: pl.LazyFrame, schema: pl.Schema) -> dict[str, str]:
     whole = [c for c, t in schema.items() if t.is_integer()]
     dates = [c for c, t in schema.items() if t == pl.Date or isinstance(t, pl.Datetime)]
     checks = [pl.col(c).cast(pl.Int128).abs().max().gt(EXCEL_DIGITS).alias(c) for c in whole]
+    exact = [c for c, t in schema.items() if t.is_decimal()]
+    checks += [
+        pl.col(c)
+        .cast(pl.String)
+        .str.replace_all(r"^[-0.]+|\.|\.0+$", "")
+        .str.len_bytes()
+        .max()
+        .gt(15)
+        .alias(c)
+        for c in exact
+    ]
     checks += [pl.col(c).dt.year().min().lt(1900).alias(c) for c in dates]
     if not checks:
         return {}
     long = lf.select(checks).collect().row(0, named=True)
     why = {
-        **dict.fromkeys(whole, "numbers of more than 15 digits"),
+        **dict.fromkeys(whole + exact, "numbers of more than 15 digits"),
         **dict.fromkeys(dates, "dates before 1900"),
     }
     return {c: why[c] for c, found in long.items() if found}
@@ -2702,7 +2779,7 @@ def write_excel(
             page.set_column(at, at, 20 if kind.is_temporal() else min(max(len(column) + 2, 10), 40))
         plain = [
             pl.col(c).cast(pl.Float64).pipe(lambda x: x.replace([math.inf, -math.inf, math.nan], None))
-            if t.is_float() or t.is_decimal()
+            if t.is_float() or (t.is_decimal() and c not in as_text)
             else pl.col(c).dt.replace_time_zone(None)
             if isinstance(t, pl.Datetime) and t.time_zone and c not in as_text
             else pl.col(c).cast(pl.String)
@@ -2803,6 +2880,55 @@ def numbers_excel(title: str, columns: list[dict], rows: list[dict], about: list
             pl.DataFrame(cells).lazy(), path, [("Title", title), *said, ("Written", now())], "Numbers"
         )
         return path.read_bytes()
+
+
+def same_measure(store: Store, pairs: Iterable[tuple[tuple[str, str], tuple[str, str]]]) -> None:
+    """Refuse to put values beside each other that do not measure the same: times with a zone and times without one, where
+    nobody can tell which are the same moment, and lengths of time in two units. The columns are given as (table, column),
+    and only dates with dates and numbers with numbers."""
+    found, known = {}, {}
+    for pair in pairs:
+        kinds = [known.setdefault(table, table_types(store, table)).get(column) for table, column in pair]
+        if kinds[0] != kinds[1] and all(k in core.LENGTHS for k in kinds):
+            (table, column), (other, theirs) = pair
+            units = [core.TYPES[k] for k in kinds]
+            raise PipelineError(
+                f"{column} in {table} holds {units[0]}, and {theirs} in {other} holds {units[1]}, so the same number does "
+                "not mean the same. Bring one of them to the unit of the other first, with a formula or its type on the "
+                "Data page.",
+                "usage",
+            )
+        zoned = [core.zone_of(k or "") for k in kinds]
+        if any(zoned) and not all(zoned):
+            (table, column), kind = next((p, k) for p, k, z in zip(pair, kinds, zoned, strict=True) if not z)
+            if kind in core.DATE_TYPES and kind not in core.MOMENT_TYPES:
+                continue
+            other = next(p for p, z in zip(pair, zoned, strict=True) if z)
+            found[table, column] = {
+                "table": table,
+                "column": column,
+                "kind": kind,
+                "zone": next(filter(None, zoned)),
+                "other": other[0],
+                "other_column": other[1],
+            }
+    if found:
+        first = next(iter(found.values()))
+        if first["kind"] is None:
+            raise PipelineError(
+                f"A formula made {first['column']} in {first['table']}, and its times say no zone. Those of "
+                f"{first['other_column']} in {first['other']} are in {first['zone']}, so nobody can tell which are the "
+                f"same moment. Give {first['other_column']} the type date and time without a zone on the Data page, or "
+                "choose another column.",
+                "usage",
+            )
+        raise PipelineError(
+            f"In which zone are the times of {first['column']} in {first['table']}? Those of {first['other_column']} in "
+            f"{first['other']} are in {first['zone']}, and the others say no zone, so nobody can tell which are the same "
+            f"moment. Choose the zone as the type of {first['column']} on the Data page.",
+            "which_zone",
+            [*found.values()],
+        )
 
 
 def no_zone_yet(store: Store, table: str) -> list[str]:
@@ -3420,16 +3546,18 @@ def _without_test_rows(store: Store, table: str, lf: pl.LazyFrame, split_id: str
     return lf.with_columns(pl.col(ROW).cast(pl.UInt32)).join(test, on=ROW, how="anti", maintain_order="left")
 
 
-def scoped_scan(store: Store, table: str, scope: str = "auto") -> tuple[pl.LazyFrame, dict]:
-    """The same rows as a lazy table, with their row numbers."""
+def scoped_scan(
+    store: Store, table: str, scope: str = "auto", *, exact: bool = False
+) -> tuple[pl.LazyFrame, dict]:
+    """The same rows as a lazy table, with their row numbers. `exact` is that of `store_files.scan`."""
     path, hidden, found = scoped_file(store, table, scope)
-    return store_files.scan(path).drop(set(hidden) - {ROW}), found
+    return store_files.scan(path, exact=exact).drop(set(hidden) - {ROW}), found
 
 
-def rows_at(store: Store, table: str, at: int) -> tuple[pl.LazyFrame, str]:
+def rows_at(store: Store, table: str, at: int, *, exact: bool = False) -> tuple[pl.LazyFrame, str]:
     """The rows as they are before the table step number `at`, counted from 0, without locked test rows."""
     steps = store.table_entry(table)["steps"][:at]
-    lf, held = store_files.scan(_view(store, table, steps)), held_rows(store, table)
+    lf, held = store_files.scan(_view(store, table, steps), exact=exact), held_rows(store, table)
     if lock := lock_of(store, table):
         lf = _without_test_rows(store, table, lf, lock)
     now = core.names_after(steps, table_meta(store, table)["types"])

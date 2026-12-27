@@ -1,6 +1,7 @@
 """Exact decimals and sizes of numbers: tables, SQL and files keep them, and models see the same numbers as before."""
 
 import numpy as np
+import openpyxl
 import polars as pl
 import pytest
 
@@ -182,3 +183,60 @@ def test_answers_of_sql_are_numbers_in_a_browser_and_long_ones_stay_whole(tmp_pa
     p.add(tmp_path / "t.csv", "t")
     asked = "SELECT sum(a) AS a, 12345678901234567.89::DECIMAL(20, 2) AS b FROM t"
     assert sql.query(p.store, asked)["rows"] == [{"a": 0.3, "b": "12345678901234567.89"}]
+
+
+def long_numbers(folder):
+    """17 digits before two places fit an exact decimal of 18 digits, and a usual number would round them."""
+    (folder / "t.csv").write_text(
+        "id,big,note\n1,1234567890123456.78,a\n1,1234567890123456.78,a\n2,1234567890123456.79,b\n3,,c\n"
+    )
+    p = lc.create(folder / "p", task="analysis")
+    return p, p.add(folder / "t.csv", "t")
+
+
+def test_digits_stay_through_every_step_that_leaves_them_alone(tmp_path):
+    p, _ = long_numbers(tmp_path)
+    p.types("t", big="decimal_2")
+    steps = [
+        {"op": "derive", "name": "x", "formula": "id * 2"},
+        {"op": "rename", "names": {"big": "large"}},
+        {"op": "filter", "formula": "id < 3"},
+        {"op": "dedupe"},
+    ]
+    p.steps("t", steps)
+    rows = p.frame("t", exact=True)
+    assert [str(v) for v in rows["large"]] == ["1234567890123456.78", "1234567890123456.79"]
+    assert p.types("t")["large"] == "decimal_2"
+    assert str(p.query("SELECT max(large) AS m FROM t")["m"].item()) == "1234567890123456.79"
+
+
+def test_a_step_that_rounds_changes_the_type_and_the_step_says_so(tmp_path):
+    p, _ = long_numbers(tmp_path)
+    p.types("t", big="decimal_2")
+    p.steps("t", [{"op": "fill", "columns": ["big"], "how": "mean"}, {"op": "filter", "formula": "id > 0"}])
+    assert p.frame("t", exact=True).schema["big"] == pl.Float64
+    assert p.types("t")["big"] == "number"
+    assert [s.get("rounded") for s in data.step_log(p.store, "t")] == [["big"], ["big"]]
+    p.steps("t", [])
+    assert p.types("t")["big"] == "decimal_2"
+
+
+@pytest.mark.parametrize("rows", [1, 30_000])
+def test_long_numbers_in_a_text_file_are_named(tmp_path, rows):
+    lines = "1234567890123456.78,12345678901234567890.5,0.12345678901234567890,1.5\n" * rows
+    (tmp_path / "t.csv").write_text("a,b,c,d\n" + lines)
+    p = lc.create(tmp_path / "p", task="analysis")
+    notes = [n for n in p.add(tmp_path / "t.csv", "t")["notes"] if "digit" in n]
+    assert len(notes) == 2 and "'a'" in notes[0] and "decimal_2" in notes[0]
+    assert "'b'" in notes[1] and "the type Text" in notes[1]
+    p.types("t", a="decimal_2")
+    assert str(p.frame("t", exact=True)["a"][0]) == "1234567890123456.78"
+
+
+def test_excel_gets_long_decimals_as_text_with_a_note(tmp_path):
+    p, _ = long_numbers(tmp_path)
+    p.types("t", big="decimal_2")
+    saved = p.save_file("t", "out.xlsx")
+    assert any("big is written as text" in n for n in saved["notes"])
+    sheet = openpyxl.load_workbook(saved["path"]).worksheets[0]
+    assert sheet["B2"].value == "1234567890123456.78"

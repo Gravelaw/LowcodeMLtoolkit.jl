@@ -24,7 +24,7 @@ OLD_TYPES = {
 FAMILIES = {"exact", "clock", "length", "whole", "decimal", "yes or no", "date", "moment", "label", "text"}
 # Code that may still compare with a word that is also the name of a type, and what the word means there.
 MAY_ASK = {
-    "data.py": {"infer_types", "_guess", "_settle"},  # tell the ways of writing apart
+    "data.py": {"infer_types", "_guess", "_settle", "_digits_lost"},  # tell the ways of writing apart
     "portable.py amount() of a formula": {"amount_columns", "reads_numbers"},
     "portable.py what a part of a formula gives": {"a_number", "call"},
     "portable.py what a prepared column holds": {"prep_names", "apply_prep"},
@@ -35,6 +35,7 @@ MAY_ASK = {
     "described.py periods that are numbers": {"_moments"},
     "combine.py families of types of DuckDB": {
         "_kind", "_equals", "_without_values", "__init__", "_comparable", "_suggest_measures", "_pair_up", "_would_match",
+        "_under_each_other", "compared",
     },
     "in_time.py families of types of DuckDB": {"__init__"},
     "queries.py families of types of Polars": {"_outputs", "_test", "_constant", "tidy"},

@@ -13,7 +13,7 @@ import polars as pl
 
 from . import data as tables
 from .portable import ROW, PipelineError
-from .project import Store
+from .project import ACTOR, Store
 
 KINDS = {
     "steps": "Steps in an order",
@@ -381,7 +381,7 @@ def set_names(
     that stand for a blank, "middle": the step that a chart of answers puts in the middle, "compared": the label that a
     test compares the others with, or None to take its names and its meaning away."""
     lf, _ = tables.scoped_scan(store, table)
-    ready, whole = {}, {}
+    ready, whole, notes = {}, {}, []
     for column, given in names.items():
         whole[column] = lf.collect_schema().get(column, pl.String()).is_integer()
         if given is None:
@@ -390,10 +390,42 @@ def set_names(
             continue
         _check_column(store, table, lf, column)
         ready[column] = _entry(column, given, codes_of(store, table).get(column), lf.collect_schema()[column])
+        if isinstance(given, dict) and given.get("order"):
+            notes += _odd_steps(lf, column, ready[column])
     for column, entry in ready.items():
         if _make_blank(store, table, column, (entry or {}).get("reasons", {}), whole[column], revision):
             revision = None  # the steps were saved, so the project has another one now
-    return _keep(store, table, ready, revision, by)
+    return _keep(store, table, ready, revision, by) | ({"notes": notes} if notes else {})
+
+
+def _odd_steps(lf: pl.LazyFrame, column: str, entry: dict) -> list[str]:
+    """Refuse an order with a step that no row has when a value of the rows is missing from it: it is misspelled. A step
+    alone that no row has yet is only worth a note."""
+    values = lf.select(pl.col(column).drop_nulls().unique()).collect(engine="streaming")[column]
+    there = {_text(v).strip() for v in values} - {*entry.get("reasons", ())}
+    order = entry.get("order", [])
+    extra, missing = [v for v in order if v not in there], sorted(there - {*order})
+    if extra and missing:
+        # Which values the rows hold is not for an assistant that may see results only.
+        left = (
+            f"{len(missing):,} other{'s are' if len(missing) > 1 else ' is'}"
+            if ACTOR.get()
+            else _few(missing)
+        )
+        raise PipelineError(
+            f"No row has {_few(extra)} in {column}, and the order leaves out {left}. Write each step as the rows have it.",
+            "usage",
+        )
+    notes = [f"No row has {_few(extra)} in {column} yet."] if extra else []
+    if missing:
+        left = f"{len(missing):,} value{'s' if len(missing) > 1 else ''}" if ACTOR.get() else _few(missing)
+        notes.append(f"The order of {column} leaves out {left}, which models treat like a new label.")
+    return notes
+
+
+def _few(values: list[str]) -> str:
+    more = len(values) - 5
+    return ", ".join(f"'{v}'" for v in values[:5]) + (f" and {more:,} more" if more > 0 else "")
 
 
 def _keep(

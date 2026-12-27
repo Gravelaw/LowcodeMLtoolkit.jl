@@ -45,6 +45,7 @@ def compare(
     shared = [c for c in there if c in then and c != ROW]
     if not shared:
         raise PipelineError(f"{table} and {other} have no column with the same name.", "usage")
+    _one_clock(store, table, other, there, then)
     progress("Comparing the columns")
     columns = _columns(store, (table, there), (other, then), shared)
     progress("Matching the rows")
@@ -66,6 +67,20 @@ def _stored(store: Store, table: str) -> pl.LazyFrame:
     """The rows to explore with their exact values and zones, for whatever is kept or compared value by value."""
     path, hidden, _ = tables.scoped_file(store, table)
     return store_files.scan(path, exact=True).drop(set(hidden) - {ROW})
+
+
+def _one_clock(store: Store, table: str, other: str, there: pl.Schema, then: pl.Schema) -> None:
+    """Refuse values that do not measure the same, see `data.same_measure`."""
+    same = [
+        c
+        for c in there
+        if c in then
+        and (
+            (there[c] == pl.Datetime and then[c] == pl.Datetime)
+            or (there[c].is_float() and then[c].is_float())
+        )
+    ]
+    tables.same_measure(store, (((table, c), (other, c)) for c in same))
 
 
 # ---------------------------------------------------------------- columns
@@ -551,6 +566,7 @@ def keep(store: Store, table: str, other: str, which: str, name: str, by: list[s
     name = check_name(name, "table name")
     if name in store.manifest()["tables"]:
         raise PipelineError(f"There is already a table named '{name}'. Choose another name.", "exists")
+    _one_clock(store, table, other, *(_stored(store, t).collect_schema() for t in (table, other)))
     match = _match(store, table, other, by)
     if isinstance(match, str):
         raise PipelineError(match, "usage")

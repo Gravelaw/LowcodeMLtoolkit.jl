@@ -159,6 +159,25 @@ def explained(
     return PipelineError(f"SQL: {message[:500]}", "sql")
 
 
+def _other_clock(found: re.Match, sql: str, columns: dict) -> tuple[str, str, None]:
+    text = (
+        "Times with and without a time zone meet here. Say in which zone those without one are: "
+        "timezone('Europe/Berlin', the_column). For the day of a time with a zone write date_trunc('day', the_column)."
+    )
+    return text, "", None
+
+
+def two_clocks(sql: str, said: str, at: int, zone: str) -> PipelineError:
+    """For times without a zone beside times with one."""
+    text = f"{said} has" if said else "One of the columns has"
+    return PipelineError(
+        f"{text} times without a time zone, and here they meet times in a zone. In which zone are they? Choose it as the "
+        f"type of the column on the Data page, or write it here: timezone('{zone}', {said or 'the_column'}).",
+        "sql",
+        _place(sql, at if said else None, said),
+    )
+
+
 def _no_table(name: str, known: list[str], sql: str) -> PipelineError:
     close = _closest(name, known)
     if not close:  # names that ran into each other, such as trainUSUBJID
@@ -257,6 +276,7 @@ def _summary_too_early(found, sql: str, columns: dict) -> tuple:
 
 
 _ANSWERS = [
+    (r"without an explicit time zone has been disabled", _other_clock),
     (r'Table "[^"]*" does not have a column named "([^"]+)"', _no_column),
     (r'Referenced column "([^"]+)"', _no_column),
     (r'Referenced table "([^"]+)" not found', _no_table_here),

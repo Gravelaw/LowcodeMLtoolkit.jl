@@ -41,8 +41,11 @@ def test_a_table_that_was_saved_and_added_again_is_the_same(full, kind):
     if kind == "csv":
         assert (types["zip"], types["size"], types["eu"]) == ("text", "uint8", "number")
         entry = full.store.table_entry("again")["codes"]
-        assert entry == full.store.table_entry("t")["codes"]
-        assert entry["grade"]["said"] and "said" not in entry["score"]  # nobody chose what the scores mean
+        was = full.store.table_entry("t")["codes"]
+        assert was["grade"]["said"] and "said" not in was["score"]  # nobody chose what the scores mean
+        # The file can come from anybody, so it only proposes a meaning. Models follow it once a person saved it.
+        assert entry == was | {"grade": {k: v for k, v in was["grade"].items() if k != "said"}}
+        assert any("Models follow what grade means only once" in n for n in made["notes"])
         assert any("Types from out.csv.types.json" in n for n in made["notes"])
 
 

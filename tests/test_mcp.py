@@ -940,3 +940,37 @@ async def test_an_assistant_changes_a_network_and_trains_it(torch, tmp_path):
     assert next(b for b in newest["graph"]["nodes"] if b["id"] == block["id"])["settings"]["units"] == 7
     assert p.network("own@1") == first
     assert "own" in str(p.runs()[0]) and run
+
+
+@pytest.mark.parametrize("reply", [NO, None])
+async def test_an_assistant_cannot_say_by_itself_what_a_column_means(home, reply):
+    p = lc.create(home / "work" / "demo", task="classification")
+    p.add(home / "shared" / "people.csv", "people")
+    p.names("people", branch={"kind": "labels"})
+    was, (city, *more) = p.names("people"), p.frame("people")["branch"].unique().sort().to_list()
+    client, asked = connect(server(home).mcp, reply)
+    async with client:
+        call = Assistant(client, asked)
+        at = {"project": "demo", "table": "people"}
+        for change in (
+            {"names": {"branch": {}}, "kind": "steps", "order": [str(v) for v in [city, *more]]},
+            {"names": {"branch": {}}, "kind": "amounts"},
+            {"names": {"branch": {}}, "blank": {str(city): "refused"}},
+            {"names": {"branch": None}},
+        ):
+            words = await call.refused("name_codes", **at, **change)
+            assert ("said no" if reply else "cannot ask them") in words, change
+        assert p.names("people") == was
+        await call("name_codes", **at, names={"branch": {str(city): "The first"}})  # a name changes no model
+    assert len(asked) == (4 if reply else 0)
+    client, asked = connect(server(home).mcp, YES)
+    async with client:
+        await Assistant(client, asked)(
+            "name_codes",
+            **at,
+            names={"branch": {}},
+            kind="yes_no" if len(more) == 1 else "steps",
+            order=[str(v) for v in [city, *more]],
+        )
+    assert "New models follow it" in asked[0]
+    assert "Ada (asked by an assistant)" in {e.get("by") for e in p.store.audit_log()}

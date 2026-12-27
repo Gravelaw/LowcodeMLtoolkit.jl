@@ -1921,7 +1921,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             given |= {"order": args.order} if args.order else {}
             given |= {"reasons": dict(args.blank)} if args.blank else {}
             given |= more
-            codes.set_names(store, args.table, {args.column: given})
+            for note in codes.set_names(store, args.table, {args.column: given}).get("notes", []):
+                print(note, file=sys.stderr)
         if args.column:
             return codes.to_name(store, args.table, args.column), 0
         return {"codes": codes.codes_of(store, args.table)}, 0

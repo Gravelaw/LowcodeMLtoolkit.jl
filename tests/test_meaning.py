@@ -279,3 +279,27 @@ def test_answers_lean_around_the_chosen_middle(project):
     for wrong, why in (("very high", "each side"), ("huge", "no value")):
         with pytest.raises(lc.PipelineError, match=why):
             project.names("t", level={"middle": wrong})
+
+
+def test_a_misspelled_step_is_refused_and_a_step_to_come_is_noted(project):
+    wrong = [*STEPS[:-1], "very hihg"]
+    with pytest.raises(
+        lc.PipelineError, match="No row has 'very hihg' in level, and the order leaves out 'very high'"
+    ):
+        project.names("t", level={"kind": "steps", "order": wrong})
+    said = project.names("t", level={"kind": "steps", "order": [*STEPS, "extreme"]})
+    assert said["notes"] == ["No row has 'extreme' in level yet."]
+    said = project.names("t", level={"kind": "steps", "order": STEPS[:-1]})
+    assert "leaves out 'very high'" in said["notes"][0]
+
+
+def test_an_older_app_refuses_a_model_that_follows_a_meaning(project):
+    def form(run):
+        return json.loads((project.store.path / "runs" / run["id"] / "model.json").read_text())["format"]
+
+    assert form(project.train("lightgbm")) < core.MEANT
+    project.names("t", level={"kind": "steps", "order": STEPS})
+    assert form(project.train("lightgbm")) == core.MEANT
+    assert form(project.train("neural_network")) == core.MEANT
+    project.names("t", level=None)
+    assert form(project.train("linear", prep={"new_labels": "refuse"})) == core.MEANT

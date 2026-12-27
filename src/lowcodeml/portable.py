@@ -38,6 +38,9 @@ import numpy as np
 import polars as pl
 
 FORMAT = 1
+MEANT = (
+    3  # the format of a model that follows what its columns mean, or reads types that older apps do not know
+)
 CORRECTED = 2  # the format of a model with a step that older apps do not know: they would give wrong answers
 ROW = "__row"
 FOLD = "__fold"
@@ -436,54 +439,71 @@ def _exact(name: str, kind: str, dtype: pl.DataType) -> pl.Expr:
 
 
 def as_kept(df: pl.DataFrame, types: dict[str, str], before: pl.DataFrame | None = None) -> pl.DataFrame:
-    """Rows after the table steps, which calculate in Float64, with their exact decimals again. A column that got more
-    places than its type has, such as an average in place of a blank, stays as it is: rounding would change it.
+    """Rows after the table steps, which calculate in Float64, with their exact types again: decimals, moments in a zone
+    and times of day. `before` has the exact rows under the names of today. What a step left alone comes from there, so
+    no digit is lost, and an hour that came twice in autumn stays the one it was.
 
-    Moments in a zone come back too. `before` has them under the names of today, for the hour that came twice."""
+    A column that got more places than its type has, such as an average in place of a blank, stays as it is: rounding
+    would change it."""
+    was = None
+    if before is not None and ROW in df.columns and ROW in before.columns:
+        was = before
+        if not before[ROW].equals(df[ROW]):
+            was = df.select(ROW).join(before, on=ROW, how="left", maintain_order="left")
     for column, kind in types.items():
-        if (zone := zone_of(kind)) and column in df.columns and df.schema[column] == pl.Datetime("us"):
-            moment = there(pl.col(column), zone)
-            source = df.select(pl.col(ROW, column) if ROW in df.columns else column)
-            if (
-                ROW in df.columns
-                and before is not None
-                and column in before.columns
-                and ROW in before.columns
-            ):
-                source = source.join(
-                    before.select(ROW, was=column), on=ROW, how="left", maintain_order="left"
-                )
-                moment = (
-                    pl.when(pl.col("was").dt.replace_time_zone(None) == pl.col(column))
-                    .then("was")
-                    .otherwise(moment)
-                )
-            found = source.select(moment.alias(column))[column]
-            if found.null_count() == df[column].null_count():
-                df = df.with_columns(found)
-        if kind in CLOCK_TYPES and column in df.columns and df.schema[column] == pl.Float64:
-            found = df.select(clock(column, pl.Float64()).alias(column))
-            if found.select(pl.col(column).cast(pl.Int64) / 3.6e12)[column].equals(df[column]):
-                df = df.with_columns(found[column])
-        if kind in EXACT_TYPES and column in df.columns and df[column].dtype.is_float():
-            exact = df.select(_exact(column, kind, df[column].dtype).alias(column))[column]
-            if exact.null_count() == df[column].null_count():
-                df = df.with_columns(exact)
+        dtype = df.schema.get(column)
+        if (zone := zone_of(kind)) and dtype == pl.Datetime("us"):
+            made = there(pl.col(column), zone)
+        elif kind in CLOCK_TYPES and dtype == pl.Float64:
+            made = clock(column, dtype)
+            made = pl.when(made.cast(pl.Int64) / 3.6e12 == pl.col(column)).then(made)
+        elif kind in EXACT_TYPES and dtype is not None and dtype.is_float():
+            made = _exact(column, kind, dtype)
+        else:
+            continue
+        source = df.select(column)
+        if was is not None and was.schema.get(column) == REGISTER[kind].polars:
+            source = source.with_columns(
+                was[column].alias("was"), widened(was.select(column))[column].alias("then")
+            )
+            made = pl.when(pl.col("then") == pl.col(column)).then("was").otherwise(made)
+        found = source.select(made.alias(column))[column]
+        if found.null_count() == df[column].null_count():
+            df = df.with_columns(found)
     return df
 
 
 def steps_done(
     df: pl.DataFrame, steps: list[dict], types: dict[str, str], **options: Any
 ) -> tuple[pl.DataFrame, list]:
-    """`apply_steps` for rows with exact decimals: it calculates in Float64, and what still fits is exact again."""
-    if not steps:
-        return df, []
-    out, log = apply_steps(widened(df), steps, **options)
-    now = names_after(steps, types)
-    before = df.select(
-        pl.col(c).alias(now.get(c, c)) for c in df.columns if c == ROW or zone_of(types.get(c, ""))
-    )
-    return as_kept(out, {now[c]: types[c] for c in now}, before), log
+    """`apply_steps` for rows with exact types. The steps calculate with usual numbers and with what the clocks showed, and
+    each value that they leave alone stays as exact as it was. Rows count as repeated only when their exact values are the
+    same. `rounded` in the log names the columns that are usual numbers after a step."""
+    if not any(_is_exact(t) for t in df.schema.values()):
+        return apply_steps(df, steps, **options)
+    log: list[dict] = []
+    for number, step in enumerate(steps, 1):
+        if step.get("op") == "dedupe":
+            df, done = apply_steps(df, [step], first=number, **options)
+        else:
+            now = names_after([step], types) if step.get("op") == "rename" else {c: c for c in types}
+            types = {now[c]: t for c, t in types.items()}
+            exact = [c for c, t in df.schema.items() if _is_exact(t)]
+            before = df.select(
+                pl.col(c).alias(now.get(c, c)) for c in dict.fromkeys([ROW, *exact]) if c in df.columns
+            )
+            df, done = apply_steps(widened(df), [step], first=number, **options)
+            df = as_kept(df, types, before)
+        if usual := [
+            c for c, t in types.items() if t in EXACT_TYPES and c in df.columns and df.schema[c].is_float()
+        ]:
+            done[-1]["rounded"] = usual
+        log += done
+    return df, log
+
+
+def _is_exact(dtype: pl.DataType) -> bool:
+    return isinstance(dtype, pl.Decimal) or dtype == pl.Time or bool(getattr(dtype, "time_zone", None))
 
 
 def widened(lf: Any, clocks: bool = True) -> Any:
@@ -1701,13 +1721,14 @@ def apply_steps(
     code: Path | None = None,
     from_rows: bool = True,
     refuse_unread: bool = False,
+    first: int = 1,
 ):
-    """Run table steps in order. Returns the table and a before/after row count for each step.
+    """Run table steps in order, `first` being the number of the first one. Returns the table and a before/after row count for each step.
 
     Without `from_rows`, blanks of rows to score are not filled from the rows around them: an answer must not depend
     on which rows were sent together. With `refuse_unread`, a value that a formula cannot read is an error."""
     log = []
-    for number, step in enumerate(steps, 1):
+    for number, step in enumerate(steps, first):
         before, op = df.height, step.get("op")
         try:
             if op not in STEPS:
@@ -7604,7 +7625,7 @@ def fit_pipeline(
     if spec["task"] in PATTERN_TASKS:
         return fit_patterns(df, spec, mask)
     part = _fit_part(df, spec, mask, state)
-    fitted = {"format": format_of({"spec": spec, **part}), "spec": spec, **part}
+    fitted = with_format({"spec": spec, **part})
     if spec["task"] == "regression":  # to notice an answer far beyond anything learned
         real = np.abs(decode(real_values(df, spec, mask), spec))
         fitted |= {"largest": float(real.max()), "usual": float(np.median(real))}
@@ -7757,12 +7778,18 @@ def format_of(fitted: dict) -> int:
     """The format of a fitted model. An app from before a step it needs must refuse it, not leave the step out."""
     parts = members_of(fitted) or [fitted]
     states = [s for p in parts for s in p.get("prep") or []]
-    fresh = any(
-        s["kind"] in ("answers", "date", "pieces") or s.get("ordered") or s.get("refuses") for s in states
-    )
+    if any(s.get("ordered") or s.get("in_order") or s.get("refuses") or s.get("place") for s in states):
+        return MEANT
+    if any(t not in FIRST_TYPES for t in fitted["spec"].get("inputs", {}).values()):
+        return MEANT
+    fresh = any(s["kind"] in ("answers", "date", "pieces") for s in states)
     fresh = fresh or "around" in fitted
     fresh = fresh or no_chances(fitted["spec"]) or any(p["model"].get("kind") == "steps" for p in parts)
     return CORRECTED if fresh or needs_correction(fitted["model"]) else FORMAT
+
+
+def with_format(fitted: dict) -> dict:
+    return {"format": format_of(fitted), **fitted}
 
 
 def needs_correction(model: dict) -> bool:
@@ -8816,7 +8843,8 @@ def training_table(
 ):
     """Typed rows after the table steps, without rows whose target (or `event`, for survival) is missing. `outcomes`
     are new names for the values of the target."""
-    df, log = apply_steps(cast_table(lf, types).collect(), steps, code=code)
+    df, log = steps_done(cast_table(lf, types, exact=True).collect(), steps, types, code=code)
+    df = widened(df)
     if outcomes:
         df = df.with_columns(rename_outcomes(df[target], outcomes))
     if target:
@@ -8997,9 +9025,9 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
     else:
         model = _fit_pattern(spec["model"], params, x, spec["seed"], spec["threads"], weight)
     if spec["task"] == "clustering":
-        return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
+        return with_format({"spec": {**spec, "params": params}, "prep": state, "model": model})
     if spec["share"] is None:  # only the order of the rows is asked for
-        return {"format": FORMAT, "spec": {**spec, "params": params}, "prep": state, "model": model}
+        return with_format({"spec": {**spec, "params": params}, "prep": state, "model": model})
     share = float(spec["share"])
     if not 0 < share < 0.5:
         raise PipelineError("The share of unusual rows must be above 0 and below 0.5.")
@@ -9007,7 +9035,7 @@ def fit_patterns(df: pl.DataFrame, spec: dict, mask: np.ndarray | None = None) -
     count = min(max(1, round(len(scores) * share)), len(scores))
     threshold = float(np.partition(scores, len(scores) - count)[len(scores) - count])
     spec = {**spec, "params": params, "threshold": threshold}
-    return {"format": FORMAT, "spec": spec, "prep": state, "model": model}
+    return with_format({"spec": spec, "prep": state, "model": model})
 
 
 def _fit_pattern(

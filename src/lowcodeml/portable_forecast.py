@@ -2224,7 +2224,7 @@ def fit_forecaster(panel: dict, spec: dict, on_series=None) -> dict:
         return average_of([fit_forecaster(panel, one, on_series) for one in parts], spec)
     else:
         model = {"kind": "history", "notes": []}
-    return {"format": core.FORMAT, "spec": spec, "prep": [], "model": model}
+    return core.with_format({"spec": spec, "prep": [], "model": model})
 
 
 def average_of(fitted: list[dict], spec: dict) -> dict:
@@ -2233,7 +2233,7 @@ def average_of(fitted: list[dict], spec: dict) -> dict:
     notes = list(dict.fromkeys(note for f in fitted for note in f["model"]["notes"]))
     device = next(({"device": f["model"]["device"]} for f in fitted if "device" in f["model"]), {})
     model = {"kind": "average", "members": members, "notes": notes, **device}
-    return {"format": core.FORMAT, "spec": spec, "prep": [], "model": model}
+    return core.with_format({"spec": spec, "prep": [], "model": model})
 
 
 def fitted_members(fitted: dict) -> list[dict]:

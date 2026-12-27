@@ -1531,10 +1531,51 @@ def _projects_and_data(app: Server) -> None:
             return app.act(project, "look_at_outcomes", table=table)
         return app.act(project, "rename_outcomes", table=table, names=names)
 
+    def may_name(
+        project: str,
+        table: str,
+        ctx: Context,
+        names: dict | None = None,
+        kind: str | None = None,
+        order: list[str] | None = None,
+        blank: dict[str, str] | None = None,
+    ) -> Approval | Elicit[Approval]:
+        from . import codes
+
+        try:
+            known = codes.codes_of(app.store(project), table)
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
+        asked, ways = [], []
+        for column, given in (names or {}).items():
+            if given is None:
+                if known.get(column, {}).get("said"):
+                    asked.append(
+                        f"Forget what the values of '{column}' mean? New models then guess it from the type."
+                    )
+                    ways.append(f"ithax-ml names {table} {column} --clear")
+                continue
+            if meant := kind or (order and "steps"):
+                line = f", from the lowest: {', '.join(map(one_line, order))}" if order else ""
+                asked.append(
+                    f"Do the values of '{column}' mean: {codes.KINDS[meant]}{line}? New models follow it."
+                )
+                ways.append(
+                    f"ithax-ml names {table} {column} --kind {meant}" + (" --order …" if order else "")
+                )
+            if blank:
+                why = ", ".join(f"{one_line(v)} ({codes.REASONS[w].lower()})" for v, w in blank.items())
+                asked.append(f"Turn these values of '{column}' into blanks: {why}?")
+                ways.append(f"ithax-ml names {table} {column} --blank …")
+        if not asked:
+            return ALREADY
+        return ask(ctx, " ".join(asked), f"open the column on the Data page, or run: {'; '.join(ways)}")
+
     @app.tool("Name codes")
     def name_codes(
         project: Project,
         table: Table,
+        answer: Annotated[Answered, Resolve(may_name)],
         names: Annotated[
             dict[str, dict[str, str] | None] | None,
             Field(
@@ -1581,14 +1622,17 @@ def _projects_and_data(app: Server) -> None:
         ] = None,
     ) -> dict:
         """Give codes a name, so that charts and tables say "Phase III" instead of 3. No number changes, and filters
-        and SQL still use the code. Without names or a file it lists the names there are."""
+        and SQL still use the code. Without names or a file it lists the names there are. The user is asked before a
+        meaning, an order or blanks are kept, because models follow them."""
         from . import codes
 
+        person = approved(answer)
+        by = person if kind or order or blank or None in (names or {}).values() else "an assistant"
         store = app.store(project)
         out: dict = {}
         if file:
             path = app.file(project, folder or "", file)
-            out = codes.from_file(store, table, path, by="an assistant")
+            out = codes.from_file(store, table, path, by=by)
         if names:
             given = (("kind", kind or (order and "steps")), ("order", order), ("reasons", blank))
             given += (("middle", middle), ("compared", compared))
@@ -1600,7 +1644,8 @@ def _projects_and_data(app: Server) -> None:
                 )
             ready = {c: n and {"names": n, **said} for c, n in names.items()}
             ready |= {c: said for c, n in names.items() if n == {} and said}
-            codes.set_names(store, table, ready, by="an assistant")
+            done = codes.set_names(store, table, ready, by=by)
+            out |= {k: done[k] for k in ("notes",) if k in done}
         # These hold values of a column, also rare ones, so at most their number is said.
         known = {
             c: {k: v for k, v in e.items() if k not in ("order", "reasons", "middle", "compared")}

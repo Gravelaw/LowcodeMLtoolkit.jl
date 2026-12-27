@@ -163,3 +163,28 @@ def test_a_condition_on_a_time_of_day(page, workbench, tmp_path):  # noqa: F811
     expect(page.get_by_role("heading", name="2 rows", exact=True)).to_be_visible()
     if folder := os.environ.get("LOWCODEML_SHOTS"):
         page.screenshot(path=f"{folder}/time-condition.png")
+
+
+def test_the_zone_is_asked_for_where_times_with_and_without_one_meet(page, workbench, tmp_path):  # noqa: F811
+    problems = []
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    (tmp_path / "a.csv").write_text("id,seen,x\n1,2024-07-01T08:00:00Z,1\n2,2024-07-01T10:00:00Z,2\n")
+    (tmp_path / "b.csv").write_text("id,seen,z\n1,2024-07-01 10:00:00,1\n2,2024-07-01 12:00:00,2\n")
+    p = lc.create(tmp_path / "projects" / "demo", task="analysis")
+    for name in "ab":
+        p.add(tmp_path / f"{name}.csv", name)
+    p.types("a", seen="datetime:Europe/Berlin")
+    page.goto(workbench)
+    page.get_by_role("link", name="demo").first.click()
+    page.get_by_role("link", name="Combine tables").click()
+    page.get_by_role("radio", name=re.compile("^Add rows|under each other", re.I)).check()
+    for name in "ab":
+        page.get_by_role("checkbox", name=re.compile(f"^{name}")).check()
+    asks = page.get_by_role("dialog", name="In which zone are the times of seen?")
+    expect(asks).to_be_visible()
+    expect(asks.get_by_label("The clock of seen was in")).to_have_value("Europe/Berlin")
+    page.screenshot(path=str(tmp_path / "zone.png"))
+    asks.get_by_role("button", name="Use this zone").click()
+    expect(page.locator(".lead")).to_contain_text("4 rows")
+    assert p.types("b")["seen"] == "datetime:Europe/Berlin"
+    assert not problems
