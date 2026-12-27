@@ -20,8 +20,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from . import data as tables
 from . import (
-    again,
+    further,
     kept,
     networks,
     originals,
@@ -32,7 +33,6 @@ from . import (
     scores,
     tuning,
 )
-from . import data as tables
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import FOLD, ROW, PipelineError
@@ -683,7 +683,7 @@ def train(
     progress,
     plan: tuning.Plan | None = None,
     graphs: dict[str, dict] | None = None,
-    link: again.Picked | again.Earlier | None = None,
+    link: further.Picked | further.Earlier | None = None,
     asked: dict | None = None,
 ) -> dict:
     """Test one setting, each in `trials` or those of a search on every window, then learn from all development
@@ -745,9 +745,9 @@ def train(
         log, best, tests, leaders = [], None, {}, {}
         several = plan or len(trials) > 1
         words = score_words(metric, spec)
-        about = again.head(asked, plan, split, mine, label, graphs or {}, link)
+        about = further.head(asked, plan, split, mine, label, graphs or {}, link)
         keep = kept.Kept(store, getattr(progress, "trials", None), metric, words, about) if several else None
-        if isinstance(link, again.Earlier):
+        if isinstance(link, further.Earlier):
             link.check(split, mine)
 
         def test(number: int, trial: dict, stage: str, share: Callable[[float], float]) -> float:
@@ -830,7 +830,7 @@ def train(
 
             search, waiting = new(), []
             if link:
-                search, waiting = again.take_up(
+                search, waiting = further.take_up(
                     new, link, lambda t: {"params": params_of(t), "prep": {}}, metric, spec, seed
                 )
                 most, waiting = waiting, waiting[: max(0, plan.trials - len(link.trials))]
@@ -839,7 +839,7 @@ def train(
             keep.clock = lambda: search.seconds
             if link:
                 keep.head |= {} if search.exact else {"adopted": True}
-                again.write_down(keep, link, search)
+                further.write_down(keep, link, search)
                 old, writer, keep = link.best, keep, None
                 test(
                     old["trial"],
@@ -847,7 +847,7 @@ def train(
                     f"Testing the best trial of {link.name} again, ",
                     lambda part: None,
                 )
-                device = again.device_of(best["tested"]["last"])
+                device = further.device_of(best["tested"]["last"])
                 link.still_so(log.pop(), device, environment())
                 keep = writer
                 log += [{k: v for k, v in t.items() if k != "loss"} for t in link.trials]
@@ -960,7 +960,7 @@ def train(
     if total > 1:
         notes.append(f"Best of {total} trials, so its validation score is slightly optimistic.")
     itself = is_guess({"model": model, "spec": spec, "guess": guess})
-    if isinstance(link, again.Picked):
+    if isinstance(link, further.Picked):
         notes = link.note(metric, tested["scores"]) + notes
     if not itself and not _beats(summary, baseline, metric, spec):
         said = score_words(metric, spec)
@@ -1039,7 +1039,7 @@ def train(
                 "asked": asked,
                 **({"drawings": graphs} if graphs else {}),
                 **({"path": path} if plan else {}),
-                **again.linked(link, len(log)),
+                **further.linked(link, len(log)),
                 "tuning": against(search, best["number"], tests, spec, "horizon") if plan else None,
                 "suggested_threshold": None,
                 "explanation": explanation,
@@ -1068,7 +1068,7 @@ def train(
         )
     if keep:
         keep.done()
-    again.finished(link)
+    further.finished(link)
     return trained(store, "model trained")
 
 

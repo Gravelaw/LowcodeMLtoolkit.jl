@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from test_trust import project
 
 import lowcodeml as lc
-from lowcodeml import PipelineError, actions, again, export, scoring, stream, tryrow, watch
+from lowcodeml import PipelineError, actions, export, further, scoring, stream, tryrow, watch
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.serve import create_app
@@ -87,7 +87,7 @@ def test_a_run_knows_its_range(made):
     assert 0.7 < run["range"]["inside"] < 0.9
     fitted = json.loads((p.store.path / "runs" / run["id"] / "model.json").read_text())
     assert fitted["format"] == core.CORRECTED
-    assert again.asked_of(run)["range"] is None and run["spec"]["range"] == {"share": 0.8, "width": "row"}
+    assert further.asked_of(run)["range"] is None and run["spec"]["range"] == {"share": 0.8, "width": "row"}
 
 
 def test_hard_rows_get_a_wider_range(made):

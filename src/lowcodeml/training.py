@@ -21,12 +21,12 @@ import numpy as np
 import polars as pl
 
 from . import (
-    again,
     cluster,
     codes,
     each_row,
     folds,
     forecasting,
+    further,
     honest,
     kept,
     locked,
@@ -981,7 +981,7 @@ def train(
     beside: list[str | int] | None = None,
     from_trial: Any = None,
     continue_from: str | int | None = None,
-    link: again.Picked | again.Earlier | None = None,
+    link: further.Picked | further.Earlier | None = None,
     progress: Progress = silent,
 ) -> dict:
     """Cross-validate one setting, every combination in `grid`, or the trials of a `search`, then refit the best on
@@ -1041,9 +1041,9 @@ def train(
     goes on with the search of a run, or with one that was cut off. Both keep everything else as it was. For a search,
     `search` may say how many more `trials` and `minutes`, and other values to try as `space`. `link` is set by these two.
     """
-    request = again.settings(train, dict(locals()))
+    request = further.settings(train, dict(locals()))
     if from_trial is not None or continue_from is not None:
-        options = again.options_of(store, train, request, from_trial, continue_from, label)
+        options = further.options_of(store, train, request, from_trial, continue_from, label)
         return train(store, **options, progress=progress)
     if model is None:
         raise PipelineError("Name a model, or auto.", "usage")
@@ -1271,7 +1271,7 @@ def train(
     else:
         request["prep"] = prep
     request |= {"features": chosen, "metric": metric, "split_id": split["id"]}
-    if isinstance(link, again.Earlier):
+    if isinstance(link, further.Earlier):
         link.check(split, mine)
     linked = []
     if wanted_beside:
@@ -1371,7 +1371,7 @@ def train(
                 raise PipelineError(why)
     k, keep = split["settings"]["folds"], None
     if plan or total > 1:
-        about = again.head(request, plan, split, mine, label, graphs, link)
+        about = further.head(request, plan, split, mine, label, graphs, link)
         keep = kept.Kept(store, getattr(progress, "trials", None), metric, score_words(metric, spec), about)
         if honest.fits(spec, split["settings"]["strategy"]):
             keep.answers = honest.Answers(kept.answers_of(keep.path))
@@ -1545,7 +1545,7 @@ def train(
         luck = _luck(df, split, best, trials, keep, own, hunt.search if plan else None, summary)
         up = "higher" if core.higher_is_better(metric, spec) else "lower"
         notes.append(honest.said_of_best(luck, total, summary[metric]["mean"], score_words(metric, spec), up))
-    if isinstance(link, again.Picked):
+    if isinstance(link, further.Picked):
         notes = link.note(metric, best["scores"]) + notes
     notes += fitted["model"]["notes"] + scores.advice(metric, spec)
     if model != "baseline" and (said := never_answered(spec, best["actual"][used], best["oof"][used])):
@@ -1597,7 +1597,7 @@ def train(
                 **({"honest": luck} if luck else {}),
                 **({"path": hunt.path} if plan else {}),
                 **({"drawings": graphs} if graphs else {}),
-                **again.linked(link, len(trials)),
+                **further.linked(link, len(trials)),
                 "beside": linked,
                 "tuning": against(
                     hunt.search, best["number"], hunt.tests, spec, split["settings"]["strategy"], luck
@@ -1637,7 +1637,7 @@ def train(
         )
     if keep:
         keep.done()
-    again.finished(link)
+    further.finished(link)
     return trained(store, "model trained")
 
 
@@ -2173,7 +2173,7 @@ class _Hunt:
         scales: list[dict],
         said_answer: bool,
         seeds: int = 1,
-        earlier: again.Earlier | None = None,
+        earlier: further.Earlier | None = None,
     ):
         self.seeds, self.earlier, self.waiting = seeds, earlier, []
         self.judge, self.plan, self.spec, self.threads_for, self.count = judge, plan, spec, threads_for, count
@@ -2196,7 +2196,7 @@ class _Hunt:
         self.tests: dict[int, list[dict]] = {}  # fold scores of each finished trial, by its number from 1
         self.notes: list[str] = [f"Not tried: {one['why']}" for one in plan.unfit]
         if earlier:
-            self.search, self.waiting = again.take_up(new, earlier, self._made, spec["metric"], spec, seed)
+            self.search, self.waiting = further.take_up(new, earlier, self._made, spec["metric"], spec, seed)
         else:
             self.search = new()
         if judge.keep:
@@ -2230,7 +2230,7 @@ class _Hunt:
             self.entries[entry["trial"] - 1] = {k: v for k, v in entry.items() if k != "loss"}
             if entry["mean"] is not None:
                 self.tests[entry["trial"]] = [{metric: v} for v in entry["folds"]]
-        again.write_down(keep, earlier, search)
+        further.write_down(keep, earlier, search)
         known = {t.number: t for kind in search.kinds for t in kind.trials}
         specs += [self.spec_of(known.get(n, known[0])) for n in range(search.count)]
         number, judge.keep = best["trial"] - 1, None
@@ -2243,7 +2243,7 @@ class _Hunt:
                 f"Training the best trial of {earlier.name} again, fold {min(done + 1, of)} of {of}", None
             ),
         )
-        earlier.still_so(found, again.device_of(judge.best["last"]), environment())
+        earlier.still_so(found, further.device_of(judge.best["last"]), environment())
         judge.keep = keep
         self.tests[best["trial"]] = judge.last[1]
         self._reserve()
@@ -2255,7 +2255,7 @@ class _Hunt:
         if not done:
             return None
         metric = self.judge.metric
-        best = min(done, key=lambda n: (again.loss_of(self.entries[n - 1], metric, self.spec), n))
+        best = min(done, key=lambda n: (further.loss_of(self.entries[n - 1], metric, self.spec), n))
         return max(self.judge.loss(s[metric]) for s in done[best] if metric in s)
 
     def spec_of(self, trial: tuning.Trial) -> dict:

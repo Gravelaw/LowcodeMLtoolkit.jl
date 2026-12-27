@@ -8,7 +8,7 @@ from test_forecasting import start as start_forecast
 from test_target import amounts
 from test_trust import BOOSTED, project
 
-from lowcodeml import PipelineError, again, folds, kept, training, tuning
+from lowcodeml import PipelineError, folds, further, kept, training, tuning
 from lowcodeml.cli import main
 
 SMALL = {"n_estimators": {"from": 10, "to": 40}, "num_leaves": {"from": 3, "to": 15}}
@@ -70,7 +70,7 @@ def test_a_search_that_was_cut_off_ends_like_one_without_a_break(split, monkeypa
     assert more["tuning"]["kinds"] == whole["tuning"]["kinds"]
     assert more["tuning"]["said"] == whole["tuning"]["said"]
     assert len(fitted) <= (24 - 11 + 1) * 5  # nothing is trained twice, except the best trial
-    assert more["continues"] == {"file": again.Path(path).name, "trials": 11, "more": 13, "left_out": 0}
+    assert more["continues"] == {"file": further.Path(path).name, "trials": 11, "more": 13, "left_out": 0}
     assert not kept.unfinished(split.store)
 
 
@@ -86,8 +86,8 @@ def test_more_trials_for_a_search_that_was_finished(split):
     assert whole["tuning"]["ended"] == more["tuning"]["ended"] == "trials"
     third = split.tune(continue_from=more, trials=1)
     assert len(third["trials"]) == 17
-    usual = again.go_on(split.store, first["id"])
-    assert usual["search"]["trials"] == 8 + again.MORE
+    usual = further.go_on(split.store, first["id"])
+    assert usual["search"]["trials"] == 8 + further.MORE
 
 
 def test_rounds_that_the_clock_made_are_read_from_the_file(split, monkeypatch):
@@ -257,7 +257,7 @@ def test_on_the_command_line(split, monkeypatch, capsys):
     capsys.readouterr()
     assert main(["runs", "-p", folder]) == 0
     said = capsys.readouterr().err
-    name = again.Path(unfinished(split)).name
+    name = further.Path(unfinished(split)).name
     assert f"ithax-ml train --continue {name}" in said
     assert main(["train", "-p", folder, "--continue", name, "--json"]) == 0
     run = json.loads(capsys.readouterr().out)
