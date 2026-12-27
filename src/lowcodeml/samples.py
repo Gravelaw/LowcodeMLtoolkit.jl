@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from . import counted
 from . import data as tables
 from .portable import ROW
 from .project import Store, digest, replace, write_atomic
@@ -102,17 +103,19 @@ def prepare(store: Store, table: str) -> Path | None:
 
 
 def some_rows(store: Store, table: str, columns: list[str], most: int) -> pl.DataFrame:
-    """At most so many rows, picked at random and the same ones each time, in the order of the table."""
+    """At most so many rows, picked at random and the same ones each time, in the order of the table. For an assistant
+    a label that only a few people share is blank in them."""
     _, lf, total = _rows(store, table)
     columns = list(dict.fromkeys([ROW, *columns]))
+    small = counted.rare(store, table, lf, columns)
     if total <= most:
-        return lf.select(columns).collect(engine="streaming")
+        return counted.without(lf.select(columns), small).collect(engine="streaming")
     if place := prepare(store, table):
         some = pl.scan_parquet(place, glob=False).head(most).select(columns).collect()
     else:
         picked = np.random.default_rng(0).choice(total, most, replace=False)
         some = _at(lf, picked).select(columns).collect(engine="streaming")
-    return some.sort(ROW)
+    return counted.without(some.lazy(), small).sort(ROW).collect()
 
 
 def rare_rows(

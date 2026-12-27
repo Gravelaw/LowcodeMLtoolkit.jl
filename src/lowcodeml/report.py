@@ -542,6 +542,20 @@ def change_one(store: Store, key: str, what: Callable[[dict], None]) -> dict:
     return _change(store, change)
 
 
+def count_again(store: Store) -> None:
+    """Count the groups of the results again, after a person said what a column stands for. A result whose table is not
+    the same any more keeps its counts until it is updated."""
+
+    def change(items: list[dict]) -> list[dict]:
+        for f in blocks.results(items):
+            if f.get("facts") and f.get("made") == made_from(store, f):
+                f["facts"] = holds.facts(store, f) or {}
+        return items
+
+    if any(f.get("facts") for f in findings(store)):
+        _change(store, change)
+
+
 def _check_unchanged(what: str, stored: str, before: str | None) -> None:
     if before is not None and stored != before:
         raise PipelineError(

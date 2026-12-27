@@ -23,6 +23,7 @@ import polars as pl
 from . import (
     cluster,
     codes,
+    counted,
     each_row,
     folds,
     forecasting,
@@ -3472,6 +3473,15 @@ def slices(store: Store, run_id: str | int, column: str, limit: int = 30) -> dic
     if metric in (spec.get("metrics") or {}) and metric not in shown:
         metric = DEFAULT_METRIC[run["task"]]
     places = pl.DataFrame({"value": values, "at": range(len(values))})
+    if counted.least(store):  # then only groups of enough people are scored
+        rows = (
+            pl.concat([places, oof.select(ROW)], how="horizontal")
+            .lazy()
+            .join(dev.drop("value", "at", strict=False), on=ROW)
+        )
+        places = (
+            counted.enough(store, run["table"], rows, ["value"]).select("value", "at").sort("at").collect()
+        )
     groups = places.group_by("value", maintain_order=True).agg("at", pl.len().alias("rows"))
     out = []
     # A range takes 20 scores of its rows. The large groups, which need it least, do without when that takes long.
