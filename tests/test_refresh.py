@@ -28,7 +28,7 @@ def shop(tmp_path):
 
 def write(path, text, later=1):
     """A drive notes a change only so exactly, so every version gets a time of its own."""
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     about = path.stat()
     os.utime(path, ns=(about.st_atime_ns, about.st_mtime_ns + later * 10**9))
 
