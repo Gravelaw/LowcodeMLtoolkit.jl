@@ -841,15 +841,18 @@ class Gate:
 
     # ---- after
 
+    def _look_again(self) -> None:
+        """Forget what was known about the tables: a label that many shared can be that of one person now."""
+        self.judge = Judge(self.judge.store, self.said, self.judge._before)
+        for found in ("_people", "_names"):
+            self.__dict__.pop(found, None)
+
     def clean(self, tool: str, asked: dict, result: Any) -> Any:
         if tool in PLAIN:
             return result
         own = tool in _OWN_ANSWER  # a test that is done again can be that of a person
         tool, asked = self._meant(tool, asked)
-        self.judge = Judge(
-            self.judge.store, self.said, self.judge._before
-        )  # the call may have changed the tables
-        self.__dict__.pop("_people", None)
+        self._look_again()  # the call may have changed the tables
         if self.judge.closed:
             result = self._without_closed(result)
         if not self.on:
@@ -1172,6 +1175,8 @@ class Gate:
 
     def words(self, text: str) -> str:
         """A message, such as an error, without the sentences that name a value."""
+        if self.judge.store.manifest()["tables"] != self.judge.tables:  # a message while the work goes on
+            self._look_again()
         for column in self.judge.closed:
             text = "\n".join(
                 s for s in text.split("\n") if not re.search(rf"(?<!\w){re.escape(column)}(?!\w)", s)

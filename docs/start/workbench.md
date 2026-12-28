@@ -24,6 +24,21 @@ Drag any edge to make a pane wider or a chart higher. A double click brings back
 
 In a narrow window the menu is a line of icons. Ctrl+B opens it over the page.
 
+## Without a mouse
+
+Tab goes from one part of a page to the next. A list or table is one stop, however many columns it has.
+
+| Key, inside a list | What it does |
+| --- | --- |
+| Up and Down | Go from line to line |
+| Left and Right | Go through what stands in the line |
+| Home and End | Go to the first and last line |
+| Letters | Go to a name |
+| Enter | Opens a list of choices or a text field, and ends it |
+| Escape | Brings back what stood in the text field |
+
+Going past something never changes it. On Data and Clean, the first Tab after the title offers **Skip to the columns**. After **Save** and **Set aside**, Enter goes on to the next step.
+
 ## What is saved
 
 Cleaning steps, runs and results are saved at once. Changes in the list of columns wait for **Save** or Ctrl+S. A half-filled form stays until you reload the page, and the browser warns you before it is lost.

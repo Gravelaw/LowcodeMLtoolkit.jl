@@ -37,7 +37,7 @@ If you combine tables, do it before you split.
 
 A very large group, such as a school with 15% of all rows when 10% are set aside, is always kept for learning. The test score then says nothing about it.
 
-If the same row is there twice, one copy can land in the test rows. The split says how many: remove them on **Data** and split again.
+If test rows are the same as rows to learn from, the split says how many. Remove repeated rows on **Data** and split again. But two people can have the same answers too: where the table can't tell, you get the number and decide.
 
 ## Is a column known before the outcome?
 
@@ -79,6 +79,8 @@ p.split("orders_june", keep="orders_may")
 ## How long they stay locked
 
 The same rows stay locked in copies, combined tables and newer files, even after you remove their table. That ends when you set test rows aside again in newer rows of the same table, or delete the old files under [Free up disk space](../data/storage.md#free-up-disk-space).
+
+Rows that "remove repeated rows" left out stay locked too if you undo it and they repeat a test row. They count in no score. To use them, set test rows aside again.
 
 If every row of a newer file differs in the same column, nothing is locked, and a note says that they may be the same rows.
 
