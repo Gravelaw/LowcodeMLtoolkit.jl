@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import math
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -46,12 +47,13 @@ def _ranges(folder: Path, run_id: str) -> dict | None:
     return learned(store, run, scorer)
 
 
-def _learned(store: Store, run: dict, inputs: dict[str, str]) -> pl.LazyFrame:
-    """The input columns as they were imported, for the rows that the run learned from. Never the test rows."""
+def _learned(store: Store, run: dict, inputs: dict[str, str], steps: Iterable[dict] = ()) -> pl.LazyFrame:
+    """The input columns as they were imported, for the rows that the run learned from. Never the test rows. With
+    `steps` also the columns that name a row whose value was corrected."""
     if run["task"] in core.PATTERN_TASKS:
-        return raw_inputs(store, run, inputs, patterns.learned_rows(store, run)[ROW]).lazy()
+        return raw_inputs(store, run, inputs, patterns.learned_rows(store, run)[ROW], steps).lazy()
     split = get_split(store, run["split"])
-    return raw_inputs(store, split, inputs, insight._dev(store, run).select(ROW).collect()[ROW]).lazy()
+    return raw_inputs(store, split, inputs, insight._dev(store, run).select(ROW).collect()[ROW], steps).lazy()
 
 
 @functools.lru_cache(maxsize=8)
@@ -112,7 +114,7 @@ def _own_row(folder: Path, run_id: str, id: str | int | None, row: int | None) -
     key = scorer.spec["id"]
     where = pl.col(ROW) == row - 1 if id is None else pl.col(key).cast(pl.String) == str(id).strip()
     rows, place = (
-        _learned(store, run, core.read_inputs(scorer.spec)),
+        _learned(store, run, core.read_inputs(scorer.spec), scorer.spec["steps"]),
         f" among the rows run {run['id']} learned from. Locked test rows and rows without a target cannot be the start",
     )
     if id is not None and key not in core.read_inputs(scorer.spec):  # the id is made by a table step
@@ -298,7 +300,7 @@ def try_row(
     reasons, scale = _reasons(store, run, scorer, new, outcome) if endable else (None, None)
     if reasons is None:
         notes.append("No reasons: the answer is outside of all learned values.")
-    row_now = tables.json_rows(after.drop(ROW))[0]
+    row_now = tables.json_rows(after.select([*core.read_inputs(spec)]))[0]
     return {
         "run": run["id"],
         "label": run["label"],

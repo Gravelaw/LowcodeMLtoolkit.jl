@@ -157,6 +157,12 @@ def plain_step(step: Any) -> dict:
             "A corrected value belongs to one row of this table, so it cannot be kept with saved fixes. Leave it out.",
             "one_row",
         )
+    if step.get("alone"):
+        raise PipelineError(
+            "Which rows are the same person or thing goes by their names in this table, so it cannot be kept with saved "
+            "fixes. Leave it out.",
+            "one_row",
+        )
     allowed = _STEP_KEYS[step["op"]]
     if unknown := sorted(set(step) - {"op", "saved", *allowed}):
         raise PipelineError(f"A fix '{step['op']}' has no setting {', '.join(unknown)}.")

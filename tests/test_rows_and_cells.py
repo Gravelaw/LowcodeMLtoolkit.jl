@@ -1,14 +1,19 @@
 """Cleaning by pointing: which repeated row stays, the order of the columns, fixes for some rows, one corrected value."""
 
+import json
 import random
 
 import polars as pl
 import pytest
+from fastapi.testclient import TestClient
 
 import lowcodeml as lc
-from lowcodeml import clean, data, library, report
+from lowcodeml import clean, data, library, report, tryrow
 from lowcodeml import portable as core
 from lowcodeml.portable import ROW, PipelineError, apply_steps
+from lowcodeml.scoring import Scorer
+from lowcodeml.serve import create_app
+from lowcodeml.stream import FileSource, JsonlSink, run_stream
 
 
 @pytest.fixture
@@ -410,3 +415,98 @@ def test_a_corrected_target_is_named_in_the_run_and_no_value_goes_to_the_log(peo
     assert "77.25" not in str(p.log()) and "P010" not in str(p.log())
     told = report.step_words(p.store.table_entry("people")["steps"][0])
     assert told == f"correct costs from {old} to 77.25 where person is P010, because: typing error"
+
+
+@pytest.mark.parametrize("model", ["ridge", "neural_network"])
+def test_a_correction_counts_at_every_door(people, tmp_path, model):
+    p = people
+    p.roles("people", person=None)  # an Id would be needed for the answers anyway
+    row = p.frame("people").filter(person="P010").drop(ROW, "costs", "seen", "town")
+    p.steps("people", [correct(old=row["weight"].item(), new=500.0)])
+    p.split("people", folds=3)
+    if "P010" not in p.frame("people")["person"]:  # locked: the correction was made before
+        pytest.skip("this row is a test row")
+    run = p.train(model, features=["age", "weight"])
+    p.final_evaluation(run)
+    made = p.register(run, "costs", meant_for="a test", not_meant_for="anything else", contact="me")
+    folder = p.store.path / "models" / "costs" / f"{made['version']:04}"
+    wrong = row.to_dicts()[0]
+    right, unnamed = wrong | {"weight": 500.0}, {k: v for k, v in wrong.items() if k != "person"}
+    row.write_csv(tmp_path / "one.csv")
+    wanted = answers(p, run, tmp_path / "one.csv")[0]
+
+    scorer = Scorer(folder)
+    with TestClient(create_app(folder)) as client:
+
+        def told(*rows):
+            reply = client.post("/v1/predict", json={"rows": rows})
+            assert reply.status_code == 200, reply.text
+            assert "Ignored" not in str(reply.json()["warnings"])
+            return [r["costs"] for r in reply.json()["predictions"]]
+
+        [plain] = told(unnamed)
+        assert told(wrong, unnamed) == [pytest.approx(wanted), pytest.approx(plain)]
+        assert told(right) == [pytest.approx(wanted)] and plain != pytest.approx(wanted)
+        assert told(wrong | {"person": None}) == told(wrong | {"person": "P011"}) == [pytest.approx(plain)]
+        assert told(wrong, wrong) == [pytest.approx(plain)] * 2  # as in a file: it names no row alone
+    assert scorer.records([wrong])[0][0]["costs"] == pytest.approx(wanted)
+    (tmp_path / "in.jsonl").write_text(json.dumps(wrong) + "\n" + json.dumps(unnamed) + "\n")
+    source = FileSource(tmp_path / "in.jsonl", tmp_path / "at.json")
+    sinks = [JsonlSink(tmp_path / n) for n in ("scored.jsonl", "dead.jsonl")]
+    run_stream(scorer, source, *sinks, follow=False)
+    lines = [json.loads(line) for line in (tmp_path / "scored.jsonl").read_text().splitlines()]
+    assert [r["costs"] for r in lines] == [pytest.approx(wanted), pytest.approx(plain)]
+    tried = p.try_row(run, {}, row=11)
+    assert tried["was"]["number"] == pytest.approx(wanted)
+    assert {i["name"] for i in tryrow.row_form(p.store, run["id"], row=11)["inputs"]} == {"age", "weight"}
+
+
+def test_the_highest_does_not_look_at_locked_rows(people):
+    p = people
+    step = {"op": "dedupe", "columns": ["town"], "keep": "highest", "by": "weight"}
+    p.split("people", folds=3)
+    for work in (p.steps, lambda t, s: p.preview_step(t, s[0])):
+        with pytest.raises(PipelineError, match="which row has the highest weight depends on them") as error:
+            work("people", [step])
+        assert error.value.code == "locked"
+
+
+def test_a_name_that_is_not_there_is_refused_in_an_order(people, tmp_path):
+    p = people
+    for wrong in ({"order": ["agee"]}, {"leave_out": ["towm"]}):
+        with pytest.raises(PipelineError, match=r"No column named (agee|towm)"):
+            p.steps("people", [{"op": "columns", **wrong}])
+    p.steps("people", [{"op": "columns", "order": ["age"], "leave_out": ["town"]}])
+    fewer = pl.read_csv(tmp_path / "people.csv").drop("town")
+    fewer.write_csv(tmp_path / "fewer.csv")
+    p.add(tmp_path / "fewer.csv", "people")  # a later file may lack it
+    assert names(p, "people")[0] == "age"
+
+
+@pytest.mark.parametrize(
+    ("steps", "said"),
+    [
+        ([{"op": "filter", "formula": "not is_missing(costs)"}], False),
+        ([{"op": "filter", "formula": "age > 30"}], False),
+        ([{"op": "filter", "formula": "costs > 150"}], True),
+        ([{"op": "dedupe", "columns": ["age"], "keep": "highest", "by": "costs"}], True),
+        ([{"op": "rename", "names": {"costs": "price"}}, {"op": "filter", "formula": "price > 150"}], True),
+        ([{"op": "filter", "formula": "costs > 150"}, {"op": "rename", "names": {"costs": "price"}}], True),
+    ],
+)
+def test_rows_chosen_by_the_target_are_said_with_the_split(people, steps, said):
+    people.steps("people", steps)
+    warned = people.split("people", folds=3)["warnings"]
+    assert any("New rows cannot be chosen that way" in w for w in warned) == said
+
+
+def test_numbers_that_became_text_can_be_split(tmp_path):
+    rng = random.Random(1)
+    rows = [{"beds": rng.randint(1, 30), "age": rng.randint(20, 90)} for _ in range(300)]
+    pl.DataFrame([r | {"costs": r["age"] * 2.0 + rng.random()} for r in rows]).write_csv(tmp_path / "t.csv")
+    p = lc.create(tmp_path / "work", task="regression")
+    p.add(tmp_path / "t.csv")
+    p.roles("t", costs="target")
+    p.steps("t", [{"op": "replace", "column": "beds", "values": {"9": "many"}, "type": "text"}])
+    p.split("t", folds=3)
+    assert p.train("ridge")["id"]

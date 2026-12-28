@@ -1584,6 +1584,10 @@ def check_replace(step: dict) -> None:
         raise PipelineError(f"match must be one of: {', '.join(MATCHES)}. Got: {match!r}.")
     if step.get("type") not in (None, *BECOMES):
         raise PipelineError(f"type must be one of: {', '.join(BECOMES)}. Got: {step['type']!r}.")
+    if step.get("alone") and (
+        match != "whole" or step.get("any_case") or step.get("type") != "text" or not step.get("column")
+    ):
+        raise PipelineError('alone goes with whole values of one column that become text: "type": "text".')
     if match != "whole" and "" in values:
         raise PipelineError(
             "Say which letters to replace. Nothing at all is found between every two letters."
@@ -1621,12 +1625,27 @@ def _numbered(new: Any) -> str:
     return re.sub(r"\$(\d+)", r"${\1}", "" if new is None else str(new))
 
 
+def _by_name(text: pl.Expr, values: dict[str, str]) -> pl.Expr:
+    """New values for names of rows. A blank name, or one that several rows have, says of none which row it is, so each
+    of these gets a value that no other row has."""
+    place = pl.format("row {}", pl.col(ROW))
+    several = pl.when(text.is_null()).then(place).otherwise(pl.format("{} ({})", text, place))
+    return pl.when(names_one(text)).then(text.replace(list(values), list(values.values()))).otherwise(several)
+
+
+def names_one(name: pl.Expr) -> pl.Expr:
+    """Whether a value names its row and no other."""
+    return name.is_not_null() & (pl.len().over(name) == 1)
+
+
 def _replaced(step: dict, name: str, dtype: pl.DataType) -> pl.Expr:
     """What `replace` makes of one column. Without `type` every column becomes text, as in steps saved before there was
     a choice."""
     check_replace(step)
     column, values, match = pl.col(name), step["values"], step.get("match", "whole")
     loose, becomes = bool(step.get("any_case")), step.get("type")
+    if step.get("alone"):
+        return _by_name(column.cast(pl.String), values).alias(name)
     if match != "whole":  # one line after the other
         if dtype != pl.String:
             raise PipelineError(f"'{name}' does not hold text, so only whole values can be replaced in it.")
@@ -1696,7 +1715,7 @@ def mended(text: str) -> str:
 
 
 def _undone(text: str) -> str | None:
-    if text.isascii() or _QUOTED.search(text):
+    if text.isascii() or _RIGHT.search(text):
         return None
     try:
         better = bytes(_AS_BYTES[c] for c in text).decode("utf-8")
@@ -1707,8 +1726,11 @@ def _undone(text: str) -> str | None:
     return better
 
 
-# “BLÄ“ is a word before a quotation mark, and so is “SEÑ”, which would become one Cyrillic letter in a Latin word.
-_QUOTED = re.compile(r"[A-ZÀ-Þ][ÄÅ][“”„](?!\w)")
+# What can just as well be right stays. A word in capitals can end in such a letter before a sign: NESCAFÉ™, IRMÃ… or
+# “BLÄ“. And a small letter does not come after two capitals: IRMÃ and a fixed space, not IRMà.
+_RIGHT = re.compile(
+    r"[A-ZÀ-ÖØ-Þ][À-ÖØ-Þ][^\w\x80-\x9f](?!\w)|(?<![a-zß-ÿ])[ÄÅ][“”„](?!\w)|[A-ZÀ-ÖØ-Þ]{2}Ã[\xa0-\xbf]"
+)
 _TWO_SCRIPTS = re.compile(r"[A-Za-zÀ-ɏ][Ͱ-λν-᳿]|[Ͱ-λν-᳿][A-Za-zÀ-ɏ]")
 _USUAL = set("ƏƠơƯưǍǎǏǐǑǒǓǔǦǧȘșȚțə") | {
     chr(c) for c in (*range(0x300, 0x305), *range(0x306, 0x30D), 0x323, 0x327, 0x328)
@@ -1841,7 +1863,13 @@ def apply_steps(
                 changed = step.get("columns") or [step["column"]]
                 if absent := [c for c in changed if c not in df.columns]:
                     raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
+                apart = 0
+                if step.get("alone"):
+                    apart = df.select((~names_one(pl.col(changed[0]))).sum()).item()
                 df = df.with_columns([_replaced(step, c, df.schema[c]) for c in changed])
+                if apart:
+                    log.append({"step": number, "op": op, "before": before, "after": before, "apart": apart})
+                    continue
             elif op == "fill" and step.get("how"):
                 if step["how"] not in FILL_WAYS:
                     raise PipelineError(f"how must be one of: {', '.join(sorted(FILL_WAYS))}.")
@@ -1866,7 +1894,15 @@ def apply_steps(
             elif op == "dedupe":
                 df = _without_repeats(df, step)
             elif op == "columns":
-                df = df.select(ROW, *in_order([c for c in df.columns if c != ROW], step))
+                there = df.columns
+                df = df.select(ROW, *in_order([c for c in there if c != ROW], step))
+                if absent := [
+                    c for c in [*step.get("order", []), *step.get("leave_out", [])] if c not in there
+                ]:
+                    log.append(
+                        {"step": number, "op": op, "before": before, "after": before, "absent": absent}
+                    )
+                    continue
             elif op == "cell":
                 if not scoring and (
                     absent := [c for c in (step["id"], step["column"]) if c not in df.columns]

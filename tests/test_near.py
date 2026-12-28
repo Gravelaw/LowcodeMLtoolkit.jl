@@ -6,10 +6,10 @@ import random
 
 import polars as pl
 import pytest
-from test_gate import T, ask, new_home, server
+from test_gate import NO, YES, T, ask, new_home, server
 
 import lowcodeml as lc
-from lowcodeml import data, near
+from lowcodeml import data, library, near
 from lowcodeml import portable as core
 from lowcodeml.cli import main
 from lowcodeml.portable import ROW, PipelineError, apply_steps
@@ -182,11 +182,58 @@ def test_answers_follow_new_names_and_a_newer_file(p, tmp_path):
     assert p.near_records("people")["answered"]["same"] == 2
 
 
+def test_a_row_without_a_name_of_its_own_stands_alone(tmp_path):
+    p = lc.create(tmp_path / "work", task="analysis")
+    rows = pl.DataFrame(
+        {"code": [f"P{i}" for i in range(1, 7)], "name": list("abcdef"), "income": [1, 2, 3, 4, 5, 6]}
+    )
+    p.add(rows, "t")
+    p.same_records("t", "code", [["P1", "P2"], ["P5", "P6"]])
+    p.steps("t", [*p.store.table_entry("t")["steps"], MERGE])
+    assert p.frame("t")["income"].to_list() == [3, 3, 4, 11]
+    codes = {"blank": ["P1", "P2", None, None, None, "P6"], "twice": ["P1", "P2", "P2", "P4", "P5", "P6"]}
+    for name, code in codes.items():
+        rows.with_columns(code=pl.Series(code)).write_csv(tmp_path / f"{name}.csv")
+        made = p.add(tmp_path / f"{name}.csv", "t")
+        assert any("Each of them stands alone" in n and "'code'" in n for n in made["notes"]), made["notes"]
+        wanted = {"blank": [3, 3, 4, 5, 6], "twice": [1, 2, 3, 4, 11]}[name]
+        assert p.frame("t")["income"].to_list() == wanted
+        assert data.step_log(p.store, "t")[1]["apart"] == {"blank": 3, "twice": 2}[name]
+    rows.write_csv(tmp_path / "right.csv")
+    assert not any("stands alone" in n for n in p.add(tmp_path / "right.csv", "t")["notes"])
+    with pytest.raises(PipelineError, match="cannot be kept with saved fixes"):
+        library.plain_step(p.store.table_entry("t")["steps"][1])
+
+
+MERGE = {"op": "dedupe", "columns": ["same_record"], "take": {"income": "total"}}
+
+
+def test_rows_that_differ_only_in_the_id_are_counted(tmp_path):
+    p = lc.create(tmp_path / "work", task="analysis")
+    rows = made_up(300, 0).drop("who").with_row_index("code")
+    p.add(pl.concat([rows, rows.head(12).with_columns(code=pl.col("code") + 1000)]), "t")
+    seen = p.near_records("t")
+    assert seen["equal"] == 12 and seen["id"] == "code" and not seen["hidden"]
+    p.steps("t", [{"op": "dedupe", "columns": seen["others"]}])
+    assert len(p.frame("t")) == 300 and p.near_records("t")["equal"] == 0
+
+
+def test_a_short_table_is_compared(tmp_path):
+    p = lc.create(tmp_path / "work", task="analysis")
+    p.add(
+        pl.DataFrame(
+            {"id": [1, 2, 3, 4], "name": ["Anna Berg", "Ana Berg", "Bo", "Cy"], "town": ["O"] * 3 + ["R"]}
+        ),
+        "t",
+    )
+    assert p.near_records("t")["pairs"][0]["ids"] == [1, 2]
+
+
 def test_ids_can_be_numbers(tmp_path):
     p = lc.create(tmp_path / "work", task="analysis")
     p.add(pl.DataFrame({"id": [7, 8, 9], "name": ["Anna Berg", "Ana Berg", "Bo"]}), "t")
     p.same_records("t", "id", [[7, 8]])
-    assert p.frame("t")["same_record"].to_list() == [7, 7, 9]
+    assert p.frame("t")["same_record"].to_list() == ["7", "7", "9"]
 
 
 def test_locked_test_rows_are_neither_shown_nor_answered(p):
@@ -302,3 +349,34 @@ async def test_an_assistant_gets_numbers_and_no_pair(tmp_path):
     [(_, error, text)] = await ask(server(tmp_path), [("find_near_records", T)])
     assert not error and "pairs" not in json.loads(text) and "compared" in text
     assert home is None or "judged" not in text
+
+
+@pytest.mark.anyio
+async def test_an_assistant_gets_no_small_number(tmp_path):
+    p = new_home(tmp_path)
+    rows = {
+        "id": range(40),
+        "name": [f"n{i}" for i in range(40)],
+        "phone": ["x1", "x1", *(f"p{i}" for i in range(38))],
+    }
+    p.add(pl.DataFrame(rows), "people")
+    asked = {"project": "demo", "table": "people", "compare": {"phone": "code"}, "together": ["phone"]}
+    [(_, error, text)] = await ask(server(tmp_path), [("find_near_records", asked)])
+    assert not error and json.loads(text)["compared"] == "a few", text
+
+
+@pytest.mark.anyio
+async def test_an_assistant_asks_before_it_changes_who_is_the_same(tmp_path):
+    p = new_home(tmp_path)
+    p.same_records("staff", "id", [p.frame("staff")["id"].to_list()[:2]])
+    before = p.store.table_entry("staff")["steps"]
+    other = [before[0], before[1] | {"values": {"1": "9"}}]
+    age = {"op": "derive", "name": "x", "formula": "1"}
+    call = lambda steps: ("set_table_steps", T | {"steps": steps})  # noqa: E731
+    for steps in ([], other, [*before, {"op": "replace", "column": "same_record", "values": {"3": "4"}}]):
+        [(_, error, text)] = await ask(server(tmp_path), [call(steps)], reply=NO)
+        assert error and p.store.table_entry("staff")["steps"] == before, text
+    [(_, error, text)] = await ask(server(tmp_path), [call([{"step": 1}, {"step": 2}, age])], reply=NO)
+    assert not error, text  # the answers stay as they are
+    [(_, error, text)] = await ask(server(tmp_path), [call([])], reply=YES)
+    assert not error and p.store.table_entry("staff")["steps"] == [], text

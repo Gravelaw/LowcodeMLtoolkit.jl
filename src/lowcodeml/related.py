@@ -253,7 +253,10 @@ def _repeats(store: Store, table: str, lf: pl.LazyFrame, roles: dict, said: list
     rest = [c for c in usable if c not in named and roles.get(c) != "ignore"]
     words = [c for c in rest if schema[c] == pl.String]
     # A number can name a school as well. Its size then says nothing, which `_names` checks.
-    numbers = [c for c in rest if kinds.get(c) == "integer" and not _TIMES.search(c)]
+    # A fix can have made text of what the file holds as numbers.
+    numbers = [
+        c for c in rest if kinds.get(c) == "integer" and schema[c].is_integer() and not _TIMES.search(c)
+    ]
     if (
         numbers
     ):  # years are no names either, whatever the column is called, and neither are 202401 and 20240131

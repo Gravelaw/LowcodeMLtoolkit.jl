@@ -1269,7 +1269,7 @@ def _check_history(store: Store, split: dict, spec: dict, panel: dict, code: byt
         steps = Path(folder) / "steps.py"
         steps.write_bytes(code or b"")
         try:
-            raw = raw_inputs(store, split, spec["inputs"], rows[ROW])
+            raw = raw_inputs(store, split, spec["inputs"], rows[ROW], spec["steps"])
             df = core.apply_steps(raw, spec["steps"], code=steps)[0]
             again = pf.reach(
                 pf.build_panel(df, spec["split"], spec["target"]), pf.last_period(panel), spec["split"]

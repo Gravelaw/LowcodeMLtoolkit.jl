@@ -4195,6 +4195,8 @@ def _near(store, args) -> dict:
 
 def show_near(result: dict) -> str:
     """Pairs that may be the same, one below the other, or what was saved."""
+    from . import near
+
     if "pairs" not in result:
         kept = ", ".join(f"{n:,} {kind}" for kind, n in result["answered"].items())
         lines = [f"Saved: {kept}."]
@@ -4208,6 +4210,14 @@ def show_near(result: dict) -> str:
         f"Are these the same? {result['likely']:,} pairs are very alike and {result['perhaps']:,} perhaps the same, of "
         f"{result['compared']:,} compared. Looked at {result['note']}."
     ]
+    if n := result["equal"]:
+        lines.append(
+            f"{plural(n, 'row')} {'is' if n == 1 else 'are'} the same as an earlier one in everything but "
+            f"{result['id']}, so {'it is' if n == 1 else 'they are'} not among the pairs. A step that removes repeated rows "
+            "takes them away, with the other columns as its columns."
+        )
+    if result["hidden"]:
+        lines.append(near.HIDDEN)
     for number, pair in enumerate(result["pairs"], 1):
         if pair["alike"] == "little" and number > 5:
             lines.append("The other pairs are little alike.")

@@ -64,6 +64,15 @@ def test_right_text_stays_as_it_is():
         "KÖ–",
         "PÈ”",
         "SÌ”",
+        "NESCAFÉ™",
+        "ROSÉ™ 75 cl",
+        "CAFFÈ™",
+        "IRMÃ…",
+        "IRMÃ»",
+        "IRMÃ\u00a0JOANA",
+        "SÃO JOÃO…",
+        "NESTLÉ®",
+        "CRÈME BRÛLÉ…",
     ]
     right += ["SÃ£", None, "", "plain", "a – b", "½ Â"]  # the first one was cut, so it cannot be put right
     right = [r for r in right if r != "SÃ£"]

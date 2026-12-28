@@ -1684,7 +1684,10 @@ def _described(gate: Gate, asked: dict, result: dict) -> dict:
 
 
 def _steps_log(gate: Gate, asked: dict, result: Any) -> Any:
-    return _count(gate, asked, {**result, "steps": _step_counts(gate, result["steps"])[0]})
+    lines = [
+        {**s, "apart": "some rows"} if "apart" in s else s for s in _step_counts(gate, result["steps"])[0]
+    ]
+    return _count(gate, asked, {**result, "steps": lines})
 
 
 def _tried(gate: Gate, asked: dict, result: dict) -> dict:

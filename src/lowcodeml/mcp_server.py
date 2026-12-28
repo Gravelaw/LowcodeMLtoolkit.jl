@@ -58,6 +58,7 @@ from . import (
     library,
     locked,
     made_up,
+    near,
     notes,
     origin,
     refresh,
@@ -2103,7 +2104,8 @@ def _projects_and_data(app: Server) -> None:
     def may_set_steps(
         project: str, table: str, steps: list[dict], ctx: Context
     ) -> Approval | Elicit[Approval]:
-        """Steps can give new names, or take away one that a person gave."""
+        """Steps can give new names, or take away one that a person gave. They can also change which rows a person called
+        the same."""
         try:
             store = app.store(project)
             steps = data.steps_meant(store, table, steps)
@@ -2111,6 +2113,13 @@ def _projects_and_data(app: Server) -> None:
             question = _new_names(
                 store, table, renames.changed(store.table_entry(table)["steps"], steps, columns)
             )
+            entry = store.table_entry(table)
+            if near.judged_in(entry, entry["steps"]) != near.judged_in(entry, steps):
+                question = (
+                    f"Change which rows of {table} are the same person or thing? A person answered that before. "
+                    + (question[0] if question else ""),
+                    f"ithax-ml steps {table} --file steps.json",
+                )
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         except (KeyError, TypeError, AttributeError):  # the tool says what is wrong with the steps

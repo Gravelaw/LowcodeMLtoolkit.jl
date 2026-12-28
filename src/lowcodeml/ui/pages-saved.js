@@ -26,7 +26,7 @@ export const sinceImport = (info) => {
 };
 /** The dialog of saved fixes for one table. `done(words)` is called when some were added to it. */
 export const savedFixes = (app, name, info, done, renew) => {
-  const steps = info.steps.map((step, i) => [i + 1, step]).filter(([, s]) => !["python", "cell"].includes(s.op)); // own Python has its own permission
+  const steps = info.steps.map((step, i) => [i + 1, step]).filter(([, s]) => !["python", "cell"].includes(s.op) && !s.alone); // own Python has its own permission
   return savedDialog(app, "fixes", {
     name, renew, use: (_, words) => done(words),
     keep: steps.length > 0 && { steps: steps.map(([, s]) => describeStep(s)), given: (ticked) => ({ table: name, which: (ticked ?? []).map((n) => steps[n - 1][0]) }) },
@@ -63,7 +63,7 @@ export function changesList(app, name, info, done, change) {
   };
   const gone = (i) => (info.log[i] ? info.log[i].before - info.log[i].after : 0);
   return h("div", { class: "changes" },
-    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), info.log[i]?.not_done && h("small", { class: "warn" }, ` Changes nothing now: ${NOT_DONE[info.log[i].not_done](step)}`), step.saved && h("small", null, ` from ${stampWords(step.saved)}`), h("div", { class: "tools" },
+    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), info.log[i]?.not_done && h("small", { class: "warn" }, ` Changes nothing now: ${NOT_DONE[info.log[i].not_done](step)}`), info.log[i]?.apart > 0 && h("small", { class: "warn" }, ` ${plural(info.log[i].apart, "row")} ${info.log[i].apart === 1 ? "has" : "have"} no ID of ${info.log[i].apart === 1 ? "its" : "their"} own, so ${info.log[i].apart === 1 ? "it stands" : "each stands"} alone.`), step.saved && h("small", null, ` from ${stampWords(step.saved)}`), h("div", { class: "tools" },
       i > 0 && button("Up", move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
       i < steps.length - 1 && button("Down", move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
       change && ["derive", "filter"].includes(step.op) && button("Change…", () => change(step, i), "text", { "aria-label": `Change step ${i + 1}` }),

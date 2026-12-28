@@ -71,6 +71,7 @@ from .target import advice as target_advice
 from .target import words as target_words
 from .tuning import MAX_TRIALS
 from .watched import FEW_WATCHED, input_checks, older_note
+from .words import listed
 
 RULES = ("best", "best_f1", "handle")  # ways to choose the threshold from validation rows
 SMALL_TABLE = 10_000  # rows
@@ -344,6 +345,8 @@ def make_split(
             f"answer away. Give {'it' if one else 'them'} the use Not used, unless you know {'it' if one else 'them'} before "
             f"{target}."
         )
+    if said := _kept_by(entry["steps"], target):
+        warnings.append(said)
     if chosen := {c: said for c, said in chosen.items() if c not in known}:
         warnings.append(origin.chosen_by_target(chosen))
     split_id = digest(
@@ -471,6 +474,31 @@ def _made_from(steps: list[dict], target: str, inputs: list[str]) -> list[str]:
         elif step["op"] == "derive" and step["name"] in read and not step.get("watched"):
             read |= core.formula_columns(step["formula"])
     return [c for c in inputs if then[c] in read]
+
+
+def _kept_by(steps: list[dict], target: str) -> str | None:
+    """A word about fixes that choose rows by the target. Leaving out the rows without a target is none of them."""
+    name, found = target, []
+    for number, step in reversed([*enumerate(steps, 1)]):
+        if step["op"] == "rename":
+            name = next(iter(core.back_through(step, {name})))
+        elif step["op"] == "filter":
+            known = {f"not is_missing({n})": "True" for n in (name, core.written(name))}
+            rule = step["formula"]
+            for old, new in known.items():
+                rule = rule.replace(old, new)
+            found += [number] if name in core.formula_columns(rule) else []
+        elif step["op"] == "dedupe" and step.get("by") == name:
+            found.append(number)
+    if not found:
+        return None
+    fixes = (
+        f"Fix {found[0]} chooses" if len(found) == 1 else f"Fixes {listed([*map(str, found[::-1])])} choose"
+    )
+    return (
+        f"{fixes} rows by '{target}', the target. New rows cannot be chosen that way, because nobody knows their "
+        f"{target} yet. So the scores hold for rows like those that stayed, and can look too good."
+    )
 
 
 def _few(columns: list[str]) -> str:

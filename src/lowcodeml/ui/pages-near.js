@@ -72,6 +72,7 @@ export function nearPage(app, name) {
     saving.replaceChildren(...[
       step(2, "Your answers", h("span", null, mine.said.size ? words(count) : "None yet")),
       h("p", { role: "status" }, mine.said.size ? `Not saved yet: ${words(count)}.` : any ? `Saved: ${words((k) => before[k])}.` : "Answer some pairs on the right."),
+      count("same") > 0 && h("p", null, h("small", null, "Same merges nothing yet. It only gives these rows one value in a new column. Merging is the next step, when you want it.")),
       mine.said.size > 0 && app.view.split?.table === name && !app.view.split.stale && notice("warn", "Test rows are already set aside. After saving you have to set them aside again."),
       mine.said.size > 0 && form("Save the answers", save),
       any && h("div", { class: "row" }, button("See or take back answers…", judged, "text")),
@@ -117,6 +118,8 @@ export function nearPage(app, name) {
     answer.replaceChildren(...[
       h("p", { class: "lead" }, sentence()),
       h("p", null, h("small", null, `Looked at ${found.note}, ${plural(found.compared, "pair")} compared. The most alike come first.`)),
+      found.equal > 0 && notice("info", `${plural(found.equal, "row")} ${found.equal === 1 ? "is" : "are"} the same as an earlier one in everything but ${found.id}, so ${found.equal === 1 ? "it is" : "they are"} not among these pairs.`, button("Remove repeated rows…", () => openClean(app, name, found.others, "dedupe"))),
+      found.hidden && h("p", null, "Test rows are set aside. A pair with one of them cannot be shown, so look for the same records before you do that."),
       shown > 0 && notice("warn", "Twins and other members of one family look very alike here. Look at the first name and the date of birth before you answer Same."),
       pairs.length > 0 && !found.id && notice("warn", "No column is different in every row, so your answers could not be kept. Add a column that numbers the rows first."),
       holder, more,

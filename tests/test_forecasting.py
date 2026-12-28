@@ -343,6 +343,30 @@ def test_filters_and_derived_targets_also_apply_to_new_history(tmp_path):
     assert any("'income' is worked out from price" in w and "answer away" in w for w in warned), warned
 
 
+def test_a_forecaster_with_a_corrected_value_can_be_registered(tmp_path):
+    df = shops().with_row_index("line").with_columns(line=pl.format("L{}", "line"))
+    p = start(tmp_path, df)
+    row = df.row(10, named=True)
+    p.steps(
+        "sales",
+        [
+            {
+                "op": "cell",
+                "id": "line",
+                "is": row["line"],
+                "column": "sales",
+                "old": row["sales"],
+                "new": 77.5,
+                "reason": "typing error",
+            }
+        ],
+    )
+    p.split("sales", horizon=4)
+    run = p.train("ets")
+    p.final_evaluation(run)
+    assert p.register(run, "demand", **SAID)["version"] == 1
+
+
 def test_a_registered_forecaster_in_production(sales, tmp_path, capsys):
     run = sales.train("lightgbm", params={"n_estimators": 30})
     sales.final_evaluation(run)

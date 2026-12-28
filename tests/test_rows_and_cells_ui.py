@@ -140,6 +140,7 @@ def test_the_same_person_twice_is_answered_and_merged(page, workbench, staff, tm
     rows += [
         {**rows[3], "code": "P050", "name": "David Lindqist", "phone": None, "weight": 55.5},
         {**rows[17], "code": "P051", "name": "Moreau, Hugo", "weight": 60.0},
+        {**rows[20], "code": "P052"},
     ]
     pl.DataFrame(rows).write_csv(tmp_path / "people.csv")
     staff.add(tmp_path / "people.csv")
@@ -147,6 +148,14 @@ def test_the_same_person_twice_is_answered_and_merged(page, workbench, staff, tm
     page.get_by_role("button", name="Find nearly the same records…").click()
     expect(page.get_by_role("heading", name="Nearly the same records in people")).to_be_visible()
     expect(page.get_by_text(re.compile("Twins and other members"))).to_be_visible()
+    expect(page.get_by_text("1 row is the same as an earlier one in everything but code")).to_be_visible()
+    page.get_by_role("button", name="Remove repeated rows…").click()
+    expect(page.get_by_role("checkbox", name="Tick phone", exact=True)).to_be_checked()
+    expect(page.get_by_role("checkbox", name="Tick code", exact=True)).not_to_be_checked()
+    page.get_by_role("button", name="Show what changes").click()
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.locator(".clean-state")).to_contain_text("Saved in people as fix 1. 1 row removed, 52 left.")
+    page.goto(workbench.split("#")[0] + "#/trial/data?table=people&view=near")
     one = page.get_by_role("button", name="Same: P003 and P050")
     one.click()
     expect(one).to_have_attribute("aria-pressed", "true")
@@ -155,6 +164,8 @@ def test_the_same_person_twice_is_answered_and_merged(page, workbench, staff, tm
     one.click()
     page.get_by_role("button", name="Same: P017 and P051").click()
     expect(page.get_by_text("Not saved yet: 2 same.")).to_be_visible()
+    expect(page.get_by_text("Same merges nothing yet.")).to_be_visible()
+    expect(page.get_by_text("everything but code")).to_have_count(0)
     page.get_by_role("button", name="Save the answers").click()
     expect(page.get_by_text("Saved: 2 same.")).to_be_visible()
     assert len(staff.frame("people")) == 52
@@ -167,7 +178,7 @@ def test_the_same_person_twice_is_answered_and_merged(page, workbench, staff, tm
     page.get_by_role("button", name="Show what changes").click()
     expect(page.get_by_text("The rows that stay take", exact=False)).to_contain_text("1 value of phone")
     page.get_by_role("button", name="Save this fix").click()
-    expect(page.locator(".clean-state")).to_contain_text("Saved in people as fix 3")
+    expect(page.locator(".clean-state")).to_contain_text("Saved in people as fix 4")
     table = staff.frame("people")
     merged = table.filter(pl.col("code") == "P050")
     assert len(table) == 50 and merged["weight"].item() == 54.5

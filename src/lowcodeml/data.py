@@ -399,6 +399,8 @@ def add_table(
         if keep_test_rows and missing_test:
             raise _all_locked(name, missing_test[0], meta.get("compared", {}))
         meta["notes"] += locked.words(name, held)
+        if like in (None, name) and name in store.manifest()["tables"]:
+            meta["notes"] += _without_name(store.table_entry(name), lf)
         if not meta["source"].keys() & {
             "inputs",
             "copied",
@@ -985,6 +987,24 @@ def _name_table(
         locked.lock(manifest, others or {})
         if of and "of_run" not in meta["source"]:
             entry["changed_prepared"] = of
+
+
+STAND_ALONE = (
+    "so your answers about records that are the same don't count for them. Each of them stands alone."
+)
+
+
+def _without_name(entry: dict, lf: pl.LazyFrame) -> list[str]:
+    """What to know when rows of a newer file have no name of their own, though answers of a person go by it."""
+    if not (kept := entry.get("near")) or not kept["same"]:
+        return []
+    column = core.names_before(entry["steps"], lf.collect_schema()).get(kept["id"])
+    if column is None:
+        return []
+    name = pl.col(column).cast(pl.String).str.strip_chars().replace("", None)
+    if lf.select(core.names_one(name).all()).collect(engine="streaming").item():
+        return []
+    return [f"Some rows have no '{column}', or one that other rows have too, {STAND_ALONE}"]
 
 
 def _title_rows(message: str, meta: dict) -> PipelineError | None:
@@ -3425,12 +3445,19 @@ def not_done(step: dict, why: str) -> str:
 
 
 def check_merges(store: Store, table: str, steps: list[dict], saved: list[dict]) -> None:
-    if lock_of(store, table) and any(s.get("take") and s not in saved for s in steps):
-        raise PipelineError(
-            "Test rows are set aside, and a row could take values from one of them. Merge the rows first, then set test "
-            "rows aside again.",
-            "locked",
-        )
+    """Refuse a new fix in which a value of a locked test row could be seen: taken over by another row, or higher than
+    those of a row that then goes."""
+    new = [s for s in steps if s not in saved and (s.get("take") or s.get("keep") in ("highest", "lowest"))]
+    if not new or not lock_of(store, table):
+        return
+    raise PipelineError(
+        "Test rows are set aside, and a row could take values from one of them. Merge the rows first, then set test "
+        "rows aside again."
+        if any(s.get("take") for s in new)
+        else f"Test rows are set aside, and which row has the {new[0]['keep']} {new[0].get('by')} depends on them too. "
+        "Remove the repeated rows first, then set test rows aside again.",
+        "locked",
+    )
 
 
 def check_cells(store: Store, table: str, steps: list[dict], kept: list[dict]) -> None:

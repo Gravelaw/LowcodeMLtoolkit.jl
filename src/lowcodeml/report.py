@@ -52,6 +52,8 @@ def _words_of(step: dict) -> str:
         return f"new column {step['name']} = {step['formula']}"
     if op == "filter":
         return f"keep rows where {step['formula']}"
+    if op == "replace" and step.get("alone"):
+        return f"{step['column']}: one value for rows that are the same, by the answers of a person"
     if op == "replace":
         pairs = [f'"{a}" with "{b}"' for a, b in step["values"].items()]
         more = f" and {len(pairs) - 3} more" if len(pairs) > 3 else ""

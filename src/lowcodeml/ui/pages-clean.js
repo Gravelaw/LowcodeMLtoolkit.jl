@@ -531,6 +531,7 @@ const wordsOf = (step, full) => {
     filter: () => `keep rows where ${step.formula}`,
     replace: () => {
       const pairs = Object.entries(step.values ?? {});
+      if (step.alone) return `${step.column}: ${plural(pairs.length, "row")} ${pairs.length === 1 ? "is" : "are"} the same as another one`;
       return `in ${step.columns ? listed : step.column}, replace ${{ part: "the letters ", pattern: "the pattern " }[step.match] ?? ""}${pairs.slice(0, 3).map(([a, b]) => `"${a}" with "${b}"`).join(", ")}${pairs.length > 3 ? ` and ${pairs.length - 3} more` : ""}${step.any_case ? ", capitals or not" : ""}${{ number: ", as numbers with decimals", text: ", as text" }[step.type] ?? ""}`;
     },
     fill: () => (step.how ? `fill blanks in ${listed} with ${WAYS[step.how][0].toLowerCase().replace("between the two", "a straight line between the known ones").replace("the same value as its other rows", "the one known value")}${step.within?.length ? ` of the same ${step.within.join(", ")}` : ""}${step.order?.length ? `, by ${[step.order].flat().join(", then ")}` : ""}` : `fill blanks in ${listed} with ${step.value}`),

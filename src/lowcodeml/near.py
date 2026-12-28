@@ -39,6 +39,7 @@ USUAL = (0.05, 0.10, 0.85)
 MEASURED = (0.50, 0.20, 0.30)
 EXPECTED, SURELY_SAME = 0.02, 0.10  # pairs for each row that are the same: before looking, and at most
 LIKELY, PERHAPS = 0.9, 0.5  # the chance from which a pair is called so
+HIDDEN = "Test rows are set aside. A pair with one of them cannot be shown, so look for the same records before you do that."
 FEW = 10  # a column with so few values tells rows apart, and finds none
 
 
@@ -175,6 +176,11 @@ def _together(
         if forms[way["column"]].n_unique() > FEW and total + way["pairs"] <= MOST:
             chosen.append({k: v for k, v in way.items() if k != "pairs"})
             total += way["pairs"]
+    if not chosen:  # a short table, or one whose columns have few values
+        for way in sorted(counted, key=lambda w: w["pairs"]):
+            if total + way["pairs"] <= MOST:
+                chosen.append({k: v for k, v in way.items() if k != "pairs"})
+                total += way["pairs"]
     if not chosen:
         raise PipelineError(
             f"Every column here would compare more than {MOST:,} pairs. Compare a column with more different values, "
@@ -376,7 +382,7 @@ def near(
     judged |= {p for g in together_now.values() for p in itertools.combinations(sorted(g[:50]), 2)}
     all_ = df.select(c for c in names if c not in (id, own) or c in kinds)
     found = find(all_, kinds, ways, judged, progress)
-    pairs = found.pop("pairs")
+    pairs, others = found.pop("pairs"), [c for c in names if c not in (id, own)]
     likely = int((pairs["chance"] >= LIKELY).sum())
     perhaps = int((pairs["chance"] >= PERHAPS).sum()) - likely
     out = {
@@ -392,10 +398,13 @@ def near(
         "answered": {k: len(v) for k, v in answers.items()},
         "name": own or "same_record",
         "note": scope["note"],
+        "others": others,
+        "equal": _equal(df.select(others)) if id else 0,
+        "hidden": data.lock_of(store, table) is not None,
     }
     if (few := counted.least(store)) is not None:
-        out |= {k: "a few" for k in ("likely", "perhaps") if 0 < out[k] < few}
-        return {k: v for k, v in out.items() if k not in ("weights", "ways", "left", "answered")}
+        out |= {k: "a few" for k in ("likely", "perhaps", "compared", "equal") if 0 < out[k] < few}
+        return {k: v for k, v in out.items() if k not in ("weights", "ways", "left", "answered", "others")}
     more = [c for c in names if c not in {*kinds, id, own}][:BESIDE]
     top = pairs.head(shown)
     beside = [data.json_rows(df[top[side]].select([*kinds, *more])) for side in ("a", "b")]
@@ -416,6 +425,25 @@ def near(
         }
         for r, one, two in zip(top.iter_rows(named=True), *beside, strict=True)
     ]
+    return out
+
+
+def _equal(df: pl.DataFrame) -> int:
+    """How many rows are there already, in all columns but the ID. "Remove repeated rows" takes them away."""
+    return df.height - df.n_unique() if df.width else 0
+
+
+def judged_in(entry: dict, steps: list[dict]) -> list:
+    """What these steps make of the answers of a person: an assistant may not change it unasked."""
+    if not (name := (entry.get("near") or {}).get("name")):
+        return []
+    out = []
+    for at, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        writes = {step.get("name")} if step.get("op") == "derive" else core.changes(step)
+        if _before(steps[at + 1 :], name) in writes:
+            out.append(step)
     return out
 
 
@@ -612,6 +640,6 @@ def _steps(
             raise PipelineError(f"There is already a column {name}. Choose another name.", "exists")
     made = [
         {"op": "derive", "name": name, "formula": core.written(id)},
-        {"op": "replace", "column": name, "values": values},
+        {"op": "replace", "column": name, "values": values, "type": "text", "alone": True},
     ]
     return [*steps[:at], *(made if groups else []), *rest]
