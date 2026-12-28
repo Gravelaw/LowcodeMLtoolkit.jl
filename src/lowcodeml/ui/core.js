@@ -562,12 +562,23 @@ export function room(wide = 700, node, changed) {
   }
   return { get matches() { return look(); } };
 }
-/** Tell the styles how much of the panel lies below the edge of the screen. */
+/**
+ * Tell the styles how much of the panel lies below the edge of the screen, and how high the bar with its button is: what
+ * gets the keyboard focus must not lie behind it.
+ */
 const reach = () => {
-  const beside = innerHeight >= 480 && room().matches;
-  for (const panel of document.querySelectorAll(".split > .panel")) panel.style.setProperty("--below", `${beside ? Math.max(0, Math.round(panel.getBoundingClientRect().bottom - innerHeight)) : 0}px`);
+  const beside = innerHeight >= 480 && room().matches, sticks = (n) => n.offsetHeight > 0 && getComputedStyle(n).position === "sticky";
+  let over = 0; // what covers the answer: a panel that stands below it, at the lower edge
+  for (const panel of document.querySelectorAll(".split > .panel")) {
+    const bars = [...panel.querySelectorAll(":scope > .stay, form > .go")];
+    for (const n of bars) if (!seen.has(n)) seen.add(n) && heights.observe(n);
+    panel.style.setProperty("--below", `${beside ? Math.max(0, Math.round(panel.getBoundingClientRect().bottom - innerHeight)) : 0}px`);
+    panel.style.setProperty("--bar", `${Math.max(0, ...bars.filter(sticks).map((n) => n.offsetHeight))}px`);
+    if (!beside && sticks(panel)) over = panel.offsetHeight;
+  }
+  document.documentElement.style.setProperty("--bar", `${over}px`);
 };
-const heights = new ResizeObserver(reach);
+const seen = new WeakSet(), heights = new ResizeObserver(reach);
 addEventListener("scroll", reach, { passive: true });
 addEventListener("resize", reach);
 

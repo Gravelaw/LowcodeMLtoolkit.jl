@@ -82,7 +82,7 @@ summary{color:var(--accent);font-size:14px;font-weight:600;cursor:pointer}
 details>:not(summary){margin-top:10px}
 pre{margin:0;padding:14px 18px;background:var(--tint);border-radius:10px;font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 figure{margin:0}
-figcaption,caption{max-width:68ch;color:var(--soft);font-size:14px;line-height:1.5;text-align:left}
+figcaption,caption{max-width:68ch;overflow-wrap:anywhere;color:var(--soft);font-size:14px;line-height:1.5;text-align:left}
 figcaption{margin-top:8px}
 caption{padding-bottom:6px;caption-side:top}
 .kept{display:block;width:100%;max-width:680px;height:auto}

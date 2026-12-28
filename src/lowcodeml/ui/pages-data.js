@@ -405,7 +405,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       { key: "column", label: "Column", sort: true, head: true, render: (c) => [h("span", { class: "column" }, h("span", { class: "kind", "aria-hidden": "true" }, kindOf(now(c).type)), button(c.column, () => {
         open.has(c.column) ? open.delete(c.column) : open.add(c.column);
         again(c);
-      }, "text", { "aria-expanded": String(open.has(c.column)), "aria-description": `used as: ${roleOptions(c).find(([key]) => key === now(c).role)?.[1] ?? now(c).role}` })), saidOf(app, name, c.column), findingWords(found.get(c.column) ?? [])] },
+      }, "text", { "aria-expanded": String(open.has(c.column)), "aria-description": `used as: ${roleOptions(c).find(([key]) => key === now(c).role)?.[1] ?? now(c).role}`, title: c.column.length > 24 ? c.column : null })), saidOf(app, name, c.column), findingWords(found.get(c.column) ?? [])] },
       { key: "type", label: "Type", render: (c) => c.type ? [select([...typeOptions, ...(["text", "category"].includes(now(c).type) ? [["units", "Numbers with units…"]] : [])], now(c).type, (type) => {
         if (type !== "units") edit(c, { type });
         type === "units" ? openClean(app, name, [c.column], "units") : again(c);
