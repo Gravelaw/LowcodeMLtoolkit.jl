@@ -17,7 +17,7 @@ from . import data, editions, registry, training, watch
 from . import portable as core
 from .jobs import busy_elsewhere
 from .portable import PipelineError
-from .project import Store, file_lock, read_json, replace
+from .project import Store, file_lock, held, read_json, replace
 from .words import plural
 
 ABANDONED = 24 * 3600  # seconds after which an unfinished file in .tmp belongs to nobody
@@ -40,6 +40,15 @@ def disk_space(store: Store) -> dict:
 
 def free_space(store: Store, items: list[str], accept_losses: bool = False) -> dict:
     """Delete items of `disk_space` for good. Items that runs still need are refused unless `accept_losses`."""
+    # New versions of tables that are made ready look unused until they are in place.
+    with held(
+        store.path / ".pipeline.lock",
+        "Tables of this project are being updated. Try again when that is done.",
+    ):
+        return _free_space(store, items, accept_losses)
+
+
+def _free_space(store: Store, items: list[str], accept_losses: bool) -> dict:
     if not items:
         raise PipelineError("Choose what to delete.", "usage")
     if job := busy_elsewhere(store):
@@ -125,7 +134,12 @@ def _unused(store: Store) -> list[dict]:
                 "kind": "table",
                 "title": f"{'Earlier rows of ' if old else ''}{name or meta['source']['name']}",
                 "about": f"{'Replaced' if old else 'Removed'} table, {meta['rows']:,} rows from "
-                f"{meta['source']['name']}" + (", with its test rows" if mine else ""),
+                f"{meta['source']['name']}"
+                + (
+                    ", with its test rows. If these rows come back, nobody knows then which were test rows"
+                    if mine
+                    else ""
+                ),
                 "paths": paths,
                 "runs": [r["id"] for r in runs if r["snapshot"] == folder.name],
                 "exports": False,
@@ -254,7 +268,7 @@ def _old_copies(store: Store, manifest: dict) -> list[Path]:
         )
         stems.add(view.stem)
         if lock := data.lock_of(store, table):
-            stems.add(data.learn_file(view, data.locked_name(store, table, lock)).stem)
+            stems.add(data.learn_file(store, table, view, training.get_split(store, lock))[0].name)
     old = [
         path
         for snapshot, stems in current.items()

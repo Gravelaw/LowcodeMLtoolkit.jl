@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import each_row, own_code, portable_network, pretrained
+from . import each_row, own_code, portable_network, pretrained, store_files
 from . import portable as core
 from . import portable_forecast as pf
 from .each_row import Each, in_one
@@ -129,8 +129,12 @@ class Scorer:
         """Predictions and notes. `unseen_total` adds up values that were never seen in training, by column, blanks
         where there were none, as "column, blank", and answers that are missing or far too large. `from_rows` tells
         how the frame was made. `plan` is for a forecast: another value for columns that are known in advance."""
-        if output not in ("label", "probability", "both"):
-            raise PipelineError("output must be label, probability or both.")
+        if output not in core.OUTPUTS:
+            raise PipelineError(f"output must be one of: {', '.join(core.OUTPUTS)}.")
+        if output == "range" and self.spec["task"] not in ("regression", "forecasting"):
+            raise PipelineError(
+                "Only a predicted number has a range. Ask for the probability instead.", "usage"
+            )
         if self.forecasts:
             result, _, notes = pf.forecast_rows(self.fitted, frame, plan)
             return result, notes
@@ -394,6 +398,8 @@ def check_fitted(fitted: dict) -> None:
                 _check_chances(chances, max(2, len(part["model"].get("seen", []))))
         if target := fitted["model"].get("target"):
             _check_target(target)
+        if "around" in fitted:
+            _check_range(fitted["around"], spec)
         if fitted.get("format") != core.format_of(fitted):
             raise ValueError("its steps do not fit its format")
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
@@ -413,6 +419,25 @@ def _check_target(target: dict) -> None:
             raise ValueError("the unit of the target is not above 0")
         if target["least"] is not None:
             _finite([target["least"]], (1,))
+
+
+def _check_range(found: dict, spec: dict) -> None:
+    """The range around a predicted number, see `portable.learn_range`."""
+    learned = found["width"] == core.LEARNED
+    if spec["task"] != "regression" or not (learned or found["width"] in core.WIDTHS):
+        raise ValueError("the range does not fit the model")
+    if learned:
+        if spec["model"] != "custom_network" or core.goal_of(spec)[0] != "range":
+            raise ValueError("the range does not fit the model")
+        return
+    share, level, least = _finite([found["share"], found["level"], found["least"]], (3,))
+    if not 0.5 <= share <= 0.99 or level < 0 or least <= 0:
+        raise ValueError("the range has a width that cannot be")
+    if found["width"] == "row":
+        part = found["size"]
+        if part["model"]["kind"] != "lightgbm":
+            raise ValueError("the range has an unknown kind of model")
+        _check_model(part["model"], len(core.prep_names(part["prep"])))
 
 
 def _check_curve(curve: dict) -> None:
@@ -651,6 +676,7 @@ def score_file(
     ahead: float | None = None,
     rejects: str | Path | None = None,
     rename: dict[str, str] | Callable[[list[str]], dict[str, str]] | None = None,
+    originals: Callable[[Path], tuple[pl.LazyFrame, dict]] | None = None,
 ) -> dict:
     """Score a file and write predictions in one step: either the complete file appears or nothing does.
 
@@ -664,6 +690,7 @@ def score_file(
     One value that does not fit refuses the file; with `rejects`, a .csv file, such rows go there with their number and
     the reason, and the others are scored. `rename` says which columns the model knows under another name: {name in the
     file: name of the model}, or a function that gets the columns.
+    `originals` puts the rows together from the original tables, see `originals.open_originals`; `source` only names them.
     """
     scorer.ask(since, ahead)
     source, out = Path(source), Path(out)
@@ -685,13 +712,19 @@ def score_file(
         refuse_same_file(rejects, out, source, *([contract] if contract else []))
     manifest_path = out.with_name(out.name + ".manifest.json")
     with tempfile.TemporaryDirectory(prefix="lowcodeml-") as folder:
-        lf, origin = open_source(source, Path(folder), options or {})
+        lf, origin = (
+            originals(Path(folder)) if originals else open_source(source, Path(folder), options or {})
+        )
         request = {"input_sha256": origin["sha256"], "model_sha256": scorer.sha256, "output": output}
         request["contract_sha256"] = core.sha256_file(contract) if contract else None
         if callable(rename):
             rename = rename(lf.collect_schema().names())
         if rename:
             request["read_as"] = rename
+        if "sources" in origin:
+            request["sources"] = origin["sources"]
+        if "fixes" in origin:
+            request["fixes"] = origin["fixes"]
         if scorer.names_sha256:  # other names are another answer
             request["names_sha256"] = scorer.names_sha256
         if plan:
@@ -702,6 +735,7 @@ def score_file(
             earlier = read_json(manifest_path)
             same = all(earlier.get(k) == v for k, v in {**request, "run_key": run_key}.items())
             same = same and earlier.get("read_as") == request.get("read_as")
+            same = same and earlier.get("fixes") == request.get("fixes")
             same = same and earlier.get("reasons", 0) == reasons
             same = same and earlier.get("with_ids", False) == with_ids
             same = same and (earlier.get("rejected") is not None) == bool(rejects)
@@ -744,6 +778,7 @@ def score_file(
             result = _named(lf, result, scorer.spec["target"])
         if known_rows:
             notes = [*known_rows(origin["sha256"]), *notes]
+        notes = [*origin.get("notes", []), *notes]
     id_column = scorer.spec.get("id")
     if id_column:
         _check_ids(result[id_column])
@@ -851,12 +886,17 @@ def open_source(source: Path, folder: Path, options: dict) -> tuple[pl.LazyFrame
     With `dialect` in the options the file is a copy Ithax-ML made at import, so nothing is detected again.
     """
     if "dialect" in options:
-        return core.scan(source, options["dialect"]), {
-            "name": source.name,
-            "sha256": core.sha256_file(source),
-        }
+        sha = options.get("sha256") or core.sha256_file(source)
+        return store_files.scan_source(source, options["dialect"]), {"name": source.name, "sha256": sha}
     if source.suffix.lower() == ".parquet" and source.is_file() and not options.get("sql"):
-        return core.scan(source), {"name": source.name, "sha256": core.sha256_file(source)}
+        lf = core.scan(source)
+        try:
+            lf.collect_schema()
+        except (pl.exceptions.PolarsError, OSError) as error:
+            raise PipelineError(
+                f"{source.name} is not a Parquet file, or it is damaged.", "unreadable"
+            ) from error
+        return lf, {"name": source.name, "sha256": core.sha256_file(source)}
     defaults = {"sheet": None, "header_row": 1, "separator": None, "encoding": None, "sql": None}
     options = {k: v for k, v in options.items() if v is not None}
     copy, meta = tables._copy_in(source, folder, {**defaults, **options})

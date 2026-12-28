@@ -27,7 +27,11 @@ def items(p) -> dict:
 
 
 def rows_on_disk(p) -> list:
-    return [f for f in p.store.path.rglob("*") if f.suffix in (".parquet", ".csv") and "runs" not in f.parts]
+    return [
+        f
+        for f in p.store.path.rglob("*")
+        if f.suffix in (".parquet", ".duckdb", ".csv") and "runs" not in f.parts
+    ]
 
 
 def test_nothing_in_use_is_offered(split):
@@ -91,7 +95,7 @@ def test_runs_that_need_the_rows(split, csv, tmp_path):
         lambda: p.export(run),
         lambda: p.final_evaluation(run),
     ):
-        with pytest.raises(PipelineError, match=r"import people\.csv again") as caught:
+        with pytest.raises(PipelineError, match=r"Import people\.csv again") as caught:
             ask()
         assert caught.value.code == "deleted"
     assert not (p.store.path / "evaluations.json").exists()

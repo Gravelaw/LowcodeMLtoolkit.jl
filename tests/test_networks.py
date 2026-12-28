@@ -4,6 +4,7 @@ one PyTorch gives."""
 import copy
 import itertools
 import json
+import shutil
 import subprocess
 import sys
 
@@ -708,8 +709,10 @@ def test_a_small_wide_table_with_many_blanks(torch, tmp_path):
 async def test_an_assistant_draws_checks_and_trains(torch, drawn):
     from test_mcp import Assistant, connect
 
+    from lowcodeml.counted import as_it_looks
     from lowcodeml.mcp_server import Server, Workspace
 
+    as_it_looks(drawn.store)
     client, asked = connect(Server(Workspace(drawn.store.path.parent)).mcp)
     async with client:
         call = Assistant(client, asked)
@@ -743,6 +746,22 @@ def test_the_usual_step_size_follows_the_optimizer():
     graph, inputs = networks.template("simple"), [{"name": "a", "of": ["a"], "label": False, "at": 0}]
     assert networks.ranges(graph, inputs, 1)["learning_rate"] == (0.0001, 0.01, "log")
     assert networks.ranges(graph, inputs, 1, "sgd")["learning_rate"] == (0.005, 0.5, "log")
+
+
+def test_a_search_goes_on_without_the_drawing(torch, drawn):
+    """The run keeps every drawing that it tried, so nobody has to keep the versions."""
+    drawn.save_network("third", drawn.network("careful"))
+    few = {"max_epochs": 3}
+    grid = drawn.train("custom_network", params=few, grid={"network": ["first", "third"]})
+    found = drawn.tune("custom_network", trials=3, params={"network": "third", **few})
+    shutil.rmtree(drawn.store.path / "networks" / "third")
+    with pytest.raises(core.PipelineError):
+        drawn.network("third")
+    more = drawn.tune(continue_from=found, trials=1)
+    assert [t["folds"] for t in more["trials"][:3]] == [t["folds"] for t in found["trials"]]
+    assert len(more["trials"]) == 4
+    one = drawn.train(from_trial=(grid["id"], 2))
+    assert one["trials"][0]["folds"] == pytest.approx(grid["trials"][1]["folds"], abs=1e-9)
 
 
 def test_a_search_over_optimizers_gives_each_its_usual_step_size(torch, drawn):

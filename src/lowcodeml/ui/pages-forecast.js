@@ -1,12 +1,12 @@
 // Forecasting: the windows and the model on the left; backtest, error by distance and series on the right.
 import { aged, button, closer, copyText, del, dialog, get, post, put, size, toast, checkbox, checks, choice, facts, field, fold, form, h, input, list, modelPick, more, notice, num, pct, plural, rowsGone, section, select, table, tick, when, wrong } from "./core.js";
 import { bars, chart, legendOf, spikes, timeline } from "./charts.js";
-import { countFits, exportRun, howItLearned, insteadOf, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
+import { countFits, exportRun, goesOn, howItLearned, insteadOf, learningPart, notesOf, searchFound, SETTINGS, register, scoreTest, testVerdict, trained, worth } from "./pages-model.js";
 import { columnPicker } from "./columns.js";
 import { TRAINING_CHOICE, networkPart, networkSection } from "./pages-network.js";
 import { fillsNote } from "./pages-target.js";
 import { testRowsNext } from "./strip.js";
-import { searchForm, withAuto } from "./tuning.js";
+import { fill, searchForm, trialChoice, withAuto } from "./tuning.js";
 import { GOAL, allScores, chooseBy, metricName, scoreText, simplest } from "./scores.js";
 
 const COMBINE = [["", "There is only one"], ["sum", "Add them up"], ["mean", "Take the average"], ["last", "Take the last one"]];
@@ -63,7 +63,7 @@ function pretrainedPart() {
   };
   const show = async () => {
     const [one] = await get("pretrained");
-    if (one.here) return say(h("small", null, `${one.label} is on this computer (${size(one.bytes)}). It works without the internet, and learns nothing from your data. The calculation in this app has not been compared with the official package yet.`), h("div", { class: "row" }, button("Read the licence", licence), button("Remove it…", () => dialog("Remove the pretrained model?", h("p", null, "Registered versions and exports keep their copy. Runs that use it need it again."), [closer("Keep it"), (close) => button("Remove", async () => { await del(`pretrained/${one.name}`); close(); await show(); }, "main")]))));
+    if (one.here) return say(h("small", null, `${one.label} is on this computer (${size(one.bytes)}). It works without the internet, and learns nothing from your data.`), h("div", { class: "row" }, button("Read the licence", licence), button("Remove it…", () => dialog("Remove the pretrained model?", h("p", null, "Registered versions and exports keep their copy. Runs that use it need it again."), [closer("Keep it"), (close) => button("Remove", async () => { await del(`pretrained/${one.name}`); close(); await show(); }, "main")]))));
     const got = async (work) => {
       const told = h("p", { role: "status" }, "Starting…"), clock = setInterval(async () => {
         const { received } = (await get("pretrained").catch(() => [{}]))[0];
@@ -186,8 +186,11 @@ export function forecastTrainForm(app, now, run, advised) {
     if (key === "auto") {
       boxes = {};
       metric.say();
-      const part = searchForm(app, { task: "forecasting", model: key, rows: now.rows.dev, kinds: Object.entries(all).map(([k, m]) => [k, m.label]) });
-      read = () => ({ search: part.read() });
+      const part = searchForm(app, { task: "forecasting", model: key, rows: now.rows.dev, kinds: Object.entries(all).map(([k, m]) => [k, m.label]), names: SETTINGS, saved: {} });
+      read = () => {
+        const { fixed, ...search } = part.read();
+        return { params: fixed, search };
+      };
       holder.replaceChildren(part.node);
       return;
     }
@@ -213,7 +216,7 @@ export function forecastTrainForm(app, now, run, advised) {
     metric.say();
     const several = LEARNERS.has(key) && h("small", null, "Several values, such as 0.03, 0.1, try every combination."), own = rows.length ? [h("div", { class: "two" }, rows.map(([p]) => fields[p])), several].filter(Boolean) : [];
     if (!app.info.search.spaces.forecasting[key] || !LEARNERS.has(key)) return holder.replaceChildren(...own);
-    const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words }), spot = h("div", { hidden: true }), plain = read;
+    const part = searchForm(app, { task: "forecasting", model: key, boxes: fields, names: words, saved: { params: () => plain().params, apply: (params) => fill(boxes, params) } }), spot = h("div", { hidden: true }), plain = read;
     const ordinary = () => Object.keys(app.info.search.spaces.forecasting[key]).forEach((p) => (fields[p].hidden = false));
     ordinary();
     const way = select([["own", "Use the values below"], ["search", "Search for good ones"]], "own", () => {
@@ -235,7 +238,7 @@ export function forecastTrainForm(app, now, run, advised) {
   };
   const first = app.query.network ? "custom_network" : all[spec?.model] ? spec.model : "ets", model = choice("Model", withAuto(Object.entries(all).map((m) => modelPick(m, WHY))), first, show);
   show(first);
-  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}${advised ? `, with ${insteadOf(app, advised, old.network.graph)}` : ""}.`), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, tried from ${settings.folds} starts.`)),
+  const parts = [h("h2", null, "New forecast"), old && h("small", null, old.stopped ? "The best settings from before the tuning was stopped." : `Settings copied from run ${old.id}${advised ? `, with ${insteadOf(app, advised, old.network.graph)}` : ""}.`, goesOn(app, old)), h("p", null, h("small", null, `${settings.horizon} ${periodWords(settings.every, settings.horizon)} ahead, tried from ${settings.folds} starts.`)),
     now.warnings.length > 0 && notice("warn", "Good to know:", list(now.warnings)),
     form("Train", async (say) => {
       const run = await app.run("train", { model: model.value, ...read(), ...(advised && model.value === old.model ? { advice_from: old.id } : {}), metric: metric.value, label: name.value.trim(), seed: Number(seed.value), log_target: log.checked }, model.value === "auto" ? name.value.trim() || "Find the best model" : `Train ${name.value.trim() || all[model.value].label}`, { say, at: app.address("model"), words: trained });
@@ -331,7 +334,8 @@ export function forecastDetail(app, run, metric) {
     worth(app, run),
     rowsGone(run),
     notesOf(run),
-    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning),
+    !mine && run.open && notice("info", run.open),
+    mine && h("div", { class: "form" }, testVerdict(mine), h("p", null, `Scored on the last ${settings.horizon} ${periodWords(settings.every, settings.horizon)}, ${when(mine.time)}${mine.by ? ` by ${mine.by}` : ""}.${mine.warning ? "" : " Expect about this for later periods, as long as things go on as before."}${mine.in_range != null ? ` ${pct(mine.in_range, 0)} of the values were inside the ${pct(curves.range_level, 0)} range.` : ""}`), mine.warning && notice("warn", mine.warning), run.open && notice("info", run.open),
       table([{ key: "m", label: "Score" }, T("test", "Test periods", { render: (r) => num(r.test) }), mine.simple && T("simple", `${Simple}, test periods`, { render: (r) => num(r.simple) }), T("validation", "Validation", { render: (r) => num(r.validation) })].filter(Boolean), Object.keys(mine.scores).map((m) => ({ m: metricName(m), test: mine.scores[m], simple: mine.simple?.[m], validation: mine.validation[m] })))),
     h("div", { class: "form" }, h("h3", null, "Forecast against what happened"), windows,
       run.totals && h("p", null, `Added up over all starts: forecast ${num(run.totals.forecast)}, really ${num(run.totals.real)}.${mine?.totals ? ` In the test: forecast ${num(mine.totals.forecast)}, really ${num(mine.totals.real)}.` : ""}`),
@@ -345,7 +349,7 @@ export function forecastDetail(app, run, metric) {
     why.gain && fold("Every past value and calendar column", table([{ key: "feature", label: "Column" }, T("share", "Share of the gain", { sort: true, render: (g) => pct(g.share) })], why.gain)),
     why.coefficients && fold("Coefficients", table([{ key: "term", label: "Term" }, T("coefficient", "Coefficient", { sort: true })], why.coefficients)),
     searchFound(app, run, keep),
-    run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, table([T("trial", "#"), ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), T("mean", metricName(run.metric), { sort: true }), T("sd", "±")], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })),
+    run.trials.length > 1 && !run.tuning && fold(`${run.trials.length} settings tried`, (({ node, column }) => [node, table([column, ...Object.keys(run.trials[0].params).map((key) => ({ key, num: true, sort: true, render: (t) => String(t[key]) })), T("mean", metricName(run.metric), { sort: true }), T("sd", "±")], run.trials.map((t) => ({ ...t.params, ...t })), { picked: (t) => t.trial === run.best_trial })])(trialChoice(app, run))),
     fold("Settings, time and memory", facts([["Table", run.table], ["Date", settings.time], settings.group && ["Series", settings.group], settings.levels && ["Totals by", settings.levels.join(", ")], ["Windows", `${settings.folds} of ${settings.horizon} ${unit}, ${settings.step ?? settings.horizon} apart, season of ${settings.season}${settings.second_season ? ` and ${settings.second_season}` : ""}`], (settings.known || settings.events) && ["Other columns", knownWords(settings.known ?? {}, settings.events?.days.length)], settings.delay > 0 && ["Data arrives late by", `${settings.delay} ${periodWords(settings.every, settings.delay)}`], ["Rows in one period", settings.combine ?? "one"], ["Periods without rows", settings.gaps], ["Trained", when(run.created)], ["Device", `${run.device.actual}${run.device.reason ? ` (${run.device.reason})` : ""}`], ["Time and memory", `${num(run.seconds)} s, ${num(run.peak_memory_mb)} MB`]]), h("pre", null, JSON.stringify({ params: run.spec.params, log: run.spec.log_target }, null, 1))));
 }
 

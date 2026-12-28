@@ -10,9 +10,9 @@ import math
 import numpy as np
 import polars as pl
 
-from . import codes, stats, testlog
+from . import codes, counted, stats, testlog
 from . import data as tables
-from .explore import doubts, filtered
+from .explore import doubts, filtered, groups_of
 from .portable import PipelineError
 from .project import Store
 
@@ -84,9 +84,15 @@ def describe_groups(
             checks.append(
                 stats._check("rows without a group", False, f"{_rows(without)} without {group} left out.")
             )
+    if person and one_row is None and _few_things(store, table, lf, person):
+        text = f"Every row counts, so a {person} with more rows counts more. Say which row should count for each."
+        checks.append(stats._check("one row for each", False, text))
+        one_row = "all"
     if person and one_row != "all":
         lf, said = _one_each(lf, schema, person, group, one_row, visit_column, visit)
         checks += said
+    lf, scope = groups_of(store, table, lf, scope, [group])
+    lf = counted.labels(store, table, lf, chosen)
     if text := doubts(lf, chosen):
         checks.append(stats._check("codes and spellings", False, text))
 
@@ -110,6 +116,7 @@ def describe_groups(
     if difference:
         for part in parts:
             _differences(part)
+    _for_assistants(store, table, lf, parts, [g["group"] for g in groups])
 
     wait = person if person and one_row in (None, "all") else None
     if wait and p_values:
@@ -180,6 +187,14 @@ def person_of(lf: pl.LazyFrame, roles: dict[str, str], group: str | None) -> str
     return None
 
 
+def _few_things(store: Store, table: str, lf: pl.LazyFrame, column: str) -> bool:
+    """Whether an assistant asks about a few things, such as four shops. With one row for each, nothing could be said."""
+    fewest = counted.least(store)
+    if fewest is None or column not in counted.things(store, table):
+        return False
+    return lf.select(pl.col(column).n_unique()).collect(engine="streaming").item() < fewest
+
+
 def _one_each(
     lf, schema, person: str, group, one_row, visit_column, visit
 ) -> tuple[pl.LazyFrame, list[dict]]:
@@ -245,7 +260,7 @@ def _measures(i: int, column: str, kind: str, dtype: pl.DataType) -> list[pl.Exp
     if kind == "label":
         value = stats._label(column, dtype)
         # Labels are counted in the same pass. A column of free text would make a list as long as the table.
-        counts = value.drop_nulls().value_counts(sort=True)
+        counts = value.drop_nulls().value_counts(sort=True, name="__rows")
         return [
             value.count().alias(f"{i} count"),
             value.drop_nulls().n_unique().alias(f"{i} different"),
@@ -262,6 +277,34 @@ def _measures(i: int, column: str, kind: str, dtype: pl.DataType) -> list[pl.Exp
             for q, name in ((0.25, "low"), (0.5, "median"), (0.75, "high"))
         ]
     return out
+
+
+def _for_assistants(store: Store, table: str, lf: pl.LazyFrame, parts: list[dict], groups: list[str]) -> None:
+    """Take away what tells of a few people: the figures of a group where few have a value, and quartiles that
+    are the value of one of a few. For a person nothing changes."""
+    fewest = counted.least(store)
+    if fewest is None:
+        return
+    for part in parts:
+        if part["kind"] == "date":  # the first and the last day are those of two people
+            part["kind"] = "held"
+            for cell in part["cells"]:
+                cell |= dict.fromkeys(("min", "max"))
+    people = [p for p in counted.people(store, table) if p in lf.collect_schema()]
+    for part in (p for p in parts if p["cells"] and "mean" in p["cells"][0]):
+        column, cells = part["column"], part["cells"]
+        sizes = lf.group_by(GROUP).agg(n=counted.size(people, pl.col(column).is_not_null()))
+        behind = dict(sizes.collect(engine="streaming").iter_rows())
+        marks = [(pl.col(GROUP) == g, c[k]) for g, c in zip(groups, cells, strict=True) for k in QUARTILES]
+        fine = iter(counted.on_both_sides(store, table, lf, column, marks))
+        for group, cell in zip(groups, cells, strict=True):
+            cell |= {k: cell[k] if ok else None for k, ok in zip(QUARTILES, fine, strict=False)}
+            if behind.get(group, 0) < fewest:
+                cell |= dict.fromkeys(("mean", "sd", "min", "max", *QUARTILES))
+                part |= {k: None for k in ("difference",) if k in part}
+
+
+QUARTILES = ("low", "median", "high")
 
 
 def _part(found: pl.DataFrame, i: int, column: str, kind: str, dtype: pl.DataType) -> dict:
@@ -289,7 +332,7 @@ def _part(found: pl.DataFrame, i: int, column: str, kind: str, dtype: pl.DataTyp
                 {"label": str(low), "counts": [c["count"] - k for c, k in zip(cells, counts, strict=True)]}
             ]
     elif kind == "label":
-        counted = [{v[column]: v["count"] for v in cell.pop("labels")} for cell in cells]
+        counted = [{v[column]: v["__rows"] for v in cell.pop("labels")} for cell in cells]
         places = {name: i for i, name in enumerate(dtype.categories)} if isinstance(dtype, pl.Enum) else {}
         names = sorted({name for c in counted for name in c}, key=lambda n: (places.get(n, 0), n))
         if max(cell["different"] for cell in cells) > MOST_LABELS or len(names) > MOST_LABELS:
@@ -455,7 +498,8 @@ def _lines(parts: list[dict], figures: str) -> list[dict]:
     def middle(cell: dict) -> str:
         if cell["median"] is None:
             return "–"
-        return f"{stats.show(cell['median'])} ({stats.show(cell['low'])} to {stats.show(cell['high'])})"
+        low, high = ("–" if cell[k] is None else stats.show(cell[k]) for k in ("low", "high"))
+        return f"{stats.show(cell['median'])} ({low} to {high})"
 
     def mean(cell: dict) -> str:
         if cell["mean"] is None:

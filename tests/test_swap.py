@@ -11,12 +11,13 @@ import json
 
 import numpy as np
 import polars as pl
+import pyreadstat
 import pytest
 from fastapi.testclient import TestClient
 from test_export import execute
 
 import lowcodeml as lc
-from lowcodeml import actions, networks, pretrained, registry, training, watch
+from lowcodeml import actions, networks, pretrained, registry, store_files, training, watch
 from lowcodeml import portable as core
 from lowcodeml import portable_forecast as pf
 from lowcodeml.scoring import Scorer, score_file
@@ -41,6 +42,11 @@ RICH = {
     "outliers": "far", "categories": "target", "transform": "auto", "interactions": 3, "groups": 3, "unusual": True,
     "text": "words", "select": "auto", "columns": {"income": {"numeric_missing": "mean"}},
 }  # fmt: skip
+KEPT = {
+    "name": "kept",
+    "version": 2,
+    "checksum": "0123456789abcdef",
+}  # a saved thing that is no longer in the library
 COSTS = {"missed": 5, "false_alarm": 1}  # of the score "Cost 5:1"
 STEPS = [
     {"op": "tidy", "columns": ["city"], "case": "upper"},
@@ -133,6 +139,7 @@ SETUPS = {
     ),
     "few words, a share of the variation": ("three", {"prep": {"text": "words", "max_words": 5, "pca": 0.9}}, "random"),
     "counted over a size": ("numbers", {"params": {"objective": "poisson"}}, "counted"),
+    "a wider range, the same for all": ("numbers", {"range": {"share": 0.9, "width": "same"}, "prep": RICH}, "group"),
     "weights that only count in the scores": ("numbers", {"learn_weight": False}, "weight"),
     "weights of the rows, three classes": ("three", {}, "weight"),
     "costs of mistakes": (
@@ -147,6 +154,17 @@ SETUPS = {
         "random",
     ),
     "a search": ("numbers", {"search": {"trials": 2, "space": {"prep.bins": [0, 5]}}}, "random"),
+    "saved fixes and a saved preparation": (
+        "two",
+        {"steps": [{**s, "saved": KEPT} for s in STEPS], "prep": {"saved": KEPT, "bins": 4}},
+        "random",
+    ),
+    "whole preparations beside each other": ("two", {"grid": {"prep": ["auto", {"saved": KEPT, "bins": 3}]}}, "random"),
+    "saved values to try": (
+        "numbers",
+        {"search": {"saved": KEPT, "trials": 2, "space": {"prep.bins": [0, 5]}}},
+        "random",
+    ),
 }  # fmt: skip
 # Arguments of a training that do not change what the steps around it get.
 NO_SETUP = {
@@ -163,6 +181,10 @@ NO_SETUP = {
     "within": "survival, which networks refuse",
     "directions": "refused in words, in the last test",
     "seeds": "refused in words, in the last test",
+    "from_trial": "in test_networks.py, for a drawing that was deleted since",
+    "continue_from": "in test_networks.py, for a drawing that was deleted since",
+    "link": "set by the two above",
+    "settings_from": "set when a run is trained again",
 }
 GOALS = ["absolute", "percentage", "quantile", "poisson", "tweedie"]
 
@@ -210,7 +232,7 @@ def with_readings(rows, many=5):
     )
 
 
-def project(folder, kind, strategy, steps=None, network="simple"):
+def project(folder, kind, strategy, steps=None, arrive=None, network="simple"):
     task, target = TARGETS[kind]
     others = [t for _, t in TARGETS.values() if t != target]
     more = with_readings if network == "over_time" else lambda rows: rows
@@ -227,7 +249,7 @@ def project(folder, kind, strategy, steps=None, network="simple"):
     fresh.write_csv(folder / "happened.csv")
     fresh.drop(target).write_csv(folder / "new.csv")
     shop = lc.create(folder / "shop", task=task)
-    shop.add(folder / "orders.csv")
+    (arrive or lc.Project.add)(shop, folder / "orders.csv")
     role = {
         "group": {"client": "group"},
         "once": {"client": "group"},
@@ -261,6 +283,56 @@ def project(folder, kind, strategy, steps=None, network="simple"):
     if kind == "two":
         shop.add_metric("Cost 5:1", costs=COSTS)
     return shop
+
+
+def with_codes(shop, path):
+    """From a survey program: 1 and 2 in place of the plans, with their names beside them."""
+    codes = {"free": 1.0, "pro": 2.0}
+    for file in (path, path.with_name("happened.csv"), path.with_name("new.csv")):
+        rows = pl.read_csv(file, schema_overrides={"client": pl.String})
+        rows.with_columns(
+            plan=pl.col("plan").replace_strict(codes, default=None, return_dtype=int)
+        ).write_csv(file)
+    rows = pl.read_csv(path, schema_overrides={"client": pl.String}, try_parse_dates=True)
+    names = {"plan": {number: name for name, number in codes.items()}}
+    pyreadstat.write_sav(rows, str(path.with_suffix(".sav")), variable_value_labels=names)
+    shop.add(path.with_suffix(".sav"))
+
+
+def of_two_files(shop, path):
+    """One table of a folder, where the second file calls a column by another name."""
+    lines, months = path.read_text().splitlines(keepends=True), path.with_name("months")
+    months.mkdir()
+    (months / "a.csv").write_text("".join(lines[:200]))
+    (months / "b.csv").write_text("".join([lines[0].replace("income", "earned"), *lines[200:]]))
+    shop.add(months, "orders", as_one=True, same={"earned": "income"})
+
+
+def from_python(shop, path):
+    shop.add(pl.read_csv(path, try_parse_dates=True), "orders", origin="orders of the shop database")
+
+
+def with_the_rest_of_the_row(shop, path):
+    """Half of the columns are in another table, which was matched and saved."""
+    rows = pl.read_csv(path, schema_overrides={"client": pl.String})
+    there = ["income", "city", "plan"]
+    rows.select("id", *there).reverse().write_csv(path.with_name("rest.csv"))
+    rows.drop(there).write_csv(path.with_name("first.csv"))
+    shop.add(path.with_name("first.csv"))
+    shop.add(path.with_name("rest.csv"))
+    shop.combine("first", "rest", on="id", save="orders")
+
+
+def updated(shop, path):
+    """The file grew after it was added."""
+    whole = path.read_text()
+    path.write_text("".join(whole.splitlines(keepends=True)[:300]))
+    shop.add(path)
+    path.write_text(whole)
+    assert shop.refresh("orders")["fresh"]
+
+
+ARRIVALS = [with_codes, of_two_files, from_python, with_the_rest_of_the_row, updated]
 
 
 def params_of(model, params=None):
@@ -320,9 +392,21 @@ def walk(shop, run, folder, model, options):
     shop.note(run, "Tried in place of the tree.", tags=["swap"], favourite=True)
     simple = shop.train("ridge" if run["task"] == "regression" else "logistic")
     shop.compare(run, simple)
+    beside = shop.side_by_side(run, simple)
+    assert beside["comparable"] and sum(
+        beside["agreement"][k] for k in ("both_right", "both_wrong", "only_first", "only_second")
+    )
+    assert set(run.get("simple_guess", {}).values()) <= {"middle", "best", "answer"}
+    seen["looked at for weak spots"] = shop.weak_spots(run)["columns"]
     seen["result"] = [part["key"] for part in shop.summary(run, add=True)["more"]]
-    seen["slices"] = [s["rows"] for s in shop.slices(run, "plan")["groups"]]
-    shop.largest_errors(run)
+    slices = shop.slices(run, "plan")["groups"]
+    assert all(
+        s["range"]["low"] <= s["range"]["score"] <= s["range"]["high"]
+        for s in slices
+        if s["range"]["low"] is not None
+    )
+    seen["slices"] = [s["rows"] for s in slices]
+    seen["worst rows"] = {frozenset(e["values"]) for e in shop.largest_errors(run)}
     seen["report"] = report_of(shop, run)
     row = shop.explain_row(run, id=5, **about)
     seen["explained"] = {c["feature"] for c in row["contributions"]}
@@ -337,6 +421,10 @@ def walk(shop, run, folder, model, options):
     shop.explain_rows(run, **about)
     shop.shap_values(run, **about)
     shop.importance(run)
+    assert (
+        shop.prepared(run).height
+        == store_files.read(shop.store.path / "splits" / run["split"] / "dev").height
+    )
     for column in [c for c in ("income", "city") if c in run["spec"]["features"]]:
         shop.partial_dependence(run, column, **about)
     if "columns" in options.get("prep", {}) and not options["prep"].get("text"):
@@ -348,7 +436,9 @@ def walk(shop, run, folder, model, options):
     shop.predict(run, folder / "new.csv", folder / "said.csv", reasons=2)
     seen["answers"] = pl.read_csv(folder / "said.csv").columns
     # One version in use: scored by its name, one row at a time, and watched.
-    shop.register(run, "orders")
+    shop.register(run, "orders", meant_for="planning", not_meant_for="prices", contact="Ada")
+    assert "Meant for: planning" in shop.model_card("orders@1")["text"]
+    assert shop.lineage(folder / "said.csv")["run"]["id"] == run["id"]
     version = registry.resolve(shop.store, "orders@1")
     scorer = Scorer(version, "orders@1")
     with watch.recorder_for(version, None) as recorder:
@@ -374,6 +464,28 @@ def walk(shop, run, folder, model, options):
         assert shop.outcomes_arrive("orders", silence="no", after=20)["silence"] == "no"
     assert shop.live_use("orders@1", min_rows=50)["arrival"]["arrive"] == "all"
     shop.export(run, folder / "exported", score_table="orders")
+    # The month after: learned again with the outcomes of use, beside the version before, and all of it with a new file.
+    newer = shop.renew("orders@1", folder / "new.csv")
+    seen["learned again"] = newer["added"]
+    learned = training.get_run(shop.store, newer["run"])
+    assert learned["threshold_rule"] == run["threshold_rule"] and learned["metric"] == run["metric"]
+    if not run["threshold_rule"]:
+        assert learned["spec"]["threshold"] == run["spec"]["threshold"]
+    seen["beside the one before"] = shop.compare_versions(newer["model"], "orders@1")["rows"]
+    known = pl.read_csv(folder / "orders.csv", infer_schema=False)
+    first = (
+        pl.read_csv(folder / "first.csv", n_rows=0).columns
+        if "first" in shop.store.manifest()["tables"]
+        else known.columns
+    )
+    pl.concat([known, known.head(40).with_columns(id="9" + pl.col("id"))]).select(first).write_csv(
+        folder / "next.csv"
+    )  # a combination is made again from the new file of its first table
+    again = shop.again(
+        "orders" if len(first) == known.width else "first", folder / "next.csv", runs=[run["id"]]
+    )
+    assert not again["runs_failed"] and len(again["runs"]) == 1, again["runs_failed"]
+    seen["made again"] = again["tables"][0]["rows"], [r["title"] for r in again["results"]]
     return seen
 
 
@@ -426,6 +538,17 @@ def test_a_network_in_the_place_of_a_tree_keeps_every_step_working(torch, tmp_pa
         assert walked[model] == walked[TREE]
 
 
+@pytest.mark.parametrize("arrive", ARRIVALS)
+def test_however_the_rows_came_in_a_network_takes_the_place_of_a_tree(torch, tmp_path, arrive):
+    walked = {}
+    for model in [TREE, *SWAPS]:
+        folder = tmp_path / model
+        folder.mkdir()
+        shop = project(folder, "two", "random", arrive=arrive)
+        walked[model] = walk(shop, shop.train(model, params=params_of(model)), folder, model, {})
+    assert all(walked[model] == walked[TREE] for model in SWAPS)
+
+
 def test_a_network_that_reads_a_log_keeps_every_step_working(torch, tmp_path):
     walked = {}
     for model in (TREE, "custom_network"):
@@ -467,7 +590,7 @@ def test_a_range_keeps_every_step_working(torch, tmp_path):
     shop.save_network("own", graph)
     run = shop.train("custom_network", params=params_of("custom_network"))
     walk(shop, run, tmp_path, "custom_network", {})
-    shop.predict(run, tmp_path / "new.csv", tmp_path / "said.csv")
+    shop.predict(run, tmp_path / "new.csv", tmp_path / "said.csv", output="range")
     said = pl.read_csv(tmp_path / "said.csv")
     assert (said["amount_low"] <= said["amount"]).all() and (said["amount"] <= said["amount_high"]).all()
 
@@ -694,7 +817,7 @@ def test_another_method_for_groups(visits, tmp_path):
     assert not any(g.get("name") for g in new["result"]["groups"])
     visits.name_groups(new, offered=True)
 
-    visits.register(old, "kinds")
+    visits.register(old, "kinds", meant_for="planning", not_meant_for="prices", contact="Ada")
     visits.promote("kinds", 1, by="Ada", reason="first")
     visits.register(new, "kinds")
     before = everywhere(visits, old, tmp_path / "old", "kinds@1")
@@ -732,7 +855,7 @@ def test_a_new_version_without_a_target(visits, tmp_path):
     """Called in the same way, but nobody finds out by accident that the answers mean something else."""
     old, new = (visits.find_groups("visitors", 3, seed=seed, features=["spend", "visits"]) for seed in (1, 2))
     for run in (old, new):
-        visits.register(run, "kinds")
+        visits.register(run, "kinds", meant_for="planning", not_meant_for="prices", contact="Ada")
     asked = [
         TestClient(create_app(registry.resolve(visits.store, f"kinds@{v}"))).get("/v1/schema") for v in (1, 2)
     ]

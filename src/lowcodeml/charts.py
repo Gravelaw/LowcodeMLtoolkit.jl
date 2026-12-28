@@ -11,6 +11,7 @@ import numpy as np
 import polars as pl
 import scipy
 
+from . import counted
 from . import data as tables
 from .cluster import _tree
 from .explore import (
@@ -21,7 +22,9 @@ from .explore import (
     _key,
     doubts,
     filtered,
+    groups_of,
     has_order,
+    not_named,
     part_of,
     period_name,
     with_parts,
@@ -186,6 +189,19 @@ def _left_out(names: list[str], rows: int) -> dict:
     return {"left_out": names[:12], "left_out_count": len(names), "left_out_rows": rows}
 
 
+def _highest(store: Store, edges: np.ndarray, counts: np.ndarray, whole: bool) -> str:
+    """Which bar is the highest. The outer ends of the first and the last are the lowest and the highest value, so an
+    assistant only hears where such a bar ends inside."""
+    top, last = int(counts.argmax()), len(counts) - 1
+    where = _span(edges[top], edges[top + 1], whole)
+    if counted.least(store) is not None and top in (0, last):
+        if last == 0:
+            return ""
+        half = 0.5 if whole else 0  # the edges of whole numbers lie between them
+        where = f"up to {show(edges[1] - half)}" if top == 0 else f"from {show(edges[top] + half)} up"
+    return f" The highest bar, {where}, has {_rows(int(counts[top]))}."
+
+
 def histogram(
     store: Store,
     table: str,
@@ -211,6 +227,7 @@ def histogram(
     if by == column:
         raise PipelineError("Split by another column than the one that is counted.")
     names = [column, *([_label(schema, by)] if by else [])]
+    lf, scope = groups_of(store, table, lf, scope, [by], column)
     whole, part = _whole(schema, column), _part(within, "x")
     df = lf.select(names).filter(_finite(schema, column)).collect(engine="streaming")
     if not df.height:
@@ -227,6 +244,10 @@ def histogram(
                 low, high = max(part[0], values.min()), min(part[1], values.max())
                 finer = _edges(low, high, width, whole)
             edges = finer
+    value = pl.col(column).cast(pl.Float64)
+    edges = np.array(
+        counted.classes(store, table, lf.filter(_finite(schema, column)), value, edges.tolist(), by)
+    )
     counts = np.histogram(values, edges)[0]
     quarters = [float(v) for v in np.quantile(values, (0.25, 0.5, 0.75))]
     out = {
@@ -242,10 +263,9 @@ def histogram(
         "scope": scope,
         "doubt": doubts(lf, names),
     }
-    top = int(counts.argmax())
     out["sentence"] = (
         f"Half of the values lie between {show(quarters[0])} and {show(quarters[2])}, with {show(quarters[1])} in "
-        f"the middle. The highest bar, {_span(edges[top], edges[top + 1], whole)}, has {_rows(int(counts[top]))}."
+        f"the middle.{_highest(store, edges, counts, whole)}"
         if df.height >= SMALL
         else f"There are only {_rows(df.height)} with a value, too few to see how it is spread."
     )
@@ -308,6 +328,7 @@ def boxes(
     if by == column:
         raise PipelineError("Choose another column for the groups than the one with the values.")
     label = pl.col(_label(schema, by)) if by else pl.lit("All rows")
+    lf, scope = groups_of(store, table, lf, scope, [by], column)
     rows = lf.filter(_finite(schema, column)).select(value=pl.col(column).cast(pl.Float64), label=label)
     out, used, others, room = _boxes(rows, steps)
     if out and (places := _places(by, plain)):
@@ -529,6 +550,8 @@ def grouped_bars(
             raise PipelineError(f"'{value}' is not a number, so its {how} cannot be computed.")
         measure = f"{how} of {value}"
         figures += [AGGREGATES[how](pl.col(value)).alias("figure")]
+    not_named([by, split], [measure, *(["n"] if how != "rows" else [])])
+    lf, scope = groups_of(store, table, lf, scope, [by, split], value if how != "rows" else None)
     df = lf.group_by(a=pl.col(by), b=pl.col(split)).agg(figures).collect(engine="streaming")
     if how == "rows":
         df = df.with_columns(figure=pl.col("rows"))
@@ -573,7 +596,7 @@ def grouped_bars(
         pl.col("a").alias(by),
         pl.col("b").alias(split),
         pl.col("figure").alias(measure),
-        pl.col("rows").alias("n"),
+        *([pl.col("rows").alias("n")] if how != "rows" else []),
     )
     notes = []
     if others and not whole:
@@ -667,6 +690,7 @@ def crossing(
     lf, scope = filtered(store, table, where, names=[by, split])
     dates = lf.collect_schema()
     lf = with_parts(lf, [by, split])
+    lf, scope = groups_of(store, table, lf, scope, [by, split], value if how != "rows" else None)
     column = {"rows": pl.len(), **({how: AGGREGATES[how](pl.col(value))} if how != "rows" else {})}
     df = (
         lf.group_by(a=pl.col(by), b=pl.col(split))
@@ -742,6 +766,7 @@ def averages(
     if by in schema:
         _label(schema, by)
     [by], notes = _fitting(lf, [by], schema)
+    lf, scope = groups_of(store, table, lf, scope, [by], value)
     key = _key(by, schema)[1].alias("group")
     known = lf.filter(pl.col(value).is_not_null() if share else _finite(schema, value))
     number = pl.col("value")

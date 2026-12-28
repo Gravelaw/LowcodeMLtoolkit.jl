@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import re
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -12,10 +11,12 @@ import polars as pl
 
 from . import data as tables
 from . import portable as core
+from . import store_files
 from .data import MAX_CLASSES
 from .folds import at_once, free_memory
 from .portable import ROW, PipelineError
-from .project import Progress, Store, digest, read_json, silent, write_json
+from .project import Progress, Store, Threads, digest, read_json, silent, write_json
+from .words import listed
 
 SAMPLE = 200_000  # rows used for relationships between columns; column facts always use every row
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
@@ -37,15 +38,10 @@ def profile(
     progress("Reading the table")
     # One look for the file and its rows: a fix that is saved meanwhile leads to another file, and facts are kept by file.
     rows, hidden, scope = tables.scoped_file(store, table)
-    lf = pl.scan_parquet(rows, glob=False).drop(set(hidden) - {ROW})
+    lf = store_files.scan(rows).drop(set(hidden) - {ROW})
     schema = lf.collect_schema()
     names = columns or [c for c in schema if c != ROW]
-    unknown = [c for c in names if c not in schema]
-    if unknown:
-        raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
-    types = tables.table_types(store, table)
-    measured = _measure(rows, lf, names, progress)
-    facts = [{"name": n, "type": types.get(n, "derived"), **measured[n]} for n in names]
+    facts = _facts(store, table, rows, lf, names, progress)
     roles = store.table_entry(table)["roles"]
     target = next((c for c, r in roles.items() if r == "target"), None)
     task = store.manifest()["task"]
@@ -66,6 +62,24 @@ def profile(
     out["likely_targets"] = _likely_targets(facts, task)
     out["maybe_codes"] = _maybe_codes(facts, roles)
     return out
+
+
+def column_facts(store: Store, table: str, progress: Progress = silent) -> list[dict]:
+    """Only the facts of each column in scope, for whoever needs no comparison with the target and no warnings."""
+    progress("Reading the table")
+    rows, hidden, _ = tables.scoped_file(store, table)
+    lf = store_files.scan(rows).drop(set(hidden) - {ROW})
+    return _facts(store, table, rows, lf, [c for c in lf.collect_schema() if c != ROW], progress)
+
+
+def _facts(
+    store: Store, table: str, rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress
+) -> list[dict]:
+    schema = lf.collect_schema()
+    if unknown := [c for c in names if c not in schema]:
+        raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
+    types, measured = tables.table_types(store, table), _measure(rows, lf, names, progress)
+    return [{"name": n, "type": types.get(n, "derived"), **measured[n]} for n in names]
 
 
 def _unfit_target(fact: dict, task: str) -> str | None:
@@ -168,7 +182,7 @@ def _measure(rows: Path, lf: pl.LazyFrame, names: list[str], progress: Progress)
 
     # Sorting a column takes one core and up to 80 bytes per row. Beside a training, one at a time.
     fit = int(free_memory() / (lf.select(pl.len()).collect().item() * 80 + 1))
-    with ThreadPoolExecutor(max(1, min(at_once(), fit))) as pool:
+    with Threads(max(1, min(at_once(), fit))) as pool:
         found = [pool.submit(look, n) for n in missing]
         try:
             for done, (name, one) in enumerate(zip(missing, found, strict=True)):
@@ -286,7 +300,9 @@ def _target_numbers(column: pl.Series) -> np.ndarray:
     if core._is_numeric(column.dtype):
         return core._as_float(column)[:, None]
     text = column.cast(pl.String)
-    counts = text.drop_nulls().value_counts().sort(["count", column.name], descending=[True, False])
+    counts = (
+        text.drop_nulls().value_counts(name="__rows").sort(["__rows", column.name], descending=[True, False])
+    )
     names = counts[column.name].head(10 if counts.height > 2 else 1)
     return np.column_stack([(text == name).cast(pl.Float64).to_numpy() for name in names])
 
@@ -328,7 +344,10 @@ def _relations(
     df = _sampled(lf, [*both, *names], total).drop_nulls(both)
     if df.height < links.FEWEST:
         return []
-    ready = [links.values_of(df[c]) for c in names]
+    ready = {c: links.values_of(df[c]) for c in names}
+    # A text with thousands of values is closer to a name. A table with a column for each would fill the memory.
+    names = [c for c, (values, number) in ready.items() if number or values.max(initial=0) < links.LABELS]
+    ready = [ready[c] for c in names]
     table = links.Table([v for v, _ in ready], [number for _, number in ready], names=names)
     if len(both) == 2 and core._is_numeric(df[target].dtype):
         value = tables.likely_event(tables.event_values(df[event]))
@@ -340,8 +359,8 @@ def _relations(
         found = links.with_target(table, df[target])
     out = [
         {"column": name, "strength": abs(link.strength), "form": link.form}
-        for name, (values, number), link in zip(names, ready, found, strict=True)
-        if (number or values.max(initial=0) < links.LABELS) and not np.isnan(link.strength)
+        for name, link in zip(names, found, strict=True)
+        if not np.isnan(link.strength)
     ]
     return sorted(out, key=lambda r: -r["strength"])
 
@@ -373,15 +392,68 @@ def _for_each(targets: list[str], df: pl.DataFrame, names: list[str], roles: dic
     return list(found.values())
 
 
-def suspects(df: pl.DataFrame, targets: list[str], names: list[str]) -> list[dict]:
-    """The inputs of a model that may give the answer away, with the evidence, from the rows it learns from."""
+def suspects(df: pl.DataFrame, targets: list[str], names: list[str], within: str | None = None) -> list[dict]:
+    """The inputs of a model that may give the answer away, with the evidence, from the rows it learns from. `within`
+    is the column that says which rows belong together."""
     if df.height > SAMPLE:
         df = df.gather_every(df.height // SAMPLE)
     df = df.drop_nulls(targets)
     if df.height < 30:
         return []
     found = {w["column"]: w["evidence"] for w in _for_each(targets, df, names, {}) if w["kind"] == "answer"}
+    if len(targets) == 1:
+        found |= {c: e for c, e in _add_up(df, targets[0], names, within).items() if c not in found}
     return [{"column": c, "evidence": e} for c, e in found.items()]
+
+
+def _add_up(df: pl.DataFrame, target: str, names: list[str], within: str | None) -> dict[str, str]:
+    """Numbers that give the target exactly when they are added or subtracted, though none does alone: the last day
+    less today is the time that is left. Then today is known, and only the last day, one value for the whole
+    series, is asked about."""
+    if not df[target].dtype.is_numeric() or df[target].n_unique() <= MOST_OUTCOMES:
+        return {}
+    numbers = [c for c in names if df[c].dtype.is_numeric() and df[c].null_count() <= 0.5 * df.height][:60]
+    rows = df.select(target, *numbers).drop_nulls().head(2000)
+    if len(numbers) < 2 or rows.height < max(50, 3 * len(numbers)):
+        return {}
+    y = core._as_float(rows[target])
+    x = np.column_stack([core._as_float(rows[c]) for c in numbers])
+    spread = x.std(axis=0)
+    if not np.isfinite(x).all() or not np.isfinite(y).all() or not y.std():
+        return {}
+    x = (x - x.mean(axis=0)) / np.where(spread > 0, spread, 1.0)
+    goal = (y - y.mean()) / y.std()
+
+    def exact(kept: list[int]) -> bool:
+        part = x[:, kept]
+        return bool(np.abs(goal - part @ np.linalg.lstsq(part, goal)[0]).max() < 2e-3)
+
+    kept = [i for i in range(len(numbers)) if spread[i] > 0]
+    if not kept or not exact(kept):
+        return {}
+    for i in [*reversed(kept)]:
+        if len(kept) > 1 and exact(rest := [k for k in kept if k != i]):
+            kept = rest
+    if len(kept) < 2:
+        return {}
+    called = asked = [numbers[i] for i in kept]
+    if within in df.columns:
+        steady = df.group_by(within).agg(pl.col(called).drop_nulls().n_unique()).select(called).max().row(0)
+        asked = [c for c, n in zip(called, steady, strict=True) if n <= 1] or called
+    else:  # without a group: one that holds still over many rows while another one moves on
+        moves = df.select((pl.col(c) != pl.col(c).shift()).mean() for c in called).row(0)
+        asked = [c for c, m in zip(called, moves, strict=True) if m <= 0.5 * max(moves)] or called
+    said = {
+        c: f"Together with {listed([o for o in called if o != c])} it gives {target} exactly, by adding and subtracting."
+        for c in asked
+    }
+    for i in set(range(len(numbers))) - set(
+        kept
+    ):  # the same numbers once more, such as the days and the last day
+        for k in [k for k in kept if numbers[k] in asked and spread[i] > 0]:
+            if min(np.abs(x[:, i] - x[:, k]).max(), np.abs(x[:, i] + x[:, k]).max()) < 1e-6:
+                said[numbers[i]] = said[numbers[k]]
+    return said
 
 
 def answer_warnings(df: pl.DataFrame, target: str, names: list[str], roles: dict) -> list[dict]:
@@ -505,7 +577,7 @@ def _single_values(column: pl.Series, outcome: pl.Series, columns: int) -> str |
     values = column.cast(pl.String).replace(_YES_NO) if column.dtype == pl.Boolean else column.cast(pl.String)
     filled = values.is_not_null()
     pairs = pl.DataFrame({"value": values, "outcome": outcome})
-    share = dict(outcome.value_counts(normalize=True).iter_rows())
+    share = dict(outcome.value_counts(normalize=True, name="__rows").iter_rows())
     enough = max(20, 0.01 * len(outcome))
     kept = pairs.with_columns(pl.when(pl.len().over("value") >= enough).then("value").alias("value"))
     groups = [((f'the {n:,} rows with "{v}"'), n, o) for v, n, o in _pure(kept.drop_nulls("value"), "value")]

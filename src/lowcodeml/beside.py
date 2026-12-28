@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import networks, portable_network, training
+from . import further, networks, portable_network, training
 from . import portable as core
 from .portable import PipelineError
 from .project import Progress, Store
@@ -83,6 +83,7 @@ def train(
                 else None
             )
             same["target_scale"] = spec.get("target_scale") or plain
+            same |= {"range": range_of(run), "settings_from": further.chosen_in(run)}
             asked.append(("run", run["model"], own, {**options, **same}, None))
         else:  # as it was drawn: a changed setting of a block is part of what is compared
             plain = {k: v for k, v in params.items() if "." not in k and k != "network"}
@@ -132,7 +133,29 @@ def _same(run: dict, split: dict, model: str, params: dict, how: dict) -> bool:
         and (spec.get("directions") or {}) == (how.get("directions") or {})
         and spec.get("seeds", 1) == how.get("seeds", 1)
         and _scale(spec, spec) == _scale(spec, how)
+        and ("settings_from" not in how or further.chosen_in(run) == how["settings_from"])
+        and ("range" not in how or run["task"] != "regression" or _ranges(spec, how))
+        and (not core.is_survival(spec) or _same_times(run, how))
     )
+
+
+def range_of(run: dict) -> dict | str | None:
+    """The range around its answers that a run was trained with, as `training.train` takes it. Runs from before there
+    were ranges get the usual one."""
+    return run["spec"].get("range") or ("off" if run["task"] == "regression" and "asked" in run else None)
+
+
+def _ranges(spec: dict, how: dict) -> bool:
+    return spec.get("range") == core.check_range(0.8 if how["range"] is None else how["range"])
+
+
+def _same_times(run: dict, how: dict) -> bool:
+    """Whether the chances of a survival model are about the time that is asked for, within the same groups."""
+    if core.as_names(run["spec"].get("within")) != core.as_names(how.get("within")):
+        return False
+    if how.get("at") is None:
+        return run.get("at") is None
+    return run["spec"]["times"][0] == how["at"]
 
 
 def _scale(spec: dict, how: dict) -> tuple[str, str]:

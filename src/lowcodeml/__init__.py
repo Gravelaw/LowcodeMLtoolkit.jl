@@ -15,6 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import store_files
 from .portable import PipelineError
 from .project import Store
 
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
 
     from .writer import Report
 
-__version__ = version("lowcodeml")
+__version__ = version("ithax-ml")
 __all__ = ["PipelineError", "Project", "create", "open", "practice"]
 
 
@@ -39,16 +40,88 @@ class Project:
 
     # ---- data
 
-    def add(self, path: str | Path, name: str | None = None, **options: Any) -> dict:
-        """Import a file. Options: like, sheet, header_row, separator, encoding, and sql for a database file.
+    def look(self, path: str | Path, **options: Any) -> dict:
+        """A file as it would arrive: names, types, the first rows, and questions where something is in doubt, each with
+        the setting that answers it. Nothing is added. Takes the options of `add` that say how to read a file."""
+        from .look import look
+
+        return look(
+            path, folder=self.store.path / ".tmp" if (self.store.path / ".tmp").is_dir() else None, **options
+        )
+
+    def add(
+        self,
+        path: str | Path | list[str | Path] | Any,
+        name: str | None = None,
+        *,
+        origin: str | None = None,
+        parts: bool | list[str] | None = None,
+        as_one: bool = False,
+        files: str | None = None,
+        **options: Any,
+    ) -> dict | list[dict]:
+        """Import a file. Options: like, sheet, header_row, separator, encoding, sql for a database file, types such as
+        {"id": "text", "note": "leave_out"}, and more, see `data.import_table`. Where something is in doubt nothing is
+        imported, and the error names the setting that answers it.
+
+        `sheet` is one sheet of a workbook, table of a database or file in a zip. `parts` takes several of them, or all
+        with True, each as a table. With `as_one` they become one table, whose column `from_file` (`source_column`) names
+        the part of each row; then `path` can also be a folder, or a list of files. `files` is a pattern such as "*.csv"
+        for a folder. Parts that differ are refused until differ="keep", or `same` such as {"Quantity": "Qty"}.
+
+        Rows that your script made or fetched go in as they are: a Polars, pandas or Arrow table instead of a path, with
+        a name, and `origin` in your words, such as "orders of June, from the shop database". A password does not belong
+        there.
 
         With like="sales", or under the name of a table there is, the file is compared with that table. Values that
         do not fit its types are refused until accept_blanks=["weight"] makes them blank or own_types=["weight"] takes
         the type of the new file. True stands for all columns.
         """
-        from .data import import_table
+        from . import parts as several
+        from . import places
+        from .data import add_rows, import_table, table_name
 
-        return import_table(self.store, path, name, **options)
+        paths_ = isinstance(path, (str, Path)) or (
+            isinstance(path, list) and all(isinstance(p, (str, Path)) for p in path)
+        )
+        if not paths_:
+            if not name:
+                raise PipelineError('Give these rows a name: p.add(rows, "orders").', "usage")
+            if parts is not None or as_one or files:
+                raise PipelineError("parts, as_one and files are for files.", "usage")
+            return add_rows(self.store, path, name, origin=origin, **options)
+        if origin is not None:
+            raise PipelineError("A file has its own name as origin. Leave out origin.", "usage")
+        if not as_one and parts is None:
+            if isinstance(path, list):
+                raise PipelineError(
+                    "Add files one by one, or as_one=True to make one table of them.", "usage"
+                )
+            return import_table(self.store, path, name, **options)
+        paths = [Path(p) for p in path] if isinstance(path, list) else [Path(path)]
+        if len(paths) == 1 and paths[0].is_dir():
+            paths = several.files_in(paths[0], files)
+        first = Path(path[0] if isinstance(path, list) else path)
+        named = parts if isinstance(parts, list) else None
+        chosen = several.parts_of(paths, named)
+        if as_one:
+            if first.is_dir():
+                place = places.of_folder(first, paths, files, named)
+            elif named:
+                place = places.of_files(self.store, [{"path": p.path, "sheet": p.name} for p in chosen])
+            else:
+                place = places.of_files(self.store, [{"path": p} for p in paths])
+            return several.import_together(
+                self.store, chosen, name or table_name(first), source=first.name, place=place, **options
+            )
+        return several.import_each(self.store, chosen, several.names_for(chosen, name), **options)
+
+    def refresh(self, table: str, **options: Any) -> dict:
+        """Read the file or the folder of a table once more. `fresh` says whether anything was new, and `said` what. Then
+        the table is replaced, as `add` does under its name. Options: accept_blanks and own_types, as for `add`."""
+        from .refresh import refresh
+
+        return refresh(self.store, table, **options)
 
     def query(self, sql: str) -> pl.DataFrame:
         """Run SQL (DuckDB) over the tables of this project. After a split the test rows are left out."""
@@ -79,9 +152,12 @@ class Project:
         both have, whose blanks are filled), and alike=True for tables of one kind whose columns differ. Tables of different kinds each get their own link; `links`
         sets those one by one, see `combine.check`.
 
+        `same` pairs names that are spelled differently: same={"Acme Ltd.": "Acme Ltd"}, the name in `base` and the one
+        in the other table. `suggest_names` finds such pairs, and `unmatched` shows the rows without a match.
+
         In time: repeats="latest" (the last one known by then), "nearest" or "period", with known_by, dated, until,
         back="8 hours", back_of={column: length}, delay and same_day. With repeats="summary", known_by and dated it
-        summarizes only the time before each row, and last=20 puts the last 20 rows before it side by side. on=[] matches
+        summarizes only the time before each row, and rows_back=20 puts the last 20 rows before it side by side. on=[] matches
         by time alone.
 
         `like` takes all settings from a saved combination, for new tables of the same kind: base and tables stand
@@ -106,9 +182,39 @@ class Project:
         recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
         return combine.save(self.store, save, **recipe) if save else combine.check(self.store, **recipe)
 
+    def unmatched(
+        self,
+        base: str,
+        tables: str | list[str],
+        save: str | None = None,
+        on: Any = None,
+        side: str = "first",
+        **options: Any,
+    ) -> dict:
+        """The rows that `combine` with the same settings finds no match for, of `base` or with side="other" of the
+        added table. Shows them, or keeps them as a table with `save`. With several added tables, `of` names one."""
+        from . import alone, combine
+
+        others = [tables] if isinstance(tables, str) else tables
+        recipe = {"base": base, "tables": others, "on": combine.pairs(on), **options}
+        return alone.rows(self.store, side, name=save, **recipe)
+
+    def suggest_names(self, base: str, tables: str | list[str], on: Any = None, **options: Any) -> dict:
+        """Names of `base` without a match, each with those of the other table that are nearly the same. Nothing is
+        changed. Give the pairs that are right to `combine` as same={"Acme Ltd.": "Acme Ltd"}. Options: spelling
+        ("normal" or "loose"), column, of, and those of `combine`."""
+        from . import alone, combine
+
+        others = [tables] if isinstance(tables, str) else tables
+        return alone.suggest_names(
+            self.store, **{"base": base, "tables": others, "on": combine.pairs(on), **options}
+        )
+
     def stack(self, tables: list[str], save: str | None = None, **options: Any) -> dict:
         """Put tables with the same columns under each other. Shows the result, or keeps it with `save`.
 
+        A column with another name in one table gets that of the others with rename={"feb": {"Quantity": "Qty"}}. One
+        that is numbers here and text there is read with read={"amount": "number"}, or kept with "text".
         Without `save`, sample chooses the rows of the preview, as for `combine`.
         """
         from . import combine
@@ -129,6 +235,7 @@ class Project:
         )
 
     def types(self, table: str, accept_blanks: bool = False, **types: str) -> dict:
+        """The type of each column. With `types`, such as price="amount", change them first."""
         from .data import set_types, table_types
 
         set_types(self.store, table, types, accept_blanks=accept_blanks)
@@ -230,7 +337,7 @@ class Project:
         return save_copy(self.store, table, name, restore)
 
     def save_file(self, table: str, name: str) -> dict:
-        """Write a table as it is now to a .csv or .parquet file in the exports folder of the project."""
+        """Write a table as it is now to a .xlsx, .csv, .parquet or .duckdb file in the exports folder of the project."""
         from .data import save_file
 
         return save_file(self.store, table, name)
@@ -255,6 +362,16 @@ class Project:
         from .overview import overview
 
         return overview(self.store, table, understand, where)
+
+    def overview_since(
+        self, table: str, understand: str | None = None, where: str | None = None, against: str | None = None
+    ) -> dict | None:
+        """Which findings of the overview are new, gone, changed or the same within chance since the overview from
+        before the table changed, for example with next month's file. None when there is none from before. `choice` lists
+        the earlier ones, and `against` takes one by its `made_of`."""
+        from .overview_again import since
+
+        return since(self.store, table, understand, where, against)
 
     def about(self, table: str, column: str, second: str | None = None, where: str | None = None) -> dict:
         """One column: its blanks, odd values, the five columns that go with it most and its last months. With `second`:
@@ -346,16 +463,65 @@ class Project:
 
     def prep(self, table: str, prep: dict | str | None) -> dict:
         """Keep preparation settings with a table, for every new run that brings none of its own: "auto",
-        settings by name, or None for the standard ones."""
+        settings by name, the name of a saved one, or None for the standard ones."""
         from .data import set_prep
 
         return set_prep(self.store, table, prep)
+
+    def saved(self, kind: str | None = None, table: str | None = None) -> list[dict]:
+        """What you keep for all projects on this computer: "fixes" (with new columns), "preparation", "search" (values
+        to try), "block" and "report" (a pattern). With a table, `missing` names the columns it lacks."""
+        from .reuse import listed
+
+        return listed(kind, self.store, table)
+
+    def save_for_all(self, kind: str, name: str, note: str = "", **what: Any) -> dict:
+        """Keep something of this project for all projects. A name that is there gets a new version.
+
+        - `save_for_all("fixes", "bills", table="orders", which=[1, 3])`: all fixes, or those with these numbers
+        - `save_for_all("preparation", "customers", table="orders")`: the one of the table, or `prep=...`
+        - `save_for_all("search", "wide", model="lightgbm", search={...}, params={...})`
+        - `save_for_all("report", "monthly")`: headings, texts and questions of the open report, without its numbers
+
+        Use them with `use_fixes`, `prep`, `train(prep="customers@3", search="wide")` or `report().from_saved(name)`."""
+        from .reuse import save
+
+        return save(self.store, kind, name, note, **what)
+
+    def match_fixes(self, table: str, name: str) -> dict:
+        """The columns that saved fixes need, each with the ones of this table that it could be."""
+        from .reuse import matches
+
+        return matches(self.store, table, name)
+
+    def use_fixes(self, table: str, name: str, columns: dict[str, str] | None = None, **options: Any) -> dict:
+        """Put a copy of saved fixes behind those of a table. `columns` says what a column is called here:
+        `{"Total due": "amount"}`. Options: `save=False` only shows a few rows; `instead=True` replaces the ones that
+        came from these saved fixes before."""
+        from .reuse import use_fixes
+
+        return use_fixes(self.store, table, name, columns, **options)
 
     def frame(self, table: str, scope: str = "auto") -> pl.DataFrame:
         """The typed table as a polars DataFrame. After a split the test rows are left out."""
         from .data import scoped_scan
 
         return scoped_scan(self.store, table, scope)[0].collect()
+
+    def save_tables(self, kind: str = "parquet") -> dict:
+        """Write every table to a file of its own, in a new folder of the exports: "parquet", "csv" or "duckdb"."""
+        from .storage import save_tables
+
+        return save_tables(self.store, kind)
+
+    def storage(self, form: str | None = None, *, convert: bool = False) -> dict:
+        """How the project keeps its tables. Choose "duckdb" or "parquet" for what is stored from now on, and with
+        `convert` also move the tables that are stored already."""
+        from . import storage
+
+        if convert:
+            return storage.convert_storage(self.store, form=form)
+        return storage.set_storage(self.store, form) if form else storage.storage(self.store)
 
     def assistants(
         self,
@@ -364,15 +530,17 @@ class Project:
         keep_days: int | None = None,
         allow: list[str] | None = None,
         things: list[str] | None = None,
+        people: list[str] | None = None,
     ) -> dict:
         """What AI assistants may receive from this project, what they did, and how to connect one. `send` is
-        "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that an
-        assistant made with SQL and whose numbers it may receive. `things` names columns with the use ID or Group
-        that stand for things, such as shops, and not for people."""
+        "results" or "rows"; columns in `never` do not exist for them. `allow` names tables that do
+        not show how many people are behind them, and whose numbers may be sent. `people` says which columns name
+        people, each as "table.column", or "table" if none does; until then no number about an imported table is sent.
+        `things` names columns that stand for things, such as shops. Both add to what was said before."""
         from . import assistants
 
-        if any(v is not None for v in (send, never, keep_days, allow, things)):
-            assistants.choose(self.store, send, never, keep_days, allow, things)
+        if any(v is not None for v in (send, never, keep_days, allow, things, people)):
+            assistants.choose(self.store, send, never, keep_days, allow, things, people)
         return assistants.overview(self.store, self.store.path)
 
     def log(self, by: str | None = None) -> list[dict]:
@@ -397,6 +565,7 @@ class Project:
         return free_space(self.store, items, accept_losses)
 
     def profile(self, table: str, **options: Any) -> dict:
+        """Describe every column, and warn about columns that give the answer away. Options: columns, scoring_table."""
         from .profile import profile
 
         return profile(self.store, table, **options)
@@ -404,6 +573,7 @@ class Project:
     # ---- questions
 
     def summarize(self, table: str, by: str | list[str], **options: Any) -> dict:
+        """One row per group, with the number of rows behind each figure. Options: value, how, where, limit."""
         from .explore import summarize
 
         return summarize(self.store, table, [by] if isinstance(by, str) else by, **options)
@@ -458,6 +628,7 @@ class Project:
         return find_kind(text)
 
     def saved_charts(self) -> list[dict]:
+        """The charts saved in the project."""
         from .chartmaker import saved_charts
 
         return saved_charts(self.store)["charts"]
@@ -475,11 +646,13 @@ class Project:
         return open_chart(self.store, name)
 
     def delete_chart(self, name: str) -> dict:
+        """Delete a saved chart. The tables stay as they are."""
         from .chartmaker import delete_chart
 
         return delete_chart(self.store, name)
 
     def dashboards(self) -> list[dict]:
+        """The dashboards of the project."""
         from .dashboards import dashboards
 
         return dashboards(self.store)
@@ -518,6 +691,7 @@ class Project:
         return one_number(self.store, table, up, summary, **options)
 
     def delete_dashboard(self, name: str) -> dict:
+        """Delete a dashboard. Its charts stay saved."""
         from .dashboards import delete_dashboard
 
         return delete_dashboard(self.store, name)
@@ -525,6 +699,7 @@ class Project:
     def explain_change(
         self, table: str, value: str, before: str, after: str, segments: list[str], **options
     ) -> dict:
+        """Why an average or total changed between two sets of rows, given as filters. Options: how, where, family."""
         from .explore import explain_change
 
         return explain_change(self.store, table, value, before, after, segments, **options)
@@ -551,6 +726,8 @@ class Project:
         return describe_groups(self.store, table, columns, group, **options)
 
     def compare_groups(self, table: str, value: str, group: str, **options: Any) -> dict:
+        """Whether a number differs between groups. Options: groups, pair, method, permutation, one_row,
+        smallest_effect, where, family."""
         from .stats import compare_groups
 
         return compare_groups(self.store, table, value, group, **options)
@@ -574,6 +751,7 @@ class Project:
         return test(self.store, table, first, second, **options)
 
     def regression(self, table: str, outcome: str, factors: list[str], **options: Any) -> dict:
+        """The effect of each factor with the others held equal. Options: cluster, references, where, family."""
         from .stats import regression
 
         return regression(self.store, table, outcome, factors, **options)
@@ -650,7 +828,8 @@ class Project:
         return save_result(self.store, _run_id(run), name)
 
     def make_list(self, run: dict | str | int, rows: int | None = None, **options: Any) -> dict:
-        """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file."""
+        """A file with flagged rows and random others, for a person to write a verdict on. Options: others, seed, file, and
+        kind: csv, or xlsx for Excel."""
         from .checklist import make_list
 
         return make_list(self.store, _run_id(run), rows, **options)
@@ -698,7 +877,8 @@ class Project:
         """Set test rows aside. Forecasting projects: horizon, every, combine, gaps, season,
         step, delay, level, and events with before_events and after_events. `events` are holidays and other special days:
         {"2024-12-25": "Christmas"}, pairs, or lines of text. `levels`, such as ["region", "shop"], also shows totals by
-        these columns and of all series."""
+        these columns and of all series. `keep` names another table with the same rows, such as an older version of the
+        file, whose test rows are the test rows here too."""
         from .training import make_split
 
         return make_split(self.store, table, strategy, **options)
@@ -708,6 +888,19 @@ class Project:
         from .features import preview
 
         return preview(self.store, model, prep, **options)
+
+    def prepared(self, run: dict | str | int, member: str | None = None) -> pl.DataFrame:
+        """The rows as the model got them, after the preparation: row number, fold, target and all columns. Never test
+        rows. `member` names one model of a stack. Own folds from this table give scores that are too good."""
+        from .prepared import prepared_table
+
+        return prepared_table(self.store, _run_id(run), member)[0]
+
+    def save_prepared(self, run: dict | str | int, out: str | Path, member: str | None = None) -> dict:
+        """The same as a .csv or .parquet file."""
+        from .prepared import save_prepared
+
+        return save_prepared(self.store, _run_id(run), out, member)
 
     def suggest_prep(self) -> list[dict]:
         """What the usual preparation would miss: cells with several answers, and the parts of dates. Each one says
@@ -729,18 +922,20 @@ class Project:
 
         return look(self.store, split)
 
-    def train(self, model: str, **options: Any) -> dict:
-        """Train on the folds and score on validation rows. Options: params, grid, prep, features, metric, log_target, target_scale,
-        threshold, handle, calibrate, learn_weight, smote, directions, seeds, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
+    def train(self, model: str | None = None, *, from_trial: Any = None, **options: Any) -> dict:
+        """Train on the folds and score on validation rows. `from_trial=(12, 7)` trains trial 7 of run 12 as a model of
+        its own, with everything else as it was there. Options: params, grid, prep, features, metric, log_target, target_scale,
+        threshold, handle, calibrate, learn_weight, smote, directions, seeds, range, seed, label, and for survival projects `at` (the time that chances are about) and `within`."""
         from .training import train
 
-        return train(self.store, model, **options)
+        return train(self.store, model, from_trial=from_trial, **options)
 
     def tune(
         self,
-        model: str = "auto",
+        model: str | None = None,
         grid: dict[str, list] | None = None,
         *,
+        continue_from: Any = None,
         trials: int | None = None,
         minutes: float | None = None,
         trial_seconds: float | None = None,
@@ -757,6 +952,9 @@ class Project:
         `space` says which settings to try, as in `{"num_leaves": {"from": 8, "to": 128}, "prep.groups": [0, 4]}`.
         The model "auto" searches over several kinds of models: those in `models`, or all that suit the table.
         `stack` also tries the best ones together. `usual_space` shows where each setting is looked for.
+
+        `continue_from=12` goes on with the search of run 12, or with one that was cut off, by the name of its file in
+        the folder `searches`. Then `trials` and `minutes` say how much more, and `space` may try other values.
         """
         from .training import train
 
@@ -769,6 +967,11 @@ class Project:
             "stack": stack or None,
         }
         wanted = {k: v for k, v in wanted.items() if v is not None}
+        if continue_from is not None:
+            return train(
+                self.store, model, grid=grid, search=wanted, continue_from=_run_id(continue_from), **options
+            )
+        model = model or "auto"
         if grid is None:
             return train(self.store, model, search=wanted, **options)
         if wanted:
@@ -846,6 +1049,7 @@ class Project:
         return allow_file(self.store, file, show_file(self.store, file)["sha256"])
 
     def remove_metric(self, name: str) -> dict:
+        """Take a score of your own off the list. Runs scored with it keep their numbers."""
         from .scores import remove_metric
 
         return remove_metric(self.store, name)
@@ -886,11 +1090,36 @@ class Project:
         return show(self.store, _run_id(run), metric)
 
     def compare(self, *runs: dict | str | int, metric: str | None = None) -> dict:
+        """Compare runs fold by fold: the difference, its range, and whether it could be chance."""
         from .training import compare
 
         return compare(self.store, [_run_id(r) for r in runs], metric)
 
+    def side_by_side(
+        self, first: dict | str | int, second: dict | str | int | None = None, metric: str | None = None
+    ) -> dict:
+        """Two runs in detail: what was set otherwise, the scores in each fold, and on how many validation rows both,
+        one or none was right. Without a `second` run, the best other one on the same rows."""
+        from .side_by_side import side_by_side
+
+        return side_by_side(self.store, _run_id(first), None if second is None else _run_id(second), metric)
+
+    def weak_spots(
+        self,
+        run: dict | str | int,
+        smallest: int = 50,
+        columns: list[str] | None = None,
+        seed: int = 42,
+        again: bool = False,
+    ) -> dict:
+        """The groups of rows for which the answers of a run could be put right, at most five. Finding none does not
+        mean that there is none. The result is kept, and worked out anew only with other settings or `again`."""
+        from .weak import weak_spots
+
+        return weak_spots(self.store, _run_id(run), smallest, columns, seed, again)
+
     def slices(self, run: dict | str | int, column: str) -> dict:
+        """The scores for each value of a column, and a 95% range of the run's own score."""
         from .training import slices
 
         return slices(self.store, _run_id(run), column)
@@ -1014,7 +1243,7 @@ class Project:
         return limit(self.store, _run_id(run), handle, threshold)
 
     def largest_errors(self, run: dict | str | int, limit: int = 10) -> list[dict]:
-        """The validation rows the run got most wrong."""
+        """The validation rows the run got most wrong, with what the model read there."""
         from .insight import largest_errors
 
         return largest_errors(self.store, _run_id(run), limit)
@@ -1027,31 +1256,39 @@ class Project:
 
     def out_of_fold(self, run: dict | str | int) -> pl.DataFrame:
         """Row number, fold, actual value and out-of-fold prediction, for your own diagnostics."""
-        import polars as pl
-
         from .training import get_run
 
-        return pl.read_parquet(
-            self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof.parquet", glob=False
-        )
+        return store_files.read(self.store.path / "runs" / get_run(self.store, _run_id(run))["id"] / "oof")
 
     def final_evaluation(self, run: dict | str | int, by: str = "") -> dict:
+        """Score a run on the locked test rows. This is recorded, with your name in `by`."""
         from .training import final_evaluation
 
         return final_evaluation(self.store, _run_id(run), by)
 
-    def predict(self, run: dict | str | int, source: str | Path, out: str | Path, **options: Any) -> dict:
-        """Score a file or an imported table. Options: output, contract, reasons, run_key, plan, rejects, and rename for columns
-        that the model knows under another name: {"Income": "income"}. For a model of the time until something happens
-        also since, the column with how long each row has been there, and ahead."""
-        from .export import note_scoring, score_table_file
+    def predict(
+        self,
+        run: dict | str | int,
+        source: str | Path | dict[str, str | Path],
+        out: str | Path,
+        **options: Any,
+    ) -> dict:
+        """Score a file or an imported table. Options: output ("range" adds the range around a predicted
+        number), contract, reasons, run_key, plan, rejects, and rename for columns that the model knows under another name: {"Income": "income"}. A run that learned from
+        tables that were put together also takes new files of those tables: {"patients": "new.csv", "visits":
+        "visits.csv"}. A table that is left out is the one in the project. For a model of the time until something happens also since, the column with how
+        long each row has been there, and ahead."""
+        from .export import note_scoring, score_originals, score_table_file
         from .scoring import Scorer, score_file
         from .training import get_run, learned
 
         found = get_run(self.store, _run_id(run))
         scorer = Scorer(self.store.path / "runs" / found["id"], f"run {found['id']}")
         scorer.learned = learned(self.store, found, scorer)
-        if str(source) in self.store.manifest()["tables"]:
+        if isinstance(source, dict):
+            result = score_originals(self.store, scorer, source, out, **options)
+            source = ", ".join(Path(s).name for s in source.values() if s)
+        elif str(source) in self.store.manifest()["tables"]:
             result = score_table_file(self.store, scorer, str(source), Path(out), **options)
         else:
             result = score_file(scorer, source, out, **options)
@@ -1139,31 +1376,119 @@ class Project:
 
     # ---- operations
 
-    def register(self, run: dict | str | int, name: str) -> dict:
+    def register(
+        self,
+        run: dict | str | int,
+        name: str,
+        *,
+        meant_for: str | None = None,
+        not_meant_for: str | None = None,
+        contact: str | None = None,
+    ) -> dict:
+        """Package a run as the next version of a model. The three answers go into its card, and an empty one is a
+        failed check before production. Left out, they are those of the version before."""
         from .registry import register
 
-        return register(self.store, _run_id(run), name)
+        return register(self.store, _run_id(run), name, meant_for, not_meant_for, contact)
+
+    def model_card(self, model: str, **answers: str) -> dict:
+        """The card of a version such as "churn@2", as `text` and `uses`. Give `meant_for`, `not_meant_for` or `contact`
+        to complete it."""
+        from .registry import model_card
+
+        return model_card(self.store, model, **answers)
+
+    def lineage(self, file: str | Path) -> dict:
+        """Trace a prediction file back to its model, run, test rows and training data."""
+        from .registry import lineage
+
+        return lineage(self.store, file)
 
     def models(self) -> list[dict]:
+        """The registered models and their versions."""
         from .registry import list_models
 
         return list_models(self.store)
 
+    def renew(
+        self,
+        model: str,
+        source: str | Path,
+        *,
+        key: str | None = None,
+        actual: str | None = None,
+        options: dict | None = None,
+        save: str | None = None,
+        by: str = "",
+    ) -> dict:
+        """Train a registered model again with the rows whose outcome is known by now, and register the next version. It
+        does not go live. `source` is a table or a file with the ids and the inputs. The outcomes come from the record of
+        use, or from the column `actual` of the source."""
+        from .collected import train_again
+
+        return train_again(self.store, model, str(source), key, actual, options, save, by)
+
+    def again(self, table: str, file: str | Path | None = None, **asked: Any) -> dict:
+        """Put a new file in the place of the one of a table, and make everything again that was made from it: tables,
+        charts and results of the report, which go into a new report beside the old one. Without a file, only what is
+        out of date is made again.
+
+        Options: runs=True trains the models again too, or runs=[3, 5] only these; same_report=True replaces the old
+        results; title names the new report; results_too=False leaves the report alone; options says how to read the
+        file; accept_blanks and own_types are those of `add`. After a refusal, accept_repeats=True lets a combination
+        repeat rows, and new_columns="fold" or "leave" says what becomes of a new visit_4."""
+        from .again import again
+
+        return again(self.store, table, file, **asked)
+
+    def look_again(self, table: str, file: str | Path | None = None, **asked: Any) -> dict:
+        """What differs in a new file for a table, and what `again` would make again. Nothing is changed."""
+        from .again import look
+
+        return look(self.store, table, file, **asked)
+
+    def renewals(self, table: str | None = None) -> list[dict]:
+        """What was made again so far with which file, the latest first."""
+        from .again import renewals
+
+        return renewals(self.store, table)
+
+    def compare_versions(
+        self,
+        first: str,
+        second: str | None = None,
+        source: str | None = None,
+        *,
+        key: str | None = None,
+        actual: str | None = None,
+        options: dict | None = None,
+        by: str = "",
+    ) -> dict:
+        """Whether a version such as "churn@3" is better than another one, by default the one in production, on rows that
+        neither learned from. `source` is a table or a file with outcomes; without it the locked test rows of the first
+        version are opened for both, which is recorded."""
+        from .against import compare_versions
+
+        return compare_versions(self.store, first, second, source, key, actual, options, by)
+
     def promote(self, name: str, version: int, *, by: str, reason: str, **options: Any) -> dict:
+        """Make a version the one in use. A failed check stops it, unless `waive=True`."""
         from .registry import promote
 
         return promote(self.store, name, version, by=by, reason=reason, **options)
 
     def rollback(self, name: str, *, by: str, reason: str, **options: Any) -> dict:
+        """Go back to the version in use before, or to the version `to`."""
         from .registry import rollback
 
         return rollback(self.store, name, by=by, reason=reason, **options)
 
-    def drift(self, model: str, source: str | Path, **options: Any) -> dict:
-        """Compare new rows with the rows a registered model was trained on."""
+    def drift(self, model: str, source: str | Path | dict[str, str | Path], **options: Any) -> dict:
+        """Compare new rows with the rows a registered model was trained on. `source` as in `predict`."""
         from .actions import drift_check
 
-        return drift_check(self.store, model=model, source=str(source), **options)
+        source = source if isinstance(source, dict) else str(source)
+        return drift_check(self.store, model=model, source=source, **options)
 
     def live_use(self, model: str, **options: Any) -> dict:
         """How a model that is watched did in use, over time. Options: every, min_rows, warn, alert."""
@@ -1204,7 +1529,8 @@ def _run_id(run: dict | str | int) -> str | int:
 
 
 def create(path: str | Path, task: str = "analysis", name: str | None = None) -> Project:
-    """Start a project in a new folder. Task: analysis, classification, regression or forecasting."""
+    """Start a project in a new folder. Task: analysis, classification, regression, survival or
+    forecasting."""
     Store.create(path, task, name)
     return Project(path)
 

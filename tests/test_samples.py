@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 import lowcodeml as lc
-from lowcodeml import clean, overview, profile, samples
+from lowcodeml import clean, overview, profile, samples, store_files
 from lowcodeml.portable import ROW
 
 
@@ -59,7 +59,7 @@ def test_another_table_another_sample_and_no_test_rows(tmp_path, small_samples):
     after = samples.prepare(p.store, "t")
     assert after != before and not before.exists()
     split = p.store.manifest()["active_split"]["id"]
-    test = pl.read_parquet(p.store.path / "splits" / split / "test.parquet")[ROW]
+    test = store_files.read(p.store.path / "splits" / split / "test")[ROW]
     some = samples.some_rows(p.store, "t", ["up"], 3_000)
     more, _ = samples.rare_rows(p.store, "t", "yes", samples.some_rows(p.store, "t", ["yes"], 3_000))
     for rows in (pl.read_parquet(after)[ROW], some[ROW], more[ROW]):

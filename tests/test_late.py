@@ -132,7 +132,7 @@ def shop(request, tmp_path_factory):
     p.split("old")
     run = p.train(request.param, at=180)
     p.final_evaluation(run)
-    p.register(run, "leavers")
+    p.register(run, "leavers", meant_for="calls", not_meant_for="prices", contact="Ada")
     p.promote("leavers", 1, by="Test", reason="first")
     return p
 

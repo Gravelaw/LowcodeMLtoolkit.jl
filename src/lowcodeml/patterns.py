@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import networks, own_code, portable_network, sql
+from . import networks, originals, own_code, portable_network, sql, store_files
 from . import portable as core
 from . import rules as table_rules
 from .folds import usable_cores
@@ -73,7 +73,7 @@ def find_groups(
     method: str = "kmeans",
     metric: str | None = None,
     features: list[str] | None = None,
-    prep: dict | None = None,
+    prep: dict | str | None = None,
     learn_weight: bool = True,
     seed: int = 42,
     threads: int | None = None,
@@ -111,7 +111,7 @@ def find_unusual(
     method: str = "distance",
     params: dict | None = None,
     features: list[str] | None = None,
-    prep: dict | None = None,
+    prep: dict | str | None = None,
     learn_weight: bool = True,
     seed: int = 42,
     threads: int | None = None,
@@ -303,14 +303,17 @@ def _find(
     asked: dict | None = None,
     metric: str | None = None,
     features: list[str] | None,
-    prep: dict | None,
+    prep: dict | str | None,
     learn_weight: bool,
     seed: int,
     threads: int | None,
     label: str,
     progress: Progress,
 ) -> dict:
-    from . import insight  # it explains unusual rows, so it imports this module
+    from . import (
+        insight,  # it explains unusual rows, so it imports this module
+        reuse,
+    )
 
     started, clock = now(), time.perf_counter()
     params, drawn = core.check_pattern(method, task, params), None
@@ -320,11 +323,8 @@ def _find(
         if params["network"]:
             drawn = networks.get_network(store, params["network"])
             params["network"] = f"{drawn['name']}@{drawn['version']}"
-    prep = _check_prep(prep, task)
-    if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
-        raise PipelineError(
-            "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
-        )
+    prep, mark = reuse.split_prep(prep)
+    prep = dict(core.AUTO_PREP) if prep == "auto" else prep
     source = _source(store, table)
     tables.wait_for_yes(store, table)
     lf, scope = tables.scoped_scan(store, table)
@@ -336,6 +336,16 @@ def _find(
     if case := asked.get("known"):
         chosen = _without_known(store, table, schema, source, case["column"], chosen, features, notes)
     notes += tables.outdated_note(store, table)
+    if mark:
+        prep, said = reuse.for_columns(prep, mark, chosen, table)
+        notes += said
+        # It names every setting. Those left as they are for models are left as they are here.
+        prep = {k: v for k, v in prep.items() if v != core.DEFAULT_PREP.get(k)}
+    prep = _check_prep(prep, task)
+    if "keep" in [s.get("numeric_missing") for s in (prep, *prep["columns"].values())]:
+        raise PipelineError(
+            "Rows with gaps cannot be compared. Fill missing numbers with median, mean or zero."
+        )
     weight = _weighed(source, method, chosen, learn_weight, notes)
     once = source["once"] if weight else None
     core.check_prep(prep, chosen)
@@ -378,6 +388,7 @@ def _find(
         "inputs": inputs,
         "steps": steps,
         "prep": prep,
+        **({"prep_from": mark} if mark else {}),
         "model": method,
         "params": params,
         "share": share,
@@ -460,7 +471,7 @@ def _find(
         if usual:
             write_json(work / insight.CENTER, {"usual": usual})
         kept = {ROW: df[ROW], "answer": answers, **({"weight": df[weight]} if weight else {})}
-        pl.DataFrame(kept).write_parquet(work / "rows.parquet")
+        store_files.write(store, pl.DataFrame(kept), work / "rows")
         run = {
             "created": started,
             "label": label or core.PATTERNS[method]["label"],
@@ -494,6 +505,7 @@ def _find(
             "portable_sha256": core.hashlib.sha256(engine).hexdigest(),
             "notes": notes,
         }
+        run |= originals.remember(store, source["snapshot"], fitted["spec"], work)
         write_json(work / "run.json", run)
     return trained(store, "groups found" if task == "clustering" else "unusual rows found")
 
@@ -685,7 +697,7 @@ def _label_shares(
     if rows is not None:
         text, weight = text.filter(rows), None if weight is None else weight.filter(rows)
     if weight is None:
-        return dict(text.value_counts(normalize=True).iter_rows())
+        return dict(text.value_counts(normalize=True, name="__rows").iter_rows())
     sums = pl.DataFrame({"v": text, "w": weight}).group_by("v").agg(pl.col("w").sum() / weight.sum())
     return dict(sums.iter_rows())
 
@@ -759,7 +771,7 @@ def _offer_names(
             continue
         if not any(g.get("name") for g in run["result"]["groups"]):
             continue
-        earlier = pl.read_parquet(store.path / "runs" / run["id"] / "rows.parquet", glob=False)
+        earlier = store_files.read(store.path / "runs" / run["id"] / "rows")
         both = pl.DataFrame({ROW: rows, "now": answers}).join(earlier, on=ROW, how="full", coalesce=True)
         now_, before = both["now"].fill_null(0).to_numpy(), both["answer"].fill_null(0).to_numpy()
         for group in groups:
@@ -1415,7 +1427,7 @@ def explain_unusual(fitted: dict, rows: pl.DataFrame, usual: dict) -> list[dict]
 
 def learned_rows(store: Store, run: dict) -> pl.DataFrame:
     """Number and answer of every row the run learned from."""
-    return pl.read_parquet(store.path / "runs" / run["id"] / "rows.parquet", glob=False)
+    return store_files.read(store.path / "runs" / run["id"] / "rows")
 
 
 def save_result(store: Store, run_id: str | int, name: str) -> dict:
@@ -1466,10 +1478,9 @@ def keep_rows(
     keep their types and roles, unless `types` or `roles` say otherwise."""
 
     def fetch(work: Path) -> tuple[Path, dict]:
-        file = work / "source.parquet"
-        kept.write_parquet(file)
+        file = store_files.write(store, kept, work / "source")
         title = f"run {run['id']} on {run['table']}"
-        meta = tables.new_meta(title, core.sha256_file(file), file.stat().st_size, {}, [])
+        meta = tables.new_meta(title, store_files.rows_sha256(file), file.stat().st_size, {}, [])
         meta["source"]["origins"] = run["origins"]
         filled = tables.fills_ahead(run["steps"], "regression", now=True)
         known = run["table"] in store.manifest()["tables"]

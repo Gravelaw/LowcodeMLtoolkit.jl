@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import inspect
 import json
 import shutil
@@ -17,6 +16,10 @@ import polars as pl
 
 from . import (
     about,
+    again,
+    against,
+    alone,
+    as_shown,
     beside,
     blanks,
     chartmaker,
@@ -26,6 +29,7 @@ from . import (
     clean,
     cluster,
     codes,
+    collected,
     combine,
     corrections,
     dashboards,
@@ -37,28 +41,42 @@ from . import (
     forecasting,
     formulas,
     insight,
+    library,
+    locked,
+    look,
+    matches,
     measures,
     networks,
     notes,
     origin,
+    originals,
     outcomes,
     overview,
+    overview_again,
     own_code,
+    parts,
     patterns,
+    places,
+    prepared,
     queries,
     rare,
+    refresh,
     registry,
     related,
     renames,
     renewal,
     reshape,
+    reuse,
     samples,
     scores,
+    several,
+    side_by_side,
     similar,
     space,
     sql,
     standout,
     stats,
+    storage,
     summary,
     survival,
     target,
@@ -69,9 +87,10 @@ from . import (
     visits,
     watch,
     watched,
+    weak,
 )
 from . import rules as table_rules
-from .portable import PipelineError
+from .portable import PipelineError, sha256_file
 from .profile import profile
 from .project import TASKS, Store, check_name
 from .scoring import Scorer
@@ -79,13 +98,91 @@ from .scoring import Scorer
 Progress = Callable[[str, float | None], None]
 
 
-@functools.wraps(data.import_table)
-def import_table(store: Store, path: str | Path, *args: Any, **options: Any) -> dict:
-    """Import a file. An upload from the browser is removed once its rows are in the project."""
-    result = data.import_table(store, path, *args, **options)
+def import_table(
+    store: Store, path: str | Path, name: str | None = None, keep: bool = False, **options: Any
+) -> dict:
+    """Import a file, see `data.import_table`. An upload from the browser is removed once its rows are in the project,
+    unless there is more to `keep` it for, such as other sheets."""
+    result = data.import_table(store, path, name, **options)
+    if not keep:
+        _forget_upload(store, path)
+    return result
+
+
+_known = inspect.signature(data.import_table)  # so that `run_action` can refuse a setting that does not exist
+import_table.__signature__ = _known.replace(  # type: ignore[attr-defined]
+    parameters=[
+        *_known.parameters.values(),
+        inspect.Parameter("keep", inspect.Parameter.KEYWORD_ONLY, default=False),
+    ]
+)
+
+
+def _forget_upload(store: Store, path: str | Path) -> None:
     folder = Path(path).parent
     if folder.parent == store.path / ".tmp" and folder.name.startswith("upload-"):
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def look_at_file(
+    store: Store, path: str, like: str | None = None, progress: Progress | None = None, **options: Any
+) -> dict:
+    """What a file holds, before it is added. Nothing is saved. With `like`, it is read as the next file of that table."""
+    (store.path / ".tmp").mkdir(exist_ok=True)
+    before = None
+    if like:
+        entry = store.table_entry(like)
+        given = {k: v for k, v in options.items() if v is not None}
+        options = data.settings_like(store, like, Path(path)) | given
+        before = lambda found: data.types_like(store, entry, found)  # noqa: E731
+    say = progress or training.silent
+    seen = look.look(path, folder=store.path / ".tmp", before=before, progress=say, **options)
+    of = data.prepared_of(store, like) if like else None
+    if of and not locked.known_file(store, sha256_file(path)):
+        seen["warnings"] = [data.not_known_again(of, "would not be")]
+    return seen
+
+
+def import_together(
+    store: Store,
+    sources: list[dict],
+    name: str,
+    source: str,
+    progress: Progress | None = None,
+    folder: dict | None = None,
+    **options: Any,
+) -> dict:
+    """Several files, or several sheets or tables of files, as one table, see `parts.from_sources`. `folder` has the
+    `path` of the folder when the sources are all its files, and the pattern `files` that chose them."""
+    if folder:
+        found = [Path(s["path"]) for s in sources]
+        place = places.of_folder(Path(folder["path"]), found, folder.get("files"))
+    else:
+        place = places.of_files(store, sources)
+    done = parts.import_together(
+        store,
+        parts.from_sources(sources),
+        name,
+        source=source,
+        place=place,
+        progress=progress or training.silent,
+        **options,
+    )
+    for one in sources:
+        _forget_upload(store, one["path"])
+    return done
+
+
+def look_again(store: Store, table: str, path: str | Path | None = None, **asked: Any) -> dict:
+    """See `again.look`. An upload stays, because it is needed again when the person goes on."""
+    return again.look(store, table, path, **asked)
+
+
+def do_again(store: Store, table: str, path: str | Path | None = None, **asked: Any) -> dict:
+    """See `again.again`. An upload from the browser is removed once its rows are in the project."""
+    result = again.again(store, table, path, **asked)
+    if path is not None:
+        _forget_upload(store, path)
     return result
 
 
@@ -93,7 +190,7 @@ def set_task(store: Store, task: str) -> dict:
     if task not in TASKS:
         raise PipelineError(f"Unknown task '{task}'. Use one of: {', '.join(TASKS)}.")
 
-    before, locked = store.manifest()["task"], data.locks(store.manifest())
+    before, open_now = store.manifest()["task"], locked.holds(store) if task == "analysis" else []
 
     def change(manifest: dict) -> None:
         if manifest["task"] != task:
@@ -103,10 +200,8 @@ def set_task(store: Store, task: str) -> dict:
             active = manifest.pop("active_split", None)
             if active:  # another question, but the rows stay locked
                 manifest.setdefault("locks", {})[active["table"]] = active["id"]
-            if task == "analysis" and (
-                locked := data.locks(manifest)
-            ):  # it needs every row; this is remembered
-                released = {*manifest.get("released", []), *locked.values()}
+            if open_now:  # it needs every row; this is remembered
+                released = {*manifest.get("released", []), *open_now}
                 manifest["released"] = sorted(released)
                 manifest.pop("locks", None)
             if task == "analysis":
@@ -116,8 +211,8 @@ def set_task(store: Store, task: str) -> dict:
     store.update(change)
     if before != task:
         store.audit("purpose changed", before=before, after=task)
-        if locked and task == "analysis":
-            store.audit("test rows released", splits=sorted(locked.values()))
+        if open_now:
+            store.audit("test rows released", splits=sorted(open_now))
     return {"task": task}
 
 
@@ -147,10 +242,13 @@ def set_prep(store: Store, table: str, prep: dict | str | None, revision: int | 
 def remove_table(store: Store, table: str) -> dict:
     """Take a table out of the project. Its files stay until `space.free_space`, because runs may need them."""
     store.table_entry(table)
+    held = locked.without(store, table)
 
     def change(manifest: dict) -> None:
         del manifest["tables"][table]
         data.unlock(manifest, table)
+        locked.lock(manifest, held)
+        matches.forget(manifest, table)
 
     store.update(change)
     store.audit("table removed", table=table)
@@ -159,7 +257,7 @@ def remove_table(store: Store, table: str) -> dict:
 
 def score(
     store: Store,
-    source: str,
+    source: str | None = None,
     model: str | None = None,
     run: str | None = None,
     output: str = "label",
@@ -172,19 +270,21 @@ def score(
     ahead: float | None = None,
     skip_bad: bool = False,
     rename: dict[str, str] | None = None,
+    original_tables: dict[str, str | None] | None = None,
 ) -> dict:
-    """Score a table of the project into its exports folder. `live` counts its rows as use of the model, and `plan` gives
-    columns that a forecast knows in advance another value. `since` and `ahead` are for rows already under way, see
-    `scoring.score_file`. With `skip_bad` rows with a value that does not fit go to a file beside it, instead of stopping
-    the others. `rename` says which columns the model knows under another name: {column of the table: input of the
-    model}."""
+    """Score a table of the project into its exports folder. With `original_tables`, the rows come from the tables behind the
+    one that the model learned from: {name then: table with the new rows}. `live` counts its rows as use of the model, and
+    `plan` gives columns that a forecast knows in advance another value. `since` and `ahead` are for rows already under
+    way, see `scoring.score_file`. With `skip_bad` rows with a value that does not fit go to a file beside it, instead of
+    stopping the others. `rename` says which columns the model knows under another name: {column of the table: input of
+    the model}."""
     if Path(name).name != name or name.startswith("."):
         raise PipelineError("The output needs a plain file name.")
     out = store.path / "exports" / name
     example = None
     if contract:
         meta = data.table_meta(store, contract)
-        example = store.path / "data" / meta["id"] / meta["file"]
+        example = data.checked_source(store, meta["id"])
     recorder = None
     if live and (run or not model):
         raise PipelineError("Only a registered model has a record of its use.", "usage")
@@ -200,6 +300,20 @@ def score(
         raise PipelineError("Choose a run or a registered model.")
     if live:
         recorder = watch.recorder_for(folder)
+    if original_tables is not None:
+        if strange := [t for t in original_tables.values() if t and t not in store.manifest()["tables"]]:
+            raise PipelineError(
+                f"There is no table {', '.join(strange)}. Import the file first.", "not_found"
+            )
+        options = {"output": output, "contract": example, "reasons": reasons, "with_ids": True}
+        options |= {"plan": plan, "since": since, "ahead": ahead}
+        options["rejects"] = out.with_name(f"{out.stem}.rejected.csv") if skip_bad else None
+        with recorder or contextlib.nullcontext():
+            result = export.score_originals(store, scorer, original_tables, out, recorder=recorder, **options)
+        export.note_scoring(store, scorer, ", ".join(filter(None, original_tables.values())), result)
+        return result
+    if not source:
+        raise PipelineError("Choose the table with the rows first.", "usage")
     columns = data.table_meta(store, source)["columns"]
     try:
         result = export.score_table_file(
@@ -289,6 +403,27 @@ def renew_block(store: Store, graph: dict, node: str) -> dict:
     return networks.renew_block(networks.plain(graph), node)
 
 
+def saved_one(store: Store, kind: str, name: str, table: str | None = None) -> dict:
+    """One saved thing, and which of its columns the table lacks."""
+    found = reuse.entry(kind, name)
+    return {**found, "missing": reuse.missing(store, table, found) if table and "columns" in found else []}
+
+
+def read_saved_file(
+    store: Store, text: str, name: str | None = None, only: str | None = None, keep: bool = False
+) -> dict:
+    """What a file of a saved thing holds, and with `keep`, that as the next version here."""
+    found = library.from_file(text, name, only, keep)
+    if keep:
+        return found
+    content = found.pop("content")
+    return {
+        **found,
+        **reuse.told(found["kind"], content),
+        "taken": found["name"] in library.names(found["kind"]),
+    }
+
+
 def delete_block(store: Store, name: str) -> dict:
     return networks.delete_block(name)
 
@@ -298,6 +433,13 @@ def tried_row(store: Store, model: str | int, **asked: Any) -> dict:
     from .report import finding_of
 
     return finding_of(store, "try_row", {"run": model, **asked})
+
+
+def as_finding(store: Store, tool: str, arguments: dict) -> dict:
+    """A result in the form that the report keeps, see `REPORTED` in report.py."""
+    from .report import finding_of
+
+    return finding_of(store, tool, arguments)
 
 
 def pack_report(store: Store, name: str = "report") -> dict:
@@ -318,18 +460,25 @@ def network_code(store: Store, network: str | None = None, graph: dict | None = 
 def drift_check(
     store: Store,
     model: str,
-    source: str,
+    source: str | dict[str, str | None],
     warn: float = 0.1,
     alert: float = 0.25,
     min_rows: int = 1000,
     options: dict | None = None,
     rename: dict[str, str] | None = None,
 ) -> dict:
+    """Compare new rows with those a version learned from. `source` can also be the original tables, by name."""
     folder = registry.resolve(store, model)
     scorer, baseline = Scorer(folder, model), registry.read_json(folder / "baseline.json")
     limits = {"warn": warn, "alert": alert, "min_rows": min_rows}
-    with registry.rows_for(store, scorer, source, options, rename) as lf:
-        return registry.drift(scorer, baseline, lf, **limits)
+    if isinstance(source, dict):
+        if rename:
+            raise PipelineError(originals.OWN_NAMES, "usage")
+        with originals.rows_of(store, folder, source, options) as (lf, said):
+            return registry.drift(scorer, baseline, lf, **limits, unusual=said["unusual"])
+    rows = registry.rows_for(store, scorer, source, options, rename)
+    with rows as lf:
+        return registry.drift(scorer, baseline, lf, **limits) | as_shown.said_of(store, source)
 
 
 def _a_table(store: Store, source: str) -> str:
@@ -340,11 +489,17 @@ def _a_table(store: Store, source: str) -> str:
 
 BACKGROUND: dict[str, Callable] = {
     "import": import_table,
+    "import_together": import_together,
+    "refresh": refresh.refresh,
+    "look": look_at_file,
     "query": sql.query,
     "save_query": sql.save_query,
     "combine": combine.check,
     "combine_sample": combine.try_sample,
     "save_combine": combine.save,
+    "alone": alone.rows,
+    "save_alone": alone.save,
+    "suggest_names": alone.suggest_names,
     "reshape": reshape.check,
     "save_reshape": reshape.save,
     "profile": profile,
@@ -367,6 +522,11 @@ BACKGROUND: dict[str, Callable] = {
     "train": training.train,
     "add_metric": scores.add_metric,
     "score_runs": scores.score_runs,
+    "weak_spots": weak.weak_spots,
+    "compare_versions": against.compare_versions,
+    "train_again": collected.train_again,
+    "look_again": look_again,
+    "again": do_again,
     "find_groups": patterns.find_groups,
     "find_unusual": patterns.find_unusual,
     "save_result": patterns.save_result,
@@ -374,6 +534,10 @@ BACKGROUND: dict[str, Callable] = {
     "read_list": checklist.read_list,
     "save_copy": data.save_copy,
     "save_file": data.save_file,
+    "save_tables": storage.save_tables,
+    "convert_storage": storage.convert_storage,
+    "prepared": prepared.prepared,
+    "save_prepared": prepared.export_prepared,
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,
     "register": registry.register,
@@ -383,6 +547,7 @@ BACKGROUND: dict[str, Callable] = {
     "free_space": space.free_space,
     "update_report": renewal.prepare_all,
     "pack_report": pack_report,
+    "report_from_saved": several.from_saved,
 }
 IMMEDIATE: dict[str, Callable] = {
     "task": set_task,
@@ -428,6 +593,8 @@ IMMEDIATE: dict[str, Callable] = {
     "find_values": clean.find_values,
     "remove_table": remove_table,
     "disk_space": space.disk_space,
+    "storage": storage.storage,
+    "set_storage": storage.set_storage,
     "summarize": explore.summarize,
     "scatter": explore.scatter,
     "histogram": charts.histogram,
@@ -453,6 +620,7 @@ IMMEDIATE: dict[str, Callable] = {
     "clustermap": cluster.clustermap,
     "last_periods": explore.last_periods,
     "kept_overview": overview.kept_overview,
+    "overview_since": overview_again.since,
     "first_look": overview.first_look,
     "set_aside": overview.set_aside,
     "may_explore": data.set_fine,
@@ -484,6 +652,15 @@ IMMEDIATE: dict[str, Callable] = {
     "allow_code": scores.allow_code,
     "show_file": own_code.show_file,
     "allow_file": own_code.allow_file,
+    "saved": lambda store, kind=None, table=None: {"saved": reuse.listed(kind, store, table)},
+    "saved_one": saved_one,
+    "look_to_save": reuse.look,
+    "save_for_all": reuse.save,
+    "delete_saved": lambda store, kind, name: library.delete(kind, name),
+    "saved_file": lambda store, kind, name: library.as_file(kind, name),
+    "read_saved_file": read_saved_file,
+    "match_fixes": reuse.matches,
+    "use_fixes": reuse.use_fixes,
     "networks": networks.options,
     "get_network": networks.get_network,
     "save_network": networks.save_network,
@@ -497,14 +674,18 @@ IMMEDIATE: dict[str, Callable] = {
     "look_at_target": target.look,
     "suggest_prep": features.suggest,
     "compare": training.compare,
+    "side_by_side": side_by_side.side_by_side,
+    "renewals": again.renewals,
     "beside": beside.show,
     "slices": training.slices,
+    "kept_weak_spots": weak.kept,
     "limit": rare.limit,
     "explain_row": insight.explain_row,
     "explain_rows": insight.explain_rows,
     "row_form": tryrow.row_form,
     "try_row": tryrow.try_row,
     "tried_row": lambda store, model, **asked: tried_row(store, model, **asked),
+    "as_finding": as_finding,
     "importance": insight.importance,
     "largest_errors": insight.largest_errors,
     "partial_dependence": insight.partial_dependence,
@@ -527,6 +708,9 @@ IMMEDIATE: dict[str, Callable] = {
     "outcomes_arrive": watch.set_arrival,
     "describe_model": describe_model,
     "gates": registry.gates,
+    "model_card": registry.model_card,
+    "lineage": registry.lineage,
+    "prediction_files": registry.prediction_files,
     "promote": registry.promote,
     "rollback": registry.rollback,
     "contract": check.draft_contract,
@@ -580,7 +764,16 @@ def _kept(store: Store, name: str, params: dict, work: Callable[[], Any]) -> Any
         return answer[0]
 
 
-_NEW_ROWS = {"import", "save_query", "save_combine", "save_copy", "split"}
+_NEW_ROWS = {
+    "import",
+    "import_together",
+    "refresh",
+    "save_query",
+    "save_combine",
+    "save_alone",
+    "save_copy",
+    "split",
+}
 
 
 def _quick_look(store: Store, done: Any, progress: Progress) -> None:

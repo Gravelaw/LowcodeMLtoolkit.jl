@@ -8,7 +8,6 @@ compares each number.
 from __future__ import annotations
 
 import contextlib
-import inspect
 import re
 import shutil
 import tempfile
@@ -21,6 +20,7 @@ from . import (
     combine,
     data,
     figures,
+    further,
     holds,
     networks,
     own_code,
@@ -88,7 +88,7 @@ def pack(store: Store, folder: str | Path) -> dict:
             "project": {k: v for k, v in manifest.items() if k not in ("tables", "revision")},
             "tables": tables,
             "splits": [_split(store, k) for k in _splits(store, manifest, tables, runs)],
-            "runs": {r["id"]: _run(r) for r in runs},
+            "runs": {r["id"]: _run(store, r) for r in runs},
             "tested": [r["id"] for r in runs if _tested(store, r)],
             "results": asked,
         }
@@ -186,9 +186,41 @@ def _runs(store: Store, findings: list[dict]) -> list[dict]:
     return runs
 
 
-def _run(run: dict) -> dict:
+def _run(store: Store, run: dict) -> dict:
     """What it takes to train the run again. No curve goes along, because its points can be single rows."""
-    return {**{k: run[k] for k in _OF_A_RUN if k in run}, "split": run["split"]}
+    came = further.chosen_in(run)
+    return {
+        **{k: run[k] for k in _OF_A_RUN if k in run},
+        **({"settings_from": {**came, "elsewhere": True}} if came else {}),
+        **({"forests": 2} if _with_forest(run) and _grown_today(store, run) else {}),
+        "split": run["split"],
+    }
+
+
+def _with_forest(run: dict) -> bool:
+    """Whether a random forest learned from a column of labels. Stacks are never in a pack."""
+    spec = run["spec"]
+    return spec.get("model") == "random_forest" and "category" in (spec.get("inputs") or {}).values()
+
+
+def _grown_today(store: Store, run: dict) -> bool:
+    """Forests hardly used labels in small tables before 2026-12-27. A run keeps the code that it was trained with."""
+    engine = store.path / "runs" / run["id"] / "portable.py"
+    return engine.is_file() and b'"min_data_per_group"' in engine.read_bytes()
+
+
+def _older_forests(content: dict) -> list[str]:
+    """Why the numbers of these runs can differ. A pack from before this was noted says nothing about its forests."""
+    runs = [k for k, run in content["runs"].items() if _with_forest(run) and run.get("forests") != 2]
+    if not runs:
+        return []
+    what = (
+        f"Run {runs[0]} has a random forest" if len(runs) == 1 else f"Runs {listed(runs)} have random forests"
+    )
+    return [
+        f"{what}. Since the end of December 2026 random forests learn more from columns of labels in tables up to a few "
+        "thousand rows. The report seems to be older than that, so this can be why numbers differ."
+    ]
 
 
 def _tested(store: Store, run: dict) -> bool:
@@ -249,10 +281,9 @@ def _splits(store: Store, manifest: dict, tables: list[dict], runs: list[dict]) 
 
 def _split(store: Store, key: str) -> dict:
     split = training.get_split(store, key)
-    known = inspect.signature(training.make_split).parameters
-    settings = {k: v for k, v in split["settings"].items() if k in known}
-    if len(split.get("classes") or []) == 2:
-        settings["positive"] = split["classes"][1]
+    settings = training.split_options(split)
+    if "keep" in settings:  # the other table may not be in the pack
+        settings["rows"] = training.test_rows(store, key)
     return {"id": key, "table": split["table"], "settings": settings}
 
 
@@ -266,7 +297,7 @@ def _network(store: Store, name: str, work: Path) -> None:
 def _versions() -> str:
     """The versions of this program and of everything it needs, as `pip` and `uv` read them."""
     seen: dict[str, str] = {}
-    wanted = ["lowcodeml", "torch"]
+    wanted = ["ithax-ml", "torch"]
     while wanted:
         name = wanted.pop()
         with contextlib.suppress(metadata.PackageNotFoundError):
@@ -276,10 +307,8 @@ def _versions() -> str:
                 continue
             seen[key] = found.version
             wanted += [re.split(r"[^\w.-]", r)[0] for r in found.requires or [] if "extra ==" not in r]
-    lines = [f"{k}=={v}" for k, v in sorted(seen.items()) if k != "lowcodeml"]
-    return "\n".join(
-        [f"# Ithax-ML {seen.get('lowcodeml', __version__)}, and what it was running with", *lines, ""]
-    )
+    lines = [f"{k}=={v}" for k, v in sorted(seen.items()) if k != "ithax-ml"]
+    return "\n".join([f"# Ithax-ML {__version__}, and what it was running with", *lines, ""])
 
 
 def _read_me(content: dict, store: Store) -> str:
@@ -345,6 +374,8 @@ def repeat(
                 f"Result {i + 1} of {len(content['results'])}: {one['title']}", i / len(content["results"])
             )
             results.append(_compare(store, one, renamed))
+    if any(r["different"] for r in results):
+        notes += _older_forests(content)
     same = sum(r["same"] for r in results)
     return {
         "ok": all(not r["different"] and not r["error"] for r in results),
@@ -412,8 +443,13 @@ def _project(content: dict, folder: Path, files: Path, place: Path, progress: Pr
         store.update(settle)
     for split in content["splits"]:
         progress(f"Setting rows of {split['table']} aside", None)
-        training.make_split(store, split["table"], **split["settings"])
+        _set_aside(store, split)
     return store
+
+
+def _set_aside(store: Store, split: dict) -> None:
+    """The same test rows. A pack from before groups were placed in another way does not say so."""
+    training.make_split(store, split["table"], **{"balanced": True, **split["settings"]})
 
 
 def _train(store: Store, content: dict, progress: Progress) -> dict[str, str]:
@@ -436,7 +472,7 @@ def _train(store: Store, content: dict, progress: Progress) -> dict[str, str]:
     for key, run in content["runs"].items():
         progress(f"Training run {key} again", None)
         split = before[run["split"]]
-        training.make_split(store, split["table"], **split["settings"])  # the open one is trained on
+        _set_aside(store, split)  # the open one is trained on
         renamed[key] = renewal.training_again(store, {**run, "id": key, "split": "of the pack"}, progress)
         if key in content["tested"]:
             training.final_evaluation(store, renamed[key], by="ithax-ml repeat")

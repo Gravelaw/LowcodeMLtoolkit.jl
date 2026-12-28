@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 from test_forecasting import shops, start
 
-from lowcodeml import registry
+from lowcodeml import registry, store_files
 from lowcodeml.forecasting import _totals, off_in_total
 
 
@@ -32,7 +32,7 @@ def test_the_middle_of_rare_sales_is_nothing(tmp_path, items):
     assert split["settings"]["rare"] == [40, 40]
     middle = p.train("lightgbm", params={"objective": "absolute", "n_estimators": 100})
     level = p.train("ets", metric="rmse")
-    oof = pl.read_parquet(p.store.path / "runs" / middle["id"] / "oof.parquet")
+    oof = store_files.read(p.store.path / "runs" / middle["id"] / "oof")
     nothing = oof["actual"].abs().mean()
     assert nothing < level["summary"]["mae"]["mean"]  # by MAE a forecast of 0 wins
     assert (oof["actual"] ** 2).mean() ** 0.5 > level["summary"]["rmse"]["mean"]  # by RMSE it does not

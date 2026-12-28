@@ -17,13 +17,36 @@ import functools
 import itertools
 import json
 import re
+import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 import polars as pl
+import tomli_w
 
-from . import codes, corrections, counted, data, doors, holds, registry, testlog, training
+from . import (
+    behind,
+    by_place,
+    codes,
+    corrections,
+    counted,
+    dashboards,
+    data,
+    describe,
+    doors,
+    holds,
+    library,
+    net,
+    registry,
+    reuse,
+    rules,
+    sent,
+    store_files,
+    testlog,
+    training,
+)
+from . import portable as core
 from .assistants import settings
 from .explore import _key, filtered, period_name, with_parts
 from .portable import ROW, ROW_REMOVING, PipelineError
@@ -57,6 +80,7 @@ def vocabulary() -> frozenset[str]:
                 words.update(_words(node.value))
             elif isinstance(node, ast.arg):  # settings go by the names of arguments
                 words.add(node.arg.lower())
+    words.update(f"g{i}" for i in range(describe.MOST_GROUPS))  # the columns of an overview of groups
     # Months and days are written by the calendar of Python.
     words.update(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"])
     words.update(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"])
@@ -68,9 +92,12 @@ def _words(text: str) -> list[str]:
 
 
 _MOMENT = re.compile(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?([+-]\d\d:\d\d|Z)?")
+_QUARTER = re.compile(r"\bQ[1-4] \d{4}\b")
 _POWER = re.compile(r"\b\d+(\.\d+)?e[+-]?\d+\b", re.I)
 _HEX = re.compile(r"[0-9a-f]{12,64}")
-_OF_PROGRAM = {"made_from", "split", "id", "job", "sha256"}  # keys whose value may be a checksum
+_OF_PROGRAM = {  # keys whose value may be a checksum
+    *("made_from", "made_of", "split", "id", "job", "sha256", "checksum", "input_sha256", "contract_sha256"),
+}
 # Under these keys stands a name of the program, also if a label in some column is spelled the same.
 _FIXED = {
     *("type", "types", "kind", "state", "model", "task", "strategy", "metric", "roles", "column", "method"),
@@ -91,26 +118,21 @@ class Judge:
         self.smallest = self.rules["smallest"]
         self.tables = store.manifest()["tables"]
         self.closed = counted.closed(store)
+        if self.rules["send"] != "rows":  # a column for each person, before somebody said so
+            self.closed = self.closed.union(*(counted.columns_of_people(store, t) for t in self.tables))
+        # What each table calls the columns of which an assistant hears only the place.
+        self.places = counted.by_place(store)
         self.unsure = {t for t in self.tables if counted.is_unsure(store, t)}
         self._kept: dict[str, dict] = {}
 
     def people(self, table: str) -> list[str]:
-        """The columns that say who a row is about, where several rows can be about the same one."""
-        lf, _ = data.scoped_scan(self.store, table)
-        schema = lf.collect_schema()
-        who = sorted(c for c in counted.who(self.store, table) if c in schema)
-        repeats = [(pl.col(c).count() > pl.col(c).drop_nulls().n_unique()).alias(c) for c in who]
-        found = lf.select(repeats).collect(engine="streaming").row(0, named=True) if who else {}
-        if several := [c for c in who if found[c]]:
-            return several
-        # Nobody said it, but the names and values of a column do.
-        guess = set(data.repeated_names(self.store, table)) & set(schema) - counted.things(self.store)
-        return sorted(guess)
+        """The columns that people are counted by."""
+        schema = data.scoped_scan(self.store, table)[0].collect_schema()
+        return [c for c in counted.people(self.store, table) if c in schema]
 
-    def size(self, table: str, but: Iterable[str] = ()) -> pl.Expr:
-        """How many different people there are, or rows where nobody said who they are about."""
-        people = [c for c in self.about(table)["people"] if c not in but]
-        return _smallest(people)
+    def size(self, table: str) -> pl.Expr:
+        """How many different people there are, or rows where nobody says who they are about."""
+        return counted.size(self.about(table)["people"])
 
     def about(self, table: str) -> dict:
         """The labels of a table that may be sent, those too rare to be sent, and the columns without labels to send."""
@@ -123,14 +145,14 @@ class Judge:
         people = self.people(table)
         lf, _ = data.scoped_scan(self.store, table)
         schema = lf.collect_schema()
-        things = counted.things(self.store)
+        things = counted.things(self.store, table)
         hidden = {c for c, r in roles.items() if r in ("id", "group")} | counted.who(self.store, table)
         hidden = (hidden | {*people} | {c for c, t in types.items() if t == "text"}) - things | self.closed
         shared: set[str] = set()
         rare: set[str] = set()
         if table in self.unsure:
             hidden |= set(types)
-        size = _smallest(people)
+        size = counted.size(people)
         coded = codes.codes_of(self.store, table)
         for column, kind in types.items():
             said = coded.get(column)
@@ -161,7 +183,7 @@ class Judge:
         # A table that a query made could repeat a rare label until it looks common.
         meta = data.table_meta(self.store, table)
         inputs = meta["source"].get("inputs") or {}
-        if inputs and table not in inputs and not meta["source"].get("unsure"):  # else a person allowed it
+        if inputs and table not in inputs and meta["id"] not in counted.allowed(self.store):
             first = [self.about(t) for t in inputs if t in self.tables]
             known = set().union(*(f["shared"] for f in first)) if first else set()
             unknown = {s for s in shared if s not in known and (re.search(r"\d", s) or not _all_known(s, ()))}
@@ -179,10 +201,38 @@ class Judge:
         lf, _ = filtered(self.store, table, where)
         count = lf.select(self.size(table)).collect(engine="streaming").item()
         if count >= self.smallest:
+            counted.note(table)
             return None
         told = [p for p in people if p not in self.closed]
         unit = f"different {told[0]}" if told else "people" if people else "rows"
         return f"fewer than {self.smallest} {unit}"
+
+    def blanks(self, table: str, where: str | None = None) -> tuple[int, dict[str, int]]:
+        """How many rows there are, and those without a value, for the columns that only a few people left blank."""
+        state = json.dumps(
+            [self.tables, self.rules, self.store.manifest().get("active_split")], sort_keys=True, default=str
+        )
+        if (key := ("blanks", table, where, state)) not in self._before:
+            lf, people = filtered(self.store, table, where)[0], self.people(table)
+            schema = lf.collect_schema()
+            gone = {c: counted._there(c, schema).not_() for c in schema if c != ROW}
+            size = [
+                counted.size([p for p in people if p != c], g).alias(f"{i} people")
+                for i, (c, g) in enumerate(gone.items())
+            ]
+            rows = [g.sum().alias(f"{i} rows") for i, g in enumerate(gone.values())]
+            found = (
+                lf.select(pl.len().alias("all"), *size, *rows).collect(engine="streaming").row(0, named=True)
+            )
+            self._before[key] = (
+                found["all"],
+                {
+                    c: found[f"{i} rows"]
+                    for i, c in enumerate(gone)
+                    if found[f"{i} rows"] and found[f"{i} people"] < self.smallest
+                },
+            )
+        return self._before[key]
 
     def groups(
         self, table: str, keys: list[str], where: str | None = None, but: str | None = None
@@ -194,7 +244,7 @@ class Judge:
         items = [_key(k, schema)[1].alias(f"key {i}") for i, k in enumerate(keys)]
         if but and but in schema:
             lf = lf.filter(pl.col(but).is_not_null())
-        size = self.size(table, but=keys)
+        size = self.size(table)
         found = lf.group_by(items).agg(n=size).filter(pl.col("n") < self.smallest).head(100_000)
         return {tuple(_text(v) for v in row[:-1]) for row in found.collect(engine="streaming").iter_rows()}
 
@@ -210,7 +260,19 @@ class Judge:
         before = set().union(*(self.columns(t) for t in inputs))
         written = json.dumps([meta.get("options"), entry["steps"]], ensure_ascii=False)
         found = {c for c in found if c in before or json.dumps(c, ensure_ascii=False)[1:-1] in written}
-        if not (meta.get("options") or {}).get("reshape"):
+        whose = {t: counted.people(self.store, t, unknown=True) for t in inputs}
+        shape = (meta.get("options") or {}).get("reshape") or {}
+        if shape.get("way") == "columns" and (
+            self.unsure.intersection(inputs)
+            or any(
+                shape.get("names") in {*columns, *counted.who(self.store, t)} for t, columns in whose.items()
+            )
+        ):
+            return found & before  # a column per person, such as points_Anna Smit, or nobody knows of what
+        if new := found - before:  # somebody can also write a name into SQL
+            said = {one for t, columns in whose.items() for one in self._texts(t, columns)}
+            found -= {c for c in new if any(_says(c.replace("_", " "), one) for one in said)}
+        if not shape:
             return found
         # A column per value has its label in the name, such as income_Oslo. Of a rare label it stays here.
         rare = {r for t in inputs for r in self.about(t)["rare"]}
@@ -219,6 +281,17 @@ class Judge:
             for c in found
             if c in before or not any(r and _says(c.replace("_", " "), r.replace("_", " ")) for r in rare)
         }
+
+    def _texts(self, table: str, columns: Iterable[str]) -> set[str]:
+        """The names and codes of people in these columns, as a name of a column could say them."""
+        lf, out = data.scoped_scan(self.store, table)[0], set()
+        for column in columns:
+            kind = lf.collect_schema().get(column)
+            if kind == pl.String or (kind is not None and kind.is_integer()):
+                found = lf.select(pl.col(column).drop_nulls().unique().cast(pl.String)).head(behind.MANY)
+                found, fewest = found.collect()[column], 3 if kind == pl.String else 4
+                out |= {one.replace("_", " ") for one in found if len(one) >= fewest}
+        return out
 
     def names(self) -> set[str]:
         """Names that a person or the program gave: of tables, columns, files, runs, models and charts."""
@@ -239,11 +312,9 @@ class Judge:
             for file in (store.path / folder).rglob("*.json") if (store.path / folder).is_dir() else ():
                 names.add(file.parent.name if folder == "networks" else file.stem)
                 names.update(_named(file, ("name",)))
-        return {n for n in names if n} - self.closed
-
-
-def _smallest(people: Iterable[str]) -> pl.Expr:
-    return pl.min_horizontal(pl.len(), *(pl.col(p).n_unique() for p in people))
+        for one in library.saved():  # kept for all projects
+            names.update((one["name"], *one.get("columns", ())))
+        return {n for n in names if n}.difference(self.closed, *self.places.values())
 
 
 def _named(file: Path, keys: tuple[str, ...]) -> set[str]:
@@ -286,14 +357,77 @@ def _all_known(text: str, more: Iterable[str]) -> bool:
 # answers holds more than names of columns and numbers of rows.
 SHAPE_ONLY = {
     *("query", "save_query", "describe_project", "profile_table", "disk_space", "free_disk_space"),
-    *("remove_table", "set_columns", "rename_columns", "set_table_steps", "save_combine", "save_reshape"),
+    *(
+        "remove_table",
+        "set_columns",
+        "rename_columns",
+        "set_table_steps",
+        "save_combine",
+        "save_reshape",
+        "save_unmatched",
+    ),
 }
 
 LABELS = ("name", "value", "group", "label", "term", "place", "segment", "first", "second", "column")
 COUNTS = ("rows", "n", "count", "total")
+_OF_ONE = ("value", "column", "outcome", "first", "second", "time", "event")  # settings that hold one column
+# Settings of a fix that name columns or a way of working, and answers under which a formula stands.
+_OF_STEP = {
+    *("op", "column", "columns", "name", "names", "how", "within", "order", "case", "saved", "keep"),
+}
+# Tools whose answers hold nothing that somebody else typed: a proposal, or the code of what was just asked.
+_OWN_ANSWER = {
+    *("month_filters", "time_from_dates", "suggest_cleaning", "suggest_fills", "similar_spellings"),
+    *("describe_groups", "compare_groups", "compare_visits", "relate_columns", "regression"),
+    *("survival_curves", "survival_table", "survival_factors"),
+}
+_WRITTEN = {"formula", "where", "filter", "code", "sql"}
+_TYPED = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
+_FILTERED = re.compile(r"(?<= rows, where ).*?(?=; groups of fewer than |$)", re.S)
 _READING_STEPS = {"filter", "dedupe", "drop_missing", "rename"}
 _GROUPING = ("by", "split", "group", "segments", "series", "within", "colour")
 _SINGLE = {"examples", "examples_are", "preview", "top_rows", "first_row", "last_row"}
+# What an error says about single rows of a table or a file.
+_OF_ROWS = {"row", "rows", "value", "values", "cells", "line", "example", "examples"}
+_DRAWN_NOW = {"chart", "value_spread", "read_dashboard"}
+_BLANKS = {"missing", "blank", "blanks", "excluded"}  # how many rows have no value
+_HIGHEST = re.compile(r" ?The highest bar, [^:;]*? has [\d,]+ rows?\.")  # as a person sees it, with both ends
+_USED = re.compile(r"; ([\d,]+) rows used")
+_OF_BLANKS = re.compile(
+    r"(?<![\w.,])([\d,]*\d)(?: of [\d,]+ rows(?= (?:have|has|are|is|were))| rows(?= without a value| with a blank)"
+    r"|(?= for result \d))|(?<=blank in )([\d,]*\d) of [\d,]+ rows"
+)
+_OF_REST = re.compile(r"(?<![\w.,])([\d,]*\d)(?: (?:of [\d,]+ )?rows\b| used(?=\)))")
+_COUNTS_ROWS = re.compile(r"rows|missing|blank|used|left out")
+_WITH_VALUE = {
+    "rows",
+    "count",
+    "counts",
+    "used",
+    "n",
+    "supplied",
+    "complete",
+    "looked_at",
+}  # how many have one
+# Tools that say in sentences what is special about a column.
+_ABOUT_COLUMNS = {
+    *("overview", "about_column", "relate_columns", "regression", "stands_out", "suggest_cleaning"),
+    *("profile_table", "compare_tables", "look_at_new_file", "do_again", "describe_project"),
+    *("chart", "value_spread", "averages", "grouped_bars", "describe_groups", "compare_groups", "try_row"),
+}
+# Settings that hold a column of which figures are made. A column that names people can only be counted.
+_FIGURES_OF = {
+    **dict.fromkeys(("chart",), ("up", "across", "colour", "panels")),
+    **dict.fromkeys(("averages", "grouped_bars", "summarize", "compare_groups", "time_pattern"), ("value",)),
+    "explain_change": ("value",),
+    "value_spread": ("column",),
+    "compare_visits": ("outcome",),
+    **dict.fromkeys(("survival_curves", "survival_table", "survival_factors"), ("time",)),
+    "regression": ("outcome",),
+}
+# Answers with one entry for each column or input, and the key that names it.
+_REPORTS = ("add_to_report", "read_report", "update_report", "save_report", "test_again")
+_BY_COLUMN = {"try_row": "feature", "describe_groups": "name", **dict.fromkeys(_REPORTS, "name")}
 # Values that belong to one row. Quantiles at 5% and 95% stand beside them and stay.
 _ENDS = {
     *_SINGLE,
@@ -301,9 +435,13 @@ _ENDS = {
     *("shortest", "earliest", "latest", "row_numbers"),
 }
 
+# Tools that put a file into the project. What they did is said also while nobody has answered who the rows are about.
+SAVES = {"import_file", "import_together", "refresh_table", "do_again"}
+
 ROWS_OF: dict[str, str] = {
     "explain_prediction": "Why one row got its answer shows the values of that row.",
     "largest_errors": "The largest errors are single rows.",
+    "suggest_names": "Names without a match are values of single rows. A person can compare them under Combine tables.",
 }
 # Tools whose answers hold names of files and projects, and nothing from a table.
 PLAIN = {
@@ -329,6 +467,8 @@ class Gate:
         self.judge = Judge(store, said, kept)
         self.on = self.judge.rules["send"] != "rows"
         self.held = 0
+        self.masked = 0  # names of people that only the net found
+        self._typed: dict[str, str] = {}  # formulas of a person, and how they are sent
 
     # ---- before
 
@@ -336,17 +476,33 @@ class Gate:
         """Refuse what cannot be answered without rows. The words of a refusal name no value."""
         tool, asked = self._meant(tool, asked)
         self._closed(asked)
+        if tool == "save_for_all_projects" and asked.get("table") in self.judge.tables:
+            self._to_keep(asked)
+        if tool == "use_saved_fixes":
+            self._no_closed(self._saved_fixes(asked))
         if tool in OF_VALUES:
             for table in self._named_tables(asked):
                 data.wait_for_yes(self.judge.store, table)
         if not self.on:
             return
         self._sure(tool, asked)
+        self._no_figures(tool, asked)
         if tool == "set_table_steps":
+            asked = {
+                **asked,
+                "steps": data.steps_meant(self.judge.store, asked.get("table"), asked.get("steps")),
+            }
             self._steps(asked)
             self._marks(asked.get("table"), asked.get("steps"))
         if tool == "preview_table_step" and asked.get("table") in self.judge.tables:
             self._marks(asked["table"], [*self.judge.tables[asked["table"]]["steps"], asked.get("step")])
+            self._no_codes(asked["table"], asked.get("step"))
+        if tool == "use_saved_fixes" and asked.get("table") in self.judge.tables:
+            self._saved_steps(asked)
+        for table in (asked.get("original_tables") or {}).values() if tool in OF_VALUES else ():
+            about_people = table in self.judge.tables and self.judge.about(table)["people"]
+            if about_people and (few := self.judge.few(table)):
+                raise PipelineError(f"No numbers about {few} are sent in this project. {ALLOW}", "not_sent")
         if tool == "time_from_dates" and not asked.get("until"):
             raise PipelineError(
                 "Ask the user until when they know about the rows where it has not happened yet, and give that day, or "
@@ -355,6 +511,8 @@ class Gate:
             )
         if tool in OF_SERIES:
             self._series(asked)
+        if tool == "prepared_table" and asked.get("rows"):
+            raise refusal("The first rows are values of single rows. Leave `rows` out to read the columns.")
         if tool in ROWS_OF or (
             tool == "try_row" and (asked.get("id") is not None or asked.get("row") is not None)
         ):
@@ -375,22 +533,24 @@ class Gate:
         for column in groups:
             bare = column if column in types else column.rpartition(":")[0]
             if bare in about["hidden"]:
-                raise refusal(f"Groups of '{bare}' would name single rows or people. {self._thing(bare)}")
+                raise refusal(
+                    f"Groups of '{bare}' would name single rows or people. "
+                    f"{counted.way_out(self.judge.store, table, bare)}"
+                )
         for column in _listed(asked.get("factors")):
             if self._is_mark(table, column, asked.get("where")):
                 raise refusal(f"'{column}' marks fewer than {self.judge.smallest} rows or people.")
         if tool in OF_VALUES:
-            for where in dict.fromkeys([asked.get("where"), asked.get("before"), asked.get("after")]):
+            after = asked.get("after")
+            if _number(after):  # curves that begin at a moment, for the rows that got that far
+                after = f"[{asked.get('time')}] > {after}"
+            for where in dict.fromkeys([asked.get("where"), asked.get("before"), after]):
                 if few := self.judge.few(table, where):
                     raise PipelineError(
-                        f"No numbers about {few} are sent in this project. {ALLOW}", "not_sent"
+                        f"No numbers about {few} are sent in this project. "
+                        f"{counted.way_out(self.judge.store, table)}",
+                        "not_sent",
                     )
-
-    def _thing(self, column: str) -> str:
-        """What a person can do when a column stands for shops or machines."""
-        if column not in counted.named(self.judge.store):
-            return ""
-        return f"If each '{column}' is a thing and not a person, the user can say so under Project settings and log."
 
     def _meant(self, tool: str, asked: dict) -> tuple[str, dict]:
         """A test that is done again has the rules of the tool that did it first."""
@@ -403,27 +563,64 @@ class Gate:
 
     def _sure(self, tool: str, asked: dict) -> None:
         """Refuse numbers about a table when nobody can tell how many people are behind it."""
-        if tool in SHAPE_ONLY or not self.judge.unsure:
+        if tool in SHAPE_ONLY or tool in SAVES or not self.judge.unsure:
             return
         named = self._named_tables(asked)
         if not named and tool in doors.TOOLS and doors.TOOLS[tool][0] == "model":  # what is trained next
             with contextlib.suppress(PipelineError):
                 named = [training.get_split(self.judge.store)["table"]]
         wrong = sorted(self.judge.unsure.intersection(named))
+        if asks := self._asks(asked, wrong):
+            raise PipelineError(counted.question(self.judge.store, asks), "not_sent")
         if wrong:
             raise PipelineError(
-                f"{listed(wrong)} was made by an assistant in a way that does not show how many people are behind a "
-                "number. Only its columns and its number of rows are sent. A person can allow it in the project "
-                f"settings, or with: ithax-ml assistants --allow {' '.join(wrong)}",
+                f"{listed(wrong)} was made in a way that does not show how many people are behind a number. "
+                "Only its columns and its number of rows are sent. A person can allow it in the project "
+                f"settings, or with: ithax-ml assistants --allow {' '.join(wrong)}. Say that answers can then show values of one "
+                "person.",
                 "not_sent",
             )
+
+    def _asks(self, asked: dict, tables: Iterable[str] | None = None) -> dict[str, dict[str, bool]]:
+        """The tables behind a call of which a person has to say who their rows are about."""
+        out: dict[str, dict[str, bool]] = {}
+        for table in self._named_tables(asked) if tables is None else tables:
+            out |= counted.waits(self.judge.store, table)
+        return out
+
+    def _no_figures(self, tool: str, asked: dict) -> None:
+        """Refuse amounts of a column that names people: the lowest staff number is that of somebody."""
+        if tool == "add_to_report" and isinstance(asked.get("arguments"), dict):
+            tool, asked = str(asked.get("tool")), asked["arguments"]
+        table = asked.get("table")
+        if tool not in _FIGURES_OF or table not in self.judge.tables:
+            return
+        counts = "unique" in (asked.get("summary"), asked.get("how"))
+        for key in _FIGURES_OF[tool]:
+            column = asked.get(key)
+            if (
+                isinstance(column, str)
+                and column in self._people[table]
+                and not (counts and key in ("up", "value"))
+            ):
+                raise refusal(
+                    f"'{column}' says who a row is about, so its values are not sent. Count them instead."
+                )
+
+    def _no_codes(self, table: str, step: Any) -> None:
+        """Refuse a look at what is worked out from a column that names people: `badge + 0` is a badge."""
+        if not _is_step(step) or step["op"] != "derive":
+            return
+        for column in self._people[table]:
+            if re.search(rf"(?<!\w){re.escape(column)}(?!\w)", str(step.get("formula"))):
+                raise refusal(f"'{column}' says who a row is about, so nothing worked out from it is shown.")
 
     def _steps(self, asked: dict) -> None:
         """The columns that people are counted by keep their values."""
         table, steps = asked.get("table"), asked.get("steps")
         if table not in self.judge.tables or not isinstance(steps, list):
             return
-        who, kept = counted.who(self.judge.store, table), self.judge.tables[table]["steps"]
+        who, kept = counted.names_people(self.judge.store, table), self.judge.tables[table]["steps"]
         for step in steps:
             if not isinstance(step, dict) or step in kept or step.get("op") in _READING_STEPS:
                 continue
@@ -434,6 +631,38 @@ class Gate:
                     "in the workbench.",
                     "not_sent",
                 )
+
+    def _saved_steps(self, asked: dict) -> None:
+        """Saved fixes follow the same rules as steps that the assistant writes itself."""
+        table, new = asked["table"], self._saved_fixes(asked)
+        old = self.judge.tables[table]["steps"]
+        if asked.get("instead"):
+            name = reuse.found_name(str(asked.get("name")))
+            old = [s for s in old if s.get("saved", {}).get("name") != name]
+        self._steps({"table": table, "steps": [*old, *new]})
+        self._marks(table, [*old, *new])
+
+    def _saved_fixes(self, asked: dict) -> list[dict]:
+        """The steps that saved fixes would be here. The tool itself says when there are none of that name."""
+        try:
+            found = library.get("fixes", str(asked.get("name")))
+            return reuse.renamed(found["steps"], asked.get("columns") or {})
+        except (PipelineError, TypeError):
+            return []
+
+    def _to_keep(self, asked: dict) -> None:
+        """What is saved for all projects can be read from the others, so nothing about a closed column goes there."""
+        entry, which = self.judge.tables[asked["table"]], asked.get("which") or []
+        steps = [s for n, s in enumerate(entry["steps"], 1) if not which or n in which]
+        self._no_closed(steps if asked.get("kind") == "fixes" else entry.get("prep"))
+
+    def _no_closed(self, content: Any) -> None:
+        texts = list(_strings(content))
+        if any(re.search(rf"(?<!\w){re.escape(c)}(?!\w)", t) for c in self.judge.closed for t in texts):
+            raise PipelineError(
+                "It uses a column that is closed to assistants. A person can do this in the workbench.",
+                "closed",
+            )
 
     def _marks(self, table: str | None, steps: Any) -> None:
         """Refuse new steps that single out a few people: a column that marks them, or a fill that copies one value to
@@ -451,8 +680,7 @@ class Gate:
                 continue
             try:
                 before, after = (
-                    pl.scan_parquet(data._view(store, table, steps[:n]), glob=False)
-                    for n in (number, number + 1)
+                    store_files.scan(data._view(store, table, steps[:n])) for n in (number, number + 1)
                 )
                 wrong = self._singles_out(table, step, before, after, names, who, least)
             except (PipelineError, pl.exceptions.PolarsError, OSError, KeyError, TypeError):
@@ -471,7 +699,7 @@ class Gate:
         least: int,
     ) -> str | None:
         schema = after.collect_schema()
-        size = _smallest(c for c in self.judge.about(table)["people"] if c in schema)
+        size = counted.size(c for c in self.judge.about(table)["people"] if c in schema)
 
         def people(lf: pl.LazyFrame, column: str) -> int:
             return lf.filter(pl.col(column).is_not_null()).select(size).collect(engine="streaming").item()
@@ -551,7 +779,8 @@ class Gate:
                 about = self.judge.about(one)
                 if name in about["hidden"]:
                     raise refusal(
-                        f"Each '{name}' may be one person, and so is its forecast. {self._thing(name)}"
+                        f"Each '{name}' may be one person, and so is its forecast. "
+                        f"{counted.way_out(store, one, name)}"
                     )
                 small = self.judge.groups(one, [name]) if name in about["types"] else set()
                 chosen = asked.get("series")
@@ -574,31 +803,337 @@ class Gate:
                 if re.search(rf"(?<!\w){re.escape(column)}(?!\w)", text):
                     raise PipelineError(f"No column named '{column}'.", "closed")
 
+    def _may_name(self, names: Iterable[str]) -> list[str]:
+        """Names of columns, parts or files that nobody imported yet. What is sent here is known from then on. Names
+        that look like people, or like numbers of them, stay here."""
+        names = [str(n) for n in names]
+        people = {*counted.called_like_people(names)}
+        fine = [
+            n for n in names if n not in people and n not in self.judge.closed and not _LONG_NUMBER.search(n)
+        ]
+        self.held += len(names) - len(fine)
+        self.said.update(w for n in fine for w in _words(n))
+        return fine
+
+    def plainly(self, error: PipelineError) -> PipelineError:
+        """An error about a file without the values that it shows to a person. Line numbers stay."""
+        text = str(error)
+        if not self.on or error.code not in _OF_FILE:
+            return error
+        if error.code == "parts_differ" and not self._places().keys().isdisjoint(named_in(error.details)):
+            text = _DIFFER.sub(_parts_in_numbers(error.details), text)
+        for shown, instead in _OF_FILE[error.code]:
+            text = shown.sub(instead, text)
+        for one in error.details:
+            if isinstance(one, dict):
+                self._may_name([*_listed(one.get("part")), *one.get("same_file", ())])
+        return PipelineError(text, error.code)
+
     # ---- after
+
+    def _look_again(self) -> None:
+        """Forget what was known about the tables: a label that many shared can be that of one person now."""
+        self.judge = Judge(self.judge.store, self.said, self.judge._before)
+        for found in ("_people", "_names"):
+            self.__dict__.pop(found, None)
 
     def clean(self, tool: str, asked: dict, result: Any) -> Any:
         if tool in PLAIN:
             return result
+        own = tool in _OWN_ANSWER  # a test that is done again can be that of a person
         tool, asked = self._meant(tool, asked)
-        self.judge = Judge(
-            self.judge.store, self.said, self.judge._before
-        )  # the call may have changed the tables
+        self._look_again()  # the call may have changed the tables
         if self.judge.closed:
             result = self._without_closed(result)
         if not self.on:
             return result
+        self.held += sum(one["left_out"] for one in counted.COUNTS.get() or ())
+        self._as_made = (
+            result  # `result` loses what a person typed, and a filter without its values finds no rows
+        )
+        if not own:
+            result = self._without_typed(result, tool)
+            for typed, text in self._typed.items():  # a note can say the same filter again
+                result = _replaced(result, typed, text)
         self._sure(tool, asked)  # work in the background, or a table that was made meanwhile
         shape = SHAPES.get(tool)
+        if tool in SAVES and (asks := self._asks(asked)):
+            saved = {"saved": True, "ask_the_user": counted.question(self.judge.store, asks)}
+            return self._caught(self._said(self.by_place(self._shape_only(result)))) | saved
+        result = self._without_people(tool, result)
         if tool in SHAPE_ONLY and self.judge.unsure.intersection(_strings(asked)):
             result, shape = self._shape_only(result), _count
         result = self._lines(tool, asked, shape(self, asked, result) if shape else result)
-        out = self._said(result)
+        result = self._with_a_count(tool, asked, result)
+        if tool not in _DRAWN_NOW:
+            result = _without_highest(result)
+        result = self._few_blanks(asked, self._looked_up(tool, asked, result))
+        out = self._caught(self._said(self.by_place(result)))
         if self.held and isinstance(out, dict):
             out["not_sent"] = (
                 "Some of this answer is left out: rows, names, rare labels or groups with fewer than "
                 f"{self.judge.smallest}. {ALLOW}"
             )
         return out
+
+    def _places(self) -> dict[str, str]:
+        """The names that nobody has confirmed, and the place of each: of tables that wait for a person's answer, and
+        of files that were read just now."""
+        known = set().union(*(self.judge.columns(t) for t in self.judge.tables))
+        known = known.difference(*self.judge.places.values())
+        at = {n: p for here in self.judge.places.values() for n, p in here.items()}
+        for names in by_place.SEEN.get() or ():
+            at |= {n: p for n, p in by_place.places(names).items() if n not in known}
+        return at
+
+    def by_place(self, node: Any, named: Iterable[str] = ()) -> Any:
+        """An answer or an error with "column 3" where a name stands that no person has confirmed: of a table that waits
+        for their answer, or of a file that was read just now. `named`: what an error says it is about, so that these
+        are names also where they are ordinary words."""
+        if not self.on or not (at := self._places()):
+            return node
+        words, sure = vocabulary(), {*named}
+
+        def is_word(name: str) -> bool:
+            if name in sure:
+                return False
+            return (name.isdigit() and len(name) < 4) or (name.isalpha() and name.lower() in words)
+
+        return by_place.told(node, at, self.judge.places, is_word)
+
+    # ---- people
+
+    @functools.cached_property
+    def _people(self) -> dict[str, set[str]]:
+        """The columns of each table that name people: what a person said, and until then what it looks like."""
+        store, out = self.judge.store, {}
+        for table, entry in self.judge.tables.items():
+            waits = counted.is_waiting(store, table)
+            found = {*(counted.names_people(store, table) if waits else counted.who(store, table))}
+            for step in entry["steps"]:  # `badge + 0` is a badge too, and `badge > 100` is not
+                formula = str(step.get("formula")) if step.get("op") == "derive" else ""
+                if any(re.search(rf"(?<!\w){re.escape(c)}(?!\w)", formula) for c in found):
+                    found.add(step["name"])
+            if made := found & {s.get("name") for s in entry["steps"] if s.get("op") == "derive"}:
+                schema = data.scoped_scan(store, table)[0].collect_schema()
+                found -= {c for c in made if schema.get(c) == pl.Boolean}
+            out[table] = found
+        return out
+
+    def _few_blanks(self, asked: dict, node: Any) -> Any:
+        """The answer without the number of blanks of a few people: if a file of one person lacks a column, that is
+        the number of their rows. The number of rows with a value says it too, beside that of all rows."""
+        own = asked.get("table") if asked.get("table") in self.judge.tables else None
+        where = asked.get("where") if isinstance(asked.get("where"), str) else None
+        blanks: set[str] = set()
+        amounts: set[int] = set()  # rows with a blank
+        rest: set[int] = set()  # rows with a value
+        for table in [own] if own else self.judge.tables:
+            try:
+                counts = [self.judge.blanks(table, w) for w in {where, None}]
+            except PipelineError:
+                if own:
+                    raise
+                continue  # a table that nobody may look at now is in no answer either
+            for total, found in counts:
+                blanks |= found.keys()
+                amounts |= {*found.values()}
+                rest |= {total - n for n in found.values()}
+        if not blanks:
+            return node
+        few = f"fewer than {self.judge.smallest}" + (
+            " people"
+            if any(self.judge.about(t)["people"] for t in ([own] if own else self.judge.tables))
+            else ""
+        )
+        # A call about such a column says its blanks for each group, too.
+        named_here = blanks.intersection(_strings(asked))
+
+        def is_few(value: Any) -> bool:
+            return _whole(value) and value in amounts
+
+        def is_rest(value: Any) -> bool:
+            return _whole(value) and value in rest
+
+        def text(node: str) -> str:
+            node = _USED.sub(lambda n: "" if is_rest(_int(n[1])) else n[0], node)
+            node = _OF_BLANKS.sub(lambda n: f"rows of {few}" if is_few(_int(n[1] or n[2])) else n[0], node)
+            return _OF_REST.sub(lambda n: "the rows with a value" if is_rest(_int(n[1])) else n[0], node)
+
+        def walk(node: Any, key: str = "") -> Any:
+            if isinstance(node, list | tuple):
+                kept = [
+                    v for v in node if not (isinstance(v, dict) and _is_blank_line(v.get("name"), blanks))
+                ]
+                self.held += len(node) - len(kept)
+                return [walk(v, key) for v in kept]
+            if isinstance(node, str):
+                return text(node)
+            if not isinstance(node, dict):
+                return node
+            says = [node.get(k) for k in ("name", "column", "columns")]
+            named = {c for one in says if isinstance(one, str | list) for c in _listed(one)}
+            said = node.get("said")  # a number of a result, as the text of a report can take it in
+            if isinstance(said, str) and _COUNTS_ROWS.search(str(node.get("name"))) and said[:1].isdigit():
+                many = _int(re.sub(r"\D", "", said) or "0")
+                if is_few(many) or is_rest(many) or (many and _of_blank(node["name"], blanks)):
+                    self.held += 1
+                    return {**node, "said": net.MASK}
+            about, out = bool(named & blanks), {}
+            for k, v in node.items():
+                if (
+                    (k in _BLANKS and (is_few(v) or (named_here and _whole(v) and v)))
+                    or (about and k == "rows" and is_few(v))
+                    or (key == "missing_by_column" and k in blanks and is_few(v))
+                ):
+                    out[k] = few
+                elif k == "rows_after" and is_rest(v):
+                    out[k] = f"without the rows of {few}"
+                elif not ((about and k in ("missing_pct", "share")) or (k in _WITH_VALUE and is_rest(v))):
+                    out[k] = walk(v, str(k))
+                    continue
+                self.held += 1
+            return out
+
+        return walk(node)
+
+    def _shared_labels(self) -> set[str]:
+        """Labels that enough people share. A ward can be called like a nurse."""
+        return set().union(*(self.judge.about(t)["shared"] for t in self.judge.tables))
+
+    def _caught(self, node: Any) -> Any:
+        """The last look: see `net`."""
+        look = net.Net(
+            self.judge.store, self._people, self.said, vocabulary, self.judge._before, self._shared_labels
+        )
+        node = look.clean(node)
+        self.masked += look.found
+        self.held += look.found
+        return node
+
+    def _without_people(self, tool: str, node: Any) -> Any:
+        """The answer without what it says about the numbers of people: that one stands far from the others, or goes
+        with something. The code of a column that names people is no amount."""
+        names = {c for columns in self._people.values() for c in columns}
+        if not names or (tool not in _ABOUT_COLUMNS and tool not in _BY_COLUMN):
+            return node
+        about = re.compile(
+            "|".join(rf"(?<!\w){re.escape(c)}(?!\w)" for c in sorted(names, key=len, reverse=True))
+        )
+
+        def says(text: Any) -> bool:
+            return (
+                tool in _ABOUT_COLUMNS
+                and isinstance(text, str)
+                and bool(about.search(text))
+                and self._holds_number(about.sub(" ", text))
+            )
+
+        by = _BY_COLUMN.get(tool)
+
+        def is_about(one: dict) -> bool:
+            """Whether this is the line of a column of people, such as "emp_no, median (quartiles)"."""
+            line = one.get(by) if by else None
+            return isinstance(line, str) and any(
+                line == n or line.startswith((f"{n}, ", f"{n} = ")) or f" of {n}" in f"{line} " for n in names
+            )
+
+        def walk(node: Any, key: str = "") -> Any:
+            if isinstance(node, dict):
+                return {k: walk(v, str(k)) for k, v in node.items()}
+            if isinstance(node, list | tuple):
+                kept = [
+                    one
+                    for one in node
+                    if not (
+                        isinstance(one, dict)
+                        and (is_about(one) or any(says(one.get(k)) for k in ("sentence", "text")))
+                    )
+                ]
+                self.held += len(node) - len(kept)
+                return [walk(one, key) for one in kept]
+            if key == "code" or not says(node):
+                return node
+            self.held += 1
+            return " ".join(s for s in _cut(node) if not says(s))
+
+        return walk(node)
+
+    def _without_typed(self, node: Any, tool: str, key: str = "") -> Any:
+        """The answer without the values that a person typed into a fix or a filter: `income != 9310190` names the
+        income of somebody. What the assistant wrote itself is no news to it."""
+        if isinstance(node, dict):
+            if node.get("op") in core.STEPS and "before" not in node:
+                return self._step(node)
+            return {k: self._without_typed(v, tool, str(k)) for k, v in node.items()}
+        if isinstance(node, list | tuple):
+            out = [self._without_typed(v, tool, key) for v in node]
+            for i, (old, new) in enumerate(zip(node, out, strict=True)):
+                if key == "steps" and isinstance(old, dict) and "values_left_out" in new:
+                    out[i] = {"step": i + 1, **new}  # so that it can be named
+            return out
+        if isinstance(node, str) and (
+            key in _WRITTEN or (tool == "column_origin" and key in ("sentence", "words"))
+        ):
+            text = self._masked(node)
+            if text != node:
+                self.held += 1
+                self._typed[node] = text
+            return text
+        if (
+            isinstance(node, str) and " counts as " in node
+        ):  # two spellings of a name that a person took for one
+            self.held += 1
+            return re.sub(r"(^|; )[^;]* counts as .*", r"\1some names count as others", node, flags=re.S)
+        if isinstance(node, str) and " rows, where " in node:  # the note of a chart says its filter
+            return _FILTERED.sub(lambda found: self._masked(found[0]), node)
+        return node
+
+    def _step(self, step: dict) -> dict:
+        """The kind of a fix and its columns."""
+        out: dict[str, Any] = {}
+        for k, v in step.items():
+            if k in ("formula", "code"):
+                out[k] = self._masked(str(v))
+            elif k in _OF_STEP or isinstance(v, bool) or _in_words(v) <= self.said:
+                out[k] = v
+        if out != step:
+            self.held += 1
+            out["values_left_out"] = True
+        return out
+
+    def _masked(self, text: str) -> str:
+        """A formula with a sign in place of each value that the assistant did not say."""
+
+        def one(found: re.Match) -> str:
+            typed = found["typed"]
+            return found[0] if typed is None or {*_words(typed)} <= self.said else "…"
+
+        return re.sub(rf"\[[^\]]*\]|(?P<typed>{_TYPED})|{self._names[0].pattern}", one, text)
+
+    def without_rare(self, table: str, node: Any) -> Any:
+        """The answer without sentences that say a label of a few people, such as the only one in a ward."""
+        rare = {r for r in self.judge.about(table)["rare"] if len(r) > 1 and not r.isdigit()}
+        # Not every word that is also a label somewhere, only where it stands as one.
+        names = sorted(rare, key=len, reverse=True)[:MANY]
+        if not names:
+            return node
+        known = re.compile(rf"(?:[\"'“‘]|= |: |, |\bis |\band )(?:{'|'.join(map(re.escape, names))})(?!\w)")
+
+        def walk(node: Any, key: str = "") -> Any:
+            if isinstance(node, dict):
+                return {k: walk(v, str(k)) for k, v in node.items()}
+            if isinstance(node, list | tuple):
+                kept = [v for v in node if not (isinstance(v, str) and v in rare)]
+                self.held += len(node) - len(kept)
+                found = [walk(v, key) for v in kept]
+                return [v for v in found if v != "" or v in node]
+            if not isinstance(node, str) or key in _FIXED or not known.search(node):
+                return node
+            self.held += 1
+            return " ".join(s for s in _cut(node) if not known.search(s))
+
+        return walk(node)
 
     def _shape_only(self, result: Any) -> Any:
         """Columns and numbers of rows."""
@@ -617,8 +1152,21 @@ class Gate:
             ]
         return out
 
+    def details(self, error: PipelineError) -> list:
+        """What an error lists, without the rows and the values that it shows to a person."""
+        if not self.on:
+            return error.details
+        out = []
+        for one in error.details:
+            kept = {k: v for k, v in one.items() if k not in _OF_ROWS} if isinstance(one, dict) else one
+            if kept and kept not in out:
+                out.append(kept)
+        return out
+
     def words(self, text: str) -> str:
         """A message, such as an error, without the sentences that name a value."""
+        if self.judge.store.manifest()["tables"] != self.judge.tables:  # a message while the work goes on
+            self._look_again()
         for column in self.judge.closed:
             text = "\n".join(
                 s for s in text.split("\n") if not re.search(rf"(?<!\w){re.escape(column)}(?!\w)", s)
@@ -626,11 +1174,14 @@ class Gate:
         if not self.on:
             return text
         text = re.sub(
+            r"Are these the names of the columns: .*\? They look", "The first row looks", text, flags=re.S
+        )
+        text = re.sub(
             r"(Step \d+ \(\w+\) failed): .*", r"\1.", text, flags=re.S
         )  # the engine may name a value
         # A day that the assistant did not name can be that of one row, such as the latest in a table.
         text = _DAY.sub(lambda d: d[0] if set(d[0].split("-")) <= self.said else "YYYY-MM-DD", text)
-        said = self._sentences(_OF_ONE_ROW.sub("", text))
+        said = self._caught(self._sentences(_OF_ONE_ROW.sub("", text)))
         return (
             said or f"This did not work. The reason names a value from a table, and it is not sent. {ALLOW}"
         )
@@ -792,16 +1343,19 @@ class Gate:
         """The tables that a question names. A run stands for the table it learned from."""
         store = self.judge.store
         found = [t for t in _strings(asked) if t in self.judge.tables]
-        for key in ("run", "run_id", "runs", "model", "reference", "name"):
-            for named in _listed(asked.get(key)):
-                with contextlib.suppress(PipelineError):
-                    found.append(training.get_run(store, named)["table"])
-                    continue
-                with contextlib.suppress(PipelineError, OSError, KeyError):
-                    version = registry.resolve(store, named)
-                    found.append(
-                        json.loads((version / "manifest.json").read_text("utf-8"))["lineage"]["table"]
-                    )
+        keys = ("run", "run_id", "runs", "model", "reference", "name")
+        models = [one for key in keys for one in _listed(asked.get(key))]
+        if (
+            first := asked.get("first")
+        ) and "table" not in asked:  # two versions, or one and that in production
+            models += [str(first), str(asked.get("second") or f"{str(first).partition('@')[0]}@production")]
+        for named in models:
+            with contextlib.suppress(PipelineError):
+                found.append(training.get_run(store, named)["table"])
+                continue
+            with contextlib.suppress(PipelineError, OSError, KeyError):
+                version = registry.resolve(store, named)
+                found.append(json.loads((version / "manifest.json").read_text("utf-8"))["lineage"]["table"])
         return [t for t in dict.fromkeys(found) if t in self.judge.tables]
 
     def _small(self, tool: str, asked: dict) -> dict[tuple, set[tuple]]:
@@ -831,6 +1385,94 @@ class Gate:
             out[chosen] = {t for one in small for t in itertools.product(*map(_ways, chosen, one))}
         return out
 
+    # ---- every number needs a count
+
+    def _without_numbers(self, node: Any, needs_people: Callable, path: tuple[str, ...] = ()) -> Any:
+        """The answer without the numbers that need people behind them."""
+        if isinstance(node, dict):
+            kept = {k: self._without_numbers(v, needs_people, (*path, str(k))) for k, v in node.items()}
+            return {k: v for k, v in kept.items() if v is not None}
+        if isinstance(node, list | tuple):
+            return [
+                v for v in (self._without_numbers(one, needs_people, path) for one in node) if v is not None
+            ]
+        gone = (_number(node) or self._holds_number(node)) and needs_people(path)
+        return None if gone else node
+
+    def _with_a_count(self, tool: str, asked: dict, result: Any) -> Any:
+        """Only the numbers of which the list in `sent` says how the people behind them are counted, and where that was
+        done in this call."""
+        gone, whole = object(), None
+
+        def counted_by(path: tuple[str, ...]) -> bool:
+            nonlocal whole
+            way = sent.way_of(tool, path)
+            if way == sent.ALL:
+                if whole is None:
+                    whole = self._enough_behind(asked)
+                return whole
+            if way == sent.GROUPS:
+                return any(one["by"] for one in counted.COUNTS.get() or ())
+            return way is not None
+
+        def walk(node: Any, path: tuple[str, ...]) -> Any:
+            if isinstance(node, dict):
+                kept = {k: walk(v, (*path, str(k))) for k, v in node.items()}
+                return {k: v for k, v in kept.items() if v is not gone}
+            if isinstance(node, list | tuple):
+                return [v for v in (walk(one, path) for one in node) if v is not gone]
+            if isinstance(node, bool) or node is None:
+                return node
+            if (_number(node) or self._holds_number(node)) and not counted_by(path):
+                self.held += 1
+                return gone
+            return node
+
+        found = walk(result, ())
+        return {} if found is gone else found
+
+    def _looked_up(self, tool: str, asked: dict, result: Any) -> Any:
+        """The second look, in the table: see `behind`."""
+        tables = [t for t in self._named_tables(asked) or self._split_table() if t not in self.judge.unsure]
+        if not tables:
+            return result
+
+        def needs_people(path: tuple[str, ...]) -> bool:
+            return sent.way_of(tool, path) not in (sent.SETTING, None)
+
+        try:
+            found, held = behind.Behind(self.judge, tables[0], asked, tables[1:], self._known).check(
+                result, needs_people
+            )
+        except (PipelineError, pl.exceptions.PolarsError):  # nobody can look, so no number leaves
+            found, held = self._without_numbers(result, needs_people), 1
+        self.held += held
+        return found
+
+    def _split_table(self) -> list[str]:
+        """What is trained or tried next is about the table with the test rows."""
+        with contextlib.suppress(PipelineError):
+            return [t for t in [training.get_split(self.judge.store)["table"]] if t in self.judge.tables]
+        return []
+
+    def _holds_number(self, text: Any) -> bool:
+        """Whether a text says a number that is no part of a name, and that the assistant did not say itself."""
+        if not isinstance(text, str) or not re.search(r"\d", text):
+            return False
+        return any(re.search(r"\d", w) and w not in self.said for w in _words(self._names[0].sub(" ", text)))
+
+    def _enough_behind(self, asked: dict) -> bool:
+        """Whether every table that a question is about holds enough people."""
+        tables = self._named_tables(asked) or self._split_table()
+        if not tables or not all(self.judge.few(t) is None for t in tables):
+            return False
+        # Of a question about one or two columns, only the rows that have a value in them count.
+        table = asked.get("table") if asked.get("table") in tables else tables[0]
+        lf, _ = filtered(self.judge.store, table, asked.get("where") if table == asked.get("table") else None)
+        one = [asked[k] for k in _OF_ONE if isinstance(asked.get(k), str)]
+        known = [pl.col(c).is_not_null() for c in one if c in lf.collect_schema()]
+        return not known or counted.is_enough(self.judge.store, table, lf, pl.all_horizontal(known))
+
     # ---- words
 
     def _said(self, node: Any, key: str = "") -> Any:
@@ -853,6 +1495,7 @@ class Gate:
             node = plain
         if (key in _OF_PROGRAM or key in self.judge.tables) and _HEX.fullmatch(node):
             return node
+        node = _AT_ONE_MOMENT.sub(r"Some \1s\2 have several rows in", node)
         said = node if self._known(node, whole=key not in _FIXED) else self._sentences(node)
         if said != node:
             self.held += 1
@@ -875,7 +1518,7 @@ class Gate:
         # A rare label made of ordinary words, such as "single", is told by where it stands.
         plain = sorted((r for r in rare - shared if _all_known(r, self.said)), key=len, reverse=True)
         named = "|".join(map(re.escape, plain[:MANY]))
-        placed = re.compile(rf"(?:= |[\"'“‘])(?:{named})(?!\w)") if plain else None
+        placed = re.compile(rf"(?:(?<!expected )= |[\"'“‘])(?:{named})(?!\w)") if plain else None
         return known, set(plain), placed
 
     def _known(self, text: str, whole: bool = False) -> bool:
@@ -888,7 +1531,7 @@ class Gate:
         )
         if any(n not in self.said and not known.fullmatch(n) for n in numbers):  # a number that is a label
             return False
-        text = known.sub(" ", _POWER.sub(" ", _MOMENT.sub(" ", text)))
+        text = known.sub(" ", _POWER.sub(" ", _QUARTER.sub(" ", _MOMENT.sub(" ", text))))
         return _all_known(text, self.said)
 
 
@@ -929,13 +1572,45 @@ def _size(line: dict) -> int | None:
     return next((line[k] for k in COUNTS if isinstance(line.get(k), int)), None)
 
 
+def _int(text: str) -> int:
+    return int(text.replace(",", ""))
+
+
+def _of_blank(name: str, blanks: set[str]) -> bool:
+    return name.rpartition(", ")[2] in ("missing", "blank") or any(f"{c}, blank" in name for c in blanks)
+
+
+def _is_blank_line(name: Any, blanks: set[str]) -> bool:
+    """A line of a table that counts the blanks of a column."""
+    return isinstance(name, str) and any(name.startswith(f"{c}, blank") for c in blanks)
+
+
+def _without_highest(node: Any) -> Any:
+    """A result that a person kept says the lowest and the highest value as the ends of a bar, or as days."""
+    if isinstance(node, dict):
+        return {k: _without_highest(v) for k, v in node.items()}
+    if isinstance(node, list | tuple):
+        kept = [
+            v for v in node if not (isinstance(v, dict) and str(v.get("name")).endswith(", first to last"))
+        ]
+        return [_without_highest(v) for v in kept]
+    return _HIGHEST.sub("", node) if isinstance(node, str) else node
+
+
 def _cut(text: str) -> list[str]:
     """Sentences and lines. A point inside a number or a name of a file ends nothing."""
     return [s for s in re.split(r"(?<=[.!?;])\s+|\n", text) if s.strip()]
 
 
 def _listed(value: Any) -> list[str]:
+    if value is True:  # such as `runs` of `do_again`, which names none
+        return []
     return [value] if isinstance(value, str) else [v for v in value or [] if isinstance(v, str)]
+
+
+def named_in(details: list) -> list[str]:
+    """What the lines of an error are about: names of columns and parts, without the words of the program for them."""
+    return [s for one in details for s in _strings([*one.values()] if isinstance(one, dict) else one)]
 
 
 def _strings(node: Any) -> Iterable[str]:
@@ -956,7 +1631,22 @@ def _is_step(step: Any) -> bool:
 
 def told(asked: dict) -> set[str]:
     """The words of a call. The assistant wrote them, so they are no news to it."""
-    return {w for text in _strings(asked) for w in _words(text)}
+    fixes = [asked.get(k) for k in ("step", "steps") if asked.get(k)]
+    return {w for text in _strings(asked) for w in _words(text)} | _in_words(fixes)
+
+
+def _replaced(node: Any, old: str, new: str) -> Any:
+    """The same answer with other words in every text."""
+    if isinstance(node, dict):
+        return {k: _replaced(v, old, new) for k, v in node.items()}
+    if isinstance(node, list | tuple):
+        return [_replaced(v, old, new) for v in node]
+    return node.replace(old, new) if isinstance(node, str) else node
+
+
+def _in_words(node: Any) -> set[str]:
+    """The words and the numbers of a setting, also those that are keys."""
+    return {*_words(json.dumps(node, ensure_ascii=False, default=str))}
 
 
 # ---- answers that need more than leaving out lines
@@ -1017,16 +1707,14 @@ def _described(gate: Gate, asked: dict, result: dict) -> dict:
     for name, table in result["tables"].items():
         if name in gate.judge.unsure:
             gate.held += 1
-            table = {**table, "log": [], "source": {**table["source"], "bytes": None}}
+            table = {k: table[k] for k in ("rows", "types", "made_from", "used_by") if k in table}
             table["rows"] = _about(table["rows"]) if _whole(table.get("rows")) else table.get("rows")
-            original = table.get("original") or {}
-            if _whole(original.get("rows")):
-                table["original"] = {**original, "rows": _about(original["rows"])}
         else:
+            table = gate.without_rare(name, table)
             log, said = _step_counts(gate, table.get("log") or [])
             table = {**table, "log": log} | ({"rows": said} if said else {})
         tables[name] = table
-    return _few_classes(gate, asked, _count(gate, asked, {**result, "tables": tables}))
+    return _new_file(gate, asked, _few_classes(gate, asked, {**result, "tables": tables}))
 
 
 def _steps_log(gate: Gate, asked: dict, result: Any) -> Any:
@@ -1047,6 +1735,221 @@ def _tried(gate: Gate, asked: dict, result: dict) -> dict:
         if _whole(one.get("rows")) and one["rows"] < least:
             one["rows"] = f"fewer than {least}"
     return result
+
+
+def _card(gate: Gate, asked: dict, result: dict) -> dict:
+    """The card of a model line by line, so that one line with a name in it does not take the others along."""
+    return {**result, "text": [line for line in result["text"].splitlines() if line.strip()]}
+
+
+def _made_again(gate: Gate, asked: dict, result: dict) -> dict:
+    """What was made again. A person may have put results into the report that an assistant does not get, so the
+    sentences and the lines with their old and new numbers stay here. `read_report` looks at each result by itself."""
+    results = []
+    for one in result.get("results") or []:
+        gate.held += bool(one.get("lines") or one.get("text"))
+        results.append({k: v for k, v in one.items() if k not in ("lines", "text", "was")})
+    beside = [{k: t[k] for k in ("table", "results")} for t in result.get("beside") or []]
+    return _new_file(gate, asked, {**result, "results": results, "beside": beside})
+
+
+# How many people have two rows of the same moment, see `portable_sources.same_moment`.
+_AT_ONE_MOMENT = re.compile(r"\b\d[\d,]* (value|moment)s?((?: of .{1,200}?)?) (?:has|have) several rows in")
+_FEW_ROWS = re.compile(
+    r"(?<='none' in )[\d,]+ rows\b|(?<=is blank in )[\d,]+ of [\d,]+ rows\b|(?<=, in )[\d,]+ rows?(?=\.$)|(?<=': )[\d,]+ of [\d,]+ values\b"
+)
+_LONG_NUMBER = re.compile(r"(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{4,}")
+# What an error about a file shows of its rows, and what stands there instead.
+_OF_FILE: dict[str, list[tuple[re.Pattern, str]]] = {
+    "names_or_data": [
+        (re.compile(r"Are these the names of the columns: .*\? They look", re.S), "The first row looks")
+    ],
+    "two_rows": [
+        (re.compile(r"(Do the names stand in two rows, \d+ and \d+): .*\? If so", re.S), r"\1? If so")
+    ],
+    **{key: [(re.compile(r" ?\bLine [\d,]+: .*", re.S), "")] for key in ("long_lines", "short_lines")},
+    "encoding": [
+        (re.compile(r"The file reads \".*\" as cp1252\.", re.S), "The letters can be read in two ways.")
+    ],
+    "misfits": [(re.compile(r"[\d,]+ of [\d,]+ values are"), "some values are")],
+    **{
+        key: [(re.compile(r"((?:could|can)(?: not|not) be read|valid JSON)\b.*", re.S), r"\1.")]
+        for key in ("unreadable", "schema")
+    },
+    **{key: [] for key in ("title_rows", "parts_differ", "decimal_mark", "two_ways")},
+}
+
+
+_DIFFER = re.compile(r"(?<=The parts are not alike\. ).*?(?= Put them together all the same)", re.S)
+
+
+def _parts_in_numbers(details: list) -> Callable[[re.Match], str]:
+    """How parts differ, without the names of their columns."""
+    said = []
+    for one in details:
+        if isinstance(one, dict) and "part" in one:
+            lacks, more = len(one.get("lacks", ())), len(one.get("more", ()))
+            words = [f"lacks {lacks}"] if lacks else []
+            words += [f"has {more} more"] if more else []
+            said.append(f"{one['part']} {' and '.join(words)}")
+    text = f"Compared with the columns of the others: {'; '.join(said[:3])}. A person can match them in the workbench."
+    return lambda _: text
+
+
+def _new_file(gate: Gate, asked: dict, result: dict) -> dict:
+    """What differs from the file before. A blank or a new label can be that of one person, so its rows stay uncounted.
+    A file can be about one person, too, so of the files of a table only their number is told."""
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            parts = {k for k, v in node.items() if k == "files" and isinstance(v, list | tuple)}
+            gate.held += len(parts)
+            return {k: len(v) if k in parts else walk(v) for k, v in node.items()}
+        if isinstance(node, list | tuple):
+            return [walk(v) for v in node]
+        if not isinstance(node, str):
+            return node
+        said, times = _FEW_ROWS.subn("some rows", node)
+        gate.held += times
+        return said
+
+    result = walk(result)
+    if asked.get("table") in gate.judge.tables:
+        result = gate.without_rare(asked["table"], result)
+    return _count(gate, asked, result)
+
+
+def _updated(gate: Gate, asked: dict, result: dict) -> dict:
+    """A table that was read again from its file."""
+    least = gate.judge.smallest
+    said = re.sub(
+        r"\b(\d+)(?= rows? now| before\.)",
+        lambda n: f"fewer than {least}" if 0 < int(n[0]) < least else n[0],
+        re.sub(r"(?<=\d),(?=\d{3})", "", result["said"]),
+    )
+    return _new_file(gate, asked, {**result, "said": said})
+
+
+def _all_unknown_text(gate: Gate, result: dict) -> bool:
+    """Whether the row that a file takes its names from can be one of data: every column holds text, and none has a name
+    known here."""
+    if not data.may_lack_names(result["file"]) or not data._all_text(
+        {c["name"]: c["type"] for c in result["columns"]}
+    ):
+        return False
+    store = gate.judge.store
+    return not any(
+        c["name"] in data.table_types(store, t) for c in result["columns"] for t in gate.judge.tables
+    )
+
+
+def _looked(gate: Gate, asked: dict, result: dict) -> dict:
+    """A file that is in no project yet, so nobody has said who its rows are about: its columns, what is in doubt, and
+    roughly how many rows it has."""
+    questions = []
+    # The row can also be a guess, below what looks like titles.
+    called = ["" if re.fullmatch(r"column \d+", c["name"]) else c["name"] for c in result["columns"]]
+    above = [n for n, c in zip(called, result["columns"], strict=True) if not data._all_text({n: c["type"]})]
+    unsure = asked.get("header_row") is None and (
+        any(q["code"] == "names_or_data" for q in result["questions"])
+        or (data.may_lack_names(result["file"]) and bool(above) and data.can_be_data(called, above))
+    )
+    if not unsure and asked.get("header_row") is None and _all_unknown_text(gate, result):
+        unsure = True
+        questions.append(
+            {
+                "code": "names_or_data",
+                "text": "Every column holds text, so nobody can tell whether the first row has the names of the columns or "
+                "is one of data. Ask the user.",
+                "setting": "header_row",
+            }
+        )
+    for one in result["questions"]:
+        if types := one["setting"].get("types"):  # its words show a value
+            what = (
+                "The day or the month first"
+                if one["code"] == "day_or_month"
+                else "A dot for thousands or decimals"
+            )
+            columns = ", ".join(f"'{c}'" for c in types)
+            said = f"{what}, in {columns}? Ask the user, then give the type of these columns."
+            questions.append({"code": one["code"], "text": said, "setting": one["setting"]})
+            continue
+        asks = gate.plainly(PipelineError(one["text"], one["code"], one.get("details", [])))
+        questions.append({"code": one["code"], "text": str(asks), "setting": one["setting"]})
+    gate.held += 1
+    out = {k: result[k] for k in ("file", "bytes", "exact") if k in result} | {"questions": questions}
+    out["settings"] = {k: v for k, v in result["settings"].items() if k != "sql"}
+    if _whole(rows := result["rows_in_file"]):
+        out["rows"] = _about(rows) if rows >= gate.judge.smallest else f"fewer than {gate.judge.smallest}"
+    inside = {*gate._may_name(p["name"] for p in result["parts"])}
+    out["parts"] = [
+        {"name": p["name"]}
+        | ({"rows": _about(p["rows"])} if _whole(p["rows"]) and p["rows"] >= gate.judge.smallest else {})
+        for p in result["parts"]
+        if p["name"] in inside
+    ]
+    out["columns"] = [{k: c[k] for k in ("name", "type")} for c in result["columns"]]
+    out["does_not_fit"] = [*result["misfits"]]
+    return out
+
+
+def _matched(gate: Gate, asked: dict, result: dict) -> dict:
+    """A combination that was tried. Spellings that a person took for the same name, and texts that would become
+    numbers, are values of rows."""
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            out = {k: walk(v) for k, v in node.items()}
+            if isinstance(pairs := out.get("same"), dict) and not _in_words(pairs) <= gate.said:
+                gate.held += 1
+                out["same"] = "names that a person has matched"
+            return out
+        return [walk(v) for v in node] if isinstance(node, list | tuple) else node
+
+    result = walk(result)
+    for one in result.get("mixed") or []:
+        gate.held += 1
+        plain = f"{one['column']} is number in some tables and text in others. See `read`."
+        result = _replaced(result, one["said"], plain)
+    if "mixed" in result:
+        result["mixed"] = [
+            {
+                "column": m["column"],
+                "numbers_in": m["numbers_in"],
+                "text_in": [t["table"] for t in m["text_in"]],
+            }
+            for m in result["mixed"]
+        ]
+    return _count(gate, asked, result)
+
+
+def _fixes(gate: Gate, asked: dict, result: dict) -> dict:
+    """What saved fixes would do, without the rows that show it, or the steps of the table with them."""
+    if "rows" in result:
+        gate.held += 1
+        result = {k: v for k, v in result.items() if k != "rows"}
+        result["looked_at"] = _about(result["looked_at"])  # the fixes before may have taken a few away
+    if _whole(gone := result.get("removed")) and gone < gate.judge.smallest:
+        gate.held += 1
+        result = {**result, "removed": f"fewer than {gate.judge.smallest}"}  # none or a few: not told apart
+    if isinstance(result.get("steps"), list):
+        result = {**result, "steps": _step_counts(gate, result["steps"])[0]}
+    return result
+
+
+def _to_save(gate: Gate, asked: dict, result: dict) -> dict:
+    """Values that were typed into fixes stay here, so the person has to look at them in the workbench."""
+    if not result.get("values"):
+        return result
+    gate.held += 1
+    out = {k: v for k, v in result.items() if k != "values"} | {"values_in_it": len(result["values"])}
+    if "next" in out:
+        out["next"] = (
+            "It holds values that are not sent here. Ask the user to look at them in the workbench, and call again with "
+            "values_seen if they may go to other projects."
+        )
+    return out
 
 
 def _few_classes(gate: Gate, asked: dict, result: Any) -> Any:
@@ -1079,13 +1982,27 @@ def _handled(gate: Gate, asked: dict, result: dict) -> dict:
     return {"run": result.get("run"), **out}
 
 
+def _contract(gate: Gate, asked: dict, result: dict) -> dict:
+    """A contract without the values of people. A list that lacks a label would refuse a good file, so it goes whole."""
+    head, whole = result["contract"].split("[table]", 1)[0], tomllib.loads(result["contract"])
+    people, shared = gate._people[asked["table"]], gate.judge.about(asked["table"])["shared"]
+    now = data.names_now(gate.judge.store, asked["table"])
+    for column, given in whole["columns"].items():
+        keep = ("type", "max_missing_pct", "optional") if now.get(column, column) in people else tuple(given)
+        if not {*given.get("labels", ())} <= shared:
+            keep = tuple(k for k in keep if k != "labels")
+        gate.held += len(given) - len(keep)
+        whole["columns"][column] = {k: given[k] for k in keep if k in given}
+    return {**result, "contract": head + tomli_w.dumps(whole)}
+
+
 def _checked(gate: Gate, asked: dict, result: dict) -> dict:
     """A file against a contract. A check that a few rows break, or none, does not say which of the two."""
     least, rows = gate.judge.smallest, result.get("rows") or 0
     few, lines, said = f"fewer than {least} rows, or none", [], []
     for one in result.get("checks", []):
         name, found = one["check"], one.get("actual")
-        one = {k: v for k, v in one.items() if k != "rows"}
+        one, people = {k: v for k, v in one.items() if k not in ("rows", "people")}, one.get("people")
         broken = None
         if (
             name.startswith("rows.")
@@ -1093,6 +2010,8 @@ def _checked(gate: Gate, asked: dict, result: dict) -> dict:
             or "not checked" in str(found)
         ):
             pass
+        elif people is not None:
+            broken = people
         elif name.endswith(".missing_pct") and _number(found):
             broken = round(found * rows / 100)
         elif name == "key.unique" and _whole(found):
@@ -1143,7 +2062,7 @@ def _profile(gate: Gate, asked: dict, result: dict) -> dict:
     def column(one: dict) -> dict:
         out = {k: v for k, v in one.items() if k in _PROFILE}
         gate.held += "min" in one or "max" in one
-        if one.get("name", asked.get("column")) in about["hidden"]:
+        if one.get("name", asked.get("column")) in about["hidden"] | gate._people[asked["table"]]:
             gate.held += "top" in out
             return {
                 k: v for k, v in out.items() if k not in ("top", "other", "mean", "sd", "skew", "quantiles")
@@ -1175,6 +2094,10 @@ def _number(value: Any) -> bool:
 
 def _overview(gate: Gate, asked: dict, result: dict) -> dict:
     """An overview of groups, hidden the way a report hides it."""
+    result = {
+        **result,
+        "rows": [r for r in result["rows"] if "name" in r],
+    }  # of a closed column only numbers are left
     finding = {
         "request": {"action": "describe_groups", "params": asked},
         **{
@@ -1314,7 +2237,7 @@ _CHARTS: dict[str, Callable] = {
 
 
 def _chart(gate: Gate, asked: dict, result: dict) -> dict:
-    kind, chosen = result.get("kind"), result.get("settings") or {}
+    kind, chosen = result.get("kind"), gate._as_made.get("settings") or {}
     labels = [chosen["across"]] if gate.is_label(result["table"], chosen.get("across") or "") else []
     gate.check("chart", {**chosen, "table": result.get("table"), "by": labels})
     if kind not in _CHARTS:
@@ -1322,26 +2245,60 @@ def _chart(gate: Gate, asked: dict, result: dict) -> dict:
             f"The chart '{kind}' draws single rows or small cells. Try bars, box, histogram or averages."
         )
     asked.update(
-        {k: v for k, v in chosen.items() if k in ("across", "colour", "where")}, table=result["table"]
+        {k: v for k, v in chosen.items() if k in ("across", "colour", "panels", "up", "where")},
+        table=result["table"],
     )
-    return {**result, "result": _CHARTS[kind](gate, asked, result["result"])}
+    return {**result, "result": _drawn(gate, asked, kind, result["result"])}
+
+
+def _drawn(gate: Gate, asked: dict, kind: str, result: dict) -> dict:
+    """What a chart shows, and each of its panels under the same rules, by the rows of that panel."""
+    out = _CHARTS[kind](gate, asked, result)
+    if not result.get("panels"):
+        return out
+    panels = []
+    for one in result["panels"]:
+        only = _filter(gate, asked["table"], {"column": result["panels_of"], "values": [one["name"]]})
+        where = f"({asked['where']}) and ({only})" if asked.get("where") else only
+        part = {k: v for k, v in asked.items() if k != "panels"} | {"where": where}
+        drawn = {**one["result"], "sentence": one["sentence"]}
+        try:
+            seen = gate._lines("chart", part, _CHARTS[kind](gate, part, drawn))
+        except PipelineError:  # every class of its histogram is too small
+            gate.held += 1
+            continue
+        seen = gate._looked_up("chart", part, {"result": seen})["result"]
+        said = {"sentence": seen["sentence"]} if "sentence" in seen else {}
+        panels.append({"name": one["name"], "rows": one["rows"], **said})
+    return {**out, "panels": panels}
 
 
 def _rules(gate: Gate, asked: dict, result: dict) -> dict:
     """A rule that only a few rows break, or none, stays on the list without saying which of the two."""
     least = gate.judge.smallest
+    if "rules" not in result:
+        return result
+    lf, _ = data.scoped_scan(gate.judge.store, asked["table"])
+    schema, size = lf.collect_schema(), gate.judge.size(asked["table"])
+    given = asked.get("rules") or rules.of(gate.judge.store, asked["table"])
 
-    def line(one: dict) -> dict:
-        few = isinstance(one.get("rows"), int) and one["rows"] < least
+    def people(rule: dict) -> int:
+        """How many people have a row that breaks it."""
+        try:
+            broken = lf.filter(core.rule_tests(rule, schema)[0])
+            return broken.select(size).collect(engine="streaming").item()
+        except (PipelineError, pl.exceptions.PolarsError):
+            return 0
+
+    def line(one: dict, rule: dict) -> dict:
+        few = isinstance(one.get("rows"), int) and (one["rows"] < least or people(rule) < least)
         gate.held += few
         left = {k: v for k, v in one.items() if k not in ("broken", "examples")}
         return {**left, "rows": f"fewer than {least}"} if few else one
 
-    if "rules" not in result:
-        return result
     held = gate.held
-    rules = [line(one) for one in result["rules"]]
-    return {k: v for k, v in result.items() if k != "status" or gate.held == held} | {"rules": rules}
+    checked = [line(one, rule) for one, rule in zip(result["rules"], given, strict=True)]
+    return {k: v for k, v in result.items() if k != "status" or gate.held == held} | {"rules": checked}
 
 
 def _few_counts(gate: Gate, asked: dict, result: Any) -> Any:
@@ -1406,8 +2363,23 @@ def _names_few(gate: Gate, table: str, where: str | None = None) -> Callable[[An
     return lambda text: isinstance(text, str) and bool(known.search(text))
 
 
+def _since(gate: Gate, asked: dict, result: dict) -> dict:
+    """What is new, gone or changed in an overview. Which labels few people shared before is not known any more, so the
+    old sentences stay out, and so do the counts of then and now, whose difference can be one person."""
+    few, lines = _names_few(gate, asked["table"], result.get("where")), []
+    for line in result["since"]:
+        if few(line.get("now")):
+            gate.held += 1
+            continue
+        kept = ("id", "now") if line.get("now") else ()
+        lines.append({k: line[k] for k in ("kind", "columns", "status", *kept) if k in line})
+    return {**{k: v for k, v in result.items() if k != "choice"}, "since": lines}
+
+
 def _findings(gate: Gate, asked: dict, result: dict) -> dict:
     """An overview without the findings that name a group of a few people."""
+    if isinstance(result.get("since"), list):
+        return _since(gate, asked, result)
     if not isinstance(result.get("findings"), list):
         return result
     few = _names_few(gate, asked["table"], result.get("where"))
@@ -1501,7 +2473,7 @@ def _two_tables(gate: Gate, asked: dict, result: dict) -> dict:
                     one.pop("text")
         columns.append(one)
     out["columns"] = columns
-    first, *more = _cut(result["text"])
+    first, *more = _cut(result.get("text") or "") or [""]  # a sentence about people is gone already
     if rows := result.get("rows"):
         gate.held += 1
         counts = {k: v for k, v in rows.items() if k != "examples"}
@@ -1527,7 +2499,7 @@ def _tests_of(gate: Gate, asked: dict, result: list) -> list:
 
 def _halves(gate: Gate, asked: dict, result: dict) -> dict:
     """The time by which it happened for half, and its range, are times that stand in a table. Where only a few people
-    got that far, that time tells who they are, so it stays here."""
+    lie on one side of it, that time tells who they are, so it stays here."""
     table, time, group = asked["table"], asked["time"], asked.get("group")
     lf, _ = filtered(gate.judge.store, table, asked.get("where"), names=[group] if group else None)
     held = gate.held
@@ -1535,10 +2507,8 @@ def _halves(gate: Gate, asked: dict, result: dict) -> dict:
     def left(at: float | None, whose: Any) -> float | None:
         if at is None:
             return None
-        far = lf.filter(pl.col(time).cast(pl.Float64) >= at)
-        if whose is not None:
-            far = far.filter(pl.col(group).cast(pl.String).is_in(_forms(whose)))
-        if far.select(gate.judge.size(table)).collect(engine="streaming").item() >= gate.judge.smallest:
+        rows = None if whose is None else pl.col(group).cast(pl.String).is_in(_forms(whose))
+        if counted.on_both_sides(gate.judge.store, table, lf, time, [(rows, at)])[0]:
             return at
         gate.held += 1
         return None
@@ -1548,6 +2518,8 @@ def _halves(gate: Gate, asked: dict, result: dict) -> dict:
             if "median_interval" in node:
                 ends = [left(v, node.get("group")) for v in node["median_interval"]]
                 node = {**node, "median": left(node["median"], node.get("group")), "median_interval": ends}
+            if isinstance(node.get("usual_watch"), int | float):
+                node = {**node, "usual_watch": left(node["usual_watch"], node.get("group"))}
             return {k: walk(v) for k, v in node.items()}
         return [walk(v) for v in node] if isinstance(node, list | tuple) else node
 
@@ -1578,6 +2550,48 @@ def _without(*keys: str) -> Callable:
     return shape
 
 
+def _in_use(gate: Gate, asked: dict, result: dict) -> dict:
+    """A model in use, without what it says of a week with few rows. The program keeps the rows of a day, not whom they
+    are about. So there must be as many as the smallest group would have if each person had the most rows that one has
+    in the table that the model learned from."""
+    tables = gate._named_tables(asked)
+    if not tables:
+        return _without("periods", "columns", "drift", "accuracy", "chances", "handled")(gate, asked, result)
+    most = 1
+    for table in tables:
+        lf, _ = data.scoped_scan(gate.judge.store, table)
+        for person in gate.judge.about(table)["people"]:
+            each = lf.filter(pl.col(person).is_not_null()).group_by(person).len("__rows")
+            most = max(most, each.select(pl.col("__rows").max()).collect(engine="streaming").item() or 1)
+    least, out, few = gate.judge.smallest * most, {**result}, False
+
+    def enough(one: Any) -> bool:
+        counts = [one[k] for k in ("rows", "known") if one.get(k) is not None]
+        return all(n == 0 or n >= least for n in counts)
+
+    if "periods" in out:
+        kept = [p if enough(p) else {"from": p["from"]} for p in out["periods"]]
+        few = kept != out["periods"]
+        gate.held += sum(1 for a, b in zip(kept, out["periods"], strict=True) if a != b)
+        out["periods"] = kept
+    if few or not enough(out):  # what is said of all of them, or of the last one, would tell about those
+        gone = (
+            "rows",
+            "known",
+            "missed",
+            "silent",
+            "columns",
+            "drift",
+            "accuracy",
+            "chances",
+            "handled",
+            "waiting",
+        )
+        gate.held += sum(1 for k in gone if out.get(k))
+        out = {k: v for k, v in out.items() if k not in gone}
+    return out
+
+
 def _run(gate: Gate, asked: dict, result: dict) -> dict:
     """A run without the ends of its columns, without the errors of single people, and without groups of a few."""
     result = _without("top", "preparation", "edges")(gate, asked, result)
@@ -1598,7 +2612,7 @@ def _run(gate: Gate, asked: dict, result: dict) -> dict:
     groups, sizes = found["groups"], [g["rows"] for g in found["groups"]]
     people = dict.fromkeys(range(len(groups)), 0)
     with contextlib.suppress(OSError, PipelineError, pl.exceptions.PolarsError):
-        rows = pl.scan_parquet(gate.judge.store.path / "runs" / result["id"] / "rows.parquet", glob=False)
+        rows = store_files.scan(gate.judge.store.path / "runs" / result["id"] / "rows")
         lf, _ = data.scoped_scan(gate.judge.store, table)
         each = (
             rows.select(ROW, "group")
@@ -1608,6 +2622,16 @@ def _run(gate: Gate, asked: dict, result: dict) -> dict:
         )
         counted_by = {str(g): n for g, n in each.collect(engine="streaming").iter_rows()}
         people = {i: counted_by.get(str(g["group"]), 0) for i, g in enumerate(groups)}
+    if thin := _thin_cells(gate, result, table):
+        gate.held += len(thin)
+        cells = [
+            {**c, "groups": [None if (c["column"], i) in thin else g for i, g in enumerate(c["groups"])]}
+            for c in found["columns"]
+        ]
+        # What is typical of a group was read from all of its cells.
+        groups = [{k: v for k, v in g.items() if k not in ("traits", "suggested")} for g in groups]
+        found = {**found, "columns": cells, "groups": groups}
+        result = {**{k: v for k, v in result.items() if k != "in_words"}, "result": found}
     gone = {i for i, n in people.items() if n < gate.judge.smallest}
     if not gone:
         return result
@@ -1634,6 +2658,34 @@ def _run(gate: Gate, asked: dict, result: dict) -> dict:
         "columns": columns,
     }
     return {**{k: v for k, v in result.items() if k != "in_words"}, "result": kept}
+
+
+def _thin_cells(gate: Gate, result: dict, table: str) -> set[tuple[str, int]]:
+    """The groups of a run in which only a few people have a value in a column: the column, and the place of the group."""
+    lf, _ = data.scoped_scan(gate.judge.store, table)
+    schema, found = lf.collect_schema(), result["result"]
+    columns = [c["column"] for c in found.get("columns", []) if c["column"] in schema]
+    blank = (
+        lf.select(pl.col(c).null_count() for c in columns).collect(engine="streaming") if columns else None
+    )
+    columns = [c for c in columns if blank[c][0]]  # without blanks a cell holds as many people as its group
+    if not columns:
+        return set()
+    try:
+        rows = store_files.scan(gate.judge.store.path / "runs" / result["id"] / "rows")
+        people = gate.judge.about(table)["people"]
+        sizes = [counted.size(people, pl.col(c).is_not_null()).alias(f"n{i}") for i, c in enumerate(columns)]
+        each = rows.select(ROW, "group").join(lf, on=ROW, how="left").group_by("group").agg(sizes)
+        behind = {str(g): n for g, *n in each.collect(engine="streaming").iter_rows()}
+    except (OSError, pl.exceptions.PolarsError):
+        behind = {}
+    none = [0] * len(columns)
+    return {
+        (column, place)
+        for place, group in enumerate(found["groups"])
+        for column, n in zip(columns, behind.get(str(group["group"]), none), strict=True)
+        if n < gate.judge.smallest
+    }
 
 
 def _heat(gate: Gate, asked: dict, result: dict) -> dict:
@@ -1683,11 +2735,23 @@ def _dashboard(gate: Gate, asked: dict, result: dict) -> dict:
             about = gate.judge.about(table)
             if one.get("column") in about["hidden"]:
                 raise refusal(f"A filter on '{one['column']}' would show single rows or people.")
-            if one.get("column") in about["types"] and (few := gate.judge.few(table, _formula(one))):
+            if one.get("column") in about["types"] and (
+                few := gate.judge.few(table, _filter(gate, table, one))
+            ):
                 raise PipelineError(f"No numbers about {few} are sent in this project. {ALLOW}", "not_sent")
-    keep = ("name", "rows", "q1", "median", "q3", "mean")
+    shown = []
+    for one in result["filters"]:  # an end that a person typed can be the amount of somebody
+        ends = {
+            k: "…" for k in ("from", "to") if one.get(k) is not None and not _in_words(one[k]) <= gate.said
+        }
+        if ends:
+            gate.held += 1
+            result = _replaced(result, dashboards.filter_said(one), dashboards.filter_said({**one, **ends}))
+        shown.append({**one, **ends})
     charts = []
-    for one in result["charts"]:
+    for one, made in zip(result["charts"], gate._as_made["charts"], strict=True):
+        if "settings" in one:
+            one |= {k: made[k] for k in ("settings", "filtered")}
         try:
             one = _on_dashboard(gate, asked, one)
         except PipelineError as error:
@@ -1695,38 +2759,40 @@ def _dashboard(gate: Gate, asked: dict, result: dict) -> dict:
             charts.append({"table": one["table"], "problem": str(error)})
             continue
         numbers = one.get("numbers")
-        if numbers and "q1" in numbers[0]:
-            one = {**one, "numbers": [{k: n[k] for k in keep if k in n} for n in numbers]}
-        elif numbers and not any(k in numbers[0] for k in COUNTS):
+        if numbers and not any(k in numbers[0] for k in COUNTS):
             one = {k: v for k, v in one.items() if k != "numbers"}
             gate.held += 1
         charts.append(one)
-    return {**result, "charts": charts}
+    return {**result, "filters": shown, "charts": charts}
 
 
 def _on_dashboard(gate: Gate, asked: dict, one: dict) -> dict:
     """A chart of a dashboard under the rules of the tool `chart`, with the filters of the dashboard."""
     table, kind = one["table"], one.pop("draws", None)
-    chosen = one.pop("settings", {})
+    chosen, drawn = one.pop("settings", {}), one.pop("result", {})
     if kind is None:  # nothing was drawn
         return one
     gate._sure("chart", {"table": table})
-    parts = [chosen.get("where"), *map(_formula, one.pop("filtered", []))]
+    parts = [chosen.get("where"), *(_filter(gate, table, f) for f in one.pop("filtered", []))]
     where = " and ".join(f"({p})" for p in parts if p) or None
     labels = [chosen["across"]] if gate.is_label(table, chosen.get("across") or "") else []
     request = {**chosen, "table": table, "by": labels, "where": where}
     gate.check("chart", request)
     if kind not in _CHARTS and kind != "number":
         raise refusal(f"The chart '{kind}' draws single rows or small cells.")
-    return gate._lines("chart", {**request, "by": chosen.get("across")}, one)
+    request["by"] = chosen.get("across")
+    before = [n for n in one["notes"] if n not in dashboards.told(drawn)["notes"]]  # about the tile
+    drawn = drawn if kind == "number" else _drawn(gate, request, kind, drawn)
+    drawn = gate._looked_up("chart", request, {"result": gate._lines("chart", request, drawn)})["result"]
+    now = dashboards.told(drawn)
+    left = {k: v for k, v in one.items() if k not in ("numbers", "panels", "sentence")}
+    return {**left, **now, "notes": [*now["notes"], *before]}
 
 
-def _formula(one: dict) -> str:
-    column = f"[{one['column']}]"
-    if "values" in one:
-        return f"{column} in {json.dumps([str(v) for v in one['values']], ensure_ascii=False)}"
-    ends = [(">=", one.get("from")), ("<=", one.get("to"))]
-    return " and ".join(f"{column} {sign} {json.dumps(v)}" for sign, v in ends if v is not None) or "true"
+def _filter(gate: Gate, table: str, one: dict) -> str | None:
+    """A filter of a dashboard as a formula for this table."""
+    store = gate.judge.store
+    return dashboards.condition(data.scoped_scan(store, table)[0], one, codes.codes_of(store, table))
 
 
 SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
@@ -1734,16 +2800,28 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     "profile_table": _profile,
     "preview_table_step": _tried,
     "suggest_cleaning": _count,
-    "import_file": _count,
+    "import_file": _new_file,
+    "import_together": _new_file,
+    "refresh_table": _updated,
+    "look_at_file": _looked,
+    "look_at_new_file": _new_file,
+    "do_again": _made_again,
+    "model_card": _card,
     "save_query": _count,
     "save_combine": _count,
     "save_result": _count,
     "describe_project": _described,
     "set_table_steps": _steps_log,
+    "use_saved_fixes": _fixes,
+    "saved_things": _to_save,
+    "save_for_all_projects": _to_save,
+    "add_saved_file": _to_save,
     "split_data": _few_classes,
     "check_file": _checked,
-    "try_combine": _count,
+    "draft_contract": _contract,
+    "try_combine": _matched,
     "save_reshape": _count,
+    "save_unmatched": _count,
     "rows_to_handle": _handled,
     "test_log": _tests_of,
     "check_lists": _verdicts,
@@ -1763,6 +2841,7 @@ SHAPES: dict[str, Callable[[Gate, dict, Any], Any]] = {
     **dict.fromkeys(("find_unusual", "find_groups", "get_run", "train_model", "name_groups"), _run),
     "clustermap": _heat,
     "time_pattern": _over_time,
+    "model_in_use": _in_use,
     "survival_curves": _halves,
     "survival_table": _halves,
     "time_from_dates": _without("begin", "older"),

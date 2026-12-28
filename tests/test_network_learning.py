@@ -9,7 +9,7 @@ import pytest
 from test_networks import INPUTS, chain, node, prepared, problem, trained
 
 import lowcodeml as lc
-from lowcodeml import networks, tuning
+from lowcodeml import networks, store_files, tuning
 from lowcodeml import portable as core
 from lowcodeml import portable_network as pn
 from lowcodeml.portable import PipelineError
@@ -410,7 +410,10 @@ def test_a_range_is_learned_at_once_and_holds_about_its_share(torch, members):
     a = df["a"].to_numpy()
     assert wide[a > 0.8].mean() > 2 * wide[a < 0.2].mean()
     # The table of predictions has the middle under the name of the target, as every other model, and both ends beside.
-    table, _ = core.predictions_table({**fitted, "spec": {**fitted["spec"], "id": None}}, df)
+    spec = core.with_own_range({**fitted["spec"], "id": None})
+    assert spec["range"]["width"] == core.LEARNED
+    around, _ = core.learn_range(df, spec, np.zeros(df.height))
+    table, _ = core.predictions_table({**fitted, "spec": spec, "around": around}, df, "range")
     assert table.columns == ["y", "y_low", "y_high"] and table["y"].to_list() == pytest.approx(
         middle.tolist()
     )
@@ -439,8 +442,10 @@ def test_a_run_says_how_many_rows_its_range_held(torch, tmp_path):
     p.save_network("wide", ranged(share=0.6))
     run = p.train("custom_network", params={"network": "wide", "max_epochs": 30})
     held = run["held_range"]
+    assert run["spec"]["range"] == {"share": 0.6, "width": "learned"}  # and not the usual 80% of other models
+    assert run["range"] == {"share": 0.6, "width": "learned", "rows": 720, "inside": held["held"]}
     assert held["share"] == 0.6 and held["rows"] == 720 and 0.4 < held["held"] < 0.8
-    oof = pl.read_parquet(p.store.path / "runs" / run["id"] / "oof.parquet")
+    oof = store_files.read(p.store.path / "runs" / run["id"] / "oof")
     assert ((oof["actual"] >= oof["low"]) & (oof["actual"] <= oof["high"])).mean() == pytest.approx(
         held["held"]
     )
@@ -450,7 +455,7 @@ def test_a_run_says_how_many_rows_its_range_held(torch, tmp_path):
     if abs(said["held_range"]["held"] - 0.6) > 0.05:
         assert any("The range should hold 60%" in n for n in said["notes"])
     tried = p.try_row(run["id"], {"a": 0.5})
-    assert "The range goes from" in tried["said"] and set(tried["now"]["answer"]) == {"y", "y_low", "y_high"}
+    assert "(6 in 10)" in tried["said"] and set(tried["now"]["answer"]) == {"y", "y_low", "y_high"}
 
 
 @pytest.mark.parametrize("name", ["simple", "careful", "residual", "wide_and_deep", "attention"])

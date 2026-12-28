@@ -425,7 +425,7 @@ def test_touch_and_files(page, strict, show):  # noqa: F811
     )
     page.wait_for_timeout(60)
     assert page.evaluate("svg.plot.made.axes.x.high - svg.plot.made.axes.x.low") < 40
-    for name, start in (("Image", b"\x89PNG"), ("Drawing", b"<svg"), ("Numbers", b"\xef\xbb\xbf")):
+    for name, start in (("Image", b"\x89PNG"), ("Drawing", b"<svg"), ("Numbers (CSV)", b"\xef\xbb\xbf")):
         box.get_by_role("button", name="Download").click()
         with page.expect_download() as saved:
             box.get_by_role("button", name=name).click()

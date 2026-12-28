@@ -16,6 +16,7 @@ import scipy
 
 from . import data as tables
 from . import portable as core
+from . import store_files
 from .explore import _reference, filtered
 from .portable import ROW, PipelineError
 from .project import Store
@@ -39,7 +40,7 @@ def day_words(day: dt.date) -> str:
 
 def latest_date(store: Store, table: str) -> dt.date | None:
     """The latest date in a table. One that is still to come, such as 9999-12-31, says nothing about when it was made."""
-    lf = pl.scan_parquet(tables.view_path(store, table), glob=False)
+    lf = store_files.scan(tables.view_path(store, table))
     days = [c for c, kind in lf.collect_schema().items() if kind.is_temporal()]
     return _latest(lf, days)
 
@@ -186,7 +187,7 @@ def watched(
     before = [s for s in entry_of["steps"] if not s.get("watched")]
     old = {s["watched"]["part"]: s["name"] for s in entry_of["steps"] if s.get("watched")}
     first = next((i for i, s in enumerate(entry_of["steps"]) if s.get("watched")), len(before))
-    lf = pl.scan_parquet(tables._view(store, table, before), glob=False)
+    lf = store_files.scan(tables._view(store, table, before))
     schema = lf.collect_schema()
     _date_column(schema, start, "when it started")
     _date_column(schema, end, "when it happened")

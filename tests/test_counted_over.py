@@ -13,7 +13,7 @@ from sklearn.linear_model import PoissonRegressor
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
-from lowcodeml import networks, registry, watch
+from lowcodeml import networks, registry, store_files, watch
 from lowcodeml.data import counted_over
 from lowcodeml.portable import PipelineError
 from lowcodeml.scoring import Scorer, score_file
@@ -128,7 +128,7 @@ def test_a_survey_weight_goes_on_counting(clinic, tmp_path):
     clinic.split("w", folds=3)
     run = clinic.train("lightgbm")
     assert run["spec"]["features"] == ["age"]
-    held = pl.read_parquet(clinic.store.path / "splits" / run["split"] / "dev.parquet")
+    held = store_files.read(clinic.store.path / "splits" / run["split"] / "dev")
     assert (held["sw times days"] == held["sw"] * held["days"]).all()
     # New rows need neither of them.
     df.select("age").write_csv(tmp_path / "new.csv")

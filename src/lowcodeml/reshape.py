@@ -6,6 +6,7 @@ way back. Both write one DuckDB query, which is saved with the new table and can
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import duckdb
@@ -46,6 +47,20 @@ def numbered(columns: list[str]) -> dict[str, dict[int, str]]:
             name = name or f"{before}{after}".strip(" _.-")
             found[_free(name, set(found))] = dict(sorted(members.items()))
     return found
+
+
+def new_in_families(
+    families: dict[str, list[str]], before: set[str], columns: list[str]
+) -> dict[str, list[str]]:
+    """The numbered columns that belong to a family by their name and were not there before: a visit_4 after visit_1 to
+    visit_3."""
+    out = {}
+    for name, members in families.items():
+        ends = {(m[1], m[3]) for c in members if (m := _NUMBERED.match(c))}
+        fresh = [c for c in columns if c not in before and c not in members]
+        if more := [c for c in fresh if (m := _NUMBERED.match(c)) and (m[1], m[3]) in ends]:
+            out[name] = more
+    return out
 
 
 def check(
@@ -142,14 +157,18 @@ def save(
     accept_blanks: bool | list[str] = False,
     own_types: bool | list[str] = False,
     progress=None,
+    tell: Callable[[dict], None] | None = None,
     **recipe,
 ) -> dict:
-    """Keep the new table. Saving again under the same name makes it from the rows as they are today."""
+    """Keep the new table. Saving again under the same name makes it from the rows as they are today. `tell` gets what
+    `check` found."""
     if progress:
         progress("Looking at the columns", None)
     found = check(store, table, **recipe)
     if not found["ready"]:
         raise PipelineError(found["sentence"], "not_ready")
+    if tell:
+        tell(found)
     if progress:
         progress("Saving the table", None)
     types, roles = {}, dict(found["roles"])

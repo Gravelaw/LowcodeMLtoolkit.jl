@@ -27,7 +27,7 @@ from typing import Any
 import psutil
 import scipy.stats  # noqa: F401  (jobs load it when they need it, but here nobody should wait for it)
 from fastapi import Body, FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -41,18 +41,24 @@ from . import (
     editions,
     forecasting,
     formulas,
+    further,
     holds,
+    look,
     made_up,
     methods,
+    parts,
     patterns,
     pretrained,
+    refresh,
     registry,
     renewal,
     report,
     report_page,
     reshape,
+    reuse,
     scores,
     several,
+    storage,
     summary,
     training,
     tuning,
@@ -86,9 +92,10 @@ from .project import (
     slow_drive,
 )
 from .serve import STOP_SECONDS
+from .statfiles import CATALOG
 
 UI = Path(__file__).parent / "ui"
-DATA_FILES = data.TEXT_FILES | data.JSON_FILES | data.EXCEL_FILES | data.DATABASE_FILES | {".parquet"}
+DATA_FILES = parts.data_files() | parts.PACKED
 NO_DATA = {
     "node_modules",
     "__pycache__",
@@ -106,11 +113,20 @@ STATUS = {
     "stale": 409,
     "locked": 409,
     "exists": 409,
+    "being_written": 409,
     "too_large": 413,
     "internal": 500,
 }
 # Settings that name a place on disk. Only the command line and Python may set them.
-NOT_FROM_BROWSER = {"import": {"path"}, "read_list": {"path", "options"}, "export": {"out", "contract"}}
+NOT_FROM_BROWSER = {
+    "import": {"path"},
+    "import_together": {"place"},
+    "look": {"path", "folder"},
+    "read_list": {"path", "options"},
+    "look_again": {"path"},
+    "again": {"path"},
+    "export": {"out", "contract"},
+}
 
 
 def _there(what: str, names: Iterable[str]) -> str:
@@ -165,13 +181,36 @@ class Workspace:
             raise PipelineError("That path is outside the approved folder.", "forbidden")
         return path
 
+    def place(self, entry: dict) -> dict:
+        """Where the file of a table is, for the page that updates it. `file` opens the same one in "Add data"."""
+        if not (place := entry.get("place")):
+            return {}
+        path = place.get("path") or place["sources"][0]["path"]
+        out = {"kind": place["kind"], "path": path, "more": len(place.get("sources", [0])) - 1}
+        for name, root in self.roots.items():
+            if place["kind"] == "file" and Path(path).is_relative_to(root):
+                out["file"] = {"root": name, "file": Path(path).relative_to(root).as_posix()}
+        return {"place": out}
+
+    def may_refresh(self, store: Store, table: str) -> None:
+        """Every file of the table lies in an approved folder. The command line may have added it from elsewhere."""
+        for path in refresh.paths_of(refresh.place_of(store, table)):
+            real = path.resolve()
+            if not any(real.is_relative_to(root) for root in self.roots.values()):
+                raise PipelineError(
+                    f"{path.name} is outside the folders that the app may read here. Start it with --root for that "
+                    "folder, or use ithax-ml refresh.",
+                    "forbidden",
+                )
+            outside_projects(real.parent)
+
     def list(self, root: str, relative: str) -> dict:
         folder = self.resolve(root, relative)
         if not folder.is_dir():
             raise PipelineError("That folder does not exist.", "not_found")
         entries, until = [], time.monotonic() + 0.5
         for entry in sorted(os.scandir(folder), key=lambda e: e.name.lower()):
-            if entry.name.startswith("."):
+            if entry.name.startswith((".", parts.OPEN_IN_OFFICE)):
                 continue
             try:
                 if entry.is_dir():
@@ -208,7 +247,7 @@ def _peek(folder: os.DirEntry, until: float) -> dict:
                     if time.monotonic() > until:
                         return {"files": None, "data": True if count else None}
                     project |= entry.name == "project.toml"
-                    if entry.name.startswith(".") or entry.name.lower() in NO_DATA:
+                    if entry.name.startswith((".", parts.OPEN_IN_OFFICE)) or entry.name.lower() in NO_DATA:
                         continue
                     if entry.is_symlink() or getattr(entry, "is_junction", bool)():
                         sure = False
@@ -308,11 +347,13 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
                 "spaces": {t: tuning.spaces_shown(t) for t in tuning.AUTO},
                 "auto": tuning.AUTO,
                 "auto_rows": tuning.AUTO_ROWS,
+                "card_rows": core.CARD_ROWS,
                 "xgboost": "xgboost" in tuning.auto_models("regression", 1),
                 "trials": {
                     "one": tuning.USUAL_TRIALS,
                     "auto": tuning.USUAL_TRIALS_AUTO,
                     "most": tuning.MAX_TRIALS,
+                    "more": further.MORE,
                 },
             },
             "networks": {"parts": BLOCKS},
@@ -392,11 +433,16 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
             "practice": bool(manifest.get("practice")),
-            "tables": {name: _table(store, name) for name in manifest["tables"]},
+            "who_is_who": assistants.open_question(store),
+            "tables": {
+                name: _table(store, name) | workspace.place(entry)
+                for name, entry in manifest["tables"].items()
+            },
             "known_before": {
                 n: t["known_before"] for n, t in manifest["tables"].items() if "known_before" in t
             },
             "codes": {n: t["codes"] for n, t in manifest["tables"].items() if "codes" in t},
+            "titles": {n: t["titles"] for n, t in manifest["tables"].items() if "titles" in t},
             "measures": {n: t["measures"] for n, t in manifest["tables"].items() if "measures" in t},
             "once": {n: c for n in manifest["tables"] if (c := data.counts_once(store, n))},
             "counted_over": {n: c for n, t in manifest["tables"].items() if (c := data.counted_over(t))},
@@ -448,12 +494,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         for run in training.list_runs(store):
             out.append(
                 {k: run[k] for k in keep}
+                | {"simple_guess": run.get("simple_guess", {})}
                 | {"trials": len(run["trials"]), "features": len(run["spec"]["features"])}
                 | {"settings": _settings(run), "left_out": run.get("left_out", [])}
                 | {
                     "suspects": training.open_suspects(store, run),
                     "inputs": list(core.read_inputs(run["spec"])) if "inputs" in run["spec"] else [],
                 }
+                | {"originals": run.get("originals")}
                 | ({"guess": forecasting.guess_of(run)} if run["task"] == "forecasting" else {})
                 | (
                     {"target": run["spec"]["target"], "risk_only": core.no_chances(run["spec"])}
@@ -469,15 +517,19 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def run_view(project: str, run: str) -> dict:
         store = workspace.store(project)
         found = training.get_run(store, run)
+        split = training.get_split(store, found["split"]) if found["split"] else None
         return {
             **found,
             "folder": str(store.path / "runs" / found["id"]),
-            "split_info": training.get_split(store, found["split"]) if found["split"] else None,
+            "quicker": tuning.quicker(found),
+            "split_info": split,
+            "open": data.locked.open_words(split["open"], summary.score_of(found, split)) if split else None,
             "rows_deleted": data.rows_deleted(store, found),
             "suspects": training.open_suspects(store, found),
             "calmer": training.calmer(found["spec"], found.get("trees")),
             "verdict": summary.verdict(found),
             "cautions": summary.cautions(store, found),
+            "relies": summary.relies(store, found),
             "known_before": data.known_before(store, found["table"], found["spec"].get("target"))
             if found["table"] in store.manifest()["tables"]
             else [],
@@ -506,7 +558,12 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def audit(project: str) -> dict:
         store = workspace.store(project)
         events = store.audit_log()
-        return {"intact": store.audit_intact(), "total": len(events), "events": events[-500:]}
+        return {
+            "intact": store.audit_intact(),
+            "total": len(events),
+            "events": events[-500:],
+            "sizes": storage.sizes(store),
+        }
 
     @app.get("/api/projects/{project}/assistants")
     def about_assistants(project: str) -> dict:
@@ -530,8 +587,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
         keep_days: int | None = Body(None),
         allow: list[str] | None = Body(None),
         things: list[str] | None = Body(None),
+        people: list[str] | None = Body(None),
     ) -> dict:
-        return assistants.choose(workspace.store(project), send, never, keep_days, allow, things)
+        return assistants.choose(workspace.store(project), send, never, keep_days, allow, things, people)
 
     # ---- changing a project
 
@@ -544,8 +602,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.post("/api/projects/{project}/uploads", status_code=201)
     async def upload(project: str, name: str, request: Request) -> dict:
         store = workspace.store(project)
-        if Path(name).suffix.lower() not in DATA_FILES or name != Path(name.replace("\\", "/")).name:
-            raise PipelineError("Use a CSV, TSV, Excel, JSON, Parquet, SQLite or DuckDB file.", "unsupported")
+        if (
+            Path(name).suffix.lower() not in DATA_FILES | {CATALOG}
+            or name != Path(name.replace("\\", "/")).name
+        ):
+            raise PipelineError(
+                "Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file.",
+                "unsupported",
+            )
         key = uuid.uuid4().hex
         folder = store.path / ".tmp" / f"upload-{key}"
         folder.mkdir(parents=True)
@@ -564,6 +628,24 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise
         return {"upload": key, "name": name, "bytes": size}
 
+    @app.delete("/api/projects/{project}/uploads/{key}")
+    def forget_upload(project: str, key: str) -> dict:
+        """The file is not wanted after all, or every part of it is in the project."""
+        folder = workspace.store(project).path / ".tmp" / f"upload-{key}"
+        if key.isalnum():
+            shutil.rmtree(folder, ignore_errors=True)
+        return {"forgotten": key}
+
+    @app.post("/api/projects/{project}/look")
+    def look_at(project: str, params: dict = Body()) -> dict:
+        """A file before it is added. One that takes long is read by a job, and the answer says which."""
+        store = workspace.store(project)
+        params = {k: v for k, v in params.items() if k not in NOT_FROM_BROWSER["look"]}
+        found = _import_source(workspace, store, params)
+        if look.takes_long(Path(found["path"])):
+            return {"job": runner.submit(store, "look", found, f"Look into {Path(found['path']).name}")}
+        return run_action(store, "look", found)
+
     @app.post("/api/projects/{project}/jobs", status_code=202)
     def start(
         project: str, kind: str = Body(), params: dict = Body(default={}), title: str | None = Body(None)
@@ -576,8 +658,14 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             raise PipelineError(f"{', '.join(blocked)} can only be set on the command line.", "forbidden")
         if kind in ("drift", "add_outcomes") and params.get("source") not in store.manifest()["tables"]:
             raise PipelineError("Choose a table of this project.")
-        if kind in ("import", "read_list"):
+        if kind in ("import", "look", "read_list") or (
+            kind in ("look_again", "again") and params.keys() & {"upload", "root", "file"}
+        ):
             params = _import_source(workspace, store, dict(params))
+        if kind == "refresh":
+            workspace.may_refresh(store, params.get("table", ""))
+        if kind == "import_together":
+            params = _import_sources(workspace, store, dict(params))
         return runner.submit(store, kind, params, title)
 
     @app.get("/api/projects/{project}/jobs")
@@ -595,6 +683,17 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     @app.post("/api/projects/{project}/jobs/{job}/cancel")
     def cancel(project: str, job: str) -> dict:
         return runner.cancel(workspace.store(project), job)
+
+    @app.post("/api/numbers.xlsx")
+    def numbers_file(
+        title: str = Body(),
+        columns: list[dict] = Body(),
+        rows: list[dict] = Body(),
+        about: list[list[str]] = Body(default=[]),
+    ) -> Response:
+        """The numbers behind a chart, a test or a list, as an Excel file."""
+        made = data.numbers_excel(title, columns, rows, about)
+        return Response(made, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
     @app.get("/api/projects/{project}/exports/{name}")
     def download(project: str, name: str) -> FileResponse:
@@ -812,15 +911,18 @@ def _table(store: Store, name: str) -> dict:
         "log": log or [],
         # What fixes call otherwise than the file does: {name in the file: name now}.
         "renamed": {c: n for c, n in data.names_now(store, name).items() if c != n},
-        "original": {"rows": meta["rows"], "types": meta["types"]},
+        "original": {"rows": meta["rows"], "types": meta["types"], "imported": meta.get("imported")},
         "types": {c: t for c, t in data.table_types(store, name).items() if c not in hidden},
         "hidden": hidden,
         "roles": entry["roles"],
         "steps": entry["steps"],
         "rules": entry.get("rules", []),
         "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
+        "keepable": data.locked.keepable(store, name),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
+        "prep_from": entry.get("prep_from"),
+        "newer": reuse.newer(store, name),
         "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
@@ -841,10 +943,13 @@ def _settings(run: dict) -> dict:
         "directions": spec.get("directions") or {},
         "seeds": spec.get("seeds", 1),
         "target_scale": spec.get("target_scale"),
+        "range": spec.get("range"),
     }
 
 
 def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
+    if "catalog" in params:
+        params = {**params, "catalog": _catalog(workspace, store, params["catalog"])}
     if key := params.pop("upload", None):
         folder = store.path / ".tmp" / f"upload-{key}"
         files = list(folder.iterdir()) if str(key).isalnum() and folder.is_dir() else []
@@ -865,6 +970,53 @@ def _import_source(workspace: Workspace, store: Store, params: dict) -> dict:
             f"Choose one file. There is no {path.name} here.{near([path.name], files)}", "not_found"
         )
     return {**params, "path": str(path)}
+
+
+def _catalog(workspace: Workspace, store: Store, given: dict | None) -> str | None:
+    """The file with the names for the codes of a SAS file. The browser names an upload or an approved folder, no path."""
+    if given is None:
+        return None
+    if not isinstance(given, dict):
+        raise PipelineError("catalog can only be a path on the command line.", "forbidden")
+    return _import_source(workspace, store, {k: given[k] for k in ("upload", "root", "file") if k in given})[
+        "path"
+    ]
+
+
+def _import_sources(workspace: Workspace, store: Store, params: dict) -> dict:
+    """Several files, or all those in an approved folder that have a name like `files`."""
+    wanted, folder = params.pop("sources", None), params.pop("folder", None)
+    if folder is not None:
+        root = folder.get("root", "")
+        place = workspace.resolve(root, folder.get("path", ""))
+        outside_projects(place)
+        pattern = params.pop("files", None)
+        found = parts.files_in(place, pattern, workspace.roots[root])
+        together = {"path": str(place), "files": pattern}
+        return {
+            **params,
+            "sources": [{"path": str(p)} for p in found],
+            "source": place.name,
+            "folder": together,
+        }
+    if not isinstance(wanted, list) or not wanted:
+        raise PipelineError("Choose at least one file.")
+    sources = []
+    for one in wanted[: parts.MOST_FILES]:
+        found = _import_source(workspace, store, {k: one[k] for k in ("upload", "root", "file") if k in one})
+        kept = {k: one[k] for k in ("sheet", "settings") if one.get(k)}
+        if "catalog" in (own := kept.get("settings", {})):
+            kept["settings"] = {**own, "catalog": _catalog(workspace, store, own["catalog"])}
+        sources.append({"path": found["path"], **kept})
+    names = list(dict.fromkeys(Path(s["path"]).name for s in sources))
+    return {**params, "sources": sources, "source": names[0] if len(names) == 1 else f"{len(names)} files"}
+
+
+def outside_projects(folder: Path) -> None:
+    """The inside of a project is closed: the locked test rows are a file there."""
+    home = next((p for p in (folder, *folder.parents) if (p / "project.toml").is_file()), None)
+    if home and folder not in (home, home / "exports"):
+        raise PipelineError("Files inside a project cannot be imported, except from exports.", "forbidden")
 
 
 def _tidy(project: Path) -> None:

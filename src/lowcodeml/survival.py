@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import codes, lifetimes
+from . import codes, counted, lifetimes
 from . import data as tables
 from . import portable as core
 from .explore import filtered
@@ -285,8 +285,12 @@ def _came(
     return np.where(came > 0, came, -1.0)
 
 
-def _load_rows(store, table, time, event, happened, more, where, entry=None, ended_by=None):
-    """The rows of a question, with the time, whether it happened, and when each came into view."""
+def _load_rows(
+    store, table, time, event, happened, more, where, entry=None, ended_by=None, groups=(), only=None
+):
+    """The rows of a question, with the time, whether it happened, and when each came into view. For an assistant they
+    also hold the columns that say who each row is about, and `only` chooses the labels of a column to look at, so that
+    another small group makes no difference to them."""
     if time == event:
         raise PipelineError("Choose two different columns: one for the time and one for whether it happened.")
     still_true(store, table, time)
@@ -303,7 +307,9 @@ def _load_rows(store, table, time, event, happened, more, where, entry=None, end
     if time in (schema := lf.collect_schema()) and event in schema:
         said = happened if happened is not None else meaning_of(store, table, event).get("happened")
         check_times(lf.select(time, event).collect(), time, event, said, store, table)
-    df, n, checks, scope = _rows(store, table, [time, event, *more], where)
+    who = counted.people(store, table) if counted.least(store) else []
+    cuts = [c for c in groups if not _is_amount(store, table, c)]
+    df, n, checks, scope = _rows(store, table, [time, event, *more], where, groups=cuts, carry=who, only=only)
     checks += _repeated_check(store, table, [time, event], where)
     found, notes = event_said(store, table, df, time, event, happened, ended_by, latest_date(store, table))
     checks += [_check("what the event means", False, note) for note in notes]
@@ -364,6 +370,34 @@ def _shown(df: pl.DataFrame, event: str, found: dict, known: dict[str, dict]) ->
     return {"true": "yes", "false": "no"}[found["value"]] if df[event].dtype == pl.Boolean else found["value"]
 
 
+def _is_amount(store: Store, table: str, column: str) -> bool:
+    """Whether `_by_group` cuts this number in the middle, so that its values make no groups."""
+    lf, _ = tables.scoped_scan(store, table)
+    if column not in lf.collect_schema() or not lf.collect_schema()[column].is_numeric():
+        return False
+    return lf.select(pl.col(column).n_unique()).collect(engine="streaming").item() > MOST_GROUPS
+
+
+def _reach(who: pl.DataFrame, length: np.ndarray, rows: np.ndarray, fewest: int) -> float:
+    """The last moment at which enough people are still watched, counted by each column of `who`, or enough rows."""
+
+    def last(times: np.ndarray) -> float:
+        return float(np.sort(times)[-fewest]) if len(times) >= fewest else -np.inf
+
+    if not who.width:
+        return last(length[rows])
+    watched = who.with_columns(__length=length).filter(pl.Series(rows))
+    return min(
+        last(watched.group_by(c).agg(pl.col("__length").max())["__length"].to_numpy()) for c in who.columns
+    )
+
+
+def _read_at(ticks: np.ndarray, moments: np.ndarray, line: np.ndarray, start: float) -> np.ndarray:
+    """What a line with steps shows at these moments. `start`: before the first step."""
+    places = np.searchsorted(moments, ticks, side="right") - 1
+    return np.where(places >= 0, line[places], start) if len(line) else np.full(len(ticks), start)
+
+
 def _curve(
     name: str | None,
     time: np.ndarray,
@@ -371,8 +405,10 @@ def _curve(
     ticks: np.ndarray,
     at: float,
     came: np.ndarray | None = None,
+    reach: float | None = None,
 ) -> dict:
-    """Kaplan-Meier with 95% ranges on the scale of log(-log), which stay between 0 and 1."""
+    """Kaplan-Meier with 95% ranges on the scale of log(-log), which stay between 0 and 1. With `reach` it is read at
+    the round moments up to there only: every step is the time of one row."""
     from statsmodels.duration.survfunc import SurvfuncRight
 
     found = SurvfuncRight(time, status, entry=came)
@@ -393,7 +429,12 @@ def _curve(
     place = int(np.searchsorted(moments, at, side="right")) - 1
     watched = at <= time.max()
     row = [share[place], low[place], high[place]] if place >= 0 else [1.0, 1.0, 1.0]
-    if len(moments) > CURVE_POINTS:
+    until = float(time.max())
+    if reach is not None:
+        ticks, watched, thin = ticks[ticks <= reach], at <= reach, None
+        share, low, high = (_read_at(ticks, moments, line, 1.0) for line in (share, low, high))
+        moments, until = ticks, float(ticks[-1]) if len(ticks) else None
+    elif len(moments) > CURVE_POINTS:
         some = np.unique(np.linspace(0, len(moments) - 1, CURVE_POINTS).astype(int))
         moments, share, low, high = moments[some], share[some], low[some], high[some]
     return {
@@ -405,7 +446,7 @@ def _curve(
         "at": {"time": at, **dict(zip(("share", "low", "high"), map(float, row), strict=True))}
         if watched
         else None,
-        "until": float(time.max()),
+        "until": until,
         "times": moments.tolist(),
         "share": share.tolist(),
         "low": low.tolist(),
@@ -417,7 +458,13 @@ def _curve(
 
 
 def _shares(
-    name: str | None, time: np.ndarray, codes: np.ndarray, names: list[str], ticks, at: float
+    name: str | None,
+    time: np.ndarray,
+    codes: np.ndarray,
+    names: list[str],
+    ticks: np.ndarray,
+    at: float,
+    reach: float | None = None,
 ) -> dict:
     """The curve of rows that end in one of several ways (Aalen-Johansen): how many had each by every moment. Together
     with those where nothing had happened yet, that is everybody. `share` is the share for which the first one had not
@@ -442,7 +489,7 @@ def _shares(
         parts.append(
             {"outcome": outcome, "events": int((codes == i).sum()), "share": share, "low": low, "high": high}
         )
-    moments, watched = moments[keep], at <= time.max()
+    moments, watched = moments[keep], at <= (time.max() if reach is None else reach)
     place = int(np.searchsorted(moments, at, side="right")) - 1
     for one in parts:
         row = [float(one[k][place]) if place >= 0 else 0.0 for k in ("share", "low", "high")]
@@ -455,8 +502,14 @@ def _shares(
         return float(moments[hit[0]]) if len(hit) else None
 
     halves = [reached(first[k]) for k in ("share", "high", "low")]
-    by = first["at"]
-    if len(moments) > CURVE_POINTS:
+    by, until = first["at"], float(time.max())
+    if reach is not None:  # as in `_curve`
+        ticks = ticks[ticks <= reach]
+        left = _read_at(ticks, moments, left, 1.0)
+        for one in parts:
+            one |= {k: _read_at(ticks, moments, one[k], 0.0) for k in ("share", "low", "high")}
+        moments, until = ticks, float(ticks[-1]) if len(ticks) else None
+    elif len(moments) > CURVE_POINTS:
         some = np.unique(np.linspace(0, len(moments) - 1, CURVE_POINTS).astype(int))
         moments, left = moments[some], left[some]
         for one in parts:
@@ -472,7 +525,7 @@ def _shares(
         "at": {"time": at, "share": 1 - by["share"], "low": 1 - by["high"], "high": 1 - by["low"]}
         if by
         else None,
-        "until": float(time.max()),
+        "until": until,
         "times": moments.tolist(),
         "share": [1 - s for s in first["share"]],
         "low": [1 - s for s in first["high"]],
@@ -571,10 +624,13 @@ def survival_curves(
         raise PipelineError("Choose a different column for the time, the event and the groups.")
     if apart and not group:
         raise PipelineError("Comparing within another column needs groups to compare.")
-    known = codes.codes_of(store, table)
+    known, only = codes.codes_of(store, table), None
+    if groups and counted.least(store) and not _is_amount(store, table, group):
+        only = (group, [str(g) for g in codes.codes_for(known.get(group), groups)])
     df, n, checks, scope, found, length, status, came, entry = _load_rows(
-        store, table, time, event, happened, more, where, entry, ended_by
+        store, table, time, event, happened, more, where, entry, ended_by, more, only
     )
+    fewest = counted.least(store)
     which = core.outcome_numbers(df[event], found)
     several = [found["value"], *found["ended_by"]] if (which > 1).any() else []
     outcomes = codes.say(known, event, several)  # as they are called in the answer
@@ -598,6 +654,7 @@ def survival_curves(
         df, length, status, came = df.filter(pl.Series(far)), length[far], status[far], came[far]
         which = which[far]
         n["used"], n["events"] = int(far.sum()), int(status.sum())
+    behind = df.select(c for c in counted.people(store, table) if c in df.columns) if fewest else df
     ticks, shown = _ticks(float(length.max())), _shown(df, event, found, known)
     if at is None:
         at = float(f"{np.median(length[status == 1]):.2g}")
@@ -644,12 +701,15 @@ def survival_curves(
                 "usage",
             )
 
+    def reach_of(rows: np.ndarray) -> float | None:
+        return None if fewest is None else _reach(behind, length, rows, fewest)
+
     def curve_of(name: str | None, rows: np.ndarray) -> dict:
         since = None if came is None else came[rows]
         watch = {"usual_watch": usual_watch(length[rows], (which[rows] > 0).astype(int), since)}
         if several:
-            return _shares(name, length[rows], which[rows], outcomes, ticks, at) | watch
-        return _curve(name, length[rows], status[rows], ticks, at, since) | watch
+            return _shares(name, length[rows], which[rows], outcomes, ticks, at, reach_of(rows)) | watch
+        return _curve(name, length[rows], status[rows], ticks, at, since, reach_of(rows)) | watch
 
     def averages(curves: list[dict], parts: list[np.ndarray]) -> None:
         """The average time up to one moment, for each curve."""
@@ -657,6 +717,8 @@ def survival_curves(
             return
         reach = min(float(length[rows].max()) for rows in parts)
         moment = _all_reach(length, came, parts) if upto is None else float(upto)
+        if fewest is not None:
+            moment = min(moment, _down(max(min(map(reach_of, parts)), 0.0)))
         if not (after or 0) < moment <= reach:
             if upto is None:
                 return
@@ -701,7 +763,7 @@ def survival_curves(
             else f"{_median_words(one, time)} {_at_words(one, at)}"
             + (
                 f" Up to {show(base['upto'])}, it takes {one['average']['value']:.3g} on average."
-                if one["average"]["asked"]
+                if one.get("average", {}).get("asked")
                 else ""
             )
             + lasts,
@@ -715,17 +777,22 @@ def survival_curves(
         if groups
         else sorted(side.unique().to_list())
     )
-    counts = dict(side.value_counts().iter_rows())
+    counts = dict(side.value_counts(name="__rows").iter_rows())
     if absent := [g for g in names if g not in counts]:
         raise PipelineError(f"'{group}' has no value {', '.join(absent)} in these rows.")
     if len(names) > MOST_GROUPS:
         raise PipelineError(f"'{group}' has {len(names)} values. Choose at most {MOST_GROUPS} groups.")
     if len(names) < 2:
-        raise PipelineError(f"'{group}' has only one value, so there is nothing to compare.")
+        raise PipelineError(
+            f"'{group}' has only one value, so there is nothing to compare.{counted.left_out()}"
+        )
     keep = side.is_in(names).to_numpy()
     n["not_chosen"], n["used"] = n["not_chosen"] + int((~keep).sum()), int(keep.sum())
     side, length, status, which = side.to_numpy()[keep], length[keep], status[keep], which[keep]
-    came = None if came is None else came[keep]
+    came, behind = (
+        None if came is None else came[keep],
+        behind.filter(pl.Series(keep)) if behind.width else behind,
+    )
     n["events"] = int(status.sum())
     strata = core.alike(df, apart).to_numpy()[keep] if apart else None
     if len(names) == 2:  # the second one is compared with the first
@@ -884,7 +951,16 @@ def survival_table(
     def ratios(more: list[str]) -> tuple[dict[str, dict], int, dict[str, str]]:
         """Hazard ratios of the groups against the first one, with `more` held equal."""
         df, _, _, _, _, length, status, came, _ = _load_rows(
-            store, table, time, event, happened, [group, *apart, *more], where, entry, ended_by
+            store,
+            table,
+            time,
+            event,
+            happened,
+            [group, *apart, *more],
+            where,
+            entry,
+            ended_by,
+            [group, *apart],
         )
         side = _by_group(df[group])[0]
         keep = side.is_in(names).to_numpy()
@@ -1003,7 +1079,11 @@ def _all_reach(length: np.ndarray, came: np.ndarray | None, parts: list[np.ndarr
     for rows in parts:
         last = np.sort(length[rows])
         ends.append(float(last[-FEW_WATCHED] if len(last) >= 2 * FEW_WATCHED else last[-1]))
-    far = min(ends)
+    return _down(min(ends))
+
+
+def _down(far: float) -> float:
+    """At most this, in two digits."""
     size = 10.0 ** (math.floor(math.log10(far)) - 1) if far > 0 else 1.0
     near = float(f"{math.floor(far / size + 1e-9) * size:.12g}")
     return near if near > 0 else far
