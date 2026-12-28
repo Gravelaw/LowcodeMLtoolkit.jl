@@ -201,3 +201,32 @@ def test_the_command_line_looks_and_takes_sheets(tmp_path, capsys):
     main(["add", "-p", str(p.store.path), str(file), "--all-sheets"])
     main(["add", "-p", str(p.store.path), str(file), "--all-sheets", "--as-one", "--name", "both"])
     assert set(p.store.manifest()["tables"]) == {"a", "b", "both"} and p.frame("both").height == 2
+
+
+def test_a_doubt_is_an_open_question_on_the_page(page, workbench, tmp_path):  # noqa: F811
+    p = lc.create(tmp_path / "projects" / "visits")
+    rows = "".join(f"0{i}/03/2024;04/0{i}/2024;1.00{i}\n" for i in range(1, 8))
+    (tmp_path / "t.csv").write_text("day;due;price\n" + rows, encoding="utf-8")
+    page.goto(workbench)
+    page.get_by_role("link", name="visits").first.click()
+    page.get_by_role("button", name="Add data…").first.click()
+    dialog = page.get_by_role("dialog")
+    page.set_input_files("input[type=file]", [tmp_path / "t.csv"])
+    days = dialog.get_by_role("group", name="Does the day or the month come first in day, due?")
+    thousands = dialog.get_by_role("group", name="Does the dot in price separate thousands?")
+    expect(days).to_contain_text("01/03/2024 can be both.")
+    expect(thousands).to_contain_text("1.001 is read with a decimal point now.")
+    dialog.get_by_text("3 notes").click()
+    expect(dialog).to_contain_text('Choose "date such as 25/07/2024" or "date such as 07/25/2024".')
+    expect(dialog).not_to_contain_text("date_dmy")
+    days.get_by_role("button", name="Day first").click()
+    expect(days).to_have_count(0)
+    expect(dialog.get_by_label("Type of day")).to_have_value("date_dmy")
+    thousands.get_by_role("button", name="Yes, thousands").click()
+    expect(thousands).to_have_count(0)
+    expect(dialog.get_by_label("Type of price")).to_have_value("amount_comma")
+    expect(dialog.get_by_text("note", exact=False).filter(has_text="1 note")).to_have_count(0)
+    dialog.get_by_role("button", name="Add table").click()
+    expect(dialog.get_by_role("button", name="Add table")).to_have_count(0)
+    assert p.frame("t")["price"].to_list()[:2] == [1001.0, 1002.0]
+    assert [str(d) for d in p.frame("t")["due"].to_list()[:2]] == ["2024-01-04", "2024-02-04"]

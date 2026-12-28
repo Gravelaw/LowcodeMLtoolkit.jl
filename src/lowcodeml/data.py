@@ -302,6 +302,12 @@ def add_table(
         work.mkdir()
         source, meta = fetch(work)
         _known_again(store, name, meta)
+        again = was and was["source"]["sha256"] == meta["source"]["sha256"]
+        if again and "exact" in meta["source"] and "exact" not in was["source"]:
+            meta["notes"].append(
+                "This is the same file as before. An older version of the app cut its numbers after 9 decimals. Now "
+                "they have all their digits, so what was made from the table is out of date."
+            )
         kept = {
             k: v for k, v in options.items() if v is not None and k != "catalog"
         }  # a place on this computer
@@ -332,9 +338,21 @@ def add_table(
             view = work / "typed.parquet"
             fits = source.stat().st_size < free_memory()  # Polars holds rows that the disk is too slow for
             meta["signs"] = {}
+            doubts: list[dict] = []
             meta["types"], notes = infer_types(
-                lf, meta["rows"], prefer_comma=comma, view=view if fits else None, signs=meta["signs"]
+                lf,
+                meta["rows"],
+                prefer_comma=comma,
+                view=view if fits else None,
+                signs=meta["signs"],
+                doubts=doubts,
             )
+            doubts += (of_parts := meta.pop("doubts", []))
+            notes += [d["note"] for d in of_parts]
+            settled = {d["note"] for d in doubts if d["column"] in (types or {})}  # somebody has answered
+            notes = [n for n in notes if n not in settled]
+            if ACTOR.get() and "inputs" not in meta["source"] and not keep_test_rows:
+                _person_says(store, like or name, [d for d in doubts if d["note"] not in settled])
             header = meta.pop("header", None)
             if ask and header and _header_is_data(header, meta["types"]):
                 raise _ask_names(header)
@@ -373,7 +391,7 @@ def add_table(
         held = _held(store, name, meta, lf, progress)
         missing_test = _lost(store, name, meta["id"], held)
         if keep_test_rows and missing_test:
-            raise _all_locked(name, missing_test[0])
+            raise _all_locked(name, missing_test[0], meta.get("compared", {}))
         meta["notes"] += locked.words(name, held)
         if not meta["source"].keys() & {
             "inputs",
@@ -435,7 +453,7 @@ def add_table(
 def _snapshot_id(meta: dict) -> str:
     made_from = [
         meta["source"][k]
-        for k in ("inputs", "origins", "copied", "rows_sha256", "unsure")
+        for k in ("inputs", "origins", "copied", "rows_sha256", "unsure", "exact")
         if k in meta["source"]
     ]
     # `named` only says which columns the names meant, so it makes no other table.
@@ -479,6 +497,27 @@ def _chosen_types(types: dict[str, str], found: dict[str, str]) -> tuple[dict[st
     if len(unused) == len(found):
         raise PipelineError("Every column is left out. Keep at least one.", "empty")
     return {c: t for c, t in types.items() if t != LEAVE_OUT}, unused
+
+
+def _person_says(store: Store, model: str, doubts: list[dict]) -> None:
+    """Refuse a file of an assistant in which a column can be read in two ways, unless the table before knows it."""
+    old = store.manifest()["tables"].get(model)
+    known = snapshot_meta(store, old["snapshot"])["columns"] if old else ()
+    asks = []
+    for code, words in (
+        ("day_or_month", "date_dmy if the day comes first, date_mdy if the month does, or text"),
+        ("thousands", "number if the dot is the decimal mark, or amount_comma if it separates thousands"),
+    ):
+        columns = [d["column"] for d in doubts if d["code"] == code and d["column"] not in known]
+        if columns := list(dict.fromkeys(columns)):
+            asks.append((columns, f"{', '.join(columns)}: {words}"))
+    if asks:
+        raise PipelineError(
+            f"These columns can be read in two ways. {'; '.join(a for _, a in asks)}. Nothing was added. Ask the user which "
+            "is right, then give the types.",
+            "two_ways",
+            [{"column": c} for columns, _ in asks for c in columns],
+        )
 
 
 def _check_chosen(lf: pl.LazyFrame, chosen: dict[str, str], meta: dict, accepted: list[str]) -> None:
@@ -556,9 +595,22 @@ def _lost(store: Store, name: str, snapshot: str, held: dict | None) -> list[dic
     return locked.lost(manifest, name, snapshot, held, of)
 
 
-def _all_locked(name: str, lost: dict) -> PipelineError:
+def _all_locked(name: str, lost: dict, compared: dict) -> PipelineError:
     """Rows are not replaced by an update when one of the test rows cannot be found among the new ones."""
     n = lost["missing"]
+    if gone := compared.get("missing"):
+        new = compared["new"]
+        many, names = len(gone) > 1, ", ".join(gone[:5]) + (" …" if len(gone) > 5 else "")
+        return PipelineError(
+            f"The file no longer has the column{'s' * many} {names}"
+            + (f", but it has {', '.join(new[:5])}, which {name} does not have" if new else "")
+            + f". Without {'them' if many else 'it'}, {n:,} of the {lost['of']:,} test rows of {lost['table']} cannot "
+            "be found in the new rows, and they would be shown and used for training. Nothing was changed. If a column "
+            "only got another name, give it the old one in the file. If not, add the file by hand under the name "
+            f"{name}, then set test rows aside again.",
+            "test_rows",
+            [lost | {"missing_columns": gone, "new_columns": new}],
+        )
     return PipelineError(
         f"{n:,} of the {lost['of']:,} test rows of {lost['table']} {'was' if n == 1 else 'were'} not found in the new "
         "rows. They are gone, or a value in them changed, and then they would be shown and used for training. "
@@ -1689,7 +1741,9 @@ def _copy_excel(
             raise PipelineError(
                 f"Row {options['header_row']} is empty, so there are no column names.", "empty"
             )
+        read = cells
         cells = _all_digits(book, sheet, max(options["header_row"] - 1, 0), cells)
+        exact = not cells.equals(read)
     except fastexcel.FastExcelError as error:
         raise PipelineError(
             f"The Excel file could not be read: {_first_line(error)}", "unreadable"
@@ -1739,6 +1793,8 @@ def _copy_excel(
     found = {"sheet": sheet, "header_row": options["header_row"]}
     meta |= {"header": header, "likely_header": likely, "first_rows": first, "found": found}
     meta["source"]["part"] = sheet
+    if exact:  # Versions before 2026-12-27 kept 9 decimals. Rows that they stored are not used for this file.
+        meta["source"]["exact"] = True
     if "header_row" in asks and options.get("name_rows") is None:
         _ask_two_rows(cells.head(60).rows(), meta, 1)
     _check_header(header, meta, "header_row" in asks)
@@ -1787,6 +1843,7 @@ _OTHER_EXCEL = (
     StopIteration,
     SyntaxError,
 )  # an older kind, or it has no such part
+_MERGED = re.compile(rb'<mergeCell ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"')
 _ROW = re.compile(rb"<(?:\w+:)?row\s[^>]*?\br=\"(\d+)\"")
 _COLUMN = re.compile(rb"<(?:\w+:)?c\s[^>]*?\br=\"([A-Z]{1,3})\d")
 CELL_BYTES = 64  # that the reader needs for each cell of the area, also for an empty one
@@ -1862,21 +1919,36 @@ def _column_number(letters: bytes) -> int:
 
 
 def _excel_faults(data: bytes, sheet: str, header_row: int, columns: list[str]) -> list[str]:
-    """Notes about cells that arrive as blanks: errors such as #DIV/0!, and formulas whose result was never stored.
+    """Notes about cells that arrive as blanks: errors such as #DIV/0!, formulas whose result was never stored, and
+    those below the first one of merged cells.
     Only .xlsx and .xlsm files can be asked."""
-    errors, unsolved = Counter(), Counter()
+    errors, unsolved, merged = Counter(), Counter(), set()
     try:
         with _cells_of(data, sheet) as handle:
             rest = b""
             while chunk := handle.read(CHUNK):
                 text = rest + chunk
                 cut = text.rfind(b"</row>") + 6 if b"</row>" in text else 0
-                for head, inside in _CELL.findall(text[:cut]):
-                    _count_fault(head, inside, header_row, errors, unsolved)
+                if b'"e"' in text or b"<f" in text:  # most sheets have neither, and reading each cell is slow
+                    for head, inside in _CELL.findall(text[:cut]):
+                        if b"<f" in inside or b'"e"' in head:
+                            _count_fault(head, inside, header_row, errors, unsolved)
                 rest = text[cut:]
+                if b"<mergeCell " in rest:  # they stand below the last row
+                    merged |= set(_MERGED.findall(rest))
     except _OTHER_EXCEL:
         return []
     said = []
+    tall: Counter = Counter()
+    for first, top, last, end in merged:
+        if int(end) > max(int(top), header_row + 1):
+            tall.update(range(_column_number(first) - 1, _column_number(last)))
+    if here := [columns[c] for c in sorted(tall) if c < len(columns)]:
+        names = ", ".join(here[:5]) + (f" and {len(here) - 5} more" if len(here) > 5 else "")
+        said.append(
+            f"{names}: cells are merged over several rows. Only the first row holds the value, and the others are blank "
+            "here. To repeat it, fill the blanks from the row before."
+        )
     for found, one, many, why in (
         (errors, "cell holds an Excel error", "cells hold an Excel error", ", such as #DIV/0!, and"),
         (unsolved, "cell holds a formula", "cells hold a formula", " without a stored result, and"),
@@ -2030,6 +2102,52 @@ def _first_line(error: Exception) -> str:
 # ---- types
 
 
+SAMPLE = 5_000  # so many rows say which types a column can have
+# What a date or an amount looks like in each type. Whatever `portable.cast_expr` can read has this form, and more may have it.
+_MONTH = "(?i:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
+_FORMS = {
+    "date": rf"^[+-]?\d{{4}}[-/][^:]*$|{_MONTH}",
+    "date_dmy": r"^\d{1,2}[-/.]\s*(0?[1-9]|1[0-2])\s*[-/.]|^[+-]?\d{4}-[^:]*$",
+    "date_mdy": r"^(0?[1-9]|1[0-2])[-/]|^[+-]?\d{4}-[^:]*$",
+    "datetime": r"^[+-]?\d{4}-",
+    "amount": r"\d",
+    "amount_comma": r"\d",
+}
+
+
+def _fits(
+    sample: pl.LazyFrame, columns: list[str], kinds: list[str], whole: bool
+) -> tuple[dict[str, int], set[str]]:
+    """How many values each type can read, as `number of the column|type`, and `|any` for all values.
+
+    Trying a type is slow, above all a date, so it is tried only where nearly all values have its form. The second
+    answer are columns that need no other type because all values fit: only where the sample is the `whole` table."""
+    of = list(enumerate(columns))
+    ask = [core.clean_text(c).count().alias(f"{i}|any") for i, c in of]
+    ask += [
+        core.clean_text(c).str.contains(f).sum().alias(f"{i}|{k}") for i, c in of for k, f in _FORMS.items()
+    ]
+    like = sample.select(ask).collect().row(0, named=True)
+    count = {f"{i}|any": like[f"{i}|any"] for i, _ in of}
+    count |= {f"{i}|{k}": 0 for i, _ in of for k in kinds}
+    clear: set[str] = set()
+    for some in (
+        ("boolean", "integer", "number", "date"),
+        ("date_dmy", "date_mdy", "datetime", "amount", "amount_comma"),
+    ):
+        ask = [
+            core.cast_expr(c, k, pl.String()).count().alias(f"{i}|{k}")
+            for i, c in of
+            for k in some
+            if c not in clear and (k not in _FORMS or like[f"{i}|{k}"] >= max(0.95 * like[f"{i}|any"], 1))
+        ]
+        if ask:
+            count |= sample.select(ask).collect().row(0, named=True)
+        if whole:
+            clear = {c for i, c in of if count[f"{i}|any"] in (count[f"{i}|number"], count[f"{i}|date"])}
+    return count, clear
+
+
 def infer_types(
     lf: pl.LazyFrame,
     rows: int,
@@ -2037,14 +2155,17 @@ def infer_types(
     prefer_comma: bool | list[str] = False,
     view: Path | None = None,
     signs: dict | None = None,
+    doubts: list[dict] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Pick the narrowest type that fits every value in the file, not just the first rows.
 
     `prefer_comma` reads 1,200 as 1.2 when a column could be read both ways; a list names the columns. When all types of a large file are
     clear at once, the typed rows are also written to `view`, because they have been read anyway. `signs` is filled
-    with the currency and percent signs of each column that may hold amounts.
+    with the currency and percent signs of each column that may hold amounts, and `doubts` with the columns that can be
+    read in two ways: their `types`, the likely one first, and the `note` that says so.
     """
     schema = lf.collect_schema()
+    doubts = [] if doubts is None else doubts
     comma = {*prefer_comma} if isinstance(prefer_comma, list) else {*schema} if prefer_comma else set()
     types, notes, to_check = {}, [], {}
     text_columns = []
@@ -2073,18 +2194,11 @@ def infer_types(
     if not text_columns:
         return _in_order(types, schema), notes
 
-    sample = lf.select(text_columns).head(5000).collect().lazy()
+    sample = lf.select(text_columns).head(SAMPLE).collect().lazy()
     candidates = ["boolean", "integer", "number", "date", "date_dmy", "date_mdy", "datetime"]
     candidates += ["amount", "amount_comma"]
-    fits = sample.select(
-        [
-            core.cast_expr(c, k, pl.String()).is_not_null().sum().alias(f"{i}|{k}")
-            for i, c in enumerate(text_columns)
-            for k in candidates
-        ]
-        + [core.clean_text(c).is_not_null().sum().alias(f"{i}|any") for i, c in enumerate(text_columns)]
-    ).collect()
-    likely = fits.row(0, named=True)
+    likely, clear = _fits(sample, text_columns, candidates, whole=rows <= SAMPLE)
+    notes += _blank_names(lf, sample, text_columns)
     for i, column in enumerate(text_columns):
         present = likely[f"{i}|any"]
         in_order = [*candidates[:-2], *reversed(candidates[-2:])] if column in comma else candidates
@@ -2116,18 +2230,30 @@ def infer_types(
             value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"),
             value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
             value.str.contains(",", literal=True).any().alias(f"{i}|commas"),
-            value.str.contains(r"^[+-]?[1-9]\d{0,2}(\.\d{3})+$").all().alias(f"{i}|dots"),
+            (
+                value.str.contains(r"^[+-]?(\d+|[1-9]\d{0,2}(\.\d{3})+)$").all()
+                & value.str.contains(".", literal=True).any()
+            ).alias(f"{i}|dots"),  # each dot may separate thousands: 250, 1.234, 12.500
             value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short_years"),
+            value.str.contains(r"^[+-]?\d+\.\d+$").any().alias(f"{i}|points"),
             value.str.ends_with("%").mean().alias(f"{i}|percent"),
+            _other_signs(value).alias(f"{i}|odd"),
             value.approx_n_unique().alias(f"{i}|unique"),
         ]
-        if {"amount", "amount_comma"} & set(to_check[column]):
+        if "boolean" in to_check[column]:
+            expressions.append(_yes_and_no(value).alias(f"{i}|both"))
+        if {"amount", "amount_comma"} & set(to_check[column]) and column not in clear:
             expressions += [e.alias(f"{i}|{m}") for m, e in core.signs_in(column).items()]
-        expressions += [
-            core.cast_expr(column, k, pl.String()).is_not_null().sum().alias(f"{i}|{k}")
-            for k in to_check[column]
-        ]
-    full = lf.select(expressions).collect(engine="streaming").row(0, named=True)
+        if rows > SAMPLE:
+            expressions += [
+                core.cast_expr(column, k, pl.String()).count().alias(f"{i}|{k}") for k in to_check[column]
+            ]
+    full = likely | lf.select(expressions).collect(engine="streaming").row(0, named=True)
+    # A number such as 0.25 in another column says that the dot is the decimal mark of this file.
+    points = any(
+        "number" in to_check[c] and full[f"{i}|points"] and not full[f"{i}|dots"]
+        for i, c in enumerate(text_columns)
+    )
     for i, column in enumerate(text_columns):
         present, unique = full[f"{i}|any"], full[f"{i}|unique"]
         fitting = [k for k in to_check[column] if full[f"{i}|{k}"] == present] if present else []
@@ -2139,10 +2265,10 @@ def infer_types(
             notes.append(f"'{column}' has whole numbers too large to calculate with exactly. Kept as text.")
             types[column] = "text"
             continue
-        if "integer" in fitting:
+        if "integer" in fitting or not full.get(f"{i}|both"):
             fitting = [k for k in fitting if k != "boolean"]
         mixed = [m for m in core.SIGNS if full.get(f"{i}|{m}")]
-        if signs is not None and f"{i}|%" in full:
+        if signs is not None and {"number", "amount", "amount_comma"} & set(to_check[column]):
             signs[column] = mixed
         if fitting and fitting[0] in ("amount", "amount_comma") and len(mixed) > 1:
             types[column] = "category" if unique <= max(50, min(0.05 * rows, 1000)) else "text"
@@ -2161,6 +2287,8 @@ def infer_types(
             fitting = [k for k in fitting if k not in ("date_dmy", "date_mdy")]
         if "date_dmy" in fitting and "date_mdy" in fitting:
             notes.append(f"'{column}' could be day-first or month-first dates. Choose date_dmy or date_mdy.")
+            two = {"code": "day_or_month", "types": ["date_dmy", "date_mdy"]}
+            doubts.append({**two, "column": column, "note": notes[-1]})
             fitting = []
         if fitting:
             types[column] = fitting[0]
@@ -2169,6 +2297,9 @@ def infer_types(
                     f"'{column}': the dot is read as the decimal mark, so 1.500 is one and a half. If it separates "
                     "thousands, choose amount_comma."
                 )
+                if not points:
+                    two = {"code": "thousands", "types": ["number", "amount_comma"]}
+                    doubts.append({**two, "column": column, "note": notes[-1]})
             if fitting[0] in ("date_dmy", "date_mdy") and full[f"{i}|short_years"]:
                 notes.append(
                     f"'{column}' has years of two digits: 00 to 69 are read as 20.., 70 to 99 as 19..."
@@ -2185,11 +2316,61 @@ def infer_types(
                     notes.append(f"'{column}': the comma is read as {mark}.{change}")
             continue
         types[column] = "category" if unique <= max(50, min(0.05 * rows, 1000)) else "text"
-        nearly = [k for k in to_check[column] if full[f"{i}|{k}"] >= 0.95 * present] if present else []
+        nearly = [k for k in to_check[column] if 0.95 * present <= full[f"{i}|{k}"] < present]
         if nearly and not full[f"{i}|zeros"] and "could be day-first" not in (notes[-1] if notes else ""):
             bad = present - full[f"{i}|{nearly[0]}"]
             notes.append(f"'{column}' looks like {nearly[0]}, but {bad:,} value(s) do not fit. Kept as text.")
+        elif full[f"{i}|odd"]:
+            notes.append(
+                f"'{column}' holds numbers with a sign that is not read, such as 1'234.50 or a long minus. Kept as text. To "
+                "calculate with them, write 1234.50 and -3 in the file."
+            )
     return _in_order(types, schema), notes
+
+
+def _yes_and_no(value: pl.Expr) -> pl.Expr:
+    """Whether a column that can be read as yes or no has both. NO alone can be Norway. True and false are clear."""
+    word = value.str.to_lowercase()
+    clear = word.is_in(["true", "false"]).all()
+    return (word.is_in(core.YES).any() & word.is_in(core.NO).any()) | clear
+
+
+def _other_signs(value: pl.Expr) -> pl.Expr:
+    """Whether a column holds numbers that no type reads: 1'234.50 as in Switzerland, or a minus that is a dash."""
+    number = value.str.contains(r"^[+\-\u2212\u2013]?\d+(['\u2019]\d{3})*([.,]\d+)?$").all()
+    return number & value.str.contains(r"['\u2019\u2212\u2013]").any()
+
+
+# What stands for "nothing" in most files, and is a value in some: among codes of two letters NA can be Namibia, and
+# among names Null and Na are surnames.
+_CODES, _NAMES = r"^[A-Z]{2}$", r"^\p{Lu}[\p{L}'’ .-]*\p{Ll}[\p{L}'’ .-]*$"
+
+
+def _blank_names(lf: pl.LazyFrame, sample: pl.LazyFrame, columns: list[str]) -> list[str]:
+    """Notes on codes and names that are read as blanks, because they are also the usual words for a blank."""
+    ask = []
+    for i, column in enumerate(columns):
+        raw, value = pl.col(column).cast(pl.String).str.strip_chars(), core.clean_text(column)
+        ask += [
+            (raw.eq("NA").any() & value.str.contains(_CODES).all() & value.count().gt(0)).alias(f"{i}|NA"),
+            (raw.is_in(["Null", "Na"]).any() & value.str.contains(_NAMES).all() & value.count().gt(0)).alias(
+                f"{i}|Null"
+            ),
+        ]
+    if not ask:
+        return []
+    seen, notes = sample.select(ask).collect().row(0, named=True), []
+    for i, column in enumerate(columns):
+        words = ["NA"] if seen[f"{i}|NA"] else ["Null", "Na"] if seen[f"{i}|Null"] else None
+        if words:
+            raw = pl.col(column).cast(pl.String).str.strip_chars()
+            count = lf.select(raw.is_in(words).sum()).collect(engine="streaming").item()
+            what = "a code, such as Namibia" if words == ["NA"] else "a name"
+            notes.append(
+                f"'{column}': {' or '.join(words)} is read as blank, in {count:,} row{'s' * (count != 1)}. If this is {what}, "
+                "write it in another way in the file and add it again."
+            )
+    return notes
 
 
 def _guess(likely: list[str], fitting: list[str], prefer_comma: bool) -> str | None:
@@ -2232,11 +2413,14 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
                 value.approx_n_unique().alias(f"{i}|unique"),
                 value.count().alias(f"{i}|any"),
                 value.str.contains(r"^[+-]?\d+$").all().alias(f"{i}|digits"),
+                _other_signs(value).alias(f"{i}|odd"),
             ]
             continue
         ask += [value.count().alias(f"{i}|any"), pl.col(f"{i}|typed").count().alias(f"{i}|fit")]
         if guess in ("integer", "number"):
             ask.append(value.str.contains(r"^[+-]?0\d").any().alias(f"{i}|zeros"))
+        elif guess == "boolean":
+            ask.append(_yes_and_no(value).alias(f"{i}|both"))
         elif guess in ("date_dmy", "date_mdy"):
             ask.append(value.str.contains(r"^\d{1,2}\D\d{1,2}\D\d{2}$").any().alias(f"{i}|short"))
     plans = [typed.select(ask)]
@@ -2259,10 +2443,15 @@ def _settle(lf: pl.LazyFrame, rows: int, guesses: dict[str, str], view: Path | N
     for i, column in enumerate(names):
         guess, present = guesses[column], found[f"{i}|any"]
         if guess == "text":
-            if not found[f"{i}|digits"]:
+            if not found[f"{i}|digits"] and not found[f"{i}|odd"]:
                 few = found[f"{i}|unique"] <= max(50, min(0.05 * rows, 1000))
                 types[column] = "category" if few else "text"
-        elif found[f"{i}|fit"] == present and not found.get(f"{i}|zeros") and not found.get(f"{i}|short"):
+        elif (
+            found[f"{i}|fit"] == present
+            and not found.get(f"{i}|zeros")
+            and not found.get(f"{i}|short")
+            and found.get(f"{i}|both", True)
+        ):
             types[column] = guess
     if view:  # only a shortcut: without it, the first look at the table writes the typed rows
         with contextlib.suppress(OSError):
