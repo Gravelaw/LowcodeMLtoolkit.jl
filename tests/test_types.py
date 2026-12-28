@@ -33,7 +33,9 @@ MAY_ASK = {
     },
     "forecasting.py periods that are numbers": {"_periods_of"},
     "described.py periods that are numbers": {"_moments"},
+    "alone.py families of types of DuckDB": {"_text_pair"},
     "combine.py families of types of DuckDB": {
+        "look", "_checked_reading", "_as_numbers", "_perhaps", "_number",
         "_kind", "_equals", "_without_values", "__init__", "_comparable", "_suggest_measures", "_pair_up", "_would_match",
     },
     "in_time.py families of types of DuckDB": {"__init__"},
@@ -45,9 +47,12 @@ MAY_ASK = {
     "gate.py an entry of an answer, and a kind of chart": {"_two_tables", "_on_dashboard"},
     "blocks.py a part of a report": {"check"},
     "report.py a part of a report": {"change"},
+    "units.py amount() of a formula": {"_made"},
     "cli.py an entry of an answer": {"show"},
 }  # fmt: skip
 ALLOWED = {(where.split()[0], function) for where, functions in MAY_ASK.items() for function in functions}
+# What a value of a database becomes is said in families of its own, such as "moment" and "exact" (`sources.Rule`).
+OF_DATABASES = {"sources.py", "source_helper.py"}
 FACTS = {
     "kind",
     "every",
@@ -131,7 +136,7 @@ def test_no_other_code_asks_for_the_name_of_a_type():
         f"{file.name}:{node.lineno} in {function}: {ast.unparse(node)}"
         for file in sorted(SOURCE.glob("*.py"))
         for function, node in _names_asked(ast.parse(file.read_text("utf-8")), set(core.REGISTER))
-        if (file.name, function) not in ALLOWED
+        if file.name not in OF_DATABASES and (file.name, function) not in ALLOWED
     ]
     assert not found, "Ask a set of the register, such as core.WHOLE_TYPES:\n" + "\n".join(found)
 
@@ -207,5 +212,6 @@ def test_the_page_asks_for_families_too():
         for number, line in enumerate(file.read_text("utf-8").splitlines(), 1)
         if re.search(rf'"({own})"', line) or (file.name not in families and re.search(several, line))
     ]
-    # When rows were first seen: amounts would lose their sign, so only plain numbers are offered.
-    assert [f.split(":")[0] for f in found] == ["pages-deploy.js"], found
+    # When rows were first seen: amounts would lose their sign, so only plain numbers are offered. And the answers to
+    # questions about the ways of writing in a file.
+    assert [f.split(":")[0] for f in found] == ["pages-deploy.js", "pages-look.js", "pages-look.js"], found

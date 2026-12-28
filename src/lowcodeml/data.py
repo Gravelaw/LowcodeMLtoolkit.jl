@@ -3426,9 +3426,8 @@ def set_counted_over(
         if count is None:
             raise PipelineError("Choose the column to predict first.", "usage")
         types = types_after(entry["steps"], table_types(store, table))
-        plain = core.NUMERIC_TYPES - core.SIGNED_TYPES
         for one in filter(None, (over, weight)):
-            if one == count or not all(types.get(c, "number") in plain for c in (one, count)):
+            if one == count or not all(types.get(c, "number") in core.NUMERIC_TYPES for c in (one, count)):
                 raise PipelineError(
                     f"{one} and {count} have to be two different columns with numbers.", "usage"
                 )

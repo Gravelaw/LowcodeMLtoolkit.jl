@@ -158,7 +158,7 @@ export function targetDialog(app, name, at = "target") {
     const happened = Object.keys(info.roles).find((c) => info.roles[c] === "event"), event = select([["", "Choose a column"], ...columns], happened ?? "", () => show());
     let facts = new Map();
     // A count of visits in 3 days says something else than the same count in 30.
-    const counted = app.view.counted_over[name], sizes = app.view.task === "regression" && columns.filter((c) => ["number", "integer"].includes(info.types[c]) && c !== (counted?.count ?? before) && !(counted?.weight && info.roles[c] === "weight"));
+    const counted = app.view.counted_over[name], sizes = app.view.task === "regression" && columns.filter((c) => isType(info.types[c], "whole", "decimal") && c !== (counted?.count ?? before) && !(counted?.weight && info.roles[c] === "weight"));
     const over = sizes && select([["", "No, or every row covers the same"], ...sizes.map((c) => [c, `Yes, over ${c}`])], counted?.over ?? "", () => show(), { "data-does": "counted-over" });
     const store = async () => {
       const [chosen] = picker.chosen, unfit = facts.get(chosen)?.unfit_target;
