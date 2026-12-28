@@ -169,6 +169,10 @@ def _keepable(store: Store, table: str, roles: dict, only: str | None = None) ->
     held = (store.table_entry(table).get("locked") or {}).get("from", {})
     here = [(name, f["split"], f) for name, f in held.items() if not f.get("unclear")]
     here += [("", split, {}) for split in _alike(store, table)]
+    # Test rows whose table got new ones are open. Of two splits of one table, the one that it has now counts.
+    manifest = store.manifest()
+    over, in_use = {e.split for e in ended(store, manifest) if e.over}, tables.locks(manifest).values()
+    here = sorted((h for h in here if h[1] not in over), key=lambda h: h[1] in in_use)
     out: dict[str, dict] = {}
     for name, split_id, f in here:
         split = _record(store, split_id)

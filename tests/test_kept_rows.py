@@ -109,6 +109,18 @@ def test_it_is_said_when_the_first_table_is_split_later(tmp_path):
     assert "test rows of orders" in says(p, training.get_run(p.store, run["id"]))[0]
 
 
+def test_open_test_rows_are_not_offered(project, tmp_path):
+    """The first file is here once more, and its table has newer rows with test rows of their own."""
+    p = project
+    first = p.split("orders")
+    add(p, tmp_path, orders(0, 1300), "orders")
+    now = p.split("orders", seed=5)
+    add(p, tmp_path, orders(), "again")
+    assert first["id"] in str(p.store.table_entry("again")["locked"])
+    assert first["id"] not in {f["split"] for f in locked.keepable(p.store, "again")}
+    assert {f["split"] for f in locked.keepable(p.store, "newer")} == {now["id"]}
+
+
 def test_the_same_file_twice(project, tmp_path):
     p = project
     first = p.split("orders")
