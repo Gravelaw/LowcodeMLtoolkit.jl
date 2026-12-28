@@ -1412,6 +1412,14 @@ def _levels(column: pl.Series) -> list[str]:
     return counts.sort(["count", column.name], descending=[True, False])[column.name].to_list()
 
 
+def one_or_more(df: pl.DataFrame, outcome: str) -> list[str]:
+    """The values of an outcome as text, or words where there is only one."""
+    values = sorted(df[outcome].cast(pl.String).unique().to_list())
+    if len(values) < 2:
+        raise PipelineError(f"{outcome} has the same value in all of these rows, so nothing can go with it.")
+    return values
+
+
 @logged
 def regression(
     store: Store,
@@ -1486,7 +1494,7 @@ def regression(
     stored = df.schema
     if stored[outcome] == pl.Boolean:
         df = df.with_columns(words(df[outcome]))
-    values = sorted(df[outcome].cast(pl.String).unique().to_list())
+    values = one_or_more(df, outcome)
     yes_no = len(values) == 2 and model is None
     if yes_no and values[0] == _said_yes(store, table, outcome):
         values.reverse()

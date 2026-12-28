@@ -124,6 +124,26 @@ def test_the_colours_have_five_steps_of_as_many_places_or_as_wide(atlas):
     assert np.ptp(np.diff(r["limits"])) == pytest.approx(0, abs=1e-9)
 
 
+def test_values_around_zero_have_a_step_on_each_side(atlas, tmp_path):
+    change = {"Oslo": -8.0, "Agder": -1.0, "Troms": 0.5, "Viken": 1.0, "Innlandet": 6.0, "Nordland": 0.0}
+    pl.DataFrame({"county": list(change), "change": list(change.values())}).write_parquet(
+        tmp_path / "c.parquet"
+    )
+    atlas.add(tmp_path / "c.parquet", "c")
+    for classes, limits in (("places", [-4.5, 0, 0.75]), ("width", [-4, 0, 4])):
+        asked = {"kind": "map", "summary": "mean", "options": {"classes": classes}}
+        r = atlas.chart("c", "county", "change", **asked)["result"]
+        assert r["limits"] == limits and r["turns"]
+        step = {p["name"]: p["step"] for p in r["places"]}
+        assert (
+            step["Oslo"] == 0
+            and step["Agder"] == step["Nordland"] == 1
+            and step["Troms"] == 2
+            and step["Innlandet"] == 3
+        )
+    assert not drawn(atlas)["result"]["turns"]
+
+
 def test_a_total_says_what_it_mostly_shows(atlas):
     assert "mostly shows where the rows are" in " ".join(drawn(atlas, up=None)["result"]["notes"])
     share = drawn(atlas, up="died")["result"]

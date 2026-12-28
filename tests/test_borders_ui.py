@@ -2,6 +2,7 @@
 
 import re
 
+import polars as pl
 import pytest
 from playwright.sync_api import expect
 from test_borders import borders_file, patients
@@ -106,6 +107,23 @@ def test_a_map_from_the_file_to_the_dashboard(page, atlas):  # noqa: F811
     page.get_by_role("button", name="Delete these").click()
     page.locator("dialog").get_by_role("button", name="Delete", exact=True).click()
     expect(page.get_by_role("heading", name="A map needs borders")).to_be_visible()
+
+
+def test_a_change_has_one_colour_for_each_sign(page, atlas, tmp_path):  # noqa: F811
+    p, file = atlas
+    p.add_borders(file)
+    pl.DataFrame(
+        {"county": ["Oslo", "Agder", "Troms", "Viken"], "change": [-8.0, -1.0, 0.5, 6.0]}
+    ).write_parquet(tmp_path / "c.parquet")
+    p.add(tmp_path / "c.parquet", "c")
+    kept = p.save_chart("c", p.chart("c", "county", "change", kind="map", summary="mean"))
+    page.goto(f"{page.url.split('#')[0]}#/atlas/explore?table=c&chart={kept['id']}")
+    fills = drawn(page).locator("path.land:not(.empty)")
+    expect(fills).to_have_count(4)
+    styles = fills.evaluate_all(
+        "(all) => all.map((n) => [getComputedStyle(n).fill, getComputedStyle(n).fillOpacity])"
+    )
+    assert len({colour for colour, _ in styles}) == 2 and len({str(s) for s in styles}) == 4
 
 
 def test_notes_on_a_line_move_with_zoom_and_say_when_their_day_is_gone(page, atlas):  # noqa: F811

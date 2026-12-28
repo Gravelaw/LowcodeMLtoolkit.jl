@@ -190,7 +190,7 @@ def regression(
     if df[outcome].dtype == pl.Boolean:
         df = df.with_columns(stats.words(df[outcome]))
     df = df.with_columns(stats.words(df[f]) for f in factors if df[f].dtype == pl.Boolean)
-    values = sorted(df[outcome].cast(pl.String).unique().to_list())
+    values = stats.one_or_more(df, outcome)
     yes_no = len(values) == 2
     if yes_no and values[0] == stats._said_yes(store, table, outcome):
         values.reverse()
@@ -244,7 +244,13 @@ def regression(
                     "odds_interval": np.exp(row["interval"]).tolist(),
                 }
     some = df.height - complete.height
-    few = stats.few_left_out(store, some) or any(stats.few_left_out(store, k) for _, k in blanks)
+    # An assistant is not told how many rows of a few people have a blank.
+    hidden = {
+        f
+        for f, k in blanks
+        if k and not counted.is_enough(store, table, known_rows.filter(pl.col(f).is_null()))
+    }
+    few = bool(hidden) or stats.few_left_out(store, some)
     told = [f"{f} {k / df.height:.1%}" for f, k in blanks if k]
     text = (
         "A few values were blank and were filled."
@@ -268,7 +274,7 @@ def regression(
     checks.append(stats._check("why values are blank", True, text))
     n = {
         **n,
-        "missing_by_column": {**n["missing_by_column"], **{f: k for f, k in blanks if k}},
+        "missing_by_column": {**n["missing_by_column"], **{f: k for f, k in blanks if k and f not in hidden}},
     }
     said = codes.say_labels(known, compared)
     result = {
@@ -287,7 +293,7 @@ def regression(
         "n": n,
         "scope": scope,
         "checks": checks,
-        "blanks": [{"column": f, "count": k, "share": k / df.height} for f, k in blanks],
+        "blanks": [{"column": f, "count": k, "share": k / df.height} for f, k in blanks if f not in hidden],
         "sets": SETS,
         "sentence": f"Blanks were filled {SETS} times from what the other columns say, and the ranges allow for how much the fills "
         "differ. Each row shows one factor with the others held equal."

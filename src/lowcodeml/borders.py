@@ -306,9 +306,24 @@ def _matched(held: dict, labels: list[str], names_in: str | None) -> tuple[str, 
 # ---- the map
 
 
+def _between(values: list[float], usual: float) -> float:
+    """The place that parts the values into two halves, or `usual` where they are all the same."""
+    each = sorted(set(values))
+    if len(each) < 2:
+        return usual
+    middle = sorted(values)[len(values) // 2]
+    after = middle if middle > each[0] else each[1]
+    return (after + max(v for v in each if v < after)) / 2
+
+
 def _limits(values: list[float], classes: str) -> list[float]:
     """The ends between the colours, at most four of them, each between two values that there are."""
     each = sorted(set(values))
+    if each[0] < 0 < each[-1]:  # two colours, each in two steps, so that the sign can be seen
+        below, above = [v for v in values if v < 0], [v for v in values if v > 0]
+        far = max(-each[0], each[-1])
+        ends = (-far / 2, far / 2) if classes == "width" else (_between(below, 0), _between(above, 0))
+        return sorted({0.0} | {e for e in ends if e})
     if len(each) <= STEPS:
         return [(a + b) / 2 for a, b in itertools.pairwise(each)]
     if classes == "width":
@@ -459,6 +474,7 @@ def places_map(
         "without": lost,
         "empty": len(spare),
         "limits": limits,
+        "turns": found[-1]["value"] < 0 < found[0]["value"],
         "classes": classes,
         "outlines": {
             "wide": held["wide"],

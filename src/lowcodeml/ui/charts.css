@@ -309,8 +309,9 @@
   .sideways .plot {
     min-width: 600px;
   }
-  /* A tile of a dashboard draws its chart for its own width, and panels stand below each other. */
+  /* A tile of a dashboard draws its chart for its own width, and panels stand below each other. A map has no axes. */
   .dashboard .sideways .plot,
+  .sideways .plot:has(.land),
   .sideways .plot.of-panels {
     min-width: 0;
   }

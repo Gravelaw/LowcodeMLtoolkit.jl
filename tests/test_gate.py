@@ -437,6 +437,7 @@ async def test_no_answer_holds_a_planted_text(answers):
             "name_outcomes",
             "train_again",
             "compare_versions",
+            "compare_steps",  # two cities are left without the rare one, and it needs three
             "compare_tables",
             "suggest_names",
         ),

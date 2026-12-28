@@ -14,6 +14,7 @@ import scipy.stats
 from scipy.signal import lfilter
 from test_stats import table
 
+import lowcodeml as lc
 from lowcodeml import PipelineError, agreement, cli, fills, layers, over_time, surveys
 from lowcodeml.project import ACTOR
 
@@ -448,3 +449,16 @@ def test_code_log_and_command_line(tmp_path, monkeypatch, capsys):
     ):
         assert cli.main(["test", *words.split(), *root]) == 0
         assert said in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "asked", [{}, {"cluster": "who", "alike": True}, {"fill_blanks": True}, {"model": "huber"}]
+)
+def test_an_outcome_with_one_value_has_no_regression(tmp_path, asked):
+    p = lc.create(tmp_path / "p", task="analysis")
+    n = 120
+    frame = {"y": [5.0] * n, "g": ["a", "b"] * 60, "z": [None if i % 9 == 0 else i % 7 for i in range(n)]}
+    pl.DataFrame(frame | {"who": [f"w{i % 40}" for i in range(n)]}).write_parquet(tmp_path / "t.parquet")
+    p.add(tmp_path / "t.parquet", "t")
+    with pytest.raises(PipelineError, match="y has the same value in all of these rows"):
+        p.regression("t", "y", ["g", "z"], **asked)

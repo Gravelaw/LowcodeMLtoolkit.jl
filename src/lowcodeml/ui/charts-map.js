@@ -1,4 +1,5 @@
-// A map on borders that the user brought: every place with a value gets one of five colours, from pale to dark.
+// A map on borders that the user brought: every place with a value gets one of five colours, from pale to dark. With
+// values below and above zero there are two colours, each pale near zero.
 // The outlines come ready for the screen from the server (borders.py); nothing is loaded from the net.
 import { num, s } from "./core.js";
 import { clip, inside, LETTER } from "./charts.js";
@@ -7,7 +8,14 @@ import { axis, plot, short } from "./chart-plot.js";
 
 const PALE = [0.18, 0.38, 0.58, 0.79, 1], FOOT = 44, LEAST = 220, USUAL = 520;
 /** The colour of a step. With fewer steps the palest and the darkest stay. */
-const colour = (step, count) => shade(PALE[count < 2 ? 2 : Math.round((step * 4) / (count - 1))]);
+const pale = (step, count) => shade(PALE[count < 2 ? 2 : Math.round((step * 4) / (count - 1))]);
+
+/** Around zero there are two colours, each stronger the further it is from zero. */
+function colouring({ limits, turns }) {
+  const count = limits.length + 1, zero = limits.indexOf(0) + 1;
+  if (!turns) return (step) => pale(step, count);
+  return (step) => (step < zero ? shade(step === 0 ? 1 : 0.4, "--c2") : shade(step === count - 1 ? 1 : 0.4));
+}
 
 const extent = (rings) => {
   const box = [Infinity, Infinity, -Infinity, -Infinity];
@@ -47,7 +55,7 @@ export const stepsOf = (all, say = short, limits = rough(all)) => (limits.length
 
 /** `r` = {places: [{name, value, rows, step, at}], limits, outlines: {wide, high, rings, names}}. `say` writes a value. */
 export function placesMap(title, r, { say = num, brief = short, measure, by }) {
-  const { wide: width, high, rings, names } = r.outlines, steps = r.limits.length + 1, taken = new Set(r.places.flatMap((p) => p.at));
+  const { wide: width, high, rings, names } = r.outlines, colour = colouring(r), taken = new Set(r.places.flatMap((p) => p.at));
   const places = r.places.map((p, col) => ({ ...p, col, row: 0, rings: p.at.flatMap((i) => rings[i]) }));
   names.forEach((name, i) => taken.has(i) || places.push({ name: name || "No name", value: null, col: i, row: 1, rings: rings[i] }));
   for (const p of places) Object.assign(p, { box: extent(p.rings), heart: heart(p.rings) });
@@ -66,9 +74,9 @@ export function placesMap(title, r, { say = num, brief = short, measure, by }) {
     const targets = [], marks = [], words = [];
     for (const p of seen) {
       const d = drawn(p), [cx, cy] = [x(p.heart[0]), y(p.heart[1])], [left, top, right, bottom] = p.box;
-      marks.push(s("path", { class: p.value == null ? "empty land" : "land", d, "fill-rule": "evenodd", ...(p.value == null ? {} : { style: colour(p.step, steps) }) }));
+      marks.push(s("path", { class: p.value == null ? "empty land" : "land", d, "fill-rule": "evenodd", ...(p.value == null ? {} : { style: colour(p.step) }) }));
       targets.push({
-        x: Math.max(box[0], Math.min(box[2], cx)), y: Math.max(box[1], Math.min(box[3], cy)), row: p.row, col: p.col, path: d, tone: "--c1", pick: p.value == null ? undefined : p.pick,
+        x: Math.max(box[0], Math.min(box[2], cx)), y: Math.max(box[1], Math.min(box[3], cy)), row: p.row, col: p.col, path: d, tone: r.turns && p.value < 0 ? "--c2" : "--c1", pick: p.value == null ? undefined : p.pick,
         tip: `${p.name}\n${p.value == null ? "no value" : `${say(p.value)}\n${num(p.rows)} row${p.rows === 1 ? "" : "s"}`}`,
         away: (px, py) => {
           const [mx, my] = [x.back(px), y.back(py)];
@@ -80,7 +88,7 @@ export function placesMap(title, r, { say = num, brief = short, measure, by }) {
     }
     const ends = stepsOf(r.limits, brief), field = 18 * t, base = tall + 14;
     let at = 4;
-    const key = [...ends.map((end, k) => [end, { style: colour(k, steps) }]), ...(places.some((p) => p.value == null) ? [["no value", { class: "empty land" }]] : [])].map(([end, look]) => {
+    const key = [...ends.map((end, k) => [end, { style: colour(k) }]), ...(places.some((p) => p.value == null) ? [["no value", { class: "empty land" }]] : [])].map(([end, look]) => {
       const from = at, long = field + 6 + end.length * LETTER * t + 14;
       at += long;
       return [from, long, end, look];
@@ -93,7 +101,7 @@ export function placesMap(title, r, { say = num, brief = short, measure, by }) {
       return [s("rect", { x: left, y: top, width: field, height: 11 * t, ...look }), s("text", { x: left + field + 6, y: top + 10 * t }, end)];
     });
     return {
-      height: base + (line + 1) * 17 * t + 16 * t, box, axes: { x, y }, targets: targets.sort((a, b) => a.row - b.row || a.col - b.col), tones: [["Places", "--c1"]],
+      height: base + (line + 1) * 17 * t + 16 * t, box, axes: { x, y }, targets: targets.sort((a, b) => a.row - b.row || a.col - b.col), tones: r.turns ? [["Above zero", "--c1"], ["Below zero", "--c2"]] : [["Places", "--c1"]],
       can: { tall: true, least: LEAST, values: "off" }, hides: (name) => places.some((p) => p.name === name),
       marks: [inside(box, marks, words), legend, s("text", { class: "name", x: 4, y: base + (line + 1) * 17 * t + 11 * t }, clip(`${measure} by ${by}`, Math.floor(wide / (LETTER * t))))],
     };
