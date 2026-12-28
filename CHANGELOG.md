@@ -36,8 +36,11 @@ A project made with one version opens in every later one. It may not open in an 
 - The app asks about columns that together give the target also when the target was cut, such as the days left but never more than 130. It asks on the Data page already, not only after training.
 - When the same rows were added again under a new number, such as a new patient number, the split tells how many test rows have a twin among the rows to learn from.
 - The note on the word "none" says how many real blanks the column has beside it, because filling the blanks gives them the same word.
+- Test rows are also found when a formula, two dates or a query made what you predict, such as visits for each day. Before, another file with the same rows showed them, and a newer version of the file was refused.
 
 **Do again:** if two tables hold the same rows, such as a file and its newer version, and both have test rows of their own, look at their runs once more: they now say if they learned from test rows of the other table. For scores that can be compared, set test rows aside again in the second table and choose "Keep the test rows of" the first one.
+
+If a formula, two dates or a query made what you predict, and another table holds the same rows, set test rows aside again. Until then the other table shows them, also in 0.2.0b1. Then train again what learned from that other table.
 
 If your table has a column with row numbers and you removed its repeated rows with "Fix…", look at the Data page once more: they may still be there. Remove them, set test rows aside again and train again.
 - Columns have precise types: exact decimals for money, dates and times in a time zone, times of day, lengths of time, and smaller numbers for other programs. You choose them in groups, with their names in Polars, also before a file is added. "Written as" says how the file writes them.

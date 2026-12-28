@@ -286,6 +286,8 @@ def _whatever_the_answer(
     entry, known, of = store.table_entry(table), store.manifest()["tables"], split["rows"]["test"]
     there = core.names_before(entry["steps"], rows.collect_schema())
     roles = {there.get(c, c): r for c, r in entry["roles"].items()}
+    said = [c for c, r in entry["roles"].items() if r in ("target", "event")]
+    held = in_file(entry["steps"], [c for c in rows.collect_schema() if c != ROW], said)
     ids = {c for c, r in roles.items() if r == "id"}
     ids |= {c for c, r in known.get(split["table"], {}).get("roles", {}).items() if r == "id"}
     back = {
@@ -293,9 +295,7 @@ def _whatever_the_answer(
     }
     tried = [(pl.Series(ROW, [], pl.UInt32), 0, None)]
     for mine in (rows, *([rows.rename(back)] if back else [])):
-        answers = {
-            back.get(c, c) if mine is not rows else c for c, r in roles.items() if r in ("target", "event")
-        }
+        answers = {back.get(c, c) if mine is not rows else c for c in held}
         for variant in _variants(store, split, False):
             skip = answers | variant.answers | {ROW}
             common = [c for c in mine.collect_schema() if c in variant.columns and c not in skip]
@@ -718,7 +718,7 @@ def find(
                 or found
             )
             found = found and found._replace(
-                target={b: c for c, b in back.items()}.get(found.target, found.target)
+                target=found.target and {{b: c for c, b in back.items()}.get(t, t) for t in found.target}
             )
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
         usual = of / max(total, 1)
@@ -726,7 +726,7 @@ def find(
         least = min(usual, of / max(tables.snapshot_meta(store, split["snapshot"])["rows"], 1))
         uses = taken.Held()
         if related:
-            uses = taken.uses(store, meta, split, {v.target for v in _variants(store, split, True)})
+            uses = taken.uses(store, meta, split, _targets(store, split))
         elif not (found and found.alike) and (behind := _through(store, meta, split)):
             # The table was made from one that is another file, but holds these test rows too.
             found, related, uses, usual = None, True, *behind
@@ -759,12 +759,12 @@ def find(
                 if own is not None:
                     doubt(name)
                     continue
-                everything = hidden | {target, ROW} >= set(rows.collect_schema())
-                if target is None or len(uses.columns) > 1 or everything:
+                everything = hidden | {*(target or ()), ROW} >= set(rows.collect_schema())
+                if target is None or uses.columns - target or everything:
                     doubt(name)  # what comes from the target can have another name here
                 if target is None:
                     continue
-                hidden.add(target)
+                hidden |= target
                 unclear.append(name)
         elif related:
             pass  # all of them are found, and nothing else looks like them
@@ -850,7 +850,7 @@ def _in_copied_columns(
         return None, False
     found, unknown, files = [], False, tables.origins(meta)
     if "made" not in meta["source"]:  # a query can give an answer another name, or calculate with it
-        answers = taken.uses(store, meta, split, {v.target for v in _variants(store, split, True)}).columns
+        answers = taken.uses(store, meta, split, _targets(store, split)).columns
         text = meta["options"].get("sql")
         named = taken.new_names(text) if text else set()
         unknown = any(c not in sides.columns or named is None or c.lower() in named for c in answers)
@@ -865,7 +865,7 @@ def _in_copied_columns(
         steps, imported = known[table]["steps"], tables.source_scan(store, table)
         imported = core.cast_table(imported, before["types"])
         if theirs.keys() & split.get("origins", {}).keys():
-            targets = {v.target for v in _variants(store, split, True)}
+            targets = _targets(store, split)
             held = taken.of_table(store, split, targets, table).columns
             if before["id"] == split["snapshot"]:
                 here = _rows_of(store_files.scan(store.path / "splits" / split["id"] / "test"), ROW)
@@ -883,7 +883,8 @@ def _in_copied_columns(
             if match is None or match.by_chance(before["rows"]):
                 continue
             here = match.here
-            held = {core.names_after(steps, before["types"]).get(match.target, match.target)}
+            now_ = core.names_after(steps, before["types"])
+            held = {now_.get(t, t) for t in match.target}
         if not here.len() or not held & columns.keys():
             continue
         shown = store_files.scan(tables.view_path(store, table)).filter(pl.col(ROW).is_in(here.implode()))
@@ -951,12 +952,12 @@ def _through(store: Store, meta: dict, split: dict) -> tuple[taken.Held, float] 
             if not unclear and not (here is not None and here.len()):
                 return None
             shares[name] = here.len() / max(before["rows"], 1) if here is not None else 0.0
-            return taken.in_prepared(before, {v.target for v in _variants(store, split, True)})
+            return taken.in_prepared(before, _targets(store, split))
         found = _match(store, rows, split, False, _ids(store, name, before, rows))
         if found is None or not found.here.len() or found.by_chance(before["rows"]):
             return None
         shares[name] = found.here.len() / max(before["rows"], 1)
-        return {found.target}
+        return found.target
 
     uses = taken.uses(store, meta, split, set(), there)
     return (uses, max(shares.values())) if uses.columns and shares else None
@@ -1087,7 +1088,7 @@ def _there(store: Store, meta: dict) -> bool:
 class _Found(NamedTuple):
     here: pl.Series  # numbers of the test rows in the table
     seen: int  # how many different test rows they are
-    target: str | None  # what the target is called there
+    target: set[str] | None  # the columns there that hold the target, or what it is worked out from
     apart: bool  # whether the values tell the test rows apart, so that a few of them prove as much as all
     alike: bool = True  # whether the table has the columns of the file, and not only some of them
     chance: float = 0.0  # share of the rows to learn from that have the values of a test row
@@ -1111,7 +1112,7 @@ def _match_without_target(store: Store, rows: pl.LazyFrame, split: dict) -> _Fou
     columns = [c for c in rows.collect_schema() if c != ROW]
     here, seen = [], []
     for variant in _variants(store, split, True):
-        common = [c for c in columns if c in variant.columns and c != variant.target]
+        common = [c for c in columns if c in variant.columns and c not in variant.targets]
         if len(common) < 2:
             continue
         one, two = _comparable(rows, variant.rows().rename({ROW: KEY}), common)
@@ -1135,11 +1136,11 @@ def _match(
     """The test rows in `rows`. None if the two tables cannot hold the same rows. A row with the same id as a test row is
     that row, also when a value in it was corrected. `named_by` are ids that name each of `rows` once."""
     columns = [c for c in rows.collect_schema() if c != ROW]
-    here, seen, called, apart, fits, chance, of = [], [], None, True, False, 0.0, 1
+    here, seen, called, apart, fits, chance, of = [], [], set(), True, False, 0.0, 1
     distinct, usual, by_id = True, 0.0, False
     for variant in _variants(store, split, related):
         common = [c for c in columns if c in variant.columns]
-        if variant.target not in common:
+        if not variant.targets & {*common}:
             continue
         alike = _same_kind(columns, variant.columns, common, related)
         if not alike and len(common) < 3:
@@ -1149,7 +1150,7 @@ def _match(
         clear, distinct = related or told, distinct and told
         if not alike and not clear:
             continue  # few columns in common that hold the same values in many rows
-        apart, called, fits = apart and clear, variant.target, fits or alike
+        apart, called, fits = apart and clear, called | variant.targets & {*common}, fits or alike
         if ids := next((c for c in named_by if {*c} <= {*common} and _one_each(variant.every(), c)), None):
             mine, theirs = _in_both(one, two, ids)  # so no other values can make two rows the same by chance
             here.append(mine)
@@ -1258,7 +1259,7 @@ def _nearly(store: Store, rows: pl.LazyFrame, split: dict) -> tuple[str, int] | 
         some = test.collect(engine="streaming")
         some = some.sample(min(some.height, SOME), seed=0)
         without = {}
-        for out in gone or [c for c in common if c != variant.target]:
+        for out in gone or [c for c in common if c not in variant.targets] or common:
             each = [pl.col(c).hash(seed=i) for i, c in enumerate(common) if c != out]
             without[out] = functools.reduce(operator.add, each)
         kinds = some.select(e.alias(c) for c, e in without.items())
@@ -1354,7 +1355,8 @@ def _could_hold(store: Store, rows: pl.LazyFrame, split: dict) -> bool:
     """Whether the columns of a table are those of a split whose rows cannot be read any more."""
     columns = [c for c in rows.collect_schema() if c != ROW]
     return any(
-        v.target in columns and _same_kind(columns, v.columns, [c for c in columns if c in v.columns], False)
+        v.targets & {*columns}
+        and _same_kind(columns, v.columns, [c for c in columns if c in v.columns], False)
         for v in _variants(store, split, False)
     )
 
@@ -1365,8 +1367,8 @@ class _Variant(NamedTuple):
 
     columns: list[str]
     rows: Callable[[], pl.LazyFrame]
-    target: str
-    answers: set[str]  # the target, and in survival the column that says whether it happened
+    targets: set[str]  # the target, or in a file the columns that a step works it out from
+    answers: set[str]  # those, and in survival also what says whether it happened
     others: Callable[[], pl.LazyFrame]  # some rows to learn from, in the same form
     every: Callable[[], pl.LazyFrame]  # all rows of the file
 
@@ -1380,6 +1382,38 @@ def _before_copy(meta: dict) -> dict[str, str]:
     return {c: before[c] for c in columns if before.get(c, c) not in columns}
 
 
+def in_file(steps: list[dict], columns: Iterable[str], answers: Iterable[str]) -> set[str]:
+    """The columns of a file that these columns of the cleaned table come from. A formula takes its values from several,
+    and what somebody's own code makes can come from any."""
+    columns = list(columns)
+    of, own_code = {c: {c} for c in columns}, False
+    for step in steps:
+        if step["op"] == "rename":
+            of = {step["names"].get(c, c): found for c, found in of.items()}
+        elif step["op"] == "derive":
+            read = core.formula_columns(step["formula"])
+            whole = {*columns} if own_code and read - of.keys() else set()
+            of[step["name"]] = whole.union(*(of.get(c, ()) for c in read))
+        own_code |= step["op"] == "python"
+    return set().union(*(of.get(a) or ({*columns} if own_code else {a}) for a in answers))
+
+
+def behind(store: Store, meta: dict, table: str) -> dict[str, list[str]]:
+    """What the columns of a table that was made from others are called there, or were worked out from. It is kept with
+    the table, for when the others are gone or have changed."""
+    from .origin import Origins  # it reads runs, which need this module
+
+    source = meta["source"]
+    if "behind" in source or not source.keys() & {"inputs", "copied", "of_run"}:
+        return source.get("behind", {})
+    return Origins(store, dated=False).behind(table, meta)
+
+
+def _targets(store: Store, split: dict) -> set[str]:
+    """Every name under which a table can hold the target of a split, or what it is worked out from."""
+    return set().union(*(v.targets for v in _variants(store, split, True)))
+
+
 def _part(store: Store, split: dict, part: str) -> pl.LazyFrame:
     """The test rows of a split, or those that repeat them."""
     if part == REPEATS and not split.get(REPEATS):
@@ -1391,11 +1425,13 @@ def _variants(store: Store, split: dict, related: bool, part: str = "test") -> l
     """The test rows with the name of the target: as they were in the file, and after the cleaning. A fix can have given
     columns new names, before the split or since. The same for the `part` with the rows that repeat them."""
     test = _part(store, split, part)
-    columns = tables.snapshot_meta(store, split["snapshot"])["columns"]
-    answers = [split["target"], *([split["event"]["column"]] if split.get("event") else [])]
+    meta = tables.snapshot_meta(store, split["snapshot"])
+    columns, before = meta["columns"], behind(store, meta, split["table"])
     # A file holds the count itself, not what it is for one of what it was counted over.
     held = split["counted"]["count"] if split.get("counted") else split["target"]
-    in_files = [held, *answers[1:]]
+    happened = [split["event"]["column"]] if split.get("event") else []
+    targets, answers = (in_file(split["steps"], columns, a) for a in ([held], [held, *happened]))
+    targets, answers = (a.union(*(before.get(c, ()) for c in a)) for a in (targets, answers))
     then = core.names_after(split["steps"], columns)
 
     dev = store_files.scan(tables.split_file(store, split["id"], "dev"))
@@ -1404,46 +1440,45 @@ def _variants(store: Store, split: dict, related: bool, part: str = "test") -> l
     def imported(names: dict[str, str], part: pl.LazyFrame) -> pl.LazyFrame:
         return _imported(store, split).join(part.select(ROW), on=ROW, how="semi").rename(names)
 
-    def in_file(names: dict[str, str], called: dict[str, str]) -> _Variant:
+    def imported_as(names: dict[str, str]) -> _Variant:
         there = [names.get(c, c) for c in columns]
         return _Variant(
             there,
             lambda: imported(names, test),
-            called.get(held, held),
-            {called.get(c, c) for c in in_files},
+            {names.get(c, c) for c in targets},
+            {names.get(c, c) for c in answers},
             lambda: imported(names, some),
             lambda: _imported(store, split).rename(names),
         )
 
-    def cleaned(names: dict[str, str], called: dict[str, str]) -> _Variant:
+    def cleaned(names: dict[str, str]) -> _Variant:
         there = [c for c in test.collect_schema() if c != ROW]
         names = {a: b for a, b in names.items() if a in there}
         others = dev.select(ROW, *there)
         return _Variant(
             [names.get(c, c) for c in there],
             lambda: test.rename(names),
-            called.get(split["target"], split["target"]),
-            {called.get(c, c) for c in answers},
+            {names.get(c, c) for c in [split["target"], *(then[c] for c in targets if c in then)]},
+            {names.get(c, c) for c in [split["target"], *happened, *(then[c] for c in answers if c in then)]},
             lambda: others.rename(names),
             lambda: pl.concat([others, test.select(ROW, *there)]).rename(names),
         )
 
-    before = {n: c for c, n in then.items()}
-    out = [in_file({}, before)]
+    out = [imported_as({})]
     if any(c != n for c, n in then.items()):
-        out.append(in_file(then, {}))
-    if back := _before_copy(tables.snapshot_meta(store, split["snapshot"])):
-        out.append(in_file(back, {c: back.get(before.get(c, c), before.get(c, c)) for c in in_files}))
+        out.append(imported_as(then))
+    if back := _before_copy(meta):
+        out.append(imported_as(back))
     if related:  # joins and queries read the cleaned rows
-        out.append(cleaned({}, {}))
+        out.append(cleaned({}))
     entry = store.manifest()["tables"].get(split["table"])
     since = {}
     if entry and entry["snapshot"] == split["snapshot"]:
         since = renames.changed(split["steps"], entry["steps"], columns)
     if since:
-        out.append(in_file({c: since.get(n, n) for c, n in then.items()}, since))
+        out.append(imported_as({c: since.get(n, n) for c, n in then.items()}))
         if related:
-            out.append(cleaned(since, since))
+            out.append(cleaned(since))
     return out
 
 

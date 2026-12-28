@@ -249,6 +249,12 @@ def make_split(
     if task == "forecasting":
         ahead["levels"] = forecasting.check_levels(levels, list(store_files.schema(view)), by_role, combine)
         deciding |= set(ahead["levels"])
+    if gone := [c for c in (target, event) if c and c not in store_files.schema(view)]:
+        many = "columns" if len(gone) > 1 else "column"
+        raise PipelineError(
+            f"{table} no longer has the {many} {' and '.join(gone)} that it predicts. Choose what to predict again.",
+            "column_missing",
+        )
     df = store_files.read(view, [ROW, *deciding, *(c for c in known if c not in deciding)])
     before = df.height
     names = outcomes.names_of(store, table)
