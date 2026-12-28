@@ -36,6 +36,7 @@ If the terminal doesn't know `ithax-ml`, run `uv tool update-shell` and open a n
 | --- | --- |
 | `uv tool install "ithax-ml[mcp]"` | [AI assistants](../assistants.md) that work with your projects |
 | `uv tool install "ithax-ml[gpu]"` | XGBoost, also on an NVIDIA [graphics card](../model/train.md#a-graphics-card) |
+| `uv tool install "ithax-ml[postgres]"` | Tables from [PostgreSQL or TimescaleDB](../data/databases.md), and passwords in the password store of your system |
 | `uv tool install --torch-backend auto "ithax-ml[networks]"` | [Neural networks that you draw](../model/networks.md) |
 
 Name several at once, such as `"ithax-ml[gpu,mcp]"`. Installing again with other names replaces the choice from before.

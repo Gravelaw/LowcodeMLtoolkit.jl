@@ -43,11 +43,13 @@ from . import (
     formulas,
     further,
     holds,
+    locked,
     look,
     made_up,
     methods,
     parts,
     patterns,
+    pipelines,
     pretrained,
     refresh,
     registry,
@@ -58,6 +60,7 @@ from . import (
     reuse,
     scores,
     several,
+    space,
     storage,
     summary,
     training,
@@ -121,6 +124,8 @@ STATUS = {
 # Settings that name a place on disk. Only the command line and Python may set them.
 NOT_FROM_BROWSER = {
     "import": {"path"},
+    "copy_table": {"consent"},
+    "refresh_pipeline": {"who"},
     "import_together": {"place"},
     "look": {"path", "folder"},
     "read_list": {"path", "options"},
@@ -278,7 +283,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
     for path in workspace.stores().values():
-        _tidy(path)
+        space.tidy(path)
         runner.recover(Store(path))
         with contextlib.suppress(PipelineError):  # the page of this project says what is wrong with it
             forget_old(Store(path))
@@ -454,6 +459,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "split": split,
             "has_code": (store.path / "steps.py").is_file(),
             "own": scores.list_metrics(store),
+            "pipelines": pipelines.brief(store),
         }
 
     @app.get("/api/projects/{project}/tables/{table}/rows")
@@ -671,6 +677,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             params = {"file": sent["path"], "name": params.get("name")}
         if kind == "refresh":
             workspace.may_refresh(store, params.get("table", ""))
+        if kind == "refresh_pipeline":
+            for table in pipelines.watched(store, params.get("name", "")):
+                workspace.may_refresh(store, table)
         if kind == "import_together":
             params = _import_sources(workspace, store, dict(params))
         return runner.submit(store, kind, params, title)
@@ -933,6 +942,9 @@ def _table(store: Store, name: str) -> dict:
         "derived": [c for c in data.derived_columns(store, name) if c not in hidden],
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
+        "aside_before": locked.aside(store, name),
+        "question": locked.question(store, name),
+        "refreshable": pipelines.refreshable(store, name),
     }
 
 
@@ -1024,16 +1036,6 @@ def outside_projects(folder: Path) -> None:
     home = next((p for p in (folder, *folder.parents) if (p / "project.toml").is_file()), None)
     if home and folder not in (home, home / "exports"):
         raise PipelineError("Files inside a project cannot be imported, except from exports.", "forbidden")
-
-
-def _tidy(project: Path) -> None:
-    """Remove what uploads and stopped jobs left behind more than a day ago."""
-    for path in (project / ".tmp").glob("*"):
-        if time.time() - path.stat().st_mtime > 86400:
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
 
 
 def free_port(wanted: int) -> int:

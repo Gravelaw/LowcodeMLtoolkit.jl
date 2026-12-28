@@ -1,5 +1,9 @@
 """Test rows that stand in another table too: a newer version of the file, a joined table, a filtered copy or a saved
-query. They are found by their values and stay out there as well. Row numbers of what is found are kept, never values."""
+query. They are found by the columns that name a row and by their values, and stay out there as well. Row numbers of what
+is found are kept, never values.
+
+A pipeline goes on when some are not found any more. Its table then has a question, `unsure` in the manifest: they may be
+among its rows, so nothing learns from it until a person sets test rows aside again or says why the rows can be used."""
 
 from __future__ import annotations
 
@@ -17,7 +21,7 @@ from . import data as tables
 from . import portable as core
 from . import renames, store_files, taken
 from .portable import FOLD, ROW, PipelineError
-from .project import Store, digest, read_json, write_json
+from .project import Store, digest, now, read_json, write_json
 from .words import listed
 
 ENOUGH = 0.5  # of the test rows, before a file counts as a newer version
@@ -26,6 +30,7 @@ SURE = 0.1  # of the test rows have to be there unchanged, before others are loo
 WHOLE = 1.5  # times as many rows at most, when groups with a kept test row stay whole
 TOO_MANY = 2  # times as many rows as expected: then rows cannot be told apart by their values
 KEY = "__test_row"
+UNSURE = "test_rows_unsure"  # the code of what a table with an open question refuses
 REPEATS = "repeats"  # the file of a split with the rows that repeat its test rows
 SLACK = 1.25  # one month differs a little from the next: so much more than usual still counts as chance
 SOME = 2_000  # test rows that are compared in every way that columns can be left out
@@ -233,7 +238,10 @@ def _keepable(store: Store, table: str, roles: dict, only: str | None = None) ->
         elif f["related"]:  # made from the same file, so no answer can have changed
             mine, seen = (
                 store_files.read(
-                    file_of(store, find(store, meta, rows, {name: split_id}, with_repeats=False)["id"])
+                    file_of(
+                        store,
+                        find(store, meta, rows, {name: split_id}, table=table, with_repeats=False)["id"],
+                    )
                 )[ROW],
                 f["found"],
             )
@@ -449,12 +457,158 @@ def lost(manifest: dict, table: str, snapshot: str, held: dict | None, of: dict[
     before = _held_splits(entry.get("locked"))
     if own := tables.locks(manifest).get(table):
         before[own] = (table, of[own])
-    now = _held_splits(held)
     return [
         {"table": name, "missing": known - seen, "of": known}
         for split, (name, known) in before.items()
-        if (seen := now.get(split, ("", 0))[1]) < known
+        if (seen := _accounted(held, split, known)) < known
     ]
+
+
+def _accounted(held: dict | None, split: str, known: int) -> int:
+    """Of so many `known` test rows of a split, how many are found or are gone for certain. An id that names each row
+    says so: a test row whose id did not come is not among the rows."""
+    if any(f["split"] == split and f.get("by_id") for f in (held or {}).get("from", {}).values()):
+        return known
+    return _held_splits(held).get(split, ("", 0))[1]
+
+
+def doubts(manifest: dict, table: str, entry: dict) -> dict | None:
+    """The test rows that were in a table and are not found among the rows of its new `entry`, by the table they were set
+    aside in. What was open before stays open until they are all there again. None when nothing is in doubt."""
+    before, out = manifest["tables"].get(table, {}), {}
+    if before.get("snapshot") == entry["snapshot"]:
+        return before.get("unsure")
+    was = {split: (name, rows) for split, (name, rows) in _held_splits(before.get("locked")).items() if rows}
+    was |= {f["split"]: (name, f["of"]) for name, f in before.get("unsure", {}).get("from", {}).items()}
+    for split, (name, known) in was.items():
+        if (seen := _accounted(entry.get("locked"), split, known)) < known:
+            out[name] = {"split": split, "missing": known - seen, "of": known}
+    return {"since": before.get("unsure", {}).get("since") or now(), "from": out} if out else None
+
+
+def question(store: Store, table: str) -> dict | None:
+    """What is not known about the test rows in a table, with one sentence for a person. Test rows that nobody keeps
+    aside any more are no question."""
+    if not (found := store.manifest()["tables"].get(table, {}).get("unsure")):
+        return None
+    kept = {*holds(store)}
+    if not (of := {n: f for n, f in found["from"].items() if f["split"] in kept}):
+        return None
+    name, most = max(of.items(), key=lambda one: one[1]["missing"])
+    n = most["missing"]
+    return {
+        "table": table,
+        "since": found["since"],
+        "missing": n,
+        "of": most["of"],
+        "aside_in": name,
+        "splits": [f["split"] for f in of.values()],
+        "says": f"{n:,} of the {most['of']:,} test rows set aside in {name} {'was' if n == 1 else 'were'} not found among the "
+        f"new rows of {table}. They are gone, or a value in them changed, and then they are among these rows.",
+    }
+
+
+def aside(store: Store, table: str) -> dict | None:
+    """How many rows of a table without test rows of its own are test rows elsewhere, for whoever sets some aside here."""
+    found = tables.locks(store.manifest())
+    if table in found or not (split_id := tables.lock_of(store, table)):
+        return None
+    held = tables.held_rows(store, table)
+    split = read_json(store.path / "splits" / split_id / "split.json")
+    rows = tables.test_count(store, table, split)
+    return {"rows": rows, "in": list(held["from"]) if held else [split["table"]]} if rows else None
+
+
+def may_learn(store: Store, table: str) -> None:
+    """Refuse to learn from a table that may show test rows."""
+    if asked := question(store, table):
+        raise PipelineError(
+            f"{asked['says']} So nothing learns from {table} until a person sets test rows aside again or says why these "
+            f'rows can be used. On the command line: ithax-ml split {table}, or ithax-ml accept-rows {table} "REASON".',
+            UNSURE,
+            [asked],
+        )
+
+
+def accept(store: Store, table: str, reason: str) -> dict:
+    """A person says why the rows of a table can be used although test rows may be among them. That is kept in the log,
+    and holds for every table with the same question."""
+    if not reason.strip():
+        raise PipelineError(
+            "Write why these rows can be used. It is kept in the log of the project.", "usage"
+        )
+    asked = question(store, table)
+    if not asked:
+        raise PipelineError(f"Nothing is asked about the test rows of {table}.", "not_found")
+    store.update(
+        lambda manifest: (_may_explore(manifest, asked["splits"]), settle(manifest, asked["splits"]))
+    )
+    reason = reason.strip()[:500]
+    store.audit("rows accepted", table=table, missing=asked["missing"], of=asked["of"], reason=reason)
+    return {"accepted": table, "reason": reason}
+
+
+def _may_explore(manifest: dict, splits: list[str]) -> None:
+    """Rows that a model may learn from may be looked at, too, so nobody is asked a second time."""
+    for entry in manifest["tables"].values():
+        answered = {n for n, f in entry.get("unsure", {}).get("from", {}).items() if f["split"] in splits}
+        if (asks := entry.get("locked", {}).get("ask")) and {*asks} <= answered:
+            entry["locked"]["fine"] = True
+
+
+def settle(manifest: dict, splits: list[str]) -> None:
+    """Close the question about the test rows of these splits, in every table."""
+    for entry in manifest["tables"].values():
+        if "unsure" in entry:
+            left = {n: f for n, f in entry["unsure"]["from"].items() if f["split"] not in splits}
+            if left:
+                entry["unsure"]["from"] = left
+            else:
+                entry.pop("unsure")
+
+
+def carried(manifest: dict, table: str, source: dict) -> dict | None:
+    """The question that a new table has from the start: that of the table it replaces, and of those it is made from."""
+    made_of = [*source.get("inputs", {}), *source.get("made_from", {})]
+    made_of += [source["copied"]["table"]] if "copied" in source else []
+    found = [f for n in (*made_of, table) if (f := manifest["tables"].get(n, {}).get("unsure"))]
+    if not found:
+        return None
+    return {
+        "since": min(f["since"] for f in found),
+        "from": {n: v for f in found for n, v in f["from"].items()},
+    }
+
+
+def _named_by(store: Store, table: str, meta: dict) -> list[list[str]]:
+    """The columns that name a row of a table, as somebody or its database said, under the names of the file."""
+    manifest = store.manifest()
+    entry, out = manifest["tables"].get(table, {}), []
+    for pipeline in manifest.get("pipelines", {}).values():
+        if how := pipeline.get("changed_only", {}).get(table):
+            out.append(how["id"])
+    if key := meta["source"].get("remote", {}).get("key"):
+        out.append(key)
+    if entry:
+        in_file = {n: c for c, n in core.names_after(entry["steps"], meta["columns"]).items()}
+        said = [[c for c, r in entry["roles"].items() if r == "id"]]
+        said += [
+            rule["unique"] for rule in entry.get("rules", []) if rule.get("unique") and not rule.get("when")
+        ]
+        out += [[in_file.get(c, c) for c in columns] for columns in said if columns]
+    return [list(c) for c in dict.fromkeys(tuple(c) for c in out) if {*c} <= {*meta["columns"]}]
+
+
+def _one_each(rows: pl.LazyFrame, columns: list[str]) -> bool:
+    """Whether these columns are never blank and name each row once."""
+    blank = pl.any_horizontal(pl.col(columns).is_null()).any()
+    found = rows.select(pl.len(), pl.struct(columns).n_unique().alias("n"), blank=blank)
+    count, different, empty = found.collect(engine="streaming").row(0)
+    return count == different and not empty
+
+
+def _ids(store: Store, table: str, meta: dict, rows: pl.LazyFrame) -> list[list[str]]:
+    return [c for c in _named_by(store, table, meta) if _one_each(rows, c)]
 
 
 def find(
@@ -465,6 +619,7 @@ def find(
     own: list[str] | None = None,
     locks: dict[str, str] | None = None,
     before: Iterable[str] = (),
+    table: str = "",
     with_repeats: bool = True,
 ) -> dict | None:
     """Which rows of an imported table are test rows of these splits. `rows` are as imported, with row numbers.
@@ -472,8 +627,9 @@ def find(
     `own` are the splits of tables with the very same rows, for a table that has test rows itself: of another table it
     leaves out what is found, and nothing is hidden or asked. `locks` are the splits in use, if others than now.
     `before` are the splits whose test rows were locked in this table until now, or in the one that it replaces: then
-    a newer file may hold them for sure. The rows that repeat a test row are locked too, unless `with_repeats` is
-    False, but they are not counted as test rows."""
+    a newer file may hold them for sure. `table` is the name that it has or gets. The rows that repeat a test row are
+    locked too, unless `with_repeats` is False, but they are not counted as test rows."""
+    named_by = _ids(store, table, meta, rows) if splits else []
     in_use = set((tables.locks(store.manifest()) if locks is None else locks).values())
     parts, facts, hidden, unclear, ask, maybe = [], {}, set(), [], [], []
     more: list[pl.Series] = []  # rows that repeat a test row
@@ -542,16 +698,25 @@ def find(
                 parts.append(here)
                 facts[name] = {"split": split_id, "found": here.len(), "of": here.len(), "related": True}
             continue
-        related = any(split_id not in files[sha] for sha in files.keys() & split.get("origins", {}).keys())
+        related = _related(meta, split)
         copies, unknown = _in_copied_columns(store, meta, rows, split, name)
         if copies is not None:
             parts.append(copies)
             facts[name] = {"split": split_id, "found": copies.len(), "of": copies.len(), "related": True}
         if unknown:
             doubt(name)
-        found = _match(store, rows, split, related)
+        found = _match(store, rows, split, related, named_by)
         if back and not related and not (found and found.seen):
-            found = _match(store, rows.rename(back), split, related) or found
+            found = (
+                _match(
+                    store,
+                    rows.rename(back),
+                    split,
+                    related,
+                    [[back.get(c, c) for c in ids] for ids in named_by],
+                )
+                or found
+            )
             found = found and found._replace(
                 target={b: c for c, b in back.items()}.get(found.target, found.target)
             )
@@ -629,6 +794,7 @@ def find(
         parts.append(here)
         facts[name] = {"split": split_id, "found": seen, "of": of, "related": related}
         facts[name] |= {} if split_id in in_use else {"ended": True}
+        facts[name] |= {"by_id": True} if found.by_id else {}
     if not (facts or hidden or ask or maybe):
         return None
     rows_ = pl.concat(parts).unique().sort() if parts else pl.Series(ROW, [], pl.UInt32)
@@ -647,6 +813,27 @@ def find(
         **({"ask": ask} if ask else {}),
         **({"maybe": maybe} if maybe else {}),
     }
+
+
+def _related(meta: dict, split: dict) -> bool:
+    """Whether a table was made from a file of this split, and not from rows that left its test rows out."""
+    own = tables.origins(meta)
+    return any(split["id"] not in own[sha] for sha in own.keys() & split.get("origins", {}).keys())
+
+
+def seen_before(store: Store, table: str, splits: list[dict]) -> dict[str, pl.Series]:
+    """The rows of a table that are test rows of these splits, by split. A pipeline copies its sources each time, so no
+    file says that a table holds rows of an older one."""
+    meta = tables.table_meta(store, table)
+    rows = core.cast_table(tables.source_scan(store, table), meta["types"])
+    named_by = _ids(store, table, meta, rows) if splits else []
+    out = {}
+    for split in splits:
+        if store_files.find(store.path / "splits" / split["id"] / "test") and split["rows"]["test"]:
+            found = _match(store, rows, split, _related(meta, split), named_by)
+            if found and found.here.len() and not found.by_chance(meta["rows"]):
+                out[split["id"]] = found.here
+    return out
 
 
 def _in_copied_columns(
@@ -684,7 +871,7 @@ def _in_copied_columns(
                 here = _rows_of(store_files.scan(store.path / "splits" / split["id"] / "test"), ROW)
                 here = pl.concat([here, repeats_of(store, split["id"])])
             else:
-                said = find(store, before, imported, {name: split["id"]}) or {}
+                said = find(store, before, imported, {name: split["id"]}, table=table) or {}
                 unknown |= bool(held & columns.keys() and (said.get("ask") or said.get("unclear")))
                 here = (
                     store_files.read(file_of(store, said["id"]))[ROW]
@@ -692,7 +879,7 @@ def _in_copied_columns(
                     else pl.Series(ROW, [], pl.UInt32)
                 )
         else:
-            match = _match(store, imported, split, False)
+            match = _match(store, imported, split, False, _ids(store, table, before, imported))
             if match is None or match.by_chance(before["rows"]):
                 continue
             here = match.here
@@ -765,7 +952,7 @@ def _through(store: Store, meta: dict, split: dict) -> tuple[taken.Held, float] 
                 return None
             shares[name] = here.len() / max(before["rows"], 1) if here is not None else 0.0
             return taken.in_prepared(before, {v.target for v in _variants(store, split, True)})
-        found = _match(store, rows, split, False)
+        found = _match(store, rows, split, False, _ids(store, name, before, rows))
         if found is None or not found.here.len() or found.by_chance(before["rows"]):
             return None
         shares[name] = found.here.len() / max(before["rows"], 1)
@@ -881,7 +1068,7 @@ def _unclear_part(store: Store, meta: dict, name: str, split_id: str) -> bool:
         if before["id"] == meta["id"] or not _there(store, before):
             continue
         rows = core.cast_table(tables.source_scan(store, part), before["types"])
-        found = find(store, before, rows, {name: split_id}) or {}
+        found = find(store, before, rows, {name: split_id}, table=part) or {}
         if found.get("ask") or found.get("unclear"):
             return True
     return False
@@ -907,6 +1094,7 @@ class _Found(NamedTuple):
     of: int = 1  # so many rows to learn from were looked at
     usual: float = 0.0  # rows that would be found if only numbers that start again in each file were the same
     clear: bool = False  # whether the test rows differ from each other in the columns that both have
+    by_id: bool = False  # whether an id that names each row was there to find them by
 
     def by_chance(self, rows: int) -> bool:
         """Whether a table of so many rows holds no more of these values than any other rows of the same kind would,
@@ -941,11 +1129,14 @@ def _tell_apart(test: pl.LazyFrame, columns: list[str]) -> bool:
     return kinds >= APART * count
 
 
-def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> _Found | None:
-    """The test rows in `rows`. None if the two tables cannot hold the same rows."""
+def _match(
+    store: Store, rows: pl.LazyFrame, split: dict, related: bool, named_by: list[list[str]]
+) -> _Found | None:
+    """The test rows in `rows`. None if the two tables cannot hold the same rows. A row with the same id as a test row is
+    that row, also when a value in it was corrected. `named_by` are ids that name each of `rows` once."""
     columns = [c for c in rows.collect_schema() if c != ROW]
     here, seen, called, apart, fits, chance, of = [], [], None, True, False, 0.0, 1
-    distinct, usual = True, 0.0
+    distinct, usual, by_id = True, 0.0, False
     for variant in _variants(store, split, related):
         common = [c for c in columns if c in variant.columns]
         if variant.target not in common:
@@ -959,6 +1150,12 @@ def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> _Fou
         if not alike and not clear:
             continue  # few columns in common that hold the same values in many rows
         apart, called, fits = apart and clear, variant.target, fits or alike
+        if ids := next((c for c in named_by if {*c} <= {*common} and _one_each(variant.every(), c)), None):
+            mine, theirs = _in_both(one, two, ids)  # so no other values can make two rows the same by chance
+            here.append(mine)
+            seen.append(theirs)
+            by_id = True
+            continue
         mine, theirs = _in_both(one, two, common)
         if theirs.len() < split["rows"]["test"] and (cut := _cut_numbers(store, split, two, common)):
             # Up to version 0.1 the numbers of a workbook lost what is behind the ninth decimal.
@@ -977,7 +1174,16 @@ def _match(store: Store, rows: pl.LazyFrame, split: dict, related: bool) -> _Fou
     if not called:
         return None
     return _Found(
-        pl.concat(here).unique(), pl.concat(seen).n_unique(), called, apart, fits, chance, of, usual, distinct
+        pl.concat(here).unique(),
+        pl.concat(seen).n_unique(),
+        called,
+        apart,
+        fits,
+        chance,
+        of,
+        usual,
+        distinct,
+        by_id,
     )
 
 
@@ -1277,12 +1483,15 @@ def _readable(store: Store, split: dict) -> bool:
 def _comparable(
     one: pl.LazyFrame, two: pl.LazyFrame, columns: list[str]
 ) -> tuple[pl.LazyFrame, pl.LazyFrame]:
-    """The same columns in the same types: 5 in one file is 5.0 in the next, when that has a 5.5 further down."""
+    """The same columns in the same types: 5 in one file is 5.0 in the next, when that has a 5.5 further down, and a day
+    in a workbook is midnight in a text file."""
     a, b = one.collect_schema(), two.collect_schema()
 
     def plain(column: str) -> pl.Expr:
         if a[column].is_numeric() and b[column].is_numeric():
             return pl.col(column).cast(pl.Float64)
+        if {a[column].base_type(), b[column].base_type()} == {pl.Date, pl.Datetime}:
+            return pl.col(column).cast(pl.Datetime("us"))
         return pl.col(column) if a[column] == b[column] else pl.col(column).cast(pl.String)
 
     each = [plain(c) for c in columns]
@@ -1323,14 +1532,14 @@ def words(name: str, found: dict | None) -> list[str]:
         elif f.get("ended") and f["found"]:
             said.append(
                 f"Test rows of {whose} from before are in this table too: {f['found']:,}. They stay locked. Rows with "
-                "changed values are not recognised."
+                "changed values are only recognised by an id."
             )
         elif not f["related"]:
             looks = "looks like a newer version of" if f["found"] >= ENOUGH * f["of"] else "has rows of"
             verbs = ("was", "is") if f["found"] == 1 else ("were", "are")
             said.append(
                 f"This {looks} {whose}. {f['found']:,} of its {f['of']:,} test rows {verbs[0]} found and {verbs[1]} "
-                "locked. Rows with changed values are not recognised."
+                "locked. Rows with changed values are only recognised by an id."
             )
     if chance:
         said.append(
@@ -1371,7 +1580,7 @@ def _all_held(store: Store, after: dict, past: list[Ended], names: Iterable[str]
                 and tables.rows_alike(store, name, other)
             ]
         was = manifest["tables"][name].get("locked") or {}
-        found = find(store, meta, rows, splits, own, after["locks"], sure(was))
+        found = find(store, meta, rows, splits, own, after["locks"], sure(was), name)
         if found and was.get("fine") and {k: v for k, v in was.items() if k != "fine"} == found:
             asked = {s for s in found["ask"] if after["locks"].get(s) != tables.locks(manifest).get(s)}
             found |= {} if asked else {"fine": True}  # a yes holds until other rows are locked

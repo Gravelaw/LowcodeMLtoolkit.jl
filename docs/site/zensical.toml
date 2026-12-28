@@ -23,7 +23,9 @@ nav = [
     { "Bring it in" = [
       "data/import.md",
       "data/sql.md",
+      "data/databases.md",
       "data/new-file.md",
+      "data/pipelines.md",
       "data/contracts.md",
     ] },
     { "Get it in order" = [

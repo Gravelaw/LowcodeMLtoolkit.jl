@@ -72,7 +72,7 @@ ithax-ml split orders_june --keep orders_may
 p.split("orders_june", keep="orders_may")
 ```
 
-- Use the column that names each row as **Identifier**. Then a test row stays one even if its answer changed.
+- Use the column that names each row as **Identifier**. Then a test row stays one even if its answer or another value changed.
 - If the latest rows are the test, and in forecasts, new ones are always drawn.
 - If you draw new ones, each run says how many test rows of the other table it learned from.
 

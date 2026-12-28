@@ -16,10 +16,14 @@ A project made with one version opens in every later one. It may not open in an 
 - "Fix…" for repeated rows works beside a column with row numbers. Before, it removed nothing there.
 - Columns may have names such as "count", "rows" or "sum" in many more places. Before, about twenty parts of the app failed with them, and a target of words named "count" could not be used to set test rows aside.
 - Months whose numbers start again at 1 no longer hide rows of each other, and a table with few different values can be updated while its old rows are all there.
+- Tables from PostgreSQL, TimescaleDB and ClickHouse can be copied into a project, all rows or only what is new or changed. Passwords stay in the password store of the system.
+- A pipeline runs everything again that leads to a finished table: it copies the sources, makes the tables behind it and checks your rules. All tables are replaced at once, or none, and you can go back to an earlier version. It can run on a schedule and write the answers of a model to a file.
+- Test rows are also found by the column that names each row, so a corrected value no longer hides them. If some are gone after a run, nothing learns from the table until you say what to do.
+- When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".
 - Without a mouse: a list or table is one stop of the Tab key, however many columns it has. The arrow keys move inside it, and letters go to a name. After "Save" and "Set aside", Enter goes on to the next step.
 - The pattern of a report can be saved for other projects. Titles and texts that hold a number or a label stay in the project unless you tick them.
 - Tables of a report show the unit in the heading.
-- When a newer file brings new columns to a table, an AI assistant hears only their places, such as "column 3", until you have seen the names: in the question before it uses the file, or under "Project settings and log".
+- If you close a column to assistants or take rows back while one is at work, its messages follow at once.
 - A model file from another project can be added as a version: "Add a model file…" on Deploy, or `ithax-ml model add`. It does not go live by itself, and what only its own project knows is shown as "not known".
 - A version can be taken out of use, with a reason, and put back. Services and streams that use the project stop answering with it within seconds.
 - A model can start with the computer: Deploy and `ithax-ml model autostart` write the file for Linux or Windows and the commands to install it. The Windows task usually needs no password.

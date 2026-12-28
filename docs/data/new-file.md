@@ -60,4 +60,6 @@ The app reads the file again from the same place. If nothing is new, nothing cha
 - **Update from a newer file…** appears if you sent the file through the browser, because the app then doesn't know its place.
 - If a locked test row can't be found in the new file, the update stops. Add the file by hand and set test rows aside again.
 
+To update a finished table and all behind it, also every night, make a [pipeline](pipelines.md).
+
 In a nightly job, exit code 3 means that the file doesn't fit, 8 that test rows are in the way, and 9 that the file can't be reached yet.
