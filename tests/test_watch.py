@@ -82,8 +82,10 @@ def test_every_way_to_answer_keeps_the_same_record(churn, tmp_path):
     assert total["columns"]["age"]["missing"] == frame["age"].null_count()
     assert "id" not in total["columns"]
     answers = [watch._lines(tmp_path / way, "answers").select("k", "a") for way in ("http", "file", "stream")]
-    assert answers[0].equals(answers[1])
-    assert answers[0].equals(answers[2])
+    for other in answers[1:]:
+        assert answers[0]["a"].equals(other["a"])
+        # Each folder has a secret of its own, so the same id is another key in each.
+        assert other["k"].n_unique() == 60 and not set(answers[0]["k"]) & set(other["k"])
     expected = bundle.scorer.records(rows)[0]
     assert [float(a) for a in answers[0]["a"]] == [r["left_probability"] for r in expected]
 
@@ -293,7 +295,7 @@ def test_a_forecast_meets_what_happened(tmp_path):
 
 
 def test_a_record_from_another_computer(churn, tmp_path):
-    lcml = registry.package(folder(churn), tmp_path / "churn.lcml")
+    lcml = registry.package(churn.store, "churn@1", tmp_path / "churn.lcml")
     rows = newcomers(30, 9, 1000).to_dicts()
     with pytest.raises(PipelineError, match="--watch FOLDER"):
         create_app(lcml, watch=True)

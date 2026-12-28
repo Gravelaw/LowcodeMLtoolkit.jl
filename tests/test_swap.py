@@ -464,6 +464,23 @@ def walk(shop, run, folder, model, options):
         assert shop.outcomes_arrive("orders", silence="no", after=20)["silence"] == "no"
     assert shop.live_use("orders@1", min_rows=50)["arrival"]["arrive"] == "all"
     shop.export(run, folder / "exported", score_table="orders")
+    # The version moves to another project, where it answers the same, and then goes out of use there and back again.
+    shop.package("orders@1", folder / "orders.lcml")
+    other = lc.create(folder / "other", task=run["task"])
+    assert other.add_model(folder / "orders.lcml")["version"] == 1
+    moved = Scorer(registry.resolve(other.store, "orders@1"), "orders@1")
+    score_file(moved, folder / "new.csv", folder / "moved.csv", reasons=2)
+    assert pl.read_csv(folder / "moved.csv").equals(pl.read_csv(folder / "said.csv"))
+    other.withdraw("orders@1", by="Ada", reason="only a try")
+    with pytest.raises(core.PipelineError, match="out of use"):
+        other.package("orders@1", folder / "refused.lcml")
+    with TestClient(create_app(registry.resolve(other.store, "orders@1"))) as client:
+        assert client.post("/v1/predict", json=sent).status_code == 503
+    other.put_back("orders@1", by="Ada", reason="it was fine")
+    with TestClient(create_app(registry.resolve(other.store, "orders@1"))) as client:
+        assert client.post("/v1/predict", json=sent).status_code == 200
+    assert shop.keep_live_use("orders", 30)["keep"] == 30
+    assert shop.live_use("orders@1", min_rows=50)["accuracy"]
     # The month after: learned again with the outcomes of use, beside the version before, and all of it with a new file.
     newer = shop.renew("orders@1", folder / "new.csv")
     seen["learned again"] = newer["added"]

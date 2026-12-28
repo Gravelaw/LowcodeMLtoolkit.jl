@@ -96,6 +96,7 @@ from .project import (
 )
 from .serve import STOP_SECONDS
 from .statfiles import CATALOG
+from .watch import forget_old
 
 UI = Path(__file__).parent / "ui"
 DATA_FILES = parts.data_files() | parts.PACKED
@@ -131,7 +132,9 @@ NOT_FROM_BROWSER = {
     "look_again": {"path"},
     "again": {"path"},
     "export": {"out", "contract"},
+    "add_model": {"file", "allow_code"},  # code of somebody else comes in on the command line only
 }
+MODEL_FILES = {".lcml"}
 
 
 def _there(what: str, names: Iterable[str]) -> str:
@@ -282,6 +285,8 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     for path in workspace.stores().values():
         space.tidy(path)
         runner.recover(Store(path))
+        with contextlib.suppress(PipelineError):  # the page of this project says what is wrong with it
+            forget_old(Store(path))
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -609,11 +614,11 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     async def upload(project: str, name: str, request: Request) -> dict:
         store = workspace.store(project)
         if (
-            Path(name).suffix.lower() not in DATA_FILES | {CATALOG}
+            Path(name).suffix.lower() not in DATA_FILES | MODEL_FILES | {CATALOG}
             or name != Path(name.replace("\\", "/")).name
         ):
             raise PipelineError(
-                "Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file.",
+                "Use a CSV, TSV, Excel, JSON, Parquet, SQLite, DuckDB, SAS, SPSS or Stata file, or a model file (.lcml).",
                 "unsupported",
             )
         key = uuid.uuid4().hex
@@ -668,6 +673,9 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             kind in ("look_again", "again") and params.keys() & {"upload", "root", "file"}
         ):
             params = _import_source(workspace, store, dict(params))
+        if kind == "add_model":
+            sent = _import_source(workspace, store, {k: v for k, v in params.items() if k == "upload"})
+            params = {"file": sent["path"], "name": params.get("name")}
         if kind == "refresh":
             workspace.may_refresh(store, params.get("table", ""))
         if kind == "refresh_pipeline":

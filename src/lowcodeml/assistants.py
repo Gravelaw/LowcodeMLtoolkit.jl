@@ -16,7 +16,7 @@ from typing import Any
 
 import polars as pl
 
-from . import counted, data, doors, holds, report
+from . import connections, counted, data, doors, holds, report
 from .portable import ROW, PipelineError
 from .project import Store, append_line, file_lock, now, read_lines, write_atomic
 from .words import listed, plural
@@ -36,6 +36,11 @@ LIMITS = (
 CANNOT = (
     "This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that "
     "must not leave, close the columns or use no assistant."
+)
+DATABASES = (
+    "An assistant can read the names and explanations of tables and columns in the databases that you connected, whatever "
+    "you choose here. A table with a column for each person shows those names. It reads no rows there, and copies only "
+    "after your yes."
 )
 CONNECTED = (
     "This choice, the questions before something is removed and the list of what was done hold only for a chat that is "
@@ -232,6 +237,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         "cannot": CANNOT,
         "connected": CONNECTED,
         "limits": LIMITS,
+        "databases": DATABASES if connections.names() else None,
     }
 
 
@@ -353,6 +359,8 @@ def in_words(found: dict) -> str:
     """The choice of a project, for the command line."""
     lines = [f"An assistant receives: {SEND[found['send']]}. {GOES_TO}"]
     lines += [LIMITS, CONNECTED] if found["send"] == "results" else [CONNECTED]
+    if found["databases"]:
+        lines.append(found["databases"])
     if found["never"]:
         lines.append(f"Never sent, not even the name: {', '.join(found['never'])}.")
     if found["things"]:

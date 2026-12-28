@@ -52,6 +52,9 @@ OTHERWISE = {
         *(
             "promote_model",
             "rollback_model",
+            "add_model",
+            "withdraw_model",
+            "put_back_model",
             "model_in_use",
             "add_outcomes",
             "train_again",
@@ -512,6 +515,47 @@ async def test_nor_from_a_database(tmp_path, monkeypatch, people):
         assert stopped[0][1] and "nothing was replaced" in stopped[1][2]
         for tool, _, text in [*found, *stopped]:
             assert not PLANTED.search(text) and "987,659" not in text and not few.search(text), (tool, text)
+    finally:
+        remote.close_all()
+        connections.remove("shop")
+        shop.close()
+
+
+@pytest.mark.anyio
+async def test_a_name_in_a_database_that_is_a_value_is_told_by_its_place(tmp_path, monkeypatch):
+    """A file without names was loaded into the database, or a table was turned, so that values are its columns."""
+    from standin import TABLES, StandIn
+
+    from lowcodeml import connections, remote
+
+    monkeypatch.setenv("ITHAX_ML_HOME", str(tmp_path / "own"))
+    (tmp_path / "shared").mkdir()
+    values = ("p7@example.org", "987654", "1931-03-07", "1931_03", "7 March 1931", "-17.31")
+    names = ("ward", *values, "2nd visit", "Q1 2024")
+    made = pl.DataFrame({n: [i * k % 7 for i in range(60)] for k, n in enumerate(names, 2)})
+    monkeypatch.setitem(TABLES, ("shop", "wide"), ("Turned", dict.fromkeys(names, "Int64"), made))
+    shop = StandIn()
+    connections.save(shop.connection(), "pw")
+    p = lc.create(tmp_path / "work" / "demo")
+    where = [{"column": "column 3", "op": ">", "value": 1}]
+    copy = {**P, "connection": "shop", "source": "shop.wide", "table": "wide", "where": where}
+    calls = [
+        ("describe_database_table", {"connection": "shop", "table": "shop.wide"}),
+        ("copy_database_table", {**copy, "columns": ["ward", "column 3", "column 4", "2nd visit"]}),
+        ("copy_database_table", {**copy, "columns": ["ward", "column 40"], "table": "other"}),
+        ("describe_project", P),
+    ]
+    try:
+        # Nobody has said who the rows are about, so the copy has nothing but places.
+        found = await ask(server(tmp_path), calls, answered=False)
+        told = [c["name"] for c in json.loads(found[0][2])["columns"]]
+        assert told == ["ward", *(f"column {i}" for i in range(2, 8)), "2nd visit", "Q1 2024"]
+        assert not found[1][1], found[1][2]
+        assert p.frame("wide").columns[1:] == ["ward", "987654", "1931-03-07", "2nd visit"]
+        assert p.frame("wide")["987654"].min() > 1
+        assert found[2][1] and "column 40" in found[2][2]
+        for _, _, text in found:
+            assert not any(v in text for v in values), text
     finally:
         remote.close_all()
         connections.remove("shop")

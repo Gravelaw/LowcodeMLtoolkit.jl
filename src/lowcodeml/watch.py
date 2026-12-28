@@ -5,7 +5,8 @@ folder per model version. Each program writes its own files, so they never wait 
 
 - `counts-<day>-<writer>.json`: per input column and for the answer, how many values fell into each part of
   the training shape. No values of new rows are stored.
-- `answers-<day>-<writer>.jsonl`: the answer per row, under a checksum of the row's id.
+- `answers-<day>-<writer>.jsonl`: the answer per row, under a checksum of the row's id that needs a secret
+  (`record_keys`).
 - `outcomes-<writer>.jsonl`: what really happened, under the same checksums.
 
 Days are in UTC.
@@ -13,8 +14,9 @@ Days are in UTC.
 
 from __future__ import annotations
 
-import hashlib
+import contextlib
 import io
+import os
 import re
 import shutil
 import sys
@@ -29,11 +31,11 @@ import numpy as np
 import polars as pl
 
 from . import data as tables
-from . import late, registry
+from . import late, record_keys, registry
 from . import portable as core
 from . import portable_forecast as pf
 from .portable import ROW, PipelineError
-from .project import Store, now, read_json, write_json
+from .project import Store, now, read_json, replace, write_json
 from .scoring import Scorer
 
 FLUSH_SECONDS = 10.0
@@ -41,6 +43,7 @@ FLUSH_ROWS = 5000
 MOST_WAITING = 500_000  # rows held in memory when the disk cannot keep up
 MIN_KNOWN = 30  # outcomes needed before a period gets a score
 MOST_PERIODS = 60
+SETTLED = 600.0  # seconds after which nobody writes to a file of an earlier version of the app any more
 SCORED_ROWS = 20_000  # rows per period behind a score; more would not change what the chart shows
 EVERY = ("day", "week", "month")
 COMPLETE = 0.95  # share of the outcomes that must be known before a period can be called as good as expected
@@ -50,7 +53,7 @@ ARRIVE = {
     "some": "only for some rows, which are not like the others",
 }
 SILENCE = {"ask": "ask", "no": "it did not happen", "unknown": "not known"}
-USUAL = {"arrive": "all", "silence": "ask", "after": 30}
+USUAL = {"arrive": "all", "silence": "ask", "after": 30}  # and `keep`, the days until a record is deleted
 FILES = re.compile(r"(counts-\d{4}-\d\d-\d\d-\w+\.json|(answers-\d{4}-\d\d-\d\d|outcomes)-\w+\.jsonl)")
 LINE = {
     "k": pl.String,
@@ -88,14 +91,33 @@ def _open_folder(folder: Path, scorer: Scorer) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     mark = folder / "model.json"
     if not mark.is_file():
-        write_json(mark, {"model": scorer.manifest.get("name", scorer.name), "sha256": scorer.sha256})
-    elif read_json(mark)["sha256"] != scorer.sha256:
+        write_json(mark, {"model": scorer.name, "sha256": scorer.sha256, "sealed": True})
+        return
+    known = read_json(mark)
+    if known["sha256"] != scorer.sha256:
         raise PipelineError(f"{folder} holds the record of another model. Choose another folder.", "usage")
+    if not known.get("sealed"):
+        with contextlib.suppress(OSError):  # a full disk: the next program that opens it does this
+            if _seal(folder):
+                write_json(mark, {**known, "sealed": True})
 
 
-def _digests(keys: pl.Series) -> list[str]:
-    """Ids can be names or addresses, so only a checksum is stored. The same id still finds its outcome."""
-    return [hashlib.sha256(k.encode()).hexdigest()[:16] for k in keys.cast(pl.String).to_list()]
+def _seal(folder: Path) -> bool:
+    """Give the lines from before there was a secret their secret. False while another program may still write some."""
+    secret, done = record_keys.of(folder)[0], True
+    for path in [*_files(folder, "answers"), *_files(folder, "outcomes")]:
+        lines = _read(path)
+        if not lines.height or (lines["k"].str.len_chars() > record_keys.PLAIN).all():
+            continue
+        if time.time() - path.stat().st_mtime < SETTLED:
+            done = False
+            continue
+        lines = lines.with_columns(record_keys.sealed(lines["k"], secret))
+        part = path.with_name(f".{path.name}.part")
+        said = [c for c in lines.columns if c in ("k", "at", "t", "a") or lines[c].count()]
+        part.write_bytes(lines.select(said).write_ndjson().encode())
+        replace(part, path)
+    return done
 
 
 # Kinds of models whose answers cannot be compared with what really happened, row by row, and why.
@@ -122,6 +144,7 @@ class Recorder:
         self._waiting: list[tuple] = []
         self._rows = self._missed = 0
         self._days: dict[str, dict] = {}
+        self._cleared = ""  # the day on which old days were deleted last
         self._lock, self._writing = threading.Lock(), threading.Lock()
         self._wake, self._ended = threading.Event(), False
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -153,6 +176,7 @@ class Recorder:
     def flush(self) -> None:
         """Write what is waiting. A full disk must not stop the model from answering."""
         with self._writing:
+            self._forget_old()
             with self._lock:
                 waiting, self._waiting, self._rows = self._waiting, [], 0
                 missed, self._missed = self._missed, 0
@@ -220,6 +244,13 @@ class Recorder:
                 handle.write(pl.concat(kept).write_ndjson().encode())
         write_json(self.folder / f"counts-{day}-{self.writer}.json", total)
 
+    def _forget_old(self) -> None:
+        """At the start and with each new day, also when nobody asks: the oldest days go, for all versions."""
+        if (today := _day(clock())) != self._cleared:
+            self._cleared = today
+            if project := record_keys.project_of(self.folder):
+                forget_old(Store(project))
+
     def _answer(self, result: pl.DataFrame) -> pl.Series:
         """The answer in the form that drift counts: a number, or a label for three or more classes and groups."""
         spec = self.scorer.spec
@@ -272,9 +303,8 @@ class Recorder:
             low, high = (result[c] for c in core.range_columns(spec))
             found, more = found.with_columns(l=low, u=high), [*more, "l", "u"]
         found = found.filter(pl.col("k").is_not_null())
-        return found.select(
-            pl.Series("k", _digests(found["k"]), dtype=pl.String), "at", pl.lit(stamp).alias("t"), "a", *more
-        )
+        keys = record_keys.sealed(record_keys.plain(found["k"]), record_keys.of(self.folder)[0])
+        return found.select(keys, "at", pl.lit(stamp).alias("t"), "a", *more)
 
 
 def _forecast_keys(numbers: np.ndarray, group: pl.Series | None, target: str) -> pl.Series:
@@ -461,7 +491,7 @@ def _outcome_lines(
     moment = clock()
     lines = pl.DataFrame(
         {
-            "k": pl.Series(_digests(keys), dtype=pl.String),
+            "k": record_keys.plain(keys),
             "at": pl.Series([_day(moment)] * len(keys), dtype=pl.String),
             "t": pl.Series([moment] * len(keys), dtype=pl.Float64),
             "a": actual.cast(pl.String),
@@ -473,11 +503,11 @@ def _outcome_lines(
 
 
 def write_outcomes(folder: Path, lines: pl.DataFrame) -> None:
-    """In a file of their own. Its name starts with the time, so of two outcomes with the same moment the one that was
+    """Lines of `record_keys.under_each`, in a file of their own. Its name starts with the time, so of two outcomes with the same moment the one that was
     written last is the last one read, and counts."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"outcomes-{time.time_ns():016x}{uuid.uuid4().hex[:8]}.jsonl").write_bytes(
-        lines.write_ndjson().encode()
+        lines.drop("row").write_ndjson().encode()
     )
 
 
@@ -489,6 +519,11 @@ class Answered:
         self._keys: dict[Path, set[str]] = {}
         self._read: dict[Path, int] = {}
 
+    def rows(self, folder: Path, lines: pl.DataFrame) -> set[str]:
+        """Which of these outcomes, lines of `record_keys.under_each`, belong to an answer."""
+        found = self.among(folder, lines["k"])
+        return set(lines.filter(pl.col("k").is_in(list(found)))["row"])
+
     def among(self, folder: Path, keys: Iterable[str]) -> set[str]:
         mine = self._keys.setdefault(folder, set())
         for path in _files(folder, "answers"):
@@ -499,7 +534,8 @@ class Answered:
                 handle.seek(start)
                 data = handle.read()
             if data := data[: data.rfind(b"\n") + 1]:
-                mine.update(pl.read_ndjson(io.BytesIO(data), schema=LINE)["k"])
+                found = pl.read_ndjson(io.BytesIO(data), schema=LINE)["k"]
+                mine.update(record_keys.sealed(found, record_keys.of(folder)[0]))
                 self._read[path] = start + len(data)
         return mine.intersection(keys)
 
@@ -519,6 +555,7 @@ def add_outcomes(
     and the target of the training table. For a forecaster, send the history with the new periods. For a model of the time
     until something happens, `actual` is the event column and `time` the one with how long it took; rows where nothing
     happened yet can be left out."""
+    forget_old(store)
     path = registry.resolve(store, model)
     scorer, folder = Scorer(path, model), live_folder(path)
     if why := no_outcomes(scorer.spec):
@@ -537,6 +574,7 @@ def add_outcomes(
         wanted += [actual or scorer.spec["event"]["column"], time or scorer.spec["target"]]
     with registry.open_rows(store, source, options, list(filter(None, wanted)), scorer) as lf:
         lines = outcomes_of(scorer, lf, key, actual, strange := {}, time)
+    lines = record_keys.under_each(folder, lines)
     known = lines.join(answers.select("k").unique(), on="k", how="semi")
     if not known.height:
         raise PipelineError(
@@ -545,8 +583,9 @@ def add_outcomes(
             "not_found",
         )
     write_outcomes(folder, known)
-    store.audit("outcomes added", model=model, version=scorer.version, rows=known.height)
-    out = {"added": known.height, "not_answered": lines.height - known.height, "model": model}
+    added = known["row"].n_unique()
+    store.audit("outcomes added", model=model, version=scorer.version, rows=added)
+    out = {"added": added, "not_answered": lines["row"].n_unique() - added, "model": model}
     if strange:
         out |= {"strange": strange, "note": strange_words(strange, scorer.spec)}
     return out
@@ -572,10 +611,24 @@ def collect(store: Store, model: str, source: str | Path) -> dict:
     scorer = Scorer(path, model)
     if read_json(source / "model.json")["sha256"] != scorer.sha256:
         raise PipelineError(f"The record in {source} belongs to another model than {model}.", "usage")
-    folder = live_folder(path)
+    folder, secret = live_folder(path), record_keys.place(source)
+    texts = [_read(p) for p in files if not p.name.startswith("counts")]
+    if any((t["k"].str.len_chars() > record_keys.PLAIN).any() for t in texts):
+        if not secret.is_file():
+            raise PipelineError(
+                f"Copy {secret.name} as well. On the other computer it lies beside the folder with the record. Without "
+                "it, outcomes would not find their rows.",
+                "not_found",
+            )
+        record_keys.learn(folder, record_keys.of(source))
     _open_folder(folder, scorer)
     for file in files:
         shutil.copyfile(file, folder / file.name)
+        os.utime(
+            folder / file.name, (0, 0)
+        )  # nobody writes to the copy, so old lines can get their secret at once
+    _seal(folder)
+    forget_old(store, again=True)
     store.audit("live use collected", model=model, version=scorer.version, files=len(files))
     return {"collected": len(files), "model": model}
 
@@ -590,7 +643,8 @@ def _can_be_silent(spec: dict) -> bool:
 
 def arrival(store: Store, model: str) -> dict:
     """How outcomes of a model arrive, and what silence means. Chosen once per model, for all its versions."""
-    return {**USUAL, **store.manifest().get("live", {}).get(model.partition("@")[0], {})}
+    said = store.manifest().get("live", {}).get(model.partition("@")[0], {})
+    return {**USUAL, **said, "keep": said.get("keep") or None}
 
 
 def set_arrival(
@@ -650,13 +704,88 @@ def set_arrival(
     told = {"arrive": arrive, "silence": silence, "after": after, "complete": complete, "unit": unit}
     new = {**arrival(store, name), **{k: v for k, v in told.items() if v is not None}}
     if new != arrival(store, name):
+        chosen = {k: v for k, v in new.items() if k != "keep" and v is not None}
+        store.update(lambda manifest: manifest.setdefault("live", {}).setdefault(name, {}).update(chosen))
+        store.audit("how outcomes arrive", model=name, **chosen)
+    return {k: v for k, v in new.items() if k != "keep"}
+
+
+def set_keep(store: Store, model: str, days: int | None) -> dict:
+    """How long the record of a model is kept, for all its versions: so many days, or always (None). Older days are
+    deleted now, and from then on with every new day."""
+    name = model.partition("@")[0]
+    folder = _any_version(store, model).parent
+    if days is not None:
+        _check_days(days)
+    if days != arrival(store, name)["keep"]:
         store.update(
-            lambda manifest: manifest.setdefault("live", {}).update(
-                {name: {k: v for k, v in new.items() if v is not None}}
-            )
+            lambda manifest: manifest.setdefault("live", {}).setdefault(name, {}).update(keep=days or 0)
         )
-        store.audit("how outcomes arrive", model=name, **new)
-    return new
+        store.audit("how long the record of use is kept", model=folder.name, days=days)
+    return {"keep": days, **(forget(store, name, days) if days else {"deleted_days": 0, "bytes": 0})}
+
+
+def forget(store: Store, model: str, days: int) -> dict:
+    """Delete what was recorded more than `days` days ago, for all versions of a model. It cannot be brought back."""
+    _check_days(days)
+    return _forget_all(store, _any_version(store, model).parent.name, days)
+
+
+def _forget_all(store: Store, name: str, days: int) -> dict:
+    gone, size = set(), 0
+    for folder in sorted((store.path / "live" / name).glob("[0-9]*")):
+        more, freed = _forget(folder, days)
+        gone, size = gone | more, size + freed
+    if size:
+        store.audit("record of use forgotten", model=name, older_than_days=days, days=len(gone), bytes=size)
+    return {"deleted_days": len(gone), "bytes": size}
+
+
+_cleared: dict[Path, tuple] = {}  # per project: the day and the settings for which old days were deleted
+
+
+def forget_old(store: Store, again: bool = False) -> None:
+    """Delete the days that are older than somebody chose, for every model of the project and all its versions, also
+    those that nobody asks any more. Whoever opens a record calls this first. It works once a day, or `again`."""
+    said = store.manifest().get("live", {})
+    keep = {name: chosen["keep"] for name, chosen in said.items() if chosen.get("keep")}
+    mark = (_day(clock()), tuple(sorted(keep.items())))
+    if not again and _cleared.get(store.path) == mark:
+        return
+    try:
+        for name, days in keep.items():
+            _forget_all(store, name, days)
+    except (OSError, PipelineError, pl.exceptions.PolarsError) as error:  # tried again with the next look
+        print(f"warning: old days of the record of use could not be deleted: {error}", file=sys.stderr)
+        return
+    _cleared[store.path] = mark
+
+
+def _check_days(days: object) -> None:
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 36_500:
+        raise PipelineError("The number of days must be a whole number from 1.", "usage")
+
+
+def _forget(folder: Path, days: int) -> tuple[set[str], int]:
+    """An outcome goes by the day on which it came. One that is that old belongs to an answer that is older."""
+    first, gone, size, failed = _day(clock() - days * 86_400), set(), 0, None
+    for path in (p for kind in ("counts", "answers", "outcomes") for p in _files(folder, kind)):
+        if path.name.startswith("outcomes"):
+            told = _read(path)["t"].max()
+            day = _day(told) if told is not None else first
+        else:
+            day = path.name.split("-", 1)[1][:10]
+        if day < first:
+            bytes_ = path.stat().st_size
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:  # another program has it open; the others go all the same
+                failed = error
+                continue
+            gone, size = gone | {day}, size + bytes_
+    if failed:
+        raise failed
+    return gone, size
 
 
 def _any_version(store: Store, model: str) -> Path:
@@ -729,6 +858,7 @@ def live_use(
     known. `every` is chosen so that most periods have enough rows to judge."""
     if every not in (None, *EVERY):
         raise PipelineError(f"every must be one of: {', '.join(EVERY)}.", "usage")
+    forget_old(store)
     path = registry.resolve(store, model)
     folder, scorer, baseline = live_folder(path), Scorer(path, model), read_json(path / "baseline.json")
     days = _days(folder)
@@ -797,6 +927,8 @@ def live_use(
         "columns": [],
         "collected": 0,
         "last_day": max(days, default=None),
+        "first_day": min(days, default=None),
+        "keep": arrival(store, model)["keep"],  # days, or None for always
         "checked": now(),
     }
     out["quiet_days"] = quiet_for(out["last_day"], scorer.manifest["created"])
@@ -937,13 +1069,17 @@ def _days(folder: Path) -> dict[str, dict]:
 
 def _lines(folder: Path, kind: str) -> pl.DataFrame:
     """All lines of a kind, the last one per key. A line that is still being written does not count."""
-    parts = []
-    for path in _files(folder, kind):
-        data = path.read_bytes()
-        if data := data[: data.rfind(b"\n") + 1]:
-            parts.append(pl.read_ndjson(io.BytesIO(data), schema=LINE))
+    parts = [_read(path) for path in _files(folder, kind)]
     lines = pl.concat(parts) if parts else pl.DataFrame(schema=LINE)
+    if lines.height:
+        lines = lines.with_columns(record_keys.sealed(lines["k"], record_keys.of(folder)[0]))
     return lines.sort("t", maintain_order=True).unique("k", keep="last", maintain_order=True)
+
+
+def _read(path: Path) -> pl.DataFrame:
+    data = path.read_bytes()
+    data = data[: data.rfind(b"\n") + 1]
+    return pl.read_ndjson(io.BytesIO(data), schema=LINE) if data else pl.DataFrame(schema=LINE)
 
 
 def _matched(folder: Path) -> pl.DataFrame:
@@ -1172,6 +1308,7 @@ def _accuracy_verdict(judged: list[dict]) -> dict | None:
 
 def records(store: Store) -> list[dict]:
     """The stored records of live use, one per model version."""
+    forget_old(store)
     found = []
     for folder in sorted((store.path / "live").glob("*/*")):
         files = [p for p in sorted(folder.iterdir()) if p.is_file()] if folder.is_dir() else []
