@@ -371,7 +371,10 @@ def test_a_filled_table_does_not_stop_a_project_from_predicting(tmp_path):
     with pytest.raises(PipelineError, match="test rows"):  # a new one is still refused
         p.steps("people", [{"op": "fill", "columns": ["age"], "how": "median"}])
 
-    assert p.split("people", move_fills=True)["warnings"] == []
+    [said] = p.split("people", move_fills=True)["warnings"]
+    assert (
+        "test rows are the same as a row that models learn from" in said
+    )  # 200 people of 50 ages, no more to say
     entry = p.store.table_entry("people")
     assert [s["op"] for s in entry["steps"]] == ["filter"]
     assert entry["prep"]["columns"] == {
