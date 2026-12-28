@@ -311,6 +311,12 @@ def _define(
         return own | ({"classes": classes} if classes else {})
     if formula is not None:
         own = {"kind": "formula", "for": kind, "better": better, "formula": formula.strip()}
+        if name := core.one_value(own["formula"]):
+            whole = {"max": "largest", "min": "smallest"}[name]
+            raise PipelineError(
+                f"{name}(...) compares several values of one row, and here it has only one. For the {whole} value over all "
+                f"rows, write {whole}(...)."
+            )
         used = core.formula_columns(own["formula"])
         if not used & {"actual", "predicted", "chance", "certainty"}:
             raise PipelineError(

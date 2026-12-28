@@ -192,7 +192,7 @@ def test_own_code_that_writes_a_column_of_the_model(project, new, tmp_path):
     )
     project.allow_code()
     project.steps("new", [{"op": "python", "function": "own"}])
-    with pytest.raises(PipelineError, match="gives load other values than the model"):
+    with pytest.raises(PipelineError, match=r"gives load other values than the model.*itself: .*own"):
         of_table(project, run, "new", tmp_path)
 
 
@@ -225,6 +225,31 @@ def test_rows_that_own_fixes_leave_out(project, new, tmp_path):
     project.steps("new", [{"op": "filter", "formula": "age > 900"}])
     with pytest.raises(PipelineError, match="leave out all of its rows"):
         of_table(project, run, "new", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "less",
+    [
+        {"op": "filter", "formula": "pay < 60"},
+        {"op": "drop_missing", "columns": ["pay"]},
+        {"op": "dedupe", "columns": ["pay"]},
+    ],
+    ids=lambda s: s["op"],
+)
+def test_every_row_gets_an_answer_when_the_model_learned_without_some(project, new, tmp_path, less):
+    """Also when the column that decides has another name now and is no input."""
+    names = [{"op": "rename", "names": {"income": "salary"}}, {"op": "rename", "names": {"salary": "pay"}}]
+    project.steps("people", [*names, less])
+    project.roles("people", pay="ignore")
+    project.split("people")
+    run = project.train(model="logistic")
+    rows = pl.read_csv(new).with_columns(pl.when(pl.col("id") % 5 > 0).then("income"))
+    rows.write_csv(tmp_path / "some.csv")
+    project.add(tmp_path / "some.csv", "some")
+    plain, _ = of_table(project, run, "some", tmp_path)
+    project.steps("some", [*names, less])
+    got, said = of_table(project, run, "some", tmp_path)
+    assert got == plain and len(got) == 80 and not any("fixes" in n for n in said["notes"])
 
 
 def test_a_column_that_a_formula_makes_and_one_with_a_new_name(project, new, tmp_path):
@@ -296,8 +321,9 @@ def test_every_door(project, new, tmp_path):
     assert pl.read_csv(done["path"])[:, -1].to_list() == want and "own fixes" in " ".join(done["notes"])
     # watching: the same as for a file with the shown rows
     project.add(tmp_path / "shown.csv", "flat")
-    drifts = [project.drift("stay@1", t, min_rows=20)["columns"] for t in ("new", "flat")]
-    assert drifts[0] == drifts[1]
+    drifts = [project.drift("stay@1", t, min_rows=20) for t in ("new", "flat")]
+    assert drifts[0]["columns"] == drifts[1]["columns"]
+    assert "with its own fixes" in drifts[0]["read"] and "read" not in drifts[1]
     # reasons for one row and for many
     one = [insight.explain_row(store, run["id"], table=t, row=3) for t in ("new", "flat")]
     assert one[0]["prediction"] == pytest.approx(one[1]["prediction"])

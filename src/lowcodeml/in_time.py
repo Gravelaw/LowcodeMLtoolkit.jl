@@ -840,10 +840,13 @@ class InTime:
         ks = [f"k{i}" for i in range(len(keys))]
         lines = [f"{k} AS {n}" for k, n in zip(keys, ks, strict=True)] + [f"{dated} AS __at"]
         lines += [f"{quoted(c)} AS v{i}" for i, c in enumerate(columns)]
-        # Where the last value before goes on, a blank takes no place of a value.
+        # Where the last value before goes on, a blank takes no place of a value. "last" skips blanks too.
+        skips = self.gappy
+        if self.how == "summary":
+            skips = {c for c in columns if not any(b == c and _place(how) for _, b, how in link.wanted())}
         differ = " OR ".join(
             f"count(DISTINCT v{i}) > 1"
-            + ("" if c in self.gappy else f" OR count(v{i}) BETWEEN 1 AND count(*) - 1")
+            + ("" if c in skips else f" OR count(v{i}) BETWEEN 1 AND count(*) - 1")
             for i, c in enumerate(columns)
         )
         same, mine = ", ".join(ks), [f"{k} AS {n}" for k, n in zip(link.keys(0, "l."), ks, strict=True)]
@@ -995,7 +998,9 @@ class InTime:
                     f"Which rows {other} has depends on what the project wants to find out. So no row of the same "
                     f"{'day' if self.by_day else 'moment'} counts."
                 )
-        elif apart := [c for c in self.link.taken() if c in self.apart()]:
+        elif apart := [
+            c for c in self.link.taken() if c in self.apart() and c not in self.link.wrongly_dated()
+        ]:  # for those, `told_whenever` says that no date keeps the answer out
             one = len(apart) == 1
             out.append(
                 f"{few(apart)} {'is' if one else 'are'} what the project wants to find out, or can be made from it. So a value of "

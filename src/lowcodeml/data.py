@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import contextlib
 import csv
+import difflib
 import glob
 import gzip
 import hashlib
@@ -359,6 +360,7 @@ def add_table(
             header = meta.pop("header", None)
             if ask and header and _header_is_data(header, meta["types"]):
                 raise _ask_names(header)
+            notes += _nones(lf, meta["types"])
             meta["row_numbers"] = _row_numbers(lf, meta["types"])
             meta["empty"] = _empty(lf, meta["types"])
             meta["few_values"] = _few_values(lf, meta["types"], meta["rows"])
@@ -1341,6 +1343,10 @@ def _copy_text(
             notes.append(f"{count} with {sign} {'was' if len(dropped) == 1 else 'were'} left out.")
     with open(target, encoding="utf-8", newline="") as handle:
         head = handle.read(256 << 10)
+    if not options["separator"] and (apart := _set_apart_by_spaces(head)):
+        _tabs_for_spaces(target, apart)
+        head = "".join(re.sub(apart, "\t", line.strip()) + "\n" for line in head.splitlines())
+        notes.append("The columns are set apart by spaces.")
     # Lines are read one by one, so that a lone quote in a title cannot swallow the table.
     lines = [line for n, line in enumerate(head.splitlines()[:60], 1) if n not in dropped][:50]
     top = [n for n in range(1, 61) if n not in dropped]  # the numbers of these lines in the file
@@ -1802,6 +1808,42 @@ def _detect_separator(head: str, header_row: int, quote: str = '"') -> str:
         if score > best_score:
             best, best_score = candidate, score
     return best
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _set_apart_by_spaces(head: str) -> str | None:
+    """What stands between the columns of a file that is aligned with spaces: two or more, or at least one. Every line
+    needs as many values as the others, and no other separator may split them."""
+    lines = [line.strip() for line in head.splitlines()[:-1][:200] if line.strip()]
+    if len(lines) < 5 or any(re.search(r'[,;\t|"]', line) for line in lines):
+        return None
+    for apart in (r" {2,}", r" +"):
+        widths = {len(re.split(apart, line)) for line in lines}
+        if len(widths) != 1 or max(widths) < 2:
+            continue
+        # A single space also stands within a name, so then most of the columns have to be numbers.
+        last = re.split(apart, lines[-1])
+        if apart == r" {2,}" or 2 * sum(map(_is_number, last)) > len(last):
+            return apart
+    return None
+
+
+def _tabs_for_spaces(path: Path, apart: str) -> None:
+    aside = path.with_name(f"{path.name}.tabs")
+    with (
+        open(path, encoding="utf-8", newline="") as reader,
+        open(aside, "w", encoding="utf-8", newline="") as out,
+    ):
+        for line in reader:
+            out.write(re.sub(apart, "\t", line.strip()) + "\n")
+    replace(aside, path)
 
 
 def _copy_excel(
@@ -2733,6 +2775,21 @@ def _row_numbers(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     return [c for c, yes in ends.collect(engine="streaming").row(0, named=True).items() if yes]
 
 
+def _nones(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
+    """Labels spelled "none" are read as blanks, though none can be an answer, such as no other illness."""
+    labels = [c for c, kind in types.items() if kind in ("category", "text")]
+    if not labels:
+        return []
+    word = (pl.col(c).cast(pl.String).str.strip_chars().str.to_lowercase() for c in labels)
+    asked = [(w == "none").sum().alias(c) for c, w in zip(labels, word, strict=True)]
+    found = {c: n for c, n in lf.select(asked).collect(engine="streaming").row(0, named=True).items() if n}
+    return [
+        f"{c}: 'none' in {n:,} rows was read as blank. If it is an answer there, fill the blanks of {c} with a word such "
+        f"as 'no {c}' on the Data page."
+        for c, n in found.items()
+    ][:10]
+
+
 def _empty(lf: pl.LazyFrame, types: dict[str, str]) -> list[str]:
     """Columns without any value. Only those that start with blanks are read to the end."""
 
@@ -2764,9 +2821,21 @@ def few_values(store: Store, table: str) -> dict[str, int]:
     return {now.get(c, c): n for c, n in table_meta(store, table).get("few_values", {}).items()}
 
 
+# R writes the names of its rows beside the table: numbers, unless somebody gave them names.
+_ROW_NAMES = re.compile(r"^(row[ _.]?names?|\.\.\.1)$", re.IGNORECASE)
+
+
 def row_numbers(store: Store, table: str) -> list[str]:
-    now = names_now(store, table)
-    return [now.get(c, c) for c in table_meta(store, table).get("row_numbers", [])]
+    """Columns that count the rows of the file, by the names of today."""
+    now, meta = names_now(store, table), table_meta(store, table)
+    named = [c for c, kind in meta["types"].items() if kind == "integer" and _ROW_NAMES.match(c)]
+    return [now.get(c, c) for c in dict.fromkeys([*meta.get("row_numbers", []), *named])]
+
+
+def beside_rows(store: Store, table: str) -> list[str]:
+    """Columns that do not count when rows are compared: those that number the rows, and those that nobody uses."""
+    ignored = [c for c, role in store.table_entry(table)["roles"].items() if role == "ignore"]
+    return list(dict.fromkeys([*row_numbers(store, table), *ignored]))
 
 
 def keep_named(store: Store, table: str, kind: str, named: dict) -> None:
@@ -2851,6 +2920,9 @@ def left_out(store: Store, table: str, target: str | None = None) -> dict[str, s
     if meta["types"].get("column 1") == "integer":
         out[now["column 1"]] = "row number"
     out |= dict.fromkeys(empty_columns(store, table), "empty")
+    # "Stack" writes which table a row came from. A file with new rows does not say that.
+    source = meta["source"].get("made", {})
+    out |= {now.get(c, c): "table name" for c, one in source.items() if one.get("how") == ["name"]}
     if recipe := meta["options"].get("combine"):
         from .combine import summarised_together
 
@@ -3118,7 +3190,10 @@ def set_roles(store: Store, table: str, roles: dict[str, str | None], revision=N
             )
         if role not in ROLES + KNOWN_WHEN:
             allowed = ROLES + (KNOWN_WHEN if forecast else ())
-            raise PipelineError(f"Unknown role '{role}'. Use one of: {', '.join(allowed)}.")
+            meant = {"know_ahead": "ahead", "known_ahead": "ahead", "label": "target", "input": "feature"}
+            near = difflib.get_close_matches(meant.get(str(role), str(role)), allowed, 1)
+            hint = f" Did you mean '{near[0]}'?" if near else ""
+            raise PipelineError(f"Unknown role '{role}'.{hint} Use one of: {', '.join(allowed)}.")
 
     unsure: list[str] = []  # who leaves a column out no longer says that it is known before the outcome
 
@@ -3246,11 +3321,12 @@ def _check_new_formulas(store: Store, table: str, steps: list[dict], kept: list[
     new = [i for i, s in enumerate(steps) if s not in kept and s.get("op") in ("derive", "filter")]
     if not new:
         return
-    rows = _typed_rows(store, table, table_meta(store, table)["types"]).head(20).collect()
+    rows = _typed_rows(store, table, table_meta(store, table)["types"]).head(200).collect()
     for number, step in enumerate(steps[: new[-1] + 1], 1):
         try:
             if number - 1 in new:
                 core.check_kinds(step["formula"], rows.schema)
+                core.check_written(step["formula"], rows)
         except PipelineError as error:
             raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         if step.get("op") == "python":
@@ -3722,8 +3798,8 @@ def check_steps(steps: list[dict], roles: dict[str, str], task: str, kept: list[
         if step in (kept or ()) and fills_ahead([step], "regression"):
             continue  # it goes before a model is made, so the filled column can still be chosen as the target
         for target in sorted(c for c in targets if c in (reads or ()) or changes == c):
-            if step.get("watched") and target not in reads:
-                continue  # it makes the time or the event from dates, and new rows never need it
+            if step["op"] == "derive" and target not in reads:
+                continue  # it makes the target from other columns, and new rows never need it
             raise PipelineError(
                 f"Step {number} uses the target '{target}'. New rows have no target, so it would give the answer away.",
                 "target_leak",
