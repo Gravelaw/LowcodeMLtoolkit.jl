@@ -978,6 +978,7 @@ def _name_table(
     """Put the finished files in place and the table in the manifest."""
     snapshot, of = meta["id"], prepared_of(store, name)
     (store.path / "data").mkdir(exist_ok=True)
+    store.coming(snapshot)
     fill_folder(work, store.path / "data" / snapshot, "source")
     entry = {"snapshot": snapshot, "types": {}, "roles": {}, "steps": []}
     old, before = manifest["tables"].get(like or name), manifest["tables"].get(name)

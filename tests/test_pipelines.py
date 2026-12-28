@@ -409,6 +409,40 @@ except connections.PipelineError as error:
     print(error, file=sys.stderr)
     sys.exit(3)
 """
+CUT = """
+import lowcodeml.data
+fill = lowcodeml.data.fill_folder
+def cut(*args):
+    fill(*args)
+    os._exit(9)
+lowcodeml.data.fill_folder = cut
+"""
+
+
+def test_a_stop_right_after_rows_were_put_in_place_leaves_none_behind(store, two, tmp_path, monkeypatch):
+    """The program ends before the list of tables says that there are new rows. The next run deletes them."""
+    for name in ("shop", "crm"):
+        monkeypatch.setenv(f"ITHAX_ML_PASSWORD_FILE_{name.upper()}", str(tmp_path / "pw"))
+    (tmp_path / "pw").write_text(PASSWORD)
+    pipelines.save(store, "daily", "orders_ready")
+    before, was = {p.name for p in (store.path / "data").iterdir()}, entries(store)
+    two[0].changed = two[1].changed = lambda df: df.head(390 if df.height > 60 else 35)
+    code = RUN.replace("passwords.take_environment()", f"passwords.take_environment(){CUT}")
+    run = subprocess.run([sys.executable, "-c", code, str(store.path)], capture_output=True, text=True)
+    assert run.returncode == 9, run.stderr
+    (left,) = {p.name for p in (store.path / "data").iterdir()} - before
+    assert entries(store) == was and list((store.path / "data" / left).glob("source.*"))
+    two[0].changed = two[1].changed = lambda df: df.head(380 if df.height > 60 else 30)
+    assert pipelines.refresh(store, "daily")["result"] == "done"
+
+    def gone():  # Windows may hold a file for a moment, then the run after this one deletes it
+        if not list((store.path / "data" / left).glob("source.*")):
+            return True
+        pipelines.refresh(store, "daily")
+
+    until(gone)
+
+
 STOPS = int(os.environ.get("ITHAX_ML_TEST_STOPS", 20))
 
 

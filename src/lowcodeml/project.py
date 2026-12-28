@@ -463,6 +463,9 @@ class Store:
             found |= {*read_json(about)["types"].values()}
         return not found <= FIRST_TYPES
 
+    def coming(self, snapshot: str) -> None:
+        """Stored rows are put in place next. A `Draft` writes that down first, in case the program is stopped."""
+
     def table_entry(self, table: str) -> dict:
         tables = self.manifest()["tables"]
         if table not in tables:
