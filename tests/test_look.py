@@ -384,9 +384,9 @@ def test_a_wide_file_is_soon_there(tmp_path):
     asked_for: list[str] = []
     real = core.cast_expr
 
-    def cast(name, kind, dtype):
+    def cast(name, kind, dtype, **more):
         asked_for.append(kind)
-        return real(name, kind, dtype)
+        return real(name, kind, dtype, **more)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(core, "cast_expr", cast)
