@@ -91,6 +91,9 @@ def alike_by_chance(store: Store, table: str, repeated: int) -> bool:
     rows = lf.select(pl.len()).collect().item()
     if 2 * repeated > rows:  # a few kinds of rows over and over, such as sales with only product and price
         return True
+    # Under numbers, because a table can have a column named "len" or "count", as the counts below are.
+    lf = lf.select(pl.col(c).alias(f"{i}") for i, c in enumerate(columns))
+    columns = [f"{i}" for i in range(len(columns))]
     repeated = _telling(lf, columns, rows)
     if not repeated:
         return True
@@ -359,7 +362,7 @@ def _names(lf: pl.LazyFrame, column: str, steady: list[str], schema: pl.Schema) 
         if len(values) < FEWEST_VALUES:
             continue
         if schema[other] == pl.String:  # how often neighbours differ, beside any two
-            shares = values.value_counts()["count"].to_numpy() / len(values)
+            shares = values.rename("v").value_counts()["count"].to_numpy() / len(values)
             near, any_ = float((values != values.shift())[1:].mean()), 1 - float(shares @ shares)
         else:
             x = values.to_physical().cast(pl.Float64).rank().to_numpy()
