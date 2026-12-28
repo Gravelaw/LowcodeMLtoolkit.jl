@@ -27,7 +27,7 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     p = lc.create(tmp_path / "projects" / "team")
     open_settings(page, workbench)
     expect(page.get_by_text("none yet")).to_be_visible()
-    expect(page.get_by_text(assistants.TESTED)).to_be_visible()
+    expect(page.get_by_text(assistants.LIMITS)).to_be_visible()
     expect(page.get_by_text(assistants.CONNECTED)).to_be_visible()
     copied = json.loads(page.get_by_label("Text to copy").inner_text())["mcpServers"]["ithax-ml"]
 
@@ -45,7 +45,7 @@ def test_a_first_answer_from_the_copied_text(page, workbench, tmp_path):
     assert line.startswith("claude mcp add --scope user ithax-ml -- ")
     assert line in assistants.how_to_connect(p.store.path.parent)
     for told in (assistants.how_to_connect(p.store.path.parent), assistants.in_words(p.assistants())):
-        assert assistants.TESTED in told and assistants.CONNECTED in told
+        assert assistants.LIMITS in told and assistants.CONNECTED in told
 
 
 def test_a_person_says_which_columns_name_people(page, workbench, tmp_path):
@@ -59,8 +59,18 @@ def test_a_person_says_which_columns_name_people(page, workbench, tmp_path):
     p = lc.create(tmp_path / "projects" / "team")
     for name in ("staff", "shops", "sizes"):
         p.add(tmp_path / f"{name}.csv", name)
-    open_settings(page, workbench)
     asked = page.get_by_text("Which columns name people in staff, shops, sizes?")
+    page.goto(workbench)
+    page.goto(f"{page.url.split('#')[0]}#/team/data")
+    expect(page.get_by_role("heading", name="staff").first).to_be_visible()
+    expect(asked).to_have_count(0)  # nobody needs to say it before an assistant was here
+    assistants.end(p.store, assistants.begin(p.store, "describe_project", "Claude", {}), "done")
+    page.reload()
+    expect(asked).to_be_visible()
+    assert faults(page, '"#main"') == []
+    page.get_by_role("link", name="Answer…").click()
+    expect(page.get_by_role("heading", name="Work with an assistant")).to_be_visible()
+    assert asked.bounding_box()["y"] < 720, "in sight without scrolling"
     expect(asked).to_be_visible()
     expect(page.get_by_text("sizes has no column that could name people.")).to_be_visible()
     staff, shops = (page.get_by_role("group", name=n, exact=True) for n in ("staff", "shops"))

@@ -87,9 +87,12 @@ export async function dataPage(app) {
     about: `${plural(info.rows, "row")} and ${count}${sinceImport(info)}`,
     actions: [combine, sql, button([icon("clean"), "Clean this table"], () => openClean(app, name), "main")],
     table: name,
-    body: [steps.node, h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
+    body: [whoNotice(app), steps.node, h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
   };
 }
+
+/** An assistant waits for an answer that only a person can give, so it is asked where they look first. */
+const whoNotice = (app) => app.view.who_is_who?.length > 0 && notice("warn", `Which columns name people in ${app.view.who_is_who.join(", ")}? An assistant gets no numbers from there until you say it, once for all tables.`, h("a", { href: app.address("project") }, "Answer…"));
 
 // ---- how the table is made
 

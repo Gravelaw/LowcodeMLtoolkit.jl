@@ -906,7 +906,18 @@ def relate_categories(
     store: Store, table: str, first: str, second: str, *, where: str | None = None, family: str = ""
 ) -> dict:
     """Do two sets of labels go together?"""
-    df, n, checks, scope = _rows(store, table, [first, second], where, counts=[first, second])
+    try:
+        df, n, checks, scope = _rows(store, table, [first, second], where, counts=[first, second])
+    except PipelineError as error:
+        types = filtered(store, table, where)[0].collect_schema()
+        amount, other = (first, second) if types[first].is_numeric() else (second, first)
+        if error.code != "empty" or not types[amount].is_numeric():
+            raise
+        raise PipelineError(
+            f"Too few rows share a value of '{amount}' to count them, because it is a number. Compare its average "
+            f"between the groups of '{other}' instead.",
+            "empty",
+        ) from error
     checks += _repeated_check(store, table, [first, second], where)
     text = pl.DataFrame({"r": words(df[first]), "c": words(df[second])})
     rows, columns = sorted(text["r"].unique().to_list()), sorted(text["c"].unique().to_list())
