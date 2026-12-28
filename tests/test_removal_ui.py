@@ -1,5 +1,6 @@
 """Deleting a project on "Project settings", in a real browser."""
 
+import os
 import re
 
 import pytest
@@ -39,7 +40,23 @@ def test_deleting_a_project_on_its_settings(page, workbench, csv, tmp_path):  # 
     )  # it is remembered
     page.goto(page.url.split("#")[0] + "#/demo/project")
     page.get_by_text("Delete this project", exact=True).click()
+    commands = (
+        "sudo systemctl disable --now ithax-ml-churn\nsudo rm /etc/systemd/system/ithax-ml-churn.service"
+    )
+
+    def with_a_service(route):
+        way = {"text": "The model churn answers over HTTP on this computer.", "commands": commands}
+        route.fulfill(json={**route.fetch().json(), "in_the_way": [way]})
+
+    page.route("**/deletion", with_a_service)
     page.get_by_role("button", name="Delete this project…").click()
+    first = page.get_by_role("dialog", name="Stop what uses demo first")
+    expect(first.locator("pre")).to_have_text(commands)
+    expect(first.get_by_role("button", name="Delete project")).to_have_count(0)
+    if picture := os.environ.get("PICTURE"):
+        page.screenshot(path=picture)
+    page.unroute("**/deletion")
+    first.get_by_role("button", name="Look again").click()
     asked = page.get_by_role("dialog", name="Delete demo?")
     expect(asked.get_by_role("button", name="Cancel")).to_be_focused()
     expect(asked).to_contain_text("1 table, 1 run, 1 model")

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import psutil
 
-from . import registry
+from . import keep_running, registry
 from .jobs import FINISHED, list_jobs
 from .portable import PipelineError
 from .project import IGNORED, Store, file_lock, held, read_json, replace, write_json
@@ -32,6 +32,7 @@ FILES = {
     "charts.json",
     "evaluations.json",
     "findings.json",
+    "live-secrets.json",
     "queries.json",
     "renewals.jsonl",
     "report.json",
@@ -53,15 +54,15 @@ FOLDERS = {
     "notes": rf"{NUMBER}\.json",
     "overviews": r"only|.*-[0-9a-f]+\.json",
     "pipelines": ID,
-    "reports": r".*\.(html|json)",
+    "reports": rf"{NUMBER}\.(html|json)",
     "runs": NUMBER,
     "scores": rf"{NUMBER}\.json",
-    "searches": r".*",
+    "searches": r"\d{8}-\d{6}-\d{6}\.(jsonl|answers)",
     "splits": ID,
     "weak": rf"{NUMBER}\.json",
 }
 LOCKS = re.compile(
-    r"\.((assistant|audit|charts|evaluations|findings|notes|pipeline|queries|renamed|renewals|tests|refresh-[0-9a-f]+)\.)?lock"
+    r"\.((assistant|audit|charts|evaluations|findings|live-secrets\.json|notes|pipeline|queries|renamed|renewals|tests|refresh-[0-9a-f]+)\.)?lock"
 )
 LITTER = {
     ".DS_Store",
@@ -79,6 +80,7 @@ def before_deleting(store: Store) -> dict:
     """What would go with the project, what stays, and what else would notice."""
     manifest = store.manifest()
     goes, stays = _sorted_out(store.path)
+    starts = _starts(store)
     exports = [p for p in goes if p.name == "exports" or p.parent.name == "exports"]
     files = [f for p in exports for f in _files(p)]
     return {
@@ -91,7 +93,8 @@ def before_deleting(store: Store) -> dict:
         "models": _count(store.path / "models"),
         "exports": {"files": len(files), "bytes": sum(_size(f) for f in files)},
         "stays": [p.relative_to(store.path).as_posix() for p in stays],
-        "loses": _loses(store, manifest, _schedules(store)),
+        "loses": _loses(store, manifest, _schedules(store), starts),
+        "in_the_way": _in_the_way(store, starts or []),
     }
 
 
@@ -123,16 +126,19 @@ def delete_project(
             raise PipelineError(
                 f"{name} is another project now than the one you looked at. Nothing was deleted.", "stale"
             )
-        _nothing_runs(store)
+        starts = _starts(store)
+        _nothing_runs(store, starts or [])
         plans = _schedules(store)
-        loses = _loses(store, manifest, plans)
+        loses = _loses(store, manifest, plans, starts)
         if loses and not accept_losses:
             raise PipelineError(f"This project is still in use. {' '.join(loses)}", "needed")
         allowed = connections.key_of(store)
+        for old in _begun(folder):  # cut off before anything had moved, as the project still opens
+            shutil.rmtree(old, ignore_errors=True)
         trash = folder / f"{GOING}{uuid.uuid4().hex[:8]}"
         trash.mkdir()
         write_json(trash / ABOUT, {"keep_exports": keep_exports})
-        _move(folder, trash, keep_exports, lambda: _nothing_runs(store))
+        _move(folder, trash, keep_exports, lambda: _nothing_runs(store, []))
     left = _clear(folder, keep_folder)
     connections.forget_project(allowed)
     return left | {"deleted": name, "schedules": _stop(plans)}
@@ -193,7 +199,7 @@ def _made(folder: str, path: Path) -> bool:
             not _is_link(path)
             and path.is_dir()
             and all(
-                re.fullmatch(r"\d+(\.json)?|(production|uses|last)\.json", p.name)
+                re.fullmatch(r"\d+(\.json)?|(production|states|uses|last)\.json", p.name)
                 or LOCKS.fullmatch(p.name)
                 or p.name in LITTER
                 for p in _inside(path)
@@ -248,16 +254,23 @@ def _count(folder: Path) -> int:
 # ---- who would notice
 
 
-def _loses(store: Store, manifest: dict, plans: list[dict]) -> list[str]:
+def _starts(store: Store) -> list[dict] | None:
+    """What this computer starts by itself. Asking takes a second on Windows, so only when there can be a model."""
+    return keep_running.installed() if any(_inside(store.path / "models")) else []
+
+
+def _loses(store: Store, manifest: dict, plans: list[dict], starts: list[dict] | None) -> list[str]:
     """What stops working outside this project, each in a sentence or two."""
     out = []
     for home in _inside(store.path / "models"):
         with contextlib.suppress(PipelineError, OSError, ValueError, KeyError):
             if live := registry._pointer(home)["production"]:
                 out.append(
-                    f"The model {home.name} is live, in version {live}. What runs with it may go on until it is "
-                    "stopped, and cannot be started again."
+                    f"The model {home.name} is live, in version {live}. A program on another computer that uses "
+                    "it from this folder cannot start again."
                 )
+    if starts is None:
+        out.append("This computer could not say whether it starts a model of this project by itself.")
     for plan in plans:
         out.append(f"{plan['name']} is updated every day by this computer. That schedule is taken away, too.")
     folder = store.path
@@ -281,7 +294,7 @@ def _loses(store: Store, manifest: dict, plans: list[dict]) -> list[str]:
     return out
 
 
-def _nothing_runs(store: Store) -> None:
+def _nothing_runs(store: Store, starts: list[dict]) -> None:
     for job in list_jobs(store, 10_000):
         if job["state"] in FINISHED:
             continue
@@ -294,6 +307,27 @@ def _nothing_runs(store: Store) -> None:
                 "Cancel it or wait until it is done, then try again. Nothing was deleted.",
                 "locked",
             )
+
+    for one in _in_the_way(store, starts):
+        commands = f"\n{one['commands']}\n" if one["commands"] else " "
+        raise PipelineError(f"{one['text']}{commands}Nothing was deleted.", "locked")
+
+
+def _in_the_way(store: Store, starts: list[dict]) -> list[dict]:
+    """Services and streams of this project on this computer, with the commands that take away one that starts by
+    itself. The app cannot do that: mostly it takes an administrator, who put it there, too."""
+    out = []
+    for one in keep_running.of_project(store.path, starts):
+        does = (
+            f"The model {one['model']} {'scores a stream' if one['job'] == 'stream' else 'answers over HTTP'}"
+        )
+        if one["remove"]:
+            who = "" if one["remove"].startswith("systemctl") else ", in a terminal of an administrator"
+            text = f"{does} on this computer, which starts it by itself as {one['name']}. Take that away first{who}:"
+        else:
+            text = f"{does} at the moment, as process {one['pid']}. Stop it first."
+        out.append({"text": text, "commands": one["remove"]})
+    return out
 
 
 def _alive(pid: int | None, started: float | None) -> bool:
@@ -345,11 +379,14 @@ def _begun(folder: Path) -> list[Path]:
 
 
 def _keeps_exports(begun: list[Path]) -> bool:
-    """Whether somebody wanted to keep the exports. When nobody can tell, they stay."""
+    """Whether somebody wanted to keep the exports. When one says so, or nobody can tell, they stay."""
     for trash in begun:
-        with contextlib.suppress(OSError, ValueError, KeyError):
-            return bool(read_json(trash / ABOUT)["keep_exports"])
-    return True
+        try:
+            if read_json(trash / ABOUT)["keep_exports"]:
+                return True
+        except (PipelineError, OSError, ValueError, KeyError):
+            return True
+    return False
 
 
 def _move(folder: Path, trash: Path, keep_exports: bool, check) -> None:

@@ -3813,6 +3813,8 @@ def _run_delete(store: Store, args: argparse.Namespace) -> Any:
                 "usage",
             )
         print(show_deletion(found, args.keep_exports), file=sys.stderr)
+        if found["in_the_way"]:
+            raise PipelineError("Nothing was deleted, because a model of this project is running.", "locked")
         print("Type the name of the project to delete it: ", end="", file=sys.stderr, flush=True)
         name = sys.stdin.readline().strip()
         if not name:
@@ -3833,13 +3835,15 @@ def show_deletion(found: dict, keep_exports: bool) -> str:
         f"{found['name']} in {found['folder']}",
         f"Goes for good, {size_words(found['bytes'])}: {plural(found['tables'], 'table')}, "
         f"{plural(found['runs'], 'run')}, {plural(found['models'], 'model')}, the charts, the report, the test rows set "
-        "aside and the log.",
+        "aside and the log. A file that you put inside the folder of a single table or run goes, too.",
     ]
     if exports["files"]:
         word = "Stays" if keep_exports else "Goes, too, unless you add --keep-exports"
         lines.append(f"{word}: the exports folder with {plural(exports['files'], 'file')}.")
     if found["stays"]:
         lines.append(f"Stays, as Ithax-ML did not make it: {', '.join(found['stays'][:20])}")
+    for one in found["in_the_way"]:
+        lines += [one["text"], *(f"  {line}" for line in one["commands"].splitlines())]
     if found["loses"]:
         lines += ["Still in use (needs --accept-losses):", *(f"  {line}" for line in found["loses"])]
     return "\n".join([*lines, "This cannot be undone. Your original files are not touched."])
