@@ -519,3 +519,12 @@ def test_periods_held_back_never_count_as_zero(tmp_path):
 def test_a_series_that_is_all_season_has_no_trend():
     found = over_time.of_periods(np.arange(42.0) % 7, 7)
     assert found["p"] == 1 and found["slope"] == 0 and found["statistic"] == 0
+
+
+def test_rare_counts_with_a_season_get_no_tiny_slope(tmp_path):
+    months = pl.date_range(pl.date(2016, 1, 1), pl.date(2023, 12, 1), "1mo", eager=True)
+    counts = np.random.default_rng(0).poisson(np.linspace(0.02, 0.9, 96))
+    p = table(tmp_path, pl.DataFrame({"month": months, "cases": counts}))
+    found = p.time_trend("t", "cases", "month", every="month")
+    assert found["season"] == 12 and found["p"] < 0.05 and "rises over time" in found["sentence"]
+    assert found["estimate"] is None and found["interval"] is None

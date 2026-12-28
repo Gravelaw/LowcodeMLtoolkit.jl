@@ -61,10 +61,12 @@ def _rows(
     groups: Sequence[str] = (),
     counts: Sequence[str] = (),
     carry: Sequence[str] = (),
+    crossed: bool = False,
 ):
     """The complete rows to test, how many were left out and why. `only` keeps some labels of one column, and
     `groups` are the columns whose groups are compared, also when they hold numbers, and `counts` those of which only
-    rows are counted. `carry` are columns that come along and may be blank."""
+    rows are counted. `carry` are columns that come along and may be blank. `crossed`: the first two columns are looked
+    at together."""
     lf, scope = filtered(store, table, where)
     schema = lf.collect_schema()
     unknown = [c for c in columns if c not in schema]
@@ -78,6 +80,7 @@ def _rows(
         lf = lf.filter(_label(column, schema[column]).is_in(labels))
         scope["groups"] = f"{column}: {', '.join(labels)}"
     lf = _of_enough(store, table, lf, columns, groups, counts)
+    _enough_on_each_side(store, table, lf, columns, groups, crossed)
     roles = store.table_entry(table)["roles"]
     id_column = next((c for c, r in roles.items() if r == "id" and c in schema), None)
     checks = []
@@ -130,7 +133,8 @@ def _rows(
     if used.height < 3:
         raise PipelineError(f"Only {used.height} complete rows are left, too few to test.", "empty")
     if _PLACE in used.columns:
-        n["__few"] = _few_gone(store, table, whole, used[_PLACE], columns)
+        blank = [df.filter(pl.col(c).is_null())[_PLACE] for c in columns]
+        n["__few"] = few_gone(store, table, whole, used[_PLACE], columns, blank)
         used = used.drop(_PLACE)
     return used, n, checks, scope
 
@@ -138,18 +142,65 @@ def _rows(
 _PLACE = "__place of a row"
 
 
-def _few_gone(
-    store: Store, table: str, whole: pl.LazyFrame, kept: pl.Series, columns: list[str]
-) -> list[int] | None:
-    """For an assistant: whether a few people are left out of a test, all together or for a blank in one column. Any
-    number of rows or people in the answer would then tell of them, beside that of the whole table. If so, the whole
-    numbers that must not be told apart from: all rows, and all people."""
+def two_valued(lf: pl.LazyFrame, columns: Sequence[str]) -> list[str]:
+    """The columns of numbers that hold only two different ones, such as 0 and 1. Their average is a share, so they
+    are labels in all but their type."""
+    schema = lf.collect_schema()
+    numbers = [c for c in dict.fromkeys(columns) if schema[c].is_numeric() or schema[c] == pl.Boolean]
+    if not numbers:
+        return []
+    found = lf.select(pl.col(c).drop_nulls().n_unique() for c in numbers).collect().row(0)
+    return [c for c, k in zip(numbers, found, strict=True) if k == 2]
+
+
+def _enough_on_each_side(store: Store, table: str, lf, columns, groups, crossed: bool) -> None:
+    """An assistant gets no figure of a yes/no column, also one stored as 0 and 1, that tells of a few people: in 100
+    rows an average of 0.03 is three of them. In each group enough people have either value."""
+    fewest = counted.least(store)
+    if fewest is None:
+        return
+    complete = lf.drop_nulls(columns)
+    sides = [c for c in two_valued(complete, columns) if c not in groups]
+    who = [c for c in counted.people(store, table) if c in lf.collect_schema()]
+    cells = [[c, *groups] for c in sides]
+    if crossed and set(columns[:2]) <= set(sides):
+        cells.append(list(columns[:2]))
+    if cells and any(
+        found["n"].min() < fewest
+        for found in pl.collect_all(complete.group_by(keys).agg(n=counted.size(who)) for keys in cells)
+    ):
+        raise not_sent(fewest)
+
+
+def not_sent(fewest: int) -> PipelineError:
+    return PipelineError(
+        f"Fewer than {fewest} people in one of the groups have the outcome, or do not have it, so this answer is not sent. "
+        "A person can see it on Explore.",
+        "not_sent",
+    )
+
+
+def few_gone(
+    store: Store,
+    table: str,
+    whole: pl.LazyFrame,
+    kept: pl.Series,
+    columns: Sequence[str] = (),
+    others: Sequence[pl.Series] = (),
+) -> dict | None:
+    """For an assistant: whether a few people are left out of a test, all together, for a blank in one column, or for
+    another reason (`others`, the places of those rows). Any number of rows or people in the answer would then tell of
+    them, beside that of the whole table. If so, the whole numbers that must not be told apart from: all rows, and all
+    people, and how many rows those few have."""
     who = [c for c in counted.people(store, table) if c in whole.collect_schema()]
     gone = [~pl.col(_PLACE).is_in(kept.implode()), *(pl.col(c).is_null() for c in columns)]
-    sizes = pl.concat([whole.filter(rows).select(n=counted.size(who)) for rows in gone]).collect()["n"]
-    if not sizes.is_between(1, counted.least(store) - 1).any():
+    gone += [pl.col(_PLACE).is_in(rows.implode()) for rows in others]
+    sizes = pl.concat([whole.filter(rows).select(pl.len(), n=counted.size(who)) for rows in gone]).collect()
+    few = sizes.filter(pl.col("n").is_between(1, counted.least(store) - 1))
+    if few.is_empty():
         return None
-    return whole.select(pl.len(), *(pl.col(c).n_unique().alias(c) for c in who)).collect().row(0)
+    totals = whole.select(pl.len(), *(pl.col(c).n_unique().alias(c) for c in who)).collect().row(0)
+    return {"totals": totals, "rows": int(few["len"].max())}
 
 
 # What says how many rows, people or units there are.
@@ -172,12 +223,27 @@ _AMOUNTS = {
 def without_amounts(store: Store, result: dict) -> dict:
     """What an assistant gets of a test. When a few people were left out, no number says how many rows or people are
     in the answer: beside those of the whole table, it would tell how many are missing."""
-    totals = result.get("n", {}).pop("__few", None) if isinstance(result.get("n"), dict) else None
+    marks, used = [], set()
+
+    def take(node: Any) -> None:  # an answer can hold those of other tests
+        if isinstance(node, dict):
+            if mark := node.pop("__few", None):
+                marks.append(mark)
+                used.update(v for k in ("used", "supplied") if isinstance(v := node.get(k), int))
+            for v in node.values():
+                take(v)
+        elif isinstance(node, list | tuple):
+            for v in node:
+                take(v)
+
+    take(result)
     fewest = counted.least(store)
-    if not totals or fewest is None:
+    if not marks or fewest is None:
         return result
-    near = {t - k for t in totals for k in range(1, fewest)}
-    near |= {v for k, v in result["n"].items() if k in ("used", "supplied") and v < max(totals)}
+    near = {v for v in used if v < max(max(m["totals"]) for m in marks)}
+    for mark in marks:
+        for total in mark["totals"]:
+            near |= set(range(max(total - max(mark["rows"], fewest - 1), 1), total))
 
     def words(text: str) -> str:
         text = re.sub(r"; [\d,]+ rows used", "", text)
@@ -197,7 +263,7 @@ def without_amounts(store: Store, result: dict) -> dict:
         return words(node) if isinstance(node, str) else node
 
     out = walk(result) | {k: result[k] for k in ("code",) if k in result}
-    return out | {"n": {}}
+    return out | ({"n": {}} if "n" in result else {})
 
 
 def _numeric(df: pl.DataFrame, column: str) -> np.ndarray:
@@ -1302,7 +1368,7 @@ def relate_numbers(
         raise PipelineError(f"Hold at most {MOST_HELD} columns equal.")
     if {first, second} & set(factors):
         raise PipelineError("A column cannot be compared and held equal at the same time.")
-    df, n, checks, scope = _rows(store, table, [first, second, *factors], where)
+    df, n, checks, scope = _rows(store, table, [first, second, *factors], where, crossed=True)
     checks += _code_checks(df, factors)
     checks += _repeated_check(store, table, [first, second, *factors], where)
     a, b = _numeric(df, first), _numeric(df, second)
@@ -1568,6 +1634,8 @@ def regression(
     apart = standalone.leave_out(store, df, factors, references, known, cluster, products)
     df, checks = apart.df, checks + apart.checks
     n |= {"used": df.height, "excluded": n["excluded"] + apart.rows}
+    if apart.rows and counted.least(store) is not None:
+        n["__few"] = {"totals": [n["supplied"] + n["not_chosen"]], "rows": n["excluded"] + n["not_chosen"]}
     stored = df.schema
     if stored[outcome] == pl.Boolean:
         df = df.with_columns(words(df[outcome]))
@@ -1600,9 +1668,9 @@ def regression(
             )
     if len(y) <= x.shape[1] + 1:
         raise PipelineError(f"{len(y)} rows are too few for {x.shape[1]} terms.")
-    if yes_no or model in kinds.COUNTS:
+    if yes_no or len(values) == 2 or model in kinds.COUNTS:
         kinds.enough_of_each(
-            store, table, names, where, outcome, values[1] if yes_no else None, factors, products
+            store, table, names, where, outcome, values[1] if len(values) == 2 else None, factors, products
         )
     if yes_no:
         _every_group_has_both(

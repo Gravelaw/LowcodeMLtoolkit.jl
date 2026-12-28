@@ -160,20 +160,17 @@ def enough_of_each(
         return
     lf = stats.filtered(store, table, where)[0].drop_nulls(columns)
     schema = lf.collect_schema()
+    both = stats.two_valued(lf, factors)  # 0 and 1 are labels here, too
     for c in factors:
         if not schema[c].is_numeric() or schema[c] == pl.Boolean:
             lf = counted.enough(store, table, lf, [c])
     who = [c for c in counted.people(store, table) if c in schema]
     said = pl.col(outcome) > 0 if yes is None else stats._label(outcome, schema[outcome]) == yes
-    labels = [f for f in factors if not schema[f].is_numeric() or schema[f] == pl.Boolean]
+    labels = [f for f in factors if not schema[f].is_numeric() or f in both]
     for keys in [[], *([f] for f in labels), *(p for p in products or () if set(p) <= set(labels))]:
         found = lf.group_by(said.alias("__yes"), *keys).agg(n=counted.size(who)).collect()
         if found["n"].min() < fewest:
-            raise PipelineError(
-                f"Fewer than {fewest} people in one of the groups have the outcome, or do not have it, so this answer is not sent. "
-                "A person can see it on Explore.",
-                "not_sent",
-            )
+            raise stats.not_sent(fewest)
 
 
 def looks_like_counts(y: np.ndarray, fitted: np.ndarray, outcome: str) -> list[dict]:

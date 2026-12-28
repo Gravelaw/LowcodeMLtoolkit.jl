@@ -161,11 +161,17 @@ def regression(
     if unknown := [f for f in factors if f not in schema]:
         raise PipelineError(f"No column named {', '.join(unknown)}.", "column_missing")
     known_rows = stats.filtered(store, table, where)[0].drop_nulls([outcome])
+    rare = pl.lit(False)
     for f, few in counted.rare(
         store, table, known_rows, factors
     ).items():  # labels of a few people, for an assistant
         df = df.filter(pl.col(f).is_null() | ~pl.col(f).is_in(few.implode()))
         n |= {"supplied": df.height + n["excluded"], "used": df.height}
+        rare = rare | pl.col(f).is_in(few.implode()).fill_null(False)
+    if counted.least(store) is not None:
+        whole = known_rows.with_row_index(stats._PLACE)
+        kept = whole.filter(~rare).select(stats._PLACE).collect().to_series()
+        n["__few"] = stats.few_gone(store, table, whole, kept) or n.get("__few")
     if df.height > MOST_ROWS:
         raise PipelineError(
             f"Filling the blanks 20 times is for up to {MOST_ROWS:,} rows, and these are {df.height:,}. Choose some rows, or leave "
@@ -193,6 +199,8 @@ def regression(
     apart = standalone.without_single_labels(store, df, factors, known)
     df, checks = apart.df, checks + apart.checks
     n |= {"used": df.height, "excluded": n["excluded"] + apart.rows}
+    if apart.rows and counted.least(store) is not None:
+        n["__few"] = {"totals": [n["supplied"]], "rows": n["excluded"]}
     blanks = [(f, int(df[f].null_count())) for f in factors]
     values = stats.one_or_more(df, outcome)
     yes_no = len(values) == 2
@@ -265,7 +273,7 @@ def regression(
         for f, k in blanks
         if k and not counted.is_enough(store, table, known_rows.filter(pl.col(f).is_null()))
     }
-    few = bool(hidden) or stats.few_left_out(store, some)
+    few = bool(hidden or n.get("__few")) or stats.few_left_out(store, some)
     told = [f"{f} {k / df.height:.1%}" for f, k in blanks if k]
     text = (
         "A few values were blank and were filled."
@@ -308,7 +316,11 @@ def regression(
         "n": n,
         "scope": scope,
         "checks": checks,
-        "blanks": [{"column": f, "count": k, "share": k / df.height} for f, k in blanks if f not in hidden],
+        "blanks": [
+            {"column": f, "count": k, "share": k / df.height}
+            for f, k in blanks
+            if f not in hidden and not n.get("__few")
+        ],
         "sets": SETS,
         "sentence": f"Blanks were filled {SETS} times from what the other columns say, and the ranges allow for how much the fills "
         "differ. Each row shows one factor with the others held equal."

@@ -598,3 +598,35 @@ def test_an_uneven_spread_is_said_when_far_rows_count_less(tmp_path):
         for y in ("even", "wide")
     }
     assert "same spread" in said["wide"] and "same spread" not in said["even"]
+
+
+def test_what_stands_alone_is_named_exactly(tmp_path):
+    rng = np.random.default_rng(0)
+    frame = pl.DataFrame(
+        {
+            "y": rng.normal(size=60),
+            "smoker": [True] + [False] * 59,
+            "age": rng.normal(50, 9, 60),
+            "far": [1e9, *rng.normal(size=59)],
+            "g": ["a"] * 20 + ["b"] * 20 + ["c"] * 20,
+            "h": ["r", *rng.choice(["p", "q"], 19), *rng.choice(["r", "s"], 40)],
+            "k": ["z"] + ["a", "b"] * 29 + ["a"],
+        }
+    )
+    p = table(tmp_path, frame)
+    for factors, more, said in (
+        (["smoker", "age"], {}, r"for smoker = yes \(1 row\).*smoker has the same value in all rows"),
+        (["g", "h"], {}, r"for g = a with h = r \(1 row\).*repeat each other exactly"),
+        (["k", "age"], {"references": {"k": "z"}}, "Nothing can be compared with k = z.*another label of k"),
+    ):
+        with pytest.raises(PipelineError, match=said):
+            p.regression("t", "y", factors, **more)
+    found = p.regression("t", "y", ["far", "age"])
+    assert "values of far that" in str(found["checks"]) and found["n"]["excluded"] == 1
+
+
+def test_too_few_rows_for_the_terms_are_called_that(tmp_path):
+    rng = np.random.default_rng(0)
+    p = table(tmp_path, pl.DataFrame({c: rng.normal(size=8) for c in "abcdefgy"}))
+    with pytest.raises(PipelineError, match="8 rows are too few"):
+        p.regression("t", "y", list("abcdefg"))

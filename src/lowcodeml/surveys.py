@@ -108,6 +108,14 @@ def survey_estimates(
     if np.ptp(y) == 0:
         raise PipelineError(f"Every {outcome} is the same here, so there is nothing to estimate.")
     n = n | {"used": int(mask.sum()), "excluded": n["supplied"] - int(mask.sum())}
+    if counted.least(store) is not None:
+        lf = stats.filtered(store, table)[0].with_row_index(stats._PLACE)
+        whole = core.filter_rows(lf, where) if where else lf
+        blank = whole.drop_nulls(names).select(stats._PLACE).collect().to_series()
+        unweighted = blank.filter(~blank.is_in(design.rows["__place"].implode()))
+        n["__few"] = stats.few_gone(store, table, whole, used["__place"], names, [unweighted]) or n.get(
+            "__few"
+        )
     if factors:
         result, more = _regression(
             store,

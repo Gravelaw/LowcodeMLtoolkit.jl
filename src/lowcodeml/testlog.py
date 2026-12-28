@@ -66,9 +66,11 @@ def logged(test: Callable) -> Callable:
         given = signature.bind(store, *args, **options)
         given.apply_defaults()
         settings = {k: v for k, v in list(given.arguments.items())[1:]}
+        within = _asked.get() is not None  # another test asked for this one and needs its numbers
         token = _asked.set({"test": test.__name__, "settings": settings})
         try:
-            return without_amounts(store, test(store, *args, **options))
+            result = test(store, *args, **options)
+            return result if within else without_amounts(store, result)
         finally:
             _asked.reset(token)
 

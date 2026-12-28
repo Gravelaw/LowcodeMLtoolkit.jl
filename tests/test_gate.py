@@ -5,6 +5,7 @@ import json
 import random
 import re
 
+import numpy as np
 import polars as pl
 import pytest
 from test_mcp import NO, YES, connect, server
@@ -15,7 +16,7 @@ from lowcodeml import advice, assistants, corrections, counted, doors, library, 
 from lowcodeml.cli import main
 from lowcodeml.gate import ALLOW
 from lowcodeml.portable import PipelineError
-from lowcodeml.project import Store
+from lowcodeml.project import ACTOR, Store
 
 pytestmark = pytest.mark.anyio
 
@@ -2163,3 +2164,46 @@ async def test_who_was_left_out_of_a_test_cannot_be_counted_back(tmp_path):
         assert not re.search(
             r'"(n|count|rows|used|excluded|supplied|df|language|visits|arm|second)": ?[1-4](?![\d.])', text
         ), (tool, text)
+
+
+def test_yes_and_no_as_numbers_and_rows_without_weight_tell_of_nobody(tmp_path):
+    n, rng = 300, np.random.default_rng(5)
+    few = [1] * 3 + [0] * (n - 3)
+    frame = pl.DataFrame(
+        {
+            "score": rng.normal(size=n),
+            "few": few,
+            "half": rng.integers(0, 2, n),
+            "arm": ["a", "b"] * 150,
+            "ward": ["R"] * 3 + list(rng.choice(["x", "z"], n - 3)),
+            "level": [None if i % 15 == 4 else float(v) for i, v in enumerate(rng.normal(size=n))],
+            "age": rng.normal(50, 9, n),
+            "stands_for": [0.0] * 4 + list(rng.gamma(4, size=n - 4)),
+        }
+    )
+    frame.write_parquet(tmp_path / "t.parquet")
+    p = lc.create(tmp_path / "p", task="analysis")
+    p.add(tmp_path / "t.parquet", "t")
+    counted.as_it_looks(p.store)
+    who = ACTOR.set("an assistant")
+    try:
+        for ask in (
+            lambda: p.regression("t", "half", ["few", "age"]),
+            lambda: p.regression("t", "few", ["age"], model="huber"),
+            lambda: p.compare_groups("t", "few", "arm"),
+            lambda: p.survey_estimates("t", "score", factors=["few"], weight="age"),
+        ):
+            with pytest.raises(PipelineError, match="Fewer than 5 people"):
+                ask()
+        assert p.compare_groups("t", "half", "arm")["n"]["used"] == n
+        for found in (
+            p.regression("t", "score", ["ward", "level"], fill_blanks=True),
+            p.survey_estimates("t", "score", weight="stands_for", by="arm"),
+        ):
+            told = {k: v for k, v in found.items() if k != "code"}
+            assert found["n"] == {} and "df" not in str(told)
+            assert not re.search(r"\b(14[6-9]|29[5-9])\b", str(told["checks"]) + found["sentence"])
+        # A test inside another keeps what the outer one needs.
+        assert p.survival_table("t", "age", "half", "arm")["rows"]
+    finally:
+        ACTOR.reset(who)

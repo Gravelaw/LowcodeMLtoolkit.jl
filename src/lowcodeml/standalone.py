@@ -7,6 +7,7 @@ out, the label is named, and the answer says what to do. The numbers of all othe
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import combinations
 
 import numpy as np
 import polars as pl
@@ -63,26 +64,34 @@ def leave_out(
     products: list[list[str]] | None = None,
 ) -> LeftOut:
     out, names, places = LeftOut(df), [], pl.Series(np.arange(df.height))
+    asked = codes.ask_labels(known, references) or {}
     for _ in range(df.width + 50):
-        try:
-            _, x, _ = stats.factor_matrix(out.df, factors, references, known)
-        except PipelineError as error:
-            if not names:
-                raise
-            raise _nothing_left(store, names, cluster) from error
-        if names and (np.ptp(x, axis=0) == 0).any():
-            raise _nothing_left(store, names, cluster)
+        if names:
+            _still_there(store, out.df, factors, asked, names, cluster, known)
+        _, x, _ = stats.factor_matrix(out.df, factors, references, known)
+        if names and _rank(x) < x.shape[1]:
+            raise _nothing_left(
+                store,
+                names,
+                cluster,
+                "Without it some factors repeat each other exactly. Remove one of them.",
+            )
+        x = _with_products(out.df, factors, products, x)
+        if len(x) <= x.shape[1] + 2:
+            break  # too few for so many terms, which the regression says itself
         sides = _sides(out.df, cluster)
-        gone = rows_alone(_with_products(out.df, factors, products, x), sides)
+        gone = rows_alone(x, sides)
         if not gone.any():
             break
-        names += _named(out.df, gone, sides, factors, products, known)
+        names += _named(out.df, gone, sides, factors, products, known, x)
         out.rows += int(gone.sum())
         out.df, places = out.df.filter(pl.Series(~gone)), places.filter(pl.Series(~gone))
         if out.df.height < 3:
-            raise _nothing_left(store, names, cluster)
+            raise _nothing_left(store, names, cluster, "Without it nothing is left to compare.")
     if names:
-        out.checks.append(stats._check("rows that stand alone", False, _sentence(store, names, cluster)))
+        out.checks.append(
+            stats._check("rows that stand alone", False, _sentence(store, names, cluster, out.rows))
+        )
         lost = np.setdiff1d(np.arange(df.height), places.to_numpy())
         out.code += [
             "# rows that stand alone in the model have no error to judge them by",
@@ -102,10 +111,12 @@ def without_single_labels(store: Store, df: pl.DataFrame, factors: list[str], kn
         names += [(f"{f} = {codes.say(known, f, [str(v)])[0]}", 1) for v in single]
         out.df = out.df.filter(pl.col(f).is_null() | ~pl.col(f).is_in(single.implode()))
         if out.df[f].drop_nulls().n_unique() < 2:
-            raise _nothing_left(store, names, None)
+            raise _nothing_left(store, names, None, _one_label(f))
     out.rows = df.height - out.df.height
     if names:
-        out.checks.append(stats._check("rows that stand alone", False, _sentence(store, names, None)))
+        out.checks.append(
+            stats._check("rows that stand alone", False, _sentence(store, names, None, out.rows))
+        )
     out.checks += _few(store, out.df.drop_nulls(factors), factors, None, known)
     return out
 
@@ -113,7 +124,7 @@ def without_single_labels(store: Store, df: pl.DataFrame, factors: list[str], kn
 def refuse(store: Store, df, x: np.ndarray, sides, factors: list[str], known, unit: str | None) -> None:
     """For a regression that cannot go on without some rows, such as one of a survey."""
     if (gone := rows_alone(x, sides)).any():
-        names = _named(df, gone, sides, factors, None, known)
+        names = _named(df, gone, sides, factors, None, known, x)
         raise PipelineError(
             f"There is no answer for {_listed(store, names)}: {_why([unit] if unit else None)}. Join it with another label, or "
             "leave its rows out with a filter.",
@@ -126,7 +137,7 @@ def _with_products(df, factors, products, x: np.ndarray) -> np.ndarray:
         return x
     parts, at = {}, 0
     for f in factors:
-        wide = 1 if core._is_numeric(df[f].dtype) else df[f].n_unique() - 1
+        wide = _wide(df, f)
         parts[f] = x[:, at : at + wide]
         at += wide
     both = [(parts[a][:, :, None] * parts[b][:, None, :]).reshape(len(x), -1) for a, b in products]
@@ -139,18 +150,42 @@ def _sides(df: pl.DataFrame, cluster: list[str] | None) -> np.ndarray | None:
     return np.unique(core.alike(df, cluster).to_numpy(), return_inverse=True)[1]
 
 
-def _named(df: pl.DataFrame, gone: np.ndarray, sides, factors, products, known) -> list[tuple[str, int]]:
-    """The labels and combinations that lose all of their rows, with how many those are."""
-    seen, out = (
-        df.with_columns(
-            pl.Series("__gone", gone), pl.Series("__side", np.zeros(len(gone)) if sides is None else sides)
-        ),
-        [],
-    )
+def _still_there(store: Store, df, factors, asked: dict, names, cluster, known) -> None:
+    """Whether each factor can still be compared once rows are gone, also with the label that was asked for."""
+    for f in factors:
+        left = df[f].cast(pl.String).unique()
+        if len(left) < 2:
+            raise _nothing_left(store, names, cluster, _one_label(f))
+        if f in asked and asked[f] not in left:
+            label = codes.say(known, f, [asked[f]])[0]
+            raise PipelineError(
+                f"Nothing can be compared with {f} = {label}: {_why(cluster)}. Choose another label of {f} to compare with.",
+                "alone",
+            )
+
+
+def _one_label(factor: str) -> str:
+    return f"Without it {factor} has the same value in all rows."
+
+
+def _rank(x: np.ndarray) -> int:
+    away = x - x.mean(axis=0)
+    size = away.std(axis=0)
+    return int(np.linalg.matrix_rank(away / np.where(size > 0, size, 1.0)))
+
+
+def _named(
+    df: pl.DataFrame, gone: np.ndarray, sides, factors, products, known, x: np.ndarray
+) -> list[tuple[str, int]]:
+    """The labels, combinations and values that lose all of their rows, with how many those are."""
+    side = pl.Series("__side", np.zeros(len(gone)) if sides is None else sides)
+    seen, out = df.with_columns(pl.Series("__gone", gone), side), []
     told = np.zeros(len(gone), dtype=bool)
-    labels = [f for f in factors if not core._is_numeric(df[f].dtype)]
-    pairs = [p for p in products or [] if set(p) <= set(labels)]
-    for keys in [*([f] for f in labels), *pairs]:
+    labels = [f for f in factors if not core._is_numeric(df[f].dtype) or df[f].drop_nulls().n_unique() == 2]
+    asked = [list(p) for p in products or [] if set(p) <= set(labels)]
+    numbers = [f for f in factors if f not in labels]
+
+    def lost_whole(keys: list[str]) -> None:
         lost = (
             seen.group_by(keys, maintain_order=True)
             .agg(pl.col("__gone").all() & (pl.col("__side").n_unique() == 1), pl.len().alias("__rows"))
@@ -159,13 +194,45 @@ def _named(df: pl.DataFrame, gone: np.ndarray, sides, factors, products, known) 
         for row in lost.iter_rows(named=True):
             mine = np.logical_and.reduce([(df[k] == row[k]).to_numpy() for k in keys])
             if (mine & ~told).any():
-                told |= mine
-                what = " with ".join(f"{k} = {codes.say(known, k, [str(row[k])])[0]}" for k in keys)
-                out.append((what, row["__rows"]))
+                told[mine] = True
+                said = (
+                    f"{k} = {codes.say(known, k, stats.words(pl.Series([row[k]])).to_list())[0]}"
+                    for k in keys
+                )
+                out.append((" with ".join(said), row["__rows"]))
+
+    for keys in [*([f] for f in labels), *asked]:
+        lost_whole(keys)
+    fault = _at_fault(df, gone & ~told, sides, numbers, factors, x) if (gone & ~told).any() else []
+    if not fault:  # no number is it, so two labels that only these rows bring together
+        for pair in combinations(labels, 2):
+            lost_whole(list(pair))
     if rest := int((gone & ~told).sum()):
-        numbers = [f for f in factors if f not in labels] or factors
-        out.append((f"values of {' or '.join(numbers)} that no other row comes near", rest))
+        out.append(
+            (f"values of {' or '.join(fault or numbers or factors)} that no other row comes near", rest)
+        )
     return out
+
+
+def _at_fault(df: pl.DataFrame, gone: np.ndarray, sides, numbers: list[str], factors, x) -> list[str]:
+    """The columns of numbers without which these rows are not alone."""
+    parts, at = (
+        {},
+        x.shape[1] - sum(_wide(df, f) for f in factors) if x.shape[1] and np.ptp(x[:, 0]) == 0 else 0,
+    )
+    for f in factors:
+        parts[f] = np.arange(at, at + _wide(df, f))
+        at += _wide(df, f)
+    found = []
+    for f in numbers:
+        others = np.delete(x, parts[f], axis=1)
+        if not others.shape[1] or not rows_alone(others, sides)[gone].any():
+            found.append(f)
+    return found
+
+
+def _wide(df: pl.DataFrame, factor: str) -> int:
+    return 1 if core._is_numeric(df[factor].dtype) else df[factor].n_unique() - 1
 
 
 def _listed(store: Store, names: list[tuple[str, int]]) -> str:
@@ -182,13 +249,17 @@ def _why(cluster: list[str] | None) -> str:
     return f"{where}, so nobody can say how sure a number for it would be"
 
 
-def _sentence(store: Store, names: list[tuple[str, int]], cluster) -> str:
-    return f"Left out: {_listed(store, names)}. The reason: {_why(cluster)}. Join it with another label, or collect more rows."
+def _sentence(store: Store, names: list[tuple[str, int]], cluster, rows: int) -> str:
+    many = "" if counted.least(store) is not None or len(names) == 1 else f"{rows:,} rows: "
+    return (
+        f"Left out: {many}{_listed(store, names)}. The reason: {_why(cluster)}. All numbers here come from the other rows. "
+        "Join it with another label, or collect more rows."
+    )
 
 
-def _nothing_left(store: Store, names: list[tuple[str, int]], cluster) -> PipelineError:
+def _nothing_left(store: Store, names: list[tuple[str, int]], cluster, why: str) -> PipelineError:
     return PipelineError(
-        f"There is no answer for {_listed(store, names)}: {_why(cluster)}. Without it nothing is left to compare. "
+        f"There is no answer for {_listed(store, names)}: {_why(cluster)}. {why} "
         + (
             "Leave this factor out, or compare one value for each group, such as its average."
             if cluster

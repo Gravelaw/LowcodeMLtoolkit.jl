@@ -77,7 +77,8 @@ def time_trend(
         season, got = 1, of_periods(y, 1)
     p, slope, (low, high) = got["p"], got["slope"], got["interval"]
     # Most pairs of periods can be equal, such as months without a case. The middle slope is then 0, whatever the others do.
-    level = slope == 0 and p < ALPHA
+    # With a season the middle of the slopes inside it says so: taking it out leaves small steps between other periods.
+    level = p < ALPHA and (slope == 0 or got["first"] == 0)
     one, many = found["every"], _periods_of(found["every"])
     what, span = found["measure"], len(y) - 1
     checks = [
@@ -201,7 +202,7 @@ def of_periods(y: np.ndarray, season: int = 1) -> dict:
     v = y[t].astype(float)
     i, j = np.triu_indices(len(t), 1)
     apart = t[j] - t[i]
-    used = 0
+    used, first = 0, None
     if season > 1:
         same = apart % season == 0
         if not same.any() or len(np.unique(t % season)) < season:
@@ -255,6 +256,7 @@ def of_periods(y: np.ndarray, season: int = 1) -> dict:
     tied = pairs - (ties * (ties - 1) / 2).sum()
     return {
         "slope": slope,
+        "first": first,
         "interval": agree([low, high], 0.0, p, ALPHA),
         "start": float(np.median(v - slope * t)),
         "statistic": s / error if error else 0.0,  # none when the season alone makes the series
