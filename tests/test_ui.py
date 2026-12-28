@@ -1921,6 +1921,34 @@ def test_a_table_is_removed_from_the_menu(page, workbench, csv, tmp_path):
     assert not problems
 
 
+@pytest.mark.parametrize("sure", [True, False])
+def test_repeated_rows_beside_a_row_number_are_removed(page, workbench, tmp_path, sure):
+    """The row number differs in every row, so the other columns say which rows are the same."""
+    rng = np.random.default_rng(5)
+    if sure:
+        x = pl.DataFrame({c: rng.normal(size=300).round(4) for c in "abc"})
+    else:  # more equal rows than chance makes, and not many more
+        x = pl.DataFrame({c: rng.integers(0, high, 1000) for c, high in (("a", 40), ("b", 40), ("c", 9))})
+    df = pl.concat([x, x.sample(200, seed=2)]).with_row_index("nr", offset=1)
+    df.write_csv(tmp_path / "mix.csv")
+    p = lc.create(tmp_path / "projects" / "mix", task="analysis")
+    p.add(tmp_path / "mix.csv")
+    page.goto(workbench)
+    page.get_by_role("link", name="mix").first.click()
+    page.get_by_role("button", name="Clean this table").click()
+    page.get_by_role("button", name=re.compile("^Found")).click()
+    if sure:  # shows what changes at once
+        page.get_by_role("button", name=re.compile("^Fix: 200 rows are exact copies")).click()
+    else:
+        expect(page.get_by_text("If they are different things with the same values")).to_be_visible()
+        page.get_by_role("button", name=re.compile("^Remove them: ")).click()
+        page.get_by_role("button", name="Show what changes").click()
+    page.get_by_role("button", name="Save this fix").click()
+    expect(page.locator(".clean-state")).to_contain_text("Saved in mix as fix 1")
+    entry = lc.open(tmp_path / "projects" / "mix").store.table_entry("mix")
+    assert entry["steps"] == [{"op": "dedupe", "columns": ["a", "b", "c"]}]
+
+
 def test_cleaning_and_preparing_without_a_formula(page, workbench, tmp_path):
     """What a beginner does: open the table, see what is wrong, fix it, add a column, choose the preparation."""
     problems = []

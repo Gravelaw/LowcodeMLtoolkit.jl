@@ -51,6 +51,7 @@ from .project import (
     write_atomic,
     write_json,
 )
+from .words import listed
 
 CHUNK = 8 << 20
 MAX_CLASSES = 100  # different values that a target may have in a classification project
@@ -820,7 +821,7 @@ class _Before:
             return []
         rows = self.typed
         if steps := self.entry["steps"]:
-            code = _steps_file(self.store)
+            code = steps_file(self.store)
             try:
                 if any(s.get("op") == "python" for s in steps) and code.is_file():
                     own_code.require(code)
@@ -3349,7 +3350,7 @@ def rows_per_id(store: Store, table: str) -> dict | None:
     if group is None:
         return None
     lf = store_files.scan(view_path(store, table)).select(group).drop_nulls()
-    counts = lf.group_by(group).len("rows").select(pl.col("rows").cast(pl.Float64)).collect()["rows"]
+    counts = lf.group_by(group).len("__rows").select(pl.col("__rows").cast(pl.Float64)).collect()["__rows"]
     if not len(counts):
         return None
     like = float(counts.sum() ** 2 / (counts**2).sum())
@@ -3959,13 +3960,14 @@ def _check_columns(chosen: dict, known: dict) -> None:
 # ---- typed views
 
 
-def _steps_file(store: Store) -> Path:
+def steps_file(store: Store) -> Path:
+    """The file with the steps that somebody wrote in Python."""
     return store.path / "steps.py"
 
 
 def view_file(store: Store, table: str, steps: list[dict]) -> Path:
     """The place of the typed rows of a table. The name changes with everything that shapes them."""
-    code = _steps_file(store)
+    code = steps_file(store)
     uses_code = any(s.get("op") == "python" for s in steps)
     sha = core.sha256_file(code) if uses_code and code.is_file() else ""
     return (
@@ -3983,7 +3985,7 @@ def _view_name(types: dict[str, str], steps: list[dict], code_sha256: str) -> st
 def _view(store: Store, table: str, steps: list[dict]) -> Path:
     """Typed rows after the table steps. Built once and reused until something changes."""
     place, types = view_file(store, table, steps), file_types(store, table)
-    code = _steps_file(store)
+    code = steps_file(store)
     if place.with_suffix(".json").exists() and (kept := store_files.find(place)):
         return kept
     rows, log = _typed_rows(store, table, types), []
@@ -4111,13 +4113,25 @@ def held_rows(store: Store, table: str) -> dict | None:
 
 
 def locked_files(store: Store, table: str, split_id: str) -> list[Path]:
-    """Where the numbers of all locked rows of this table stand: those of its split, and those that were found by their
-    values. A table with test rows of its own can hold test rows of another table too."""
+    """Where the numbers of all locked rows of this table stand: those of its split with the rows that repeat them, and
+    those that were found by their values. A table with test rows of its own can hold test rows of another table too."""
     if held := held_rows(store, table):
         return [locked.file_of(store, held["id"])]
     others = _of_other_splits(store, table)
     splits = dict.fromkeys([split_id, *alike_splits(store, table)])
-    return [*(split_file(store, s, "test") for s in splits), *([others] if others else [])]
+    files = [*(split_file(store, s, "test") for s in splits), *_repeats_files(store, splits)]
+    return [*files, *([others] if others else [])]
+
+
+def _repeats_files(store: Store, splits: Iterable[str]) -> list[Path]:
+    places = (store.path / "splits" / s / locked.REPEATS for s in splits)
+    return [file for place in places if (file := store_files.find(place))]
+
+
+def _split_name(store: Store, split_id: str) -> str:
+    """Of two versions of the app that make the same split, only the newer one locks the rows that repeat test rows."""
+    again = read_json(store.path / "splits" / split_id / "split.json").get(locked.REPEATS)
+    return f"{split_id}-{again}" if again else split_id
 
 
 def _of_other_splits(store: Store, table: str) -> Path | None:
@@ -4131,9 +4145,10 @@ def locked_name(store: Store, table: str, split_id: str) -> str:
     if held := held_rows(store, table):
         [first, *more] = [*held["from"].values()] or [{}]
         # The very rows of a split keep its name when its table goes, so nothing counts as changed then.
-        return first["split"] if first.get("same") and not more else held["id"]
-    others, more = _of_other_splits(store, table), alike_splits(store, table)[1:]
-    return digest([split_id, *more, *([others.stem] if others else [])]) if others or more else split_id
+        return _split_name(store, first["split"]) if first.get("same") and not more else held["id"]
+    others, own = _of_other_splits(store, table), _split_name(store, split_id)
+    more = [_split_name(store, s) for s in alike_splits(store, table)[1:]]
+    return digest([own, *more, *([others.stem] if others else [])]) if others or more else own
 
 
 def splits_of(store: Store, table: str) -> list[str]:
@@ -4149,12 +4164,40 @@ def splits_of(store: Store, table: str) -> list[str]:
 
 
 def test_count(store: Store, table: str, split: dict) -> int:
-    """How many rows of this table are locked."""
+    """How many rows of this table are locked test rows."""
     if held := held_rows(store, table):
         return held["rows"]
     if not _of_other_splits(store, table) and len(alike_splits(store, table)) < 2:
         return split["rows"]["test"]
-    return _locked_rows(locked_files(store, table, split["id"])).select(pl.len()).collect().item()
+    return _locked_rows(_test_files(store, table, split["id"])).select(pl.len()).collect().item()
+
+
+def _test_files(store: Store, table: str, split_id: str) -> list[Path]:
+    """The same as `locked_files` without the rows that repeat test rows, for a table with a split of its rows."""
+    files = [split_file(store, s, "test") for s in dict.fromkeys([split_id, *alike_splits(store, table)])]
+    if others := _of_other_splits(store, table):
+        files.append(locked.file_of(store, store.table_entry(table)["locked"].get("tests", others.name)))
+    return files
+
+
+def repeats_count(store: Store, table: str, split: dict, rows: pl.LazyFrame | None = None) -> int:
+    """How many rows of this table are locked because they repeat a test row. They are none themselves. Only those
+    among `rows`, when these are given: a step can leave them out anyway."""
+    if held := held_rows(store, table):
+        return held.get(locked.REPEATS, 0)
+    every = locked_files(store, table, split["id"])
+    if every == (tests := _test_files(store, table, split["id"])):
+        return 0
+    again = _locked_rows(every).join(_locked_rows(tests), on=ROW, how="anti")
+    if rows is not None:
+        again = again.join(rows.select(pl.col(ROW).cast(pl.UInt32)), on=ROW, how="semi")
+    return again.select(pl.len()).collect().item()
+
+
+def aside_words(test: int, again: int, what: str = "test rows") -> str:
+    """How many rows are locked, and why."""
+    more = "row that repeats one of them" if again == 1 else "rows that repeat them"
+    return f"{test:,} {what}" + (f" and {again:,} {more}" if again else "")
 
 
 def _locked_rows(files: list[Path]) -> pl.LazyFrame:
@@ -4334,10 +4377,12 @@ def rows_apart(store: Store, tables: list[str]) -> str:
         split = get_split(store, lock)
         whole = split["stale"] or split["table"] != table
         test, bare = test_count(store, table, split), 0 if whole else split.get("excluded", 0)
+        again = repeats_count(store, table, split, store_files.scan(view_path(store, table))) if whole else 0
         parts = [f"{test:,} locked test rows"] * (test > 0)
+        parts += [f"{again:,} that repeat{'s' * (again == 1)} a test row"] * (again > 0)
         parts += [f"{bare:,} without a {split['target']}"] * (bare > 0)
         if parts:
-            said.append(f"{test + bare:,} rows of {table} are left out: {' and '.join(parts)}.")
+            said.append(f"{test + again + bare:,} rows of {table} are left out: {listed(parts)}.")
     return " ".join(said)
 
 
@@ -4362,7 +4407,8 @@ def _changed_since(store: Store, table: str, split: dict) -> tuple[Path, list[st
         )
     rows = store_files.count(path)
     as_now = "" if own else " of the table as it is now"
-    note = f"{rows:,} rows{as_now}; the {test_count(store, table, split):,} test rows are left out"
+    again = 0 if own else repeats_count(store, table, split, store_files.scan(view))
+    note = f"{rows:,} rows{as_now}; the {aside_words(test_count(store, table, split), again)} are left out"
     apart = [ROW, core.FOLD] if own else [ROW]
     return path, apart, {"scope": "development rows", "total": rows, "note": note}
 
@@ -4405,8 +4451,9 @@ def _as_imported(store: Store, table: str) -> tuple[pl.LazyFrame, dict]:
     lf, rows, left_out = _typed_rows(store, table, meta["types"]), meta["rows"], ""
     if lock := lock_of(store, table):
         lf = _without_test_rows(store, table, lf, lock)
-        test = test_count(store, table, read_json(store.path / "splits" / lock / "split.json"))
-        rows, left_out = rows - test, f"; the {test:,} test rows are left out"
+        split = read_json(store.path / "splits" / lock / "split.json")
+        test, again = (count(store, table, split) for count in (test_count, repeats_count))
+        rows, left_out = rows - test - again, f"; the {aside_words(test, again)} are left out"
     said = hidden_columns(store, table)[1]
     lf = lf.drop((held_rows(store, table) or {}).get("hidden", []), strict=False)
     note = f"{rows:,} rows as they were imported, without your fixes{left_out}{said}"

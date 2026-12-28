@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import lowcodeml
-from lowcodeml import actions, blanks, data, locked, overview, space, store_files, summary, taken
+from lowcodeml import actions, blanks, data, locked, overview, portable, space, store_files, summary, taken
 from lowcodeml.portable import PipelineError
 
 
@@ -57,8 +57,9 @@ def shown(p, table):
         {r["number"] for r in data.preview(p.store, table, limit=1000, imported=True)["rows"]},
     ]
     assert len(set(map(frozenset, every[:2]))) == 1
-    assert every[2] <= every[0] and every[3] <= every[0]
-    return every[0]
+    left_out = any(s["op"] in portable.ROW_REMOVING for s in p.store.table_entry(table)["steps"])
+    assert every[2] <= every[0] and (left_out or every[3] <= every[0])
+    return every[0] | every[3]
 
 
 def add(p, tmp_path, frame, name, **more):
@@ -1050,10 +1051,23 @@ def test_new_test_rows_of_a_newer_file_end_the_old_ones(project, tmp_path):
     assert not shown(p, "first") & (test_rows(p, first) | test_rows(p))
 
 
+def repeating(p, table, test):
+    """The numbers of the rows that a step left out because of a test row, as the step says it: by the customer."""
+    steps = p.store.table_entry(table)["steps"]
+    if not (by := [s["columns"][0] for s in steps if s["op"] == "dedupe"]):
+        return set()
+    every = data.before_fixes(p.store, table).collect()
+    customer = portable.names_before(steps, every.columns).get(by[0], by[0])
+    whose = every.filter(pl.col("number").is_in(list(test)))[customer]
+    left = set(every.filter(pl.col(customer).is_in(whose.implode()))["number"].to_list())
+    return left - set(store_files.read(data.view_path(p.store, table))["number"].to_list())
+
+
 @pytest.mark.parametrize("seed", range(8))
-def test_files_in_any_order(tmp_path, seed):
+@pytest.mark.parametrize("steps", [False, True], ids=["files", "files and steps"])
+def test_files_in_any_order(tmp_path, seed, steps):
     """Files are added, updated, renamed, removed and put back, and tables get test rows of their own. No row that was
-    a test row comes into sight, until its table gets new ones."""
+    a test row comes into sight, until its table gets new ones. Nor does one that a step left out because of it."""
     rng = np.random.default_rng(seed)
     p = lowcodeml.create(tmp_path / "p", task="regression")
     every, names, test, done = orders(0, 600), ["a", "b", "c"], set(), []
@@ -1062,13 +1076,14 @@ def test_files_in_any_order(tmp_path, seed):
     p.roles("a", churn="target", number="id")
     p.split("a", seed=seed)
     test = test_rows(p, data.locks(p.store.manifest())["a"])
-    live = {data.locks(p.store.manifest())["a"]: ("a", test)}
+    live, repeats = {data.locks(p.store.manifest())["a"]: ("a", test)}, {}
     files = [tmp_path / "first.csv"]
     for turn in range(14):
         there, name = list(p.store.manifest()["tables"]), str(rng.choice(names))
         do = str(
             rng.choice(
                 ["new", "back", "back", "update", "remove", "copy", "query", "rename", "split", "split"]
+                + ["once", "once", "again"] * steps
             )
         )
         if do in ("new", "update"):
@@ -1100,17 +1115,25 @@ def test_files_in_any_order(tmp_path, seed):
                 new = made["id"]
                 if kept:
                     assert test_rows(p, new) <= live[kept["split"]][1]
-                    assert len(test_rows(p, new)) >= kept["rows"]
+                    assert steps or len(test_rows(p, new)) >= kept["rows"]
                 line = [e for e in p.store.audit_log() if e["event"] == "split created"][-1]
                 assert all(live[s][0] == name for s in line["ends"] if s in live)
                 live = {s: v for s, v in live.items() if s not in line["ends"]} | {
                     new: (name, test_rows(p, new))
                 }
                 test = set().union(*(v[1] for v in live.values()))
+                repeats = {s: r for s, r in repeats.items() if s in live}
+                repeats[new] = repeating(p, name, test_rows(p, new))
+                assert made.get("repeats", 0) == len(repeats[new])
                 dev = set(store_files.read(data.split_file(p.store, new, "dev"))["number"].to_list())
                 others = set().union(*(v[1] for s, v in live.items() if s != new))
                 learned = locked.learned(p.store, made)
                 assert (learned["rows"] if learned else 0) == len(dev & others), (done, name)
+            elif do in ("once", "again") and name in there:
+                kept = [s for s in p.store.table_entry(name)["steps"] if s["op"] != "dedupe"]
+                here = p.frame(name).columns
+                by = "customer" if "customer" in here else "buyer"
+                p.steps(name, [*kept, {"op": "dedupe", "columns": [by]}] if do == "once" else kept)
             elif do == "rename" and name in there:
                 p.rename(name, {str(rng.choice(["size", "churn", "price"])): f"new{turn}"})
             elif there and name not in there:
@@ -1120,7 +1143,9 @@ def test_files_in_any_order(tmp_path, seed):
             assert error.code in ("empty", "column_missing", "test_rows", "too_few", "invalid"), error
         done.append((do, name))
         for table in p.store.manifest()["tables"]:
-            seen = shown(p, table) & test
+            # Where no test row is found, nothing tells that the others are from the same file.
+            others = set().union(*(repeats.get(s, ()) for s in data.splits_of(p.store, table)))
+            seen = shown(p, table) & (test | others)
             assert not seen, (done, table, len(seen))
 
 

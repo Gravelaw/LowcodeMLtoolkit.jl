@@ -479,6 +479,8 @@ function cleaning(app, name, mine) {
       }, "", { "aria-label": `Make two columns from ${item.columns[0]}` }));
       if (item.kind === "units") return line(item.text, item.why, button("Fix…", () => edit("units", { columns: item.columns, step: item.steps[0], now: !item.without }), "", { "aria-label": `Fix: ${item.text}` }));
       if (item.kind === "spelling" && item.steps[0].op === "replace") return line(item.text, item.why, button("Fix…", () => edit("replace", { columns: item.columns, similar: true }), "", { "aria-label": `Fix: ${item.text}` }));
+      // Beside a column that numbers the rows, the other columns are ticked: those are to be the same.
+      if (item.kind === "repeated rows") return line(item.text, item.why, button(item.steps ? "Fix…" : "Remove them…", () => edit("dedupe", { columns: item.same ?? [], now: Boolean(item.steps) }), "", { "aria-label": `${item.steps ? "Fix" : "Remove them"}: ${item.text}` }));
       if (item.steps) return line(item.text, item.why, button("Fix…", () => edit(item.steps[0].op, { columns: item.columns, step: item.steps[0], now: true }), "", { "aria-label": `Fix: ${item.text}` }));
       if (item.types) return line(item.text, item.why, button("Make it a number", async () => {
         await saving(() => app.act("types", { table: name, types: item.types, accept_blanks: true, revision: app.view.revision }));

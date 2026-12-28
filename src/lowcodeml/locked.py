@@ -31,6 +31,7 @@ WHOLE = 1.5  # times as many rows at most, when groups with a kept test row stay
 TOO_MANY = 2  # times as many rows as expected: then rows cannot be told apart by their values
 KEY = "__test_row"
 UNSURE = "test_rows_unsure"  # the code of what a table with an open question refuses
+REPEATS = "repeats"  # the file of a split with the rows that repeat its test rows
 SLACK = 1.25  # one month differs a little from the next: so much more than usual still counts as chance
 SOME = 2_000  # test rows that are compared in every way that columns can be left out
 SAMPLE = 100_000  # rows to learn from that tell how often two rows are the same by chance
@@ -106,6 +107,52 @@ def candidates(
             name, more = f"earlier rows of {e.table}" + (f" ({more})" if more > 1 else ""), more + 1
         before[name] = e.split
     return before | used
+
+
+def repeats(store: Store, table: str, view: Path, test: pl.Series) -> pl.DataFrame | None:
+    """Rows of the import that the steps of a table left out and that repeat a test row, with the values that they would
+    have after the other steps. `test` are the numbers of the test rows in the `view`. A row counts when "remove repeated
+    rows" took it out because of a test row, also when it compares only some columns, or when it equals one in all
+    imported values. Without the steps it would show the answer. None when there is no such row."""
+    meta, steps = tables.table_meta(store, table), store.table_entry(table)["steps"]
+    there = store_files.read(view, [ROW])[ROW].cast(pl.UInt32)
+    if not test.len() or there.len() == meta["rows"]:
+        return None
+    imported = core.cast_table(tables.source_scan(store, table), meta["types"])
+    out = pl.col(ROW).cast(pl.UInt32).is_in(there.implode()).not_()
+    columns = [c for c in imported.collect_schema() if c != ROW]
+    ours = imported.filter(pl.col(ROW).cast(pl.UInt32).is_in(test.implode())).select(columns).unique()
+    found = _rows_of(imported.filter(out).join(ours, on=columns, how="semi", nulls_equal=True), ROW)
+
+    if not found.len() and all(s["op"] != "dedupe" for s in steps):
+        return None
+    before, compared = tables.before_fixes(store, table).collect(engine="streaming"), []
+    whole, done, code = before, 0, tables.steps_file(store)
+    for at, step in enumerate(steps):
+        if step["op"] == "dedupe":
+            before, done = core.apply_steps(before, steps[done:at], code=code)[0], at
+            by = step.get("columns") or [c for c in before.columns if c != ROW]
+            compared.append((before.select(pl.col(ROW).cast(pl.UInt32), *by), by))
+    for rows, by in reversed(compared):  # a row can be left out because of one that a later step left out
+        held = pl.concat([test.cast(pl.UInt32), found]).unique()
+        mine = rows.filter(pl.col(ROW).is_in(held.implode())).select(by).unique()
+        same = rows.join(mine, on=by, how="semi", nulls_equal=True)[ROW]
+        found = pl.concat([found, same.filter(~same.is_in(held.implode()) & ~same.is_in(there.implode()))])
+    if not found.len():
+        return None
+    others = [s for s in steps if s["op"] not in core.ROW_REMOVING]
+    try:
+        after = core.apply_steps(whole, others, code=code)[0]
+    except PipelineError:  # somebody's own code can need the rows to be left out first
+        after = whole.select(ROW)
+    return after.filter(pl.col(ROW).cast(pl.UInt32).is_in(found.implode()))
+
+
+def repeats_of(store: Store, split: str) -> pl.Series:
+    """The numbers of the rows that stay locked with the test rows of a split, because they repeat one."""
+    if file := store_files.find(store.path / "splits" / split / REPEATS):
+        return _rows_of(store_files.scan(file), ROW)
+    return pl.Series(ROW, [], pl.UInt32)
 
 
 def holds(store: Store) -> list[str]:
@@ -191,7 +238,10 @@ def _keepable(store: Store, table: str, roles: dict, only: str | None = None) ->
         elif f["related"]:  # made from the same file, so no answer can have changed
             mine, seen = (
                 store_files.read(
-                    file_of(store, find(store, meta, rows, {name: split_id}, table=table)["id"])
+                    file_of(
+                        store,
+                        find(store, meta, rows, {name: split_id}, table=table, with_repeats=False)["id"],
+                    )
                 )[ROW],
                 f["found"],
             )
@@ -333,7 +383,7 @@ def learned(store: Store, split: dict) -> dict | None:
                 {f["split"], *(_record(store, f["split"]) or {}).get("kept", [])},
             )
     if there:
-        files.append(file_of(store, held["id"]))
+        files.append(file_of(store, held.get("tests", held["id"])))
     for one in _alike(store, split["table"]):
         if one != split["id"] and (other := _record(store, one)) and other["table"] not in there:
             there[other["table"]], same[other["table"]] = other["rows"]["test"], {one, *other.get("kept", [])}
@@ -343,7 +393,8 @@ def learned(store: Store, split: dict) -> dict | None:
     rows = pl.concat([store_files.scan(f).select(pl.col(ROW).cast(pl.UInt32)) for f in files]).unique()
     mine = store_files.scan(dev).select(pl.col(ROW).cast(pl.UInt32))
     seen = mine.join(rows, on=ROW, how="semi").select(pl.len()).collect().item()
-    return {"tables": list(there), "rows": seen, "of": _different(there, same)} if seen else None
+    of = _different(there, same)
+    return {"tables": list(there), "rows": min(seen, of), "of": of} if seen else None
 
 
 def _different(rows: dict[str, int], same: dict[str, set[str]]) -> int:
@@ -569,16 +620,19 @@ def find(
     locks: dict[str, str] | None = None,
     before: Iterable[str] = (),
     table: str = "",
+    with_repeats: bool = True,
 ) -> dict | None:
     """Which rows of an imported table are test rows of these splits. `rows` are as imported, with row numbers.
 
     `own` are the splits of tables with the very same rows, for a table that has test rows itself: of another table it
     leaves out what is found, and nothing is hidden or asked. `locks` are the splits in use, if others than now.
     `before` are the splits whose test rows were locked in this table until now, or in the one that it replaces: then
-    a newer file may hold them for sure. `table` is the name that it has or gets."""
+    a newer file may hold them for sure. `table` is the name that it has or gets. The rows that repeat a test row are
+    locked too, unless `with_repeats` is False, but they are not counted as test rows."""
     named_by = _ids(store, table, meta, rows) if splits else []
     in_use = set((tables.locks(store.manifest()) if locks is None else locks).values())
     parts, facts, hidden, unclear, ask, maybe = [], {}, set(), [], [], []
+    more: list[pl.Series] = []  # rows that repeat a test row
 
     def doubt(name: str) -> None:
         """Its test rows can be here, and nobody can tell which they are."""
@@ -611,6 +665,7 @@ def find(
             parts.append(here)
             facts[name] = {"split": split_id, "found": here.len(), "of": here.len(), "related": True}
             facts[name] |= {"ended": True, "same": True} if same else {}
+            more.append(repeats_of(store, split_id))
             continue
         if split["snapshot"] == meta["id"] or not split["rows"]["test"]:
             continue  # the very same rows: they are locked by their number
@@ -621,8 +676,9 @@ def find(
             place = here_too.get("number", ROW)
             if place in rows.collect_schema():
                 mine = pl.col(place).cast(pl.Int64, strict=False) - (1 if here_too else 0)
-                here = _rows_of(rows.filter(mine.is_in(numbers[1]().implode())), ROW)
+                here = _rows_of(rows.filter(mine.is_in(numbers[1]("test").implode())), ROW)
                 parts.append(here)
+                more.append(_rows_of(rows.filter(mine.is_in(numbers[1](REPEATS).implode())), ROW))
                 facts[name] = {"split": split_id, "found": here.len(), "of": here.len(), "related": True}
                 continue
         if numbers and not meta["source"].keys() & {"prepared", "after_prepared"}:
@@ -636,6 +692,8 @@ def find(
             here, unclear_ = _of_prepared(store, meta, rows, split)
             if unclear_:
                 doubt(name)
+            if with_repeats and here is not None:
+                more.append(_of_prepared(store, meta, rows, split, with_repeats=True)[0])
             if here is not None and (here.len() or files.keys() & split.get("origins", {}).keys()):
                 parts.append(here)
                 facts[name] = {"split": split_id, "found": here.len(), "of": here.len(), "related": True}
@@ -664,12 +722,15 @@ def find(
             )
         total, of = split["rows"]["test"] + split["rows"]["dev"] + split["excluded"], split["rows"]["test"]
         usual = of / max(total, 1)
+        # The other table can also hold the rows that the steps left out before the split.
+        least = min(usual, of / max(tables.snapshot_meta(store, split["snapshot"])["rows"], 1))
         uses = taken.Held()
         if related:
             uses = taken.uses(store, meta, split, {v.target for v in _variants(store, split, True)})
         elif not (found and found.alike) and (behind := _through(store, meta, split)):
             # The table was made from one that is another file, but holds these test rows too.
             found, related, uses, usual = None, True, *behind
+            least = usual
         if "after_prepared" in meta["source"] and uses.columns:
             doubt(name)  # other values stand in it than in the file, so rows that are not found prove nothing
         if found is None:
@@ -688,13 +749,13 @@ def find(
         share = here.len() / max(meta["rows"], 1)
         if related and uses.stacked:
             # Parts below each other can hide that in one of them nothing was found.
-            fewest = usual - 3 * (usual * (1 - usual) / max(meta["rows"], 1)) ** 0.5
+            fewest = least - 3 * (least * (1 - least) / max(meta["rows"], 1)) ** 0.5
             if (not uses.mixed and share < fewest) or _unclear_part(store, meta, name, split_id):
                 doubt(name)
         if related and not (found.clear and seen >= APART * of and here.len() * APART <= of):
             # A filter keeps about the same share of the test rows as of the others. Far from it, values were changed.
             slack = 5 / max(meta["rows"], 1)
-            if not usual / TOO_MANY - slack <= share <= max(TOO_MANY * usual, 0.5) + slack:
+            if not least / TOO_MANY - slack <= share <= max(TOO_MANY * usual, 0.5) + slack:
                 if own is not None:
                     doubt(name)
                     continue
@@ -718,13 +779,18 @@ def find(
             unclear.append(name)
             facts[name] = {"split": split_id, "found": seen, "of": of, "unclear": True, "chance": True}
             continue
-        elif here.len() > TOO_MANY * of or (seen < ENOUGH * of and not apart):
+        elif here.len() > TOO_MANY * (of + split.get(REPEATS, 0)) or (seen < ENOUGH * of and not apart):
             if own is not None:
                 doubt(name)
                 continue
             unclear.append(name)
             facts[name] = {"split": split_id, "found": seen, "of": of, "unclear": True}
             continue
+        if with_repeats and split.get(REPEATS):
+            more += [here, _repeats_here(store, rows, split, related, back)]
+            here = here.sort().head(
+                max(seen, 1)
+            )  # the rest repeats them, and of equal rows any can be the test row
         parts.append(here)
         facts[name] = {"split": split_id, "found": seen, "of": of, "related": related}
         facts[name] |= {} if split_id in in_use else {"ended": True}
@@ -732,10 +798,16 @@ def find(
     if not (facts or hidden or ask or maybe):
         return None
     rows_ = pl.concat(parts).unique().sort() if parts else pl.Series(ROW, [], pl.UInt32)
+    every = pl.concat([rows_, *more]).unique().sort() if with_repeats else rows_
     return {
-        "id": _keep(store, rows_),
+        "id": _keep(store, every),
         "rows": rows_.len(),
         "from": facts,
+        **(
+            {REPEATS: every.len() - rows_.len(), "tests": _keep(store, rows_)}
+            if every.len() > rows_.len()
+            else {}
+        ),
         **({"hidden": sorted(hidden)} if hidden else {}),
         **({"unclear": unclear} if unclear else {}),
         **({"ask": ask} if ask else {}),
@@ -797,6 +869,7 @@ def _in_copied_columns(
             held = taken.of_table(store, split, targets, table).columns
             if before["id"] == split["snapshot"]:
                 here = _rows_of(store_files.scan(store.path / "splits" / split["id"] / "test"), ROW)
+                here = pl.concat([here, repeats_of(store, split["id"])])
             else:
                 said = find(store, before, imported, {name: split["id"]}, table=table) or {}
                 unknown |= bool(held & columns.keys() and (said.get("ask") or said.get("unclear")))
@@ -908,8 +981,9 @@ def came_prepared(store: Store, names: Iterable[str]) -> bool:
     return any(m["source"].keys() & {"prepared", "after_prepared"} for m in metas)
 
 
-def _numbers_behind(store: Store, split: dict) -> tuple[str, Callable[[], pl.Series]] | None:
-    """For a split of a table that a model got: the import behind that table, and the numbers of the test rows there."""
+def _numbers_behind(store: Store, split: dict) -> tuple[str, Callable[[str], pl.Series]] | None:
+    """For a split of a table that a model got: the import behind that table, and what gives the numbers there of the
+    test rows, or of those that repeat them."""
     meta = tables.snapshot_meta(store, split["snapshot"])
     if "prepared" not in meta["source"]:
         return None
@@ -917,16 +991,17 @@ def _numbers_behind(store: Store, split: dict) -> tuple[str, Callable[[], pl.Ser
     if number not in meta["columns"]:
         return None
 
-    def there() -> pl.Series:
-        test = store_files.scan(tables.split_file(store, split["id"], "test")).select(ROW)
-        here = _imported(store, split).join(test, on=ROW, how="semi")
+    def there(part: str) -> pl.Series:
+        here = _imported(store, split).join(_part(store, split, part).select(ROW), on=ROW, how="semi")
         numbers = here.select(pl.col(number).cast(pl.Int64, strict=False) - 1)
         return numbers.collect(engine="streaming")[number]
 
     return meta["source"]["prepared"]["snapshot"], there
 
 
-def _of_prepared(store: Store, meta: dict, rows: pl.LazyFrame, split: dict) -> tuple[pl.Series | None, bool]:
+def _of_prepared(
+    store: Store, meta: dict, rows: pl.LazyFrame, split: dict, with_repeats: bool = False
+) -> tuple[pl.Series | None, bool]:
     """Which rows of a table that a model got are test rows of this split, and whether that cannot be told. Its values
     are others than in the file, but each row has the number that it has there."""
     snapshot, number = meta["source"]["prepared"]["snapshot"], meta["source"]["prepared"]["number"]
@@ -934,6 +1009,8 @@ def _of_prepared(store: Store, meta: dict, rows: pl.LazyFrame, split: dict) -> t
         return None, True
     if snapshot == split["snapshot"]:
         test, unclear = _rows_of(store_files.scan(tables.split_file(store, split["id"], "test")), ROW), False
+        if with_repeats:
+            test = pl.concat([test, repeats_of(store, split["id"])])
     else:
         try:
             before = tables.snapshot_meta(store, snapshot)
@@ -942,7 +1019,7 @@ def _of_prepared(store: Store, meta: dict, rows: pl.LazyFrame, split: dict) -> t
         if not _there(store, before):
             return None, True
         lf = core.cast_table(tables.source_rows(store, snapshot), before["types"])
-        found = find(store, before, lf, {split["table"]: split["id"]})
+        found = find(store, before, lf, {split["table"]: split["id"]}, with_repeats=with_repeats)
         if not found:
             return None, False
         test = store_files.read(file_of(store, found["id"]))[ROW]
@@ -1110,6 +1187,26 @@ def _match(
     )
 
 
+def _repeats_here(
+    store: Store, rows: pl.LazyFrame, split: dict, related: bool, back: dict[str, str]
+) -> pl.Series:
+    """The rows of a table that are the same as one that repeats a test row of this split, for a table in which the test
+    rows themselves were found. In a newer file such rows come back, because no step has left them out yet."""
+    found = [pl.Series(ROW, [], pl.UInt32)]
+    if not split.get(REPEATS):
+        return found[0]
+    for mine in (rows, *([rows.rename(back)] if back else [])):
+        columns = [c for c in mine.collect_schema() if c != ROW]
+        for variant in _variants(store, split, related, REPEATS):
+            common = [c for c in columns if c in variant.columns]
+            if not _same_kind(columns, variant.columns, common, related) and len(common) < 3:
+                continue
+            one, two = _comparable(mine, variant.rows().rename({ROW: KEY}), common)
+            if not related or _tell_apart(two.unique(common), common):
+                found.append(_in_both(one, two, common)[0])
+    return pl.concat(found).unique()
+
+
 def _share_of(others: pl.LazyFrame, test: pl.LazyFrame, columns: list[str]) -> tuple[float, int]:
     """Which share of the rows to learn from has the same values as a test row, and of how many."""
     every = others.collect(engine="streaming")
@@ -1134,7 +1231,13 @@ def _all_still_there(store: Store, rows: pl.LazyFrame, split: dict) -> pl.Series
         )
         if fewer.select(pl.len()).collect(engine="streaming").item():
             continue
-        wanted = test.group_by(by).agg(pl.len().alias("__wanted"))
+        # Those that repeat a test row are as many rows more.
+        again = [
+            _comparable(rows, v.rows().rename({ROW: KEY}), by)[1]
+            for v in _variants(store, split, False, REPEATS)
+            if v.columns == by
+        ][:1]
+        wanted = pl.concat([test, *again]).group_by(by).agg(pl.len().alias("__wanted"))
         each = new.with_columns(pl.col(ROW).rank("ordinal").over(by).alias("__nr"))
         each = each.join(wanted, on=by, nulls_equal=True).filter(pl.col("__nr") <= pl.col("__wanted"))
         return _rows_of(each, ROW)
@@ -1277,10 +1380,17 @@ def _before_copy(meta: dict) -> dict[str, str]:
     return {c: before[c] for c in columns if before.get(c, c) not in columns}
 
 
-def _variants(store: Store, split: dict, related: bool) -> list[_Variant]:
+def _part(store: Store, split: dict, part: str) -> pl.LazyFrame:
+    """The test rows of a split, or those that repeat them."""
+    if part == REPEATS and not split.get(REPEATS):
+        return _part(store, split, "test").head(0)
+    return store_files.scan(tables.split_file(store, split["id"], part)).drop(FOLD, strict=False)
+
+
+def _variants(store: Store, split: dict, related: bool, part: str = "test") -> list[_Variant]:
     """The test rows with the name of the target: as they were in the file, and after the cleaning. A fix can have given
-    columns new names, before the split or since."""
-    test = store_files.scan(tables.split_file(store, split["id"], "test")).drop(FOLD, strict=False)
+    columns new names, before the split or since. The same for the `part` with the rows that repeat them."""
+    test = _part(store, split, part)
     columns = tables.snapshot_meta(store, split["snapshot"])["columns"]
     answers = [split["target"], *([split["event"]["column"]] if split.get("event") else [])]
     then = core.names_after(split["steps"], columns)
@@ -1489,6 +1599,8 @@ def for_others(store: Store, table: str, split_id: str) -> tuple[dict[str, dict 
     here = {s for name, s in candidates(manifest, table, entry["snapshot"], past).items() if name in names}
     ends = {e.split for e in past if e.table == table and e.split in here}
     ends |= {tables.locks(manifest).get(table)} - {None, split_id}
+    # Two tables with the same rows can have the very same split. It goes on for the other one.
+    ends -= {s for name, s in tables.locks(manifest).items() if name != table}
     after = {**manifest, "locks": {**tables.locks(manifest), table: split_id}}
     after["active_split"] = {"id": split_id, "table": table}
     line = {"event": "split created", "split": split_id, "table": table, "ends": sorted(ends)}
