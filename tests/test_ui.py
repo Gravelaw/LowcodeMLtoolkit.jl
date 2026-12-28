@@ -1850,7 +1850,7 @@ def test_a_project_for_analysis_shows_and_offers_the_uses_that_count_there(page,
     expect(shown("value").locator("option", has_text="Weight")).to_have_count(0)
     shown("day").select_option("time")
     page.keyboard.press("Control+s")
-    expect(page.get_by_role("button", name="Save Ctrl S")).to_have_count(0)
+    expect(page.locator(".savebar")).to_have_count(0)  # gone only once the save is done
     expect(shown("day").locator("option:checked")).to_have_text("Time: the date of the row")
     assert project.store.manifest()["tables"]["visits"]["roles"]["day"] == "time"
 
