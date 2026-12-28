@@ -1,5 +1,5 @@
 // A file before it is added: its first rows, a list with the type under each name, questions where there is doubt.
-import { button, checkbox, dayAndClock, field, fitting, fold, follow, h, inList, input, inWords, isType, notice, num, plural, post, problem, progress, select, table, tell, tick, typeGroups, typeWords, upload, url, writtenAs, zoneOf } from "./core.js";
+import { button, checkbox, dayAndClock, field, fitting, fold, follow, h, inList, input, inWords, isType, kindOfType, notice, num, plural, post, problem, progress, select, table, tell, tick, typeGroups, typeWords, upload, url, writtenAs, zoneOf } from "./core.js";
 import { oneStop } from "./keys.js";
 
 const SIGNS = [[",", "Comma"], [";", "Semicolon"], ["\t", "Tab"], ["|", "Vertical bar"], [" ", "Space"]];
@@ -257,7 +257,7 @@ export function preview(file, app, project, around) {
         lately = c.name;
         return take(!around.like() && t !== "leave_out" && inList(c.found) === t ? c.found : t);
       }, { "aria-label": `Type of ${c.name}`, "data-key": `type ${c.name}` }),
-      ways.length > 0 && select(ways, c.type, take, { "aria-label": `How ${c.name} is written`, "data-key": `written ${c.name}` }),
+      ways.length > 0 && (mine || kindOfType(c.type).base !== c.type) && select(ways, c.type, take, { "aria-label": `How ${c.name} is written`, "data-key": `written ${c.name}` }),
       zoneOf(c.type) && h("small", null, `in ${zoneOf(c.type).replaceAll("_", " ")}`));
     });
     const heads = box.querySelectorAll("thead th");

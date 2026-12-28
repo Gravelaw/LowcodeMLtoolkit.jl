@@ -185,8 +185,8 @@ def test_the_arrow_keys_move_inside_a_list_of_columns(opened):
 def test_a_text_field_in_a_list_keeps_its_keys(opened):
     page = opened(12)  # noqa: F811
     page.get_by_role("button", name="code", exact=True).click()
-    page.get_by_role("button", name=re.compile("Name the codes of code")).click()
-    fields = page.get_by_role("grid", name="Codes of code").get_by_role("textbox")
+    page.get_by_role("button", name="What code means").click()
+    fields = page.get_by_role("grid", name="Values of code").get_by_role("textbox")
     fields.first.focus()
     page.keyboard.type("north")  # writing opens it
     page.keyboard.press("ArrowLeft")
@@ -247,7 +247,7 @@ def test_a_line_that_the_keys_lead_to_is_in_sight(opened):
 def test_a_click_below_a_list_does_not_miss(opened):
     page = opened(12)  # noqa: F811
     page.get_by_role("button", name="code", exact=True).click()
-    page.get_by_role("button", name=re.compile("Name the codes of code")).click()
+    page.get_by_role("button", name="What code means").click()
     dialog = page.get_by_role("dialog")
     fields, cancel = dialog.get_by_role("textbox"), dialog.get_by_role("button", name="Cancel")
     for by_mouse in (True, False):
