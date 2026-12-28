@@ -169,8 +169,9 @@ def record(store: Store, table: str, result: dict, variables: dict, family: str)
     if n["used"] != scope["total"]:
         scope["note"] += f"; {n['used']:,} rows used"
     roles = store.table_entry(table)["roles"] if table in store.manifest()["tables"] else {}
-    if weight := next((c for c, r in roles.items() if r == "weight"), None):
-        text = f"Each row counts once here. The weights in {weight} are only used by models, so this tells about the rows of the table and not about what they stand for."
+    weight = next((c for c, r in roles.items() if r == "weight"), None)
+    if weight and result.get("weight") != weight:
+        text = f"Each row counts once here. The weights in {weight} are used by models and by the survey question, so this tells about the rows of the table and not about what they stand for."
         result["checks"].append(_check("weights not used", False, text))
     path, waiting = store.path / "tests.jsonl", _WAITING.get()
     with file_lock(store.path / ".tests.lock"):
@@ -293,6 +294,8 @@ def _without_p(entry: dict) -> str:
         return "An answer in chances has no p-value."
     if entry["variables"].get("planned"):
         return "Looked at before the planned number was reached, so there is no p-value."
+    if "kappa" in entry["method"] or " of a survey" in entry["method"]:
+        return "An estimate with a range and no comparison, so there is no p-value."
     if entry["method"].endswith("no test"):
         return "Only shown and not compared, so there is no p-value."
     return "No p-value, because the values do not vary."
@@ -414,11 +417,26 @@ _COLUMNS = {
     "second",
     "outcome",
     "factors",
+    "steps",
     "cluster",
     "references",
 }
 _COLUMNS |= {"time", "event", "within", "columns", "visit_column", "segments", "patient", "arm", "baseline"}
-_COLUMNS |= {"entry", "adjust", "person", "moment", "products", "averages", "version"}
+_COLUMNS |= {
+    "entry",
+    "adjust",
+    "person",
+    "moment",
+    "products",
+    "averages",
+    "version",
+    "steps",
+    "exposure",
+    "weight",
+    "layers",
+    "units",
+    "by",
+}
 
 
 def _named(value, names: dict[str, str]):

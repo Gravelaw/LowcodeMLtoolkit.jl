@@ -2,6 +2,7 @@
 // Everything changes the `view` of a plot (see chart-plot.js) and draws it again.
 import { beneath, button, copyTable, field, fold, h, heightOf, highest, input, lowerEdge, num, plural, s, save, select, table, tick, toast } from "./core.js";
 import { centre, idOf, ink, short } from "./chart-plot.js";
+import { notesForm, placeOf } from "./chart-notes.js";
 import { copyPicture, csv, excel, picture, png } from "./chart-file.js";
 
 // The sets of colours. Their values are tokens (tokens.css), other ones in light and in dark: --safe-1, --print-rest …
@@ -47,7 +48,7 @@ function hex(node, tone) {
   return pen.fillStyle;
 }
 
-const KEYS = [["Arrow keys", "go from value to value"], ["Enter", "keep the value beside its mark, or take it away"], ["+ and −", "zoom in and out"], ["Shift and arrow keys", "move the part that is shown"], ["Page up and page down", "go to the same place in another panel"], ["0", "show the whole chart again"], ["Esc", "close the value"]];
+const KEYS = [["Arrow keys", "go from value to value"], ["Enter", "keep the value beside its mark, or take it away"], ["N", "go from note to note"], ["+ and −", "zoom in and out"], ["Shift and arrow keys", "move the part that is shown"], ["Page up and page down", "go to the same place in another panel"], ["0", "show the whole chart again"], ["Esc", "close the value"]];
 const MOUSE = [["Point", "read the values"], ["Click", "keep the value beside its mark, also in images. Click again to take it away"], ["Drag", "zoom into the area. A flat or narrow area changes one axis only"], ["Shift and drag", "move the part that is shown"], ["Ctrl and wheel", "zoom at the pointer. Over the numbers of an axis: only that axis. After a click on the chart, the wheel alone is enough"], ["Double-click", "show the whole chart again"], ["Two fingers", "zoom and move on a touch screen"]];
 const ROWS = 1000; // of the numbers behind a chart, in its table and in the report
 const uses = (pairs) => h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
@@ -63,25 +64,26 @@ function describe(kind, { columns, rows, total = rows.length }) {
 /**
  * Wraps a drawing with its title, values on hover, table view and tools. `data` = {columns, rows}.
  * `detail` = async ({x, y}) => {points, note}: more points for the part that is shown, when only a sample was drawn.
+ * `notes` are texts at places of the axes (chart-notes.js), and `onNotes(notes)` keeps them when the reader changes them.
  * `board()` puts the chart on a dashboard. `choose(pick)`: when the value of a mark that
  * stands for a group is kept, a button "Show only ..." gives {column: name} to it. `choose.row` on a dashboard: {name(), charts,
  * resize()}, the name under which the height of its row is kept, and what draws all of the row at that height. `keep()` of the answer does what "Add to report" does.
  */
-export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail, board, choose }) {
+export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail, board, choose, notes = [], onNotes }) {
   const { plot } = svg, look = remembered(), view = plot.view;
   view.colors = { ...look.colors };
   view.palette = look.palette in PALETTES ? look.palette : "";
   view.text = look.text ?? 1;
   view.grid = look.grid ?? true;
   view.pins = [];
-  view.refs = [];
+  view.notes = notes;
   view.hidden = new Set();
   svg.setAttribute("aria-label", describe(plot.kind, data));
   let made = plot.made, current = null, held = false, frameAsked = 0, drawn = {};
 
   const tip = h("div", { class: "tip", hidden: true }), said = h("div", { class: "unseen", role: "status" });
   const over = s("g", { class: "over" });
-  const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything.${made.frames ? " Page down goes to the same place in the next panel." : ""} The same numbers are under Table.` }, svg);
+  const stage = h("div", { class: "sideways stage-plot", tabindex: 0, role: "application", "aria-roledescription": "interactive chart", "aria-label": `${title}. Arrow keys read the values, plus and minus zoom, 0 shows everything.${notes.length ? " N reads the notes." : ""}${made.frames ? " Page down goes to the same place in the next panel." : ""} The same numbers are under Table.` }, svg);
   // On Explore a chart keeps its height when other columns are chosen.
   const name = () => ((q) => (location.hash.split("/")[2]?.startsWith("explore") ? `chart ${q.get("q") ?? ""}` : title))(new URLSearchParams(location.hash.split("?")[1]));
   // The charts in one row of a dashboard share one height.
@@ -108,6 +110,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const zoomed = () => Boolean(view.x || view.y);
   /** Which part is shown, for a chart that is kept while it is zoomed. */
   function shownPart() {
+    if (made.axes.x?.kind === "sheet") return "Zoomed in: only a part of the map.";
     const words = ["x", "y"].filter((key) => view[key] && made.axes[key]).map((key) => {
       const axis = made.axes[key], [a, b] = view[key], place = (v) => Math.max(0, Math.min((axis.names?.length ?? axis.whole[1]) - 1, v));
       const ends = axis.kind === "number" ? [a, b].map((v) => (axis.dates ? new Date(v).toISOString().slice(0, 10) : num(+v.toPrecision(3))))
@@ -116,6 +119,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     });
     return `Zoomed in: only ${words.join(" and ")}.`;
   }
+  const notesSaid = () => (view.notes.length ? `Notes on the chart: ${view.notes.map((n) => `${n.text}, ${placeOf(n)}`).join("; ")}.` : "");
   function draw() {
     cancelAnimationFrame(frameAsked);
     frameAsked = 0;
@@ -127,7 +131,8 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     if (lower.isConnected) lower.say();
     whole.disabled = !zoomed();
     closer.disabled = further.disabled = !made.axes.x && !made.axes.y;
-    state.textContent = [view.said, made.cut && "An axis is cut off, so the length of the bars does not show their size."].filter(Boolean).join(" ");
+    svg.setAttribute("aria-label", [describe(plot.kind, data), notesSaid()].filter(Boolean).join(" "));
+    state.textContent = [view.said, ...made.lost, made.cut && "An axis is cut off, so the length of the bars does not show their size."].filter(Boolean).join(" ");
     if (current) point(made.targets.find((t) => idOf(t) === idOf(current)) ?? null);
   }
   const later = () => (frameAsked ||= requestAnimationFrame(draw));
@@ -169,9 +174,10 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     if (!target) return;
     const [x, y] = centre(target), marks = [];
     if (target.line) marks.push(s("path", { class: "cross", d: `M${x},${target.line[0]}V${target.line[1]}` }), s("circle", { cx: x, cy: y, r: 5.5, style: { fill: ink(target.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
+    else if (target.path) marks.push(s("path", { class: "ring", d: target.path, "fill-rule": "evenodd" }));
     else if (target.box) marks.push(s("rect", { class: "ring", x: target.box[0], y: target.box[1], width: target.box[2], height: target.box[3] }));
     else {
-      const [left, top, right, bottom] = target.frame?.box ?? made.box;
+      const [left, top, right, bottom] = target.frame?.box ?? made.box ?? [0, 0, 0, 0];
       // Dots with places of their own, such as both ends of a line, need no cross.
       if (target.dots?.[0]?.x == null) marks.push(s("path", { class: "cross", d: `M${x},${top}V${bottom}${made.pick === "x" ? "" : `M${left},${y}H${right}`}` }));
       for (const dot of target.dots ?? [{ y, tone: target.tone }]) marks.push(s("circle", { cx: dot.x ?? x, cy: dot.y, r: 5.5, style: { fill: ink(dot.tone), stroke: "var(--bg)" }, "stroke-width": 2 }));
@@ -378,11 +384,21 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     else if (event.key === "-" || event.key === "_") zoom(1.4, middle());
     else if (event.key === "0") everything();
     else if (event.key === "Enter" || event.key === " ") pin(current);
+    else if (event.key.toLowerCase() === "n" && made.noted.length) read = readNote((read + 1) % made.noted.length);
     else if (event.key === "Escape" && current) point(null);
     else return;
     event.preventDefault();
     event.stopPropagation();
   });
+  let read = -1;
+  /** The next note, for somebody without a mouse or without the picture. */
+  function readNote(i) {
+    const { x, y, tip: text } = made.noted[i];
+    point({ x, y, tip: text, dots: [{ x, y, tone: "--ink" }] });
+    current = null; // it is no value that could be kept
+    said.textContent = `Note ${i + 1} of ${made.noted.length}: ${text.replaceAll("\n", ", ")}`;
+    return i;
+  }
   function tell(target) {
     point(target ?? null);
     said.textContent = target ? target.tip.replaceAll("\n", ", ") : "";
@@ -435,7 +451,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
   const closer = small("+", "Zoom in", () => zoom(1 / 1.4, middle())), further = small("−", "Zoom out", () => zoom(1.4, middle())), whole = small("Reset zoom", "Reset zoom: show the whole chart", everything);
   const moving = button("Move", () => moving.setAttribute("aria-pressed", String(moving.getAttribute("aria-pressed") !== "true")), "text", { "aria-pressed": "false", title: "Drag moves the chart instead of zooming into an area" });
   const zooms = Boolean(made.axes.x || made.axes.y);
-  const finding = () => ({ kind: plot.kind, image: picture(svg, legend, { wide: 640, tips: true }), note: [zoomed() && shownPart(), note].filter(Boolean).join(" "), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.total ?? data.rows.length });
+  const finding = () => ({ kind: plot.kind, image: picture(svg, legend, { wide: 640, tips: true }), note: [zoomed() && shownPart(), notesSaid(), ...made.lost, note].filter(Boolean).join(" "), ...data, rows: data.rows.slice(0, ROWS), rows_total: data.total ?? data.rows.length });
   const file = title.replace(/[^\w -]+/g, "").trim() || "chart";
   const image = () => picture(svg, legend);
   const menu = h("div", { class: "menu of-actions", popover: "auto" },
@@ -503,7 +519,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const numeric = (value, words, act) => input(value ?? "", { type: "number", step: "any", "aria-label": words, onchange: (e) => act(e.target.value === "" ? null : Number(e.target.value)) });
     const axisForm = (key, name) => {
       const axis = made.axes[key];
-      if (!axis) return null;
+      if (!axis || axis.kind === "sheet") return null;
       const now = view[key] ?? axis.whole, ends = (from, to) => {
         const next = [from ?? axis.whole[0], to ?? axis.whole[1]];
         if (!(next[1] > next[0])) return toast("The axis must end after it starts.", true);
@@ -549,7 +565,6 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     const own = Object.keys(view.colors).length > 0;
     const palette = select([...(own ? [["own", "Own colours"]] : []), ...Object.entries(PALETTES)], own ? "own" : view.palette, (k) => k !== "own" && recolor(k));
     const check = (words, on, act) => tick(words, h("input", { type: "checkbox", checked: on, onchange: (e) => act(e.target.checked) }));
-    const refAxis = select([made.axes.y?.kind === "number" && ["y", "Across, at a height"], made.axes.x?.kind === "number" && ["x", made.axes.y ? "Upright" : "At a value"]].filter(Boolean), made.axes.y?.kind === "number" ? "y" : "x"), refValue = input("", { type: "number", step: "any" }), refWords = input("", { placeholder: "Goal" });
     panel.replaceChildren(...[
       field("Title in images", input(view.title ?? "", { placeholder: "None", onchange: (e) => (view.title = e.target.value) })),
       axisForm("x", made.axes.y ? "Horizontal axis" : "Axis"), axisForm("y", "Vertical axis"),
@@ -564,15 +579,15 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
         field("Text", select([["1", "Normal"], ["1.2", "Large"], ["1.45", "Largest"]], String(view.text), (v) => { view.text = Number(v); dress(figure, view); draw(); })),
         can.dots != null && check("A dot at every value", can.dots, (on) => change("dots", on)),
         can.values && check("Numbers in the chart", view.values ?? can.values !== "off", (on) => change("values", on)),
-        zooms && check("Grid lines", view.grid, (on) => change("grid", on)),
+        zooms && made.axes.x?.kind !== "sheet" && check("Grid lines", view.grid, (on) => change("grid", on)),
         keys.length > 0 && check("Legend", !legend.hidden, (on) => (legend.hidden = !on))),
-      refAxis.options.length > 0 && h("fieldset", null, h("legend", null, "A line of your own"), h("div", { class: "two" }, field("At", refValue), field("Text", refWords)), refAxis.options.length > 1 && field("Direction", refAxis),
-        h("div", { class: "row" }, button("Add line", () => {
-          if (refValue.value === "") return toast("Type the value where the line should be.", true);
-          view.refs.push({ axis: refAxis.value, value: Number(refValue.value), text: refWords.value });
-          draw();
-          fillPanel();
-        }), view.refs.length > 0 && button("Remove the lines", () => { view.refs = []; draw(); fillPanel(); }, "text"))),
+      notesForm(made, view.notes, (notes) => {
+        view.notes = notes;
+        onNotes?.(notes);
+        draw();
+        fillPanel();
+        panel.querySelector(".notes input")?.focus();
+      }),
       h("div", { class: "row wide-row" },
         button("Use these colours and text for all charts", () => { localStorage.setItem("chart-look", JSON.stringify({ colors: view.colors, palette: view.palette, text: view.text, grid: view.grid })); toast("Saved. New charts will look like this one."); }, "text"),
         button("Back to the standard look", () => {
@@ -580,7 +595,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
           for (const key of ["x", "y", "logX", "logY", "xLabel", "yLabel", "order", "first", "form", "join", "limit", "size", "dots", "values", "title", "points", "said"]) view[key] = plot.start[key];
           clearTimeout(waiting);
           asked++;
-          Object.assign(view, { colors: {}, palette: "", text: 1, grid: true, pins: [], refs: [], hidden: new Set() });
+          Object.assign(view, { colors: {}, palette: "", text: 1, grid: true, pins: [], hidden: new Set() });
           keys.forEach((k, i) => (k.lastChild.textContent = first[i]));
           if (legend) legend.hidden = false;
           showKeys();

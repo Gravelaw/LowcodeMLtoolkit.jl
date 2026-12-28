@@ -442,10 +442,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--smoothing", type=float, metavar="N", help="for curves: above 1 smoother, below 1 more detail"
     )
+    p.add_argument("--borders", metavar="NAME", help="for the kind map: borders added with `borders --add`")
+    p.add_argument(
+        "--names-in", metavar="NAME", help="for the kind map: the names or codes of the borders to match"
+    )
+    p.add_argument(
+        "--classes",
+        choices=("places", "width"),
+        help="for the kind map: colours with as many places each, or of the same width",
+    )
+    p.add_argument(
+        "--note",
+        action="append",
+        metavar="PLACE: TEXT",
+        help="a text on the chart, such as 'x=2024-03: Strike', 'x=3..5: ...', 'x=3,y=4: ...' or 'mark=Norway: ...'",
+    )
     p.add_argument("--find", metavar="NAME", help="find a kind by its name in Plotly, Seaborn or Altair")
     p.add_argument("--save", metavar="NAME", help="save the settings of this chart under a name")
     p.add_argument("--open", metavar="NAME", help="draw a saved chart from the table as it is now")
     p.add_argument("--list", action="store_true", help="list the saved charts")
+
+    p = command("borders", "The files with borders for maps in a project; the app ships none")
+    p.add_argument(
+        "--add", metavar="FILE", help="keep a GeoJSON file with borders in the project, up to 20 MB"
+    )
+    p.add_argument("--name", help="its name in the project (default: the name of the file)")
+    p.add_argument("--remove", metavar="NAME", help="delete borders from the project")
 
     p = command("dashboard", "Several charts with shared filters, in words; without a name, the list of them")
     p.add_argument("name", nargs="?", help="name of the dashboard")
@@ -855,6 +877,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--equal", type=_names, metavar="a,b", help=text)
     text = "for labels: Fisher's exact test, which also holds with few rows"
     p.add_argument("--exact", action="store_true", help=text)
+    text = "for two columns with two labels each: compare inside each layer of this column, such as the site"
+    p.add_argument("--within", metavar="COLUMN", help=text)
     belongs(p)
 
     p = command("ab", "Which of two versions does better (A/B test)?", kinds)
@@ -918,6 +942,42 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--order", type=_names, metavar="a,b,c", help="for ordered: the steps, the lowest first")
     text = "with --cluster: rows of a cluster resemble each other in the calculation, too (GEE)"
     p.add_argument("--alike", action="store_true", help=text)
+    text = "keep rows whose factors have blanks: fill them 20 times (multiple imputation)"
+    p.add_argument("--fill-blanks", action="store_true", help=text)
+    belongs(p)
+
+    p = command("agreement", "Do raters or instruments, one column each, agree?", kinds)
+    p.add_argument("table")
+    p.add_argument("columns", nargs="+", metavar="column", help="one for each rater or instrument")
+    p.add_argument("--kind", choices=["labels", "numbers"], help="default: numbers if all are numbers")
+    text = "two raters and labels in an order: labels further apart count as a larger difference"
+    p.add_argument("--weights", choices=["linear", "squared"], help=text)
+    p.add_argument(
+        "--order", type=_names, metavar="a,b,c", help="with --weights: the labels, the lowest first"
+    )
+    belongs(p)
+
+    p = command("survey", "What does a sample with weights say about everybody it stands for?", kinds)
+    p.add_argument("table")
+    p.add_argument("outcome", help="a number, or answers such as yes and no")
+    p.add_argument("factors", nargs="*", metavar="factor", help="for a regression")
+    p.add_argument("--weight", metavar="COLUMN", help="default: the column with the role weight")
+    p.add_argument("--layers", metavar="COLUMN", help="the layers (strata) in which the sample was drawn")
+    p.add_argument(
+        "--units", metavar="COLUMN", help="the first units drawn, such as villages (default: rows)"
+    )
+    p.add_argument("--label", help="the answer whose share is meant (default: yes)")
+    p.add_argument("--by", metavar="COLUMN", help="groups to compare")
+    p.add_argument("--join-single", action="store_true", help="join layers that have a single unit")
+    belongs(p)
+
+    p = command("trend", "Does a number rise or fall over time?", kinds)
+    p.add_argument("table")
+    p.add_argument("value")
+    p.add_argument("time", help="date column")
+    p.add_argument("--every", choices=EVERY, help="length of a period (default: found from the dates)")
+    p.add_argument("--combine", choices=["mean", "sum", "last"], default="mean", help="rows of a period")
+    p.add_argument("--series", type=_pair, metavar="COLUMN=NAME", help="one series, such as shop=North")
     belongs(p)
 
     p = command("steps", "Does something rise or fall from step to step, such as with the dose?", kinds)
@@ -1981,6 +2041,8 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
         return sql.query(store, text, args.limit), 0
     if name == "chart":
         return _run_chart(store, args), 0
+    if name == "borders":
+        return _run_borders(store, args), 0
     if name == "dashboard":
         return _run_dashboard(store, args), 0
     if name == "combine":
@@ -3280,25 +3342,44 @@ def _smote(args: argparse.Namespace) -> dict | None:
 
 
 def _run_chart(store: Store, args: argparse.Namespace) -> Any:
-    from . import chartmaker
+    from . import chartmaker, chartnotes
 
     if args.find:
         return chartmaker.find_kind(args.find)
     if args.list:
         return chartmaker.saved_charts(store)["charts"]
     if args.open:
-        return chartmaker.open_chart(store, args.open)
+        return chartmaker.with_unused(chartmaker.open_chart(store, args.open))
     if not args.table:
         raise PipelineError("Name a table, or use --open, --list or --find.", "usage")
     names = ("across", "up", "also", "colour", "panels", "summary", "kind", "where", "columns")
-    chosen = {n: getattr(args, n) for n in ("order", "groups", "smoothing", "parts", "middle", "week")}
+    chosen = {
+        n: getattr(args, n)
+        for n in ("order", "groups", "smoothing", "parts", "middle", "week", "borders", "names_in", "classes")
+    }
     drawn = chartmaker.with_unused(
-        chartmaker.chart(store, args.table, **{n: getattr(args, n) for n in names}, options=chosen)
+        chartmaker.chart(
+            store,
+            args.table,
+            **{n: getattr(args, n) for n in names},
+            options=chosen,
+            notes=[chartnotes.parsed(n) for n in args.note or []],
+        )
     )
     if args.save:
         saved = chartmaker.save_chart(store, args.save, args.table, drawn["settings"])
         drawn |= {"id": saved["id"], "name": saved["name"]}
     return drawn
+
+
+def _run_borders(store: Store, args: argparse.Namespace) -> Any:
+    from . import borders
+
+    if args.remove:
+        return borders.remove_borders(store, args.remove)
+    if args.add:
+        return borders.add_borders(store, args.add, args.name)
+    return borders.borders(store)
 
 
 def _run_dashboard(store: Store, args: argparse.Namespace) -> Any:
@@ -3339,6 +3420,9 @@ def show_chart(drawn: dict) -> str:
     if isinstance(rows, list) and rows and isinstance(rows[0], dict):
         lines += ["", *("  ".join(f"{k}={v}" for k, v in row.items()) for row in rows[:20])]
         lines += [f"... {len(rows) - 20:,} more"] if len(rows) > 20 else []
+    elif "outlines" in r:
+        lines += ["", *(f"{p['name']}  {p['value']:.4g}  rows={p['rows']}" for p in r["places"][:20])]
+        lines += [f"... {len(r['places']) - 20:,} more"] if len(r["places"]) > 20 else []
     elif isinstance(r.get("groups"), list):
         keys = ("name", "rows", "values", "low", "q1", "median", "q3", "mean", "high")
         lines += ["", *("  ".join(f"{k}={g[k]}" for k in keys if k in g) for g in r["groups"])]
@@ -3954,12 +4038,27 @@ def _test(project: Project, args: argparse.Namespace) -> Any:
             args.table, args.value, args.group, smallest_effect=args.smallest, **shared
         )
     if args.test == "columns":
-        given = {"method": args.method, "factors": args.equal, "exact": args.exact or None}
+        given = {
+            "method": args.method,
+            "factors": args.equal,
+            "exact": args.exact or None,
+            "within": args.within,
+        }
         shared |= {k: v for k, v in given.items() if v}
         return project.relate(args.table, args.first, args.second, **shared)
     if args.test == "shares":
         shared |= {k: getattr(args, k) for k in ("label", "expected", "person", "moment")}
         return project.compare_shares(args.table, args.outcome, moments=args.only, **shared)
+    if args.test == "agreement":
+        shared |= {k: getattr(args, k) for k in ("kind", "weights", "order")}
+        return project.check_agreement(args.table, args.columns, **shared)
+    if args.test == "survey":
+        shared |= {k: getattr(args, k) for k in ("weight", "layers", "units", "label", "by", "join_single")}
+        return project.survey_estimates(args.table, args.outcome, factors=args.factors or None, **shared)
+    if args.test == "trend":
+        group, series = args.series or (None, None)
+        shared |= {"every": args.every, "combine": args.combine, "group": group, "series": series}
+        return project.time_trend(args.table, args.value, args.time, **shared)
     if args.test == "steps":
         return project.compare_steps(
             args.table, args.outcome, args.steps, label=args.label, order=args.order, **shared
@@ -3969,7 +4068,7 @@ def _test(project: Project, args: argparse.Namespace) -> Any:
         raise PipelineError(f"'{wrong}' is not a reference. Write arm=placebo.", "usage")
     references = {factor: label for factor, _, label in pairs}
     shared |= {"products": args.product or None, "averages": args.averages, "weights": args.weights}
-    shared |= {k: getattr(args, k) for k in ("model", "exposure", "order", "alike")}
+    shared |= {k: getattr(args, k) for k in ("model", "exposure", "order", "alike", "fill_blanks")}
     return project.regression(
         args.table, args.outcome, args.factors, cluster=args.cluster, references=references or None, **shared
     )
@@ -3998,6 +4097,17 @@ def show_test(result: dict) -> str:
         span = "({:.4g} to {:.4g})".format(*one["interval"]) if one["interval"] else ""
         said = "" if one["p"] is None else f"  adjusted p {one['p']:.3g}"
         lines.append(f"  {name[:32]:32} {size:+10.4g}  {span}{said}")
+    for one in result.get("layers", []):
+        size = "nothing to compare" if one["odds_ratio"] is None else f"{one['odds_ratio']:10.3g}"
+        span = "({:.3g} to {:.3g})".format(*one["interval"]) if one["interval"] else ""
+        lines.append(f"  {str(one['layer'])[:32]:32} {size}  {span}  {one['n']:,} rows")
+    for name, one in zip(("lower limit", "upper limit"), result.get("limits") or [], strict=False):
+        if isinstance(one, dict):
+            low, high = one["interval"]
+            lines.append(f"  {name:32} {one['value']:10.4g}  ({low:.4g} to {high:.4g})")
+    for one in result.get("raters", []):
+        size = "" if one["kappa"] is None else f"kappa {one['kappa']:.2f}"
+        lines.append(f"  {one['first']} and {one['second']}: {one['same']:.0%} the same, {size}")
     effect = result.get("effect") or {}
     if effect.get("value") is not None:
         lines.append(f"{effect['name']} {effect['value']:.3g}")
@@ -4038,7 +4148,7 @@ def show_tests(result: dict) -> str:
 
 
 _P_VALUES = (("p", "p"), ("adjusted", "p_adjusted"))
-_WHO = ("value", "group", "version", "first", "second", "outcome", "factors", "time", "event")
+_WHO = ("columns", "value", "group", "version", "first", "second", "outcome", "factors", "time", "event")
 
 
 def show_since(result: dict) -> str:

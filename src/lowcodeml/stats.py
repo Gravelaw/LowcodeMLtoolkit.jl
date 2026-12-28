@@ -243,7 +243,7 @@ def _describe(values: np.ndarray) -> dict:
     return {
         "n": len(values),
         "mean": float(values.mean()),
-        "sd": float(values.std(ddof=1)),
+        "sd": float(values.std(ddof=1)) if len(values) > 1 else None,
         **_range_of_mean(values),
         "median": float(np.median(values)),
     }
@@ -1051,11 +1051,21 @@ def relate_categories(
     second: str,
     *,
     exact: bool = False,
+    within: str | None = None,
     where: str | None = None,
     family: str = "",
 ) -> dict:
     """Do two sets of labels go together? The chi-squared test, or with `exact` Fisher's test, which also holds when
-    there are few rows."""
+    there are few rows. `within` names a column with layers, such as sites: two columns with two values each are then
+    compared inside every layer, and joined to one odds ratio (Mantel-Haenszel)."""
+    if within:
+        from .layers import relate_within
+
+        if exact:
+            raise PipelineError("The exact test does not take layers. Choose one of the two.")
+        result = relate_within(store, table, first, second, within, where)
+        variables = {"first": first, "second": second, "within": within, "where": where}
+        return record(store, table, result, variables, family)
     try:
         df, n, checks, scope = _rows(store, table, [first, second], where, counts=[first, second])
     except PipelineError as error:
@@ -1418,6 +1428,7 @@ def regression(
     exposure: str | None = None,
     order: list[str] | None = None,
     alike: bool = False,
+    fill_blanks: bool = False,
     where: str | None = None,
     family: str = "",
 ) -> dict:
@@ -1435,6 +1446,9 @@ def regression(
     number of people behind each count, "ordered" for 3 to 10 steps (`order` names them, the lowest first), or "huber",
     in which rows far from the line count less. `alike` lets the rows of a cluster resemble each other in the
     calculation itself (GEE), and not only in its errors.
+
+    `fill_blanks` keeps rows whose factors have blanks: they are filled 20 times from the other columns, and the ranges
+    allow for how much the fills differ (multiple imputation).
     """
     import statsmodels.api as sm
 
@@ -1443,6 +1457,17 @@ def regression(
     if not factors or outcome in factors:
         raise PipelineError("Choose at least one factor, different from the outcome.")
     products = _products(products, factors)
+    if fill_blanks:
+        if cluster or products or averages or model or exposure or order or alike:
+            raise PipelineError(
+                "Blanks are filled for a plain regression only: without rows that are alike, products, averages or another kind "
+                "of outcome."
+            )
+        from . import fills
+
+        result, _ = fills.regression(store, table, outcome, factors, references, where)
+        variables = {"outcome": outcome, "factors": factors, "fill_blanks": True, "where": where}
+        return record(store, table, result, variables, family)
     if weights not in ("equal", "data"):
         raise PipelineError("weights must be equal or data.")
     if averages and averages not in factors:

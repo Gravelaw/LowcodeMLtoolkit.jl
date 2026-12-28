@@ -118,6 +118,8 @@ def test_every_name_finds_a_kind():
         "countplot": "bars",
         "px.area": "area",
         "px.treemap": "treemap",
+        "choropleth": "map",
+        "mark_geoshape": "map",
         "pairplot": "matrix",
         "splom": "matrix",
         "likert": "lean",

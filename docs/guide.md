@@ -129,12 +129,15 @@ Every chart in the workbench works the same way.
 | Zoom into an area | Drag over it. A flat or narrow area changes one axis only | `+` and `-` |
 | Zoom at the pointer | Ctrl and wheel. After a click on the chart, the wheel alone | |
 | Move the part that is shown | Shift and drag, or press **Move** first | Shift and arrow keys |
+| Read the notes on a chart | They stand on the chart | `N` goes from note to note |
 | See everything again | Double-click, or **Reset zoom** | `0` |
 | Hide or show a series | Click its name in the legend. Double-click shows only that one | Tab to the name, Enter |
 
 On a touch screen, tap to read a value, tap it again to keep it, and use two fingers to zoom and move. In a chart with several lines one label names the value of each.
 
-**Adjust** opens the settings: the range and name of each axis, logarithmic axes, colours, names in the legend, the order and number of bars, the size of dots and text, a line at a value of your own, and a title for images. "Use these colours and text for all charts" keeps your look in this browser.
+**Adjust** opens the settings: the range and name of each axis, logarithmic axes, colours, names in the legend, the order and number of bars, the size of dots and text, notes, and a title for images. "Use these colours and text for all charts" keeps your look in this browser.
+
+**Notes on a chart.** Under Adjust, write a note and say where it stands: at one of the marks such as a bar or a country, at a point, along a line, or over a stretch such as March to May. Places are in the units of the axes, so a note stays at its value when you zoom. Notes are in images, in the report and on dashboards, and a saved chart keeps them. When new data no longer has the place of a note, the chart says so. A chart can have up to 20 notes.
 
 **Download** saves an image (PNG), a drawing (SVG) or the numbers (Excel or CSV). **Copy** copies the picture, or the numbers while the table is shown.
 
@@ -324,8 +327,8 @@ ithax-ml stands-out sales amount --months 3 --against year
 | A date and a number | A line of the average | Bars; averages with their range; calendar |
 | A date and a label as colour | A line for each of the three largest groups | Area, with the parts on top of each other; slope, from the first to the last whole period |
 | A number | A histogram. Zoom in for finer bars | Density curve; cumulative curve; box plot; single rows. With a colour, the two curves compare up to three groups |
-| A label | Bars | Dots on a line from zero, for many labels; treemap |
-| A label and a number | A box plot. With a summary: bars | Box with many steps; violins; ridgelines; single rows; averages with their range; two dots with their distance |
+| A label | Bars | Dots on a line from zero, for many labels; treemap; map |
+| A label and a number | A box plot. With a summary: bars | Box with many steps; violins; ridgelines; single rows; averages with their range; two dots with their distance; map |
 | Two numbers | Points; from 20,000 rows a density grid | Points with a straight or a smooth line; distance from the straight line; hexagons; contour lines; bubbles, with a third number as their size |
 | Two labels | Bars beside each other; above 6 by 6 a heatmap with like groups side by side | Stacked; shares of 100%; treemap in two levels; answers around a middle; two dots with their distance |
 
@@ -358,17 +361,24 @@ Density curves, violins and ridgelines are smoothed. Under Options, less smoothi
 
 Areas and treemaps show parts of a whole, so they take the number of rows or a total and refuse averages. "Answers around a middle" is for scales such as unhappy to happy, with up to seven answers. It knows the usual words and puts the middle answer on both sides of zero; with other words, name it under "Answer in the middle". A slope leaves out a first or last month that is not complete. On a calendar a day without rows is empty, which is not the same as zero. Bubbles are single rows, at most 200.
 
+**A map.** Choose "Map" under "Kind of chart" and add a file with the borders of your countries, regions or districts: GeoJSON, up to 20 MB. The app ships none and loads nothing from the internet. Statistics offices offer such files, and the file stays in your project. The column across has the names or the codes of the places. Capitals, accents and zeros in front make no difference, and the column of the file that fits best is chosen, which you can change under "Names to match". Places that are not in the file are listed below the map, with a similar name if there is one.
+
+A map shows an average or a share, because totals mostly show where the most rows are. You can still choose the number of rows or a total, and the chart says this. Five colours go from pale to dark, with as many places in each, or each equally wide. A place without a value stays empty. The numbers stand in a table beside the map. Every area has its true size compared with the others, so countries far north look flatter than on street maps.
+
 "Save this chart" keeps your choices under a name, in `charts.json` in the project. No numbers are saved, so a saved chart always shows the table as it is now, after cleaning too.
 
 ```python
 c = p.chart("passengers", "Pclass", "Fare")  # c["kind"] is "box", c["kinds"] lists what else fits
 p.chart("trips", "start:weekday", colour="start:hour")
 p.chart("passengers", "Pclass", colour="Sex", kind="share", options={"order": "name"})
+p.add_borders("regions.geojson", "Regions")
+p.chart("trips", "region", "price", kind="map", options={"borders": "Regions"})
+p.chart("trips", "start:month", notes=[{"text": "Strike", "x": "2024-03", "x_to": "2024-05"}])
 p.save_chart("Fares by class", c)
 p.open_chart("Fares by class")["result"]["sentence"]
 ```
 
-`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, `method` of a clustermap, `parts` ("share" makes each period of an area 100%), `middle` of a scale of answers, and `week` ("sunday") of a calendar. `also="weight"` names the second number of bubbles and of two dots. `panels="region"` draws the chart for each region, and the option `axes="own"` gives each its own axes. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say.
+`options` are `order` ("size" or "name"), `groups` (at most 30), `bars` of a histogram, `shows` ("range" or "spread") of averages, `method` of a clustermap, `parts` ("share" makes each period of an area 100%), `middle` of a scale of answers, `week` ("sunday") of a calendar, and `borders`, `names_in` and `classes` ("places" or "width") of a map. A note has a `text` and `mark`, `x`, `y`, `x` with `y`, or a stretch from `x` to `x_to` or from `y` to `y_to`. `also="weight"` names the second number of bubbles and of two dots. `panels="region"` draws the chart for each region, and the option `axes="own"` gives each its own axes. On the command line: `ithax-ml chart passengers --across Pclass --up Fare --save "Fares by class"`, then `ithax-ml chart --open "Fares by class"`. `--list` and `--find boxenplot` do what they say. `ithax-ml borders --add regions.geojson` adds borders, `--kind map --borders regions` draws them, and `--note "x=2024-03: Strike"` writes a note.
 
 **Dashboards.** Under Explore, "Dashboards" shows up to eight charts side by side. Press "Add to dashboard" under any chart, or make a dashboard first and add charts and single numbers there.
 
@@ -654,6 +664,11 @@ Each result holds the question, the method, the estimate with a 95% interval, an
 | The outcome is a step, such as mild to severe? | `p.regression("stays", "severity", ["arm"], model="ordered", order=["mild", "moderate", "severe"])` | proportional odds, with Brant's test whether one effect fits all steps |
 | A few rows lie far from the rest? | add `model="huber"` to `regression` | Huber's regression beside the usual one |
 | Does it rise or fall from step to step, such as with the dose? | `p.compare_steps("stays", "healed", "dose")` | Cochran-Armitage for a share, Jonckheere-Terpstra for a number |
+| Is a link the same inside each site? | `p.relate("stays", "arm", "healed", within="site")` | Mantel-Haenszel odds ratio, with Breslow and Day's test whether the sites differ |
+| Do raters or instruments agree? | `p.check_agreement("scans", ["reader_one", "reader_two"])` | Cohen's kappa, Fleiss' kappa for three or more, Bland-Altman limits for two columns of numbers |
+| What does a survey say about everybody? | `p.survey_estimates("answers", "smokes", weight="w", layers="region", units="village")` | weighted averages, shares and regressions with linearised errors |
+| Factors have blanks? | add `fill_blanks=True` to `regression` | 20 filled tables (chained equations), joined by Rubin's rules |
+| Does it rise or fall over time? | `p.time_trend("sales", "sold", "day")` | Mann-Kendall with Sen's slope, repaired for neighbours that are alike |
 
 **Shares.** On Explore, "Is a share different?" asks what to compare with: nothing, a share you expected, other people, or the same people at another time. For the same people the table needs one row for each person and moment. Whoever missed a moment is left out and counted.
 
@@ -716,6 +731,25 @@ If rows belong to groups, such as pupils in classes, choose the column under "Ro
 - A check says when the steps differ in another way than a steady rise or fall.
 
 On the command line: `ithax-ml test regression stays falls arm --model poisson --exposure days`, `ithax-ml test regression stays severity arm --model ordered --order mild,moderate,severe` and `ithax-ml test steps stays healed dose`.
+
+**Inside layers.** Two columns with two labels each can be compared inside every site, age group or other layer: choose it under "Options", "Inside each". Rows are then only compared with rows of the same layer, so a difference between the sites is not taken for one between the groups. A check says when the layers differ too much for one number, and the table shows each of them.
+
+**Raters and instruments.** "Do raters or instruments agree?" takes one column for each rater or instrument, and one row for each thing that was rated or measured.
+
+- **Labels** give kappa: how much of the agreement that chance leaves open the raters reach. 0 is no better than chance and 1 is always the same. For grades of two raters, "Labels further apart count more" treats mild and severe as further apart than mild and moderate. The app then asks for the order.
+- **Two columns of numbers** give the average difference and the limits between which 95% of single differences lie. Whether those limits are close enough depends on what you use the values for, so decide that before you look. A high correlation is not agreement: two scales that always differ by 5 kg correlate perfectly.
+
+**Surveys.** A sample seldom has everybody in the right proportion. "What does a survey say about everybody?" uses the column that says how many people or things each row stands for. If a column has the use "weight" on the Data page, it is proposed.
+
+- Name the **layers** (strata) and the **first units drawn** (such as villages or schools) if the sample was drawn that way. Without the units the ranges are usually too narrow.
+- A layer with a single unit shows no spread, so the app stops. You can join such layers, if they were drawn in a similar way.
+- With a filter, the other rows still count for the ranges. So use the filter here, and don't remove the rows in the table first.
+
+**Blanks in a regression.** Rows with a blank are normally left out. "Fill blanks in the factors 20 times" draws each blank from what the other columns and the outcome say, 20 times over, and the ranges grow by how much the fills differ. A check says how much that is. The fills are used for this answer only. The table stays as it is, and models never see them. A column that is more than half blank is refused.
+
+**Over time.** "Is there a trend or a season?" describes a series. "Does it rise or fall over time?" tests it. Periods are often much like the ones before them, which makes chance look like a trend, so the test allows for that. From two full rounds on the season is taken out first.
+
+On the command line: `ithax-ml test columns stays arm healed --within site`, `ithax-ml test agreement scans reader_one reader_two`, `ithax-ml test survey answers smokes --weight w --layers region --units village`, `ithax-ml test regression stays days age arm --fill-blanks` and `ithax-ml test trend sales sold day`.
 
 **The first table of a study.** On Explore, "How do the groups compare at a glance?" puts one row per column beside one figure per group: median and quartiles, mean and SD, or both, and for labels the number and share of the rows.
 
@@ -1906,7 +1940,7 @@ This matters, because "Results only", the questions below and the list of what a
 | --- | --- |
 | Projects | `list_projects`, `create_project`*, `practice_project`*, `set_project_task`* (asks), `describe_project`, `disk_space`, `free_disk_space`* (asks), `storage`, `change_storage`* (asks), `wait_for_job`, `finish_job`*, `cancel_job`* |
 | Data | `list_files`, `look_at_file`, `import_file`* (asks), `import_together`* (asks), `refresh_table`* (asks), `profile_table`, `set_columns`* (asks), `name_outcomes`*, `rename_columns`* (asks), `name_codes`*, `column_origin`, `similar_spellings`, `check_formula`, `check_rules`, `set_table_rules`*, `check_file`, `suggest_cleaning`, `suggest_fills`, `preview_table_step`, `set_table_steps`* (asks), `look_at_new_file`, `do_again`* (asks), `query`, `save_query`* (asks), `try_combine`, `save_combine`* (asks), `suggest_names`, `save_unmatched`* (asks), `try_reshape`, `save_reshape`* (asks), `write_table`*, `saved_things`, `save_for_all_projects`*, `use_saved_fixes`*, `add_saved_file`*, `write_saved_file`*, `delete_saved_thing`* (asks), `remove_table`* (asks), `month_filters` |
-| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `compare_shares`*, `compare_ab`*, `compare_steps`*, `plan_rows`, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
+| Explore | `overview`, `about_column`, `stands_out`, `compare_tables`, `summarize`, `chart`, `list_borders`, `saved_charts`, `save_chart`*, `list_dashboards`, `read_dashboard`, `add_to_dashboard`*, `value_spread`, `averages`, `grouped_bars`, `explain_change`*, `describe_groups`*, `compare_groups`*, `compare_visits`*, `compare_shares`*, `compare_ab`*, `compare_steps`*, `check_agreement`*, `survey_estimates`*, `time_trend`*, `plan_rows`, `relate_columns`*, `regression`*, `time_from_dates`*, `survival_curves`*, `survival_factors`*, `survival_table`*, `test_log`, `test_again`*, `set_question`*, `clustermap`, `time_pattern`, `find_groups`*, `name_groups`*, `find_unusual`*, `compare_unusual`*, `make_check_list`*, `check_lists`, `read_check_list`*, `save_result`* (asks) |
 | Models | `split_data`* (asks), `model_options`, `add_metric`* (asks), `set_preparation`*, `preview_preparation`, `prepared_table`*, `network_options`, `get_network`, `check_network`, `save_network`*, `train_model`*, `get_run`, `note_run`*, `compare_runs`, `score_by_group`, `explain_model`, `explain_prediction`, `try_row`, `column_effect`, `rows_to_handle`, `largest_errors`, `find_weak_spots`*, `backtest`, `final_evaluation`* (asks) |
 | Use a model | `forecast`, `keep_forecast`*, `kept_forecasts`, `correct_forecast`*, `compare_forecast`*, `score_table`*, `export_run`*, `register_model`*, `model_card`, `check_model`, `compare_versions`* (asks), `promote_model`* (asks), `rollback_model`* (asks), `check_drift`, `model_in_use`, `add_outcomes`*, `outcomes_arrive`* (asks), `train_again`*, `origin_of_predictions`, `draft_contract` |
 | Report | `add_to_report`*, `read_report`, `write_report`*, `update_report`*, `save_report`* (asks) |

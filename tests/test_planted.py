@@ -80,7 +80,9 @@ def patients() -> pl.DataFrame:
             add(f"P900{i}", **own, **month)
     for i in range(20):  # others in the same ward, without that value
         add(f"P{i:04}", ward="Hill")
-    return pl.DataFrame(rows, infer_schema_length=None)
+    made = pl.DataFrame(rows, infer_schema_length=None)
+    some = pl.when(pl.int_range(pl.len()) % 3 > 0).then("weight")  # a sixth of it is blank
+    return made.with_columns(some_lab=pl.coalesce("rare_flag", some))
 
 
 REFUSED = re.compile(
@@ -138,7 +140,9 @@ GROUPED = [
     ("chart", {**T, "across": "diagnosis", "up": "income", "kind": "averages"}),
     ("stands_out", {**T, "value": "income"}),
     ("time_pattern", {**T, "time": "day", "value": "income"}),
+    ("time_trend", {**T, "time": "day", "value": "income"}),
     ("time_pattern", {**T, "time": "day", "value": "rare_lab"}),
+    ("time_trend", {**T, "time": "day", "value": "rare_lab"}),
     ("clustermap", {**T, "by": "ward"}),
     ("clustermap", {**T, "by": "diagnosis"}),
     ("clustermap", T),
@@ -174,6 +178,13 @@ TESTED = [
     ("compare_steps", {**T, "outcome": "rare_lab", "steps": "ward", "order": WARDS}),
     ("compare_steps", {**T, "outcome": "left", "steps": "ward", "order": WARDS}),
     ("compare_steps", {**T, "outcome": "rare_flag", "steps": "ward", "order": WARDS}),
+    ("check_agreement", {**T, "columns": ["rare_lab", "age"]}),
+    ("check_agreement", {**T, "columns": ["left", "rare_flag"], "kind": "labels"}),
+    ("relate_columns", {**T, "first": "left", "second": "arm", "within": "ward"}),
+    ("survey_estimates", {**T, "outcome": "rare_lab", "weight": "age", "by": "ward"}),
+    ("survey_estimates", {**T, "outcome": "rare_flag", "weight": "age", "layers": "ward"}),
+    ("survey_estimates", {**T, "outcome": "income", "weight": "age", "factors": ["rare_lab", "ward"]}),
+    ("regression", {**T, "outcome": "income", "factors": ["some_lab", "ward"], "fill_blanks": True}),
     ("regression", {**T, "outcome": "ward", "factors": ["rare_lab"], "model": "ordered", "order": WARDS}),
     ("regression", {**T, "outcome": "rare_lab", "factors": ["age", "ward"], "model": "huber"}),
     ("regression", {**T, "outcome": "age", "factors": ["ward"], "model": "poisson"}),

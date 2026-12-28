@@ -120,6 +120,7 @@ RIGHT = [
     ("saved_charts", P),
     ("add_to_dashboard", {**T, "name": "d1", "settings": CITY}),
     ("list_dashboards", P),
+    ("list_borders", P),
     ("read_dashboard", {**P, "name": "d1"}),
     ("value_spread", {**T, "column": "income"}),
     ("value_spread", {**T, "column": "income", "by": "city", "kind": "boxes"}),
@@ -152,6 +153,8 @@ RIGHT = [
     ("compare_groups", {**T, "value": "income", "group": "left", "equal_within": 5000}),
     ("compare_ab", {**T, "version": "left", "outcome": "income", "control": "no"}),
     ("compare_steps", {**T, "outcome": "income", "steps": "city", "order": ["Lima", "Oslo", "Rome"]}),
+    ("check_agreement", {**T, "columns": ["age", "income"]}),
+    ("survey_estimates", {**T, "outcome": "income", "weight": "age", "by": "city"}),
     ("plan_rows", {**P, "kind": "share", "base": 0.1, "smallest": 0.02}),
     ("regression", {**T, "outcome": "income", "factors": ["age", "city"]}),
     (
@@ -175,6 +178,7 @@ RIGHT = [
     ("set_question", {**P, "name": "pay", "closed": True}),
     ("clustermap", T),
     ("time_pattern", {**T, "time": "start", "value": "income"}),
+    ("time_trend", {**T, "time": "start", "value": "income"}),
     ("find_groups", T),
     ("name_groups", {**P, "run": "1", "names": {"1": "young"}}),
     ("save_result", {**P, "run": "1", "table": "grouped"}),
@@ -1488,11 +1492,21 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     p.steps("staff", typed)
     p.save_for_all("fixes", "mine", table="staff")
     p.save_query("SELECT * FROM staff WHERE start > '2019-03-09'", "later")
-    p.save_chart("c", p.chart("staff", "city", "income", where="start > '2019-03-10' and income != 8420274"))
+    notes = [{"text": "Zanzibar sold", "x": 8420277.5}, {"text": "Income 8420278", "mark": "Zanzibar"}]
+    p.save_chart(
+        "c",
+        p.chart("staff", "city", "income", where="start > '2019-03-10' and income != 8420274", notes=notes),
+    )
     p.add_to_report(
         "By city", "summarize", table="staff", by=["city"], value="income", where="start > '2019-03-11'"
     )
-    mean = {"kind": "averages", "across": "city", "up": "income", "where": "income != 8420275"}
+    mean = {
+        "kind": "averages",
+        "across": "city",
+        "up": "income",
+        "where": "income != 8420275",
+        "notes": notes,
+    }
     p.save_dashboard(
         "d", [{"table": "staff", "settings": mean}], [{"column": "income", "from": 1, "to": 8420276.5}]
     )
@@ -1517,6 +1531,8 @@ async def test_what_a_person_typed_into_a_fix_is_in_no_sentence(p, tmp_path):
     assert "fill blanks in income with …" in found[0][2] and "fill blanks in income with …" in found[5][2]
     chart, board = json.loads(found[-1][2]), json.loads(found[-2][2])["charts"][0]
     assert chart["settings"]["where"].count("…") == 2 and chart["result"], "it is drawn all the same"
+    assert chart["settings"]["notes"] == [{"text": "…"}] * 2
+    assert "The place of a note is not in this chart." in " ".join(chart["result"]["notes"])
     assert board["numbers"] and "Rome" in board["sentence"]
     # A person still reads what they typed.
     assert "8420271.13" in json.dumps(p.origin("staff", "income"), ensure_ascii=False)

@@ -49,6 +49,23 @@
 .plot .empty {
   fill: var(--panel);
 }
+.plot .land {
+  stroke: var(--bg);
+  stroke-width: 0.7;
+  stroke-linejoin: round;
+}
+.plot .empty.land {
+  stroke: var(--control);
+}
+.plot .spot {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+.plot .span {
+  fill: var(--ink);
+  fill-opacity: 0.06;
+}
 .plot .tight {
   font-size: calc(10px * var(--chart-text, 1));
 }
@@ -63,8 +80,29 @@
 .plot .pin text {
   font-size: calc(var(--text-tiny) * var(--chart-text, 1));
 }
+.plot .note rect {
+  stroke: var(--ink);
+}
+.plot .note text {
+  fill: var(--ink);
+}
 .over {
   pointer-events: none;
+}
+.with-numbers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-16);
+  align-items: start;
+}
+@container page (width >= 960px) {
+  .with-numbers {
+    grid-template-columns: minmax(0, 1fr) fit-content(46%);
+  }
+  .with-numbers > :last-child {
+    max-height: 560px;
+    overflow: auto;
+  }
 }
 .over .cross {
   stroke: var(--control);

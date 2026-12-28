@@ -12,6 +12,7 @@ import { makerForm } from "./pages-maker.js";
 import { overviewPart } from "./pages-overview.js";
 import { boardsPage, boardTabs } from "./pages-boards.js";
 import { whatStays } from "./pages-saved.js";
+import { agreementForm, risingForm, surveyForm } from "./pages-tests.js";
 import { curvesForm, paperForm, soonerForm } from "./pages-survival.js";
 import { askedBefore, belongs, compared, listed, put, testLog } from "./test-log.js";
 import { standoutForm } from "./pages-standout.js";
@@ -32,6 +33,9 @@ const QUESTIONS = {
   standout: ["What stands out for this number?", standoutForm, "Its largest groups, how it changed against an earlier time, and the group that moved it."],
   change: ["Why did a number change?", changeForm, "Which parts moved a total or an average between two periods."],
   steps: ["Does it rise or fall from step to step?", stepsForm, "For steps in an order, such as doses or grades: whether a number or a share goes up or down with them."],
+  agree: ["Do raters or instruments agree?", (context) => agreementForm(context, answer), "Whether two or more columns say the same about the same row: kappa for labels, limits for measured numbers."],
+  survey: ["What does a survey say about everybody?", (context) => surveyForm(context, answer), "Averages, shares and factors with weights, for all that a sample stands for."],
+  rising: ["Does it rise or fall over time?", (context) => risingForm(context, answer), "Whether a trend is more than chance, with the season taken out."],
   regression: ["What goes with an outcome, all else equal?", regressionForm, "What each factor does while the others stay the same."],
   howlong: ["How long until it happens?", (context) => curvesForm(context, answer), "Survival curves, for rows that were watched until something happened, or not yet."],
   paper: ["How long, as a table for a paper?", (context) => paperForm(context, answer), "One row per group: events, time watched, half by, shares by some moments, and hazard ratios."],
@@ -54,7 +58,7 @@ export async function explorePage(app) {
     holder.append(empty(QUESTIONS[q][0], h("p", null, "Choose the columns, then press the button. The answer shows up here.")));
     const asked = QUESTIONS[q][1](context);
     // These answer on a button, so a change beside an answer makes it an older one.
-    if (["glance", "groups", "versions", "plan", "visits", "share", "relate", "change", "steps", "regression", "howlong", "paper", "sooner"].includes(q)) {
+    if (["glance", "groups", "versions", "plan", "visits", "share", "relate", "change", "steps", "agree", "survey", "rising", "regression", "howlong", "paper", "sooner"].includes(q)) {
       const choices = () => JSON.stringify([...asked.querySelectorAll("input:not([type=search]), select, textarea")].map((n) => (n.type === "checkbox" ? n.checked : n.value)));
       const shown = { answer: null, choices: "" };
       let sent = "";
@@ -344,28 +348,32 @@ function relateForm({ app, name, columns, was = {}, ...rest }) {
   const method = select([["pearson", "Straight line (Pearson)"], ["spearman", "Steady rise or fall (Spearman)"], ["kendall", "Steady rise or fall, few rows (Kendall)"]], was.method ?? "pearson"), [family, familyBox] = belongs(app, was);
   const kind = select([["auto", "Decide from the types"], ["numbers", "Two numbers"], ["labels", "Two sets of labels"]], { relate_numbers: "numbers", relate_categories: "labels" }[was.test] ?? "auto"), [where, whereBox] = whereField(was.where ? { query: was } : app);
   const held = columnPicker("Hold equal too", columns.all, listed(was.factors), { hint: "The link that is left when these are the same, up to 10 columns." }), exact = checkbox(!!was.exact);
+  const within = select([["", "Compare all rows at once"], ...columns.all], ""), inside = field("Inside each", within, "For two columns with two labels each: compare only rows of the same site, for example (Mantel-Haenszel).");
+  put(within, was.within);
   const looks = field("Look for", method), few = h("div", null, tick("Exact test (Fisher)", exact), h("small", null, "Also holds with few rows. The answer says when it is needed."));
   const numeric = () => kind.value === "numbers" || (kind.value === "auto" && columns.numbers.includes(first.value) && columns.numbers.includes(second.value));
   const fit = () => {
     held.hidden = !numeric();
     looks.hidden = !numeric() || held.chosen.length > 0; // ranks cannot hold others equal
-    few.hidden = numeric();
+    inside.hidden = numeric();
+    few.hidden = numeric() || !!within.value;
     held.leaveOut(first.value, second.value);
   };
-  for (const box of [first, second, kind, held]) box.addEventListener("change", fit);
+  for (const box of [first, second, kind, held, within]) box.addEventListener("change", fit);
   fit();
   return form("Test", async () => {
     const shared = { table: name, first: first.value, second: second.value, where: where(), family: family() };
-    if (!numeric()) return linked({ app, name, ...rest }, { ...shared, exact: exact.checked });
+    if (!numeric()) return linked({ app, name, ...rest }, { ...shared, exact: exact.checked && !within.value, within: within.value || null });
     const asked = { ...shared, method: held.chosen.length ? "pearson" : method.value, factors: held.chosen.length ? held.chosen : null };
     const r = await app.act("relate_numbers", asked);
     return answer({ app, name, ...rest }, r, drawAnswer("relate_numbers", r, asked));
-  }, field("First", first), field("Second", second), held, fold("Options", field("Treat them as", kind), looks, few, familyBox, whereBox));
+  }, field("First", first), field("Second", second), held, fold("Options", field("Treat them as", kind), looks, inside, few, familyBox, whereBox));
 }
 
 /** Two sets of labels: the test, and the shares of one within the other. */
 async function linked(context, asked) {
   const { first, second } = asked, r = await context.app.act("relate_categories", asked);
+  if (r.layers) return answer(context, r, drawAnswer("relate_categories", r, asked));
   const drawn = drawAnswer("relate_categories", r, asked), { data } = drawn, residuals = r.table.standardized_residuals;
   const shares = data.columns.map((c, j) => (/^c\d/.test(c.key) ? { ...c, render: (row) => [`${pct(row[c.key] / row.total)} `, h("i", null, `(${num(row[c.key])})`), Math.abs(residuals[row.i][j - 1]) > 2 && (residuals[row.i][j - 1] > 0 ? " ▲" : " ▼")] } : c));
   return answer(context, r, drawn, section(`${second} within each ${first}`, button("Copy", () => copyTable(data.columns, data.rows), "text"), table(shares, data.rows),
@@ -468,7 +476,7 @@ function changeForm({ app, name, columns, was = {}, holder, log }) {
 }
 
 /** The steps of a column, the lowest first. Numbers have their own order, so it is only asked for words. */
-function stepOrder(app, name, column, wanted, start) {
+export function stepOrder(app, name, column, wanted, start) {
   const box = h("div", { class: "form" });
   let picked = null;
   const fill = async () => {
@@ -483,19 +491,21 @@ function stepOrder(app, name, column, wanted, start) {
   return { box, fill, get chosen() { return picked?.chosen.length ? picked.chosen : null; } };
 }
 
+/** Fill the choice of the answer whose share is meant, where the outcome is no number. */
+export async function yesOf(app, name, outcome, label, labelField) {
+  const of = outcome.value, [known, { values }] = await Promise.all([app.act("kinds", { table: name }), app.act("column_values", { table: name, column: of })]).catch(() => [{}, { values: [] }]);
+  if (of !== outcome.value) return;
+  const words = ["text", "yes/no"].includes(known[of]), yes = values.find((v) => /^(yes|true|1|y|ja|oui|s[ií])$/i.test(v.value)) ?? values[0];
+  labelField.hidden = !words;
+  label.replaceChildren(...(words ? values.slice(0, 100).map((v) => h("option", { value: v.value, selected: v === yes }, { true: "yes", false: "no" }[v.value] ?? v.value)) : []));
+}
 function stepsForm({ app, name, columns, was = {}, ...rest }) {
   const outcome = select([...new Set([...columns.values, ...columns.labels])], columns.values[0] ?? columns.labels[0]), steps = select(columns.all, columns.all.find((c) => /dose|grade|stage|level|step|severity|class/i.test(c)) ?? columns.labels.find((c) => c !== outcome.value)), label = select([], "");
   const [family, familyBox] = belongs(app, was), [where, whereBox] = whereField(was.where ? { query: was } : app);
   put(outcome, was.outcome);
   put(steps, was.steps);
   const labelField = field("Share of", label, "The answer whose share is meant."), order = stepOrder(app, name, steps, () => true, was.order);
-  const fill = async () => {
-    const of = outcome.value, [known, { values }] = await Promise.all([app.act("kinds", { table: name }), app.act("column_values", { table: name, column: of })]).catch(() => [{}, { values: [] }]);
-    if (of !== outcome.value) return;
-    const words = ["text", "yes/no"].includes(known[outcome.value]), yes = values.find((v) => /^(yes|true|1|y|ja|oui|s[ií])$/i.test(v.value)) ?? values[0];
-    labelField.hidden = !words;
-    label.replaceChildren(...(words ? values.slice(0, 100).map((v) => h("option", { value: v.value, selected: v === yes }, { true: "yes", false: "no" }[v.value] ?? v.value)) : []));
-  };
+  const fill = () => yesOf(app, name, outcome, label, labelField);
   outcome.addEventListener("change", fill);
   const ready = Promise.all([fill().then(() => was.label && put(label, was.label)), order.fill()]);
   return Object.assign(form("Answer", async () => {
@@ -540,27 +550,29 @@ function regressionForm({ app, name, columns, was = {}, ...rest }) {
       return tick(two.join(" and "), box);
     }));
   };
-  const model = select(MODELS, was.model ?? ""), exposure = select([["", "Every row counts the same time or people"], ...columns.values], was.exposure ?? ""), alike = checkbox(!!was.alike);
+  const model = select(MODELS, was.model ?? ""), exposure = select([["", "Every row counts the same time or people"], ...columns.values], was.exposure ?? ""), alike = checkbox(!!was.alike), fills = checkbox(!!was.fill_blanks);
   put(exposure, was.exposure);
   const exposureField = field("Counted out of", exposure, "Such as the days or the people behind each count. It must be above 0."), alikeLine = tick("Rows that are alike resemble each other in the calculation, too (GEE, from 20 groups on)", alike), order = stepOrder(app, name, outcome, () => model.value === "ordered", was.order), counts = () => ["poisson", "negative_binomial"].includes(model.value);
+  const fillsLine = h("div", null, tick("Fill blanks in the factors 20 times", fills), h("small", null, "Otherwise rows with a blank are left out. The ranges allow for how much the fills differ. It is for this answer only and never for a model."));
   /** Which other fields a kind of outcome needs. */
   const fit = () => {
     exposureField.hidden = !counts();
     cluster.node.hidden = ["negative_binomial", "huber"].includes(model.value);
     alikeLine.hidden = cluster.node.hidden || !cluster.chosen.length || model.value === "ordered";
+    fillsLine.hidden = !!model.value || cluster.chosen.length > 0 || !!averages.value || products().length > 0;
     if (model.value === "ordered") averagesField.hidden = weightsField.hidden = true;
     else averagesField.hidden = averages.options.length === 1;
   };
   model.addEventListener("change", () => { fit(); order.fill(); });
-  for (const box of [cluster.node, factors]) box.addEventListener("change", fit);
+  for (const box of [cluster.node, factors, averages, crossings]) box.addEventListener("change", fit);
   const products = () => [...crossed].map((k) => JSON.parse(k)).filter((two) => two.every((f) => factors.chosen.includes(f)));
   averages.addEventListener("change", offerMore);
   for (const box of [factors, outcome]) for (const act of [offer, offerMore]) box.addEventListener("change", act);
   const ready = Promise.all([offer(), offerMore(), order.fill()]).then(fit);
   return Object.assign(form("Estimate", async () => {
-    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: !cluster.node.hidden && cluster.chosen.length ? cluster.chosen : null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), products: products().length ? products() : null, averages: averagesField.hidden ? null : averages.value || null, weights: averages.value ? weights.value : "equal", model: model.value || null, exposure: counts() && exposure.value ? exposure.value : null, order: model.value === "ordered" ? order.chosen : null, alike: !alikeLine.hidden && alike.checked, where: where(), family: family() });
+    const r = await app.act("regression", { table: name, outcome: outcome.value, factors: factors.chosen, cluster: !cluster.node.hidden && cluster.chosen.length ? cluster.chosen : null, references: Object.fromEntries(factors.chosen.filter((f) => base.get(f)?.box.value).map((f) => [f, base.get(f).box.value])), products: products().length ? products() : null, averages: averagesField.hidden ? null : averages.value || null, weights: averages.value ? weights.value : "equal", model: model.value || null, exposure: counts() && exposure.value ? exposure.value : null, order: model.value === "ordered" ? order.chosen : null, alike: !alikeLine.hidden && alike.checked, fill_blanks: !fillsLine.hidden && fills.checked, where: where(), family: family() });
     answer({ app, name, ...rest }, r, drawAnswer("regression", r, { outcome: outcome.value }));
-  }, field("Outcome", outcome), field("What the outcome is", model), exposureField, order.box, factors, bases, averagesField, weightsField, fold("Options", crossings, cluster.node, alikeLine, familyBox, whereBox)), { ready });
+  }, field("Outcome", outcome), field("What the outcome is", model), exposureField, order.box, factors, bases, averagesField, weightsField, fold("Options", crossings, cluster.node, alikeLine, fillsLine, familyBox, whereBox)), { ready });
 }
 
 /** The shared layout of every test: the answer first, then what to check, the charts, and the method folded away. */

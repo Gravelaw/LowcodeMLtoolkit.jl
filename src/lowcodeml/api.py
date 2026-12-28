@@ -600,7 +600,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     async def upload(project: str, name: str, request: Request) -> dict:
         store = workspace.store(project)
         if (
-            Path(name).suffix.lower() not in DATA_FILES | {CATALOG}
+            Path(name).suffix.lower() not in DATA_FILES | {CATALOG, ".geojson"}
             or name != Path(name.replace("\\", "/")).name
         ):
             raise PipelineError(

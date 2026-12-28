@@ -12,7 +12,7 @@ function perRow(count, wide, least) {
   return most === 3 && count === 4 ? 2 : most;
 }
 /** An axis of one panel for a place in the whole drawing. `local` takes that place into the panel. */
-const spread = (axis, local, whole) => ({ ...axis, whole, back: (p) => axis.back(local(p)), moved: (range, p, factor, by) => axis.moved(range, local(p), factor, by) });
+const spread = (axis, local, whole) => ({ ...axis, place: axis, whole, back: (p) => axis.back(local(p)), moved: (range, p, factor, by) => axis.moved(range, local(p), factor, by) });
 
 /**
  * parts: [{name, rows, svg}], where svg is the chart of that group. `own` gives each its own axes, and then none can be
@@ -24,7 +24,7 @@ export function panels(title, parts, { column, own = false }) {
   const ranges = (view) => {
     const key = JSON.stringify([view.logX, view.logY, [...(view.hidden ?? [])], view.form]);
     if (!known.has(key)) {
-      const all = parts.map((p) => p.svg.plot.draw({ ...p.svg.plot.start, ...view, x: undefined, y: undefined, pins: [], refs: [], tall: undefined, order: undefined }, s("g")).axes);
+      const all = parts.map((p) => p.svg.plot.draw({ ...p.svg.plot.start, ...view, x: undefined, y: undefined, pins: [], notes: [], tall: undefined, order: undefined }, s("g")).axes);
       known.set(key, Object.fromEntries(["x", "y"].map((side) => {
         const ends = all.map((axes) => axes[side]).filter(Boolean);
         return [side, ends.length && ends[0].kind === "number" ? [Math.min(...ends.map((a) => a.whole[0])), Math.max(...ends.map((a) => a.whole[1]))] : undefined];
@@ -36,7 +36,7 @@ export function panels(title, parts, { column, own = false }) {
     const t = view.text ?? 1, wide = view.wide ?? 640, whole = own ? {} : ranges(view), first = parts[0].svg.plot.made;
     const across = perRow(parts.length, wide, (first.can?.least ? LIST : NARROW) * t), down = Math.ceil(parts.length / across), cell = (wide - GAP * (across - 1)) / across, head = HEAD * t;
     const tall = view.tall ? Math.floor(view.tall / down - head - GAP) : first.can?.least || !first.can?.tall ? undefined : 230 * t;
-    const made = parts.map((p) => p.svg.plot.draw({ ...p.svg.plot.start, ...view, x: view.x ?? whole.x, y: view.y ?? whole.y, wide: cell, tall, pins: [], order: undefined, first: undefined }, s("g")));
+    const made = parts.map((p) => p.svg.plot.draw({ ...p.svg.plot.start, ...view, x: view.x ?? whole.x, y: view.y ?? whole.y, wide: cell, tall, pins: [], notes: [], order: undefined, first: undefined }, s("g")));
     const targets = [], frames = [], marks = [], tops = [];
     let top = 0;
     for (let i = 0; i < parts.length; i += across) {

@@ -605,10 +605,27 @@ class Project:
         colour: str | None = None,
         **more: Any,
     ) -> dict:
-        """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options (see the guide)."""
+        """The chart that fits these columns. Options: summary, kind, also, panels, where, columns, options, notes (see the guide)."""
         from .chartmaker import chart, with_unused
 
         return with_unused(chart(self.store, table, across, up, colour, **more))
+
+    def add_borders(self, file: str | Path, name: str | None = None) -> dict:
+        """Keep a GeoJSON file with borders in the project, for charts of the kind map."""
+        from .borders import add_borders
+
+        return add_borders(self.store, file, name)
+
+    def borders(self) -> list[dict]:
+        """The borders in this project, with the columns of names in each."""
+        from .borders import borders
+
+        return borders(self.store)
+
+    def remove_borders(self, name: str) -> dict:
+        from .borders import remove_borders
+
+        return remove_borders(self.store, name)
 
     def find_kind(self, text: str) -> list[dict]:
         """Kinds of chart by their name here, in Plotly, in Seaborn or in Altair."""
@@ -629,9 +646,9 @@ class Project:
 
     def open_chart(self, name: str) -> dict:
         """A saved chart, drawn from its table as it is now."""
-        from .chartmaker import open_chart
+        from .chartmaker import open_chart, with_unused
 
-        return open_chart(self.store, name)
+        return with_unused(open_chart(self.store, name))
 
     def delete_chart(self, name: str) -> dict:
         from .chartmaker import delete_chart
@@ -755,17 +772,40 @@ class Project:
 
         return compare_steps(self.store, table, outcome, steps, **options)
 
+    def survey_estimates(self, table: str, outcome: str, **options: Any) -> dict:
+        """What a sample says about everybody it stands for: an average, or the share of an answer. Options: weight (how
+        many each row stands for), layers and units (how the sample was drawn), label, by (groups to compare) or factors (a
+        regression), references, join_single, where, family."""
+        from .surveys import survey_estimates
+
+        return survey_estimates(self.store, table, outcome, **options)
+
+    def check_agreement(self, table: str, columns: list[str], **options: Any) -> dict:
+        """Do raters or instruments, one column each, agree? Labels get kappa (Cohen for two, Fleiss for more) and two
+        columns of numbers the limits of Bland and Altman. Options: kind ("labels" or "numbers"), weights ("linear" or
+        "squared", for labels in an order), order (the lowest first), where, family."""
+        from .agreement import check_agreement
+
+        return check_agreement(self.store, table, columns, **options)
+
+    def time_trend(self, table: str, value: str, time: str, **options: Any) -> dict:
+        """Does a number rise or fall over time, more than chance gives (Mann-Kendall, with Sen's slope)? Options: every,
+        combine, gaps, group and series, as in time_pattern, where, family."""
+        from .over_time import time_trend
+
+        return time_trend(self.store, table, value, time, **options)
+
     def relate(self, table: str, first: str, second: str, **options: Any) -> dict:
         """Test two columns together: a correlation for numbers, a chi-squared test for labels. Options: method and
-        factors (held equal) for numbers, exact for labels, where, family."""
+        factors (held equal) for numbers, exact or within (layers, such as sites) for labels, where, family."""
         from . import stats
 
         schema = self.frame(table).schema
         numbers = [schema[c].is_numeric() for c in (first, second) if c in schema]
         both = numbers == [True, True]
-        wrong = [k for k in (["exact"] if both else ["method", "factors"]) if options.pop(k, None)]
+        wrong = [k for k in (["exact", "within"] if both else ["method", "factors"]) if options.pop(k, None)]
         if wrong and both:
-            text = "The exact test is for labels, and these are two numbers. Leave it out, or set their type to category."
+            text = f"The {'exact test is' if wrong[0] == 'exact' else 'layers are'} for labels, and these are two numbers. Leave it out, or set their type to category."
             raise PipelineError(text)
         if wrong:
             text = "A correlation needs two numbers. To hold columns equal for labels, use a regression."

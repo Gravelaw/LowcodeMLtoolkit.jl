@@ -725,6 +725,9 @@ REPORTED = {
     "compare_shares": "compare_shares",
     "compare_ab": "compare_ab",
     "compare_steps": "compare_steps",
+    "check_agreement": "check_agreement",
+    "survey_estimates": "survey_estimates",
+    "time_trend": "time_trend",
     "relate_columns": "relate_columns",
     "regression": "regression",
     "survival_curves": "survival_curves",
@@ -750,7 +753,7 @@ def relate(store: Store, table: str, first: str, second: str, **options: Any) ->
     options = {k: v for k, v in options.items() if v is not None}
     types = data.table_types(store, table)
     numbers = all(types.get(c) in ("integer", "number", "amount", "amount_comma") for c in (first, second))
-    for option in ("exact",) if numbers else ("method", "factors"):
+    for option in ("exact", "within") if numbers else ("method", "factors"):
         if options.pop(option, None) and option != "method":
             kind = "two numbers" if option == "factors" else "labels"
             raise PipelineError(f"{option} is for {kind}, and these columns are something else.", "usage")
@@ -863,10 +866,19 @@ def title_of(tool: str, asked: dict, found: dict) -> str:
         return f"{asked['outcome']} by {asked['version']}{of}"
     if tool == "compare_steps":
         return f"{asked['outcome']} from step to step of {asked['steps']}{of}"
+    if tool == "check_agreement":
+        return f"Agreement of {listed(asked['columns'])}{of}"
+    if tool == "time_trend":
+        return f"Trend of {asked['value']}{of}"
+    if tool == "survey_estimates":
+        split = f" by {asked['by']}" if asked.get("by") else ""
+        split = f" explained by {listed(asked['factors'])}" if asked.get("factors") else split
+        return f"{asked['outcome']}{split}{of}, with weights"
     if tool == "compare_shares":
         return f"Share of {asked['outcome']}" + (f" by {asked['moment']}" if asked.get("moment") else "") + of
     if tool == "relate_columns":
-        return f"{asked['first']} and {asked['second']}{of}"
+        inside = f", inside each {asked['within']}" if asked.get("within") else ""
+        return f"{asked['first']} and {asked['second']}{inside}{of}"
     if tool == "regression":
         return f"{asked['outcome']} explained by {listed(asked['factors'])}{of}"
     if tool == "survival_curves":

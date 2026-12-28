@@ -85,6 +85,8 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `samples.py` | rows picked at random from a large table, without test rows, and more rows of a rare outcome |
 | `charts.py` | the numbers behind the everyday charts: histogram, boxes, bars of two labels, density grid |
 | `amounts.py` | areas, slopes, two dots with their distance, answers around a middle, bubbles, calendar, treemap, every pair of numbers; drawn by `ui/charts-amounts.js` |
+| `borders.py`, `ui/charts-map.js`, `ui/pages-borders.js` | files with borders that a person brings, matching their names, and one colour for each place |
+| `chartnotes.py`, `ui/chart-notes.js` | notes on charts: checking them, and where they stand |
 | `ui/charts-panels.js` | the same chart for each group, side by side with the same axes; the counting is in `chartmaker.py` |
 | `shapes.py` | density curves, violins, ridgelines, single rows, cumulative curves, trend and contour lines |
 | `chartmaker.py` | the chart builder: which kind fits which columns, and saved charts |
@@ -117,6 +119,9 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `more_groups.py`, `adjusted.py` | one control, the same people at several times, a value from before; averages with the others held equal |
 | `versions.py`, `plans.py` | A/B tests: visitors as planned, too early, then the difference; how many rows a test needs |
 | `kinds.py`, `families.py` | regressions for counts, ordered steps, far rows and rows in groups: their words, and the numbers behind them |
+| `agreement.py`, `layers.py` | whether raters or instruments agree; two answers compared inside layers such as sites |
+| `surveys.py`, `fills.py` | what a sample with weights says about everybody; blanks filled 20 times for a regression |
+| `over_time.py` | whether a number rises or falls over time |
 | `trends.py` | whether a share or a number rises or falls from step to step |
 | `verdicts.py`, `decide.py` | small enough to ignore, how sure that one is larger, shuffled averages; the numbers behind these, A/B tests and plans |
 | `share_tests.py`, `shares.py` | one share against an expected one, and shares of the same people at several moments; the numbers behind all tests of shares and the ranges of effect sizes |
@@ -143,6 +148,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `locked.py` | finds test rows of a split in other tables by their values; `data.scoped_file` is the one place that leaves them out, or hides the target when they cannot be found |
 | `ui/pages-maker.js` | the chart builder on Explore: its form and the saved charts |
 | `ui/pages-boards.js` | dashboards on Explore: filters, the charts and their menus |
+| `ui/pages-tests.js` | agreement, surveys and a trend over time, on Explore |
 | `ui/pages-survival.js` | time until something happens, on Explore and on Model |
 | `ui/pages-fill.js` | how models fill blanks: suggestions, other ways, the effect |
 | `ui/diagram.js` | the diagram of "Combine tables": boxes, lines, dragging and the keyboard |

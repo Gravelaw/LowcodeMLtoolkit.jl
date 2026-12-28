@@ -32,7 +32,7 @@ def test_what_stands_out_and_where_it_leads(page, workbench, tmp_path):  # noqa:
     first = cards.first.bounding_box()
     assert first["y"] + first["height"] < 844  # seen without scrolling
     questions = page.get_by_role("navigation", name="Ask a question").locator("li")
-    expect(questions).to_have_count(22)
+    expect(questions).to_have_count(25)
     assert all(questions.nth(i).bounding_box()["y"] < 840 for i in range(17))
 
     page.get_by_label("What do you want to understand?").select_option("churned")

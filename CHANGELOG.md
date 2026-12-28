@@ -15,6 +15,12 @@ A project made with one version opens in every later one. It may not open in an 
 - A regression can give the average of each group with the other factors held equal, and let the effect of one factor depend on another.
 - A regression also takes counts, steps in an order such as mild to severe, amounts with a few rows far from the rest, and rows in groups that resemble each other.
 - "Does it rise or fall from step to step?" on Explore looks for a trend over doses, grades or other steps in an order.
+- "Do raters or instruments agree?" gives kappa for labels, and the limits of Bland and Altman for two instruments.
+- "What does a survey say about everybody?" gives averages, shares and regressions with weights, layers and first units.
+- "Is there a trend or a season?" can test whether the trend is more than chance.
+- Two columns with two labels each can be compared inside layers, such as sites, and a regression can fill blanks 20 times instead of leaving rows out.
+- A chart can be a map, with your own file of borders. Nothing is loaded from the internet.
+- Notes on a chart, at a bar, a point, a line or a stretch. They move with zoom and appear in images, reports and dashboards. They replace the line at a value of your own.
 - Omega squared, Cramér's V and Cohen's dz for pairs now come with a 95% range.
 
 **Do again:** tests of two labels with two values each and few rows. Until now the app changed to Fisher's exact test by itself. It now keeps chi-squared and warns you, so choose the exact test if you want it.

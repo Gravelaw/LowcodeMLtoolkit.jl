@@ -90,6 +90,12 @@ KINDS = {
     "swarm": "c.swarm(t, ['age', 'city'].map((label) => ({label, points: many.map((i) => ({x: Math.sin(i),"
     " tone: i % 2 ? '--c1' : '--c2', tip: `${label} ${i}`}))})), 'push')",
 }
+KINDS["map"] = (
+    "c.placesMap(t, {limits: [4, 9], places: names.slice(0, 10).map((name, i) => ({name, value: i * 1.5, rows: 9, at: [i],"
+    " step: Math.min(2, Math.floor(i / 4))})), outlines: {wide: 400, high: 300, names, rings: names.map((_, i) =>"
+    " { const x = (i % 4) * 100, y = Math.floor(i / 4) * 100; return [[x, y, x + 95, y, x + 95, y + 95, x, y + 95]]; })}},"
+    " {measure: 'sales', by: 'city'})"
+)
 FIXED = {"shares", "slopes", "leaning", "calendar", "treemap", "matrix"}  # there is no axis to zoom
 
 
@@ -105,7 +111,7 @@ def show(page, workbench):  # noqa: F811
     def draw(code, more="{}"):
         page.evaluate(
             """async ([code, more]) => {
-              const c = {...await import("/charts.js"), ...await import("/charts-amounts.js"), ...await import("/charts-panels.js")}, t = "Test chart", many = Array.from({length: 80}, (_, i) => i);
+              const c = {...await import("/charts.js"), ...await import("/charts-amounts.js"), ...await import("/charts-panels.js"), ...await import("/charts-map.js")}, t = "Test chart", many = Array.from({length: 80}, (_, i) => i);
               const names = many.slice(0, 12).map((i) => `column ${i}`);
               const svg = new Function("c", "t", "many", "names", `return ${code}`)(c, t, many, names);
               const extra = new Function("c", "many", `return ${more}`)(c, many);
@@ -206,8 +212,10 @@ def test_every_kind_shows_values_and_zooms(page, strict, show, group):  # noqa: 
         panel = box.get_by_role("group", name="Adjust Test chart")
         for tick in panel.get_by_role("checkbox").all():
             tick.click()
-        for choice in panel.locator("fieldset select").all():
-            choice.select_option(index=choice.locator("option").count() - 1)
+        choices = panel.locator("fieldset select")
+        for n in range(choices.count()):
+            if n < choices.count():  # where a note stands decides what it asks for
+                choices.nth(n).select_option(index=choices.nth(n).locator("option").count() - 1)
         drawn = shown(page)
         assert "NaN" not in drawn and "Infinity" not in drawn, kind
         panel.get_by_role("button", name="Back to the standard look").click()
@@ -220,6 +228,47 @@ def test_every_kind_shows_values_and_zooms(page, strict, show, group):  # noqa: 
             kept,
         )
         assert size > 300 and "var(" not in kept and "<title>" in kept, kind
+
+
+MIDDLE = """(key) => { const {axes} = svg.plot.made, a = axes[key[0]], [low, high] = a.whole;
+    const v = low + (high - low) * (key.endsWith("_to") ? 0.6 : 0.4), names = a.names;
+    return names ? String(names[Math.floor(v)]) : a.dates ? new Date(v).toISOString().slice(0, 10) : String(v); }"""
+
+
+@pytest.mark.parametrize("group", [list(KINDS)[i::3] for i in range(3)], ids=["one", "two", "three"])
+def test_every_kind_takes_a_note_wherever_its_form_offers(page, strict, show, group):  # noqa: F811
+    for kind in group:
+        box = show(KINDS[kind])
+        box.get_by_role("button", name="Adjust").click()
+        form = box.locator("fieldset.notes")
+        if not form.count():  # neither names nor axes
+            assert kind in {"calendar", "leaning", "matrix", "swarm", "treemap"}, kind
+            continue
+        where = form.get_by_label("Where")
+        for way in where.locator("option").evaluate_all("(all) => all.map((o) => o.value)"):
+            where.select_option(way)
+            keys = {"point": ["x", "y"], "mark": []}.get(way) or (
+                [way[0], way] if way.endswith("_to") else [way]
+            )
+            for n, key in enumerate(keys if way != "mark" else []):
+                place = form.locator(".two").locator("input, select").nth(n)
+                value = page.evaluate(MIDDLE, key)
+                if place.evaluate("(n) => n.tagName") == "SELECT":
+                    place.select_option(value)
+                else:
+                    place.fill(value)
+            form.get_by_label("Note").fill("Strike in the harbour")
+            form.get_by_role("button", name="Add note").click()
+            drawn = shown(page)
+            assert "NaN" not in drawn and "Infinity" not in drawn, (kind, way)
+            assert page.evaluate("svg.plot.made.lost") == [], (kind, way)
+            expect(page.locator(".plot .note"), f"{kind} {way}").to_have_count(1)
+            assert "Strike in the harbour" in page.evaluate("c.picture(svg)"), (kind, way)
+            box.get_by_role("application").focus()
+            page.keyboard.press("n")
+            expect(box.get_by_role("status").last).to_contain_text("Note 1 of 1: Strike in the harbour, ")
+            form.get_by_role("button", name="Remove the note Strike in the harbour").click()
+            expect(page.locator(".plot .note")).to_have_count(0)
 
 
 DATED = {
@@ -366,9 +415,10 @@ def test_area_axes_colours_and_legend(page, strict, show):  # noqa: F811
     assert page.evaluate("c.picture(svg)").count("rgb(255, 0, 136)") == 40
     box.get_by_label("Name of Even").fill("Every other")
     box.get_by_label("Name of Even").press("Enter")
-    box.get_by_label("At", exact=True).fill("25")
-    box.get_by_label("Text", exact=True).first.fill("Goal")
-    box.get_by_role("button", name="Add line").click()
+    box.get_by_label("Where").select_option("y")
+    box.locator(".notes .two input").fill("25")
+    box.get_by_label("Note", exact=True).fill("Goal")
+    box.get_by_role("button", name="Add note").click()
     kept = page.evaluate("c.picture(svg, document.querySelector('.legend'))")
     assert "Every other" in kept and "Goal" in kept
 

@@ -8,6 +8,7 @@ import re
 import polars as pl
 import pytest
 from playwright.sync_api import expect
+from test_borders import borders_file
 from test_ui import page, workbench  # noqa: F401
 
 import lowcodeml as lc
@@ -289,12 +290,14 @@ KINDS_TO_KEEP = [
     {"across": "income", "up": "age", "kind": "trend"},
     {"across": "branch", "colour": "shift", "up": "income", "summary": "mean", "kind": "gaps"},
     {"across": "branch", "up": "income", "summary": "sum", "kind": "treemap"},
+    {"across": "branch", "up": "income", "summary": "mean", "kind": "map"},
     {"across": "shift", "up": "income", "summary": "mean", "kind": "bars", "panels": "branch"},
     {"across": "shift", "up": "income", "kind": "box", "panels": "branch"},
 ]
 
 
-def test_no_kind_of_chart_gives_away_what_is_left_out(page, workbench, staff):
+def test_no_kind_of_chart_gives_away_what_is_left_out(page, workbench, staff, tmp_path):
+    staff.add_borders(borders_file(tmp_path, places=["north", "south", "west", "island"]))
     page.goto(workbench)
     expect(page.get_by_role("link", name="staff").first).to_be_visible()
     for i, asked in enumerate(KINDS_TO_KEEP):

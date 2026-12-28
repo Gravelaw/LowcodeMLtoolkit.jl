@@ -13,7 +13,7 @@ from typing import Any
 
 import polars as pl
 
-from . import amounts, charts, cluster, codes, explore, shapes
+from . import amounts, borders, chartnotes, charts, cluster, codes, explore, shapes
 from . import data as tables
 from .chartkinds import DATE, KINDS, LABEL, NUMBER, find_kind, fitting
 from .portable import ROW, PipelineError, rename_in_formula
@@ -25,7 +25,19 @@ MANY_ROWS = 20_000  # from here on points hide each other
 MANY_LABELS = 6
 FEW_NUMBERS = 12  # whole numbers with so few different values are codes, such as a phase or a grade
 # What can be drawn of a yes or no: its share.
-YES_NO = ("bars", "line", "averages", "beside", "stacked", "share", "heatmap", "slope", "gaps", "lollipop")
+YES_NO = (
+    "bars",
+    "line",
+    "averages",
+    "beside",
+    "stacked",
+    "share",
+    "heatmap",
+    "slope",
+    "gaps",
+    "lollipop",
+    "map",
+)
 SAID = {
     "sum": "total",
     "mean": "average",
@@ -34,7 +46,19 @@ SAID = {
     "max": "highest value",
     "unique": "number of different values",
 }
-SETTINGS = ("kind", "across", "up", "also", "colour", "panels", "summary", "where", "columns", "options")
+SETTINGS = (
+    "kind",
+    "across",
+    "up",
+    "also",
+    "colour",
+    "panels",
+    "summary",
+    "where",
+    "columns",
+    "options",
+    "notes",
+)
 MAPS = ("together", "groups", "matrix")  # they take a list of columns
 MOST = 30
 ORDERED = (
@@ -64,6 +88,7 @@ OPTIONS: dict[str, tuple[str, ...]] = {
     "area": ("parts",),
     "calendar": ("week",),
     "lean": ("middle", "order", "groups"),
+    "map": ("borders", "names_in", "classes"),
     "curve": ("smoothing",),
     "violin": ("smoothing", "order", "groups"),
     "ridges": ("smoothing", "order", "groups"),
@@ -155,6 +180,7 @@ def chart(
     options: dict[str, Any] | None = None,
     also: str | None = None,
     panels: str | None = None,
+    notes: list[dict] | None = None,
     loose: bool = False,
 ) -> dict:
     """The chart that fits these columns, or one of the `kind` you name, as numbers and a sentence.
@@ -162,7 +188,8 @@ def chart(
     `across` is a label, a number, or a date with a period such as `signup:month`. `up` is a number; without it rows
     are counted. `summary` (sum, mean, median, min, max, unique) makes one figure per group. `colour` splits by a
     label. `also` is a second number: the size of a bubble, or the other one of two dots. `panels` draws the same
-    chart again for each of up to 12 values of a label, all with the same axes. With `loose`, a kind that does not
+    chart again for each of up to 12 values of a label, all with the same axes. `notes` are texts at places of
+    the axes, `{"text", "x", "y", "x_to", "y_to"}` or `{"text", "mark"}`: see chartnotes.py. With `loose`, a kind that does not
     fit gives way to the suggested one instead of being refused.
     The answer has `settings`, which draw the same chart again, and `result`, the numbers of that kind.
     """
@@ -179,6 +206,7 @@ def chart(
     axes = options.pop("axes", "same")
     if axes not in ("same", "own"):
         raise PipelineError("axes must be same or own.")
+    notes = chartnotes.checked(notes) if notes else None
     s = {"across": across, "up": up, "colour": colour, "summary": summary if up else None, "also": also}
     lf, _ = explore.filtered(store, table, where)
     schema = lf.collect_schema()
@@ -222,6 +250,8 @@ def chart(
     yes_no = bool(s["up"]) and schema.get(s["up"]) == pl.Boolean
     if holds["across"] == NUMBER and s["up"] and (summary or yes_no):
         holds["across"] = LABEL  # one figure for each number, such as an average per age
+    if kind == "map" and holds["across"] == NUMBER:
+        holds["across"] = LABEL  # places often go by number, such as 0301
     if holds["across"] == DATE and s["up"] and not summary:
         s["summary"] = "mean"
     if holds["across"] == LABEL and s["up"] and (s["colour"] or yes_no) and not summary:
@@ -239,6 +269,8 @@ def chart(
         # A course over visits reads best as a line. Without a figure for each visit, their spread comes first.
         course = s["up"] and s["summary"] and s["colour"] and _goes_on(store, table, s["across"])
         kinds = ["line", *kinds] if course else [*kinds, "line"]
+    if kinds and holds["across"] == LABEL and not s["colour"] and (kind == "map" or borders.borders(store)):
+        kinds.append("map")
     if yes_no:
         kinds = [k for k in kinds if k in YES_NO]
         kinds = kinds if s["colour"] else [k for k in kinds if k != "gaps"]
@@ -268,12 +300,14 @@ def chart(
         s["also"] = s["also"] or other
     else:
         s["also"] = None
-    one_each = ("line", "bars", "lollipop", "slope", "gaps", "calendar")
+    one_each = ("line", "bars", "lollipop", "slope", "gaps", "calendar", "map")
     if chosen == "averages" or (chosen in one_each and s["up"] and not s["summary"]):
         s["summary"] = "mean"
     kept = {k: options[k] for k in OPTIONS.get(chosen, ()) if k in options}
     order, most = _arrangement(kept)
     result = _draw(store, table, chosen, s, where, columns, kept, turn=kind is None)
+    if chosen == "map":  # a file of borders that is added later never changes this chart
+        kept |= {"borders": result["borders"], "names_in": result["names_in"]}
     _arrange(result, order, most)
     result.setdefault("notes", [])
     if panels:
@@ -296,7 +330,7 @@ def chart(
     if holds["across"] == DATE and "by" in result:
         s["across"] = result["by"][0] if isinstance(result["by"], list) else result["by"]
     settings = {"kind": chosen, **s, "panels": panels, "where": where}
-    settings |= {"columns": columns if maps else None, "options": kept}
+    settings |= {"columns": columns if maps else None, "options": kept, "notes": notes}
     return {
         "table": table,
         "kind": chosen,
@@ -312,13 +346,14 @@ def chart(
 
 
 def with_unused(drawn: dict) -> dict:
-    """The same chart with a note on options that its kind does not have. Not for the page: there the settings of
+    """The same chart with a note on options that its kind does not have, and on notes whose place is gone. Not for the page: there the settings of
     other kinds stay on purpose, for when somebody changes the kind back."""
     if drawn["unused"]:
         names = " and ".join(drawn["unused"])
         drawn["result"]["notes"].append(
             f"Not used: {names}. A chart of the kind {drawn['kind']} has no such option."
         )
+    drawn["result"]["notes"] += chartnotes.lost(drawn["settings"].get("notes") or [], drawn["result"])
     return drawn
 
 
@@ -655,6 +690,8 @@ def _draw(
         return amounts.lean(store, table, across, colour, middle=options.get("middle"), **figure)
     if kind == "calendar":
         return amounts.calendar(store, table, across, week=options.get("week", "monday"), **figure)
+    if kind == "map":
+        return borders.places_map(store, table, across, **figure, **options)
     if kind == "treemap":
         return amounts.treemap(store, table, across, colour, **figure)
     if kind == "bubbles":

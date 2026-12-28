@@ -120,6 +120,10 @@ KINDS: dict[str, Kind] = {
     ),
     "calendar": Kind("Calendar", "Which days stand out?", "a date", "calendar weather heatmap calmap"),
     "treemap": Kind("Treemap", "Which parts are large?", "a label, and rows or a total", "treemap px.treemap"),
+    "map": Kind(
+        "Map", "Where is it high, and where is it low?", "a label with places, and a file with their borders",
+        "map choropleth px.choropleth scatter_geo mark_geoshape geoshape geoplot",
+    ),
     "matrix": Kind(
         "Every pair of numbers", "Which pairs are worth a look?", "three to five numbers",
         "scatter matrix pairplot pairgrid splom scatter_matrix px.scatter_matrix",
@@ -159,7 +163,7 @@ LEFT_OUT: dict[str, tuple[str, str, str]] = {
     "Pie": (
         "pie px.pie mark_arc sunburst icicle funnel_area gauge", "angles are hard to compare", "share"
     ),
-    "Map": ("map mapbox scatter_map choropleth scatter_geo density_map geoshape", "it needs a network", "bars"),
+    "Street map": ("mapbox tiles scatter_map scatter_mapbox density_map density_mapbox", "its pictures come from a network", "map"),
     "Streamgraph": ("streamgraph stream graph", "it has no base line", "line"),
     "Ternary and physics": ("ternary smith carpet quiver streamline", "it is made for physics", "scatter"),
     "Network graph": ("network graph node link force directed", "it cannot be read when it is large", "together"),

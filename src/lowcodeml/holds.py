@@ -33,12 +33,14 @@ GROUPS_LEFT = "“hidden” stands for groups with fewer than {} {}, and for oth
 _COUNTS = {
     **dict.fromkeys(("summarize", "line", "bars", "beside", "stacked", "share", "heatmap"), ("n", "rows")),
     **dict.fromkeys(("histogram", "box", "steps", "boxes", "averages", "density", "hexagons"), ("rows",)),
+    "map": ("rows",),
     **{
         "groups": ("size",),
         "compare_groups": ("n",),
         "compare_shares": ("n", "count"),
         "compare_ab": ("n", "count"),
         "compare_steps": ("n", "count"),
+        "survey_estimates": ("n",),
         "survival_curves": ("rows",),
         "survival_table": ("rows",),
     },
@@ -792,6 +794,7 @@ _COUNTED = {
     "compare_shares",
     "compare_ab",
     "compare_steps",
+    *("check_agreement", "survey_estimates", "time_trend"),
 }
 _OF_RUNS = {"compare_runs", "compare", "importance", "summary"}
 
@@ -799,7 +802,16 @@ _OF_RUNS = {"compare_runs", "compare", "importance", "summary"}
 def _cells(action: str, params: dict, schema: pl.Schema) -> list[str]:
     """What a result is split by, where its own lines are no groups that `_grouped_by` knows."""
     if action in ("relate_columns", "relate_categories"):
-        return [c for c in (params["first"], params["second"]) if not schema[c].is_numeric()]
+        inside = [params["within"]] if params.get("within") else []
+        return [
+            c for c in (params["first"], params["second"]) if inside or not schema[c].is_numeric()
+        ] + inside
+    if action == "check_agreement":
+        labels = params.get("kind") == "labels" or params.get("weights")
+        return [c for c in params["columns"] if labels or not schema[c].is_numeric()]
+    if action == "survey_estimates":
+        whose = [] if schema[params["outcome"]].is_numeric() else [params["outcome"]]
+        return [*([params["by"]] if params.get("by") else []), *whose]
     if action == "compare_visits":
         return [params["arm"], params["visit"]]
     if action == "compare_ab":
@@ -927,7 +939,7 @@ def _columns(df: pl.DataFrame) -> list[list]:
 _OF_A_NUMBER = {"box", "steps", "violin", "ridges", "strip", "swarm"}
 _BY_COLOUR = {
     *("line", "bars", "beside", "stacked", "share", "heatmap", "averages", "groups"),
-    *("area", "slope", "gaps", "lollipop", "lean", "calendar", "treemap"),
+    *("area", "slope", "gaps", "lollipop", "lean", "calendar", "treemap", "map"),
     *_OF_A_NUMBER,
 }
 

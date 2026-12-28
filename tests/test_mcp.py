@@ -620,7 +620,7 @@ def test_every_kind_of_result_gets_a_title_from_its_question():
         "runs": [1, 2],
     }
     asked |= {"outcome": "pay", "factors": ["a", "b"], "time": "days", "event": "left", "segments": ["city"]}
-    asked |= {"version": "city", "steps": "grade"}
+    asked |= {"version": "city", "steps": "grade", "columns": ["a", "b"]}
     titles = {tool: report.title_of(tool, asked, {"run": "0001"}) for tool in report.REPORTED}
     assert titles["survival_factors"] == "Time until left, explained by a and b in t"
     assert titles["compare_runs"] == "Scores of the runs 1 and 2" and all(titles.values())

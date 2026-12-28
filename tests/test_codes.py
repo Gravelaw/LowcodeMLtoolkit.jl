@@ -5,6 +5,7 @@ import json
 import numpy as np
 import polars as pl
 import pytest
+from test_borders import borders_file
 
 import lowcodeml as lc
 from lowcodeml import (
@@ -82,6 +83,7 @@ ASKED = {
     "strip": {"across": "phase", "up": "spent"},
     "swarm": {"across": "phase", "up": "spent"},
     "averages": {"across": "phase", "up": "spent"},
+    "map": {"across": "phase", "up": "spent"},
     "scatter": {"across": "age", "up": "spent", "colour": "phase"},
     "bubbles": {"across": "age", "up": "spent", "also": "size", "colour": "phase"},
 }
@@ -90,6 +92,7 @@ ASKED = {
 def test_every_chart_says_the_name(project):
     asked = {k: v for k, v in ASKED.items() if k in KINDS}
     assert len(asked) > 15
+    project.add_borders(borders_file(project.store.path.parent, places=list(PHASE.values())))
     for kind, columns in asked.items():
         name_all(project)
         drawn = chartmaker.chart(project.store, "t", kind=kind, **columns)["result"]

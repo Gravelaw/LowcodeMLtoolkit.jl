@@ -1,9 +1,10 @@
 // The charts of Explore, one function per kind: (app, name of the table, result, settings) => what to show.
 // The server counts all rows, chooses the kind (chartmaker.py) and writes the sentence above the chart. The settings
 // are those that draw the same chart again, so a saved chart and a chart on a dashboard need nothing else.
-import { button, field, fold, h, input, notice, num, pct, plural, section } from "./core.js";
+import { button, field, fold, h, input, notice, num, pct, plural, section, table } from "./core.js";
 import { DASHES, bars, boxPlot, chart, contourLines, curve, densityGrid, grouped, heatmap, histogram, intervals, lanes, legendOf, line, lines, outlines, padded, scatterPlot, timeline } from "./charts.js";
 import { areas, bubbleChart, calendar, dots, leaning, matrix, slopes, treemap } from "./charts-amounts.js";
+import { placesMap, stepsOf } from "./charts-map.js";
 import { panels } from "./charts-panels.js";
 import { openClean } from "./pages-quality.js";
 
@@ -17,11 +18,13 @@ export const whereField = (app) => {
 const TONES = ["--c1", "--c2", "--c3"];
 
 /** Heading, sentence and chart. `more` are further words for the note, `rest` goes to the chart. */
-function shown(app, name, r, s, title, { more = [], action, ...rest }) {
+function shown(app, name, r, s, title, { more = [], action, numbers = false, ...rest }) {
   if (app.bare) return { title, ...rest }; // one of several panels
   const note = [`${sentence(r.scope.note)}.`, r.blank && `${plural(r.blank, "row")} without a value ${r.blank === 1 ? "is" : "are"} left out.`, ...more, ...(r.notes ?? [])].filter(Boolean).join(" ");
   const keep = (extra) => app.keep({ from: r, title, table: name, text: r.sentence, scope: r.scope.note, notes: [r.doubt].filter(Boolean), chart: s, ...extra });
-  return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), chart({ title, note, keep, board: app.board && (() => app.board(name, s)), choose: app.choose, ...rest }))];
+  const drawn = chart({ title, note, keep, board: app.board && (() => app.board(name, s)), choose: app.choose, notes: s.notes ?? [], onNotes: app.noted && ((notes) => app.noted(s, notes)), ...rest });
+  // On a dashboard there is no room for the numbers beside a picture; there they are behind “Table”.
+  return [section(title, action, h("p", { class: "lead" }, r.sentence), doubt(app, name, r), numbers && !app.choose ? h("div", { class: "with-numbers" }, drawn, table(rest.data.columns.filter((c) => c.key !== "step"), rest.data.rows, { label: `Numbers of ${title}` })) : drawn)];
 }
 const others = (r, column) => r.left_out_count > 0 && `Not drawn: ${plural(r.left_out_rows, "row")} with ${num(r.left_out_count)} other ${r.left_out_count === 1 ? "value" : "values"} of ${column} (${r.left_out.join(", ")}${r.left_out_count > r.left_out.length ? " and more" : ""}).`;
 /** A column, or a part of a date, in words: "weekday of signup", "signup by month". */
@@ -281,12 +284,21 @@ function everyPair(app, name, r, s) {
   return shown(app, name, r, s, title, { action, data: { columns: [{ key: "first" }, { key: "second" }, { key: "value", label: "rank correlation", num: true, sort: true }, { key: "rows", num: true }], rows: r.pairs }, svg: matrix(title, r) });
 }
 
-const DRAW = { line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, distance: missed, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, matrix: everyPair };
+/** One figure for each place, inside the borders that the user brought. */
+function places(app, name, r, s) {
+  const by = byWords(r.by), say = r.share ? (v) => pct(v, 1) : num, figure = r.share ? `Share of ${s.up}` : figureOf(r, s), title = `${figure} by ${by} on a map`;
+  const steps = stepsOf(r.limits, r.share ? (v) => pct(v, 0) : undefined), rows = [...r.places.map((p) => ({ ...p, step: steps[p.step] })), ...r.without.map((p) => ({ ...p, step: "not in the borders" }))];
+  const data = { columns: [{ key: "name", label: by, head: true }, { key: "value", label: figure, num: true, sort: true, ...(r.share ? { render: (row) => say(row.value) } : {}) }, ...(r.how === "rows" ? [] : [{ key: "rows", num: true, sort: true }]), { key: "step", label: "colour" }], rows };
+  return shown(app, name, r, s, title, { data, numbers: true, svg: placesMap(title, { ...r, places: r.places.map((p) => ({ ...p, pick: pick([r.by, p.name]) })) }, { say, brief: r.share ? (v) => pct(v, 0) : undefined, measure: figure, by }),
+    more: [`Borders: ${r.borders}, matched by ${r.names_in}.`, r.limits.length > 0 && (r.classes === "width" ? "Each colour is as wide as the others." : "Each colour has about as many places as the others.")] });
+}
+
+const DRAW = { map: places, line: summary, bars: summary, beside: pairs, stacked: pairs, share: pairs, heatmap: crossing, histogram: spread, box: boxes, steps: boxes, averages, curve: curves, cumulative: curves, violin: shapes, ridges: shapes, strip: shapes, swarm: shapes, scatter, trend: scatter, smooth: scatter, distance: missed, contours: hills, density, hexagons: density, together, groups: groupMap, area: overTime, slope: change, gaps: distances, lollipop: distances, lean: answers, bubbles, calendar: days, treemap: fields, matrix: everyPair };
 
 /** A chart of any kind, or the same chart for each group. `drawn` = {kind, result, settings}. */
 export function drawChart(app, name, { kind, result: r, settings: s }) {
   if (!r.panels) return DRAW[kind](app, name, r, s);
-  const bare = { ...app, bare: true }, whole = DRAW[kind](bare, name, r, s), column = r.panels_of;
+  const bare = Object.assign(Object.create(app), { bare: true }), whole = DRAW[kind](bare, name, r, s), column = r.panels_of;
   // The colours belong to the same groups in every panel, also in one where another group is larger.
   const parts = r.panels.map((p) => ({ ...p, ...DRAW[kind](bare, name, { ...p.result, colours: whole.top }, s) }));
   const [first] = parts, title = `${whole.title}, for each ${column}`;
