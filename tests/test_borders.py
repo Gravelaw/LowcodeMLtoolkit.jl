@@ -254,6 +254,7 @@ def test_notes_are_kept_with_the_chart_and_say_when_their_place_is_gone(atlas):
         ({"text": "a", "x": 1, "mark": "b"}, "needs a place"),
         ({"text": "a", "x": 5, "x_to": 3}, "must end after it starts"),
         ({"text": "a", "x": 5, "x_to": "b"}, "of the same kind"),
+        ({"text": "a", "x": "2024-03-15", "x_to": "2024-03-01"}, "must end after it starts"),
         ({"text": "a", "x": float("nan")}, "must be a number"),
         ({"text": "a", "x": 1, "colour": "red"}, "no 'colour'"),
     ],
@@ -389,3 +390,29 @@ def test_zero_is_on_the_side_above_it(tmp_path):
         ]
         zero = r["limits"].index(0) + 1
         assert {one["name"] for one in r["places"] if one["step"] < zero} == {"a", "b"}
+
+
+def test_without_a_choice_the_borders_that_fit_best_are_taken(atlas, tmp_path):
+    other = ["Alba", "Oslo", "Cres", "Dol", "Eton", "Fano", "Gozo", "Hven", "Ios"]
+    atlas.add_borders(borders_file(tmp_path, "others.geojson", other), "others")
+    assert drawn(atlas)["result"]["borders"] == "counties"
+    pl.DataFrame({"isle": other * 2, "n": range(18)}).write_parquet(tmp_path / "isles.parquet")
+    atlas.add(tmp_path / "isles.parquet", "isles")
+    r = atlas.chart("isles", "isle", "n", kind="map", summary="mean")["result"]
+    assert r["borders"] == "others" and len(r["places"]) == 9
+
+
+def test_places_that_share_the_highest_figure_are_said(atlas, tmp_path):
+    frame = pl.DataFrame({"county": COUNTIES[:5], "n": [7, 7, 7, 1, 2]})
+    frame.write_parquet(tmp_path / "even.parquet")
+    atlas.add(tmp_path / "even.parquet", "even")
+    said = atlas.chart("even", "county", "n", kind="map", summary="mean")["result"]["sentence"]
+    assert "and 2 other places" in said and "highest in" in said
+
+
+def test_a_place_with_blanks_only_has_no_total(atlas, tmp_path):
+    frame = pl.DataFrame({"county": COUNTIES[:4], "n": [None, 3, 4, 5]})
+    frame.write_parquet(tmp_path / "gap.parquet")
+    atlas.add(tmp_path / "gap.parquet", "gap")
+    r = atlas.chart("gap", "county", "n", kind="map", summary="sum")["result"]
+    assert {one["value"] for one in r["places"]} == {3, 4, 5}

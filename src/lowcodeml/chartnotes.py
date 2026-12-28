@@ -60,7 +60,11 @@ def checked(notes: Any) -> list[dict]:
                     raise PipelineError(
                         f"The two ends of the note '{text}' must be of the same kind.", "usage"
                     )
-                if isinstance(at[low], float | int) and at[low] >= at[high]:
+                both = [at[low], at[high]]
+                dates = all(isinstance(v, str) and _DAY.fullmatch(v) for v in both)
+                if (dates and both[0].replace("T", " ") > both[1].replace("T", " ")) or (
+                    isinstance(both[0], float | int) and both[0] >= both[1]
+                ):
                     raise PipelineError(
                         f"The stretch of the note '{text}' must end after it starts.", "usage"
                     )

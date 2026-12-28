@@ -853,7 +853,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--pair", type=_names, metavar="a,b", help="columns that link two measurements of one case"
     )
     p.add_argument("--rank", action="store_true", help="compare typical values by rank instead of averages")
-    p.add_argument("--shuffle", action="store_true", help="with --rank: a p-value from shuffled groups")
+    p.add_argument(
+        "--shuffle", action="store_true", help="a p-value from shuffled groups, for averages or with --rank"
+    )
     text = "with --rank: which row stands for a person who has several"
     p.add_argument("--one-row", choices=["first", "last", "average"], help=text)
     p.add_argument("--smallest", type=float, metavar="SIZE", help="the smallest difference that matters")

@@ -58,6 +58,12 @@ def time_trend(
         )
     from .forecasting import _periods_of
 
+    if gaps == "zero" and counted.least(store) and any("are left out." in note for note in found["notes"]):
+        raise PipelineError(
+            f"Some periods hold fewer than {counted.least(store)} people and are not shown, so they can't count as zero. Leave gaps "
+            "out, or choose a longer period.",
+            "not_sent",
+        )
     y = np.array([np.nan if p["value"] is None else p["value"] for p in found["points"]], dtype=float)
     known = np.isfinite(y)
     if known.sum() < FEWEST:
@@ -87,11 +93,22 @@ def time_trend(
         text = (
             f"Each period is much like the one before it ({carry:.2f} on a scale from 0 to 1). So the {len(y):,} periods say about as "
             f"much as {max(got['free'] + 2, 3):.0f} separate ones, and a slow swing can look like a trend."
+            + (
+                " With so few periods, about one series in ten without a trend seems to have one."
+                if known.sum() < 30
+                else ""
+            )
         )
         checks.append(stats._check("neighbours that are alike", False, text))
     else:
         text = f"How much each period is like the one before it is allowed for ({carry:.2f} on a scale from 0 to 1)."
         checks.append(stats._check("neighbours that are alike", True, text))
+    if got["further"] > 0.25:
+        text = (
+            "Periods are also like the one two before them, more than their neighbours explain. The p-value doesn't allow for that, "
+            "so it can be much too small."
+        )
+        checks.append(stats._check("alike over two periods", False, text))
     if season > 1:
         text = f"The season of {season} {many} was taken out first, so a high or low season at either end doesn't count as a trend."
         checks.append(stats._check("season", True, text))
@@ -208,6 +225,13 @@ def of_periods(y: np.ndarray, season: int = 1) -> dict:
     carry = 0.0
     if whole > 0 and len(beside):
         carry = max(0.0, float(ranks[beside + 1] @ ranks[beside]) / whole * (m - 1) / len(beside))
+    # How much is left between a period and the one two before, beyond what goes through the one between.
+    two = np.flatnonzero((t[2:] - t[:-2]) == 2)
+    further = 0.0
+    if whole > 0 and len(two) and carry < 0.99:
+        second = float(ranks[two + 2] @ ranks[two]) / whole * (m - 1) / len(two)
+        beyond = (second - carry**2) / (1 - carry**2)
+        further = beyond if beyond > 2 / math.sqrt(m) else 0.0
     carry = min(0.98, carry + (1 + 4 * carry) / m)
     where = scipy.stats.rankdata(t) * 2 - m - 1.0
     # w' R w with R = carry ** |lag|, in one pass over the periods
@@ -233,11 +257,12 @@ def of_periods(y: np.ndarray, season: int = 1) -> dict:
         "slope": slope,
         "interval": agree([low, high], 0.0, p, ALPHA),
         "start": float(np.median(v - slope * t)),
-        "statistic": s / error,
+        "statistic": s / error if error else 0.0,  # none when the season alone makes the series
         "free": free,
         "p": p,
         "tau": s / math.sqrt(pairs * tied) if tied else 0.0,
         "carry": carry,
+        "further": further,
         "s": s,
         "plain_error": math.sqrt(plain),
         "periods": n,

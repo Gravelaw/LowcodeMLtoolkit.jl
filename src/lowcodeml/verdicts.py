@@ -21,7 +21,12 @@ WEAK = (
 
 def limits_of(given: float | list[float]) -> tuple[float, float]:
     """The largest difference to ignore: one number for both directions, or the lowest and the highest."""
-    both = [float(v) for v in given] if isinstance(given, (list, tuple)) else [-float(given), float(given)]
+    try:
+        both = (
+            [float(v) for v in given] if isinstance(given, (list, tuple)) else [-float(given), float(given)]
+        )
+    except (TypeError, ValueError):
+        both = []
     if len(both) != 2 or not all(map(math.isfinite, both)) or not both[0] < 0 < both[1]:
         raise PipelineError(
             "Give the largest difference that you would ignore as a number above 0, or as two numbers around 0, such as "

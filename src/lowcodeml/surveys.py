@@ -255,7 +255,7 @@ def _design(
         what = units or "row"
         if not join_single:
             raise PipelineError(
-                f"{len(lone)} layer(s) of {layers} have a single {what}{said}. One unit shows no spread, so the range "
+                f"{'Some layers' if least else f'{len(lone)} layer(s)'} of {layers} have a single {what}{said}. One unit shows no spread, so the range "
                 "can't be worked out. Join such layers, if they were drawn in a similar way.",
                 "single_unit",
             )
@@ -264,7 +264,9 @@ def _design(
         layer = np.where(np.isin(layer, lone), to, layer)
         layer = np.unique(layer, return_inverse=True)[1]
         text = (
-            f"{len(lone)} layers with a single {what} were joined into one{said}."
+            f"Layers with a single {what} were joined to others{said}."
+            if least
+            else f"{len(lone)} layers with a single {what} were joined into one{said}."
             if len(lone) > 1
             else f"The layer with a single {what} was joined to the one with the fewest units{said}."
         )

@@ -144,10 +144,15 @@ def of_labels(given: np.ndarray, labels: int, weights: str | None = None) -> dic
         }
     adds = (same - (1 - kappa) * moves) / (1 - chance)
     error = math.sqrt(float(adds.var(ddof=1)) / n)
+    if error <= 1e-12:  # one rater gave every row the same label, or no two rows differ in what they add
+        return {"kappa": float(kappa), "interval": None, "se": None, "seen": seen, "chance": chance}
     reach = scipy.stats.t.isf(ALPHA / 2, n - 1) * error / (1 - kappa)
     return {
         "kappa": float(kappa),
-        "interval": [1 - (1 - kappa) * math.exp(min(reach, 50)), 1 - (1 - kappa) * math.exp(-reach)],
+        "interval": [
+            max(-1.0, 1 - (1 - kappa) * math.exp(min(reach, 50))),
+            1 - (1 - kappa) * math.exp(-reach),
+        ],
         "se": error,
         "seen": seen,
         "chance": chance,
@@ -189,6 +194,11 @@ def _and(names: Sequence[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _most(share: float) -> str:
+    """A share that never says all where it is only nearly all."""
+    return f"{share:.0%}" if share == 1 or round(share, 2) < 1 else f"{math.floor(share * 1000) / 10:.1f}%"
+
+
 def _of_labels(store: Store, table: str, df: pl.DataFrame, columns: list[str], weights, order):
     text = df.select(as_text(stats._label(c, df.schema[c])).alias(c) for c in columns)
     every = pl.concat([text[c].alias("all") for c in columns])
@@ -226,7 +236,8 @@ def _of_labels(store: Store, table: str, df: pl.DataFrame, columns: list[str], w
         raise PipelineError("Every rater gave every row the same label, so kappa says nothing.")
     said = codes.say(codes.codes_of(store, table), columns[0], names)
     rows, two = len(given), len(columns) == 2
-    kappa, (low, high) = found["kappa"], found["interval"]
+    kappa, span = found["kappa"], found["interval"]
+    fewest = counted.least(store)
     checks = []
     if rows < FEW:
         text_ = f"{rows} rows are few for kappa. Its range is rough below {FEW}."
@@ -256,14 +267,20 @@ def _of_labels(store: Store, table: str, df: pl.DataFrame, columns: list[str], w
         if pairs_seen:
             p = float(scipy.stats.chi2.sf(lean, pairs_seen))
             if p < ALPHA:
-                text_ = f"The raters differ in one direction more than in the other ({stats._p_text(p)}, Bowker's test). One of them gives some labels more often."
+                how = f"{stats._p_text(p)}, Bowker's test" if fewest is None else "Bowker's test"
+                text_ = f"The raters differ in one direction more than in the other ({how}). One of them gives some labels more often."
                 checks.append(stats._check("one-sided differences", False, text_))
     equal = float((given == given[:, :1]).all(axis=1).mean())
     sentence = (
-        f"{'Both raters' if two else f'All {len(columns)} raters'} gave {equal:.0%} of the rows the same label. "
+        f"{'Both raters' if two else f'All {len(columns)} raters'} gave {_most(equal)} of the rows the same label. "
         + (
-            f"Allowing for the agreement that chance gives, kappa is {kappa:.2f} (95% range {low:.2f} to {high:.2f}): "
-            "0 is no better than chance and 1 is always the same label."
+            f"Allowing for the agreement that chance gives, kappa is {kappa:.2f} "
+            + (
+                f"(95% range {span[0]:.2f} to {span[1]:.2f}): "
+                if span
+                else "(no range, because every row says the same about it): "
+            )
+            + "0 is no better than chance and 1 is always the same label."
             + (" Labels that are close count in part." if weights else "")
         )
     )
@@ -275,15 +292,15 @@ def _of_labels(store: Store, table: str, df: pl.DataFrame, columns: list[str], w
         ),
         "estimand": "How much of the agreement that chance leaves open the raters reach",
         "estimate": kappa,
-        "interval": [low, high],
+        "interval": span,
         "statistic": None,
         "df": None,
         "p": None,
         "null_value": 0.0,
         "effect": None,
         "same_share": equal,
-        "seen": found["seen"],
-        "chance": found["chance"],
+        # For an assistant these two would give away the small cells of the table.
+        **({"seen": found["seen"], "chance": found["chance"]} if fewest is None else {}),
         "labels": said,
         "sentence": sentence,
     }

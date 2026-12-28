@@ -462,3 +462,60 @@ def test_an_outcome_with_one_value_has_no_regression(tmp_path, asked):
     p.add(tmp_path / "t.parquet", "t")
     with pytest.raises(PipelineError, match="y has the same value in all of these rows"):
         p.regression("t", "y", ["g", "z"], **asked)
+
+
+def test_kappa_without_an_error_has_no_range_and_none_goes_below_minus_one(tmp_path):
+    assert agreement.of_labels(np.array([[0, 0], [1, 0], [0, 0], [1, 0]]), 2)["interval"] is None
+    low, high = agreement.of_labels(np.array([[0, 1], [1, 0], [0, 1], [1, 0], [0, 0]]), 2)["interval"]
+    assert -1 <= low <= high <= 1
+    first = ["x", "y"] * 1000
+    frame = pl.DataFrame({"a": first, "b": ["y", *first[1:]], "c": ["x"] * 2000})
+    p = table(tmp_path, frame)
+    nearly = p.check_agreement("t", ["a", "b"])["sentence"]
+    assert "99.9% of the rows" in nearly and "100%" not in nearly
+    assert "no range" in p.check_agreement("t", ["a", "c"])["sentence"]
+
+
+def test_an_assistant_gets_no_figure_that_gives_the_cells_of_two_raters(tmp_path):
+    first, second = ["x"] * 60 + ["y"] * 60, ["x"] * 30 + ["y"] * 30 + ["y"] * 50 + ["x"] * 10
+    p = table(tmp_path, pl.DataFrame({"a": first, "b": second}))
+    mine = p.check_agreement("t", ["a", "b"])
+    assert "seen" in mine and "Bowker's test)" in check(mine, "one-sided differences")["detail"]
+    who = ACTOR.set("an assistant")
+    try:
+        found = p.check_agreement("t", ["a", "b"])
+    finally:
+        ACTOR.reset(who)
+    assert "seen" not in found and "chance" not in found
+    assert "(Bowker's test)" in check(found, "one-sided differences")["detail"]
+
+
+def test_likeness_over_two_periods_is_said():
+    rng = np.random.default_rng(4)
+    noise = rng.normal(size=400)
+    every_other = noise.copy()
+    for i in range(2, 400):
+        every_other[i] += 0.7 * every_other[i - 2]
+    assert over_time.of_periods(every_other, 1)["further"] > 0.4
+    assert over_time.of_periods(noise, 1)["further"] < 0.25
+    assert over_time.of_periods(lfilter([1], [1, -0.5], noise), 1)["further"] < 0.25
+
+
+def test_periods_held_back_never_count_as_zero(tmp_path):
+    days = pl.date_range(pl.date(2024, 1, 1), pl.date(2024, 2, 9), eager=True)
+    frame = pl.DataFrame({"day": days}).with_columns(n=pl.int_range(40) % 7 + 10)
+    rows = pl.concat([frame] * 6).filter((pl.col("day") != days[20]) | (pl.int_range(240) < 80))
+    p = table(tmp_path, rows)
+    assert p.time_trend("t", "n", "day", every="day", gaps="zero")["p"] is not None
+    who = ACTOR.set("an assistant")
+    try:
+        with pytest.raises(PipelineError, match="can't count as zero"):
+            p.time_trend("t", "n", "day", every="day", gaps="zero")
+        p.time_trend("t", "n", "day", every="day")
+    finally:
+        ACTOR.reset(who)
+
+
+def test_a_series_that_is_all_season_has_no_trend():
+    found = over_time.of_periods(np.arange(42.0) % 7, 7)
+    assert found["p"] == 1 and found["slope"] == 0 and found["statistic"] == 0

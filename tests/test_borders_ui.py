@@ -180,6 +180,13 @@ def test_notes_on_a_line_move_with_zoom_and_say_when_their_day_is_gone(page, atl
     page.get_by_role("button", name="Remove the note Strike").click()
     expect(drawn(page).locator(".note")).to_have_count(0)
 
+    note(
+        page, "x" * 150, None, way="x_to", first="2024-06-01", last="2024-07-01"
+    )  # an address without a space stays inside its box
+    inside = """(g) => { const box = g.querySelector("rect").getBoundingClientRect();
+        return [...g.querySelectorAll("text, tspan")].every((t) => t.getBoundingClientRect().right <= box.right + 1); }"""
+    assert drawn(page).locator(".note").first.evaluate(inside)
+
 
 def test_notes_and_maps_on_a_dashboard(page, atlas):  # noqa: F811
     p, file = atlas

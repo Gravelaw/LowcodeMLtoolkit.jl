@@ -354,6 +354,17 @@ def _outliers(store, table, df, y, x, terms, outcome: str) -> Other:
         else "Rows far from the line hardly change the effects: both ways agree."
     )
     checks = [stats._check("far rows", not apart, text)]
+    # Its errors take one spread for all rows, as in R. Does the size of what is left go with the factors?
+    left = np.abs(y - fit.more["fitted"])
+    left = np.minimum(left, 3 * np.median(left)) if np.median(left) > 0 else left
+    if np.ptp(left) > 0 and x.shape[1] > 1:
+        p = float(sm.OLS(left, x).fit().f_pvalue)
+        if p < 1 - stats.LEVEL:
+            text = (
+                f"The rows spread more for some values of the factors than for others ({stats._p_text(p)}). The ranges here take one "
+                "spread for all, so a small p-value can be chance. The usual regression allows for that."
+            )
+            checks.append(stats._check("same spread", False, text))
     weights, extra = fit.more["weights"], {"df": float(fit.df_resid)}
     keep = np.unique(np.linspace(0, len(y) - 1, min(1000, len(y))).astype(int))
     extra["residuals"] = {

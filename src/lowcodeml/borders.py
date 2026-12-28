@@ -30,6 +30,7 @@ MOST_POINTS = 80_000  # of all outlines together; with more, the steps get coars
 FARTHEST = 1e9  # no map in metres reaches as far
 STEPS = 5  # colours from pale to dark
 FEW_ROWS = 20  # an average or a share of fewer rows jumps about
+MOST_LOST = 60  # places without a match that a similar name is looked for
 TOLD = 12  # places without a match that a note names
 CLASSES = ("places", "width")
 
@@ -251,6 +252,10 @@ def _kept(path: str, _changed: int) -> dict:
     return read_json(Path(path))
 
 
+def _every(store: Store) -> list[dict]:
+    return [_held(store, b["name"]) for b in borders(store)]
+
+
 def _held(store: Store, name: str | None) -> dict:
     if name is None:
         there = borders(store)
@@ -311,6 +316,15 @@ def _plain(name: str) -> str:
         out.append(c if kind[0] in "LNS" or c in "#&*%@" else " ")
     bare = " ".join(unicodedata.normalize("NFC", "".join(out)).split())
     return bare.lstrip("0") or "0" if bare.isdecimal() else bare
+
+
+def _fitting(held: dict, *ways: list[str]) -> int:
+    """How many names have a place in a file."""
+    found = 0
+    for labels in ways:
+        at = _matched(held, labels, None)[1]
+        found = max(found, sum(at.key(v) in at for v in labels))
+    return found
 
 
 class Places(dict):
@@ -410,6 +424,7 @@ def places_map(
     each, or with `classes="width"` the same width."""
     if classes not in CLASSES:
         raise PipelineError(f"classes must be one of: {', '.join(CLASSES)}.", "usage")
+    there = _every(store) if borders is None else []
     held = _held(store, borders)
     lf, scope = explore.filtered(store, table, where, names=[by])
     schema = lf.collect_schema()
@@ -421,6 +436,10 @@ def places_map(
     blank = int(sizes.filter(pl.col("a").is_null())["n"].sum())
     sizes = sizes.drop_nulls("a").sort(["n", "a"], descending=[True, False])
     names, raw = charts._names(sizes["a"]), [_word(v) for v in sizes["a"]]
+    if (
+        len(there) > 1
+    ):  # nobody chose one: the file that fits the most names, and of equals the one added last
+        held = max(there, key=lambda f: (_fitting(f, raw, names), f["added"]))
     column, at = _matched(held, raw, names_in)
     if names != raw and not any(at.key(r) in at for r in raw):  # codes that have names in this project
         column, at = _matched(held, names, names_in)
@@ -439,7 +458,7 @@ def places_map(
         .group_by(a=pl.col("__place_name"))
         .agg(figure.alias("figure"), known.alias("rows"))
         .collect(engine="streaming")
-        .filter(pl.col("figure").is_finite())
+        .filter(pl.col("figure").is_finite() & (pl.col("rows") > 0))
         .sort(["figure", "a"], descending=[True, False])
     )
     if not df.height:
@@ -461,7 +480,7 @@ def places_map(
         )
     seen = {i for one in found for i in one["at"]}
     spare = {_plain(w): w for i, w in enumerate(held["columns"][column]) if w and i not in seen}
-    for one in lost:
+    for one in lost[:MOST_LOST]:
         near = difflib.get_close_matches(_plain(one["name"]), list(spare), 1, 0.8)
         if near and not near[0].isdecimal():
             one["near"] = spare[near[0]]
@@ -472,11 +491,17 @@ def places_map(
     called = f"share of {value}" if share else amounts._called(how, value)
     say = (lambda v: f"{v:.1%}") if share else show
     top, low = found[0], found[-1]
-    called_place = f"{by} " if top["name"].isdecimal() else ""  # a bare code reads like an amount
+    # A bare code reads like an amount. Of several places with the same figure, none is the highest alone.
+    called_place = f"{by} " if top["name"].isdecimal() else ""
+
+    def at_end(one: dict) -> str:
+        same = sum(f["value"] == one["value"] for f in found) - 1
+        return f"{called_place}{one['name']}" + (f" and {plural(same, 'other place')}" if same else "")
+
     sentence = (
         f"The {called} is {say(top['value'])} everywhere."
         if top["value"] == low["value"]
-        else f"The {called} is highest in {called_place}{top['name']} ({say(top['value'])}) and lowest in {called_place}{low['name']} ({say(low['value'])})."
+        else f"The {called} is highest in {at_end(top)} ({say(top['value'])}) and lowest in {at_end(low)} ({say(low['value'])})."
     )
     notes = []
     if lost:

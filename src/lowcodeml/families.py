@@ -53,12 +53,14 @@ def _scaled(x: np.ndarray) -> np.ndarray:
 
 def _settled(fit: Any) -> Any:
     if not getattr(fit, "converged", True) or not np.isfinite(fit.params).all():
-        raise PipelineError(
-            "The calculation found no end, mostly because one group is very small or all alike. Remove a factor or join "
-            "its rare labels.",
-            "separation",
-        )
+        raise PipelineError(_NO_END, "separation")
     return fit
+
+
+_NO_END = (
+    "The calculation found no end, mostly because one group is very small or all alike. Remove a factor or join its rare "
+    "labels."
+)
 
 
 def _sandwich(x: np.ndarray, weight: np.ndarray, score: np.ndarray, groups: np.ndarray | None) -> np.ndarray:
@@ -106,19 +108,51 @@ def negative_binomial(y: np.ndarray, x: np.ndarray, exposure: np.ndarray | None 
         return -(whole + (r * np.log(r / (r + mu)) + y * np.log(mu / (r + mu))).sum())
 
     fit = _settled(sm.GLM(y, z, family=sm.families.Poisson(), offset=offset).fit(maxiter=200))
-    extra = 0.0
+    extra, params, mu, free = 0.0, np.asarray(fit.params), np.asarray(fit.mu), len(y) - x.shape[1]
+    del fit
     for _ in range(100):
         best = scipy.optimize.minimize_scalar(
-            worse, bounds=(-18, 8), args=(fit.mu,), method="bounded", options={"xatol": 1e-9}
+            worse, bounds=(-18, 8), args=(mu,), method="bounded", options={"xatol": 1e-9}
         )
         before, extra = extra, float(np.exp(best.x))
-        family = sm.families.NegativeBinomial(alpha=extra)
-        fit = _settled(sm.GLM(y, z, family=family, offset=offset).fit(start_params=fit.params, maxiter=200))
+        params, mu = _with_extra(y, z, offset, extra, params)
         if abs(extra - before) <= 1e-7 * max(extra, 1e-3):
             break
-    cov = np.linalg.inv((z.T * (fit.mu / (1 + extra * fit.mu))) @ z) / np.outer(size, size)
-    spread = float(((y - fit.mu) ** 2 / (fit.mu + extra * fit.mu**2)).sum() / fit.df_resid)
-    return Fit(fit.params / size, cov, len(y) - x.shape[1], {"extra": extra, "spread": spread})
+    cov = np.linalg.inv((z.T * (mu / (1 + extra * mu))) @ z) / np.outer(size, size)
+    spread = float(((y - mu) ** 2 / (mu + extra * mu**2)).sum() / free)
+    return Fit(params / size, cov, free, {"extra": extra, "spread": spread})
+
+
+def _with_extra(y, z, offset, extra: float, start: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The coefficients for a known extra spread, by Fisher scoring from a start that is near. It keeps two columns in
+    memory, so a million rows are no trouble."""
+
+    def expected(at: np.ndarray) -> np.ndarray:
+        line = z @ at
+        return np.exp(np.minimum(line if offset is None else line + offset, 700))
+
+    def worse(mu: np.ndarray) -> float:
+        return float(((y + 1 / extra) * np.log1p(extra * mu) - y * np.log(np.maximum(mu, 1e-300))).sum())
+
+    at, mu = start, expected(start)
+    now = worse(mu)
+    for _ in range(200):
+        weight = 1 / (1 + extra * mu)
+        try:
+            step = np.linalg.solve((z.T * (mu * weight)) @ z, z.T @ ((y - mu) * weight))
+        except np.linalg.LinAlgError as error:
+            raise PipelineError(_NO_END, "separation") from error
+        part = 1.0
+        while (
+            not (new := worse(tried := expected(at + part * step))) <= now + 1e-10 * abs(now) and part > 1e-6
+        ):
+            part /= 2
+        at, mu, now = at + part * step, tried, new
+        if np.abs(part * step).max() <= 1e-9 * max(1.0, np.abs(at).max()):
+            break
+    if not np.isfinite(at).all():
+        raise PipelineError(_NO_END, "separation")
+    return at, mu
 
 
 # ---- rows that come in groups
@@ -140,8 +174,13 @@ def together(
     family = {"number": sm.families.Gaussian, "yes": sm.families.Binomial, "count": sm.families.Poisson}[kind]
     size, offset = _scaled(x), None if exposure is None else np.log(exposure)
     order = np.argsort(groups, kind="stable")
+    # Amounts in the billions that differ by a few are as good as small ones once their middle is taken off.
+    middle, unit = 0.0, 1.0
+    if kind == "number" and np.ptp(y) > 0:
+        unit = float(y.std())
+        middle = float(y.mean()) if np.ptp(x[:, 0]) == 0 and x[0, 0] else 0.0
     model = sm.GEE(
-        y[order],
+        ((y - middle) / unit)[order],
         (x / size)[order],
         groups=groups[order],
         family=family(),
@@ -152,9 +191,11 @@ def together(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         fit = _settled(model.fit(cov_type="bias_reduced" if few else "robust", maxiter=200))
-    cov = np.asarray(fit.cov_params()) / np.outer(size, size)
+    params, cov = fit.params * unit / size, np.asarray(fit.cov_params()) * unit**2 / np.outer(size, size)
+    if middle:
+        params[0] += middle / x[0, 0]
     alike = float(np.ravel(model.cov_struct.dep_params)[0])
-    return Fit(fit.params / size, cov, many - x.shape[1], {"alike": alike, "groups": many, "repaired": few})
+    return Fit(params, cov, many - x.shape[1], {"alike": alike, "groups": many, "repaired": few})
 
 
 # ---- one that resists outliers

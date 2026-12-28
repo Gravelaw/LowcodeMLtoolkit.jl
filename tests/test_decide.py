@@ -297,3 +297,16 @@ def test_an_assistant_gets_no_share_that_three_people_with_many_rows_make_up(tmp
     with pytest.raises(PipelineError) as error:
         ask()
     assert error.value.code == "not_sent"
+
+
+def test_a_smallest_difference_is_above_zero(tmp_path):
+    for one in (0, -0.02):
+        with pytest.raises(PipelineError, match="above 0"):
+            shop(tmp_path / str(one)).compare_ab(
+                "visits", "version", "bought", planned=1000, smallest_effect=one
+            )
+
+
+def test_limits_in_words_are_refused_in_words(two):
+    with pytest.raises(PipelineError):
+        two[0].compare_groups("rows", "value", "arm", equal_within="x")

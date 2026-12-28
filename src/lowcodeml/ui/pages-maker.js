@@ -2,7 +2,7 @@
 // Which kind fits, and what else the same columns can be, comes from the server (chartmaker.py).
 import { aboutPart } from "./pages-about.js";
 import { askNames } from "./pages-codes.js";
-import { aged, button, closer, dialog, empty, field, fold, form, h, input, problem, select, tell, toast } from "./core.js";
+import { aged, button, closer, dialog, empty, field, fold, form, h, input, plural, problem, select, tell, toast } from "./core.js";
 import { columnPicker } from "./columns.js";
 import { dropBorders, openBorders } from "./pages-borders.js";
 import { byWords, drawChart, HOW, whereField } from "./pages-charts.js";
@@ -42,7 +42,7 @@ export function makerForm({ app, name, columns, holder }) {
   /** The files with borders of this project, with the one that is wanted chosen. */
   const listBorders = async (wanted = lands.value) => {
     const there = await app.act("borders", {}).catch(() => []), gone = wanted && !there.some((b) => b.name === wanted);
-    lands.replaceChildren(...[...(there.length ? [] : [["", "None yet"]]), ...there.map((b) => [b.name, `${b.name} (${b.places} places)`]), ...(gone ? [[wanted, `${wanted} (deleted)`]] : [])].map(([value, words]) => h("option", { value }, words)));
+    lands.replaceChildren(...[...(there.length ? [] : [["", "None yet"]]), ...there.map((b) => [b.name, `${b.name} (${plural(b.places, "place")})`]), ...(gone ? [[wanted, `${wanted} (deleted)`]] : [])].map(([value, words]) => h("option", { value }, words)));
     lands.value = wanted || (there.toSorted((a, b) => b.added.localeCompare(a.added))[0]?.name ?? "");
     dropLand.hidden = !there.length || gone;
   };

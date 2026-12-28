@@ -49,13 +49,11 @@
 .plot .empty {
   fill: var(--panel);
 }
+/* The palest colours are close to that of the card, so every place has a line that can be seen. */
 .plot .land {
-  stroke: var(--bg);
-  stroke-width: 0.7;
-  stroke-linejoin: round;
-}
-.plot .empty.land {
   stroke: var(--control);
+  stroke-width: 0.6;
+  stroke-linejoin: round;
 }
 .plot .spot {
   fill: none;

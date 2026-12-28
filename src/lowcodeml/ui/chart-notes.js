@@ -38,7 +38,8 @@ function on(axis, value) {
 /** Lines of words that fit on a small sheet. */
 function folded(text) {
   const lines = [""];
-  for (const word of text.split(" ")) lines.at(-1) && lines.at(-1).length + word.length >= LINE ? lines.push(word) : (lines[lines.length - 1] += `${lines.at(-1) && " "}${word}`);
+  // A word longer than a line, such as an address, is cut.
+  for (const word of text.split(" ").flatMap((w) => w.match(new RegExp(`.{1,${LINE}}`, "gu")) ?? [w])) lines.at(-1) && lines.at(-1).length + word.length >= LINE ? lines.push(word) : (lines[lines.length - 1] += `${lines.at(-1) && " "}${word}`);
   return lines.join("\n");
 }
 

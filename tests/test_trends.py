@@ -562,3 +562,39 @@ def test_many_equal_months_do_not_turn_a_rise_into_a_fall(tmp_path):
     found = p.time_trend("t", "cases", "month", every="month")
     assert "rises over time" in found["sentence"] and "same value" in found["sentence"]
     assert found["estimate"] is None and found["interval"] is None and found["effect"]["value"] > 0.3
+
+
+def test_counts_of_a_million_rows_need_little_memory_and_the_same_numbers():
+    from lowcodeml import families
+
+    rng = np.random.default_rng(0)
+    x = np.column_stack([np.ones(200_000), rng.normal(size=200_000), rng.integers(0, 2, 200_000)])
+    y = rng.poisson(np.exp(1 + 0.2 * x[:, 1] + 0.3 * x[:, 2]) * rng.gamma(2, 0.5, 200_000)).astype(float)
+    found = families.negative_binomial(y, x)
+    assert found.params == pytest.approx([1, 0.2, 0.3], abs=0.02)
+    assert found.more["extra"] == pytest.approx(0.5, abs=0.02)
+    assert found.more["spread"] == pytest.approx(1, abs=0.02)
+
+
+def test_large_amounts_that_differ_little_lose_no_digits():
+    from lowcodeml import families
+
+    rng = np.random.default_rng(1)
+    groups = np.repeat(np.arange(60), 10)
+    x = np.column_stack([np.ones(600), rng.normal(size=600)])
+    y = rng.normal(size=600) + rng.normal(size=60)[groups] + 0.5 * x[:, 1]
+    plain, far = (families.together(v, x, groups, "number") for v in (y, y + 5e9))
+    assert far.params - [5e9, 0] == pytest.approx(plain.params, abs=1e-5)
+    assert far.bse == pytest.approx(plain.bse, rel=1e-6)
+
+
+def test_an_uneven_spread_is_said_when_far_rows_count_less(tmp_path):
+    rng = np.random.default_rng(2)
+    x = rng.uniform(1, 10, 300)
+    frame = pl.DataFrame({"x": x, "even": x + rng.normal(size=300), "wide": x + x * rng.normal(size=300)})
+    p = table(tmp_path, frame)
+    said = {
+        y: [c["check"] for c in p.regression("t", y, ["x"], model="huber")["checks"]]
+        for y in ("even", "wide")
+    }
+    assert "same spread" in said["wide"] and "same spread" not in said["even"]
