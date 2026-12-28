@@ -48,6 +48,7 @@ from . import (
     advice,
     again,
     assistants,
+    by_place,
     check,
     combine,
     connections,
@@ -62,6 +63,7 @@ from . import (
     notes,
     origin,
     pipelines,
+    refresh,
     registry,
     remote,
     renames,
@@ -79,9 +81,10 @@ from . import (
     writer,
 )
 from . import methods as how_made
+from . import parts as inside_files
 from .actions import run_action, set_task
 from .api import Workspace, _import_source, _import_sources, _table
-from .gate import Gate, roughly, told
+from .gate import Gate, named_in, roughly, told
 from .jobs import FINISHED, JobRunner, get_job, job_folder
 from .portable import (
     AUTO_PREP,
@@ -129,6 +132,8 @@ check of the chosen model, and the user has to approve it.
 what was left out. Work with totals. Only the user can allow rows, in the project settings. \
 This prevents sending rows by accident. It does not stop an assistant that tries to work them out, so do not try: never \
 single out one person by filters, formulas or repeated questions.
+- A new table has columns called "column 3" until the user has said which columns name people. Then you get the names. \
+Types can be given by such a place.
 
 Formulas (`where`, `before`, `after`, table steps): age > 30 and city in ["Oslo", "Rome"]; day >= "2024-03-01"; \
 [Column with spaces] > 0; is_missing(x); if_else(test, a, b); year(day), month(day); contains(x, "text"); log(x)."""
@@ -759,7 +764,9 @@ NameRows = Annotated[
 ]
 FileTypes = Annotated[
     dict[str, str] | None,
-    Field(description="Types for columns, by their names in the file; leave_out keeps a column out of use"),
+    Field(
+        description="Types for columns, by their names in the file, or by place, such as column 3; leave_out keeps a column out of use"
+    ),
 ]
 Accept = Annotated[
     list[str] | None,
@@ -834,6 +841,7 @@ class Door(MCPServer):
             return _error(_words(error))
         CALL.set(call)
         before = ACTOR.set("an assistant")
+        by_place.SEEN.set([])  # what files call their columns, which is told by place
         counted.COUNTS.set([])  # every number of the answer needs a count of the people behind it
         try:
             if not self.app.shapes:
@@ -890,7 +898,14 @@ class Door(MCPServer):
     def _close(self, store: Store, key: str, call: Call) -> None:
         made = assistants.names_in(store, call.asked)  # with tables that did not exist before
         made["runs"] += [r for r in call.made if r not in made["runs"]]
-        assistants.end(store, key, call.outcome, rows=call.rows, made={k: v for k, v in made.items() if v})
+        assistants.end(
+            store,
+            key,
+            call.outcome,
+            rows=call.rows,
+            masked=call.gate.masked if call.gate else 0,
+            made={k: v for k, v in made.items() if v},
+        )
 
 
 def _error(text: str) -> CallToolResult:
@@ -1010,9 +1025,14 @@ class Server:
         if isinstance(cause, ValidationError):
             text = advice.mistakes(cause.errors(include_url=False), self.inputs(call.tool))
         else:
+            named = named_in(cause.details) if isinstance(cause, PipelineError) else []
             if isinstance(cause, PipelineError) and call.gate:
                 cause = call.gate.plainly(advice.helped(call.gate.judge.store, cause, call.asked))
-            text = _words(cause) if isinstance(cause, PipelineError) else str(error)
+            if isinstance(cause, PipelineError):
+                text = _words(cause, call.gate.details(cause) if call.gate else None)
+                text = call.gate.by_place(text, named) if call.gate else text
+            else:
+                text = str(error)
             text = text.removeprefix(f"Error executing tool {call.tool}: ")
         if call.gate and getattr(cause, "code", "") not in ("not_sent", "closed"):
             text = call.gate.words(text)
@@ -1053,7 +1073,7 @@ class Server:
         if (
             kind == "split"
         ):  # for a person this answers the question about old test rows, which no assistant can
-            locked.sure(store, params["table"])
+            locked.may_learn(store, params["table"])
         job = self.runner.submit(store, kind, chosen)["id"]
         self.started.append((store, job))
         try:
@@ -1072,6 +1092,8 @@ class Server:
                 asked = read_json(job_folder(store, job) / "request.json")
                 call.tool, call.asked = _TOOL_OF.get(asked["kind"], asked["kind"]), asked["params"]
             passed = time.monotonic() - start
+            if (seen := by_place.SEEN.get()) is not None:
+                seen += now_.get("seen") or []
             if now_["state"] == "succeeded":
                 if (counts := counted.COUNTS.get()) is not None:
                     counts += now_.get("counts") or []
@@ -1126,6 +1148,70 @@ class Server:
         store = self.store(project)
         split = training.get_split(store) if store.manifest().get("active_split") else None
         return split if split and split["rows"]["test"] else None
+
+    def unclear(
+        self, project: str, path: Path, *how: Any, new: bool = True, known: set[str] | None = None
+    ) -> bool:
+        """Whether the first row of a file can be one of data: it is all text, and no column here has such a name. If
+        the file is no `new` one, but must look like a table here, also a row with numbers above numbers, of which most
+        are no names here."""
+        found = data.first_row(path, *how)
+        if found is None or not found[2] or (new and not found[1]):
+            return False
+        names = [n.strip() for n in found[0]]
+        known = self.columns_of(project) if known is None else known
+        strange = [n for n in names if n not in known]
+        return len(strange) == len(names) or (not found[1] and len(strange) * 2 > len(names))
+
+    def columns_of(self, project: str) -> set[str]:
+        """What the columns of all tables are called, now and in their files."""
+        store = self.store(project)
+        return {
+            c
+            for t in store.manifest()["tables"]
+            for c in (*data.table_types(store, t), *data.table_meta(store, t)["types"])
+        }
+
+    def unclear_parts(self, project: str, sources: dict, chosen: list[str] | None) -> bool:
+        """The same for any of several files, or of the sheets and files inside one."""
+        several = sources["sources"]
+        if chosen and len(several) == 1:
+            several = [{**several[0], "sheet": name} for name in chosen]
+        known = self.columns_of(project)
+        return any(
+            self.unclear(project, p.path, p.name, known=known) for p in inside_files.from_sources(several)
+        )
+
+    def same_heading(self, project: str, table: str) -> None:
+        """Before a table is read from its files again: the new ones may have come without names of columns."""
+        store = self.store(project)
+        if assistants.settings(store)["send"] == "rows":
+            return
+        known, options = self.columns_of(project), data.table_meta(store, table).get("options") or {}
+        for one in refresh.parts_now(store, table):
+            how = {**options, **(one.settings or {})}
+            asked = [how.get(k) for k in ("separator", "encoding", "header_row")]
+            if self.unclear(project, one.path, one.name, *asked, new=False, known=known):
+                raise self.not_a_heading(one.path)
+
+    @staticmethod
+    def not_a_heading(path: Path) -> PipelineError:
+        return PipelineError(
+            f"No column of this project is called like the first row of {path.name}, so that row can be one of data, "
+            "and it is not sent. A person can look at the file in the workbench.",
+            "not_sent",
+        )
+
+    def next_file(self, project: str, folder: str, file: str, table: str | None = None) -> Path:
+        """A file that must look like a table of the project. What it calls its columns is said when they differ."""
+        path, store = self.file(project, folder, file), self.store(project)
+        known = (
+            data.table_meta(store, table).get("options") or {} if table in store.manifest()["tables"] else {}
+        )
+        how = [known.get(k) for k in ("sheet", "separator", "encoding", "header_row")]
+        if assistants.settings(store)["send"] != "rows" and self.unclear(project, path, *how, new=False):
+            raise self.not_a_heading(path)
+        return path
 
     def sources(self, project: str, folder: str, path: str, files: str | None) -> dict:
         """The files that become one table: those in a subfolder, or the one that holds several tables."""
@@ -1250,12 +1336,13 @@ def _new_names(store: Store, table: str, names: dict[str, str]) -> tuple[str, st
     )
 
 
-def _words(error: PipelineError) -> str:
-    found = error.details
-    if error.code == "misfits":  # an assistant reads which columns, and never the values
-        found = list({d["column"]: {k: v for k, v in d.items() if k != "value"} for d in found}.values())
+ALL_TEXT = "Every column holds text, so the app cannot tell. If the file has no names, use header_row 0."
+
+
+def _words(error: PipelineError, details: list | None = None) -> str:
     details = [
-        ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items()) for d in found[:10]
+        ", ".join(f"{k} {' | '.join(v) if k == 'cells' else v}" for k, v in d.items())
+        for d in (error.details if details is None else details)[:10]
     ]
     return "\n".join([str(error), *(f"- {one_line(d)}" for d in details)])
 
@@ -1296,13 +1383,13 @@ def _projects_and_data(app: Server) -> None:
         return {"project": store.path.name, "made": made, "tables": list(store.manifest()["tables"])}
 
     def may_change_task(project: str, task: str, ctx: Context) -> Approval | Elicit[Approval]:
-        split = app.locked(project)
-        if split is None or app.store(project).manifest()["task"] == task:
+        split, store = app.locked(project), app.store(project)
+        if store.manifest()["task"] == task or not (split or (task == "analysis" and locked.holds(store))):
             return ALREADY
-        question = (
-            f"Change the task of the project '{project}' to {task}? This ends the split of '{split['table']}', so its "
-            f"{split['rows']['test']:,} locked test rows can be seen and are no longer a fair last check."
-        )
+        what = "all locked test rows can be seen then"
+        if split:
+            what = f"this ends the split of '{split['table']}', so its {split['rows']['test']:,} locked test rows can be seen"
+        question = f"Change the task of the project '{project}' to {task}? If so, {what} and are no longer a fair last check."
         return ask(ctx, question, "change the task in the workbench (ithax-ml ui).")
 
     @app.tool("Change what a project predicts", risky=True)
@@ -1394,9 +1481,28 @@ def _projects_and_data(app: Server) -> None:
         first = header_row or 1
         rows = f"rows {first} and {first + 1}" if name_rows == 2 else f"row {first}"
         return (
-            f"Take the names of the columns of {name} from {rows}? The assistant receives the names, so say no if "
+            f"Take the names of the columns of {name} from {rows}? The assistant can receive the names, so say no if "
             f"{rows} {'hold' if name_rows == 2 else 'holds'} data."
         )
+
+    def two_ways(name: str, types: dict[str, str] | None) -> str | None:
+        """What to ask before an assistant says how a date or a dot is meant: a wrong answer changes every value."""
+        means = {
+            "date_dmy": "as dates with the day first",
+            "date_mdy": "as dates with the month first",
+            "amount_comma": "with a dot between thousands and a decimal comma",
+            "number": "with the dot as the decimal mark",
+        }
+        said = (
+            [
+                f"{', '.join(c for c, t in types.items() if t == kind)} {how}"
+                for kind, how in means.items()
+                if kind in types.values()
+            ]
+            if types
+            else []
+        )
+        return f"Read these columns of {name} so: {'; '.join(said)}?" if said else None
 
     def may_import(
         project: str,
@@ -1406,7 +1512,11 @@ def _projects_and_data(app: Server) -> None:
         replace: bool,
         ctx: Context,
         header_row: int | None = None,
+        sheet: str | None = None,
+        separator: str | None = None,
+        encoding: str | None = None,
         name_rows: int | None = None,
+        types: dict[str, str] | None = None,
     ) -> Approval | Elicit[Approval]:
         try:
             path, split = app.file(project, folder, file), app.locked(project)
@@ -1414,8 +1524,18 @@ def _projects_and_data(app: Server) -> None:
         except PipelineError as error:
             raise ToolError(_words(error)) from error
         asked = app.replacing(project, table, replace, ctx)
-        if careful and (named := heading(path.name, header_row, name_rows)):
-            question = named if asked is ALREADY else f"{asked.message} {named}"
+        # A row of data as heading would send that row as names of columns.
+        named = heading(path.name, header_row, name_rows)
+        if (
+            not named
+            and header_row is None
+            and careful
+            and app.unclear(project, path, sheet, separator, encoding)
+        ):
+            named = f"{heading(path.name, 1, None)} {ALL_TEXT}"
+        more = [named if careful else None, two_ways(path.name, types)]
+        if said := " ".join(m for m in more if m):
+            question = said if asked is ALREADY else f"{asked.message} {said}"
             return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
         if split is None or asked is not ALREADY:
             return asked
@@ -1669,10 +1789,13 @@ def _projects_and_data(app: Server) -> None:
         ctx: Context,
         header_row: int | None = None,
         name_rows: int | None = None,
+        files: str | None = None,
+        parts: list[str] | None = None,
+        types: dict[str, str] | None = None,
     ) -> Approval | Elicit[Approval]:
         """As for one file: a source of locked test rows is only read again when the user agrees."""
         try:
-            sources, split = app.sources(project, folder, path, None), app.locked(project)
+            sources, split = app.sources(project, folder, path, files), app.locked(project)
             careful = assistants.settings(app.store(project))["send"] != "rows"
         except PipelineError as error:
             raise ToolError(_words(error)) from error
@@ -1686,8 +1809,13 @@ def _projects_and_data(app: Server) -> None:
                 )
                 return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
         asked = app.replacing(project, table, replace, ctx)
-        if careful and (named := heading(sources["source"], header_row, name_rows)):
-            question = named if asked is ALREADY else f"{asked.message} {named}"
+        name = sources["source"]
+        named = heading(name, header_row, name_rows)
+        if not named and header_row is None and careful and app.unclear_parts(project, sources, parts):
+            named = f"{heading(name, 1, None)} {ALL_TEXT}"
+        more = [named if careful else None, two_ways(name, types)]
+        if said := " ".join(m for m in more if m):
+            question = said if asked is ALREADY else f"{asked.message} {said}"
             return ask(ctx, question, "import it in the workbench (ithax-ml ui).")
         return asked
 
@@ -1716,6 +1844,7 @@ def _projects_and_data(app: Server) -> None:
         ] = None,
         header_row: HeaderRow = None,
         name_rows: NameRows = None,
+        types: FileTypes = None,
         like: str | None = None,
         replace: Replace = False,
         accept_blanks: Accept = None,
@@ -1730,6 +1859,7 @@ def _projects_and_data(app: Server) -> None:
                 raise PipelineError("`parts` are inside one file. For a folder use `files`.", "usage")
             found["sources"] = [{**found["sources"][0], "sheet": p} for p in parts]
         options = {"like": like, "same": same or None, "differ": differ, "header_row": header_row}
+        options["types"] = types or None
         options |= {"accept_blanks": accept_blanks or None, "own_types": own_types or None}
         return await app.job(
             ctx, project, "import_together", name=table, **found, **options, name_rows=name_rows
@@ -1760,6 +1890,7 @@ def _projects_and_data(app: Server) -> None:
         and nothing changed. Otherwise tell the user what `said` and `compared.says` say, and which tables are
         `now_outdated`."""
         approved(answer)
+        app.same_heading(project, table)
         fits = {"accept_blanks": accept_blanks or False, "own_types": own_types or False}
         return await app.job(ctx, project, "refresh", table=table, **fits)
 
@@ -3438,16 +3569,25 @@ def _model(entry: dict, task: str) -> dict:
 
 
 def _models(app: Server) -> None:
-    def may_split(project: str, table: str, ctx: Context) -> Approval | Elicit[Approval]:
+    def may_split(
+        project: str, table: str, ctx: Context, keep: str | None = None
+    ) -> Approval | Elicit[Approval]:
         split = app.locked(project)
         if split is None:
             return ALREADY
         app.store(project).table_entry(table)
+        new = (
+            f"the test rows of '{keep}' become the test rows of '{table}' too"
+            if keep
+            else f"new ones are chosen in '{table}', maybe rows that were seen before"
+        )
+        also = f' --keep "{keep}"' if keep else ""
+        old = "are unlocked" if split["table"] == table else "stay locked"
         question = (
             f"Make a new split of '{table}' in '{project}'? '{split['table']}' already has {split['rows']['test']:,} "
-            f"locked test rows. They are unlocked, and new ones are chosen, maybe rows that were seen before."
+            f"locked test rows. They {old}, and {new}."
         )
-        return ask(ctx, question, f'run: ithax-ml split "{table}" -p "{app.store(project).path}"')
+        return ask(ctx, question, f'run: ithax-ml split "{table}"{also} -p "{app.store(project).path}"')
 
     @app.tool("Set test rows aside", risky=True)
     async def split_data(
@@ -3521,12 +3661,19 @@ def _models(app: Server) -> None:
                 "from training rows"
             ),
         ] = None,
+        keep: Annotated[
+            str | None,
+            Field(
+                description="Another table with the same rows, such as an older version of the file: its test rows are "
+                "the test rows here too. Best when a warning says that they are in this table"
+            ),
+        ] = None,
     ) -> dict:
         """Lock test rows away and make validation folds. Set the target role first. Training needs this.
         The user is asked first if there is a split already."""
         approved(answer)
         options = {"strategy": strategy, "folds": folds, "test_size": test_size, "positive": positive}
-        options |= {"move_fills": move_fills, "ended_by": ended_by}
+        options |= {"move_fills": move_fills, "ended_by": ended_by, "keep": keep}
         time_options = {"horizon": horizon, "every": every, "combine": combine, "gaps": gaps}
         time_options |= {"step": step, "delay": delay, "level": level, "events": events}
         time_options |= {"before_events": before_events, "after_events": after_events, "levels": levels}
@@ -4261,8 +4408,11 @@ def _operations(app: Server) -> None:
         ctx: Context,
     ) -> Approval | Elicit[Approval]:
         """New rows in the place of the old ones, and all that hangs on them. A person says yes once for the whole."""
-        store = app.store(project)
-        hangs = again.hanging(store, table)
+        try:
+            store = app.store(project)
+            hangs = again.hanging(store, table)
+        except PipelineError as error:
+            raise ToolError(_words(error)) from error
         parts = [f"make {listed(t['table'] for t in hangs['tables'])} again"] if hangs["tables"] else []
         if hangs["results"]:
             where = "in the place of the old ones" if same_report else "into a new report"
@@ -4303,7 +4453,7 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """What differs in the new file for a table, such as next month's, and which tables, charts, results and runs
         were made from the table. Changes nothing. Tell the user both before do_again."""
-        path = str(app.file(project, folder or "", file)) if file else None
+        path = str(app.next_file(project, folder or "", file, table)) if file else None
         return await app.job(ctx, project, "look_again", table=table, path=path)
 
     @app.tool("Do everything again with a new file", risky=True)
@@ -4341,7 +4491,7 @@ def _operations(app: Server) -> None:
         charts, results and, if asked, runs. Report `words`, `results` with their `lines`, `says` of each table and
         of those `beside`, `fixed` and `left`."""
         approved(answer)
-        path = str(app.file(project, folder or "", file)) if file else None
+        path = str(app.next_file(project, folder or "", file, table)) if file else None
         fits = {"accept_blanks": accept_blanks, "own_types": own_types}
         asked = {
             "runs": runs,
@@ -4643,11 +4793,15 @@ def _operations(app: Server) -> None:
     ) -> dict:
         """Whether a new file still looks as the contract says: columns, types, blanks, labels, limits and rules. The
         file is not imported and not changed."""
-        path = app.file(project, folder, file)
+        path = app.next_file(project, folder, file)
         with tempfile.TemporaryDirectory(prefix="lowcodeml-") as work:
             written = Path(work) / "contract.toml"
             written.write_text(contract, encoding="utf-8")
-            return check.check_file(path, written)
+            store = app.store(project)
+            careful = assistants.settings(store)["send"] != "rows"
+            return check.check_file(
+                path, written, people=functools.partial(counted.in_file, store) if careful else None
+            )
 
     @app.tool("Draft a data contract", reads=True)
     def draft_contract(project: Project, table: Table) -> dict:

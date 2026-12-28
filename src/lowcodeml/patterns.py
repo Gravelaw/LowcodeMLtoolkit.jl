@@ -325,7 +325,7 @@ def _find(
             params["network"] = f"{drawn['name']}@{drawn['version']}"
     prep, mark = reuse.split_prep(prep)
     prep = dict(core.AUTO_PREP) if prep == "auto" else prep
-    locked.sure(store, table)
+    locked.may_learn(store, table)
     source = _source(store, table)
     tables.wait_for_yes(store, table)
     lf, scope = tables.scoped_scan(store, table)

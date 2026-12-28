@@ -1,5 +1,5 @@
 // Data: how a table is made (file, steps, test rows) in one slim row, its columns or rows below.
-import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
+import { asStored, button, checkbox, closer, dialog, empty, facts, field, fold, form, fullScreen, get, h, input, inWords, list, madeBlank, namesRows, notice, num, pct, plural, problem, progress, section, select, size, steady, table, tell, tick, toast, typeWords, url, when } from "./core.js";
 import { eventWords } from "./pages-survival.js";
 import { bars, binEnds, chart, histogram } from "./charts.js";
 import { icon } from "./icons.js";
@@ -91,9 +91,12 @@ export async function dataPage(app) {
     about: `${plural(info.rows, "row")} and ${count}${sinceImport(info)}`,
     actions: [combine, sql, button([icon("clean"), "Clean this table"], () => openClean(app, name), "main")],
     table: name,
-    body: [steps.node, h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
+    body: [whoNotice(app), steps.node, h("section", null, ...(view === "rows" ? [h("header", null, tabs), ...(await rowsView(app, name))] : columnsView(app, name, info, measured, tabs, (draw) => (listed = draw))))],
   };
 }
+
+/** An assistant waits for an answer that only a person can give, so it is asked where they look first. */
+const whoNotice = (app) => app.view.who_is_who?.length > 0 && notice("warn", `Which columns name people in ${app.view.who_is_who.join(", ")}? An assistant gets no numbers from there until you say it, once for all tables.`, h("a", { href: app.address("project") }, "Answer…"));
 
 // ---- how the table is made
 
@@ -140,7 +143,7 @@ function made(app, name, info, things, inShort) {
     models && { title: "Target and test rows", now: !target ? "not chosen yet" : `${target}, ${mine ? (mine.settings.strategy === "horizon" ? (mine.rows.test ? `last ${plural(mine.settings.horizon, "period")} aside` : "no test") : `${num(mine.rows.test)} aside`) : info.question ? "a question about its test rows" : "no test rows yet"}`, gold: Boolean(info.question) || mine?.warnings.length > 0 || Boolean(asked), body: [
       info.question && testRowsQuestion(app, info.question),
       target ? h("p", null, "Predict ", h("b", null, target), app.view.task === "forecasting" ? "" : ` from ${plural(inputsOf(info).length, "column")}`) : h("p", null, "What do you want to predict, and from which columns?"),
-      mine ? h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside, ${mine.settings.folds} folds, ${mine.settings.strategy} split`) : target && !info.question && h("small", null, "No test rows yet. They keep the final score honest."),
+      mine ? h("p", null, mine.settings.strategy === "horizon" ? `${mine.rows.test ? `The last ${mine.settings.horizon} periods of one ${mine.settings.every} aside` : "No test"}, ${mine.settings.folds} windows before them` : `${num(mine.rows.test)} aside${mine.settings.keep ? `, those of ${mine.settings.keep}` : ""}, ${mine.settings.folds} folds, ${mine.settings.strategy} split`) : target && !info.question && h("small", null, "No test rows yet. They keep the final score honest."),
       mine?.event && h("small", null, `It happened when ${eventWords(mine.event)}. Other rows count as not yet, until the end of their time.`),
       mine?.classes && h("small", null, mine.classes.length > 2 ? `Predicts the chance of each of the ${mine.classes.length} values of ${mine.target}.` : `Predicts the chance of "${(mine.labels ?? mine.classes)[1]}" in ${mine.target}.`),
       mine?.outcome_rows && outcomeShares(mine),
@@ -295,8 +298,9 @@ async function rowsView(app, name) {
 const ROLE_WORDS = { feature: "Input", target: "Target: predict this", id: "Identifier", ignore: "Not used", group: "Group: keep together", time: "Time: earlier predicts later", weight: "Weight of the row" };
 const EVENT_WORDS = { ...ROLE_WORDS, target: "Time: how long until it happened", event: "Event: did it happen?", time: "Date: earlier predicts later" };
 const SERIES_WORDS = { ...ROLE_WORDS, target: "Target: forecast this", group: "Group: one series each", time: "Time: the date", feature: "Input: say when you know it", ahead: "Known in advance", until_now: "Known only afterwards", fixed: "Never changes in a series" };
-/** Without anything to predict, a role only says what to leave out when rows are compared. */
-const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used" };
+const EVERY_WORD = { ...SERIES_WORDS, ...ROLE_WORDS, event: EVENT_WORDS.event };
+/** Without anything to predict, a role says what to leave out, which rows belong together and which date counts. */
+const ROW_WORDS = { feature: "Used", id: "Identifier", ignore: "Not used", group: "Group: rows that belong together", time: "Time: the date of the row" };
 const FINDINGS = { answer: "May give away the answer", id: "Identifier goes with the target", missing: "Not in the rows to score", "new values": "New values", empty: "Empty", constant: "Never changes", "repeated id": "Repeated identifier", identifier: "Almost all different" };
 const FINDING = ({ kind }) => FINDINGS[kind] ?? (CARD_WORDS[kind] ? CARD_WORDS[kind][0].toUpperCase() + CARD_WORDS[kind].slice(1) : kind);
 const SHOWN = 300;
@@ -348,7 +352,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     mine.find = app.query.find;
     open.add(app.query.find);
   }
-  const grid = h("div", { class: "wide" }), bar = h("div", { class: "holds-savebar" }), top = h("div", { class: "tools" });
+  const grid = h("div", { class: "wide" }), bar = h("div", { class: "holds-savebar" }), top = h("div", { class: "tools" }), whole = fullScreen();
   const find = input(mine.find, { type: "search", "aria-label": "Find column", placeholder: "Find column", oninput: () => { mine.find = find.value; draw(); }, style: { width: "200px" } });
   const only = checkbox(mine.only, { onchange: () => { mine.only = only.checked; draw(); } }), blanks = checkbox();
   let profile = profiles.get(key), last = null, lines, told = waiting(app, name);
@@ -377,8 +381,9 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
   }
   const words = !model ? ROW_WORDS : ({ forecasting: SERIES_WORDS, survival: EVENT_WORDS })[app.view.task] ?? (Object.values(info.roles).includes("event") ? { ...ROLE_WORDS, event: "Event: only for time until something happens" } : ROLE_WORDS);
   const apart = (c) => info.left_out[c.column];
-  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
-  const roleOptions = (c) => [["", auto(c)], ...Object.entries(words)];
+  const auto = (c) => (apart(c) === "empty" ? "Not used (empty)" : now(c).type === "text" ? "Not used (free text)" : apart(c) ? `Not used (${{ "same rows": "from the same rows as the target", "row number": "counts the rows", "table name": "names the table" }[apart(c)] ?? "names the rows"})` : model ? (app.view.task === "forecasting" ? "Not used (automatic)" : "Input (automatic)") : "Used (automatic)");
+  /** A use that this kind of project does not offer, such as one set from Python, is still shown where a column has it. */
+  const roleOptions = (c) => [["", auto(c)], ...Object.entries(words), ...[now(c).role].filter((r) => r && !words[r]).map((r) => [r, EVERY_WORD[r] ?? r])];
   const inPercent = new Set(percents(info));
   const typeOptions = Object.keys(app.info.types).map((k) => [k, typeWords(k)]);
 
@@ -415,7 +420,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
       { key: "type", label: "Type", render: (c) => c.type ? [select([...typeOptions, ...(["text", "category"].includes(now(c).type) ? [["units", "Numbers with units…"]] : [])], now(c).type, (type) => {
         if (type !== "units") edit(c, { type });
         type === "units" ? openClean(app, name, [c.column], "units") : again(c);
-      }, { "aria-label": `Type of ${c.column}`, style: { "max-width": "128px" }, ...(edits.get(c.column)?.type ? CHANGED : {}) }), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },
+      }, { "aria-label": `Type of ${c.column}`, style: { "max-width": "var(--type-width, 128px)" }, ...(edits.get(c.column)?.type ? CHANGED : {}) }), inPercent.has(c.column) && h("div", null, h("small", null, "percent: 5 means 5%"))].filter(Boolean) : h("i", null, "calculated") },
       { key: "role", label: "Used as", render: (c) => select(roleOptions(c), now(c).role, (role) => { const target = () => all.find((o) => now(o).role === "target"), before = target(); edit(c, { role }); target() === before ? again(c) : draw(); }, { "aria-label": `${c.column} is used as`, ...(edits.get(c.column)?.role != null ? CHANGED : {}), class: `${now(c).role === "target" ? "target" : ""} ${edits.get(c.column)?.role != null ? "changed" : ""}` }) },
       { key: "shape", label: "Shape", render: (c) => fact(c, (f) => (now(c).role === "id" ? h("i", null, "names the row") : f.histogram ? [histogram("", f.histogram, "", true), h("span", { class: "unseen" }, `${num(f.min ?? f.histogram.edges[0])} to ${num(f.max ?? f.histogram.edges.at(-1))}`)] : f.top?.[0] ? (f.top[0].count > 0.02 * f.count ? `${pct(f.top[0].count / f.count, 0)} ${f.top[0].value}` : h("i", null, "mostly different")) : "–")) },
       { key: "missing", label: "Blank", num: true, sort: value((f) => f.missing), render: (c) => fact(c, (f) => (f.missing ? h("span", { class: "blank" }, h("span", null, h("span", { style: { width: `${f.missing_pct}%` } })), `${f.missing_pct.toFixed(1)}%`) : "0")) },
@@ -432,9 +437,9 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     const chosen = all.filter((c) => ticked.has(c.column));
     const many = (label, options, key) => select([["-", label], ...options], "-", (v) => { for (const c of chosen) if (key === "role" || c.type) edit(c, { [key]: v }); draw(); }, { "aria-label": label, style: { width: "auto" } });
     if (document.activeElement !== find) top.replaceChildren(find); // keeps the cursor while typing
-    while (top.children.length > 1) top.lastChild.remove();
+    while (top.children.length > 1) top.lastChild.remove(); // the button for the full screen comes last again below
     top.append(...(chosen.length ? [h("span", null, `${chosen.length} selected`), many("Set type…", typeOptions, "type"), many("Set used as…", [["", "Automatic"], ...Object.entries(words).filter(([k]) => [app.view.task === "forecasting" ? "ahead" : "feature", "until_now", "fixed", "ignore"].includes(k))], "role"), button("Clean", () => openClean(app, name, chosen.map((c) => c.column)), "text", { "aria-label": "Clean the selected columns" }), button("Clear", () => { ticked.clear(); draw(); }, "text")]
-      : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), button("Names from a file", () => openNamesFile(app, name), "text", { title: "Say what codes such as 1, 2 and 3 stand for" }), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]));
+      : [button("Select all shown", () => { for (const c of rows) ticked.add(c.column); draw(); }, "text"), button("Names from a file", () => openNamesFile(app, name), "text", { title: "Say what codes such as 1, 2 and 3 stand for" }), ...(found.size ? [tick(`Only the ${found.size} with a finding`, only)] : [])]), whole);
   }
   function drawBar() {
     const count = waiting(app, name), before = told;
@@ -505,7 +510,7 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
     draw();
   }
   const notes = info.notes.filter((n) => !info.compared?.says.includes(n)); // those stand under step 1
-  return [h("header", null, tabs, status, top, fullScreen()), notes.length > 0 && fold(`${plural(notes.length, "note")} from the import`, list(notes)), grid, bar];
+  return [h("header", null, tabs, status, top), notes.length > 0 && fold(`${plural(notes.length, "note")} from the import`, list(notes.map(inWords))), grid, bar];
 }
 
 /** The values of one column: a chart, and its facts beside it. `p`: the profile it comes from. */

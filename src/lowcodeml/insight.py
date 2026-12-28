@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import scipy
 
-from . import cluster, codes, counted, patterns, renames, store_files
+from . import as_shown, cluster, codes, counted, patterns, store_files
 from . import data as tables
 from . import portable as core
 from .portable import ROW, PipelineError
@@ -480,8 +480,16 @@ def partial_dependence(
         "average": float(np.average(usual, weights=much)),
         "usual_range": np.quantile(usual, [0.1, 0.9]).tolist(),
         "rows": sample.height,
+        "linked": _moves_with(run, column),
         "labels_left_out": counts.height - len(chosen) if kind == "label" else 0,
     }
+
+
+def _moves_with(run: dict, column: str) -> list[str]:
+    """Inputs that say nearly the same as this one. They keep their values while it changes, so its curve can be flat
+    although the model relies on what they share."""
+    groups = (run.get("explanation") or {}).get("groups") or []
+    return [c for g in groups if column in g["features"] for c in g["features"] if c != column]
 
 
 def _shared(store: Store, run: dict, sample: pl.DataFrame, column: str, fewest: int) -> pl.Series:
@@ -601,10 +609,8 @@ def _frame_of(scorer: Scorer, lf: pl.LazyFrame, wanted: pl.Expr) -> pl.DataFrame
 
 
 def _rows_of(store: Store, scorer: Scorer, table: str) -> pl.LazyFrame:
-    """The rows of a table as they were imported, with the names that the model learned."""
-    return tables.source_scan(store, table).rename(
-        renames.for_model(store, table, core.read_inputs(scorer.spec))
-    )
+    """The rows of a table for the model, with the names that it learned."""
+    return as_shown.for_scorer(store, scorer, table).named
 
 
 def _many(

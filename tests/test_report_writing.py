@@ -5,6 +5,7 @@ import json
 import re
 from html import escape
 
+import lightgbm as lgb
 import polars as pl
 import pytest
 from conftest import people
@@ -280,6 +281,40 @@ def test_the_folder_repeats_every_number_and_refuses_another_file(written, csv, 
     people(400, seed=3).write_csv(csv)
     with pytest.raises(PipelineError, match=r"people\.csv is not the file"):
         pack.repeat(tmp_path / "pack", csv.parent)
+
+
+def test_an_older_random_forest_is_named_as_the_reason(tmp_path, monkeypatch):
+    """Forests hardly used labels before 2026-12-27, and the version of the program is still the same."""
+    booster = lgb.Booster
+
+    def before(params=None, *given, **more):
+        old = {k: v for k, v in (params or {}).items() if k not in ("min_data_per_group", "cat_smooth")}
+        return booster(old or None, *given, **more)
+
+    few = {"n_estimators": 20}
+    shops = [f"shop {(7 * i) % 12}" for i in range(300)]  # with up to four labels nothing changed
+    costs = [int(shop[5:]) % 5 + (i % 11) / 10 for i, shop in enumerate(shops)]
+    (tmp_path / "files").mkdir()
+    pl.DataFrame({"shop": shops, "cost": costs}).write_csv(tmp_path / "files" / "costs.csv")
+    project = lc.create(tmp_path / "p", task="regression")
+    project.add(tmp_path / "files" / "costs.csv")
+    project.roles("costs", cost="target")
+    project.split("costs")
+    with monkeypatch.context() as then:
+        then.setattr(lgb, "Booster", before)
+        old = project.train("random_forest", params=few)
+    engine = project.store.path / "runs" / old["id"] / "portable.py"
+    engine.write_text(engine.read_text("utf-8").replace('"min_data_per_group"', '"other"'), "utf-8")
+    today = project.train("random_forest", params=few, seed=7)
+    for run, name in ((today, "today"), (old, "older")):
+        project.add_to_report(name, "summary", run=run["id"])
+        project.report().pack(tmp_path / name)
+    found = pack.repeat(tmp_path / "today", tmp_path / "files")
+    assert found["ok"] and not any("forest" in n for n in found["notes"])
+    found = pack.repeat(tmp_path / "older", tmp_path / "files")
+    [said] = [n for n in found["notes"] if "forest" in n]
+    assert not found["ok"] and said.startswith(f"Run {old['id']} has a random forest.")
+    assert said in pack.in_words(found)
 
 
 # ---- several reports

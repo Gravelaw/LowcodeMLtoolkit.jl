@@ -60,7 +60,7 @@ from .portable_forecast import COMBINE, EVERY, FORECASTERS
 from .project import TASKS, Store, held, size_words
 from .sources import KINDS
 from .watched import UNITS
-from .words import plural
+from .words import listed, plural
 
 EXIT = {
     "usage": 2,
@@ -370,7 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow",
         nargs="*",
         metavar="TABLE",
-        help="tables that do not show how many people are behind them, and whose numbers may be sent. The list replaces the one before",
+        help="tables that do not show how many people are behind them, and whose numbers may be sent. Answers about them can show values of one person. The list replaces the one before",
     )
     p.add_argument(
         "--people",
@@ -1174,6 +1174,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=_names,
         metavar="a,b",
         help=ENDED_BY,
+    )
+    p.add_argument(
+        "--keep",
+        metavar="TABLE",
+        help="keep the test rows of another table with the same rows, such as an older version of the file",
     )
     p.add_argument(
         "--move-fills",
@@ -2003,8 +2008,7 @@ DOCKERFILE = """\
 FROM python:3.13-slim
 ARG BUNDLE
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
-COPY *.whl /tmp/
-RUN pip install --no-cache-dir "$(ls /tmp/*.whl)" && useradd --create-home app
+RUN pip install --no-cache-dir "ithax-ml==VERSION" && useradd --create-home app
 COPY ${BUNDLE} /model.lcml
 USER app
 EXPOSE 8080
@@ -2354,7 +2358,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             "gaps",
             "season",
         )
-        names += ("step", "delay", "level", "before_events", "after_events", "levels", "move_fills")
+        names += ("step", "delay", "level", "before_events", "after_events", "levels", "move_fills", "keep")
         options = {k: getattr(args, k) for k in names}
         if args.events:
             options["events"] = Path(args.events).read_text(encoding="utf-8-sig")
@@ -3000,11 +3004,9 @@ def _run_model(args: argparse.Namespace) -> tuple[Any, int]:
 
     action = args.action
     if action == "dockerfile":
-        if not args.model:
-            return DOCKERFILE, 0
-        extra = registry.extra_of(_model_path(args.project, args.model))
-        text = DOCKERFILE.replace('*.whl)"', f'*.whl)[{extra}]"') if extra else DOCKERFILE
-        return text, 0
+        extra = registry.extra_of(_model_path(args.project, args.model)) if args.model else None
+        ours = f"ithax-ml[{extra}]" if extra else "ithax-ml"
+        return DOCKERFILE.replace("ithax-ml==VERSION", f"{ours}=={__version__}"), 0
     if action == "describe":
         from .serve import create_app
 
@@ -4169,6 +4171,11 @@ def show(result: Any) -> str:
         points = [(p["value"], p["prediction"]) for p in result["points"]]
         points += [("(missing)", result["missing"])] if result["missing"] is not None else []
         lines = [f"  {value!s:24} {prediction:.4g}" for value, prediction in points]
+        if beside := result.get("linked"):
+            lines.append(
+                f"note: {listed(beside)} move together with {result['column']} and keep their values here, so the line can "
+                f"look flatter than {result['column']} matters."
+            )
         return "\n".join(
             [f"Average {what} for each {result['column']}, over {result['rows']:,} rows", *lines]
         )
@@ -4228,6 +4235,7 @@ def show(result: Any) -> str:
         return "\n".join(
             [
                 f"{result['status'].upper()}: {result['rows']:,} rows",
+                *([result["read"]] if "read" in result else []),
                 *(
                     f"  {c['status']:8} {c['column']:24} PSI {c['psi'] if c['psi'] is None else round(c['psi'], 3)}  missing {'-' if c['missing_now'] is None else format(c['missing_now'], '.1%')}"
                     + (f"  {c['note']}" if c.get("note") else "")
@@ -4589,6 +4597,8 @@ def show_split(split: dict) -> str:
         f"split {split['id'][:8]} of {split['table']}: {rows['test']:,} test rows, locked; {rows['dev']:,} rows to "
         f"learn from in {settings['folds']} folds ({settings['strategy']}, seed {settings['seed']})"
     ]
+    if settings.get("keep"):
+        lines.append(f"The test rows are those of {settings['keep']}.")
     if outcomes := split["outcome_rows"]:
         names = split["labels"] or split["classes"]
         rarest = min(
@@ -4604,8 +4614,9 @@ def show_split(split: dict) -> str:
         lines.append(f'  yes: ithax-ml roles "{split["table"]}" "{yes}", then split again')
         lines.append(f'  no:  ithax-ml roles "{split["table"]}" {no}')
     if copies := found.get("copies"):
+        beside = found.get("beside")
         lines.append(
-            f"note: {copies:,} {'row is an exact copy' if copies == 1 else 'rows are exact copies'} of another row. See: ithax-ml clean"
+            f"note: {copies:,} {'row is an exact copy' if copies == 1 else 'rows are exact copies'} of another row{f', apart from {listed(beside)}' if beside else ''}. See: ithax-ml clean"
         )
     return "\n".join(lines)
 

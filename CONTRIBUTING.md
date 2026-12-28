@@ -30,7 +30,7 @@ CI runs the same two commands. A pull request is tested on Linux with Python 3.1
 
 ## Names
 
-The app is **Ithax-ML** and its command is `ithax-ml`. The Python package is still `lowcodeml`. Write the new name in everything a user reads.
+The app is **Ithax-ML**, its command and its name on PyPI are `ithax-ml`. The code is still in the package `lowcodeml`, and `ithax_ml` only passes its names on: saved scripts and connected assistants start it by the old name. Write the new name in everything a user reads.
 
 ## Pages and dialogs
 
@@ -53,6 +53,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `networks.py` | saved networks and their versions, ready-made ones, blocks of one's own, checks against a table, PyTorch code |
 | `library.py` | what a person keeps for all projects: kinds, versions, checksums, files for another computer |
 | `reuse.py` | saved fixes, preparations and values to try in a project: what fits, other column names, newer versions |
+| `as_shown.py` | a table of the project for a model: its own fixes, without making those of the model twice. Read a table for a model only through it |
 | `prepared.py` | the table a model gets: the learning rows after the preparation, to look at and to save |
 | `project.py` | the project folder, its manifest and the audit log |
 | `store_files.py` | the stored rows of a project, in Parquet or DuckDB files: reading, writing, what makes two tables the same |
@@ -166,3 +167,9 @@ Raise `PipelineError` for a problem the user can fix. Say what is wrong and what
 Add one only if it replaces a real amount of code. Run `uv lock` and commit `uv.lock`. Measure speed with `uv run scripts/benchmark.py --help`.
 
 Write commits in plain English and say why.
+
+## Releases
+
+`CHANGELOG.md` gets a line with every change that people notice, under the version that comes next. "Do again" says what to repeat if an older version answered wrongly.
+
+The version is in `pyproject.toml`. After `uv run scripts/pictures.py` and a merge with the new version, the owner tags that commit on `main`, such as `v0.2.0b1`. `.github/workflows/release.yml` then checks the tag and the tests, tries the package on Linux, Windows and a Mac, and publishes it. It waits for an approval only if the environment `pypi` names a reviewer, so try TestPyPI before you tag. Started by hand, it sends a trial to TestPyPI. A version can be uploaded only once, so the first pull request after a release gives `main` a higher number, such as `0.2.0b2`.

@@ -697,6 +697,104 @@ wheels = [
 ]
 
 [[package]]
+name = "ithax-ml"
+version = "0.2.0b1"
+source = { editable = "." }
+dependencies = [
+    { name = "duckdb" },
+    { name = "fastapi" },
+    { name = "fastexcel" },
+    { name = "lightgbm" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "optuna" },
+    { name = "polars" },
+    { name = "psutil" },
+    { name = "pyreadstat" },
+    { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scikit-learn", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "statsmodels" },
+    { name = "tomli-w" },
+    { name = "uvicorn" },
+    { name = "xlsxwriter" },
+]
+
+[package.optional-dependencies]
+databases = [
+    { name = "keyring" },
+]
+gpu = [
+    { name = "xgboost", version = "3.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "xgboost", version = "3.5.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+mcp = [
+    { name = "mcp" },
+]
+networks = [
+    { name = "torch" },
+]
+postgres = [
+    { name = "duckdb-core-ext-postgres" },
+    { name = "keyring" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "duckdb-core-ext-postgres" },
+    { name = "httpx" },
+    { name = "keyring" },
+    { name = "mcp" },
+    { name = "openpyxl" },
+    { name = "playwright" },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "pyarrow" },
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "duckdb", specifier = ">=2.0" },
+    { name = "duckdb-core-ext-postgres", marker = "extra == 'postgres'", specifier = ">=2.0" },
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "fastexcel", specifier = ">=0.12" },
+    { name = "keyring", marker = "extra == 'databases'", specifier = ">=25.7" },
+    { name = "keyring", marker = "extra == 'postgres'", specifier = ">=25.7" },
+    { name = "lightgbm", specifier = ">=4.5" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.4,<3" },
+    { name = "numpy", specifier = ">=2.0" },
+    { name = "optuna", specifier = ">=5.0" },
+    { name = "polars", specifier = ">=1.30" },
+    { name = "psutil", specifier = ">=6.0" },
+    { name = "pyreadstat", specifier = ">=1.3.9" },
+    { name = "scikit-learn", specifier = ">=1.7" },
+    { name = "scipy", specifier = ">=1.14" },
+    { name = "statsmodels", specifier = ">=0.14.4" },
+    { name = "tomli-w", specifier = ">=1.1" },
+    { name = "torch", marker = "extra == 'networks'", specifier = ">=2.6" },
+    { name = "uvicorn", specifier = ">=0.32" },
+    { name = "xgboost", marker = "extra == 'gpu'", specifier = ">=3.0" },
+    { name = "xlsxwriter", specifier = ">=3.2.5" },
+]
+provides-extras = ["gpu", "networks", "mcp", "databases", "postgres"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "duckdb-core-ext-postgres", specifier = ">=2.0" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "keyring", specifier = ">=25.7" },
+    { name = "mcp", specifier = ">=2.4,<3" },
+    { name = "openpyxl", specifier = ">=3.1" },
+    { name = "playwright", specifier = ">=1.66.1" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
+    { name = "pyarrow", specifier = ">=27.0.0" },
+    { name = "pytest", specifier = ">=8.3" },
+    { name = "ruff", specifier = ">=0.8" },
+]
+
+[[package]]
 name = "jaraco-classes"
 version = "3.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -838,104 +936,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/c6/a3/b29580948b92e8c2f84dea70118ac702ff067dc52ec4ffb5d73c953536a5/lightgbm-4.7.0-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d4529acec5c6fefe4768302a529707d0ead90f6a6f42df694b856212e09695b8", size = 3349492, upload-time = "2026-07-18T21:00:37.943Z" },
     { url = "https://files.pythonhosted.org/packages/15/eb/837ea3b40cc36e22eeebb9785c01e42b2c255d033eea1d2d9ee8e2540e55/lightgbm-4.7.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:d23e922acd891e77212e4d0fbcee9ba973c96dee479491341d05ba595357ebb7", size = 3476028, upload-time = "2026-07-18T21:00:39.331Z" },
     { url = "https://files.pythonhosted.org/packages/d5/0b/c5c17d862b12ce292f24cd85d40f2f8f8981668fbdbd43fdc2625eccbc79/lightgbm-4.7.0-py3-none-win_amd64.whl", hash = "sha256:f42d1e5b32b6f170e606d7c689c6165671da98d7bf37f1addec2623efc8740c9", size = 1360833, upload-time = "2026-07-18T21:00:40.865Z" },
-]
-
-[[package]]
-name = "lowcodeml"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "duckdb" },
-    { name = "fastapi" },
-    { name = "fastexcel" },
-    { name = "lightgbm" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "optuna" },
-    { name = "polars" },
-    { name = "psutil" },
-    { name = "pyreadstat" },
-    { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "scikit-learn", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "statsmodels" },
-    { name = "tomli-w" },
-    { name = "uvicorn" },
-    { name = "xlsxwriter" },
-]
-
-[package.optional-dependencies]
-databases = [
-    { name = "keyring" },
-]
-gpu = [
-    { name = "xgboost", version = "3.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "xgboost", version = "3.5.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-]
-mcp = [
-    { name = "mcp" },
-]
-networks = [
-    { name = "torch" },
-]
-postgres = [
-    { name = "duckdb-core-ext-postgres" },
-    { name = "keyring" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "duckdb-core-ext-postgres" },
-    { name = "httpx" },
-    { name = "keyring" },
-    { name = "mcp" },
-    { name = "openpyxl" },
-    { name = "playwright" },
-    { name = "psycopg", extra = ["binary"] },
-    { name = "pyarrow" },
-    { name = "pytest" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "duckdb", specifier = ">=2.0" },
-    { name = "duckdb-core-ext-postgres", marker = "extra == 'postgres'", specifier = ">=2.0" },
-    { name = "fastapi", specifier = ">=0.115" },
-    { name = "fastexcel", specifier = ">=0.12" },
-    { name = "keyring", marker = "extra == 'databases'", specifier = ">=25.7" },
-    { name = "keyring", marker = "extra == 'postgres'", specifier = ">=25.7" },
-    { name = "lightgbm", specifier = ">=4.5" },
-    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.4,<3" },
-    { name = "numpy", specifier = ">=2.0" },
-    { name = "optuna", specifier = ">=5.0" },
-    { name = "polars", specifier = ">=1.30" },
-    { name = "psutil", specifier = ">=6.0" },
-    { name = "pyreadstat", specifier = ">=1.3.9" },
-    { name = "scikit-learn", specifier = ">=1.7" },
-    { name = "scipy", specifier = ">=1.14" },
-    { name = "statsmodels", specifier = ">=0.14.4" },
-    { name = "tomli-w", specifier = ">=1.1" },
-    { name = "torch", marker = "extra == 'networks'", specifier = ">=2.6" },
-    { name = "uvicorn", specifier = ">=0.32" },
-    { name = "xgboost", marker = "extra == 'gpu'", specifier = ">=3.0" },
-    { name = "xlsxwriter", specifier = ">=3.2.5" },
-]
-provides-extras = ["gpu", "networks", "mcp", "databases", "postgres"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "duckdb-core-ext-postgres", specifier = ">=2.0" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "keyring", specifier = ">=25.7" },
-    { name = "mcp", specifier = ">=2.4,<3" },
-    { name = "openpyxl", specifier = ">=3.1" },
-    { name = "playwright", specifier = ">=1.66.1" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
-    { name = "pyarrow", specifier = ">=27.0.0" },
-    { name = "pytest", specifier = ">=8.3" },
-    { name = "ruff", specifier = ">=0.8" },
 ]
 
 [[package]]

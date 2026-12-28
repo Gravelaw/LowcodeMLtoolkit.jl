@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
     from .writer import Report
 
-__version__ = version("lowcodeml")
+__version__ = version("ithax-ml")
 __all__ = ["PipelineError", "Project", "create", "databases", "open", "practice"]
 
 
@@ -919,7 +919,8 @@ class Project:
         """Set test rows aside. Forecasting projects: horizon, every, combine, gaps, season,
         step, delay, level, and events with before_events and after_events. `events` are holidays and other special days:
         {"2024-12-25": "Christmas"}, pairs, or lines of text. `levels`, such as ["region", "shop"], also shows totals by
-        these columns and of all series."""
+        these columns and of all series. `keep` names another table with the same rows, such as an older version of the
+        file, whose test rows are the test rows here too."""
         from .training import make_split
 
         return make_split(self.store, table, strategy, **options)

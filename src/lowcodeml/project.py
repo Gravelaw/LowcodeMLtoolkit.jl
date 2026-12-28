@@ -369,6 +369,8 @@ def slow_drive(folder: Path, mounts: Path = Path("/proc/mounts")) -> bool:
 class Store:
     """The project folder. `Project` in api terms is built on top of it in __init__.py."""
 
+    sets_aside = False  # whether test rows are set aside anew by themselves after a table gets new rows
+
     def __init__(self, path: str | Path):
         self.path = Path(path).resolve()
         if not (self.path / "project.toml").is_file():

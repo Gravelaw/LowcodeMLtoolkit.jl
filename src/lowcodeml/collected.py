@@ -134,7 +134,7 @@ def train_again(
     table = _free_name(store, save, split["table"])
     progress(f"Adding {plural(fresh.height, 'row')} to those of {split['table']}", None)
     _keep_table(store, table, split, base, fresh, name, source)
-    made = training.make_split(store, table, **training.split_options(split))
+    made, _ = training.repeat_split(store, table, split)
     from .renewal import training_again
 
     new = training_again(store, run, progress, training.get_split(store, made["id"]))
@@ -200,8 +200,7 @@ def _origin(store: Store, scorer: Scorer, name: str) -> tuple[dict, dict]:
 
 def _learned_rows(store: Store, split: dict) -> pl.LazyFrame:
     """All rows of the table behind a version as they were imported, in the types they had then."""
-    meta = data.snapshot_meta(store, split["snapshot"])
-    lf = store_files.scan_source(data.source_file(store, split["snapshot"]), meta["dialect"])
+    lf = data.source_rows(store, split["snapshot"])
     schema, types = lf.collect_schema(), split["types"]
     return lf.select(ROW, *(_as_kept(c, k, schema[c]) for c, k in types.items()))
 

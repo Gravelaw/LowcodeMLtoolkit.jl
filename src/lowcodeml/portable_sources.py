@@ -280,10 +280,11 @@ def moment_words(recipe: dict, files: dict[str, Path]) -> list[str]:
             ks = [f"__k{i}" for i in range(len(on))]
             differ = " OR ".join(
                 f"count(DISTINCT {quoted(c)}) > 1"
-                # Where the last value before goes on, a blank takes no place of a value.
+                # Where the last value before goes on, a blank takes no place of a value. "last" skips blanks too.
                 + (
                     ""
-                    if f"last_value({quoted(c)} IGNORE NULLS)" in recipe["query"]
+                    if c in link.get("skips", [])
+                    or f"last_value({quoted(c)} IGNORE NULLS)" in recipe["query"]
                     else f" OR count({quoted(c)}) BETWEEN 1 AND count(*) - 1"
                 )
                 for c in columns

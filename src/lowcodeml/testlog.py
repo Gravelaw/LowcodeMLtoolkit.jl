@@ -101,8 +101,11 @@ def entries(store: Store) -> list[dict]:
 
 
 def _versions() -> dict[str, str]:
-    names = ("lowcodeml", "scipy", "statsmodels", "numpy", "polars")
-    return {"python": platform.python_version()} | {n: metadata.version(n) for n in names}
+    from . import __version__
+
+    names = ("scipy", "statsmodels", "numpy", "polars")
+    ours = {"python": platform.python_version(), "lowcodeml": __version__}  # the name that older entries have
+    return ours | {n: metadata.version(n) for n in names}
 
 
 def _earlier(store: Store, log: list[dict], entry: dict) -> dict | None:

@@ -438,6 +438,7 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
             "folder": str(store.path),
             **{k: manifest[k] for k in ("name", "task", "revision", "created")},
             "practice": bool(manifest.get("practice")),
+            "who_is_who": assistants.open_question(store),
             "tables": {
                 name: _table(store, name) | workspace.place(entry)
                 for name, entry in manifest["tables"].items()
@@ -521,11 +522,13 @@ def create_app(workspace: Workspace, token: str, port: int, *, runner: JobRunner
     def run_view(project: str, run: str) -> dict:
         store = workspace.store(project)
         found = training.get_run(store, run)
+        split = training.get_split(store, found["split"]) if found["split"] else None
         return {
             **found,
             "folder": str(store.path / "runs" / found["id"]),
             "quicker": tuning.quicker(found),
-            "split_info": training.get_split(store, found["split"]) if found["split"] else None,
+            "split_info": split,
+            "open": data.locked.open_words(split["open"], summary.score_of(found, split)) if split else None,
             "rows_deleted": data.rows_deleted(store, found),
             "suspects": training.open_suspects(store, found),
             "calmer": training.calmer(found["spec"], found.get("trees")),
@@ -923,6 +926,7 @@ def _table(store: Store, name: str) -> dict:
         "steps": entry["steps"],
         "rules": entry.get("rules", []),
         "fills_ahead": data.fills_ahead(entry["steps"], store.manifest()["task"], now=True),
+        "keepable": data.locked.keepable(store, name),
         "guessed": data.guessed(store, name),
         "prep": entry.get("prep", {}),
         "prep_from": entry.get("prep_from"),
@@ -931,7 +935,7 @@ def _table(store: Store, name: str) -> dict:
         "left_out": data.left_out(store, name),
         "outdated": data.outdated(store, name),
         "aside_before": locked.aside(store, name),
-        "question": locked.question(store.manifest(), name),
+        "question": locked.question(store, name),
         "refreshable": pipelines.refreshable(store, name),
     }
 

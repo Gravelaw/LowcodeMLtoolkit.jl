@@ -1,7 +1,7 @@
 // Cleaning one table on a page of its own. Left: the ticked columns and what to do with them. Right: every column with
 // its quality, where columns are ticked, and what a fix would change. The fixes themselves are in pages-clean.js.
 import { blankBar, shortly, valuesOf } from "./column-list.js";
-import { button, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
+import { button, checkbox, closer, dialog, field, form, fullScreen, grouped, h, input, kept, notice, num, pct, picks, plural, room, problem, progress, section, select, split, steady, table, tell, tick, toast } from "./core.js";
 import { blankMap, chart, histogram, legendOf, shareMark } from "./charts.js";
 import { brief, columnPicker, families, familyOf } from "./columns.js";
 import { icon } from "./icons.js";
@@ -194,14 +194,13 @@ function cleaning(app, name, mine) {
 
   // ---- left: choosing a fix, and its settings
 
-  const beside = matchMedia("(width >= 1000px)"), panel = node.querySelector(".panel");
+  const beside = room(700, node, () => context && (place(), !fix && home())), panel = node.querySelector(".panel");
   /** On a narrow screen the list comes first and the fixes wait folded at the lower edge. A form comes first itself. */
   function place() {
     const under = !beside.matches && !fix;
     node.classList.toggle("list-first", under);
     if (under !== (node.lastElementChild === panel)) under ? node.append(panel) : node.prepend(panel);
   }
-  beside.addEventListener("change", () => node.isConnected && context && (place(), !fix && home()));
 
   const openSaved = () => savedFixes(app, name, live(), changed);
   function leave() {

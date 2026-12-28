@@ -647,7 +647,7 @@ def _questions(draft: Draft, steps: list[str]) -> list[dict]:
                 )
 
     draft.update(change)
-    return [q for t in steps if (q := locked.question(draft.now, t))]
+    return [q for t in steps if (q := locked.question(draft, t))]
 
 
 def _same(one: dict | None, other: dict | None) -> bool:
@@ -1104,8 +1104,7 @@ def status(store: Store, name: str) -> dict:
         "late": False,
     }
     with contextlib.suppress(PipelineError):  # a table behind it is gone, which is said below
-        manifest = store.manifest()
-        out["question"] = [q for t in chain(store, info["table"]) if (q := locked.question(manifest, t))]
+        out["question"] = [q for t in chain(store, info["table"]) if (q := locked.question(store, t))]
     for number in reversed(info["versions"]):
         with contextlib.suppress(OSError, ValueError):
             kept = read_json(folder / "versions" / f"{number}.json")

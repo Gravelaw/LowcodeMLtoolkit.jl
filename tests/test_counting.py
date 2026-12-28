@@ -66,6 +66,7 @@ ELSEWHERE = {
         *(
             "stats._repeated_check",
             "stats._matched",
+            "stats._every_group_has_both",
             "stats.factor_matrix",
             "survival._reach",
             "versus._labelled",
@@ -89,6 +90,9 @@ ELSEWHERE = {
             "forecasting.known_rows",
         ),
         "corrections.view",
+    },
+    "it finds the test rows of another table, and gives row numbers that stay in the app or one number to compare": {
+        *("locked._all_still_there", "locked._by_numbers"),
     },
     "it sees what repeats, or what belongs together, and answers in words about the column": {
         *(

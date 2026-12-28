@@ -6,7 +6,7 @@ Three ideas apply everywhere:
 
 - **A project is a folder.** `project.toml` holds your decisions. Imported data and runs never change after they are made.
 - **Your file is copied.** The original can move or change without breaking the project.
-- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are only recognised by an id." So give the column that names each row the use "id", when there is one. If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. If a query from before the split gave the target another name or calculated with it, and the rows cannot be found, Explore waits: the overview, charts, tests, groups and what stands out ask you once, "May it be explored with test rows?" (`--even-so` on the command line, `p.may_explore(table)` in Python). AI assistants are refused until then. Your answer counts for all of Explore, and a note stays beside every result. You can still save the table as a file, which says the same. Best make the table again. When you set test rows aside in two tables that share rows, each leaves out those of the other on Explore too. Totals and averages that were made before the split can still include test rows, and the result says so.
+- **Test rows stay out of sight.** After `split`, profiles, charts and tests use only the development rows. Each result says which rows it used. This also holds for a copy of the table, for the same file added again, and after you split another table. In a joined table, a saved query and a newer version of the file, the app finds the test rows by their values and leaves them out there too. For a newer file it says how many it found: "190 of its 200 test rows were found and are locked. Rows with changed values are only recognised by an id." So give the column that names each row the use "id", when there is one. If every row differs in one and the same column, or that column is gone or has another name, nothing is locked, and a note says that they may be the same rows. If a table was made from the same file and its values were changed so much that the rows cannot be told apart, its target column is hidden until you make the table again. If a query from before the split gave the target another name or calculated with it, and the rows cannot be found, Explore waits: the overview, charts, tests, groups and what stands out ask you once, "May it be explored with test rows?" (`--even-so` on the command line, `p.may_explore(table)` in Python). AI assistants are refused until then. Your answer counts for all of Explore, and a note stays beside every result. You can still save the table as a file, which says the same. Best make the table again. When you set test rows aside in two tables that share rows, each leaves out those of the other on Explore too. Totals and averages that were made before the split can still include test rows, and the result says so. They also stay locked after their table got other rows or was removed, wherever the same rows come back. That ends when you set test rows aside again in newer rows of the same table, or when you delete the files of the old one under "Free up disk space". If the app cannot tell which rows were test rows, it says so. A run that was scored before its test rows were opened keeps its score and says so. If it is scored after that, it says that the score can look too good.
 
 | Page | What you do there |
 | --- | --- |
@@ -36,6 +36,8 @@ Add `--json` to any command to get the full result for a script.
 **Which table is which.** The menu lists the tables of the project. The table that the page is about is highlighted, on Data, Explore and Model. Below a name stands what uses the table: "Explore" opens it, "model" and "test rows" mean that new models learn from it, and "live model" that a model in use has learned from it. Press these words for the details and links. A table made from another one stands below it, and "from" names the source where the place in the list does not show it. While a job works on a table, a word such as "Training" takes the place of its number of rows. With 15 tables or more, a field above the list searches their names.
 
 **Room for what you look at.** Drag the edge of the menu, of the settings, or of the side panes of the network builder to make them wider or narrower. Large tables, diagrams, charts and the query have a short bar at their lower edge: drag it to make them higher or lower. With the Tab key on an edge, the arrow keys do the same. A double click, or Enter, brings back the usual size, and this browser remembers yours. "Full screen" gives the whole screen to one table, diagram, chart or network, with the sentence about a chart, and Escape leads back.
+
+**In a split window** the menu is a narrow line of icons at the side. Its second button opens the whole menu over the page, also with Ctrl+B, and Escape closes it. The settings stay beside the answer as long as there is room for both, then the answer stands below. What you have typed stays while you change the size of the window. On a large monitor, more charts stand beside each other.
 
 **What stays and what is saved.** Changes in the list of columns are saved with "Save" or Ctrl+S. Until then they stay while you visit other pages, and Data has a dot in the menu. A form for a new model, a chart, a query or a combination of tables also stays as you left it until you reload the page. The browser asks before you close or reload the tab if changes, a query you have not run, a combination you have begun or a comment you are typing would be lost. Every query you run is listed under "Saved and recent". Escape closes a dialog, and going back leaves its page; if you filled something in, do it twice.
 
@@ -150,15 +152,17 @@ p.add("titanic.csv", "passengers")
 p.profile("passengers")
 ```
 
+**Open a messy file.** The separator, the encoding and the column types are detected from every row. A file whose columns are set apart by spaces opens too. The word "none" is read as a blank; where it can be an answer, such as no other illness, a note counts the rows and says how to get it back. Results list what was guessed under `notes`.
+
 **See a file before it is added.** "Add data…" shows the first eight rows of each file, with a list under each name that holds its type. Change a type there, or choose "leave out" for a column nobody needs. Where something is in doubt, such as a title above the names, a file without names or lines that are too short, a question stands above the rows, and nothing is added until you answer it. "Settings of the file" has the rest: separator, letters, quotes, lines to leave out. The rows of a large file are read from its start, middle and end, so the window opens at once.
 
 ```python
 seen = p.look("titanic.csv", types={"ticket": "text"})
-seen["questions"]                       # each with the setting that answers it
+seen["questions"]  # each with the setting that answers it
 p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
 ```
 
-`ithax-ml add titanic.csv --look` prints the same, and `--type ticket=text` chooses a type. In Python and on the command line, a file with an open question is refused, and the message names the setting.
+`ithax-ml add titanic.csv --look` prints the same, and `--type ticket=text` chooses a type. In Python and on the command line, a file with an open question is refused, and the message names the setting. Two doubts do not stop it there: whether the day or the month comes first, and whether a dot separates thousands. Until you choose a type, such dates stay text and the dot is the decimal mark. A note in the answer says so.
 
 | Situation | Option |
 | --- | --- |
@@ -172,6 +176,7 @@ p.add("titanic.csv", types={"ticket": "text", "cabin": "leave_out"})
 | Prices such as `$1,200.50` | column type `amount` |
 | Prices such as `1.200,50` | column type `amount_comma` |
 | Dates such as 03/04/2024 | column type `date_dmy` or `date_mdy` |
+| A country code NA or the surname Null that is read as blank | write it in another way in the file, such as `NAM`; a note names the column |
 | Dates in another form, such as 17.14.11 | a table step with `read_date(day, "yy.dd.mm")` |
 | Times such as 12/31/2024 2:30 PM | `read_date(at, "mm/dd/yyyy hh:mi am")` |
 | Weights such as 52 kg and 10 lb | a table step with `in_unit(weight, "kg")` |
@@ -204,7 +209,7 @@ In Python: `p.look_again("sales", "march.xlsx")`, `p.again("sales", "march.xlsx"
 **Several parts in one go.** A workbook, a SQLite or DuckDB file and a zip can hold many tables. "Add data…" lists them to tick, and "Make one table" puts them under each other, with a column `from_file` that says where each row came from. Models leave that column out until you give it a use, because new rows come from other files. Each part is read with its own decimal mark: 1,5 in one file and 1,500 in another become 1.5 and 1500. If a file does not say which mark it uses, you are asked. For a folder that the app may read, there is "Use this folder as one table". Parts with other columns are named first, with those that are perhaps the same under another name, and so is a file that is there twice.
 
 ```python
-p.add("year.xlsx", parts=True)                       # each sheet a table
+p.add("year.xlsx", parts=True)  # each sheet a table
 p.add("year.xlsx", parts=["Jan", "Feb"], as_one=True)
 p.add("sales/", as_one=True, files="*.csv", same={"Quantity": "Qty"}, differ="keep")
 ```
@@ -566,7 +571,7 @@ p.steps(
 - `mean`, `median` and `common` (the most common value) put a statistic into the table, for all rows or `within` each group. Only a project that explores and trains no models has them. Everywhere else they belong to the preparation, because an average of all rows also knows the test rows.
 - When such a project goes on to predict, its filled tables stay as they are. Setting test rows aside undoes these fills in the table that you predict from, and the preparation fills the same columns with the same kind of value from training rows: `p.split("visits", move_fills=True)`, or `--move-fills` on the command line. In a table that was saved or combined after the fill it cannot be undone. The app then says so and leads to the table before it.
 
-**One number from many columns.** "Calculate across several columns…" gives the total, the average, the smallest, the largest or how many are filled in, for each row. In a formula: `total(pain_1, pain_2, pain_3)`, `average(...)`, `min(...)`, `max(...)` and `filled(...)`. Blanks do not count. A row with blanks only gets a blank, not 0.
+**One number from many columns.** "Calculate across several columns…" gives the total, the average, the smallest, the largest or how many are filled in, for each row. In a formula: `total(pain_1, pain_2, pain_3)`, `average(...)`, `min(...)`, `max(...)` and `filled(...)`. Blanks do not count. A row with blanks only gets a blank, not 0. `min` and `max` need several values: for the smallest value of a whole person or shop, use Combine tables. `whole(x)` rounds to a whole number, so that `text(whole(month))` gives 4 and not 4.0, and `true` and `false` can be written in small letters. A column with such a name needs brackets: `[true]`.
 
 **Where it is saved.** A fix is saved in the table at once, as a line in `project.toml`. The rows as imported stay in the `data` folder of the project. The step Clean, above the table, shows it before and after, "See it as imported" shows the first rows, and "Where?" names the folders. To keep a cleaned version apart, press "Save as a new table or file…":
 
@@ -660,8 +665,9 @@ On the command line: `ithax-ml test visits trial pressure --patient patient --ar
 - **The method never changes silently.** A failed check is reported. You choose what to do. The one exception is Fisher's test, which replaces chi-squared in small 2 by 2 tables, and the result names it.
 - **Say what size matters first.** With `smallest_effect=5` the result says if the difference is large enough, too small to matter, or undecided.
 - **Repeated ids are refused**, because the rows are not independent. When a column such as `video_id` has several rows per value, the checks say so, because the p-value can then be far too small. Test a table with one row per value, or use `cluster` in a regression.
+- **A group in which nobody, or everybody, has the outcome** has no odds ratio. The regression then stops, names the group and its number of rows, and asks you to join it with another label or to leave its rows out.
 - **Ranks answer in chances.** "A value from trt2 is larger than one from trt1 84% of the time." The range and the p-value come from the same calculation, so they cannot disagree. For the same people measured twice you get the typical difference and its range.
-- **Several rows of one person.** Give the column that names the person the use Group. The comparison by rank then shows no p-value until you say which row stands for each person: `one_row="first"`, `"last"` or `"average"`.
+- **Several rows of one person.** Give the column that names the person the use Group, under "Used as" on the Data page. The comparison by rank then shows no p-value until you say which row stands for each person: `one_row="first"`, `"last"` or `"average"`.
 - **Every test is logged** with all its settings, the statistic, the size of the effect, the versions and a fingerprint of the table. `p.test_log()` and the list of tests under the answer on Explore show them with p-values that allow for how many tests there were (Holm).
 - **Tests that belong together.** Give them the same name under "Belongs to question", or `family="fares"` in Python. Their p-values are then adjusted among themselves. Once you have done all tests of a question, close its list. A closed list takes no more tests, and only then you can choose the false discovery rate instead: it finds more, and about one in twenty of its findings is chance. Holm keeps the chance of even one false finding at 5% or less. The log shows when a list was closed, opened again and adjusted in another way. "Do again" also works after a column got a new name.
 - **Do it again.** "Do again" beside a test opens its form with the same settings. The answer says whether the numbers are the same, and whether the table has changed since. On changed data it counts as a new test.
@@ -704,6 +710,14 @@ On the command line: `ithax-ml note 1 "Ask Ann first." --tag idea --star`, `itha
 
 When rows stay together by a group and the target is an outcome, each part also gets its share of every outcome, as near as whole groups allow. An outcome that only one or two groups have is kept for learning. A large group is as likely to be a test group as a small one. Only a very large group is always kept for learning: one that alone holds more than one and a quarter times the rows asked for as test rows, such as a school with 15% of all rows when 10% are set aside. The test score then says nothing about that group. Splits made with a version from before the end of December 2026 took the largest groups too often: set test rows aside anew, and train again, for scores that hold for groups of every size. Repeating an older analysis keeps its way of dividing and says so. After the split, the Data page says how often the rarest outcome is in the test rows and in each fold. A part without an outcome is named, with the advice to use fewer folds, and rows to learn from that hold only one outcome are refused.
 
+**Keep the test rows of another table.** Next month's file holds last month's rows, and a copy holds all of them. With new test rows in it, a model learns from most of the test rows of the first table. So when at least half of them are in the new table and both predict the same column, "Set test rows aside" proposes "Keep the test rows of orders": the same rows are the test in both tables, and all others are to learn from. A test row stays one when its answer is another one this month: else only the rows whose answer stayed the same would be the test, and the score would look too good. For this the app looks for the column that names each row, which has the use Id. Without one, all test rows have to be found by their other values. When rows stay together by a group, all rows of a group with a kept row are test rows. The window proposes new ones and says why if test rows cannot be found for certain, if some have no answer yet, or if whole groups would give more than one and a half times as many test rows. The window says so when the kept rows are few for a larger table, because the score then rests on few rows. A look at the test rows of one table counts for the other too. "Do it again" keeps the choice while the rows are still found, and says when they are not.
+
+```python
+p.split("orders_june", keep="orders_may")
+```
+
+On the command line: `ithax-ml split orders_june --keep orders_may`. Where the latest rows are the test, and in forecasts, new ones are always drawn, because a model would learn from rows that came after the kept ones. If you draw new ones, each run says how many test rows of the other table it learned from. Its own score is right, but on the test rows of the other table it would look too good.
+
 **Rows that belong together.** If one customer is in the rows to learn from and in the test rows, a model is tested on what it has already seen, and scores look too good. "Choose what to predict" asks, one question at a time:
 
 - "Keep the rows of each customer_id together?" It is asked when at least 5% of the rows share their value with another row and the column has at least 20 different values. The name must say what a row is about, or two other columns must hardly change within one value.
@@ -719,7 +733,7 @@ p.independent("visits", ["customer_id"])  # no
 
 On the command line, `ithax-ml split` prints the question with both answers: `ithax-ml roles visits customer_id=group` or `ithax-ml roles visits --independent customer_id`.
 
-If an id is there only a few times too often, the split warns: remove these copies, or use Group. Columns that only count the rows, such as `rowid`, are no input unless you choose them.
+If an id is there only a few times too often, the split warns: remove these copies, or use Group. Columns that only count the rows, such as `rowid` or the `rownames` that R writes, are no input unless you choose them, and neither is `from_table`, the name of the stacked table a row came from. When rows are compared to find copies, columns that count the rows and columns with the use Not used do not take part. If copies of rows to learn from are among the test rows, the split and the result say how many: remove them on the Data page and split again. A target can be made by a formula. The split then names the columns it was made from, because they give the answer away.
 
 **Name the outcomes.** When the same outcome is written in several ways, such as "Oslo" and "OSLO", a model learns each as an outcome of its own. "Choose what to predict" asks about spellings that look alike, and under "Names of the outcomes" every outcome can get another name. Two with the same name are joined. An empty name means unknown: those rows are not used. The table stays as it is, a new split is needed, and outcomes of later rows may still use the old names.
 
@@ -908,7 +922,7 @@ a["explanation"]  # permutation importance, coefficients or gain
 
 The same on the command line: `ithax-ml compare 1 2 --detail`, `ithax-ml slices 1 Sex`, `ithax-ml weak 1` and `ithax-ml errors 1`. In the workbench they are on the Model page, in "Compare in detail", "Is it equally good for everyone?" and "Show the largest errors".
 
-**What a weak spot is.** A group with a large error need not be a fault of the model, because some groups are harder to predict. So the validation rows are cut in two halves. The first picks the five groups that are worst beside a simple guess for the same group, and learns a correction for each. The second tells whether that correction lowers the error by more than chance. Groups that are only harder stand below, under that name. With 3,000 rows, a group in which the model is right the wrong way round was found nearly always and a small shift in half of the cases, so finding none does not mean that there is none.
+**What a weak spot is.** A group with a large error need not be a fault of the model, because some groups are harder to predict. So the validation rows are cut in two halves. The first picks the five groups that are worst beside a simple guess for the same group, and learns a correction for each. The second tells whether that correction lowers the error by more than chance. Groups that are only harder stand below, under that name. With 3,000 rows, a group in which the model is right the wrong way round was found nearly always and a small shift in half of the cases, so finding none does not mean that there is none. A group by a column that the model does not have is marked: "is not an input".
 
 **The simple guess** that every run is compared with is the best single number for its score: the average for RMSE, the middle value for MAE. Runs from earlier versions were compared with the average, and still say so.
 
@@ -979,7 +993,7 @@ Counts and amounts with many zeros do better with the goals `poisson` and `tweed
 
 On tables, boosted trees are often as good as a neural network or better, and quicker. Train one first, so you know what a network has to beat.
 
-**Install PyTorch.** Only training needs it. In the folder in which you installed the app: `uv tool install --torch-backend auto "./LowcodeMLtoolkit.jl[networks]"`. Name your other extras again, such as `[gpu,mcp,networks]`. `--torch-backend auto` chooses the build that fits your graphics card; without it, Windows gets the build for the processor only. `ithax-ml gpu` then says if networks can use your card. A network learns on the processor unless you change "Runs on".
+**Install PyTorch.** Only training needs it: `uv tool install --torch-backend auto "ithax-ml[networks]"`. Name your other extras again, such as `[gpu,mcp,networks]`. `--torch-backend auto` chooses the build that fits your graphics card; without it, Windows gets the build for the processor only. `ithax-ml gpu` then says if networks can use your card. A network learns on the processor unless you change "Runs on".
 
 **Draw it.** On the Model page, choose "Build a neural network".
 
@@ -1450,6 +1464,13 @@ ithax-ml score --model survival@production --in new.csv --out scored.csv --run-k
 
 A file with title rows needs the same options as the import: `--header-row`, `--sheet`, `--separator`, `--encoding` or `--sql`. The output appears complete or not at all. `--with-ids` puts columns that name the rows, such as `customer_id`, in front; the workbench always does. A note says when the model has learned from these very rows, and when a column is blank that never was in training: the answer there is a guess. Repeating the same `--run-key` does no work twice. One value that does not fit its type refuses the file. With `--rejects rejected.csv` such rows go there with their number and the reason, and the others are scored. `--reasons 3` adds the three columns that pushed each prediction most, such as `calls = 5 (+0.42)`, or for unusual rows the columns that stand out, such as `calls = 90 (usual: 2)`. A `.manifest.json` file next to the output records the model and the checksums.
 
+**Fixes of the new table.** A table of the project is predicted as the Data page shows it, with its own fixes. That holds for scoring, forecasts, reasons, drift, comparing versions and what really happened. The answer says when own fixes counted.
+
+- A fix that the model makes itself is made once, even when the new table has it too.
+- Rows that a filter of the new table leaves out get no answer, and you are told how many. A filter that the training table had as well leaves out nothing: each new row gets an answer.
+- Sometimes a fix of the new table depends on one that the model makes itself, or a copy already holds fixes that would change it again. Then nothing is predicted, and the message names the fixes.
+- A file is always read as it is.
+
 **A column with another name.** When the new rows have `Income` and the model needs `income`, Deploy shows the column that may be the same one, and says whether its values look like those in training. "Yes, use it as income" is one press, and "Change" takes it back. Nothing is matched without your answer, and a column with values that cannot fit is refused. The answer is kept with the version of the model, for files with the same columns. Elsewhere, name it: `ithax-ml score ... --rename Income=income`, the same with `drift`, or `p.predict(run, "new.csv", "out.csv", rename={"Income": "income"})`. Over HTTP and in streams, send the names that the model learned.
 
 **Serve over HTTP.**
@@ -1671,7 +1692,7 @@ All of these take seconds for a million rows and a million visits, except the mo
 **If a model learns from the result:**
 - **To predict from laboratory values**, start from the log and take the last result known by then. At the moment of a prediction, the model has the same.
 - **The answer itself never comes from the same moment.** A value of the same moment may be used, because a measurement is often entered together with the row. But if the other table also holds the target of your first table, or a column made from it, only another moment counts for that column. Where dates have no time of day, a day is one moment. The page says so. That also holds for what a typed query computes from the target, such as `round(y / 10)`. A column from another file that is almost the target (a likeness of 0.95 or more) is named, and you decide whether to keep it. If a query, a fix or a copy chose its rows by the target, such as `WHERE y > 55`, no row of the same moment counts at all, and neither the age nor the number of rows is added, because they can tell the answer too, also from a row of another moment. The columns are still added, but whether one is blank can tell the answer as well. So the page warns you, and training names them until you give them the use Not used or say that they are known by then. That also holds if the rows were chosen by what the target was worked out from, such as `y` for `y * 2`. If a column of another file has the same values as the target (compared from 100 rows on), that can be chance, so you only get the warning and nothing is left out. A match without time only warns about such columns and tables, because nobody can say there what was known by then.
-- **A figure that was worked out with the target** can tell the answer whatever date it carries. An example is the highest value of each patient, dated by their first visit. The page, the note of the saved table, the split and the run name such a column in every way of matching. It is not named if its date is the date of its own values, such as a daily average that is dated by its day. A running total is named too, even if it only looks back. If you know that it was there by then, answer "Yes, I know it before" where you choose the inputs. That ends the question and the warning at the split. The same goes for a query that joins two tables, or a table with itself, and shows the date of one beside a target from another row.
+- **A figure that was worked out with the target** can tell the answer whatever date it carries. An example is the highest value of each patient, dated by their first visit. The page, the note of the saved table, the split and the run name such a column in every way of matching. It is not named if its date is the date of its own values, such as a daily average that is dated by its day. A running total is named too, even if it only looks back. If you know that it was there by then, answer "Yes, I know it before" where you choose the inputs. That ends the question and the warning at the split. The same goes for a query that joins two tables, or a table with itself, and shows the date of one beside a target from another row. A whole row used as one value, such as `to_json(b)` or `struct_extract(b, 'x')`, counts as all columns of its table, so also as the target.
 - **Several rows at the same moment.** If one ID has two rows at the same moment and they differ, the one further down in the file counts. The page and the note of the saved table say for how many IDs that is so, and so do predictions from the original tables. If another one should count, take the wrong ones out first with a filter step.
 - **To predict the laboratory value itself**, start from the laboratory table, one row per result, and add a summary of the log before the *sample* was taken. If you start from the log, one result stands on thousands of rows. The app warns you, because the model then finds its answers again among the test rows.
 - **Give the ID the use "Group"** when you set test rows aside, so all rows of one product or patient are on one side. If tables only share the time, use "Time". The app says so if you forget it. An ID with many rows still counts more in the training and in the scores than one with few.
@@ -1869,7 +1890,7 @@ ithax-ml pipeline schedule "daily orders" --at 07:00 --create
 
 `ithax-ml mcp` is a server for the Model Context Protocol (MCP). An app such as Claude starts it on your computer and talks to it directly. It opens no port.
 
-**Connect it.** The page **Project settings and log** shows three steps for Claude Desktop and Claude Code, with the text to copy. Install the extra first with `uv tool install "./LowcodeMLtoolkit.jl[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. The same steps in the terminal:
+**Connect it.** The page **Project settings and log** shows three steps for Claude Desktop and Claude Code, with the text to copy. Install the extra first with `uv tool install "ithax-ml[mcp]"`. If you already use the GPU extra, write `[gpu,mcp]`. The same steps in the terminal:
 
 ```
 ithax-ml mcp my-projects --root path/to/data --setup
@@ -1917,31 +1938,38 @@ This matters, because "Results only", the questions below and the list of what a
 | Take the use Group or ID away from a column, or count people by one more | It no longer knows who a number is about |
 | Change the use or the name of a column that looks like it names people | The same. The form also says how you can tell it that the column stands for things |
 | Turn free text into labels | Values that several rows share would be sent |
-| Take the names of columns from a row you name | A row of data would be sent as names |
+| Take the names of columns from a row you name | A row of data would become names |
+| Import a file in which every column holds text, if no column of the project has such a name | The app cannot tell whether the first row holds names or data. If it is data, say no, and the assistant can import the file without names |
 
 Your name goes into the audit log, with the note that an assistant asked. Some apps cannot show such a form. The tool then refuses and tells you the command to run yourself. Without the connection there is no form and no refusal: see "Check that the chat is connected".
 
-**This setting is still being tested. Don't connect an assistant to a project with personal data.** Ordinary answers can still hold an exact value of one person, for example in a report or a chart with panels. This note goes once that is repaired.
-
 **What leaves your computer.** What an assistant receives goes to the company behind its language model. Every project therefore starts with "Results only". You change it under **Project settings and log**, or with a command. No tool can change it. It holds only for a chat that is connected to Ithax-ML.
+
+**What "Results only" can do.** If you ticked every column that names people, an assistant gets totals, averages and middle values, but no names and no rows. Two answers together, such as everybody and then everybody without one ward, can still show the number of one person. A table with a column for each person is not protected.
 
 | | Results only | Results and rows |
 | --- | --- | --- |
 | Totals, averages, tests, scores | Yes, for groups of at least 5 with a value in the column | Yes |
-| Names of tables and columns | Yes | Yes |
+| Names of tables | Yes | Yes |
+| Names of columns | Once you said which columns name people. Until then "column 3" | Yes |
 | Labels, such as a city | If at least 5 rows or people share them | Yes |
 | Single rows, free text, ids, names of people | No | Yes |
 | Smallest and largest value | No. The 5% and 95% points stand in for them, where at least 5 people lie on each side | Yes |
 | Why one row got its answer, the largest errors | No | Yes |
 | Locked test rows | No | No |
 
-- **You say once for each imported table which columns name people.** Until then an assistant gets its columns and its number of rows, and no other number. Under **Project settings and log**, look at the ticks, change what is wrong, and save: one button answers for all tables. Listed are the columns whose values come back in several rows and are no measured numbers. The ticks from the start are only a guess, by the use Group, by words for people in some twenty languages, and by what the values look like. In the terminal: `ithax-ml assistants --people staff.emp_no shops`. A table without a column behind it has none that names people. If a column of people has no tick, an assistant can get numbers of a single person. No assistant can answer for you, but its question tells you the command.
+- **You say once for each imported table which columns name people.** Until then an assistant gets the place and the type of each column, such as "column 3", and the number of rows. It gets no names of columns and no other number. Under **Project settings and log**, look at the ticks, change what is wrong, and save: one button answers for all tables. Listed are the columns whose values come back in several rows and are no measured numbers. The ticks from the start are only a guess, by the use Group, by words for people in some twenty languages, and by what the values look like. In the terminal: `ithax-ml assistants --people staff.emp_no shops`. A table without a column behind it has none that names people. If a column of people has no tick, an assistant can get numbers of a single person. No assistant can answer for you, but it tells you where to do it. `ithax-ml assistants` shows the names of the columns and what to type.
 - An answer holds for the tables made from that one, for a newer file, and after "Do everything again with a new file". Only a new column is asked about. If the column of people is gone, the question comes back. The practice project is answered already.
+- At the end every answer is looked up once more in the columns that name people. A name, a code with a letter or a number of four or more digits that is found there is replaced by "(not sent)", and the record says so.
+- Every number and every date about an imported table, and about a table made from it that you did not allow, passes one more look, for the lowest and highest values of each column. These are the values that fewer than 5 people reach. If one has four or more digits, or is a day, it is taken out of the answer, whichever tool gave it. Now and then an average that is equal to such a value goes along with it.
+- The first row of a file can be a row of data, so an assistant hears no name from it before your answer. The form shows the names of all columns, and by saving it you confirm them too. If they are values, import the file again and set the row with the column names to 0. If the first row does not look like names, you are asked already before the import. An assistant can say "column 2" to give a type. If the files for one table have different columns, match them yourself. A table whose file came back without the names of its columns is not updated by an assistant; do it yourself on the table, under File.
+- A file that is not in the project yet is counted by people too. If it has a column that nobody answered for, import it first.
 - People are then counted, not rows: a patient with 20 visits is one.
 - If a column names things, such as shops or machines, leave it without a tick, or take the tick away later. In the terminal: `ithax-ml assistants --things sales.shop`, which adds to your earlier answers. Its values are then sent like any label, an assistant may forecast each shop, and a report counts rows instead of shops. The answer belongs to that column of that table. It stays when the column is renamed or copied, and another table with a column of the same name needs its own.
 - If a table has a column for each person, such as the marks of a class with a column for each pupil, every average of a column is one of a single person. Three or more number columns that are called like full names have a tick, and with it they are closed: an assistant learns not even their names. First names alone, or codes, are not recognised as names of columns. Close such columns yourself under "More choices".
 - 5 is the smallest group of your report. If you change it there, it changes here too.
 - Small groups are left out before anything is worked out, drawn or written. So a sentence, a panel or a dashboard never rests on them. If a total would tell about the one that is gone, a second group is left out with it. To compare two larger groups, the assistant can name them.
+- If fewer than 5 people have a blank in a column, their number of blanks is not said. With one file for each patient it would be the number of rows of the one whose file lacks the column. If the assistant removes such rows in a new table, its number of rows still tells how many they were. If more people have a blank in the column, the blanks of each group are said, also where a group has only a few.
 - Only people with a value count. If a column is filled in for one patient, nothing about its values is sent, however many rows the table has.
 - A group in which one person has more than half of the rows counts as that one person, because its numbers say what that one is like.
 - The middle value, and every other point such as the 95% point, is the value of somebody. It is sent only if at least 5 people have that value or less, and at least 5 that value or more.
@@ -1962,7 +1990,7 @@ ithax-ml assistants --send rows          # allow rows; --send results ends it
 ithax-ml assistants --never salary name  # close columns; --never alone opens them again
 ithax-ml assistants --people visits.patient shops  # patient names people in visits, and no column of shops does
 ithax-ml assistants --things sales.shop  # each shop in the table sales is a thing, not a person
-ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people
+ithax-ml assistants --allow visits_2025  # send the numbers of a table without a column of people; they can show values of one person
 ```
 
 In Python: `p.assistants(send="results", never=["salary"], allow=["visits_2025"])`.

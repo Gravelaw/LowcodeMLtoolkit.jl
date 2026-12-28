@@ -18,7 +18,7 @@ from pathlib import Path
 
 import psutil
 
-from . import connections, counted, kept, passwords
+from . import by_place, connections, counted, kept, passwords
 from .folds import MEMORY_LIMIT, kill_tree, kill_workers, tree
 from .portable import PipelineError
 from .project import ACTOR, Store, now, read_json, write_json
@@ -365,6 +365,7 @@ def work(project: str, job_id: str) -> int:
     progress("Starting")
     ACTOR.set(request.get("by"))
     counted.COUNTS.set(counts := [])
+    by_place.SEEN.set(seen := [])
     try:
         status |= {
             "state": "succeeded",
@@ -385,7 +386,7 @@ def work(project: str, job_id: str) -> int:
         traceback.print_exc()
         message = f"Unexpected problem: {type(error).__name__}: {str(error)[:300]}"
         status |= {"state": "failed", "error": {"message": message, "code": "internal", "details": []}}
-    status |= {"finished": now(), "share": None}
+    status |= {"finished": now(), "share": None} | ({"seen": seen} if seen else {})
     write_json(folder / "status.json", status)
     return 0 if status["state"] == "succeeded" else 1
 

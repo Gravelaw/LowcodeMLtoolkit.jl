@@ -24,6 +24,7 @@ import keyword
 import math
 import os
 import re
+import sys
 import threading
 import warnings
 from collections.abc import Callable, Iterable
@@ -48,6 +49,9 @@ NULL_TOKENS = ["", "na", "n/a", "nan", "null", "none", "#n/a", "-", "?"]
 _NULL_SPELLINGS = sorted(
     {"".join(s) for token in NULL_TOKENS for s in itertools.product(*({c, c.upper()} for c in token))}
 )
+_BLANKS = pl.lit(
+    pl.Series(_NULL_SPELLINGS)
+).implode()  # made once: a wide table asks for it thousands of times
 TYPES = {
     "integer": "whole numbers",
     "number": "decimal numbers",
@@ -107,7 +111,7 @@ def scan(path: str | Path, dialect: dict | None = None) -> pl.LazyFrame:
 
 def clean_text(name: str) -> pl.Expr:
     value = pl.col(name).cast(pl.String).str.strip_chars()
-    return pl.when(value.is_in(_NULL_SPELLINGS)).then(None).otherwise(value)
+    return pl.when(value.is_in(_BLANKS)).then(None).otherwise(value)
 
 
 def _first_fit(value: pl.Expr, attempts: list[Callable[[pl.Expr], pl.Expr]], dtype: Any) -> pl.Expr:
@@ -116,7 +120,10 @@ def _first_fit(value: pl.Expr, attempts: list[Callable[[pl.Expr], pl.Expr]], dty
 
     def read(column: pl.Series) -> pl.Series:
         rest, places = column.alias("v").to_frame(), None
-        if column.len() <= 10_000:  # too few to win back the cost of asking several times
+        if column.len() <= 10_000:  # too few to win back the cost of asking more than twice
+            first = rest.select(attempts[0](pl.col("v")).alias("v"))["v"]
+            if first.null_count() == column.null_count():
+                return first
             return rest.select(pl.coalesce(attempt(pl.col("v")) for attempt in attempts).alias("v"))["v"]
         out = pl.Series("v", [], dtype=dtype)
         for number, attempt in enumerate(attempts):
@@ -691,6 +698,7 @@ FUNCTIONS = {
     "if_else": lambda test, yes, no: pl.when(test).then(yes).otherwise(no),
     "number": lambda a: a.cast(pl.Float64, strict=False),
     "text": _text,
+    "whole": lambda a: a.round(0).cast(pl.Int64, strict=False),
 }
 _PLAIN_ARGUMENTS = {"date": {0}, "round": {1}, "contains": {1}, "extract": {1}, "replace": {1, 2}}
 _PLAIN_ARGUMENTS["read_date"] = {1}
@@ -734,12 +742,20 @@ def _source(formula: str) -> str:
     return _BRACKETS.sub(lambda m: m.group(1) or f"col({m.group(2)!r})", _plain(formula))
 
 
+class _TrueFalse(ast.NodeTransformer):
+    """true and false as SQL and spreadsheets write them. A column with such a name needs brackets: [true]."""
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        value = {"true": True, "false": False}.get(node.id.lower())
+        return node if value is None else ast.copy_location(ast.Constant(value, kind=node.id), node)
+
+
 def _parse_formula(formula: str) -> ast.expr:
     plain, source = _plain(formula), _source(formula)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # a pattern such as "\." is fine here
-            return ast.parse(source, mode="eval").body
+            return _TrueFalse().visit(ast.parse(source, mode="eval").body)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
         # A single = outside quotes. In a comparison it has to be two.
         bare = re.sub(r"\"[^\"]*\"|'[^']*'", '""', plain)
@@ -764,7 +780,7 @@ def formula_columns(formula: str) -> set[str]:
 def written(name: str) -> str:
     """A column as a formula names it."""
     words = {*FUNCTIONS, *keyword.kwlist, "col"}
-    if re.fullmatch(r"[^\W\d]\w*", name) and name not in words:
+    if re.fullmatch(r"[^\W\d]\w*", name) and name not in words and name.lower() not in ("true", "false"):
         return name
     return f"col({name!r})" if re.search(r"[\[\]\"'\\]", name) else f"[{name}]"
 
@@ -823,6 +839,8 @@ def compile_formula(formula: str, schema: pl.Schema, functions: dict[str, Callab
 
     def walk(node: ast.expr) -> pl.Expr:
         if isinstance(node, ast.Constant) and isinstance(node.value, str | int | float | bool | None):
+            if isinstance(node.value, bool) and node.kind in schema:
+                return column(node.kind)  # models from before true and false were words; see `check_written`
             return literal(node.value)
         if isinstance(node, ast.Name):
             return column(node.id)
@@ -897,8 +915,62 @@ _DATE_PARTS = (
     "months_between", "years_between",
 )  # fmt: skip
 
-_ON_NUMBERS = ("log", "log1p", "exp", "sqrt", "abs", "round", "floor", "ceil", "wave", "total", "average")
+_ON_NUMBERS = (
+    "whole",
+    "log",
+    "log1p",
+    "exp",
+    "sqrt",
+    "abs",
+    "round",
+    "floor",
+    "ceil",
+    "wave",
+    "total",
+    "average",
+)
 _DATES = ("a day", "a moment")
+
+
+def one_value(formula: str) -> str | None:
+    """min or max of a single value, which people write for the smallest or largest of a whole column."""
+    for node in ast.walk(_parse_formula(formula)):
+        if (
+            isinstance(node, ast.Call)
+            and len(node.args) == 1
+            and getattr(node.func, "id", "") in ("min", "max")
+        ):
+            return node.func.id
+    return None
+
+
+def check_written(formula: str, rows: pl.DataFrame) -> None:
+    """Refuse a new formula that would give something else than it says, judged by some rows."""
+    if name := one_value(formula):
+        raise PipelineError(
+            f"{name}(...) compares several values of one row, such as {name}(a, b), and here it has only one. Use "
+            "Combine tables for the smallest or largest value of a person, shop or day."
+        )
+    for node in ast.walk(_parse_formula(formula)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, bool) and node.kind in rows.columns:
+            raise PipelineError(
+                f"The table has a column called {node.kind}. Write [{node.kind}] for the column."
+            )
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        given = {"text": node.args[:1], "read_date": node.args[:1], "concat": node.args}.get(name, [])
+        for part in given:
+            try:
+                values = rows.select(v=compile_formula(ast.unparse(part), rows.schema))["v"].drop_nulls()
+            except (PipelineError, pl.exceptions.PolarsError):
+                return  # it has a message of its own
+            if values.dtype.is_float() and len(values) and (values == values.round(0)).all():
+                said = re.sub(r"\bcol\('([^'\"\[\]\\]+)'\)", r"[\1]", ast.unparse(part))
+                raise PipelineError(
+                    f"{name}(...) would write 5 as '5.0', because {said} can have decimals. Write whole({said}) there, "
+                    "which gives '5'."
+                )
 
 
 def check_kinds(formula: str, schema: pl.Schema) -> None:
@@ -1401,8 +1473,16 @@ STRATEGIES = {
 }
 
 
-def assign_folds(df: pl.DataFrame, split: dict, target: str) -> np.ndarray:
-    """Give each row a fold number, or TEST. Depends only on the data, the settings and the seed."""
+def assign_folds(
+    df: pl.DataFrame, split: dict, target: str, test: pl.Series | list[int] | None = None
+) -> np.ndarray:
+    """Give each row a fold number, or TEST. Depends only on the data, the settings and the seed. `test` are the numbers
+    of the test rows, when those of another table were kept."""
+    if test is not None:
+        held = df[ROW].is_in(pl.Series(test, dtype=df[ROW].dtype).implode()).to_numpy()
+        folds = np.full(df.height, TEST, dtype=np.int16)
+        folds[~held] = assign_folds(df.filter(pl.Series(~held)), {**split, "test_size": 0}, target)
+        return folds
     strategy, k, seed = split["strategy"], int(split["folds"]), int(split["seed"])
     share, n = float(split["test_size"]), df.height
     if strategy not in STRATEGIES:
@@ -2915,7 +2995,7 @@ def _select(
     curves and combinations, so this is fairer than a correlation. Columns of words or of several answers are always
     kept.
     """
-    import lightgbm as lgb
+    lgb = lightgbm()
 
     n, part = sample.height, np.random.default_rng([seed, 7]).permutation(sample.height) % 5
     items: list[dict] = []
@@ -4115,7 +4195,7 @@ def fit_model(
         weight = 1 / np.abs(y) if weight is None else weight / np.abs(y)
         weight /= weight.mean()
     if name == "lightgbm":
-        import lightgbm as lgb
+        lgb = lightgbm()
 
         if ways and goal in LEVEL_GOALS:
             raise PipelineError(
@@ -4527,7 +4607,7 @@ def _fit_random_forest(
     For a chance, the trees average zeros and ones: the share of each leaf, as in a classic forest. With
     three or more classes, each class gets a forest.
     """
-    import lightgbm as lgb
+    lgb = lightgbm()
 
     leaf = int(params["min_child_samples"])
     settings = {
@@ -5044,6 +5124,20 @@ def check_lightgbm_text(text: str, features: int, classes: int = 1, forest: bool
         raise PipelineError(f"The LightGBM model is damaged or was changed: {error}.", "integrity") from error
 
 
+def lightgbm() -> Any:
+    """The LightGBM package. It comes with the app, but it needs a file of the system that a new computer may lack."""
+    try:
+        import lightgbm
+    except OSError as error:
+        fix = {
+            "darwin": "Run: brew install libomp",
+            "win32": "Install the Visual C++ Redistributable from Microsoft: https://aka.ms/vs/17/release/vc_redist.x64.exe",
+        }.get(sys.platform, "Install libgomp, such as with: sudo apt install libgomp1")
+        text = "Boosted trees and forests need OpenMP, which this computer does not have. "
+        raise PipelineError(f"{text}{fix}. Then start the app again.", "usage") from error
+    return lightgbm
+
+
 def xgboost() -> Any:
     """The XGBoost package. The app installs it only when asked to."""
     try:
@@ -5077,7 +5171,7 @@ def load_boosters(model: dict, features: int) -> list[Any]:
             for booster in loaded:
                 booster.set_param({"device": "cpu"})
         else:
-            import lightgbm as lgb
+            lgb = lightgbm()
 
             for text in texts:
                 check_lightgbm_text(text, features, 1 if forest else classes, forest)
@@ -5094,7 +5188,7 @@ def _keep_boosters(key: tuple, boosters: list[Any]) -> None:
 
 def _train_booster(settings: dict, data: Any, rounds: int) -> tuple[str, Any]:
     """The text of a new LightGBM model, and the model as read back from it, so that it answers as stored."""
-    import lightgbm as lgb
+    lgb = lightgbm()
 
     # Without `keep_training_booster`, LightGBM writes and reads the text once more by itself.
     text = lgb.train(settings, data, num_boost_round=rounds, keep_training_booster=True).model_to_string()

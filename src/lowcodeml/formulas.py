@@ -70,6 +70,7 @@ HELP = {
     ),
     "week": ("week({date})", "the week of the year by the ISO rule, 1 to 53"),
     "weekday": ("weekday({date})", "the day of the week, 1 for Monday to 7 for Sunday"),
+    "whole": ("whole({number})", "rounded to a whole number, which text() writes without .0"),
     "with_time": ("with_time({date}, {text})", "a date with a time from another column"),
     "words": ("words({text})", "how many words the text has"),
     "year": ("year({date})", "the year"),

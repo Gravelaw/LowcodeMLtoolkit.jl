@@ -16,7 +16,7 @@ from typing import Any
 import polars as pl
 
 from . import counted, data, doors, holds, report
-from .portable import PipelineError
+from .portable import ROW, PipelineError
 from .project import Store, append_line, file_lock, now, read_lines, write_atomic
 from .words import listed, plural
 
@@ -25,9 +25,13 @@ USUAL = "results"
 SECTION = "assistants"  # in project.toml
 KEEP, LEAST_KEPT, MOST_KEPT = 90, 30, 3650  # days
 FILE = "assistant.jsonl"
-MISSING = 'This needs the mcp extra. Install it with: uv tool install "./LowcodeMLtoolkit.jl[mcp]"'
+MISSING = 'This needs the mcp extra. Install it with: uv tool install "ithax-ml[mcp]"'
 GOES_TO = "What it receives goes to the company behind its language model."
-TESTED = "This setting is still being tested. Don't connect an assistant to a project with personal data."
+LIMITS = (
+    "If you ticked every column that names people, an assistant gets totals, averages and middle values, but no names "
+    "and no rows. Two answers together, such as everybody and then everybody without one ward, can still show the "
+    "number of one person. A table with a column for each person is not protected."
+)
 CANNOT = (
     "This prevents sending rows by accident. It does not stop an assistant that tries to work them out. For data that "
     "must not leave, close the columns or use no assistant."
@@ -138,9 +142,13 @@ def begin(store: Store, tool: str, app: str, names: dict[str, list[str]]) -> str
     return key
 
 
-def end(store: Store, key: str, result: str, *, rows: int = 0, made: dict | None = None) -> None:
-    """`result`: done, refused, declined, asked or error."""
-    _write(store, {"id": key, "result": result, **({"rows": rows} if rows else {}), **(made or {})})
+def end(
+    store: Store, key: str, result: str, *, rows: int = 0, masked: int = 0, made: dict | None = None
+) -> None:
+    """`result`: done, refused, declined, asked or error. `masked`: how many names of people were found in the answer
+    at the last moment and not sent."""
+    counts = {k: n for k, n in (("rows", rows), ("masked", masked)) if n}
+    _write(store, {"id": key, "result": result, **counts, **(made or {})})
 
 
 def _write(store: Store, entry: dict) -> None:
@@ -191,6 +199,8 @@ def said(call: dict) -> str:
     names = [*call.get("tables", []), *call.get("columns", []), *(f"run {r}" for r in call.get("runs", []))]
     about = f": {', '.join(names)}" if names else ""
     sent = f" {plural(call['rows'], 'row')} sent." if call.get("rows") else ""
+    if n := call.get("masked"):
+        sent += f" {plural(n, 'name')} or codes of people taken out at the last moment."
     if call["result"] == "done":
         return f"{did}{about}.{sent}"
     return f"{RESULTS.get(call['result'], call['result'])}: {did[0].lower()}{did[1:]}{about}."
@@ -220,7 +230,7 @@ def overview(store: Store, folder: str | Path, roots: Iterable[str | Path] = (),
         "goes_to": GOES_TO,
         "cannot": CANNOT,
         "connected": CONNECTED,
-        "tested": TESTED,
+        "limits": LIMITS,
     }
 
 
@@ -283,7 +293,7 @@ def how_to_connect(
         first, *rest = how["steps"][name]
         lines += [title, f"1. {first}", "", how[name], "", *(f"{i}. {s}" for i, s in enumerate(rest, 2))]
         lines += [f"   For example: {how['try']}", ""]
-    lines += [TESTED, CONNECTED]
+    lines += [f"Results only: {LIMITS}", CONNECTED]
     lines.append(
         f"{GOES_TO} Projects send results only, no rows. To change that: ithax-ml assistants -p PROJECT"
     )
@@ -296,7 +306,7 @@ def _about(store: Store, asks: dict[str, dict[str, bool]]) -> list[dict]:
     out = []
     for table, columns in counted.named(store).items():
         lf, _ = data.scoped_scan(store, table)
-        schema = lf.collect_schema()
+        schema = {c: kind for c, kind in lf.collect_schema().items() if c != ROW}
         there = [c for c in columns if c in schema]
         looked = lf.select(pl.col(there)).head(1000).collect(engine="streaming") if there else None
         lines = [
@@ -307,7 +317,7 @@ def _about(store: Store, asks: dict[str, dict[str, bool]]) -> list[dict]:
             }
             for c in sorted(there, key=lambda c: not columns[c])
         ]
-        out.append({"table": table, "open": table in asks, "columns": lines})
+        out.append({"table": table, "open": table in asks, "columns": lines, "names": list(schema)})
     return sorted(out, key=lambda one: not one["open"])
 
 
@@ -319,9 +329,21 @@ def waiting(store: Store) -> dict[str, dict[str, bool]]:
     return out
 
 
+def open_question(store: Store) -> list[str]:
+    """The tables of which a person has to say which columns name people, once an assistant has been in the project."""
+    if settings(store)["send"] == "rows" or not (store.path / FILE).is_file():
+        return []
+    return [
+        t
+        for t in store.manifest()["tables"]
+        if counted.is_imported(store, t) and counted.is_waiting(store, t)
+    ]
+
+
 def in_words(found: dict) -> str:
     """The choice of a project, for the command line."""
-    lines = [TESTED, f"An assistant receives: {SEND[found['send']]}. {GOES_TO}", CONNECTED]
+    lines = [f"An assistant receives: {SEND[found['send']]}. {GOES_TO}"]
+    lines += [LIMITS, CONNECTED] if found["send"] == "results" else [CONNECTED]
     if found["never"]:
         lines.append(f"Never sent, not even the name: {', '.join(found['never'])}.")
     if found["things"]:
@@ -331,11 +353,12 @@ def in_words(found: dict) -> str:
     if found["people"]:
         lines.append(f"People: {', '.join(found['people'])}. They are counted, and never named.")
     if found["question"]:
+        lines += [f"Columns of {t['table']}: {', '.join(t['names'])}." for t in found["about"] if t["open"]]
         lines.append(found["question"])
     if held := [t for t in found["unsure"] if t not in found["allowed"]]:
         lines.append(
             f"No numbers are sent about {listed(held)}: nobody can tell how many people are behind them. "
-            f"To allow it: ithax-ml assistants --allow {' '.join([*found['allowed'], *held])}"
+            f"If you allow it, its answers can show values of one person: ithax-ml assistants --allow {' '.join([*found['allowed'], *held])}"
         )
     lines.append(f"Smallest group: {found['smallest']}, as in the report. {CANNOT}")
     seen = found["seen"]

@@ -1,5 +1,5 @@
 // Where a table is saved: what was changed since the import, the way back, and keeping a version of its own.
-import { blob, button, closer, copyText, dialog, facts, field, fold, form, get, h, input, list, notice, num, picks, plural, problem, save, select, size, table, tick, checkbox, toast, typeWords, url, when } from "./core.js";
+import { blob, button, closer, copyText, dialog, facts, field, fold, form, get, h, input, inWords, list, notice, num, picks, plural, problem, save, select, size, table, tick, checkbox, toast, typeWords, url, when } from "./core.js";
 import { brief } from "./columns.js";
 import { describeStep } from "./pages-clean.js";
 import { ruleWords, rulesList } from "./pages-rules.js";
@@ -138,7 +138,7 @@ export async function whereDialog(app, name, remove) {
     source.copied?.steps.length > 0 && [h("h3", null, "Fixes that were already in it"), list(source.copied.steps.map((s) => describeStep(s)))],
     source.remote && fold("The query that the database got", h("pre", null, source.remote.query)),
     source.inputs && [h("h3", null, "Query"), h("pre", null, options.sql)],
-    info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes)],
+    info.notes.length > 0 && [h("h3", null, "From the import"), list(info.notes.map(inWords))],
     h("h3", null, "Events"), table([{ key: "time", label: "When", render: (e) => when(e.time) }, { key: "event", label: "Event" }], audit.events.filter((e) => e.table === name).toReversed().slice(0, 20)),
     fold("For the record", facts([["Added", when(info.imported)], ["SHA-256", h("code", null, source.sha256)], ["Snapshot", h("code", null, info.id)], !source.inputs && Object.keys(options).length > 0 && ["Options", JSON.stringify(options)]])),
     h("p", null, button("Remove this table…", () => {

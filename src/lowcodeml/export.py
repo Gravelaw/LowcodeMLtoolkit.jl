@@ -7,8 +7,8 @@ import uuid
 from importlib import metadata
 from pathlib import Path
 
+from . import as_shown, originals, pretrained, store_files
 from . import data as tables
-from . import originals, pretrained, renames, store_files
 from . import portable as core
 from . import portable_network as pn
 from . import portable_sources as ps
@@ -16,7 +16,7 @@ from .forecasting import pf
 from .portable import PipelineError
 from .project import Store, read_json, replace, write_json
 from .scoring import Scorer, refuse_same_file, score_file
-from .training import GROUP_NAMES, get_run, get_split, rows_known_to
+from .training import GROUP_NAMES, get_run, get_split, rows_known_to, test_rows
 
 # Both scripts are templates: names in single braces are filled in, double braces stay.
 SCRIPT_START = '''\
@@ -63,7 +63,7 @@ if once := spec.get("once"):
 SPLIT_AGAIN = (
     """\
 # 3. Recreate the split: the same rows are set aside for the test.
-folds = pipeline.assign_folds(table, spec["split"], plan["event"] or spec["target"])
+folds = pipeline.assign_folds(table, spec["split"], plan["event"] or spec["target"], plan.get("test_rows"))
 if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), folds) != expected["split_checksum"]:
     sys.exit("The split differs from the original run.")
 table = table.with_columns(pipeline.pl.Series(pipeline.FOLD, folds)).filter(
@@ -122,7 +122,7 @@ PATTERN_SCRIPT = (
     + """\
 # 3. Leave out the rows that were set aside for a test, if there were any.
 if spec["split"]:
-    folds = pipeline.assign_folds(table, spec["split"], plan["target"])
+    folds = pipeline.assign_folds(table, spec["split"], plan["target"], plan.get("test_rows"))
     table = table.filter(pipeline.pl.Series(folds != pipeline.TEST))
 if pipeline.folds_checksum(table[pipeline.ROW].to_numpy(), 0.0 * table[pipeline.ROW].to_numpy()) != expected["rows_checksum"]:
     sys.exit("The rows differ from the original run.")
@@ -351,7 +351,7 @@ def _build(
 
     snapshot = store.path / "data" / split["snapshot"]
     meta = read_json(snapshot / "meta.json")
-    train_name = _copy_rows(tables.source_file(store, split["snapshot"]), out / "data" / "train")
+    train_name = _copy_rows(tables.checked_source(store, split["snapshot"]), out / "data" / "train")
     plan = {
         "spec": spec,
         "types": split["types"],
@@ -366,6 +366,7 @@ def _build(
             "original": meta["source"],
         },
         "score": None,
+        **({"test_rows": test_rows(store, run["split"])} if (spec["split"] or {}).get("keep") else {}),
         "expected": {
             **({"rows_checksum": run["rows_checksum"]} if pattern else {"split_checksum": split["checksum"]}),
             # Without scores that were added or worked out again later: the export repeats the training.
@@ -377,8 +378,13 @@ def _build(
         _add_sources(source, out)
     if score_table:
         score_meta = tables.table_meta(store, score_table)
-        score_name = _copy_rows(tables.source_file(store, score_meta["id"]), out / "data" / "score")
         scorer = Scorer(source, f"run {run['id']}")
+        shown = as_shown.for_scorer(store, scorer, score_table, more=[since] if since else [])
+        if shown.fixes:  # the folder has the rows with the fixes of the table made
+            score_name = "score.parquet"
+            store_files.save_as(shown.lf.drop(core.ROW), out / "data" / score_name)
+        else:
+            score_name = _copy_rows(tables.checked_source(store, score_meta["id"]), out / "data" / "score")
         result = score_table_file(
             store,
             scorer,
@@ -390,7 +396,7 @@ def _build(
             ahead=ahead,
         )
         (out / "predictions.csv.manifest.json").unlink()
-        dialect = score_meta["dialect"]
+        dialect = {} if shown.fixes else score_meta["dialect"]
         if names := result.get("read_as"):  # this folder knows the names of the model only
             rows = core.scan(out / "data" / score_name, dialect).drop(core.ROW).rename(names)
             store_files.save_as(rows, out / "data" / "renamed.parquet")
@@ -480,12 +486,10 @@ def score_table_file(
     rejects=None,
     rename=None,
 ) -> dict:
-    """Score a table that is already in the project, reading its copy with the settings used at import."""
+    """Score a table that is already in the project, as its page shows it: with its own fixes, see `as_shown`."""
     meta = tables.table_meta(store, table)
-    source = tables.source_file(store, meta["id"])
-    options = {"dialect": meta["dialect"]}
-    if source.suffix in store_files.FORMS.values():
-        options["sha256"] = meta["source"]["sha256"]
+    source = tables.checked_source(store, meta["id"])
+    shown = as_shown.for_scorer(store, scorer, table, rename, [since] if since else [])
     chosen = {
         "output": output,
         "contract": contract,
@@ -498,8 +502,19 @@ def score_table_file(
         "ahead": ahead,
         "rejects": rejects,
         "known_rows": lambda sha: rows_known_to(store, scorer.run, sha, meta["id"]),
-        "rename": renames.for_model(store, table, core.read_inputs(scorer.spec), rename),
+        "rename": shown.names,
     }
+    if shown.fixes:
+        origin = {
+            "name": source.name,
+            "sha256": meta["source"]["sha256"],
+            "fixes": shown.fixes,
+            "notes": shown.notes,
+        }
+        return score_file(scorer, source, out, **chosen, originals=lambda _: (shown.lf, origin))
+    options = {"dialect": meta["dialect"]}
+    if source.suffix in store_files.FORMS.values():
+        options["sha256"] = meta["source"]["sha256"]
     return score_file(scorer, source, out, **chosen, options=options)
 
 
