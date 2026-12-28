@@ -366,7 +366,7 @@ def _build(
             "original": meta["source"],
         },
         "score": None,
-        **({"test_rows": test_rows(store, run["split"])} if (split["settings"] or {}).get("keep") else {}),
+        **({"test_rows": test_rows(store, run["split"])} if (spec["split"] or {}).get("keep") else {}),
         "expected": {
             **({"rows_checksum": run["rows_checksum"]} if pattern else {"split_checksum": split["checksum"]}),
             # Without scores that were added or worked out again later: the export repeats the training.

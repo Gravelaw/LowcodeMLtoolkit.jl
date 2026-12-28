@@ -364,10 +364,10 @@ def test_do_it_again_says_why_it_draws_new_ones(project, tmp_path):
 def test_an_export_repeats_them(project, tmp_path):
     p = project
     p.split("newer", keep="orders")
-    run = p.train("linear")
-    out = p.export(run["id"], tmp_path / "out")["path"]
-    done = subprocess.run([sys.executable, "run.py"], cwd=out, capture_output=True, text=True)
-    assert done.returncode == 0, done.stdout + done.stderr
+    for run in (p.train("linear"), p.find_groups("newer", 2)):
+        out = p.export(run["id"], tmp_path / run["id"])["path"]
+        done = subprocess.run([sys.executable, "run.py"], cwd=out, capture_output=True, text=True)
+        assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_packed_split_needs_no_other_table(project, tmp_path):
