@@ -4890,7 +4890,7 @@ def test_compare_several_groups_by_rank(page, workbench, tmp_path):
         return panel.locator("label").filter(has=named).locator("select")
 
     shuffle = panel.get_by_label("p-value from")
-    expect(shuffle).to_be_hidden()
+    expect(shuffle.locator("option")).to_have_text(["The t distribution", "Shuffled groups"])
     choice("Compare").select_option("rank")
     expect(shuffle).to_be_visible()
     expect(panel.get_by_label("Smallest difference that matters")).to_be_hidden()
