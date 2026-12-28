@@ -506,16 +506,17 @@ function columnsView(app, name, info, measured, tabs, redrawn) {
 }
 
 /** The values of one column: a chart, and its facts beside it. `p`: the profile it comes from. */
-export function columnPicture(app, p, f) {
+/** `pick`: {top(value), bin(from, to, words)} and `choose`, for a page on which a click on a mark leads to its rows. */
+export function columnPicture(app, p, f, { pick, choose } = {}) {
   const title = `${f.name} in ${p.table}`;
   const keep = (extra) => app.keep({ from: p, title, table: p.table, text: `${f.name}: ${plural(f.count, "value")}, ${pct(f.missing_pct / 100)} blank.`, scope: p.note, ...extra });
   const ends = f.histogram && binEnds(f.histogram.edges);
   const rows = f.histogram ? f.histogram.counts.map((n, i) => ({ from: ends[i][0], to: ends[i][1], rows: n }))
-    : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
+    : [...(f.top ?? []).map((t) => ({ label: t.value, value: t.count, pick: pick?.top(t.value) })), ...(f.other ? [{ label: "All other values", value: f.other, tone: "--c-rest" }] : [])];
   return h("div", { class: "pair" },
       !rows.length ? h("p", null, "Every value is blank.") : f.histogram
-        ? chart({ title, keep, svg: histogram(title, f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })
-        : chart({ title, keep, svg: bars(title, rows), data: { columns: [{ key: "label", label: f.name }, { key: "value", label: "rows", num: true }], rows } }),
+        ? chart({ title, keep, choose, svg: histogram(title, pick ? { ...f.histogram, pick: pick.bin } : f.histogram, f.name), data: { columns: [{ key: "from" }, { key: "to" }, { key: "rows", num: true }], rows } })
+        : chart({ title, keep, choose, svg: bars(title, rows), data: { columns: [{ key: "label", label: f.name }, { key: "value", label: "rows", num: true }], rows } }),
       facts([["Filled in", num(f.count)], ["Blank", `${num(f.missing)} (${f.missing_pct.toFixed(1)}%)`], ["Different values", num(f.unique)],
         ...(f.kind === "number" ? [["Average", num(f.mean)], ["Median", num(f.quantiles["50%"])], ["Middle half", `${num(f.quantiles["25%"])} to ${num(f.quantiles["75%"])}`], ["Spread (SD)", num(f.sd)], ["Zeros", num(f.zeros)]] : []),
         f.min != null && ["Lowest to highest", `${num(f.min)} to ${num(f.max)}`], f.kind === "category" && ["Longest text", plural(f.longest, "character")]]));

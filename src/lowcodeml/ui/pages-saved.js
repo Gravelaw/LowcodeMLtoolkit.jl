@@ -16,7 +16,7 @@ const sizeWords = (rows, columns) => `${plural(rows, "row")}, ${plural(columns, 
 const widthOf = (info) => Object.keys(info.types).length + info.derived.length;
 /** The table before and after its fixes. Columns are named only when there are new ones. */
 export function beforeAfter(info) {
-  const words = (rows, columns) => (info.derived.length ? sizeWords(rows, columns) : plural(rows, "row"));
+  const words = (rows, columns) => (info.derived.length || widthOf(info) !== Object.keys(info.original.types).length ? sizeWords(rows, columns) : plural(rows, "row"));
   return changesOf(info).count > 0 && facts([["As imported", words(info.original.rows, Object.keys(info.original.types).length)], ["Now", info.counted ? words(info.rows, widthOf(info)) : "Not counted yet"]]);
 }
 /** Such as "after 3 changes (1,700 rows as imported)", or nothing. */
@@ -26,7 +26,7 @@ export const sinceImport = (info) => {
 };
 /** The dialog of saved fixes for one table. `done(words)` is called when some were added to it. */
 export const savedFixes = (app, name, info, done, renew) => {
-  const steps = info.steps.map((step, i) => [i + 1, step]).filter(([, s]) => s.op !== "python"); // own Python has its own permission
+  const steps = info.steps.map((step, i) => [i + 1, step]).filter(([, s]) => !["python", "cell"].includes(s.op)); // own Python has its own permission
   return savedDialog(app, "fixes", {
     name, renew, use: (_, words) => done(words),
     keep: steps.length > 0 && { steps: steps.map(([, s]) => describeStep(s)), given: (ticked) => ({ table: name, which: (ticked ?? []).map((n) => steps[n - 1][0]) }) },
@@ -43,6 +43,11 @@ export function savedWords(name, log) {
  * Used on the Clean card and in the cleaning dialog, so both always say the same.
  * `change(step, i)`: open the form of a fix that is a formula.
  */
+/** Why a corrected value is not put in, such as after an update of the table. */
+const NOT_DONE = {
+  absent: (s) => `no row has ${s.id} = ${s.is}.`, twice: (s) => `${s.id} = ${s.is} stands in more than one row.`, changed: (s) => `${s.column} holds another value there than ${s.old ?? "a blank"}.`,
+};
+
 export function changesList(app, name, info, done, change) {
   const { steps, types, unused, rules, any } = changesOf(info), said = h("div");
   if (!any) return null;
@@ -58,7 +63,7 @@ export function changesList(app, name, info, done, change) {
   };
   const gone = (i) => (info.log[i] ? info.log[i].before - info.log[i].after : 0);
   return h("div", { class: "changes" },
-    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), step.saved && h("small", null, ` from ${stampWords(step.saved)}`), h("div", { class: "tools" },
+    steps.length > 0 && h("ol", null, steps.map((step, i) => h("li", null, h("span", { class: "mono", title: describeStep(step, true) }, describeStep(step)), gone(i) > 0 && h("small", null, ` ${plural(gone(i), "row")} removed`), info.log[i]?.not_done && h("small", { class: "warn" }, ` Changes nothing now: ${NOT_DONE[info.log[i].not_done](step)}`), step.saved && h("small", null, ` from ${stampWords(step.saved)}`), h("div", { class: "tools" },
       i > 0 && button("Up", move(i, -1), "text", { "aria-label": `Move step ${i + 1} up` }),
       i < steps.length - 1 && button("Down", move(i, 1), "text", { "aria-label": `Move step ${i + 1} down` }),
       change && ["derive", "filter"].includes(step.op) && button("Change…", () => change(step, i), "text", { "aria-label": `Change step ${i + 1}` }),

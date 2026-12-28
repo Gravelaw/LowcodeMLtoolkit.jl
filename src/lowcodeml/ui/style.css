@@ -382,6 +382,43 @@ fieldset {
   min-width: 24px;
   text-align: center;
 }
+/* Lines that can be dragged into another order. */
+.sortable {
+  display: grid;
+  max-height: 300px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+  list-style: none;
+}
+.sortable li {
+  padding: var(--space-2) var(--space-8);
+  border-top: 2px solid transparent;
+  cursor: grab;
+}
+.sortable li.over {
+  border-top-color: var(--accent);
+}
+.sortable li:focus-within {
+  background: var(--tint);
+}
+.sortable button.text {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.chosen-rows:not(:empty) {
+  display: grid;
+  gap: var(--space-8);
+  padding: var(--space-12);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-8);
+}
+.limited:empty {
+  display: none;
+}
 /* A choice as a card. The round button is there for the keyboard and for screen readers; the frame shows the choice. */
 .picks {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));

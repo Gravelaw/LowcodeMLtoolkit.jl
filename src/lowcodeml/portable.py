@@ -278,6 +278,17 @@ def cast_table(lf: pl.LazyFrame, types: dict[str, str]) -> pl.LazyFrame:
     return lf.select([pl.col(ROW), *(cast_expr(c, k, schema[c]) for c, k in types.items())])
 
 
+def names_of_rows(steps: Iterable[dict]) -> dict[str, str]:
+    """The columns that say which row a corrected value belongs to, by their names in the file, with their types."""
+    return {s["in_file"]: s["kind"] for s in steps if s["op"] == "cell" and s.get("in_file")}
+
+
+def may_come(spec: dict, schema: pl.Schema) -> dict[str, pl.Expr]:
+    """Of those, the ones that new rows have. They can have them but need not."""
+    said = names_of_rows(spec["steps"])
+    return {c: cast_expr(c, k, schema[c]) for c, k in said.items() if c in schema and c not in spec["inputs"]}
+
+
 def cast_failures(lf: pl.LazyFrame, types: dict[str, str], limit: int = 20) -> dict[str, dict]:
     """Values that were present but do not fit the chosen type, with row numbers (1 = first data row)."""
     schema = lf.collect_schema()
@@ -1234,9 +1245,11 @@ def filter_rows(lf: pl.LazyFrame, formula: str) -> pl.LazyFrame:
 
 STEPS = {
     *("derive", "filter", "replace", "fill", "blank", "tidy", "letters", "drop_missing", "dedupe", "rename"),
-    "python",
+    *("python", "columns", "cell"),
 }
 VALUE_STEPS = {"fill", "blank", "tidy", "letters"}  # change values in `columns`
+FOR_SOME_ROWS = {*VALUE_STEPS, "replace"}  # these can have `only_where`, a formula that says for which rows
+KEEPS = ("first", "last", "highest", "lowest", "none")  # which of several repeated rows `dedupe` keeps
 # Ways for `fill` to take values from other rows, in place of a fixed `value`. Those of NEIGHBOURS need rows that belong
 # together, in some order; the others are worked out from all rows, so where models learn they belong to the
 # preparation.
@@ -1269,13 +1282,18 @@ def step_columns(step: dict) -> set[str] | None:
     op = step["op"]
     if op in ("derive", "filter"):
         return formula_columns(step["formula"])
+    where = formula_columns(step["only_where"]) if step.get("only_where") else set()
     if op == "replace":
-        return set(step.get("columns") or [step["column"]])
+        return {*(step.get("columns") or [step["column"]]), *where}
     if op == "rename":
         return set(step["names"])
     if op == "fill" and step.get("how"):
-        return {*step["columns"], *step.get("within", []), *as_names(step.get("order"))}
-    return set(step.get("columns", [])) if op != "python" else None
+        return {*step["columns"], *step.get("within", []), *as_names(step.get("order")), *where}
+    if op == "columns":  # it reads no value, and a later file may lack one of them
+        return set()
+    if op == "cell":
+        return {step["id"], step["column"]}
+    return {*step.get("columns", []), *as_names(step.get("by")), *where} if op != "python" else None
 
 
 def reads_neighbours(step: dict) -> bool:
@@ -1285,7 +1303,7 @@ def reads_neighbours(step: dict) -> bool:
 
 def changes(step: dict) -> set[str]:
     """Columns that already exist and get other values from a step."""
-    if step["op"] not in VALUE_STEPS and step["op"] != "replace":
+    if step["op"] not in VALUE_STEPS and step["op"] not in ("replace", "cell"):
         return set()
     return set(step.get("columns") or [step["column"]])
 
@@ -1330,7 +1348,12 @@ def rename_step(step: dict, names: dict[str, str]) -> dict:
     if op == "derive" or step.get("column"):
         key = "name" if op == "derive" else "column"
         out[key] = names.get(step[key], step[key])
-    for key in ("columns", "within"):
+    for key in ("id", "by"):
+        if step.get(key):
+            out[key] = names.get(step[key], step[key])
+    if step.get("only_where"):
+        out["only_where"] = rename_in_formula(step["only_where"], names)
+    for key in ("columns", "within", "leave_out"):
         if step.get(key):
             out[key] = [names.get(c, c) for c in step[key]]
     if given := step.get("order"):  # one column, or several
@@ -1339,6 +1362,96 @@ def rename_step(step: dict, names: dict[str, str]) -> dict:
         dates = ("start", "end", "until", "entry")
         out["watched"] = {k: names.get(v, v) if k in dates else v for k, v in given.items()}
     return out
+
+
+def columns_after(steps: list[dict], columns: Iterable[str]) -> list[str]:
+    """The names of the columns that are there after the steps, in their order. Own code can do anything, so what it
+    adds or takes away is not known here."""
+    there = list(columns)
+    for step in steps:
+        if step["op"] == "rename":
+            there = [step["names"].get(c, c) for c in there]
+        elif step["op"] == "derive" and step["name"] not in there:
+            there.append(step["name"])
+        elif step["op"] == "columns":
+            there = in_order(there, step)
+    return there
+
+
+def in_order(columns: Iterable[str], step: dict) -> list[str]:
+    """The columns after a `columns` step. It names them, so a later file can have others: a new one goes to the end,
+    and one that is missing is passed over."""
+    there, out = list(columns), set(step.get("leave_out", []))
+    first = [c for c in step.get("order", []) if c in there]
+    return [c for c in dict.fromkeys([*first, *there]) if c not in out]
+
+
+def ranked(df: pl.DataFrame, by: str) -> pl.Expr:
+    """The values of a column that can say which row comes first. What is not a number counts as a blank."""
+    if by not in df.columns:
+        raise PipelineError(f"No column named {by}.", "column_missing")
+    if not (_is_numeric(df.schema[by]) or df.schema[by].is_temporal()):
+        raise PipelineError(f"'{by}' holds text. The highest or lowest value needs numbers or dates.")
+    return pl.col(by).fill_nan(None) if df.schema[by].is_float() else pl.col(by)
+
+
+def _without_repeats(df: pl.DataFrame, step: dict) -> pl.DataFrame:
+    """One row of those that are the same in some columns, or in all. Where several are as high, the first stays."""
+    subset, keep = step.get("columns") or [c for c in df.columns if c != ROW], step.get("keep", "first")
+    if keep not in ("highest", "lowest"):
+        return df.unique(subset=subset, keep=keep, maintain_order=True)
+    high = ranked(df, step["by"]).alias("__high")
+    rows = df.lazy().select(*subset, high).with_row_index(_PLACE)
+    rows = rows.sort("__high", _PLACE, descending=[keep == "highest", False], nulls_last=True)
+    places = rows.unique(subset=subset, keep="first", maintain_order=True).select(_PLACE).collect()
+    return df[places[_PLACE].sort()]
+
+
+def _exactly(value: Any, dtype: pl.DataType, column: str) -> pl.Expr:
+    """Like `_typed`, also for whole numbers of so many digits that a browser gets them as text."""
+    whole = dtype.is_integer() and isinstance(value, str) and re.fullmatch(r"-?\d+", value)
+    return _typed(int(value) if whole else value, dtype, column)
+
+
+def cell_at(df: pl.DataFrame, step: dict) -> tuple[pl.Expr, str | None]:
+    """The one row that a `cell` step means, and why nothing changes otherwise: "absent" or "twice" for the row,
+    "changed" when it holds another value than the one that was corrected."""
+    name, column = step["id"], step["column"]
+    here = (pl.col(name) == _exactly(step["is"], df.schema[name], name)).fill_null(False)
+    old = step.get("old")
+    value = pl.col(column)
+    if df.schema[column].is_float():
+        value = value.fill_nan(None)
+    fits = value.is_null() if old is None else value == _exactly(old, df.schema[column], column)
+    rows, same = df.select(here.sum().alias("rows"), (here & fits.fill_null(False)).sum().alias("same")).row(
+        0
+    )
+    return here, "absent" if not rows else "twice" if rows > 1 else None if same else "changed"
+
+
+def _corrected(df: pl.DataFrame, step: dict) -> tuple[pl.DataFrame, str | None]:
+    """One value of one row, found by its name and by the value it had. Anything in doubt changes nothing."""
+    here, why = cell_at(df, step)
+    if why:
+        return df, why
+    dtype, new = df.schema[step["column"]], step.get("new")
+    new = pl.lit(None, dtype) if new is None else _exactly(new, dtype, step["column"]).cast(dtype)
+    return df.with_columns(
+        pl.when(here).then(new).otherwise(pl.col(step["column"])).alias(step["column"])
+    ), None
+
+
+def _for_some_rows(before: pl.DataFrame, after: pl.DataFrame, step: dict) -> pl.DataFrame:
+    """The new values only where the condition holds. Where nobody can say, because a value is blank, all stays."""
+    where = before.select(_is_true(step["only_where"], before.schema, "condition").alias("where"))["where"]
+    for name in changes(step):
+        old, new = before[name], after[name]
+        if old.dtype != new.dtype and not (old.dtype.is_numeric() and new.dtype.is_numeric()):
+            raise PipelineError(
+                f"This makes another type of '{name}', which only the whole column can have. Leave out the condition."
+            )
+        after = after.with_columns(pl.when(where.fill_null(False)).then(new).otherwise(old).alias(name))
+    return after
 
 
 def _rename(df: pl.DataFrame, names: dict[str, str]) -> pl.DataFrame:
@@ -1619,7 +1732,7 @@ def apply_steps(
     on which rows were sent together. With `refuse_unread`, a value that a formula cannot read is an error."""
     log = []
     for number, step in enumerate(steps, 1):
-        before, op = df.height, step.get("op")
+        before, op, whole = df.height, step.get("op"), df
         try:
             if op not in STEPS:
                 raise PipelineError(f"Unknown step '{op}'. Use one of: {', '.join(sorted(STEPS))}.")
@@ -1663,10 +1776,23 @@ def apply_steps(
                     )
                     continue
             elif op == "dedupe":
-                subset = step.get("columns") or [c for c in df.columns if c != ROW]
-                df = df.unique(subset=subset, keep="first", maintain_order=True)
+                df = _without_repeats(df, step)
+            elif op == "columns":
+                df = df.select(ROW, *in_order([c for c in df.columns if c != ROW], step))
+            elif op == "cell":
+                if not scoring and (
+                    absent := [c for c in (step["id"], step["column"]) if c not in df.columns]
+                ):
+                    raise PipelineError(f"No column named {', '.join(absent)}.", "column_missing")
+                # New rows need not say who they are. Then none of them can be the one that was corrected.
+                df, why = _corrected(df, step) if step["id"] in df.columns else (df, "absent")
+                if why:
+                    log.append({"step": number, "op": op, "before": before, "after": before, "not_done": why})
+                    continue
             else:
                 df = _python_step(df, step, code)
+            if step.get("only_where") and op in FOR_SOME_ROWS:
+                df = _for_some_rows(whole, df, step)
         except PipelineError as error:
             raise PipelineError(f"Step {number}: {error}", error.code, error.details) from error
         except (pl.exceptions.PolarsError, KeyError) as error:
@@ -8557,6 +8683,14 @@ def rule_notes(spec: dict, df: pl.DataFrame) -> list[str]:
     ]
 
 
+def _with_names(lf: pl.LazyFrame, spec: dict) -> pl.LazyFrame:
+    """The inputs in their types, and beside them what may say which row this is."""
+    if not (more := may_come(spec, lf.collect_schema())):
+        return cast_table(lf, spec["inputs"])
+    typed = cast_table(lf.select(ROW, *spec["inputs"]), spec["inputs"])
+    return pl.concat([typed, lf.select(e.alias(c) for c, e in more.items())], how="horizontal")
+
+
 def prepare_for_scoring(
     lf: pl.LazyFrame,
     spec: dict,
@@ -8571,9 +8705,7 @@ def prepare_for_scoring(
     # One pass gives the typed rows and how many values there were. A second look is only needed for the message.
     checked = [c for c, k in inputs.items() if k not in ("text", "category")]
     present = lf.select(_had_value(c, schema[c]).sum().alias(c) for c in checked)
-    df, *counts = pl.collect_all(
-        [cast_table(lf, inputs), *([present] if checked else [])], engine="streaming"
-    )
+    df, *counts = pl.collect_all([_with_names(lf, spec), *([present] if checked else [])], engine="streaming")
     if any(df[c].count() != n for table in counts for c, n in table.row(0, named=True).items()):
         failures = cast_failures(lf, inputs)
         details = [

@@ -130,14 +130,15 @@ class Kind:
 _STEP_KEYS = {
     "derive": ("name", "formula"),
     "filter": ("formula",),
-    "replace": ("column", "columns", "values", "match", "any_case", "type"),
-    "fill": ("columns", "value", "how", "within", "order"),
-    "blank": ("columns", "values", "below", "above"),
-    "tidy": ("columns", "case", "accents"),
-    "letters": ("columns",),
+    "replace": ("column", "columns", "values", "match", "any_case", "type", "only_where"),
+    "fill": ("columns", "value", "how", "within", "order", "only_where"),
+    "blank": ("columns", "values", "below", "above", "only_where"),
+    "tidy": ("columns", "case", "accents", "only_where"),
+    "letters": ("columns", "only_where"),
     "drop_missing": ("columns",),
-    "dedupe": ("columns",),
+    "dedupe": ("columns", "keep", "by"),
     "rename": ("names",),
+    "columns": ("order", "leave_out"),
 }
 
 
@@ -150,6 +151,11 @@ def plain_step(step: Any) -> dict:
             f"{step.get('function')}() is Python code. Code needs its own permission in each project, so it cannot be "
             "kept with saved fixes. Copy steps.py instead, or write it as a formula.",
             "code",
+        )
+    if step["op"] == "cell":
+        raise PipelineError(
+            "A corrected value belongs to one row of this table, so it cannot be kept with saved fixes. Leave it out.",
+            "one_row",
         )
     allowed = _STEP_KEYS[step["op"]]
     if unknown := sorted(set(step) - {"op", "saved", *allowed}):
@@ -207,7 +213,7 @@ def _in_formula(formula: str) -> list:
 def _values_of_fixes(content: dict) -> list[dict]:
     out = []
     for number, step in enumerate(content["steps"], 1):
-        found = _in_formula(step["formula"]) if "formula" in step else []
+        found = [v for k in ("formula", "only_where") if k in step for v in _in_formula(step[k])]
         given = step.get("values", [])
         found += [v for pair in given.items() for v in pair] if isinstance(given, dict) else given
         found += [step[k] for k in ("value", "below", "above") if k in step]

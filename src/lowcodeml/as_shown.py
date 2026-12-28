@@ -85,7 +85,8 @@ def rows(
     table it learned from: one that removes rows and is among them removes none here, because each new row needs an
     answer. `answered` is False for a table that is only matched to the rows that get an answer."""
     entry, meta = store.table_entry(table), tables.table_meta(store, table)
-    wanted, own = dict.fromkeys([*inputs, *more]), entry["steps"]
+    # A model takes its columns by name, also one that the table leaves out.
+    wanted, own = dict.fromkeys([*inputs, *more]), [s for s in entry["steps"] if s["op"] != "columns"]
     names, source = renames.for_model(store, table, wanted, given), tables.source_scan(store, table)
     plain = Shown(source, names)
 
@@ -252,9 +253,10 @@ def _parts(steps: list[dict], columns: Iterable[str], of_model=lambda name: name
             c: name(c) for c in {*(reads or ()), *core.changes(step), *filter(None, [step.get("name")])}
         }
         same = core.rename_step(step, called)
-        if "formula" in same:
-            same["formula"] = ast.dump(core._parse_formula(same["formula"]))
-        rest = {k: v for k, v in same.items() if k not in ("column", "columns")}
+        for key in ("formula", "only_where"):
+            if key in same:
+                same[key] = ast.dump(core._parse_formula(same[key]))
+        rest = {k: v for k, v in same.items() if k not in ("column", "columns", "in_file", "kind")}
         read = {called[c] for c in reads or ()}
         if step["op"] in core.ROW_REMOVING:
             out.append(_Part(at, None, read, digest([rest, sorted(same.get("columns") or [])])))
@@ -438,8 +440,9 @@ class _Seen:
         if any(c not in there for c in inputs):
             return True  # the refusal that follows names the missing columns
         types = {**inputs, **dict.fromkeys(model.unread, "text")}
+        named = {c: k for c, k in core.names_of_rows(model.steps).items() if c in lf.collect_schema()}
         raw = core.cast_table(
-            core.with_unread(lf, {"inputs": types, "unread": model.unread}), types
+            core.with_unread(lf, {"inputs": types, "unread": model.unread}), {**named, **types}
         ).collect()
         read = core.apply_steps(raw, model.steps, scoring=True, code=model.code)[0]
         after = core.names_after(model.steps, inputs)

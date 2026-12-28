@@ -80,6 +80,15 @@ RIGHT = [
     ("check_file", {**P, "folder": "shared", "file": "staff.csv", "contract": CONTRACT}),
     ("preview_table_step", {**T, "step": {"op": "filter", "formula": "age > 30"}}),
     ("preview_table_step", {**T, "step": {"op": "replace", "column": "city", "values": {"Rome": "Roma"}}}),
+    (
+        "preview_table_step",
+        {**T, "step": {"op": "dedupe", "columns": ["city"], "keep": "highest", "by": "income"}},
+    ),
+    ("preview_table_step", {**T, "step": {"op": "columns", "leave_out": ["note"], "order": ["city"]}}),
+    (
+        "preview_table_step",
+        {**T, "step": {"op": "blank", "columns": ["income"], "below": 2000, "only_where": "age > 30"}},
+    ),
     KEEP,
     ("save_for_all_projects", {**KEEP[1], "values_seen": True}),
     ("saved_things", T),
@@ -226,6 +235,15 @@ RIGHT = [
 FIXES = [
     {"op": "replace", "column": "city", "values": {"Zanzibarville": "Zanzibar"}},
     {"op": "filter", "formula": "email != 'qx3@planted.example' and income != 9345677.25"},
+    {
+        "op": "cell",
+        "id": "id",
+        "is": 5,
+        "column": "days",
+        "old": 10,
+        "new": 11,
+        "reason": "pt7k told so, mail to qx5@planted.example",
+    },
 ]
 WRONG = [
     ("describe_project", {"project": "dmeo"}),

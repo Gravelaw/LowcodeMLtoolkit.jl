@@ -533,7 +533,9 @@ p.steps(
 | `letters` | repairs letters that were read in the wrong encoding: `SÃ£o` becomes `São` |
 | `fill` | puts a fixed `value` where `columns` are blank, or with `how` a value from other rows, see below |
 | `blank` | turns `values`, or everything `below` or `above` a limit, into blanks |
-| `drop_missing`, `dedupe` | removes rows with a blank in `columns`; removes repeated rows |
+| `drop_missing`, `dedupe` | removes rows with a blank in `columns`; removes repeated rows, see below |
+| `columns` | puts columns in an `order` and leaves out others, see below |
+| `cell` | corrects one value of one row, see below |
 | `rename` | gives columns new names: `{"op": "rename", "names": {"Income": "income"}}` |
 
 Write a column name with spaces as `[Total due]`.
@@ -554,6 +556,14 @@ A column of numbers, dates or yes and no stays what it is, so 98 in place of 99 
 In Python, `p.split_column("people", "name", ", ", into=["last", "first"])` gives the steps, and `ithax-ml split-column people name --into last,first --save` makes the columns.
 
 **Broken letters.** `SÃ£o` for `São` comes from a file that was saved in one encoding and read in another. "Found" names the columns that hold such values, and "Repair broken letters…" puts them right, also when it happened twice. Only a value that can be put right without a loss changes, so `SÃO` stays as it is.
+
+**Which repeated row stays.** `{"op": "dedupe", "columns": ["patient"], "keep": "highest", "by": "visited_on"}` keeps the newest visit of each patient. `keep` can also be `first`, `last`, `lowest`, or `none`, which removes every row that is there more than once. A blank in `by` comes last. Before you save, the page says how many rows go, for how many the choice is a tie, and whether the rows differ in what you want to predict.
+
+**Rows you point at.** On "Clean this table", click on a bar or a class in the picture of a column and press "Choose these rows". A second value of the same column is added, and another column narrows the choice. Then keep or remove these rows, or save any fix for them only. In a step this is `"only_where": "town == \"Oslo\""`, for `replace`, `tidy`, `letters`, `fill` and `blank`. What is saved is always the condition and never a list of rows, so next month's file gets it too.
+
+**Correct one value.** "Correct one value…" changes one cell. You say which column names the row, which row, the right value and why. In a step: `{"op": "cell", "id": "code", "is": "K010", "column": "weight", "old": 16, "new": 61, "reason": "typing error"}`. The row is found by its name, never by its place. The value changes only while this row is there once and still holds the old value; otherwise nothing happens, and "Changes" says so. New rows to predict don't need the naming column. When you correct what a model learns to predict, each run says so.
+
+**Order columns, leave some out.** "Order or leave out columns…" moves columns by dragging, by Alt and the arrow keys, or several at once. In a step: `{"op": "columns", "order": ["id", "age"], "leave_out": ["note"]}`. Columns that the order does not name stay behind those it names. A column that is left out is gone from charts, SQL and saved files, but nothing is deleted: undo the fix and it is back. Models give the same answers after a new order.
 
 **Find what needs cleaning.** `p.suggest_cleaning("passengers")`, or `ithax-ml clean passengers`, looks for repeated rows, a total in the last row, blanks, stand-ins for "unknown" such as 999, different spellings of the same value, broken letters and numbers kept as text. Codes such as -9 are found in numbered columns with answers on a short scale, and are one finding for all of them. Each finding brings a ready step, except a question such as "Is Male the same as M?". `limits` in the answer says what the search can miss. `p.preview_step("passengers", step)` shows what a step would change. Nothing is saved by either.
 

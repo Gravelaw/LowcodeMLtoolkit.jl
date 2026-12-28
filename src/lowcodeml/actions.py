@@ -588,6 +588,8 @@ IMMEDIATE: dict[str, Callable] = {
     "check_formula": formulas.check_formula,
     "origin": origin.origin,
     "count_blanks": clean.count_blanks,
+    "count_where": clean.count_where,
+    "find_cell": clean.find_cell,
     "find_values": clean.find_values,
     "split_column": texts.split_column,
     "remove_table": remove_table,

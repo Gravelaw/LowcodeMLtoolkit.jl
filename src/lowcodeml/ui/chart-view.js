@@ -64,7 +64,7 @@ function describe(kind, { columns, rows, total = rows.length }) {
  * Wraps a drawing with its title, values on hover, table view and tools. `data` = {columns, rows}.
  * `detail` = async ({x, y}) => {points, note}: more points for the part that is shown, when only a sample was drawn.
  * `board()` puts the chart on a dashboard. `choose(pick)`: when the value of a mark that
- * stands for a group is kept, a button "Show only ..." gives {column: name} to it. `choose.row` on a dashboard: {name(), charts,
+ * stands for a group is kept, a button "Show only ..." gives {column: name} to it, or one with the words of `choose.said(pick)`. `choose.row` on a dashboard: {name(), charts,
  * resize()}, the name under which the height of its row is kept, and what draws all of the row at that height. `keep()` of the answer does what "Add to report" does.
  */
 export function chart({ title, svg, data, legend, keep, note, tableFirst = false, detail, board, choose }) {
@@ -191,7 +191,7 @@ export function chart({ title, svg, data, legend, keep, note, tableFirst = false
     old < 0 ? view.pins.push(idOf(target)) : view.pins.splice(old, 1);
     if (choose) {
       const { pick } = made.targets.findLast((t) => t.pick && view.pins.includes(idOf(t))) ?? {};
-      only.replaceChildren(...(pick ? [button(`Show only ${Object.values(pick).join(" and ")}`, () => choose(pick))] : []));
+      only.replaceChildren(...(pick ? [button(choose.said?.(pick) ?? `Show only ${Object.values(pick).join(" and ")}`, () => choose(pick))] : []));
     }
     draw();
   }

@@ -371,7 +371,7 @@ _OF_ONE = ("value", "column", "outcome", "first", "second", "time", "event")  # 
 # Settings of a fix that name columns or a way of working, and answers under which a formula stands.
 _OF_STEP = {
     *("op", "column", "columns", "name", "names", "how", "within", "order", "case", "saved", "keep"),
-    *("match", "any_case", "type", "accents"),
+    *("match", "any_case", "type", "accents", "by", "leave_out", "id", "in_file", "kind"),
 }
 # Tools whose answers hold nothing that somebody else typed: a proposal, or the code of what was just asked.
 _OWN_ANSWER = {
@@ -380,7 +380,7 @@ _OWN_ANSWER = {
     *("describe_groups", "compare_groups", "compare_visits", "relate_columns", "regression"),
     *("survival_curves", "survival_table", "survival_factors"),
 }
-_WRITTEN = {"formula", "where", "filter", "code", "sql"}
+_WRITTEN = {"formula", "where", "filter", "code", "sql", "only_where"}
 _TYPED = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d\w*(?:\.\w+)*"""
 _FILTERED = re.compile(r"(?<= rows, where ).*?(?=; groups of fewer than |$)", re.S)
 _READING_STEPS = {"filter", "dedupe", "drop_missing", "rename"}
@@ -1066,7 +1066,7 @@ class Gate:
         """The kind of a fix and its columns."""
         out: dict[str, Any] = {}
         for k, v in step.items():
-            if k in ("formula", "code"):
+            if k in ("formula", "code", "only_where"):
                 out[k] = self._masked(str(v))
             elif k in _OF_STEP or isinstance(v, bool) or _in_words(v) <= self.said:
                 out[k] = v

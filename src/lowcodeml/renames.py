@@ -64,6 +64,8 @@ def derived(steps: list[dict]) -> list[str]:
             made = [step["names"].get(c, c) for c in made]
         elif step["op"] == "derive" and step["name"] not in made:
             made.append(step["name"])
+        elif step["op"] == "columns":
+            made = core.in_order(made, step)
     return made
 
 

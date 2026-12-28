@@ -129,6 +129,7 @@ How a screen looks is decided by the design system, which the owner keeps outsid
 | `ui/pages-add.js`, `ui/pages-look.js` | adding data: choosing files and folders, and the preview of a file with its questions, types and settings |
 | `ui/columns.js` | choosing among many columns, and naming many in a few words |
 | `ui/pages-overview.js` | the first view of Explore; `ui/column-list.js` shows the values and blanks of a column there and on Clean |
+| `ui/pages-rows.js` | rows chosen by a click on their values, one corrected value, the order of the columns |
 | `ui/pages-quality.js` | the page "Clean this table": the columns with their quality, and the chosen fix beside them; `pages-clean.js` has the forms of the fixes |
 | `ui/chart-parts.js` | what several kinds of chart share: lanes, stacks, coloured fields, and the signs that tell groups apart without colour |
 | `ui/pages-about.js`, `ui/pages-standout.js`, `ui/pages-versus.js`, `ui/test-log.js` | the pages of `about.py`, `standout.py`, `versus.py` and `testlog.py` |

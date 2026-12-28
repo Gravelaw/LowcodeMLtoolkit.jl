@@ -324,6 +324,8 @@ ACTIONS: dict[str, str] = {
     "remember_query": KEPT,
     "kinds": "suggest_cleaning",
     "count_blanks": "profile_table",
+    "count_where": "preview_table_step",
+    "find_cell": DRAWS,
     "find_values": DRAWS,
     "remove_table": "remove_table",
     "disk_space": "disk_space",

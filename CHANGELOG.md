@@ -10,6 +10,10 @@ A project made with one version opens in every later one. It may not open in an 
 - Before you save a fix, the page names different values that become the same.
 - "Repair broken letters…" turns `SÃ£o` back into `São`, and "Found" names the columns that need it. "Tidy up text…" can take accents off.
 - "Split a column…", "Put columns together…" and "Take a part out of a text…" work without a formula. New functions in formulas: `part`, `part_by`, `rest`, `cut`, `inside`, `number_in`, `join` and `join_all`.
+- "Choose these rows" beside a picture on "Clean this table": keep or remove the rows you clicked on, or save a fix for them only.
+- "Remove repeated rows…" asks which one stays: the first, the last, the one with the highest or lowest value, or none.
+- "Correct one value…" changes one cell, with the reason in the log. The row is found by its ID, so sorting or a new file never moves the correction to another row.
+- "Order or leave out columns…" changes the order for tables, files and SQL, and hides columns without deleting them.
 
 ## 0.2.0b1
 

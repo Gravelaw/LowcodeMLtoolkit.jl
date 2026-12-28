@@ -233,7 +233,7 @@ def _new_rows(
     if target not in types or (
         spec["task"] == "regression"
         and any(
-            s["op"] != "rename" and split["target"] in (s.get("name"), s.get("column"))
+            s["op"] not in ("rename", "cell") and split["target"] in (s.get("name"), s.get("column"))
             for s in split["steps"]
         )
     ):

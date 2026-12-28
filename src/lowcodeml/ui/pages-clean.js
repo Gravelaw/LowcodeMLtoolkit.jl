@@ -7,6 +7,7 @@ import { brief, families, familyOf } from "./columns.js";
 import { ruleForm, ruleWords } from "./pages-rules.js";
 import { prepForm, prepResult } from "./prep.js";
 import { stampWords } from "./saved.js";
+import { cellForm, columnsEffect, orderForm } from "./pages-rows.js";
 import { datesLink } from "./pages-watched.js";
 
 export const refuse = (text) => { throw new ApiError({ title: text }); };
@@ -76,13 +77,15 @@ const newName = (context, start, same = false) => {
   box.addEventListener("input", () => (own = true));
   return { box, propose: (text) => own || (box.value = text.trim()), read: () => (box.value.trim() === "" ? refuse("Give the new column a name.") : context.columns.includes(box.value.trim()) && !(same && box.value.trim() === start) ? refuse(`There is already a column named "${box.value.trim()}". Choose another name.`) : box.value.trim()) };
 };
+/** What leaves the old column out after a new one was made from it. */
+const unused = (box, column) => (box.checked ? { then: { op: "columns", leave_out: [column.value] } } : {});
 export const KIND_WORDS = { number: "numbers", text: "text", date: "dates", "yes/no": "yes or no" };
 export const some = (picked) => (picked.chosen.length ? picked.chosen : refuse("Tick at least one column in the list."));
 /**
  * One column. Nothing is chosen when another one was asked for, or several: a fix must not land on a column nobody
  * meant. When one column is ticked in the list later, it is taken here too.
  */
-const pickOne = (context, options, wanted = [], onchange) => {
+export const pickOne = (context, options, wanted = [], onchange) => {
   const right = !wanted.length || (wanted.length === 1 && options.includes(wanted[0]));
   const box = select(right ? options : [["", "Choose a column"], ...options], right ? wanted[0] ?? options[0] : "", onchange, { required: true });
   context.follow((ticked) => {
@@ -212,16 +215,16 @@ export const FIXES = {
     // All these columns are blank in the same rows, so the first one speaks for them.
     return [() => ({ op: "derive", name: name.read(), formula: `if_else(is_missing(${formulaName(context.app, columns[0])}), "no", "yes")` }), h("p", null, `Adds one column that says "no" in rows where ${brief(columns)} ${columns.length > 1 ? "are" : "is"} blank, and "yes" in all others. Nothing else changes.`), field("Name of the new column", name.box)];
   } },
-  fill_rows: { group: "Blanks", many: true, blanks: true, title: "Fill from the row before or after", make: (context, start) => fromRows(context, start, context.app.view.task === "forecasting" ? ["forward"] : ["forward", "backward", "between", "same"], true) },
-  fill_statistic: { group: "Blanks", many: true, blanks: true, title: "Fill blanks by statistics", task: "analysis", make: (context, start) => fromRows(context, start, ["median", "mean", "common"], false) },
-  fill: { group: "Blanks", many: true, blanks: true, title: "Fill in one value by hand", needs: ["number", "text", "date", "yes/no"], make(context, start) {
+  fill_rows: { rows: true, group: "Blanks", many: true, blanks: true, title: "Fill from the row before or after", make: (context, start) => fromRows(context, start, context.app.view.task === "forecasting" ? ["forward"] : ["forward", "backward", "between", "same"], true) },
+  fill_statistic: { rows: true, group: "Blanks", many: true, blanks: true, title: "Fill blanks by statistics", task: "analysis", make: (context, start) => fromRows(context, start, ["median", "mean", "common"], false) },
+  fill: { rows: true, group: "Blanks", many: true, blanks: true, title: "Fill in one value by hand", needs: ["number", "text", "date", "yes/no"], make(context, start) {
     const value = input("", { required: true });
     const all = of(context, "number", "text", "date", "yes/no").filter((c) => context.roles[c] !== "id");
     const picked = context.pick("Columns", all);
     return [() => ({ op: "fill", columns: some(picked), value: value.value.trim() }), h("p", null, "Only when you know what a blank means. A guess here looks like a measured value to everyone who uses the table. ", context.app.view.task !== "analysis" && context.app.view.task !== "forecasting" && ["For numbers that were not measured, use ", button("Fill blanks by statistics…", () => context.fills(picked.chosen), "text"), " instead."]),
       picked, field("Fill blanks with", value, 'Such as 0 or "none", when nothing happened.')];
   } },
-  blank: { group: "Blanks", many: true, title: "Turn wrong values into blanks", needs: ["number", "text", "date"], make(context, start) {
+  blank: { rows: true, group: "Blanks", many: true, title: "Turn wrong values into blanks", needs: ["number", "text", "date"], make(context, start) {
     const options = of(context, "number", "text", "date"), picked = context.pick("Columns", options);
     const values = input(start.step?.values.join(", ") ?? ""), below = input(""), above = input(""), limits = h("div", { class: "two" }, field("Also everything below", below), field("Also everything above", above));
     /** A limit needs columns that all hold numbers, or all hold dates. */
@@ -248,10 +251,16 @@ export const FIXES = {
     return [() => (what.value === "rule" ? { op: "rule", rule: rule() } : { op: "filter", formula: what.value === "keep" ? tests.formula() : `not if_missing(${tests.formula()}, False)` }), field("What to do", what), box];
   } },
   dedupe: { group: "Rows", title: "Remove repeated rows", make(context) {
-    const same = context.pick("Rows are the same when these match", context.columns, { hint: "None ticked means that everything must match. The first row stays." });
-    return [() => ({ op: "dedupe", ...(same.chosen.length ? { columns: same.chosen } : {}) }), same];
+    const same = context.pick("Rows are the same when these match", context.columns, { hint: "None ticked means that everything must match." });
+    const ranks = context.columns.filter((c) => ["number", "date"].includes(context.kinds[c])), dates = ranks.filter((c) => context.kinds[c] === "date");
+    const keep = select([["first", "The first one"], ["last", "The last one"], ...(ranks.length ? [["highest", "The one with the highest value"], ["lowest", "The one with the lowest value"]] : []), ["none", "None of them"]], "first", () => fit());
+    const by = select([...dates, ...ranks.filter((c) => !dates.includes(c))], dates[0] ?? ranks[0]), high = field("Of which column", by, "Such as the newest date. A blank never wins. Of two that are as high, the first one stays.");
+    const fit = () => (high.hidden = !["highest", "lowest"].includes(keep.value));
+    fit();
+    return [() => ({ op: "dedupe", ...(same.chosen.length ? { columns: same.chosen } : {}), ...(keep.value === "first" ? {} : { keep: keep.value }), ...(high.hidden ? {} : { by: by.value }) }), same, field("Which row stays", keep), high];
   } },
-  replace: { group: "Values", many: true, title: "Replace values", needs: ["text", "number", "date", "yes/no"], make(context, start) {
+  cell: { group: "Values", title: "Correct one value", make: cellForm },
+  replace: { rows: true, group: "Values", many: true, title: "Replace values", needs: ["text", "number", "date", "yes/no"], make(context, start) {
     const picked = context.pick("Columns", of(context, "text", "number", "date", "yes/no")), { match, any_case, type } = start.step ?? {};
     const quoted = (v) => (/^\s|\s$|^"|^$/.test(v) ? `"${v}"` : v), given = Object.entries(start.step?.values ?? {}).map(([a, b]) => `${quoted(a)} = ${quoted(String(b))}`), alikes = similar(context, picked, start.similar);
     const pairs = h("textarea", { rows: Math.min(10, Math.max(4, given.length)), value: given.join("\n") }), lines = field("Old = new, one per line", pairs, 'Quotes keep a space at the end, or say that nothing stays: " kg" = "".');
@@ -281,16 +290,17 @@ export const FIXES = {
     };
     return [read, picked, field("What to find", find), rules, alikes.node, lines, tick("Capitals make no difference", loose), asked];
   } },
-  tidy: { group: "Values", many: true, title: "Tidy up text", needs: ["text"], make(context, start) {
+  tidy: { rows: true, group: "Values", many: true, title: "Tidy up text", needs: ["text"], make(context, start) {
     const all = of(context, "text"), picked = context.pick("Columns", all), accents = checkbox(Boolean(start.step?.accents));
     const letters = select([["", "Leave as they are"], ["title", "First Letter Large"], ["lower", "all small"], ["upper", "ALL LARGE"]], start.step?.case ?? "");
     return [() => ({ op: "tidy", columns: some(picked), ...(letters.value ? { case: letters.value } : {}), ...(accents.checked ? { accents: true } : {}) }), picked, field("Letters", letters, "So that Oslo, OSLO and oslo count as the same."), tick("Without accents, so São becomes Sao", accents), h("small", null, "Extra spaces are removed as well.")];
   } },
-  letters: { group: "Values", many: true, title: "Repair broken letters", needs: ["text"], make(context) {
+  letters: { rows: true, group: "Values", many: true, title: "Repair broken letters", needs: ["text"], make(context) {
     const picked = context.pick("Columns", of(context, "text"));
     return [() => ({ op: "letters", columns: some(picked) }), h("p", null, "Turns SÃ£o back into São. That happens when a file is saved in one encoding and read in another. Only a value that can be put right without a loss changes."), picked];
   } },
   split: { group: "New column", title: "Split a column", needs: ["text"], make(context, start) {
+    const away = checkbox(false);
     const { app } = context, column = pickOne(context, of(context, "text"), start.columns, () => fresh()), said = h("small", { role: "status" });
     const way = select([["mark", "At a mark"], ["at", "After so many letters"], ["pattern", "By a pattern"]], "mark", () => {
       where.value = "";
@@ -343,9 +353,9 @@ export const FIXES = {
       if (!column.value) refuse("Choose a column.");
       const seen = await find(true);
       tellParts(seen);
-      return { op: "several", steps: seen.steps, said: said.textContent };
+      return { op: "several", steps: seen.steps, said: said.textContent, ...unused(away, column) };
     };
-    return [read, field("Column", column), field("Where to split", way), places, field("How many columns", count, "Left empty: as many as the rows need."), field("Names of the new columns, one per line", names), said];
+    return [read, field("Column", column), field("Where to split", way), places, field("How many columns", count, "Left empty: as many as the rows need."), field("Names of the new columns, one per line", names), said, tick("Leave the old column out afterwards", away)];
   } },
   join: { group: "New column", many: true, title: "Put columns together", make(context) {
     const picked = context.pick("Columns", context.columns.filter((c) => !context.fixed.includes(c))), mark = input(" ", { maxlength: 20 }), name = newName(context, "");
@@ -361,7 +371,7 @@ export const FIXES = {
     return [read, picked, field("What stands between them", mark, "A space, a comma, or nothing."), field("When one is blank", blanks), field("Name of the new column", name.box)];
   } },
   take: { group: "New column", title: "Take a part out of a text", needs: ["text"], make(context, start) {
-    const { app } = context, name = newName(context, ""), propose = () => {
+    const away = checkbox(false), { app } = context, name = newName(context, ""), propose = () => {
       number.hidden = what.value !== "number";
       marks.hidden = what.value !== "inside";
       name.propose(column.value && `${column.value} ${what.value === "number" ? "number" : "part"}`);
@@ -374,9 +384,10 @@ export const FIXES = {
       if (!column.value) refuse("Choose a column.");
       if (what.value === "inside" && !before.value && !after.value) refuse("Write at least one mark.");
       const c = formulaName(app, column.value);
-      return { op: "derive", name: name.read(), formula: what.value === "number" ? `number_in(${c}, ${which.value}${decimal.value === "," ? ', ","' : ""})` : `inside(${c}, ${JSON.stringify(before.value)}, ${JSON.stringify(after.value)})` };
+      const step = { op: "derive", name: name.read(), formula: what.value === "number" ? `number_in(${c}, ${which.value}${decimal.value === "," ? ', ","' : ""})` : `inside(${c}, ${JSON.stringify(before.value)}, ${JSON.stringify(after.value)})` };
+      return away.checked ? { op: "several", steps: [step], ...unused(away, column) } : step;
     };
-    return [read, field("Column", column), field("Take out", what), number, marks, field("Name of the new column", name.box)];
+    return [read, field("Column", column), field("Take out", what), number, marks, field("Name of the new column", name.box), tick("Leave the old column out afterwards", away)];
   } },
   math: { group: "New column", title: "Calculate with two columns", needs: ["number"], make(context, start) {
     const { app } = context, all = context.columns.filter((c) => context.kinds[c] === "number" && !context.fixed.includes(c)), name = newName(context, "");
@@ -460,7 +471,8 @@ export const FIXES = {
     const formula = formulaBox(context, start.step?.formula ?? "", { label: "Keep rows where", hint: "Only removes rows to learn from. New rows to predict always get an answer.", written: formulaName, filters: true, at: start.at, refuse });
     return [() => ({ op: "filter", formula: formula.read() }), formula.node];
   } },
-  rename: { group: "Names", title: "Rename a column", make(context, start) {
+  columns: { group: "Columns", title: "Order or leave out columns", make: orderForm },
+  rename: { group: "Columns", title: "Rename a column", make(context, start) {
     const column = pickOne(context, context.columns, start.columns, () => propose()), name = input("", { required: true, maxlength: 200 }), all = checkbox(false, { onchange: () => fit() });
     const one = h("div", { class: "form" }, field("Column", column), field("New name", name));
     const propose = () => (name.value = column.value), fit = () => {
@@ -488,11 +500,12 @@ export const FIXES = {
 export const rowCost = (gone, rows) => (gone ? `${num(gone)} of ${plural(rows, "row")} would go (${pct(gone / rows)}). ${gone === rows ? "Nothing would be left." : `${num(rows - gone)} would stay.`}` : "No row would go.");
 
 /** What a step does. Many columns are named in short, unless `full`. */
-export const describeStep = (step, full = false) => {
+export const describeStep = (step, full = false) => `${wordsOf(step, full)}${step.only_where ? `, only where ${step.only_where}` : ""}`;
+const wordsOf = (step, full) => {
   const listed = full ? (step.columns ?? []).join(", ") : brief(step.columns ?? []);
   return {
     derive: () => step.watched?.start && !full ? `new column ${step.name}: ${step.watched.unit} from ${step.watched.start} to ${step.watched.end}, or until ${step.watched.until}` : `new column ${step.name} = ${full || step.formula.length <= 200 ? step.formula : `${step.formula.slice(0, 180)}…`}`,
-    several: () => step.steps.map((s) => describeStep(s, full)).join("; "),
+    several: () => [...step.steps, ...(step.then ? [step.then] : [])].map((s) => describeStep(s, full)).join("; "),
     rule: () => `rule: ${ruleWords(step.rule)}`,
     filter: () => `keep rows where ${step.formula}`,
     replace: () => {
@@ -511,7 +524,9 @@ export const describeStep = (step, full = false) => {
       const pairs = Object.entries(step.names).map(([a, b]) => `${a} to ${b}`);
       return `rename ${(full ? pairs : pairs.slice(0, 3)).join(", ")}${!full && pairs.length > 3 ? ` and ${pairs.length - 3} more` : ""}`;
     },
-    dedupe: () => `remove repeated rows${listed ? ` (same ${listed})` : ""}`,
+    dedupe: () => `remove repeated rows${listed ? ` (same ${listed})` : ""}${{ last: ", keep the last one", none: ", keep none of them", highest: `, keep the one with the highest ${step.by}`, lowest: `, keep the one with the lowest ${step.by}` }[step.keep] ?? ""}`,
+    columns: () => (step.leave_out?.length ? `leave out ${full ? step.leave_out.join(", ") : brief(step.leave_out)}${step.order ? ", and order the others" : ""}` : "order the columns"),
+    cell: () => `correct ${step.column} from ${step.old ?? "blank"} to ${step.new ?? "blank"} where ${step.id} is ${step.is}, because: ${step.reason}`,
     python: () => `run ${step.function}() from steps.py`,
   }[step.op]();
 };
@@ -604,6 +619,7 @@ function namesEffect({ names, follows, by_hand, behind, models }) {
 
 export function effect(app, name, step, seen) {
   if (step.op === "rename") return namesEffect(seen);
+  if (step.op === "columns") return columnsEffect(seen);
   if (step.op === "several") return [h("p", { class: "lead" }, `${plural(step.steps.length, "new column")}: ${brief(step.steps.map((s) => s.name))}.${step.said ? ` ${step.said}` : ""}`),
     seen.examples.length > 0 && [h("h4", null, "Examples"), table(Object.keys(seen.examples[0]).map((key) => ({ key, render: (r) => (r[key] == null ? h("i", null, "blank") : asStored(r[key])) })), seen.examples, { label: "Examples" })],
     h("small", null, `Counted in ${seen.note}.`)].flat().filter(Boolean);
@@ -613,6 +629,11 @@ export function effect(app, name, step, seen) {
     ? (removed ? `${plural(removed, "row")} of ${num(seen.rows_before)} ${removed === 1 ? "goes" : "go"}, ${num(seen.rows_after)} stay.` : "No row would go. This fix changes nothing.")
     : !many.length ? (fresh ? "The new column would be blank in every row." : "No value would change. This fix changes nothing.")
       : fresh ? `The new column has a value in ${num(many[0].rows)} of ${plural(seen.rows_before, "row")}.` : `${many.length > 3 ? `${plural(many.reduce((n, c) => n + c.rows, 0), "value")} in ${brief(many.map((c) => c.column))}` : many.map((c) => `${plural(c.rows, "value")} in ${c.column}`).join(", ")} would change. No row is lost.${seen.still_blank ? ` ${plural(seen.still_blank, "blank")} would stay, ${seen.disagree ? `${seen.disagree === seen.still_blank ? "" : `${num(seen.disagree)} of them `}because the same ${step.within.join(" and ")} holds different values` : "because there is no known value to take"}.` : ""}`;
+  const told = [
+    seen.rows_meant !== undefined && h("p", null, `The condition fits ${plural(seen.rows_meant, "row")}. All others stay as they are.`),
+    seen.ties > 0 && h("p", null, `${plural(seen.ties, "time")} the ${step.keep} ${step.by} is there more than once, or all are blank. Of those, the first row stays.`),
+    seen.target_differs > 0 && notice("warn", `In ${plural(seen.target_differs, "case")}, the repeated rows have different values of ${seen.target}. Which row stays decides what a model learns there.`),
+  ].filter(Boolean);
   const picture = (title, f) => {
     if (!f || f.kind === "empty") return null;
     const keep = (extra) => app.keep({ from: seen, title: `${title} in ${name}`, table: name, text: describeStep(step), scope: seen.note, ...extra });
@@ -625,7 +646,7 @@ export function effect(app, name, step, seen) {
     const from = g.from.filter((v) => v !== g.to), rest = g.values - g.from.length, where = one.some((o) => o.column !== one[0].column) ? `${g.column}: ` : "";
     return `${where}${from.join(", ")}${rest ? ` and ${num(rest)} more` : ""} ${from.length + rest > 1 ? "become" : "becomes"} ${g.to} (${plural(g.rows, "row")} then)`;
   })));
-  return [h("p", { class: "lead" }, lead), merged, examples && h("h4", null, rowsOnly ? "Some of the rows that go" : "Examples"), examples,
+  return [h("p", { class: "lead" }, lead), ...told, merged, examples && h("h4", null, rowsOnly ? "Some of the rows that go" : "Examples"), examples,
     !rowsOnly && many.length > 0 && h("div", { class: "pair" }, picture(fresh ? seen.column : `${seen.column} before`, fresh ? seen.after : seen.before), !fresh && picture(`${seen.column} after`, seen.after)),
     h("small", null, `Counted in ${seen.note}.`)].filter(Boolean);
 }

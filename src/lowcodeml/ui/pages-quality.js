@@ -8,6 +8,7 @@ import { icon } from "./icons.js";
 import { blankWords, CARD_WORDS, describeStep, effect, firstFew, FIXES, formulaName, foundIn, KIND_WORDS, lastLook, lookedAt, lookThrough, markSeen, of, percents, prepDialog, rowCost, shortest, some } from "./pages-clean.js";
 import { columnPicture, factsOf, kindOf, QUICK } from "./pages-data.js";
 import { fillDialog } from "./pages-fill.js";
+import { chosenRows, marksOf } from "./pages-rows.js";
 import { brokenRows, ruleEffect } from "./pages-rules.js";
 import { beforeAfter, changesList, changesOf, saveAsDialog, savedFixes, savedWords, sinceImport } from "./pages-saved.js";
 import { strip } from "./strip.js";
@@ -16,7 +17,7 @@ import { strip } from "./strip.js";
 const states = new Map();
 const stateOf = (app, name) => {
   const key = JSON.stringify([app.id, name]);
-  if (!states.has(key)) states.set(key, { ticked: new Set(), open: new Set(), order: {}, find: "", show: "", together: true, tab: "columns", said: "", asked: null });
+  if (!states.has(key)) states.set(key, { ticked: new Set(), rows: new Map(), open: new Set(), order: {}, find: "", show: "", together: true, tab: "columns", said: "", asked: null });
   return states.get(key);
 };
 /** Whether a fix was filled in and not saved. It stays while somebody visits other pages, but not when the tab closes. */
@@ -53,10 +54,18 @@ function cleaning(app, name, mine) {
   const info = app.view.tables[name], models = !["analysis", "forecasting"].includes(app.view.task), large = info.rows > QUICK;
   const state = h("div", { class: "part clean-state" }), body = h("div", { class: "part" }), evidence = h("div", { class: "evidence" }), pane = h("div", { class: "form" });
   const tabs = h("div", { class: "switch", role: "group", "aria-label": "Show" }), { node: stage, say } = progress(), measuring = h("div", { class: "measuring" }, stage);
-  const node = split([state, body], [evidence, h("section", null, h("header", null, tabs, measuring, fullScreen()), pane)]);
+  const rowsHere = chosenRows(app, name, () => context.kinds, mine.rows, (what) => {
+    if (what) return edit("where", { step: { op: "filter", formula: what === "keep" ? rowsHere.formula() : `not if_missing(${rowsHere.formula()}, False)` }, now: true });
+    if (context) follow();
+    if (!beside.matches && rowsHere.any) panel.scrollIntoView({ block: "nearest" });
+    return undefined;
+  });
+  const node = split([state, rowsHere.node, body], [evidence, h("section", null, h("header", null, tabs, measuring, fullScreen()), pane)]);
   const { ticked } = mine;
   let context, profile, facts = new Map(), stop = null, words = mine.said, fix = null, suggested = "", hits = null, called = "", followers = [], blanksDrawn = null, trouble = null, looking = false, again = false;
   mine.said = "";
+  let measure;
+  const measured = new Promise((done) => (measure = done)); // for a form that needs to know how the columns look
   // While the next page is being drawn, `app` already has the table after a fix. That one is not measured here.
   const own = lookedAt(app, name), current = () => lookedAt(app, name) === own;
 
@@ -98,7 +107,8 @@ function cleaning(app, name, mine) {
       const { rules } = await saving(() => app.act("rules", { table: name, rules: [...info.rules, step.rule], revision: app.view.revision })), { rows } = rules.at(-1);
       return changed(`Saved. ${rows ? `${plural(rows, "row")} in ${name} ${rows === 1 ? "breaks" : "break"} this rule.` : `No row in ${name} breaks this rule.`}`);
     }
-    const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps.slice(0, at), ...(step.op === "several" ? step.steps : [step]), ...info.steps.slice(at + 1)], revision: app.view.revision }));
+    if (step.op === "filter") mine.rows.clear(); // they are gone, or all there is
+    const { steps } = await saving(() => app.act("steps", { table: name, steps: [...info.steps.slice(0, at), ...(step.op === "several" ? [...step.steps, ...(step.then ? [step.then] : [])] : [step]), ...info.steps.slice(at + 1)], revision: app.view.revision }));
     await changed(at < info.steps.length ? `Saved. Fix ${at + 1} of ${name} is changed.` : savedWords(name, steps));
   }
   async function leaveOut(columns) {
@@ -218,13 +228,13 @@ function cleaning(app, name, mine) {
     const draw = () => {
       const columns = chosen(), several = columns.length > 1;
       line.replaceChildren(...[h("div", { class: "row" }, h("h3", null, columns.length ? `${plural(columns.length, "column")} ticked` : "Choose a fix"), columns.length > 0 && button("Clear", () => setTicks(columns, false), "text"), button("Saved…", openSaved, "text", { title: "Fixes and new columns that you keep for all projects" })), chips(columns), !columns.length && h("small", null, "Tick columns in the list first, or start with a fix.")].filter(Boolean));
-      const usable = Object.entries(FIXES).filter(([key, f]) => f.group && (!f.task || f.task === app.view.task) && (key !== "python" || app.view.has_code) && (!f.needs || (f.many && columns.length ? columns.some((c) => of(context, ...f.needs).includes(c)) : of(context, ...f.needs).length)));
+      const only = rowsHere.any, usable = Object.entries(FIXES).filter(([key, f]) => f.group && (!only || f.rows) && (!f.task || f.task === app.view.task) && (key !== "python" || app.view.has_code) && (!f.needs || (f.many && columns.length ? columns.some((c) => of(context, ...f.needs).includes(c)) : of(context, ...f.needs).length)));
       const buttons = (list, more = {}) => h("div", { class: "fixes" }, [...grouped(list, ([, f]) => f.group)].map(([group, all]) => h("div", null, h("h4", null, group),
-        group === "Blanks" && models && more.fill && [button("Fill blanks by statistics…", () => fillDialog(app, name, columns), "text"), h("small", null, "Only for models. The table keeps its blanks.")], all.map(([key, f]) => button(`${f.title}…`, () => edit(key), "text")))));
+        group === "Blanks" && models && more.fill && !only && [button("Fill blanks by statistics…", () => fillDialog(app, name, columns), "text"), h("small", null, "Only for models. The table keeps its blanks.")], all.map(([key, f]) => button(`${f.title}…`, () => edit(key), "text")))));
       fixes.replaceChildren(...[
         several && h("h4", null, "For the ticked columns"), buttons(several ? usable.filter(([, f]) => f.many) : usable, { fill: true }),
-        columns.length > 0 && app.view.task !== "analysis" && h("div", { class: "fixes" }, h("div", null, h("h4", null, "Leave out"), button(several ? "Do not use these columns…" : "Do not use this column…", () => unuse(columns, "Do not use these columns", "Models skip the ticked columns."), "text"))),
-        several && [h("h4", null, "For one column, or for whole rows"), buttons(usable.filter(([, f]) => !f.many))],
+        columns.length > 0 && !only && app.view.task !== "analysis" && h("div", { class: "fixes" }, h("div", null, h("h4", null, "Leave out"), button(several ? "Do not use these columns…" : "Do not use this column…", () => unuse(columns, "Do not use these columns", "Models skip the ticked columns."), "text"))),
+        several && !only && [h("h4", null, "For one column, or for whole rows"), buttons(usable.filter(([, f]) => !f.many))],
         app.view.task !== "forecasting" && h("p", null, h("small", null, "Scaling, averages for blanks, turning labels into numbers and limiting extreme numbers are not here. ", app.view.task === "analysis" ? "Models need those, and this project only explores." : "They are learned while a model trains: "), app.view.task !== "analysis" && button("Preparation…", () => prepDialog(app, name), "text"))].flat().filter(Boolean));
     };
     const folded = h("summary"), count = () => (folded.textContent = chosen().length ? `Choose a fix for ${plural(chosen().length, "column")}` : "Choose a fix");
@@ -262,7 +272,7 @@ function cleaning(app, name, mine) {
     const unfit = !fix.many && fix.needs ? begin.columns.filter((c) => !of(context, ...fix.needs).includes(c)) : [], direct = key === "python";
     const entry = form(direct ? "Save this fix" : "Show what changes", async (saying) => {
       clear();
-      const now = asked, step = await read();
+      const now = asked, given = await read(), step = fix?.rows && rowsHere.any ? { ...given, only_where: rowsHere.formula() } : given;
       if (direct) return saveStep(step, from.at);
       const isRule = step.op === "rule", [work, more] = isRule ? ["check_rules", { rules: [step.rule] }] : ["preview_step", { ...(step.op === "several" ? { step: step.steps[0], more: step.steps.slice(1) } : { step }), ...(from.at === undefined ? {} : { at: from.at }) }];
       const seen = await app.run(work, { table: name, ...more }, fix.title, { always: true, say: (text, cancel, share) => {
@@ -299,7 +309,13 @@ function cleaning(app, name, mine) {
       clear();
     });
     entry.addEventListener("change", clear);
-    view(from.at === undefined ? fix.title : `Change fix ${from.at + 1}`, unfit.length > 0 && notice("warn", unfitWords(unfit)), entry);
+    const limited = fix.rows && h("p", { class: "limited" }), sayWhich = () => limited && limited.replaceChildren(...(rowsHere.any ? [h("b", null, "Only for the chosen rows. "), h("small", null, `${rowsHere.words()}.`)] : []));
+    sayWhich();
+    followers.push(() => {
+      clear();
+      sayWhich();
+    });
+    view(from.at === undefined ? fix.title : `Change fix ${from.at + 1}`, limited, unfit.length > 0 && notice("warn", unfitWords(unfit)), entry);
     drawList();
     entry.querySelector("select, input, textarea")?.focus({ preventScroll: true });
     if (from.now) entry.requestSubmit();
@@ -437,7 +453,8 @@ function cleaning(app, name, mine) {
         const [one] = here, counts = here.map((o) => o.rows), [low, high] = [Math.min(...counts), Math.max(...counts)];
         return [low === high ? num(low) : `${num(low)} to ${num(high)}`, here.length === 1 && one.low != null && h("small", { class: one.apart ? null : "warn" }, `others ${num(one.low)} to ${num(one.high)}`)].filter(Boolean);
       } },
-    ], rows, { label: `Columns of ${name}`, order: mine.order, sorting, picked: (row) => row.all.some((c) => ticked.has(c)), more: (row) => row.c && mine.open.has(row.c) && facts.has(row.c) && h("div", { class: "form" }, findingsOf(row.c).map(([, why]) => notice("warn", why)), h("div", { class: "row" }, button("Rename…", () => edit("rename", { columns: [row.c] }), "", { "aria-label": `Rename ${row.c}` })), columnPicture(app, profile, facts.get(row.c))) });
+    ], rows, { label: `Columns of ${name}`, order: mine.order, sorting, picked: (row) => row.all.some((c) => ticked.has(c)), more: (row) => row.c && mine.open.has(row.c) && facts.has(row.c) && h("div", { class: "form" }, findingsOf(row.c).map(([, why]) => notice("warn", why)), h("div", { class: "row" }, button("Rename…", () => edit("rename", { columns: [row.c] }), "", { "aria-label": `Rename ${row.c}` }), facts.get(row.c).missing > 0 && facts.get(row.c).count > 0 && button("Choose the rows with a blank", () => rowsHere.add(row.c, { blank: true }), "", { "aria-label": `Choose the rows with a blank in ${row.c}` })),
+      columnPicture(app, profile, facts.get(row.c), { pick: marksOf(facts.get(row.c), context.kinds[row.c]), choose: Object.assign((one) => rowsHere.add(row.c, one), { said: (one) => `Choose these rows: ${one.words ?? one.is}` }) })) });
     steady(list, () => list.replaceChildren(rows.length ? lines : h("p", null, "No column matches.")));
     drawTop(canTick, listed, grown);
   }
@@ -587,8 +604,10 @@ function cleaning(app, name, mine) {
     const kinds = await app.act("kinds", { table: name }), target = app.view.task === "forecasting" ? null : Object.keys(info.roles).find((c) => info.roles[c] === "target");
     // No fix may change the column to predict, nor the one that says whether it had happened.
     const fixed = Object.keys(info.roles).filter((c) => c === target || (info.roles[c] === "event" && app.view.task === "survival"));
-    context = { app, name, kinds, columns: Object.keys(kinds), target, fixed, roles: info.roles, pick, finder, follow: (f) => followers.push(f), fact: (c) => facts.get(c), fills: (columns = []) => fillDialog(app, name, columns), found: foundIn(app, name) };
+    context = { app, name, kinds, columns: Object.keys(kinds), target, fixed, roles: info.roles, pick, finder, follow: (f) => followers.push(f), fact: (c) => facts.get(c), fills: (columns = []) => fillDialog(app, name, columns), edit: (key) => edit(key), measured, found: foundIn(app, name) };
     for (const c of [...ticked]) if (!(c in kinds)) ticked.delete(c); // it is gone since
+    for (const c of [...mine.rows.keys()]) if (!(c in kinds)) mine.rows.delete(c);
+    rowsHere.begin();
     begin();
     show(mine.tab);
     look();
@@ -612,10 +631,11 @@ function cleaning(app, name, mine) {
   /** Measure the columns, then look through their values. Both are kept, so a second visit is immediate. */
   async function work() {
     const cut = (what) => measuring.replaceChildren(h("p", null, `${what} was stopped. `, button("Go on", look, "text")));
-    const measured = await factsOf(app, name, say);
-    if (!measured) return cut("Measuring");
-    profile = measured;
+    const answer = await factsOf(app, name, say);
+    if (!answer) return cut("Measuring");
+    profile = answer;
     facts = new Map(profile.columns.map((f) => [f.name, f]));
+    measure();
     drawList();
     if (!current()) return cut("Looking");
     const result = await lookThrough(app, name, (text, cancel, share) => say(text && `Looking for problems. ${text}`, cancel, share));

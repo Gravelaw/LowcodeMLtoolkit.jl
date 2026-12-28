@@ -366,6 +366,8 @@ class Origins:
                         now[new] = now[new].copy()
                         now[new].reads.add((table, new))
                         now[new].then(table, f"rename {old} to {new}", "fix")
+            elif step["op"] == "columns":
+                now = {c: t for c, t in now.items() if c not in step.get("leave_out", [])}
             elif step["op"] == "derive":
                 trail = _Trail(made=step["formula"], reads={(table, step["name"])})
                 for column in sorted(core.formula_columns(step["formula"])):

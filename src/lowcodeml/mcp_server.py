@@ -2104,7 +2104,12 @@ def _projects_and_data(app: Server) -> None:
                 '{"op":"fill","columns":["age"],"value":0}, {"op":"blank","columns":["age"],"values":[999],"below":0}, '
                 '{"op":"tidy","columns":["city"],"case":"title","accents":true} (true takes accents off), '
                 '{"op":"letters","columns":["city"]} (SÃ£o back into São), {"op":"drop_missing","columns":["price"]}, '
-                '{"op":"rename","names":{"Income":"income"}}. '
+                '{"op":"rename","names":{"Income":"income"}}, '
+                '{"op":"columns","order":["id","date"],"leave_out":["note"]} (columns that are not named come after). '
+                'dedupe keeps the first row, or "keep":"last", "none", or "highest" or "lowest" with "by":"date". '
+                'replace, blank, tidy, letters and fill can have "only_where":"city == \'Paris\'", a rule for the rows that '
+                'they change. {"op":"cell","id":"patient","is":17,"column":"age","old":240,"new":24,"reason":"typing error"} '
+                "corrects one value, only while that row is there once and holds the old value; ask the user for the reason. "
                 'fill takes a fixed value, or "how" in place of it: forward, backward or between (a straight line), with '
                 '"within":["patient"] and "order":"day", or several in "order":["year","visit"]; or same, the one known value of the same patient, for facts that never change. Only in a project without models also mean, median and common; '
                 "elsewhere averages belong to the preparation. "

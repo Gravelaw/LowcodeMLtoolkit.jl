@@ -264,6 +264,8 @@ def after(held: Held, steps: list[dict]) -> Held:
             has = set(every) if has else has
         elif step["op"] == "rename":
             has, every = ({step["names"].get(c, c) for c in names} for names in (has, every))
+        elif step["op"] == "columns":
+            has, every = (names - set(step.get("leave_out", [])) for names in (has, every))
         elif step["op"] == "derive":
             every.add(step["name"])
             if core.formula_columns(step["formula"]) & has:

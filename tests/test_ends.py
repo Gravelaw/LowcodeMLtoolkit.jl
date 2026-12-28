@@ -123,6 +123,11 @@ def looks(column: str) -> list[tuple[str, dict]]:
         ("preview_table_step", {**T, "step": {"op": "derive", "name": "twin", "formula": f"{c} * 1"}}),
         ("preview_table_step", {**T, "step": {"op": "derive", "name": "twin", "formula": c}}),
         ("preview_table_step", {**T, "step": {"op": "drop_missing", "columns": [c]}}),
+        (
+            "preview_table_step",
+            {**T, "step": {"op": "dedupe", "columns": [c], "keep": "highest", "by": other}},
+        ),
+        ("preview_table_step", {**T, "step": {"op": "columns", "leave_out": [c]}}),
         ("preview_table_step", {**T, "step": {"op": "fill", "column": c, "how": "median"}}),
         ("month_filters", {**T, "date_column": c}),
         ("check_rules", {**T, "rules": [{"column": c, "max": 5}]}),

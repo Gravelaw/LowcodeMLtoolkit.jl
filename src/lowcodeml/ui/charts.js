@@ -293,7 +293,7 @@ export function histogram(title, given, name, small = false, from = Infinity) {
       if (!shown(i) || b < box[0] || a > box[2]) return null;
       const span = dated ? `${edges[i]} to ${edges[i + 1]}` : [...new Set(ends[i])].map((v) => num(v)).join(" to "), high = y(c), width = Math.max(b - a - 2, 1);
       const seenFrom = Math.max(a, box[0]), text = short(c);
-      targets.push({ box: [seenFrom, box[1], Math.min(b, box[2]) - seenFrom, box[3] - box[1]], at: [(a + b) / 2, Math.max(high, box[1])], tip: `${span}\n${num(c)} rows${known ? `, ${num(c - known[i])} filled in` : ""}`, tone: toneOf(i), row: 0, col: targets.length });
+      targets.push({ box: [seenFrom, box[1], Math.min(b, box[2]) - seenFrom, box[3] - box[1]], at: [(a + b) / 2, Math.max(high, box[1])], tip: `${span}\n${num(c)} rows${known ? `, ${num(c - known[i])} filled in` : ""}`, tone: toneOf(i), row: 0, col: targets.length, pick: given.pick?.(edges[i], edges[i + 1], span) });
       return [s("path", { d: barPath(a + 1, high, width, Math.max(floor - high, 1), "up"), style: color(known && known[i] < c ? "--gold" : toneOf(i)) }), known && known[i] > 0 && known[i] < c && s("rect", { x: a + 1, y: y(known[i]), width, height: Math.max(floor - y(known[i]), 0), style: color(toneOf(i)) }), view.values && width > text.length * 6 * t && s("text", { class: "value", x: (a + b) / 2, y: Math.max(high - 4, box[1] + 10), "text-anchor": "middle" }, text)];
     });
     return { height, box, axes: { x, y }, targets, fills: true, tones: known ? [["Known values", "--c1"], ["Blanks, filled in", "--gold"]] : [["Bars", "--c1"]], marks: [parts, inside([box[0], 0, box[2], box[3]], marks), most], cut: !y.log && y.low > 0, can: { values: "off", join: given.counts.length >= 8, tall: true } };

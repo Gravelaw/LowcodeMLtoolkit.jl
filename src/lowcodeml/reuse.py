@@ -36,7 +36,11 @@ def fixes_of(store: Store, table: str, which: list[int] | None = None) -> dict:
     steps = store.table_entry(table)["steps"]
     if not steps:
         raise PipelineError(f"{table} has no fixes and no new columns yet.")
-    which = sorted(set(which)) if which else [n for n, s in enumerate(steps, 1) if s["op"] != "python"]
+    which = (
+        sorted(set(which))
+        if which
+        else [n for n, s in enumerate(steps, 1) if s["op"] not in ("python", "cell")]
+    )
     if wrong := [n for n in which if not isinstance(n, int) or not 1 <= n <= len(steps)]:
         raise PipelineError(f"{table} has no fix {wrong[0]}. It has {len(steps)}.", "not_found")
     chosen = [library.plain_step(steps[n - 1]) for n in which]
