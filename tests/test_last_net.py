@@ -239,13 +239,15 @@ async def test_an_error_shows_no_row_and_no_value(home):
     ]
     values = "|".join(f"{v:.0f}|{v:,.0f}" for v in staff()["salary"].unique())
     for answered in (False, True):
+        waits = not answered and "salary" in counted.by_place(home[0].store).get("staff", {})
         for tool, _, text in await ask(server(folder), calls, answered=answered):
             assert not re.search(rf"\b(?:row|value) \d|\b\d+\.25\b|{values}|value (?:North|South)", text), (
                 tool,
                 text,
             )
             if tool == "set_columns":
-                assert "column salary" in text and "count" in text, text
+                assert ("column 5" if waits else "column salary") in text and "count" in text, text
+                assert "column column" not in text and waits != ("salary" in text), text
 
 
 async def test_a_column_of_people_can_only_be_counted(home):
@@ -363,7 +365,9 @@ async def test_a_file_in_which_all_is_text_needs_a_person_for_its_heading(tmp_pa
     [(_, error, text)] = await ask(server(tmp_path), calls[:1], YES)
     assert error and "already" in text
     [(_, error, text)] = await ask(server(tmp_path), [(calls[0][0], {**calls[0][1], "table": "said"})], YES)
-    assert not error and "Oslo" in text, "a person said that these are names"
+    assert not error and "column 2" in text and "Oslo" not in text, "the names wait for the answer on people"
+    [(_, _, text)] = await ask(server(tmp_path), [("describe_project", P)])
+    assert "Oslo" in text, "a person has seen the names and said who the rows are about"
 
 
 async def test_blanks_of_a_few_people_are_not_counted_out(tmp_path):
