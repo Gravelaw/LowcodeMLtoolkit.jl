@@ -42,6 +42,7 @@ from . import (
     forecasting,
     formulas,
     insight,
+    keep_running,
     library,
     locked,
     look,
@@ -87,6 +88,7 @@ from . import (
     testlog,
     training,
     tryrow,
+    versions,
     versus,
     visits,
     watch,
@@ -300,6 +302,7 @@ def score(
         scorer.learned = training.learned(store, training.get_run(store, run_id), scorer)
     elif model:
         folder = registry.resolve(store, model)
+        versions.refuse_withdrawn(folder)
         registry.verify(folder)
         scorer = Scorer(folder, model)
     else:
@@ -552,6 +555,7 @@ BACKGROUND: dict[str, Callable] = {
     "final_evaluation": training.final_evaluation,
     "export": export.export_run,
     "register": registry.register,
+    "add_model": registry.add_model,
     "score": score,
     "drift": drift_check,
     "add_outcomes": watch.add_outcomes,
@@ -746,13 +750,21 @@ IMMEDIATE: dict[str, Callable] = {
     "delete_forecast": corrections.delete,
     "live_use": watch.live_use,
     "outcomes_arrive": watch.set_arrival,
+    "keep_record": lambda store, model, days=None: watch.set_keep(store, model, days),
     "describe_model": describe_model,
+    "keep_running": keep_running.text_for,
     "gates": registry.gates,
     "model_card": registry.model_card,
     "lineage": registry.lineage,
     "prediction_files": registry.prediction_files,
     "promote": registry.promote,
     "rollback": registry.rollback,
+    "withdraw": lambda store, name, version, by, reason: registry.withdraw(
+        store, f"{name}@{version}", by=by, reason=reason
+    ),
+    "put_back": lambda store, name, version, by, reason: registry.put_back(
+        store, f"{name}@{version}", by=by, reason=reason
+    ),
     "contract": check.draft_contract,
 }
 

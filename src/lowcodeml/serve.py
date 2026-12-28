@@ -11,15 +11,17 @@ import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import polars as pl
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException
 
-from . import codes
+from . import codes, record_keys
 from .described import with_columns
 from .follow import Follower
 from .insight import explain_records
@@ -149,12 +151,19 @@ def create_app(
 
     @app.exception_handler(PipelineError)
     async def refused(_: Request, error: PipelineError):
-        return problem(422, error)
+        return problem(503 if error.code == "withdrawn" else 422, error)
 
     @app.exception_handler(RequestValidationError)
     async def malformed(_: Request, error: RequestValidationError):
         details = [{"field": ".".join(map(str, e["loc"])), "message": e["msg"]} for e in error.errors()]
         return problem(422, PipelineError("The request is not in the expected form.", "invalid", details))
+
+    @app.exception_handler(HTTPException)
+    async def unreadable(request: Request, error: HTTPException):
+        if error.status_code != 400:
+            return await http_exception_handler(request, error)
+        words = "The request cannot be read. A number may have too many digits, or lists lie too deep in each other."
+        return problem(422, PipelineError(words, "invalid"))
 
     @app.post("/v1/predict")
     def predict(body: PredictRequest) -> dict:
@@ -243,19 +252,23 @@ def create_app(
                 "after": pl.Series([o.after for o in body.outcomes], dtype=pl.Float64),
             }
         )
-        with follower.use() as live:
+        with follower.use(
+            to_answer=False
+        ) as live:  # what really happened is worth knowing for a model that was stopped
             lines = outcomes_of(live.scorer, sent.lazy(), "id", "actual", strange := {}, "after")
+            lines = record_keys.under_each(live.recorder.folder, lines)
             write_outcomes(live.recorder.folder, lines)
             live.recorder.flush()  # an outcome can follow its answer at once
-            keys = set(lines["k"])
+            keys = set(lines["row"])
             with reading:
-                found = answered.among(live.recorder.folder, keys)
+                found = answered.rows(live.recorder.folder, lines)
         for folder, scorer in follower.earlier():  # an outcome counts for the version that gave the answer
             with contextlib.suppress(PipelineError):  # such as a class that this version did not know
                 earlier = outcomes_of(scorer, sent.lazy(), "id", "actual", {}, "after")
+                earlier = record_keys.under_each(folder, earlier)
                 write_outcomes(folder, earlier)
                 with reading:
-                    found |= answered.among(folder, earlier["k"])
+                    found |= answered.rows(folder, earlier)
         return {
             "received": len(keys),
             "matched": len(found),
@@ -291,15 +304,18 @@ def create_app(
         return about
 
     @app.get("/health")
-    def health() -> dict:
-        names, waiting = follower.now.names, follower.waiting
-        return {
-            "status": "ok",
+    def health() -> Any:
+        """503 when the model was taken out of use, so that a load balancer sends its requests elsewhere."""
+        names, waiting, gone = follower.now.names, follower.waiting, follower.withdrawn
+        about = {
+            "status": "withdrawn" if gone else "ok",
+            **({"detail": gone} if gone else {}),
             "model": name,
             **{k: names[k] for k in ("version", "run", "sha256")},
             "follows_production": follow,
             **({"could_not_open_version": waiting} if waiting is not None else {}),
         }
+        return JSONResponse(about, 503) if gone else about
 
     @app.get("/metrics", response_class=PlainTextResponse)
     def metrics() -> str:
@@ -316,7 +332,7 @@ def create_app(
 
     def openapi() -> dict:
         """The description of the version that answers now. It changes when a service follows production."""
-        with described, follower.use() as live:
+        with described, follower.use(to_answer=False) as live:
             if live.scorer.sha256 not in kept:
                 filled = with_columns(copy.deepcopy(general()), live.scorer, live.manifest)
                 kept.clear()

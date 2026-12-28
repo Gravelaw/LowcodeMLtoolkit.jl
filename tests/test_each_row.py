@@ -284,3 +284,18 @@ def test_a_rare_label_is_known_and_a_new_one_is_not(tmp_path):
     scorer.records(sent, unseen_total=counted)
     done = scorer.each_record(sent, strict=True)
     assert counted["city"] == 1 and [(e["row"], e["column"]) for e in done.errors] == [(3, "city")]
+
+
+def test_a_request_that_cannot_be_read_is_refused_like_every_other(split):
+    split.register(split.train("logistic"), "churn")
+    with TestClient(create_app(folder(split))) as client:
+        for value in ("1" * 5000, "[" * 100_000 + "]" * 100_000, '"a'):
+            sent = client.post(
+                "/v1/predict",
+                content=f'{{"rows": [{{"age": {value}}}]}}',
+                headers={"content-type": "application/json"},
+            )
+            assert sent.status_code == 422, value[:9]
+            assert sent.headers["content-type"] == "application/problem+json"
+            assert sent.json()["code"] == "invalid" and sent.json()["title"].startswith("The request")
+        assert client.get("/nowhere").status_code == 404

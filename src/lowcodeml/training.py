@@ -337,11 +337,15 @@ def make_split(
                 f"Only {len(those):,} of {df.height:,} rows are test rows, because those of {keep} were kept. The score on "
                 "them rests on few rows."
             )
-        test = folds_of_rows == TEST
+        test, copied = folds_of_rows == TEST, 0
         if rows_apart["copies"] and test.any():
             copied = related.copied_tests(store, table, used, test)
-            if copied >= related.COPIED * test.sum():
-                warnings.append(related.copied_words(copied, int(test.sum()), "unsure" in rows_apart))
+        if copied and copied >= related.COPIED * test.sum():
+            warnings.append(related.copied_words(copied, int(test.sum()), "unsure" in rows_apart))
+        else:
+            group = by_role["group"] if strategy == "group" else None
+            said = related.under_new_numbers(store, table, used, test, group)
+            warnings += [said] if said else []
     again = locked.repeats(store, table, view, df[ROW].filter(pl.Series(folds_of_rows == TEST)))
     if again is not None and again.height > (folds_of_rows == TEST).sum():
         warnings.append(
@@ -3315,8 +3319,14 @@ def _no_better(metric: str, spec: dict, summary: dict, trees: int | None = None)
     )
 
 
-def rows_known_to(store: Store, run_id: str | None, sha256: str, snapshot: str | None = None) -> list[str]:
-    """A note for predictions on the very rows that a run was made from. They look better than they will later."""
+def rows_known_to(
+    store: Store, run_id: str | None, sha256: str, snapshot: str | None = None, model: str | None = None
+) -> list[str]:
+    """A note for predictions on the very rows that a run was made from. They look better than they will later.
+    `model` is the checksum of the model that predicts: one from another project can have the same number of a run."""
+    file = store.path / "runs" / str(run_id) / "model.json"
+    if model and file.is_file() and core.sha256_file(file) != model:
+        return []
     try:
         run = get_run(store, run_id)
         split = get_split(store, run["split"]) if run["split"] and run["task"] != "forecasting" else None

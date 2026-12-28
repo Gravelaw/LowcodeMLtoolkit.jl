@@ -79,7 +79,7 @@ def test_a_changed_file_cannot_be_promoted_even_with_a_waiver(model):
 
 
 def test_bundle_moves_as_one_file(model, tmp_path):
-    out = reg.package(folder(model), tmp_path / "churn.lcml")
+    out = reg.package(model.store, "churn@1", tmp_path / "churn.lcml")
     bundle = reg.OpenBundle(out)
     row = {"id": 1, "age": 50, "income": 40, "city": "Rome"}
     there = reg.Scorer(folder(model)).records([row])
@@ -87,7 +87,7 @@ def test_bundle_moves_as_one_file(model, tmp_path):
 
 
 def test_a_tampered_or_strange_bundle_is_refused(model, tmp_path):
-    out = reg.package(folder(model), tmp_path / "churn.lcml")
+    out = reg.package(model.store, "churn@1", tmp_path / "churn.lcml")
     with zipfile.ZipFile(out, "a") as archive:
         archive.writestr("../escape.txt", "x")
     with pytest.raises(PipelineError, match="unexpected file"):

@@ -29,6 +29,15 @@ def uses_of(folder: Path, manifest: dict) -> dict[str, str] | None:
     return later["uses"] if later else manifest.get("uses")
 
 
+def readable(uses: object) -> bool:
+    """Whether the answers in a file from elsewhere have the form of answers. Versions from before have none."""
+    if uses is None:
+        return True
+    return isinstance(uses, dict) and all(
+        isinstance(uses.get(key, ""), str) and len(uses.get(key, "")) <= LONGEST for key in USES
+    )
+
+
 def asked(given: dict[str, str | None], before: dict | None) -> dict[str, str]:
     """All answers: those that are given, and else those from before."""
     out = {}

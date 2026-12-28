@@ -206,6 +206,11 @@ RIGHT = [
     ("compare_versions", {**P, "first": "churn@1", "second": "churn@1"}),
     ("model_in_use", {**P, "model": "churn"}),
     ("rollback_model", {**P, "name": "churn", "reason": "to try it"}),
+    ("withdraw_model", {**P, "name": "churn", "version": 1, "reason": "to try it"}),
+    ("model_in_use", {**P, "model": "churn@1"}),
+    ("put_back_model", {**P, "name": "churn", "version": 1, "reason": "to try it"}),
+    ("add_model", {**P, "folder": "shared", "file": "moved.lcml"}),
+    ("check_model", {**P, "name": "moved", "version": 1}),
     ("draft_contract", T),
     (
         "add_to_report",
@@ -272,6 +277,9 @@ WRONG = [
     ("try_row", {**P, "run": "3", "values": {"incom": 3}}),
     ("check_model", {**P, "name": "chrn", "version": 1}),
     ("check_model", {**P, "name": "churn", "version": 7}),
+    ("withdraw_model", {**P, "name": "churn", "version": 7, "reason": "to try it"}),
+    ("put_back_model", {**P, "name": "churn", "version": 1, "reason": "to try it"}),
+    ("add_model", {**P, "folder": "shared", "file": "staff.csv"}),
     ("score_table", {**T, "run": "3", "out": "s.foo"}),
     ("add_to_report", {**P, "title": "x", "tool": "sumarize", "arguments": {}}),
     ("write_report", {**P, "text": "It is 12."}),
@@ -381,6 +389,12 @@ async def answers(tmp_path_factory):
     """Every tool with right and wrong inputs, in a project where nobody chose anything but a few fixes."""
     home = tmp_path_factory.mktemp("gate")
     p = new_home(home)
+    far = lc.create(home / "far" / "demo", task="classification")
+    far.add(home / "shared" / "staff.csv", "staff")
+    far.roles("staff", left="target", id="id", patient="group")
+    far.split("staff")
+    far.register(far.train("logistic"), "moved")
+    far.package("moved@1", home / "shared" / "moved.lcml")
     p.steps("staff", FIXES)
     in_halves(home / "shared")
     with pytest.MonkeyPatch.context() as patch:  # what is saved for all projects lies in the home folder
@@ -394,6 +408,14 @@ async def answers(tmp_path_factory):
 async def _answers(p, home):
     right = await ask(server(home), RIGHT)
     return p, right, await ask(server(home), WRONG)
+
+
+@pytest.mark.together("answers")
+async def test_a_model_from_another_project_sends_no_number_that_nobody_can_count(answers):
+    """The people it learned from are not here, and a table of this project can have the same name."""
+    _, right, _ = answers
+    own, moved = [json.loads(text) for tool, error, text in right if tool == "check_model" and not error]
+    assert re.search(r"\d\.\d", json.dumps(own)) and not re.search(r"\d\.\d", json.dumps(moved)), moved
 
 
 @pytest.mark.together("answers")

@@ -1448,7 +1448,11 @@ def _projects_and_data(app: Server) -> None:
             {
                 "name": m["name"],
                 "production": m["production"],
-                "versions": [{k: v[k] for k in ("version", "run", "label")} for v in m["versions"]],
+                "versions": [
+                    {k: v[k] for k in ("version", "run", "label")}
+                    | ({"taken_out_of_use": True} if v["withdrawn"] else {})
+                    for v in m["versions"]
+                ],
             }
             for m in registered
         ]
@@ -4444,11 +4448,12 @@ def _operations(app: Server) -> None:
         project: str, first: str, ctx: Context, second: str | None = None, source: str | None = None
     ) -> Approval | Elicit[Approval]:
         store = app.store(project)
-        manifest = registry.read_json(registry.resolve(store, first) / "manifest.json")
-        looks = (
-            training.get_split(store, manifest["lineage"]["split"])["evaluations"] if source is None else []
-        )
-        if source is not None or any(e["run"] == manifest["run"] and "scores" in e for e in looks):
+        folder = registry.resolve(store, first)
+        manifest = registry.read_json(folder / "manifest.json")
+        if source is not None or not registry.trained_here(store, folder, manifest):
+            return ALREADY  # a version from a file has no locked rows here
+        looks = training.get_split(store, manifest["lineage"]["split"])["evaluations"]
+        if any(e["run"] == manifest["run"] and "scores" in e for e in looks):
             return ALREADY  # no locked rows are opened for it
         question = (
             f"Open the locked test rows of '{project}' to compare {first} with {second or 'the live version'}? This is "
@@ -4649,9 +4654,9 @@ def _operations(app: Server) -> None:
             raise ToolError(
                 "Not ready to go live: " + "; ".join(f"{g['gate']} ({g['detail']})" for g in failed)
             )
-        now_live = f"Version {current} is live now." if current else "No version is live yet."
+        now_live = f"Version {current} is live now." if current else "No version is live now."
         checks = (
-            "WARNING, these checks failed and would be waived: "
+            "WARNING, these checks failed or are not known, and would be waived: "
             + "; ".join(f"{g['gate']} ({g['detail']})" for g in failed)
             if failed
             else "All checks passed."
@@ -4690,7 +4695,7 @@ def _operations(app: Server) -> None:
         seen[project, name] = current or 0
         target = f"version {to or live(store, name)['back_to'] or 'before'}"
         question = (
-            f"Return the model '{name}' in '{project}' to {target}? Version {current} is live now. "
+            f"Return the model '{name}' in '{project}' to {target}? {f'Version {current}' if current else 'No version'} is live now. "
             f"The assistant's reason: {one_line(reason)}"
         )
         command = f'run: ithax-ml model rollback "{name}" -p "{store.path}" --by "your name" --reason "why"'
@@ -4708,6 +4713,72 @@ def _operations(app: Server) -> None:
         by = approved(answer)
         options = {"by": by, "reason": one_line(reason), "to": to, "expected": seen.get((project, name))}
         return app.act(project, "rollback", name=name, **options)
+
+    @app.tool("Take in a model file")
+    async def add_model(
+        project: Project,
+        folder: Annotated[str, Field(description="Name of a folder from list_projects")],
+        file: Annotated[str, Field(description="The .lcml file, relative to that folder")],
+        ctx: Context,
+        name: Annotated[str | None, Field(description="Another name for the model here")] = None,
+    ) -> dict:
+        """Add a model that was packaged in another project, as the next version of its name. It does not go live. A
+        file with Python code of its author is refused; only the user can add it, on the command line."""
+        path = str(app.file(project, folder, file))
+        return await app.job(ctx, project, "add_model", file=path, name=name)
+
+    def may_withdraw(project: str, name: str, version: int, reason: str, ctx: Context) -> Elicit[Approval]:
+        store = app.store(project)
+        is_live = live(store, name)["production"] == version
+        effect = (
+            "It is live now. Services and streams of this project stop answering until another version goes live."
+            if is_live
+            else "It is not live. Services that were started for this very version stop answering."
+        )
+        question = (
+            f"Take version {version} of the model '{name}' in '{project}' out of use? {effect} "
+            f"The assistant's reason: {one_line(reason)}"
+        )
+        command = f'run: ithax-ml model withdraw "{name}@{version}" -p "{store.path}" --by "your name" --reason "why"'
+        return ask(ctx, question, command)
+
+    @app.tool("Take a version out of use", risky=True)
+    def withdraw_model(
+        project: Project,
+        name: str,
+        version: int,
+        reason: Annotated[str, Field(min_length=3, description="Why; it is recorded")],
+        answer: Annotated[Answered, Resolve(may_withdraw)],
+    ) -> dict:
+        """Stop a version from answering, live or not. The user is asked first. rollback_model or promote_model put
+        another version in its place."""
+        by = approved(answer)
+        return app.act(project, "withdraw", name=name, version=version, by=by, reason=one_line(reason))
+
+    def may_put_back(project: str, name: str, version: int, reason: str, ctx: Context) -> Elicit[Approval]:
+        store = app.store(project)
+        found = next((v for v in live(store, name)["versions"] if v["version"] == version), None)
+        gone = found and found["withdrawn"]
+        why = f"It was taken out because: {one_line(gone['reason'])}. " if gone else ""
+        question = (
+            f"Put version {version} of the model '{name}' in '{project}' back into use? {why}"
+            "If it was live then and nothing took its place, it is live again. "
+            f"The assistant's reason: {one_line(reason)}"
+        )
+        command = f'run: ithax-ml model putback "{name}@{version}" -p "{store.path}" --by "your name" --reason "why"'
+        return ask(ctx, question, command)
+
+    @app.tool("Put a version back into use", risky=True)
+    def put_back_model(
+        project: Project,
+        name: str,
+        version: int,
+        reason: Annotated[str, Field(min_length=3, description="Why; it is recorded")],
+        answer: Annotated[Answered, Resolve(may_put_back)],
+    ) -> dict:
+        """Let a version that was taken out of use answer again. The user is asked first."""
+        by = approved(answer)
+        return app.act(project, "put_back", name=name, version=version, by=by, reason=one_line(reason))
 
     @app.tool("Check for drift", reads=True)
     async def check_drift(
