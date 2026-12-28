@@ -75,7 +75,7 @@ Write the part in brackets behind the name, such as `"ithax-ml[mcp] @ https://gi
 
 Name several at once, such as `[gpu,mcp]`.
 
-**What an AI assistant asks for goes to the company that runs it, rows included.** Connect it only to data that may leave your computer. The setting that keeps single people out of its answers is still being tested, so don't connect it to a project with personal data. An assistant that may also run commands or open files on your computer can go around that setting. [More about assistants](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/guide.md#ai-assistants)
+**What an AI assistant asks for goes to the company that runs it, rows included.** Connect it only to data that may leave your computer. With "Results only", the setting at the start, it gets totals, averages and middle values, but no names and no rows, once you ticked the columns that name people. Two answers together can still show the number of one person. A table with a column for each person is not protected. An assistant that may also run commands or open files on your computer can go around that setting. [More about assistants](https://github.com/Gravelaw/LowcodeMLtoolkit.jl/blob/main/docs/guide.md#ai-assistants)
 
 ## Limits
 
