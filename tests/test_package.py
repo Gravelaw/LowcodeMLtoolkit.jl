@@ -48,7 +48,7 @@ def test_the_changelog_has_this_version():
 
 def test_the_install_texts_name_extras_that_exist():
     said = [assistants.MISSING, portable_network._how_to_install()]
-    said += [f.read_text(encoding="utf-8") for f in (ROOT / "README.md", ROOT / "docs" / "guide.md")]
+    said += [f.read_text(encoding="utf-8") for f in (ROOT / "README.md", *(ROOT / "docs").rglob("*.md"))]
     for text in said:
         assert "./LowcodeMLtoolkit.jl" not in text
         for extras in re.findall(r"ithax-ml\[([\w,]+)\]", text):
