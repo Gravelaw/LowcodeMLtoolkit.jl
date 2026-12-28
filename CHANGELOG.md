@@ -15,6 +15,7 @@ Update with `uv tool upgrade ithax-ml`, then read **Do again** below: some score
 - **Data types:** exact decimals for money, times of day, lengths of time, time zones and smaller numbers, also before a file is added. A date and a clock column can become one.
 - **What a column means:** steps in an order, labels, amounts or counts. Charts, tests and new trainings follow it, with every kind of model.
 - **Drawn networks:** a recommended start for your table, a range as the answer, a search over any setting, a look inside, and export as PyTorch or ONNX.
+- **Counts over a time or a size,** such as visits in some days, can be predicted for one of it, with every kind of model.
 - **Live models:** add a model file from another project, take a version out of use, start a model with the computer, and read a new file every day.
 - **XGBoost comes with every installation.** The download grows by about 56 MB on Windows, 3 MB on a Mac and 270 MB on Linux.
 - **Forecasts** say what a number of periods is in real time, such as "5 periods = 5 seconds".
